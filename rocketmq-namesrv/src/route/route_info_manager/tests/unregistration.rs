@@ -21,19 +21,28 @@ async fn register(
     id: u64,
     version: u32,
 ) -> BrokerUnregistrationRequest {
+    let topics = [(&"shared-topic".into(), version), (&"second-topic".into(), version)];
+    register_topics(manager, name, port, id, version, &topics).await
+}
+
+async fn register_topics(
+    manager: &RouteInfoManager,
+    name: &'static str,
+    port: u16,
+    id: u64,
+    version: u32,
+    topics: &[(&CheetahString, u32)],
+) -> BrokerUnregistrationRequest {
     let cluster = CheetahString::from_static_str("cluster");
     let broker = CheetahString::from_static_str(name);
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut registration = master_registration(
         &cluster,
         &broker,
-        // A single-topic update is refused before a new slave ID has registered a full table.
-        registration_wrapper_with_topics(
-            i64::from(version),
-            &[(&"shared-topic".into(), version), (&"second-topic".into(), version)],
-        ),
+        registration_wrapper_with_topics(i64::from(version), topics),
     );
     registration.broker_id = id;
+    registration.enable_acting_master = Some(true);
     registration.broker_addr = address.to_string().into();
     registration.ha_server_addr = registration.broker_addr.clone();
     registration.broker_session = test_broker_session(address);
@@ -118,23 +127,74 @@ async fn cancellation_after_one_broker_finishes_the_remaining_work_and_publicati
 }
 
 #[tokio::test]
-async fn minimum_id_notice_names_the_survivor_and_is_discarded_when_the_whole_broker_leaves() {
-    for remove_slave in [false, true] {
-        let (_bootstrap, manager) = test_route_manager();
+async fn minimum_id_notice_names_only_final_survivors_and_is_discarded_when_the_whole_broker_leaves() {
+    for remove_all in [false, true] {
+        let (_bootstrap, manager) = test_route_manager_with_config(crate::NamesrvConfig {
+            notify_min_broker_id_changed: true,
+            ..Default::default()
+        });
         let master = register(&manager, "a", 10911, 0, 1).await;
         let slave = register(&manager, "a", 10912, 1, 1).await;
-        let mut requests = vec![master];
-        if remove_slave {
+        let second_slave = register(&manager, "a", 10913, 2, 1).await;
+        let mut requests = vec![master, second_slave];
+        if remove_all {
             requests.push(slave);
         }
         let mutation = manager.route_mutations.begin_mutation();
         let applied = manager.apply_unregistrations(&mutation, requests).unwrap();
-        if remove_slave {
-            assert!(applied.need_notify_broker_map.is_empty());
+        if remove_all {
+            assert!(applied.notices.is_empty());
         } else {
-            let (addresses, offline) = &applied.need_notify_broker_map["a"];
-            assert_eq!(addresses, &HashMap::from([(1, CheetahString::from("127.0.0.1:10912"))]));
-            assert_eq!(offline.as_str(), "127.0.0.1:10911");
+            let [notice] = applied.notices.as_slice() else {
+                panic!("expected one election notice")
+            };
+            assert_eq!(notice.recipients, [CheetahString::from("127.0.0.1:10912")]);
+            assert_eq!(notice.header.min_broker_id, Some(1));
+            assert_eq!(notice.header.offline_broker_addr.as_deref(), Some("127.0.0.1:10911"));
         }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_route_publication_cannot_supersede_a_recovered_master() {
+    let (_bootstrap, manager) = test_route_manager_with_config(crate::NamesrvConfig {
+        notify_min_broker_id_changed: true,
+        ..Default::default()
+    });
+    let names: Vec<CheetahString> = (0..=cooperative::ROUTE_PUBLISH_CHUNK)
+        .map(|i| format!("topic-{i}").into())
+        .collect();
+    let topics: Vec<_> = names.iter().map(|name| (name, 1)).collect();
+    let master = register_topics(&manager, "a", 10911, 0, 1, &topics).await;
+    register_topics(&manager, "a", 10912, 1, 1, &topics).await;
+    let applied = {
+        let mutation = manager.route_mutations.begin_mutation();
+        manager.apply_unregistrations(&mutation, vec![master]).unwrap()
+    };
+    let [notice] = applied.notices.as_slice() else {
+        panic!("expected the surviving slave's notice")
+    };
+    assert_eq!(notice.header.min_broker_id, Some(1));
+    let offline_version = notice.version;
+    let mut publication = Box::pin(manager.publish_route_snapshots_in_chunks(applied.affected_topics, applied.notices));
+    assert!(futures::poll!(&mut publication).is_pending());
+
+    register_topics(&manager, "a", 10911, 0, 2, &topics).await;
+    let recovered_version = manager.min_broker_notify_sequence.load(Ordering::Relaxed);
+    assert!(recovered_version > offline_version);
+    drop(publication);
+    assert_eq!(
+        manager.min_broker_notify_sequence.load(Ordering::Relaxed),
+        recovered_version
+    );
+    assert!(manager
+        .broker_addr_table
+        .get("a")
+        .unwrap()
+        .broker_addrs()
+        .contains_key(&0));
+    for name in &names {
+        let route = expect_found(manager.pickup_topic_route_data(name), "republished route");
+        assert!(route.broker_datas[0].broker_addrs().contains_key(&0));
     }
 }

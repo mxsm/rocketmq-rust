@@ -40,9 +40,9 @@ use tracing::Instrument;
 
 use super::deduplicate_unregistrations;
 use super::BrokerRegistration;
+use super::MinBrokerIdNotice;
 use super::RegistrationOutcome;
 use super::RouteInfoManager;
-use super::UnregistrationNotices;
 use crate::route::batch_unregistration_service::BrokerUnregistrationRequest;
 use crate::route::error::RouteResult;
 use crate::route::topic_route_snapshot::RouteMutationCoordinator;
@@ -204,8 +204,11 @@ impl RouteInfoManager {
             match outcome {
                 RegistrationOutcome::Refused(result) => Ok(result),
                 RegistrationOutcome::Applied(mut applied) => {
-                    self.publish_route_snapshots_in_chunks(std::mem::take(&mut applied.dirty_topics))
-                        .await;
+                    self.publish_route_snapshots_in_chunks(
+                        std::mem::take(&mut applied.dirty_topics),
+                        std::mem::take(&mut applied.notices),
+                    )
+                    .await;
                     Ok(Some(self.finish_broker_registration(applied, &registration_span)))
                 }
             }
@@ -222,8 +225,7 @@ impl RouteInfoManager {
         while let Some(group) = pending.groups.next() {
             pending.apply(group);
             if !pending.notices.is_empty() {
-                // Notify before a new registration changes the address list for this broker.
-                pending.publish().await;
+                pending.take_publication().publish().await;
             }
             if !pending.groups.as_slice().is_empty() {
                 if retain_turn {
@@ -237,7 +239,7 @@ impl RouteInfoManager {
                 }
             }
         }
-        pending.publish().await;
+        pending.take_publication().publish().await;
     }
 
     /// Finds the topics of an unchanged registration that have no queue for the broker.
@@ -289,18 +291,12 @@ impl RouteInfoManager {
         })
     }
 
-    /// Republishes `topics`, one chunk per hold of the mutation gate.
-    pub(super) async fn publish_route_snapshots_in_chunks(&self, topics: HashSet<TopicName>) {
-        let mut pending = PendingRoutePublication {
-            manager: self,
-            topics: topics.into_iter().collect(),
-        };
-        while !pending.topics.is_empty() {
-            pending.publish_next_chunk();
-            if !pending.topics.is_empty() {
-                tokio::task::yield_now().await;
-            }
-        }
+    pub(super) async fn publish_route_snapshots_in_chunks(
+        &self,
+        topics: HashSet<TopicName>,
+        notices: Vec<MinBrokerIdNotice>,
+    ) {
+        PendingRoutePublication::new(self, topics, notices).publish().await;
     }
 }
 
@@ -309,7 +305,7 @@ struct PendingUnregistrations<'a> {
     manager: &'a RouteInfoManager,
     groups: std::vec::IntoIter<Vec<BrokerUnregistrationRequest>>,
     affected_topics: HashSet<TopicName>,
-    notices: UnregistrationNotices,
+    notices: Vec<MinBrokerIdNotice>,
 }
 
 impl<'a> PendingUnregistrations<'a> {
@@ -327,7 +323,7 @@ impl<'a> PendingUnregistrations<'a> {
             manager,
             groups: groups.into_iter(),
             affected_topics: HashSet::new(),
-            notices: UnregistrationNotices::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -342,15 +338,16 @@ impl<'a> PendingUnregistrations<'a> {
             } else {
                 self.affected_topics.extend(applied.affected_topics);
             }
-            self.notices.extend(applied.need_notify_broker_map);
+            self.notices.extend(applied.notices);
         }
     }
 
-    async fn publish(&mut self) {
-        self.manager
-            .publish_route_snapshots_in_chunks(std::mem::take(&mut self.affected_topics))
-            .await;
-        self.manager.notify_unregistrations(std::mem::take(&mut self.notices));
+    fn take_publication(&mut self) -> PendingRoutePublication<'a> {
+        PendingRoutePublication::new(
+            self.manager,
+            std::mem::take(&mut self.affected_topics),
+            std::mem::take(&mut self.notices),
+        )
     }
 }
 
@@ -361,25 +358,35 @@ impl Drop for PendingUnregistrations<'_> {
         while let Some(group) = self.groups.next() {
             self.apply(group);
         }
-        let mut topics = std::mem::take(&mut self.affected_topics).into_iter();
-        while topics.len() != 0 {
-            let mutation = self.manager.route_mutations.begin_mutation();
-            self.manager
-                .publish_topic_route_snapshots(&mutation, topics.by_ref().take(ROUTE_PUBLISH_CHUNK));
-        }
-        if !self.notices.is_empty() {
-            self.manager.notify_unregistrations(std::mem::take(&mut self.notices));
-        }
+        drop(self.take_publication());
     }
 }
 
-/// Routes changed in the tables but not yet republished.
+/// Sends already-versioned election notices once every changed route is published, including on cancellation.
 struct PendingRoutePublication<'a> {
     manager: &'a RouteInfoManager,
     topics: Vec<TopicName>,
+    notices: Vec<MinBrokerIdNotice>,
 }
 
-impl PendingRoutePublication<'_> {
+impl<'a> PendingRoutePublication<'a> {
+    fn new(manager: &'a RouteInfoManager, topics: HashSet<TopicName>, notices: Vec<MinBrokerIdNotice>) -> Self {
+        Self {
+            manager,
+            topics: topics.into_iter().collect(),
+            notices,
+        }
+    }
+
+    async fn publish(mut self) {
+        while !self.topics.is_empty() {
+            self.publish_next_chunk();
+            if !self.topics.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
     fn publish_next_chunk(&mut self) {
         let chunk_start = self.topics.len().saturating_sub(ROUTE_PUBLISH_CHUNK);
         let chunk = self.topics.split_off(chunk_start);
@@ -393,6 +400,9 @@ impl Drop for PendingRoutePublication<'_> {
         // Finish publication synchronously on cancellation, still bounding each gate hold.
         while !self.topics.is_empty() {
             self.publish_next_chunk();
+        }
+        for notice in self.notices.drain(..) {
+            self.manager.send_min_broker_id_notice(notice);
         }
     }
 }

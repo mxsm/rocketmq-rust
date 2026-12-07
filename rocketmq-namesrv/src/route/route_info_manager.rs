@@ -401,9 +401,13 @@ enum RegistrationOutcome {
     Applied(AppliedRegistration),
 }
 
-/// Brokers to notify after an unregistration, by broker name: the remaining addresses and the
-/// address that went offline.
-type UnregistrationNotices = HashMap<CheetahString, (HashMap<u64, CheetahString>, CheetahString)>;
+/// Captures the recipients and their election version under the same gate that changed the broker.
+struct MinBrokerIdNotice {
+    broker_name: CheetahString,
+    version: u64,
+    recipients: Vec<CheetahString>,
+    header: NotifyMinBrokerIdChangeRequestHeader,
+}
 
 fn deduplicate_unregistrations(mut requests: Vec<BrokerUnregistrationRequest>) -> Vec<BrokerUnregistrationRequest> {
     if requests.len() > 1 {
@@ -423,17 +427,16 @@ fn deduplicate_unregistrations(mut requests: Vec<BrokerUnregistrationRequest>) -
 /// The table changes of a batch of unregistrations; the affected topics still have to be published.
 struct AppliedUnregistrations {
     affected_topics: HashSet<TopicName>,
-    need_notify_broker_map: UnregistrationNotices,
+    notices: Vec<MinBrokerIdNotice>,
 }
 
 struct AppliedRegistration {
     result: RegisterBrokerResult,
     dirty_topics: HashSet<TopicName>,
-    min_broker_id_changed: bool,
+    notices: Vec<MinBrokerIdNotice>,
     cluster_name: CheetahString,
     broker_name: CheetahString,
     broker_addr: CheetahString,
-    broker_addr_info: Arc<BrokerAddrInfo>,
     broker_id: u64,
     register_first: bool,
 }
@@ -484,6 +487,7 @@ impl RouteInfoManager {
             RegistrationOutcome::Refused(result) => Ok(result),
             RegistrationOutcome::Applied(mut applied) => {
                 self.publish_topic_route_snapshots(&route_mutation, std::mem::take(&mut applied.dirty_topics));
+                drop(route_mutation);
                 Ok(Some(self.finish_broker_registration(applied, &registration_span)))
             }
         }
@@ -495,7 +499,7 @@ impl RouteInfoManager {
     /// registration skip the per-topic lookups; see [`TopicQueuePresence`].
     fn apply_broker_registration(
         &self,
-        _mutation: &RouteMutationGuard<'_>,
+        mutation: &RouteMutationGuard<'_>,
         registration_span: &tracing::Span,
         registration: BrokerRegistration,
         presence: Option<&TopicQueuePresence>,
@@ -681,14 +685,24 @@ impl RouteInfoManager {
             }
         }
 
+        let notice = if is_min_broker_id_changed {
+            self.broker_addr_table.get(&broker_name).and_then(|broker| {
+                let ha_addr = self
+                    .broker_live_table
+                    .get(broker_addr_info.as_ref())
+                    .and_then(|live| live.ha_server_addr.clone());
+                self.prepare_min_broker_id_notice(mutation, &broker_name, broker.broker_addrs(), None, ha_addr)
+            })
+        } else {
+            None
+        };
         Ok(RegistrationOutcome::Applied(AppliedRegistration {
             result,
             dirty_topics,
-            min_broker_id_changed: is_min_broker_id_changed,
+            notices: notice.into_iter().collect(),
             cluster_name,
             broker_name,
             broker_addr,
-            broker_addr_info,
             broker_id,
             register_first,
         }))
@@ -702,31 +716,17 @@ impl RouteInfoManager {
     ) -> RegisterBrokerResult {
         let AppliedRegistration {
             result,
-            min_broker_id_changed,
+            notices,
             cluster_name,
             broker_name,
             broker_addr,
-            broker_addr_info,
             broker_id,
             register_first,
             ..
         } = applied;
 
-        // Step 8: Notify if min broker ID changed
-        if min_broker_id_changed
-            && self
-                .name_server_runtime_handle
-                .name_server_config()
-                .notify_min_broker_id_changed
-        {
-            if let Some(broker_data) = self.broker_addr_table.get(&broker_name) {
-                let ha_server_addr = self
-                    .broker_live_table
-                    .get(broker_addr_info.as_ref())
-                    .map(|item| item.ha_server_addr.clone())
-                    .unwrap_or_default();
-                self.notify_min_broker_id_changed(&broker_name, broker_data.broker_addrs(), None, ha_server_addr);
-            }
+        for notice in notices {
+            self.send_min_broker_id_notice(notice);
         }
 
         debug!(
@@ -1129,67 +1129,57 @@ impl RouteInfoManager {
             .collect()
     }
 
-    /// Notify when minimum broker ID has changed (for master election)
-    ///
-    /// This method notifies brokers when the minimum broker ID changes,
-    /// which is critical for acting master mode where the slave with the
-    /// smallest broker ID becomes the acting master.
-    ///
-    /// # Arguments
-    /// * `broker_addrs` - Map of broker IDs to addresses
-    /// * `offline_broker_addr` - Address of broker going offline (if any)
-    /// * `ha_server_addr` - HA server address
-    fn notify_min_broker_id_changed(
+    /// Reserves the notification in source-mutation order, even if route publication yields.
+    fn prepare_min_broker_id_notice(
         &self,
+        _mutation: &RouteMutationGuard<'_>,
         broker_name: &CheetahString,
         broker_addrs: &HashMap<u64, CheetahString>,
         offline_broker_addr: Option<CheetahString>,
         ha_server_addr: Option<CheetahString>,
-    ) {
-        if broker_addrs.is_empty() {
-            return;
+    ) -> Option<MinBrokerIdNotice> {
+        if !self
+            .name_server_runtime_handle
+            .name_server_config()
+            .notify_min_broker_id_changed
+        {
+            return None;
         }
-
-        let min_broker_id = match broker_addrs.keys().min().copied() {
-            Some(id) => id,
-            None => return,
-        };
-
-        let min_broker_addr = broker_addrs.get(&min_broker_id).cloned();
-
-        let request_header = NotifyMinBrokerIdChangeRequestHeader::new(
+        let (&min_broker_id, min_broker_addr) = broker_addrs.iter().min_by_key(|(id, _)| *id)?;
+        let recipients = Self::choose_broker_addrs_to_notify(broker_addrs, &offline_broker_addr);
+        let header = NotifyMinBrokerIdChangeRequestHeader::new(
             Some(min_broker_id),
             None,
-            min_broker_addr,
-            offline_broker_addr.clone(),
+            Some(min_broker_addr.clone()),
+            offline_broker_addr,
             ha_server_addr,
         );
+        let version = self.min_broker_notify_sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        self.min_broker_notify_versions.insert(broker_name.clone(), version);
+        Some(MinBrokerIdNotice {
+            broker_name: broker_name.clone(),
+            version,
+            recipients,
+            header,
+        })
+    }
 
-        // Choose which brokers to notify
-        let broker_addrs_notify = Self::choose_broker_addrs_to_notify(broker_addrs, &offline_broker_addr);
-
-        if broker_addrs_notify.is_empty() {
-            return;
-        }
-
+    /// Dispatches a prepared notice after the associated routes have been published.
+    fn send_min_broker_id_notice(&self, notice: MinBrokerIdNotice) {
+        let MinBrokerIdNotice {
+            broker_name,
+            version: notification_version,
+            recipients: broker_addrs_notify,
+            header,
+        } = notice;
         info!(
-            "Min broker id changed to {}, notify {:?}, offline broker addr {:?}",
-            min_broker_id, broker_addrs_notify, offline_broker_addr
+            "Min broker id changed to {:?}, notify {:?}, offline broker addr {:?}",
+            header.min_broker_id, broker_addrs_notify, header.offline_broker_addr
         );
-
-        // Create remoting command
-        let request = build_min_broker_id_change_request(
-            &self.name_server_runtime_handle.remoting_command_factory(),
-            request_header,
-        );
-        let notification_version = self.min_broker_notify_sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        self.min_broker_notify_versions
-            .insert(broker_name.clone(), notification_version);
-
-        // Send notification to each broker asynchronously
+        let request =
+            build_min_broker_id_change_request(&self.name_server_runtime_handle.remoting_command_factory(), header);
         let task_group = self.name_server_runtime_handle.task_group();
         let name_server_runtime_handle = self.name_server_runtime_handle.clone();
-        let broker_name = broker_name.clone();
         let notification_versions = Arc::clone(&self.min_broker_notify_versions);
         let concurrency = self.min_broker_notify_concurrency;
         if let Err(error) = task_group.spawn_service("namesrv.notify-min-broker-id", async move {
@@ -1537,7 +1527,10 @@ impl RouteInfoManager {
             return;
         };
         self.publish_topic_route_snapshots(&route_mutation, applied.affected_topics);
-        self.notify_unregistrations(applied.need_notify_broker_map);
+        drop(route_mutation);
+        for notice in applied.notices {
+            self.send_min_broker_id_notice(notice);
+        }
     }
 
     /// Applies unregistrations to the source tables without publishing their routes.
@@ -1545,7 +1538,7 @@ impl RouteInfoManager {
     /// Returns `None` when no request matches a current registration.
     fn apply_unregistrations(
         &self,
-        _mutation: &RouteMutationGuard<'_>,
+        mutation: &RouteMutationGuard<'_>,
         requests: Vec<BrokerUnregistrationRequest>,
     ) -> Option<AppliedUnregistrations> {
         if requests.is_empty() {
@@ -1584,16 +1577,13 @@ impl RouteInfoManager {
         let mut removed_broker: HashSet<CheetahString> = HashSet::new();
         let mut reduced_broker: HashSet<CheetahString> = HashSet::new();
 
-        // Track brokers that need notification for min broker ID change
-        // Key: broker_name, Value: (broker_addrs, offline_broker_addr)
-        let mut need_notify_broker_map: UnregistrationNotices = HashMap::new();
+        let mut offline_minima = HashMap::new();
 
         // Process each unregistration request
         for un_register_request in &un_register_requests {
             let broker_name = &un_register_request.broker_name;
             let cluster_name = &un_register_request.cluster_name;
             let broker_addr = &un_register_request.broker_addr;
-            let broker_id = un_register_request.broker_id;
 
             // Step 1: Remove from broker live table
             let broker_addr_info = BrokerAddrInfo::new(cluster_name.clone(), broker_addr.clone());
@@ -1609,20 +1599,15 @@ impl RouteInfoManager {
 
             // Step 3: Process broker address table
             let mut remove_broker_name = false;
-            let mut is_min_broker_id_changed = false;
 
             if let Some(broker_data) = self.broker_addr_table.get(broker_name) {
                 let mut broker_data_clone = (*broker_data).clone();
                 let broker_addrs = broker_data_clone.broker_addrs_mut();
 
-                // Check if min broker ID will change
-                if !broker_addrs.is_empty() {
-                    if let Some(&min_id) = broker_addrs.keys().min() {
-                        if broker_id == min_id {
-                            is_min_broker_id_changed = true;
-                        }
-                    }
-                }
+                let removing_minimum = broker_addrs
+                    .iter()
+                    .min_by_key(|(id, _)| *id)
+                    .is_some_and(|(_, minimum_addr)| minimum_addr == broker_addr);
 
                 // Remove the broker address
                 broker_addrs.retain(|_id, addr| addr.as_str() != broker_addr.as_str());
@@ -1640,8 +1625,8 @@ impl RouteInfoManager {
                     remove_broker_name = true;
                 } else {
                     // Broker still has addresses, update it
-                    if is_min_broker_id_changed {
-                        need_notify_broker_map.insert(broker_name.clone(), (broker_addrs.clone(), broker_addr.clone()));
+                    if removing_minimum {
+                        offline_minima.insert(broker_name.clone(), broker_addr.clone());
                     }
                     self.broker_addr_table.insert(broker_name.clone(), broker_data_clone);
                 }
@@ -1649,7 +1634,8 @@ impl RouteInfoManager {
 
             // Step 4: Update cluster table if broker completely removed
             if remove_broker_name {
-                need_notify_broker_map.remove(broker_name);
+                offline_minima.remove(broker_name);
+                self.min_broker_notify_versions.remove(broker_name);
                 self.cluster_addr_table
                     .remove_broker(cluster_name.as_str(), broker_name.as_str());
 
@@ -1673,29 +1659,22 @@ impl RouteInfoManager {
 
         // Step 5: Clean topics by unregister requests
         let affected_topics = self.clean_topic_by_un_register_requests(&removed_broker, &reduced_broker);
+        // All addresses in this group have now been removed. Later removals of non-minimum
+        // IDs must also be reflected in the recipient list and in the election version.
+        let notices = offline_minima
+            .into_iter()
+            .filter_map(|(name, offline)| {
+                let broker = self.broker_addr_table.get(&name)?;
+                if !broker.enable_acting_master() {
+                    return None;
+                }
+                self.prepare_min_broker_id_notice(mutation, &name, broker.broker_addrs(), Some(offline), None)
+            })
+            .collect();
         Some(AppliedUnregistrations {
             affected_topics,
-            need_notify_broker_map,
+            notices,
         })
-    }
-
-    /// Step 6 of unregistration: notifies brokers whose minimum broker id changed.
-    fn notify_unregistrations(&self, need_notify_broker_map: UnregistrationNotices) {
-        if !need_notify_broker_map.is_empty()
-            && self
-                .name_server_runtime_handle
-                .name_server_config()
-                .notify_min_broker_id_changed
-        {
-            for (broker_name, (broker_addrs, offline_broker_addr)) in need_notify_broker_map {
-                // Check if broker exists and has acting master enabled
-                if let Some(broker_data) = self.broker_addr_table.get(&broker_name) {
-                    if broker_data.enable_acting_master() {
-                        self.notify_min_broker_id_changed(&broker_name, &broker_addrs, Some(offline_broker_addr), None);
-                    }
-                }
-            }
-        }
     }
 
     /// Clean topic queue data by unregister requests
