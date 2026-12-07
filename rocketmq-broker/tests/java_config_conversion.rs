@@ -60,6 +60,18 @@ fn accepts_java_properties_whitespace_separator() {
 }
 
 #[test]
+fn preserves_ipv6_addresses_in_java_property_values() {
+    for (input, expected) in [
+        ("brokerIP1 2001:db8::1", "2001:db8::1"),
+        ("brokerIP1=::1", "::1"),
+        ("brokerIP1 : 2001:db8::1", "2001:db8::1"),
+    ] {
+        let conversion = JavaBrokerProperties::parse(input).unwrap();
+        assert_eq!(conversion.config().broker().broker_ip1.as_str(), expected, "{input}");
+    }
+}
+
+#[test]
 fn converts_java_rocksdb_role_and_flush_fixture() {
     let conversion = JavaBrokerProperties::parse(include_str!("fixtures/config/java-rocksdb.conf"))
         .expect("Java RocksDB properties should convert");
