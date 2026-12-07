@@ -17,6 +17,8 @@ The <a href="/benchmarks/2026-11-28/aliyun-conclusions.html">Alibaba Cloud bench
 | `SYNC_FLUSH` | 1.04× with 4 connections, 0.96× with one; both are bound by `msync` latency |
 | Three replicas (Controller mode) | 1.20×–1.43×, at 70%–79% of Java's Broker CPU per message |
 | Proxy, gRPC sends | 1.1×–3.6× the Java Proxy's throughput in the measured loads (not measured back to back, see below) |
+| NameServer, route reads | 1.37× Java's throughput with 4 Brokers per topic, 1.84× with 16, at 71%–82% of Java's CPU per read |
+| NameServer, Broker registration | 1.02×–1.53× Java's throughput, at 17%–63% of Java's CPU per registration; the lead shrinks as the topic table grows |
 
 The one load where Rust is still below Java is asynchronous sending over a single connection with many requests in flight (0.96×).
 
@@ -99,11 +101,37 @@ Cluster mode, gRPC on the Proxy, one 1 KiB message per RPC; each connection is a
 
 The Java Proxy runs were one day earlier than the Rust Proxy runs, on the same host and settings, and they are not back-to-back pairs. In an earlier back-to-back run with 32 connections × 4, the Java Proxy's p99 was 9.0 ms. Before the fixes above, the Rust Proxy passed 4.7k msg/s with one connection and rejected most sends; the [architecture page](../architecture/proxy.md) describes the Proxy's execution model.
 
+## NameServer: route reads and Broker registration
+
+The NameServer runs on CPUs 0–7 and the load generator on CPUs 8–15, each in its own container on one Docker network. Both NameServers are driven by the same client, `namesrv_route_e2e_bench` from `rocketmq-namesrv/benches`, with the same seeded workloads. The Rust NameServer is built with the release image's features (mimalloc; no PGO). Each run starts a fresh NameServer, registers the Brokers and topics, runs the workload once as a warm-up, and then runs it once measured. NameServer CPU is the container's CPU time during the measured run divided by the operations. Memory is the server process's peak resident set. The table gives medians of 4 rounds, with Java and Rust alternating which runs first; every run had zero errors.
+
+| Load | Rust | Java 5.5.0 | Rust / Java | Rust CPU per operation | p99, Rust / Java |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Route reads: 20,000 topics, 4 Brokers per topic, 64 connections | 122.7k/s | 89.8k/s | 1.37× | 49 µs (82% of Java) | 1.27 / 2.42 ms |
+| Route reads: 16 Brokers per topic | 117.1k/s | 63.8k/s | 1.84× | 57 µs (71%) | 1.52 / 3.93 ms |
+| Route reads with 1% Broker registrations of 4,000 topics | 70.1k/s | 36.9k/s | 1.90× | 106 µs (79%) | 3.39 / 6.07 ms |
+| Unchanged registration, 2,000 topics | 917/s | 598/s | 1.53× | 2.2 ms (17%) | 1.57 / 2.85 ms |
+| Unchanged registration, 5,000 topics | 380/s | 353/s | 1.08× | 5.2 ms (44%) | 3.58 / 4.15 ms |
+| Unchanged registration, 10,000 topics | 173/s | 169/s | 1.02× | 11.3 ms (63%) | 7.75 / 10.63 ms |
+
+An unchanged registration is one Broker sending its whole topic table again with the same data version, one request at a time over one connection. Both NameServers spend most of it decoding the JSON body, so throughput is close at 5,000 topics and above; at 10,000 topics Java's median latency is 4% lower (5.49 against 5.72 ms) while Rust uses 37% less CPU.
+
+| Routes held | Rust peak memory | Java peak memory |
+| --- | ---: | ---: |
+| 20,000 topics, 1 Broker per topic | 78 MB | 459 MB |
+| 20,000 topics, 4 Brokers per topic | 118 MB | 461 MB |
+| 100,000 topics, 1 Broker per topic | 202 MB | 624 MB |
+| 20,000 topics, 4 Brokers per topic, after 1 million reads | 182 MB | 643 MB |
+| 20,000 topics, 16 Brokers per topic, after 1 million reads | 388 MB | 787 MB |
+
+The Java image starts the NameServer with a fixed 1 GB heap (`-Xms1g -Xmx1g`), so its memory reflects the heap setting more than the routes it holds.
+
 ## Not covered yet
 
 - Separate machines and a real network: every result above comes from one host over loopback. A full benchmark on dedicated machines is planned; [issue #12799](https://github.com/mxsm/rocketmq-rust/issues/12799) lists the machines it needs and how to sponsor them.
 - Push and POP consumers, tag and SQL filtering, reads of data no longer in the page cache, many topics and queues, and long-running or failover tests.
 - Consumption through the Proxy: only gRPC sends were measured.
+- NameServer: registrations that change topics, zone-filtered routes, and many Brokers registering at once were not compared with Java.
 
 ## Reproduce a measurement
 

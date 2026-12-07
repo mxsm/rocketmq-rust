@@ -17,6 +17,8 @@ title: "性能对标：RocketMQ Rust 与 Java 5.5.0"
 | `SYNC_FLUSH` | 4 连接 1.04 倍，单连接 0.96 倍；两边都受 `msync` 延迟限制 |
 | 三副本（Controller 模式） | 1.20–1.43 倍，Broker 每条 CPU 为 Java 的 70%–79% |
 | Proxy，gRPC 发送 | 所测负载下吞吐为 Java Proxy 的 1.1–3.6 倍（不是相邻测得，见下文） |
+| NameServer，路由读取 | 每个 Topic 4 个 Broker 时吞吐为 Java 的 1.37 倍，16 个时 1.84 倍；每次读取 CPU 为 Java 的 71%–82% |
+| NameServer，Broker 注册 | 吞吐为 Java 的 1.02–1.53 倍，每次注册 CPU 为 Java 的 17%–63%；Topic 表越大，领先越少 |
 
 目前只有一种负载 Rust 仍低于 Java：单连接、大量请求在途的异步发送（0.96 倍）。
 
@@ -99,11 +101,37 @@ title: "性能对标：RocketMQ Rust 与 Java 5.5.0"
 
 Java Proxy 比 Rust Proxy 早一天测量，主机与设置相同，但不是相邻配对测得。在更早一次相邻的 32 连接 × 4 对比中，Java Proxy 的 p99 为 9.0 ms。上述修复之前，Rust Proxy 单连接只有 4.7k 条/s，且大部分发送被拒绝；Proxy 的执行模型见[架构页](../architecture/proxy.md)。
 
+## NameServer：路由读取与 Broker 注册
+
+NameServer 绑定 CPU 0–7，压测客户端绑定 CPU 8–15，各在一个容器里，同一个 Docker 网络。两种 NameServer 用同一个客户端 `rocketmq-namesrv/benches` 的 `namesrv_route_e2e_bench` 和同样带种子的负载。Rust NameServer 按发布镜像的特性构建（mimalloc，没有 PGO）。每次运行启动一个新的 NameServer，注册 Broker 和 Topic，先跑一遍负载预热，再跑一遍计量。NameServer CPU 是计量那一遍中容器的 CPU 时间除以操作数，内存是服务进程的峰值常驻内存。表中为 4 轮的中位数，Java 与 Rust 轮流先跑；每次运行都没有错误。
+
+| 负载 | Rust | Java 5.5.0 | Rust / Java | Rust 每次操作 CPU | p99，Rust / Java |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 路由读取：2 万个 Topic，每个 4 个 Broker，64 个连接 | 12.27 万/秒 | 8.98 万/秒 | 1.37 倍 | 49 µs（Java 的 82%） | 1.27 / 2.42 ms |
+| 路由读取：每个 Topic 16 个 Broker | 11.71 万/秒 | 6.38 万/秒 | 1.84 倍 | 57 µs（71%） | 1.52 / 3.93 ms |
+| 路由读取，另有 1% 为 4,000 个 Topic 的 Broker 注册 | 7.01 万/秒 | 3.69 万/秒 | 1.90 倍 | 106 µs（79%） | 3.39 / 6.07 ms |
+| 无变化注册，2,000 个 Topic | 917/秒 | 598/秒 | 1.53 倍 | 2.2 ms（17%） | 1.57 / 2.85 ms |
+| 无变化注册，5,000 个 Topic | 380/秒 | 353/秒 | 1.08 倍 | 5.2 ms（44%） | 3.58 / 4.15 ms |
+| 无变化注册，1 万个 Topic | 173/秒 | 169/秒 | 1.02 倍 | 11.3 ms（63%） | 7.75 / 10.63 ms |
+
+无变化注册指一个 Broker 以相同的数据版本再次发送整张 Topic 表，单连接、一次一个请求。两边的主要开销都是解码 JSON 请求体，所以 5,000 个 Topic 以上时吞吐接近；1 万个 Topic 时 Java 的中位延迟低 4%（5.49 对 5.72 ms），Rust 的 CPU 少 37%。
+
+| 持有的路由 | Rust 峰值内存 | Java 峰值内存 |
+| --- | ---: | ---: |
+| 2 万个 Topic，每个 1 个 Broker | 78 MB | 459 MB |
+| 2 万个 Topic，每个 4 个 Broker | 118 MB | 461 MB |
+| 10 万个 Topic，每个 1 个 Broker | 202 MB | 624 MB |
+| 2 万个 Topic，每个 4 个 Broker，读取 100 万次后 | 182 MB | 643 MB |
+| 2 万个 Topic，每个 16 个 Broker，读取 100 万次后 | 388 MB | 787 MB |
+
+Java 镜像以固定 1 GB 堆（`-Xms1g -Xmx1g`）启动 NameServer，所以它的内存更多反映堆设置，而不是持有的路由。
+
 ## 尚未覆盖
 
 - 多台机器与真实网络：以上结果都来自同一台主机的回环地址。在专用机器上的完整基准测试正在筹备，所需机器与赞助方式见 [issue #12801](https://github.com/mxsm/rocketmq-rust/issues/12801)。
 - Push 与 POP 消费、TAG 与 SQL 过滤、读取已不在页缓存中的数据、大量 Topic 与队列，以及长时间运行与故障切换测试。
 - 经 Proxy 的消费：只测了 gRPC 发送。
+- NameServer：会改变 Topic 的注册、zone 过滤路由、大量 Broker 同时注册，都没有与 Java 对比。
 
 ## 复现测量
 
