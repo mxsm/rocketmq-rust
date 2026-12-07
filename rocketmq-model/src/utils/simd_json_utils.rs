@@ -34,7 +34,7 @@
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```rust
 /// use rocketmq_model::utils::simd_json_utils::SimdJsonUtils;
 /// use serde::{Deserialize, Serialize};
 ///
@@ -51,11 +51,14 @@
 ///
 /// // Serialize
 /// let json_string = SimdJsonUtils::serialize_json(&msg)?;
-/// let json_bytes = SimdJsonUtils::serialize_json_vec(&msg)?;
+/// let mut json_bytes = SimdJsonUtils::serialize_json_vec(&msg)?;
 ///
 /// // Deserialize
 /// let msg_from_str: Message = SimdJsonUtils::from_json_str(&json_string)?;
-/// let msg_from_bytes: Message = SimdJsonUtils::from_json_slice(&json_bytes)?;
+/// let msg_from_bytes: Message = SimdJsonUtils::from_json_slice(&mut json_bytes)?;
+/// assert_eq!((&msg_from_str.topic, &msg_from_str.body), (&msg.topic, &msg.body));
+/// assert_eq!((&msg_from_bytes.topic, &msg_from_bytes.body), (&msg.topic, &msg.body));
+/// # Ok::<(), rocketmq_error::Error>(())
 /// ```
 #[cfg(feature = "simd")]
 pub struct SimdJsonUtils;
