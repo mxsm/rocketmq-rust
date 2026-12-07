@@ -67,6 +67,13 @@ pub(super) struct TopicQueuePresence {
     topic_set: TopicSetFingerprint,
 }
 
+/// Input-only work for the common first-registration path. The tables are still checked
+/// under the mutation gate even when a competing registration arrives during preparation.
+pub(super) struct FirstRegistrationTopics {
+    pub(super) names: HashSet<TopicName>,
+    pub(super) fingerprint: TopicSetFingerprint,
+}
+
 impl TopicQueuePresence {
     /// Whether no mutation completed or overlapped the lookup, so its result still holds.
     pub(super) fn is_current(&self, coordinator: &RouteMutationCoordinator) -> bool {
@@ -194,15 +201,43 @@ impl RouteInfoManager {
     /// drop returns.
     pub(crate) async fn register_broker_cooperatively(
         &self,
-        registration: BrokerRegistration,
+        mut registration: BrokerRegistration,
     ) -> RouteResult<Option<RegisterBrokerResult>> {
         let registration_span = rocketmq_observability::trace::namesrv::broker_registration_span();
         async {
             let presence = self.topic_queue_presence(&registration).await;
+            let first_topics = if presence.is_none()
+                && registration.broker_id == mix_all::MASTER_ID
+                && !self.broker_addr_table.contains(registration.broker_name.as_str())
+            {
+                let topics = registration
+                    .topic_config_wrapper
+                    .topic_config_serialize_wrapper()
+                    .topic_config_table();
+                let mut names = HashSet::with_capacity(topics.len());
+                let mut fingerprint = TopicSetFingerprint::default();
+                for (index, name) in topics.keys().enumerate() {
+                    if index > 0 && index % PRESENCE_CHECK_CHUNK == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    fingerprint.add(self.verified_topic_sets.hasher.hash_one(name.as_str()));
+                    names.insert(name.clone());
+                }
+                Some(FirstRegistrationTopics { names, fingerprint })
+            } else {
+                None
+            };
             let outcome = {
                 let route_mutation = self.route_mutations.begin_mutation();
-                self.apply_broker_registration(&route_mutation, &registration_span, registration, presence.as_ref())?
+                self.apply_broker_registration(
+                    &route_mutation,
+                    &registration_span,
+                    &mut registration,
+                    presence.as_ref(),
+                    first_topics,
+                )?
             };
+            drop(registration);
             match outcome {
                 RegistrationOutcome::Refused(result) => Ok(result),
                 RegistrationOutcome::Applied(mut applied) => {

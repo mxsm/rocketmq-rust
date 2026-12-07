@@ -496,6 +496,14 @@ struct AppliedRegistration {
     register_first: bool,
 }
 
+struct RegistrationQueueUpdate<'a> {
+    full: bool,
+    read_only: bool,
+    republish_all: bool,
+    presence: Option<&'a TopicQueuePresence>,
+    fingerprint: Option<cooperative::TopicSetFingerprint>,
+}
+
 impl RouteInfoManager {
     /// Registers a broker and publishes the routes the registration changed.
     ///
@@ -522,7 +530,7 @@ impl RouteInfoManager {
         filter_server_list: Vec<CheetahString>,
         broker_session: BrokerSession,
     ) -> RouteResult<Option<RegisterBrokerResult>> {
-        let registration = BrokerRegistration {
+        let mut registration = BrokerRegistration {
             cluster_name,
             broker_addr,
             broker_name,
@@ -538,7 +546,7 @@ impl RouteInfoManager {
         let registration_span = rocketmq_observability::trace::namesrv::broker_registration_span();
         let _registration_guard = registration_span.enter();
         let route_mutation = self.route_mutations.begin_mutation();
-        match self.apply_broker_registration(&route_mutation, &registration_span, registration, None)? {
+        match self.apply_broker_registration(&route_mutation, &registration_span, &mut registration, None, None)? {
             RegistrationOutcome::Refused(result) => Ok(result),
             RegistrationOutcome::Applied(mut applied) => {
                 self.publish_topic_route_snapshots(&route_mutation, std::mem::take(&mut applied.dirty_topics));
@@ -556,8 +564,9 @@ impl RouteInfoManager {
         &self,
         mutation: &RouteMutationGuard<'_>,
         registration_span: &tracing::Span,
-        registration: BrokerRegistration,
+        registration: &mut BrokerRegistration,
         presence: Option<&TopicQueuePresence>,
+        first_topics: Option<cooperative::FirstRegistrationTopics>,
     ) -> RouteResult<RegistrationOutcome> {
         let BrokerRegistration {
             cluster_name,
@@ -572,10 +581,12 @@ impl RouteInfoManager {
             filter_server_list,
             broker_session,
         } = registration;
+        let broker_id = *broker_id;
+        let enable_acting_master = *enable_acting_master;
         let broker_addr_info = Arc::new(BrokerAddrInfo::new(cluster_name.clone(), broker_addr.clone()));
         let broker_topic_config_changed = self.is_broker_topic_config_changed(
-            &cluster_name,
-            &broker_addr,
+            cluster_name,
+            broker_addr,
             topic_config_wrapper.topic_config_serialize_wrapper().data_version(),
         );
         let mut result = RegisterBrokerResult::default();
@@ -586,13 +597,13 @@ impl RouteInfoManager {
         // Step 1: Validate and update the broker address table before mutating cluster membership.
         // Still unpublished under the mutation gate.
         let update_result = self.update_broker_addr_table(
-            &cluster_name,
-            &broker_name,
+            cluster_name,
+            broker_name,
             broker_id,
-            &broker_addr,
+            broker_addr,
             zone_name.as_ref(),
             enable_acting_master,
-            &topic_config_wrapper,
+            topic_config_wrapper,
         )?;
 
         // Step 3: Check if broker registration should be rejected
@@ -632,7 +643,7 @@ impl RouteInfoManager {
         // sets dominates an unchanged registration of a broker with thousands of topics.
         let previous_filter_servers = self.filter_server_table.get(broker_addr_info.as_ref());
         let filter_servers_changed = match previous_filter_servers.as_ref() {
-            Some(previous) => previous != &filter_server_list,
+            Some(previous) => previous.as_slice() != filter_server_list.as_slice(),
             None => !filter_server_list.is_empty(),
         };
         let delta_enabled = self
@@ -640,18 +651,25 @@ impl RouteInfoManager {
             .name_server_config()
             .enable_registration_delta;
         let republish_all = !delta_enabled || broker_topology_changed || filter_servers_changed;
-        let mut all_broker_topics = HashSet::new();
-        if republish_all {
-            all_broker_topics = self.topic_set_of_broker_name(broker_name.as_str());
-            all_broker_topics.extend(
-                topic_config_wrapper
-                    .topic_config_serialize_wrapper()
-                    .topic_config_table()
-                    .keys()
-                    .cloned(),
+        let fingerprint = first_topics.as_ref().map(|topics| topics.fingerprint);
+        let mut dirty_topics = if republish_all {
+            let mut names = first_topics.map_or_else(
+                || {
+                    topic_config_wrapper
+                        .topic_config_serialize_wrapper()
+                        .topic_config_table()
+                        .keys()
+                        .cloned()
+                        .collect()
+                },
+                |prepared| prepared.names,
             );
-            all_broker_topics.extend(topic_config_wrapper.topic_queue_mapping_info_map().keys().cloned());
-        }
+            names.extend(self.topic_queue_table.topics_for_broker(broker_name));
+            names.extend(topic_config_wrapper.topic_queue_mapping_info_map().keys().cloned());
+            names
+        } else {
+            HashSet::new()
+        };
 
         // Step 4: Update topic queue configurations
         // Still unpublished under the mutation gate.
@@ -661,7 +679,7 @@ impl RouteInfoManager {
         // Determine if this is a prime slave (acting master candidate)
         let is_prime_slave = if !is_old_version_broker && !is_master {
             // Get current broker addresses to find minimum broker ID
-            if let Some(broker_data) = self.broker_addr_table.get(&broker_name) {
+            if let Some(broker_data) = self.broker_addr_table.get(broker_name) {
                 if let Some(&min_broker_id) = broker_data.broker_addrs().keys().min() {
                     broker_id == min_broker_id
                 } else {
@@ -674,16 +692,23 @@ impl RouteInfoManager {
             false
         };
 
-        let mut dirty_topics = HashSet::new();
         if is_master || is_prime_slave {
-            dirty_topics = self.update_topic_queue_table(
+            self.update_topic_queue_table(
                 &broker_name_arc,
-                &topic_config_wrapper,
-                register_first,
-                is_prime_slave,
-                broker_topic_config_changed,
-                presence,
-            )?;
+                topic_config_wrapper,
+                RegistrationQueueUpdate {
+                    full: register_first || broker_topic_config_changed,
+                    read_only: is_prime_slave
+                        && self
+                            .broker_addr_table
+                            .get(broker_name)
+                            .is_some_and(|broker| broker.enable_acting_master()),
+                    republish_all,
+                    presence,
+                    fingerprint,
+                },
+                &mut dirty_topics,
+            );
         }
 
         // Step 5: Register broker live status
@@ -693,7 +718,7 @@ impl RouteInfoManager {
             broker_name.clone(),
             broker_id,
             broker_addr.clone(),
-            timeout_millis,
+            *timeout_millis,
             topic_config_wrapper
                 .topic_config_serialize_wrapper()
                 .data_version()
@@ -714,12 +739,9 @@ impl RouteInfoManager {
             self.filter_server_table.remove(&broker_addr_info);
         } else {
             self.filter_server_table
-                .register(broker_addr_info.clone(), filter_server_list);
+                .register(broker_addr_info.clone(), std::mem::take(filter_server_list));
         }
 
-        if republish_all {
-            dirty_topics.extend(all_broker_topics);
-        }
         self.metrics.record_registration_delta(
             if dirty_topics.is_empty() { "no-op" } else { "changed" },
             dirty_topics.len(),
@@ -730,8 +752,8 @@ impl RouteInfoManager {
         // learns the master only while the master is live, so it never switches to an address
         // that has stopped heartbeating.
         if !is_master {
-            if let Some(master_addr) = self.get_master_address(&broker_name)? {
-                if let Some(master_live_info) = self.get_broker_live_info(&cluster_name, &master_addr) {
+            if let Some(master_addr) = self.get_master_address(broker_name)? {
+                if let Some(master_live_info) = self.get_broker_live_info(cluster_name, &master_addr) {
                     if let Some(ref ha_addr) = master_live_info.ha_server_addr {
                         result.ha_server_addr = ha_addr.clone();
                     }
@@ -741,12 +763,12 @@ impl RouteInfoManager {
         }
 
         let notice = if is_min_broker_id_changed {
-            self.broker_addr_table.get(&broker_name).and_then(|broker| {
+            self.broker_addr_table.get(broker_name).and_then(|broker| {
                 let ha_addr = self
                     .broker_live_table
                     .get(broker_addr_info.as_ref())
                     .and_then(|live| live.ha_server_addr.clone());
-                self.prepare_min_broker_id_notice(mutation, &broker_name, broker.broker_addrs(), None, ha_addr)
+                self.prepare_min_broker_id_notice(mutation, broker_name, broker.broker_addrs(), None, ha_addr)
             })
         } else {
             None
@@ -755,9 +777,9 @@ impl RouteInfoManager {
             result,
             dirty_topics,
             notices: notice.into_iter().collect(),
-            cluster_name,
-            broker_name,
-            broker_addr,
+            cluster_name: cluster_name.clone(),
+            broker_name: broker_name.clone(),
+            broker_addr: broker_addr.clone(),
             broker_id,
             register_first,
         }))
@@ -938,13 +960,9 @@ impl RouteInfoManager {
         &self,
         broker_name: &BrokerName,
         topic_config_wrapper: &TopicConfigAndMappingSerializeWrapper,
-        register_first: bool,
-        is_prime_slave: bool,
-        broker_topic_config_changed: bool,
-        presence: Option<&TopicQueuePresence>,
-    ) -> RouteResult<HashSet<TopicName>> {
-        use std::collections::HashSet;
-
+        update: RegistrationQueueUpdate<'_>,
+        dirty_topics: &mut HashSet<TopicName>,
+    ) {
         use rocketmq_model::common::constant::PermName;
 
         let topic_config_table = topic_config_wrapper
@@ -954,13 +972,10 @@ impl RouteInfoManager {
         // Read before any change, so a removal during or after this registration is never
         // mistaken for one the recorded topic set has already seen.
         let queue_removal_epoch = self.topic_queue_table.queue_removal_epoch();
-        let topic_set = presence.map_or_else(
-            || self.verified_topic_sets.fingerprint(topic_config_table.keys()),
-            TopicQueuePresence::topic_set,
-        );
-        let mut dirty_topics = HashSet::new();
-        let mut new_topic_count = 0usize;
-        let mut changed_topic_count = 0usize;
+        let topic_set = update
+            .fingerprint
+            .or_else(|| update.presence.map(TopicQueuePresence::topic_set))
+            .unwrap_or_else(|| self.verified_topic_sets.fingerprint(topic_config_table.keys()));
         let mut removed_topic_count = 0usize;
 
         // Delete topics that don't exist in tcTable from the current broker
@@ -972,10 +987,11 @@ impl RouteInfoManager {
             && topic_queue_mapping_info_map.is_empty()
         {
             let old_topic_set = self.topic_set_of_broker_name(broker_name.as_str());
-            let new_topic_set: HashSet<_> = topic_config_table.keys().cloned().collect();
-
             // Find topics to delete (in old but not in new)
-            for to_delete_topic in old_topic_set.difference(&new_topic_set) {
+            for to_delete_topic in old_topic_set
+                .iter()
+                .filter(|topic| !topic_config_table.contains_key(*topic))
+            {
                 if let Some(removed_qd) = self
                     .topic_queue_table
                     .remove_broker(to_delete_topic.as_ref(), broker_name.as_str())
@@ -1012,84 +1028,58 @@ impl RouteInfoManager {
         // this broker has no queue for it yet. The data version cannot change inside this loop.
         // For an unchanged registration, a presence check that no mutation has overtaken already
         // lists the topics without a queue, so the per-topic lookups are skipped.
-        let presence = presence.filter(|presence| {
-            !register_first && !broker_topic_config_changed && presence.is_current(&self.route_mutations)
-        });
-        let topics_to_update: Vec<_> = match presence {
-            Some(presence) => presence
-                .missing_topics()
-                .iter()
-                .filter_map(|topic| topic_config_table.get_key_value(topic))
-                .collect(),
-            None => topic_config_table
-                .iter()
-                .filter(|(topic_name, _)| {
-                    register_first
-                        || broker_topic_config_changed
-                        || self.topic_queue_table.get(topic_name, broker_name.as_str()).is_none()
-                })
-                .collect(),
-        };
-        for (topic_name, topic_config) in topics_to_update {
-            let topic_name_cheetah = topic_name.clone();
-            let mut topic_config = topic_config.clone();
-
-            // In Slave Acting Master mode, Namesrv regards the surviving Slave
-            // with the smallest brokerId as the "agent" Master, and modifies
-            // the brokerPermission to read-only
-            if is_prime_slave {
-                if let Some(broker_data) = self.broker_addr_table.get(broker_name) {
-                    if broker_data.enable_acting_master() {
-                        // Wipe write permission for prime slave
-                        topic_config.perm &= !PermName::PERM_WRITE;
-                    }
-                }
-            }
-
-            // Create QueueData from TopicConfig
-            let queue_data = QueueData::new(
-                broker_name.to_string().into(),
-                topic_config.read_queue_nums,
-                topic_config.write_queue_nums,
-                topic_config.perm,
-                topic_config.topic_sys_flag,
-            );
-
-            // Per-topic lines stay at debug: a broker can carry tens of thousands of topics and
-            // these run under the mutation gate. The summary below is logged at info.
-            let old_queue_data = self.topic_queue_table.get(topic_name, broker_name.as_str());
-            if let Some(ref existed_qd) = old_queue_data {
-                if existed_qd.as_ref() != &queue_data {
-                    changed_topic_count += 1;
-                    debug!(
-                        "topic changed, {} OLD: {:?} NEW: {:?}",
-                        topic_name, existed_qd, queue_data
-                    );
-                }
+        let queue = |(topic, config): (_, &rocketmq_model::topic::TopicConfig)| {
+            let perm = if update.read_only {
+                config.perm & !PermName::PERM_WRITE
             } else {
-                new_topic_count += 1;
-                debug!("new topic registered, {} {:?}", topic_name, &queue_data);
-            }
-
-            let queue_changed = old_queue_data.as_deref() != Some(&queue_data);
-            if queue_changed {
-                self.topic_queue_table
-                    .insert(topic_name_cheetah.clone(), broker_name.clone(), queue_data);
-                dirty_topics.insert(topic_name_cheetah.clone());
-            }
-
+                config.perm
+            };
             debug!(
                 "Topic queue updated: topic={}, broker={}, read={}, write={}, perm={}",
-                topic_name,
-                broker_name.as_str(),
-                topic_config.read_queue_nums,
-                topic_config.write_queue_nums,
-                topic_config.perm
+                topic, broker_name, config.read_queue_nums, config.write_queue_nums, perm
             );
-        }
+            (
+                topic,
+                QueueData::new(
+                    broker_name.clone(),
+                    config.read_queue_nums,
+                    config.write_queue_nums,
+                    perm,
+                    config.topic_sys_flag,
+                ),
+            )
+        };
+        let changed = |topic: &TopicName| {
+            if !update.republish_all {
+                dirty_topics.insert(topic.clone());
+            }
+        };
+        // The unlocked presence list must be validated under the gate. If overtaken, look
+        // up missing broker queues before taking the table's bulk write guard.
+        let changes = if update.full {
+            self.topic_queue_table
+                .upsert_broker_queues(broker_name, topic_config_table.iter().map(queue), changed)
+        } else if let Some(presence) = update
+            .presence
+            .filter(|presence| presence.is_current(&self.route_mutations))
+        {
+            let missing = presence
+                .missing_topics()
+                .iter()
+                .filter_map(|topic| topic_config_table.get_key_value(topic));
+            self.topic_queue_table
+                .upsert_broker_queues(broker_name, missing.map(queue), changed)
+        } else {
+            let missing: Vec<_> = topic_config_table
+                .iter()
+                .filter(|(topic, _)| !self.topic_queue_table.contains_queue(topic, broker_name))
+                .collect();
+            self.topic_queue_table
+                .upsert_broker_queues(broker_name, missing.into_iter().map(queue), changed)
+        };
 
         // Update topic queue mapping info if broker topic config changed or first registration
-        if broker_topic_config_changed || register_first {
+        if update.full {
             for (topic, mapping_info) in topic_queue_mapping_info_map {
                 let topic = topic.clone();
 
@@ -1117,13 +1107,12 @@ impl RouteInfoManager {
         self.verified_topic_sets
             .record(broker_name, topic_set, queue_removal_epoch);
 
-        if new_topic_count + changed_topic_count + removed_topic_count > 0 {
+        if changes.inserted + changes.updated + removed_topic_count > 0 {
             info!(
                 "Broker registration updated topic queues: broker={}, new={}, changed={}, removed={}",
-                broker_name, new_topic_count, changed_topic_count, removed_topic_count
+                broker_name, changes.inserted, changes.updated, removed_topic_count
             );
         }
-        Ok(dirty_topics)
     }
 
     /// Register broker live information (heartbeat tracking)
@@ -1136,7 +1125,7 @@ impl RouteInfoManager {
         broker_addr: CheetahString,
         timeout_millis: Option<u64>,
         data_version: DataVersion,
-        broker_session: BrokerSession,
+        broker_session: &BrokerSession,
         ha_server_addr: CheetahString,
     ) -> RouteResult<Option<Arc<BrokerLiveInfo>>> {
         let broker_addr_info = Arc::new(BrokerAddrInfo::new(cluster_name, broker_addr));
@@ -1166,7 +1155,7 @@ impl RouteInfoManager {
             broker_session.remote_addr,
             broker_session.channel_id.clone(),
         )
-        .with_session(broker_session)
+        .with_session(broker_session.clone())
         .with_broker_identity(broker_name, broker_id)
         .with_timeout(timeout)
         .with_ha_server(ha_server_addr);
@@ -2647,7 +2636,7 @@ mod tests {
             .await
             .expect("first registration should succeed");
 
-        let unchanged = master_registration(&cluster_name, &broker_name, wrapper());
+        let mut unchanged = master_registration(&cluster_name, &broker_name, wrapper());
         let presence = manager
             .topic_queue_presence(&unchanged)
             .await
@@ -2660,7 +2649,13 @@ mod tests {
         let outcome = {
             let route_mutation = manager.route_mutations.begin_mutation();
             manager
-                .apply_broker_registration(&route_mutation, &tracing::Span::none(), unchanged, Some(&presence))
+                .apply_broker_registration(
+                    &route_mutation,
+                    &tracing::Span::none(),
+                    &mut unchanged,
+                    Some(&presence),
+                    None,
+                )
                 .expect("unchanged registration should apply")
         };
         let RegistrationOutcome::Applied(applied) = outcome else {
