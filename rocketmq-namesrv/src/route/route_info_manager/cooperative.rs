@@ -20,13 +20,19 @@
 //!
 //! - Before it, an unchanged registration looks up which of its topics have no queue for the
 //!   broker, without the gate and yielding between chunks. The hold then touches only those
-//!   topics, unless a mutation completed in the meantime.
+//!   topics, unless a mutation completed in the meantime. A broker that sends the same topic set
+//!   again skips the lookups when no queue was removed since its last registration, see
+//!   [`VerifiedTopicSets`].
 //! - After it, the changed topics are republished a chunk per hold, yielding in between. Each
 //!   snapshot is rebuilt from the tables as they are when it is published, so a mutation that
 //!   runs between two chunks cannot leave a stale route behind.
 
 use std::collections::HashSet;
+use std::hash::BuildHasher;
+use std::hash::RandomState;
 
+use cheetah_string::CheetahString;
+use dashmap::DashMap;
 use rocketmq_model::common::mix_all;
 use rocketmq_protocol::protocol::namesrv::RegisterBrokerResult;
 use tracing::Instrument;
@@ -42,6 +48,9 @@ use crate::route::types::TopicName;
 /// Topics looked up per turn of the presence check, about half a millisecond of lookups.
 const PRESENCE_CHECK_CHUNK: usize = 1024;
 
+/// Topic names hashed per turn of the fingerprint, a few hundred microseconds of hashing.
+const FINGERPRINT_CHUNK: usize = 16 * 1024;
+
 /// Topics republished per hold of the mutation gate, about half a millisecond of rebuilds.
 pub(super) const ROUTE_PUBLISH_CHUNK: usize = 128;
 
@@ -50,6 +59,7 @@ pub(super) const ROUTE_PUBLISH_CHUNK: usize = 128;
 pub(super) struct TopicQueuePresence {
     epoch: u64,
     missing_topics: Vec<TopicName>,
+    topic_set: TopicSetFingerprint,
 }
 
 impl TopicQueuePresence {
@@ -60,6 +70,113 @@ impl TopicQueuePresence {
 
     pub(super) fn missing_topics(&self) -> &[TopicName] {
         &self.missing_topics
+    }
+
+    /// The fingerprint of the registration's topic names, whether or not the lookup is current.
+    pub(super) fn topic_set(&self) -> TopicSetFingerprint {
+        self.topic_set
+    }
+}
+
+/// An order-independent fingerprint of a set of topic names: the count and two wrapping sums
+/// over a per-process keyed hash of each name.
+///
+/// Different sets share a fingerprint only by a hash collision, which a broker cannot aim for
+/// because it does not know the key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TopicSetFingerprint {
+    count: usize,
+    sum: u64,
+    mixed_sum: u64,
+}
+
+impl TopicSetFingerprint {
+    fn add(&mut self, hash: u64) {
+        self.count += 1;
+        self.sum = self.sum.wrapping_add(hash);
+        // A non-linear mix, so sets whose hashes add up the same still differ here.
+        let mut mixed = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        self.mixed_sum = self.mixed_sum.wrapping_add(mixed ^ (mixed >> 31));
+    }
+}
+
+/// For each broker name, the topic set of the last registration after which every topic of that
+/// set had a queue for the broker, and the topic table's queue removal epoch read before that
+/// registration changed the table.
+///
+/// Queues are only taken away by removals, which raise the epoch. So while the epoch is
+/// unchanged, a registration with the same topic set has a queue for every topic and needs no
+/// lookups. Any removal, of any broker's queue, makes the next registration look again.
+pub(super) struct VerifiedTopicSets {
+    hasher: RandomState,
+    by_broker: DashMap<CheetahString, VerifiedTopicSet>,
+}
+
+#[derive(Clone, Copy)]
+struct VerifiedTopicSet {
+    topic_set: TopicSetFingerprint,
+    queue_removal_epoch: u64,
+}
+
+impl VerifiedTopicSets {
+    pub(super) fn new() -> Self {
+        Self {
+            hasher: RandomState::new(),
+            by_broker: DashMap::new(),
+        }
+    }
+
+    /// Fingerprints `topics` without yielding; for callers that hold the mutation gate anyway.
+    pub(super) fn fingerprint<'a>(&self, topics: impl IntoIterator<Item = &'a TopicName>) -> TopicSetFingerprint {
+        let mut fingerprint = TopicSetFingerprint::default();
+        for topic in topics {
+            fingerprint.add(self.hasher.hash_one(topic.as_str()));
+        }
+        fingerprint
+    }
+
+    async fn fingerprint_yielding<'a>(&self, topics: impl IntoIterator<Item = &'a TopicName>) -> TopicSetFingerprint {
+        let mut fingerprint = TopicSetFingerprint::default();
+        for (hashed, topic) in topics.into_iter().enumerate() {
+            if hashed > 0 && hashed % FINGERPRINT_CHUNK == 0 {
+                tokio::task::yield_now().await;
+            }
+            fingerprint.add(self.hasher.hash_one(topic.as_str()));
+        }
+        fingerprint
+    }
+
+    pub(super) fn is_verified(
+        &self,
+        broker_name: &str,
+        topic_set: TopicSetFingerprint,
+        queue_removal_epoch: u64,
+    ) -> bool {
+        self.by_broker.get(broker_name).is_some_and(|verified| {
+            verified.topic_set == topic_set && verified.queue_removal_epoch == queue_removal_epoch
+        })
+    }
+
+    /// Records that every topic of `topic_set` has a queue for `broker_name`, with no removal
+    /// after the topic table's removal epoch was `queue_removal_epoch`. Call it under the
+    /// mutation gate, after the registration's table changes.
+    pub(super) fn record(&self, broker_name: &CheetahString, topic_set: TopicSetFingerprint, queue_removal_epoch: u64) {
+        let verified = VerifiedTopicSet {
+            topic_set,
+            queue_removal_epoch,
+        };
+        match self.by_broker.get_mut(broker_name.as_str()) {
+            Some(mut entry) => *entry = verified,
+            None => {
+                self.by_broker.insert(broker_name.clone(), verified);
+            }
+        }
+    }
+
+    /// Drops the entry of a broker name that left the broker table.
+    pub(super) fn forget(&self, broker_name: &str) {
+        self.by_broker.remove(broker_name);
     }
 }
 
@@ -125,7 +242,22 @@ impl RouteInfoManager {
             return None;
         }
         let epoch = self.route_mutations.mutation_epoch();
+        let queue_removal_epoch = self.topic_queue_table.queue_removal_epoch();
         let broker_name = registration.broker_name.as_str();
+        let topic_set = self
+            .verified_topic_sets
+            .fingerprint_yielding(topic_config.topic_config_table().keys())
+            .await;
+        if self
+            .verified_topic_sets
+            .is_verified(broker_name, topic_set, queue_removal_epoch)
+        {
+            return Some(TopicQueuePresence {
+                epoch,
+                missing_topics: Vec::new(),
+                topic_set,
+            });
+        }
         let mut missing_topics = Vec::new();
         for (checked, topic) in topic_config.topic_config_table().keys().enumerate() {
             if checked > 0 && checked % PRESENCE_CHECK_CHUNK == 0 {
@@ -135,7 +267,11 @@ impl RouteInfoManager {
                 missing_topics.push(topic.clone());
             }
         }
-        Some(TopicQueuePresence { epoch, missing_topics })
+        Some(TopicQueuePresence {
+            epoch,
+            missing_topics,
+            topic_set,
+        })
     }
 
     /// Republishes `topics`, one chunk per hold of the mutation gate.
