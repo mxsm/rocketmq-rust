@@ -5219,7 +5219,10 @@ mod tests {
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::TopicNotExist);
         assert_eq!(
             response.remark().map(CheetahString::as_str),
-            Some("Topic route was not found")
+            Some(concat!(
+                "No topic route info in name server for the topic: missing-factory-topic\n",
+                "See https://rocketmq.apache.org/docs/bestPractice/06FAQ for further details."
+            ))
         );
         assert_eq!(response.version(), 660);
         assert_eq!(
