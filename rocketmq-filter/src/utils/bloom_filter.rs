@@ -202,9 +202,10 @@ impl BloomFilter {
         Ok(true)
     }
 
-    /// Check if positions would result in a false positive.
+    /// Returns whether all supplied bit positions are set. An empty slice returns `Ok(true)`.
     ///
-    /// Returns true if all positions are already occupied.
+    /// For a key known to be absent, `Ok(true)` indicates a false positive.
+    /// A previously inserted key can produce the same result.
     pub fn check_false_hit(&self, bit_positions: &[i32], bits: &BitsArray) -> Result<bool> {
         for &pos in bit_positions {
             if !bits.get_bit(pos as usize)? {
