@@ -118,9 +118,10 @@ pub struct ControllerConfig {
     /// Default: 1GB (1024 * 1024 * 1024)
     pub mapped_file_size: usize,
 
-    /// Controller storage path
+    /// Fallback directory for persistent OpenRaft storage. Defaults to an empty string.
     ///
-    /// Default: empty string (will be set based on rocketmq_home)
+    /// OpenRaft uses `storage_path` when it is set, then `controller_store_path`.
+    /// If both are empty, it uses `controller/node-<node_id>` under `rocketmq_home`.
     pub controller_store_path: String,
 
     /// Max retry count for electing master when failed because of network or system error
