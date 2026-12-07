@@ -198,3 +198,75 @@ async fn cancelling_route_publication_cannot_supersede_a_recovered_master() {
         assert!(route.broker_datas[0].broker_addrs().contains_key(&0));
     }
 }
+
+#[tokio::test]
+async fn cancelling_an_explicit_batch_releases_the_mutation_gate_and_turn_before_logging() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use futures::FutureExt;
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
+    // Block the first removal log until another thread obtains both forms of route access.
+    struct BlockingLog {
+        channels: parking_lot::Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<bool>)>>,
+        available: Arc<OnceLock<bool>>,
+    }
+    impl Subscriber for BlockingLog {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event()
+                && *metadata.level() == tracing::Level::INFO
+                && metadata.target().ends_with("::route_info_manager")
+        }
+
+        fn event(&self, _: &Event<'_>) {
+            if let Some((start, result)) = self.channels.lock().take() {
+                start.send(()).unwrap();
+                self.available
+                    .set(result.recv_timeout(Duration::from_secs(5)).unwrap_or(false))
+                    .unwrap();
+            }
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    let (_bootstrap, manager) = test_route_manager();
+    let a = register(&manager, "a", 10911, 0, 1).await;
+    let b = register(&manager, "b", 10912, 0, 1).await;
+    let mut batch = Box::pin(manager.un_register_broker_requests_cooperatively(vec![
+        BrokerUnregistrationRequest::explicit(a.header),
+        BrokerUnregistrationRequest::explicit(b.header),
+    ]));
+    assert!(futures::poll!(&mut batch).is_pending());
+    assert!(!manager.broker_addr_table.contains("a"));
+    assert!(manager.broker_addr_table.contains("b"));
+
+    let (start, sink_entered) = mpsc::channel();
+    let (reply, result) = mpsc::channel();
+    let reader = Arc::clone(&manager);
+    let worker = std::thread::spawn(move || {
+        sink_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        reader.get_all_cluster_info();
+        let turn = reader.mutation_request_turn().now_or_never().flatten();
+        let _ = reply.send(turn.is_some());
+    });
+    let available = Arc::new(OnceLock::new());
+    tracing::subscriber::with_default(
+        BlockingLog {
+            channels: parking_lot::Mutex::new(Some((start, result))),
+            available: Arc::clone(&available),
+        },
+        || drop(batch),
+    );
+    worker.join().unwrap();
+    assert_eq!(available.get(), Some(&true));
+    assert!(!manager.broker_addr_table.contains("b"));
+}

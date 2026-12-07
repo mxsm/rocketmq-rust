@@ -221,9 +221,9 @@ impl RouteInfoManager {
 
     /// Removes each broker atomically, publishing shared topics once per batch when possible.
     pub(crate) async fn un_register_broker_requests_cooperatively(&self, requests: Vec<BrokerUnregistrationRequest>) {
-        let mut turn = self.mutation_request_turn().await;
+        let turn = self.mutation_request_turn().await;
         let retain_turn = requests.iter().any(|request| request.expected_generation.is_none());
-        let mut pending = PendingUnregistrations::new(self, requests);
+        let mut pending = PendingUnregistrations::new(self, requests, turn);
         while let Some(group) = pending.groups.next() {
             pending.apply(group);
             if !pending.notices.is_empty() {
@@ -235,14 +235,13 @@ impl RouteInfoManager {
                     // behind it so it cannot remove a newly registered broker.
                     tokio::task::yield_now().await;
                 } else {
-                    drop(turn.take());
+                    drop(pending.turn.take());
                     tokio::task::yield_now().await;
-                    turn = self.mutation_request_turn().await;
+                    pending.turn = self.mutation_request_turn().await;
                 }
             }
         }
         pending.take_publication().publish().await;
-        drop(turn);
     }
 
     /// Finds the topics of an unchanged registration that have no queue for the broker.
@@ -306,6 +305,7 @@ impl RouteInfoManager {
 /// Owns the accepted work across yields, including source changes awaiting route publication.
 struct PendingUnregistrations<'a> {
     manager: &'a RouteInfoManager,
+    turn: Option<tokio::sync::SemaphorePermit<'a>>,
     groups: std::vec::IntoIter<Vec<BrokerUnregistrationRequest>>,
     affected_topics: HashSet<TopicName>,
     notices: Vec<MinBrokerIdNotice>,
@@ -313,7 +313,11 @@ struct PendingUnregistrations<'a> {
 }
 
 impl<'a> PendingUnregistrations<'a> {
-    fn new(manager: &'a RouteInfoManager, requests: Vec<BrokerUnregistrationRequest>) -> Self {
+    fn new(
+        manager: &'a RouteInfoManager,
+        requests: Vec<BrokerUnregistrationRequest>,
+        turn: Option<tokio::sync::SemaphorePermit<'a>>,
+    ) -> Self {
         let mut groups = Vec::<Vec<BrokerUnregistrationRequest>>::new();
         let mut by_name = HashMap::new();
         for request in deduplicate_unregistrations(requests) {
@@ -325,6 +329,7 @@ impl<'a> PendingUnregistrations<'a> {
         }
         Self {
             manager,
+            turn,
             groups: groups.into_iter(),
             affected_topics: HashSet::new(),
             notices: Vec::new(),
@@ -363,6 +368,7 @@ impl Drop for PendingUnregistrations<'_> {
             self.apply(group);
         }
         drop(self.take_publication());
+        drop(self.turn.take());
         log_unregistrations(std::mem::take(&mut self.removals));
     }
 }
