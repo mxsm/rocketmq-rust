@@ -176,14 +176,13 @@ pub struct TransportClient<PR = DefaultRequestProcessor> {
     /// Shared across all connections to avoid duplication
     tokio_client_config: Arc<TransportClientConfig>,
 
-    /// Persistent endpoint-session registry: `addr -> Client`.
+    /// Tracks cached sessions and in-progress connection attempts by endpoint
+    /// identity and scope. A direct broker session and a NameServer session can
+    /// use the same address.
     ///
-    /// **Lock-Free Design**: Uses `DashMap` for concurrent access without Mutex
-    /// - Read operations (get): Zero-lock overhead
-    /// - Write operations (insert/remove): Fine-grained per-shard locking
-    /// - Concurrency: Scales linearly with CPU cores (typically 16-64 shards)
-    ///
-    /// Invariant: Only contains healthy connections (unhealthy removed on error)
+    /// Session lookup checks connection health before reusing a cached session.
+    /// For NameServer lookups, the cached lease must also match the requested
+    /// generation.
     connection_registry: Arc<ConnectionRegistry<PR>>,
     connect_attempts: Arc<AtomicU64>,
     namesrv_draining_count: Arc<AtomicUsize>,
