@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(broker):** Use the next mapping segment to translate static topic pull retry offsets so consumers advance past the previous segment ([#13766](https://github.com/mxsm/rocketmq-rust/issues/13766)).
 - **docs(model):** Make the SIMD JSON round-trip example runnable and show the mutable byte buffer required for in-place parsing ([#13773](https://github.com/mxsm/rocketmq-rust/issues/13773)).
 - **docs(store):** Clarify that the HA replica acknowledgement count includes the local leader ([#13796](https://github.com/mxsm/rocketmq-rust/issues/13796)).
+- **docs(client):** Clarify when the LitePull per-queue cache size threshold delays a pull ([#13869](https://github.com/mxsm/rocketmq-rust/issues/13869)).
 - **docs(transport):** Clarify deadline reuse and broker-name selection in queue-aware RPCs ([#13799](https://github.com/mxsm/rocketmq-rust/issues/13799)).
 
 - **fix(proxy):** The cluster and local Proxy now acknowledge a message after forwarding it to the dead-letter queue, as the Java Proxy does, and the gRPC service stops renewing its receipt. Before, the Broker revived the message after every invisible time and it was forwarded again, adding one more dead-letter copy each time. A failed acknowledgement is logged and does not fail the forward ([#13648](https://github.com/mxsm/rocketmq-rust/issues/13648)).
