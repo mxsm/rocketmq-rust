@@ -82,9 +82,11 @@ impl fmt::Display for StorageEngineType {
 #[serde(default, rename_all = "camelCase")]
 pub struct ControllerConfig {
     // --- shared Controller fields (existing) ---
-    /// RocketMQ home directory
+    /// RocketMQ home directory.
     ///
-    /// Defaults to ROCKETMQ_HOME environment variable or current directory
+    /// The default uses `ROCKETMQ_HOME`, then the `rocketmq.home.dir` environment
+    /// variable, then the current working directory. If obtaining the working
+    /// directory or converting its path to Unicode fails, the fallback is `.`.
     pub rocketmq_home: String,
 
     /// Configuration file storage path
