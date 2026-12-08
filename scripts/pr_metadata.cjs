@@ -14,30 +14,43 @@
 
 const reviewLabels = ['ready to review', 'waiting-review'];
 
+function parseTimestamp(value) {
+  const millis = Date.parse(value);
+  if (!Number.isFinite(millis)) throw new Error(`Invalid GitHub timestamp: ${value}`);
+  return millis;
+}
+
 async function findChanges(github, context) {
   const repo = context.repo;
   const { data: run } = await github.rest.actions.getWorkflowRun({ ...repo, run_id: context.runId });
+  const until = parseTimestamp(run.created_at);
   const workflow = { ...repo, workflow_id: run.workflow_id };
   // Only executions of the default branch handler may advance the scan.
   const successes = await Promise.all(['schedule', 'workflow_run'].map(async event => {
     const { data } = await github.rest.actions.listWorkflowRuns({
       ...workflow, event, branch: run.head_branch, status: 'success', per_page: 1,
     });
-    return data.workflow_runs[0]?.created_at;
+    return data.workflow_runs[0];
   }));
-  let since = successes.filter(Boolean).sort().at(-1);
-  if (!since) {
+  const checkpoints = successes.filter(Boolean).map(previous => parseTimestamp(previous.created_at));
+  let since;
+  if (checkpoints.length) {
+    since = Math.max(...checkpoints);
+  } else {
     const { data } = await github.rest.actions.getWorkflow(workflow);
-    since = data.created_at;
+    since = parseTimestamp(data.created_at);
   }
 
-  if (since > run.created_at) return { opened: [], closed: [] };
+  if (since > until) return { opened: [], closed: [] };
   const opened = new Set();
   const closed = new Set();
-  const inWindow = date => date && date >= since && date <= run.created_at;
+  const inWindow = value => {
+    const time = parseTimestamp(value);
+    return time >= since && time <= until;
+  };
   // The issues endpoint includes PRs. Its exclusive updated-since filter bounds
   // the scan, while creation order stays stable when a PR is edited mid-scan.
-  const updatedSince = new Date(Date.parse(since) - 1000).toISOString().replace('.000Z', 'Z');
+  const updatedSince = new Date(since - 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
   const pages = github.paginate.iterator(github.rest.issues.listForRepo, {
     ...repo, state: 'all', since: updatedSince, sort: 'created', direction: 'asc', per_page: 100,
   });
@@ -45,7 +58,7 @@ async function findChanges(github, context) {
     for (const item of items) {
       if (!item.pull_request) continue;
       if (inWindow(item.created_at)) opened.add(item.number);
-      if (inWindow(item.closed_at)) closed.add(item.number);
+      if (item.closed_at != null && inWindow(item.closed_at)) closed.add(item.number);
     }
   }
   return { opened: [...opened], closed: [...closed] };

@@ -33,16 +33,17 @@ function forkPR(overrides = {}) {
   };
 }
 
-function api(pr) {
+function api(pr, workflowCreatedAt = origin) {
   const comments = [];
   const writes = [];
+  const queriedSince = [];
   const runs = { now: firstScan, schedule: [], workflow_run: [] };
   const pages = [[pr]];
   const issues = { 12: { labels: [{ name: 'cli' }, { name: 'good first issue' }, { name: 'help wanted' }] } };
   const rest = {
     actions: {
       getWorkflowRun: async () => ({ data: { workflow_id: 15, created_at: runs.now, head_branch: 'main' } }),
-      getWorkflow: async () => ({ data: { created_at: origin } }),
+      getWorkflow: async () => ({ data: { created_at: workflowCreatedAt } }),
       listWorkflowRuns: async ({ event, branch, status }) => {
         assert.equal(branch, 'main');
         assert.equal(status, 'success');
@@ -87,13 +88,11 @@ function api(pr) {
   };
   paginate.iterator = async function* (method, params) {
     assert.equal(method, rest.issues.listForRepo);
-    const previous = [...runs.schedule, ...runs.workflow_run].map(run => run.created_at);
-    const since = previous.sort().at(-1) || origin;
-    assert.equal(Date.parse(params.since), Date.parse(since) - 1000);
+    queriedSince.push(params.since);
     assert.deepEqual(params, { ...repo, state: 'all', sort: 'created', direction: 'asc', per_page: 100, since: params.since });
     for (const data of pages) yield { data };
   };
-  return { rest, paginate, runs, pages, comments, writes, issues };
+  return { rest, paginate, runs, pages, comments, writes, issues, queriedSince };
 }
 
 async function scan(client) {
@@ -160,6 +159,42 @@ test('a delayed scan still discovers a closure from a previous day', async () =>
   client.runs.schedule = [{ created_at: firstScan }];
   client.runs.now = '2026-01-03T00:00:00Z';
   assert.deepEqual(await findChanges(client, context), { opened: [], closed: [7] });
+});
+
+test('an offset workflow creation time covers the first scan and the next checkpoint', async () => {
+  const pr = forkPR({
+    state: 'closed', created_at: '2026-12-08T15:16:00Z', closed_at: '2026-12-08T10:21:00-05:00',
+  });
+  const client = api(pr, '2026-12-08T23:15:00.000+08:00');
+  client.runs.now = '2026-12-08T15:22:00Z';
+  assert.deepEqual(await scan(client), { opened: [7], closed: [7] });
+  assert.equal(client.comments.length, 1);
+  assert.deepEqual(pr.labels.map(l => l.name).sort(), ['approved', 'cli']);
+
+  client.runs.schedule = [{ created_at: client.runs.now }];
+  client.runs.now = '2026-12-08T15:37:00Z';
+  client.pages[0].push(forkPR({ number: 8, created_at: '2026-12-09T00:26:00+09:00' }));
+  assert.deepEqual(await findChanges(client, context), { opened: [8], closed: [] });
+  assert.deepEqual(client.queriedSince, ['2026-12-08T15:14:59Z', '2026-12-08T15:21:59Z']);
+});
+
+test('mixed-offset wakeups select the latest instant and keep both fractional window edges inclusive', async () => {
+  const client = api(forkPR({
+    created_at: '2026-12-08T15:22:00.499Z', closed_at: '2026-12-08T16:23:00.250+01:00',
+  }));
+  client.runs.schedule = [{ created_at: '2026-12-08T23:15:00.500+08:00' }];
+  client.runs.workflow_run = [{ created_at: '2026-12-08T10:22:00.500-05:00' }];
+  client.runs.now = '2026-12-09T00:23:00.250+09:00';
+  client.pages[0].push(forkPR({
+    number: 8, created_at: '2026-12-08T09:22:00.500-06:00', closed_at: '2026-12-08T15:23:00.251Z',
+  }));
+  assert.deepEqual(await findChanges(client, context), { opened: [8], closed: [7] });
+  assert.deepEqual(client.queriedSince, ['2026-12-08T15:21:59Z']);
+});
+
+test('an unreadable timestamp fails the scan so that its checkpoint cannot advance', async () => {
+  const client = api(forkPR({ closed_at: 'invalid' }));
+  await assert.rejects(findChanges(client, context), /Invalid GitHub timestamp/);
 });
 
 test('a change in the checkpoint second is included and an older run cannot replay later work', async () => {
