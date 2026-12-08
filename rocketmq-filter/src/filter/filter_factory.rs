@@ -193,8 +193,13 @@ impl FilterFactory {
     ///
     /// # Performance
     ///
-    /// This operation is lock-free for reads and performs an atomic reference
-    /// count increment on the returned `Arc`.
+    /// `FILTER_REGISTRY` is a `DashMap`, so this takes a read lock on the one
+    /// shard holding the key for the duration of the lookup: the `Arc` is
+    /// cloned while the shard guard is still held, and the guard is dropped
+    /// when the closure ends. Writers to other shards proceed in parallel,
+    /// and the returned `Arc` is usable after the guard is gone, so callers
+    /// never observe the lock — only a concurrent `register`/`unregister`
+    /// hitting the same shard waits for it.
     pub fn get(&self, filter_type: &str) -> Option<Arc<dyn Filter>> {
         FILTER_REGISTRY.get(filter_type).map(|entry| Arc::clone(&*entry))
     }
