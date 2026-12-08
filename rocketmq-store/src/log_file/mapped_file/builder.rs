@@ -243,32 +243,10 @@ impl MappedFileBuilder {
         self
     }
 
-    /// Enables file warmup on creation.
+    /// Sets the requested eager warmup flag.
     ///
-    /// Warmup touches all pages in the mapped file to pre-fault them into
-    /// physical memory. This eliminates page faults during operation at the
-    /// cost of longer initialization time.
-    ///
-    /// # Performance Impact
-    ///
-    /// - Initialization time: +100-500 ms per GB (depends on I/O speed)
-    /// - First-access latency: Eliminated
-    /// - Total runtime: Usually faster for files accessed sequentially
-    ///
-    /// # Arguments
-    ///
-    /// * `enabled` - Whether to warmup the file
-    ///
-    /// # Returns
-    ///
-    /// Self for method chaining
-    ///
-    /// # Examples
-    ///
-    /// ```rust,ignore
-    /// let builder = MappedFileBuilder::new("data/file")
-    ///     .warmup(true);
-    /// ```
+    /// The default is `false`. Calling [`Self::build`] with this flag set to `true`
+    /// returns a configuration error before opening or creating the file.
     pub fn warmup(mut self, enabled: bool) -> Self {
         self.warmup = enabled;
         self
