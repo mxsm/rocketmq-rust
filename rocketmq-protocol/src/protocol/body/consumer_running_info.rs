@@ -310,30 +310,35 @@ impl ConsumerRunningInfo {
         cri_table: BTreeMap<String /* clientId */, ConsumerRunningInfo>,
         now_millis: u64,
     ) -> Result<()> {
-        let first = cri_table.first_key_value().ok_or_else(|| {
+        let mut clients = cri_table.into_values();
+        let first = clients.next().ok_or_else(|| {
             crate::error::response_failure("analyze_subscription", "consumer running info table is empty")
         })?;
-        let prev = first.1;
 
-        let push = matches!(prev.consume_type, ConsumeType::ConsumePassively);
-
-        let start_for_a_while = (now_millis - prev.prop_consumer_start_timestamp) > (1000 * 60 * 2);
+        let push = matches!(first.consume_type, ConsumeType::ConsumePassively);
+        let start_for_a_while = (now_millis - first.prop_consumer_start_timestamp) > (1000 * 60 * 2);
 
         if push && start_for_a_while {
-            let mut prev = prev.clone();
-            for v in cri_table.values() {
-                if v.subscription_set != prev.subscription_set {
-                    // Different subscription in the same group of consumer
-                    return Err(crate::error::response_failure(
-                        "analyze_subscription",
-                        "different subscription in the same consumer group",
-                    ));
-                }
-
-                prev = v.clone();
+            let expected = first.subscriptions_without_version();
+            if clients.any(|client| client.subscriptions_without_version() != expected) {
+                return Err(crate::error::response_failure(
+                    "analyze_subscription",
+                    "different subscription in the same consumer group",
+                ));
             }
         }
         Ok(())
+    }
+
+    fn subscriptions_without_version(self) -> BTreeSet<SubscriptionData> {
+        self.subscription_set
+            .into_iter()
+            .map(|mut subscription| {
+                // Each client timestamps its own subscription, even when the filters match.
+                subscription.sub_version = 0;
+                subscription
+            })
+            .collect()
     }
 
     pub fn analyze_process_queue_at(client_id: String, info: ConsumerRunningInfo, now_millis: u64) -> Result<String> {
@@ -378,6 +383,33 @@ impl ConsumerRunningInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_analysis_ignores_client_versions_but_detects_filter_changes() {
+        let client = |version, selector: &str, expression_type: &str| {
+            let mut info = ConsumerRunningInfo::new();
+            info.subscription_set.insert(SubscriptionData {
+                topic: "orders".into(),
+                sub_string: selector.into(),
+                expression_type: expression_type.into(),
+                sub_version: version,
+                ..Default::default()
+            });
+            info
+        };
+        for (selector, expression_type, consistent) in
+            [("blue", "TAG", true), ("red", "TAG", false), ("blue", "SQL92", false)]
+        {
+            let clients = BTreeMap::from([
+                ("client-a".to_owned(), client(100, "blue", "TAG")),
+                ("client-b".to_owned(), client(200, selector, expression_type)),
+            ]);
+            assert_eq!(
+                ConsumerRunningInfo::analyze_subscription_at(clients, 120_001).is_ok(),
+                consistent
+            );
+        }
+    }
 
     #[test]
     fn analyze_subscription_empty_table_uses_response_process_error() {
