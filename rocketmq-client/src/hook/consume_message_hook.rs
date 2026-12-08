@@ -27,9 +27,8 @@ pub type ConsumeMessageHookArc = Arc<dyn ConsumeMessageHook>;
 ///
 /// # Examples
 ///
-/// ```ignore
-/// use rocketmq_client::ConsumeMessageContext;
-/// use rocketmq_client::ConsumeMessageHook;
+/// ```
+/// use rocketmq_client_rust::{ConsumeMessageContext, ConsumeMessageHook};
 ///
 /// struct LoggingHook;
 ///
@@ -38,15 +37,21 @@ pub type ConsumeMessageHookArc = Arc<dyn ConsumeMessageHook>;
 ///         "LoggingHook"
 ///     }
 ///
-///     fn consume_message_before(&self, context: &ConsumeMessageContext) {
+///     fn consume_message_before(&self, context: &mut ConsumeMessageContext<'_>) {
 ///         println!("Before consuming {} messages from {}",
 ///                  context.msg_list.len(), context.consumer_group);
 ///     }
 ///
-///     fn consume_message_after(&self, context: &ConsumeMessageContext) {
+///     fn consume_message_after(&self, context: &mut ConsumeMessageContext<'_>) {
 ///         println!("After consuming, success: {}", context.success);
 ///     }
 /// }
+///
+/// let hook = LoggingHook;
+/// let mut context = ConsumeMessageContext::new("example-group".into(), &[]);
+/// hook.consume_message_before(&mut context);
+/// context.success = true;
+/// hook.consume_message_after(&mut context);
 /// ```
 pub trait ConsumeMessageHook: Send + Sync {
     /// Returns the unique name of this hook.
