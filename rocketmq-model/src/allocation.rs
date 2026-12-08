@@ -127,12 +127,7 @@ impl AllocateMessageQueueStrategy for AllocateMessageQueueAveragelyByCircle {
         let Some(index) = validated_consumer_index(consumer_group, current_cid, mq_all, cid_all)? else {
             return Ok(Vec::new());
         };
-        Ok(mq_all
-            .iter()
-            .enumerate()
-            .filter(|(queue_index, _)| queue_index % cid_all.len() == index)
-            .map(|(_, queue)| queue.clone())
-            .collect())
+        Ok(mq_all.iter().skip(index).step_by(cid_all.len()).cloned().collect())
     }
 
     fn get_name(&self) -> &'static str {
