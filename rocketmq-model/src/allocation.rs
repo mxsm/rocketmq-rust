@@ -191,7 +191,6 @@ impl AllocateMessageQueueStrategy for AllocateMessageQueueByMachineRoom {
                     !broker.is_empty() && !broker.contains('@') && self.consumer_idcs.contains(room)
                 })
             })
-            .cloned()
             .collect();
         let per_consumer = queues.len() / cid_all.len();
         let remainder = queues.len() % cid_all.len();
@@ -199,11 +198,12 @@ impl AllocateMessageQueueStrategy for AllocateMessageQueueByMachineRoom {
             .iter()
             .skip(per_consumer * index)
             .take(per_consumer)
+            .copied()
             .cloned()
             .collect();
         if remainder > index {
             let extra = index + per_consumer * cid_all.len();
-            if let Some(queue) = queues.get(extra) {
+            if let Some(&queue) = queues.get(extra) {
                 result.push(queue.clone());
             }
         }
