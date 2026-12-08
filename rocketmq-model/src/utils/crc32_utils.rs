@@ -147,26 +147,18 @@ pub fn crc32_bytes_offset(array: &[u8], offset: usize, length: usize) -> u32 {
     crc32_range(array, offset, length)
 }
 
-/// Calculate CRC32 checksum for a byte buffer (`Vec<u8>`).
+/// Computes the Java-compatible CRC-32 checksum of a borrowed byte slice (`&[u8]`).
 ///
-/// Equivalent to Java's `crc32(ByteBuffer byteBuffer)`
-///
-/// # Arguments
-///
-/// * `byte_buffer` - Reference to `Vec<u8>`
-///
-/// # Returns
-///
-/// CRC32 checksum as u32 (masked with 0x7FFFFFFF)
+/// Pass a subslice to checksum part of a buffer. The result is masked with
+/// `0x7FFF_FFFF`. An empty slice returns zero.
 ///
 /// # Examples
 ///
 /// ```
 /// use rocketmq_model::utils::crc32_utils::crc32_bytebuffer;
 ///
-/// let buffer = vec![1, 2, 3, 4, 5];
-/// let checksum = crc32_bytebuffer(&buffer);
-/// assert!(checksum > 0);
+/// let frame = b"_123456789_";
+/// assert_eq!(crc32_bytebuffer(&frame[1..10]), 0x4BF4_3926);
 /// ```
 #[inline]
 pub fn crc32_bytebuffer(byte_buffer: &[u8]) -> u32 {
