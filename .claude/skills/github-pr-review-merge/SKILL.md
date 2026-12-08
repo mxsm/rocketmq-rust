@@ -1,11 +1,11 @@
 ---
 name: github-pr-review-merge
-description: Review RocketMQ Rust pull requests against their linked issues, apply the CI policy for the reviewed changes, approve and merge when authorized, and prepare maintainer-owned Dependabot replacements.
+description: Review RocketMQ Rust pull requests against linked issues, request changes for blocking findings, apply the CI policy before approval and merge, and prepare maintainer-owned Dependabot replacements.
 ---
 
 # Review and merge a pull request
 
-Use the repository and PR identified by the user. For a review-only request, report findings in the conversation. A request to “approve and merge if it looks good” or to run the full workflow on a specific PR authorizes the necessary PR title edit, approval, and merge. Honor any narrower request.
+Use the repository and PRs identified by the user. For a review-only request, report findings in the conversation unless the user asks to submit a GitHub review. A request to approve and merge if the review is clear authorizes a GitHub request for changes when there are blocking findings. For an eligible PR, it authorizes the necessary title correction, approval, and merge. Honor narrower requests.
 
 ## Submit a Dependabot update from a maintainer branch
 
@@ -20,7 +20,15 @@ Identify Dependabot from the PR author (GitHub REST returns `user.login` as `dep
 
 Identify the primary issue from the user's request, GitHub's linked issues, or a closing reference in the PR description. Read the issue title, description, and discussion that affects acceptance. A number in the PR title is a clue. If the sources conflict or several issues could be primary, review what you can and ask which issue should supply the title before editing or approving the PR.
 
-Compare each acceptance criterion with the diff at the current PR head. Follow the affected call paths and check whether the tests exercise the requested behavior. Run a focused check when it would settle a material question. For an unmet requirement or regression, report the code location, triggering input or condition, and impact. Leave the PR open for correction even if CI passes or the reviewer has admin access.
+Compare each acceptance criterion with the diff at the current PR head. Follow the affected call paths and check whether the tests exercise the requested behavior. Run a focused check when it would settle a material question.
+
+## Request changes for blocking findings
+
+Keep the PR open for revision when the review confirms a defect or an unmet acceptance criterion. For each blocker, describe the affected location, the triggering input or condition, the observed impact, and the change required for approval. A failed check warrants a request for changes when it exposes a defect in the PR. Apply the CI policy below to pending checks and infrastructure failures.
+
+When GitHub feedback is authorized, verify the PR head before posting or retrying. Review the new diff if the head has changed. Reuse equivalent feedback already posted for the reviewed commit. Otherwise submit one English review with `event=REQUEST_CHANGES`, the reviewed `commit_id`, and the findings in the body. Use inline locations or links to the reviewed code where helpful. If GitHub permits only comments, post the findings in one PR comment.
+
+Summarize the blockers in the conversation with a link to the published feedback or the reason posting failed. Review any new head before approving or merging.
 
 ## Choose among competing PRs for one issue
 
@@ -52,7 +60,7 @@ Prefer the linked issue's title text. For a template prefix such as `[Doc📝]`,
 | Approval body | `LGTM!` |
 | Merge commit subject | `[ISSUE #123]🐛 Fix message loss during broker shutdown(#456)` |
 
-When omitting the emoji, put one space after `]`, as in `[ISSUE #123] Fix message loss during broker shutdown`. Use the exact single-line text for each destination. Put review findings and CI details in the conversation, not in the approval body.
+When omitting the emoji, put one space after `]`, as in `[ISSUE #123] Fix message loss during broker shutdown`. Use the exact single-line text for each destination. Report CI details in the conversation and use the request-for-changes workflow above for blocking findings.
 
 1. Correct the PR title if needed. When formal approval is requested or required, confirm an eligible reviewer approved the reviewed commit. To submit an authorized approval, use GitHub's create-review API with `event=APPROVE`, the reviewed `commit_id`, and `body="LGTM!"` with no additional text. GitHub prohibits self-approval. For an authorized merge of the submitter's own PR, proceed directly if neither the user nor branch rules require approval. Otherwise report the outstanding review.
 2. Use a repository-supported merge method that accepts an explicit commit subject. With `gh pr merge`, pass `--subject` and `--match-head-commit` on both the ordinary and admin paths. If new commits arrive, review the new diff and reapply its CI policy before proceeding. If the available merge method cannot preserve the subject, report the blocker.
