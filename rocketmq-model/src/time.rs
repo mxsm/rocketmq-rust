@@ -72,8 +72,11 @@ fn local_timestamp_millis_or_epoch(t: i64) -> DateTime<Local> {
         .unwrap_or_else(Local::now)
 }
 
-/// Returns whether the current local hour is one of the `;`-separated hours
-/// in `when`, such as a `deleteWhen` setting of `"04;16"`.
+/// Returns whether the current local hour matches one of the `;`-separated hours
+/// in `when`, such as `"04;16"` for a `deleteWhen` setting.
+///
+/// Tokens that fail to parse as integers are treated as hour `0` (midnight).
+/// This includes empty tokens and an empty `when`.
 pub fn is_it_time_to_do(when: &str) -> bool {
     is_it_time_to_do_at(when, Local::now().hour())
 }
