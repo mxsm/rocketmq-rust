@@ -42,9 +42,9 @@ extended_timeline = ["dep:rocketmq-store-rocksdb"]
 data_store       = ["local_file_store"]
 # io_uring support for advanced async I/O (Linux 5.1+)
 io_uring = ["rocketmq-store-local/io_uring"]
-# Optimized parallel CommitLog loading (default enabled, disable with --no-default-features)
+# Enables parallel work in the optimized loader and takes precedence over safe-load.
 fast-load = ["rocketmq-store-local/fast-load"]
-# Safe sequential loading fallback (disables fast-load)
+# Uses sequential work in the optimized loader when fast-load is absent.
 safe-load = ["rocketmq-store-local/safe-load"]
 tieredstore = ["dep:rocketmq-tieredstore"]
 observability = [
