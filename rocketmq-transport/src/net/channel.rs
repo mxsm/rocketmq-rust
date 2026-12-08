@@ -818,36 +818,17 @@ impl ChannelInner {
 
     // === High-Level Send Methods ===
 
-    /// Sends a request and waits for the response (request-response pattern).
+    /// Sends a request and awaits the response with the matching opaque ID.
     ///
-    /// Enqueues the request, tracks it via opaque ID, and blocks until the
-    /// response arrives or timeout expires.
+    /// The `timeout_millis` budget starts before pending-request registration.
+    /// Registration, sending through the direct connection or outbound queue,
+    /// and waiting for the response share one deadline.
     ///
-    /// # Arguments
+    /// # Errors
     ///
-    /// * `request` - The command to send
-    /// * `timeout_millis` - Maximum wait time for response (milliseconds)
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(response)`: Response received within timeout
-    /// - `Err(ChannelSendRequestFailed)`: Failed to enqueue request
-    /// - `Err(ChannelRecvRequestFailed)`: Response channel closed or timeout
-    ///
-    /// # Lifecycle
-    ///
-    /// 1. Create oneshot channel for response
-    /// 2. Enqueue request with response channel
-    /// 3. Wait (with timeout) for response on channel
-    /// 4. Clean up response table on error
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let request = RemotingCommand::create_request_command(10, header).into();
-    /// let response = channel_inner.send_wait_response(request, 3000).await?;
-    /// println!("Got response: {:?}", response);
-    /// ```
+    /// Returns a `rocketmq_error::SharedError` if registration, sending, or
+    /// response completion fails, if the session closes, or if the deadline
+    /// expires.
     pub async fn send_wait_response(
         &self,
         mut request: RemotingCommand,
