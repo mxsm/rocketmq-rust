@@ -176,19 +176,19 @@ impl TraceDataEncoder {
         // Handle different line lengths for backward compatibility
         let (is_success, offset_msg_id, client_host) = if line.len() == 13 {
             (
-                line[12].parse().unwrap_or(true),
+                Self::parse_trace_boolean(line[12]),
                 CheetahString::default(),
                 CheetahString::default(),
             )
         } else if line.len() == 14 {
             (
-                line[13].parse().unwrap_or(true),
+                Self::parse_trace_boolean(line[13]),
                 CheetahString::from_slice(line[12]),
                 CheetahString::default(),
             )
         } else if line.len() >= 15 {
             (
-                line[13].parse().unwrap_or(true),
+                Self::parse_trace_boolean(line[13]),
                 CheetahString::from_slice(line[12]),
                 CheetahString::from_slice(line[14]),
             )
@@ -277,7 +277,7 @@ impl TraceDataEncoder {
             trace_type: Some(TraceType::SubAfter),
             request_id: CheetahString::from_slice(line[1]),
             cost_time: line[3].parse().ok()?,
-            is_success: line[4].parse().unwrap_or(false),
+            is_success: Self::parse_trace_boolean(line[4]),
             context_code,
             time_stamp,
             group_name,
@@ -309,7 +309,7 @@ impl TraceDataEncoder {
             msg_type,
             transaction_id: Some(CheetahString::from_slice(line[10])),
             transaction_state: Self::parse_transaction_state(line[11]),
-            from_transaction_check: line[12].parse().unwrap_or(false),
+            from_transaction_check: Self::parse_trace_boolean(line[12]),
             ..Default::default()
         };
 
@@ -342,7 +342,7 @@ impl TraceDataEncoder {
             time_stamp: line[1].parse().ok()?,
             region_id: CheetahString::from_slice(line[2]),
             group_name: CheetahString::from_slice(line[3]),
-            is_success: line[6].parse().unwrap_or(false),
+            is_success: Self::parse_trace_boolean(line[6]),
             trace_beans: Some(vec![bean]),
             ..Default::default()
         };
@@ -533,6 +533,22 @@ impl TraceDataEncoder {
             "UNKNOW" | "UNKNOWN" => Some(LocalTransactionState::Unknown),
             _ => None,
         }
+    }
+
+    /// Parses a boolean trace field the way the Apache RocketMQ Java client
+    /// does: `Boolean.parseBoolean` is case-insensitive and yields true only
+    /// for the exact (any-case) spelling "true", while everything else —
+    /// including "false", "FALSE", mixed-case spellings and unrecognizable
+    /// text — is false. The Rust `str::parse::<bool>` only accepts the exact
+    /// lowercase "true"/"false", so a record carrying `TRUE` used to fail
+    /// parsing and fall into the surrounding `unwrap_or` default, which the
+    /// publish decoder had set to `true`, reporting a failed publish as
+    /// successful. The issue only asks for the parser to match Java's
+    /// semantics; each caller keeps its own default for records without the
+    /// field at all.
+    #[inline]
+    fn parse_trace_boolean(value: &str) -> bool {
+        value.eq_ignore_ascii_case("true")
     }
 }
 
@@ -900,6 +916,95 @@ mod tests {
             Some(LocalTransactionState::Unknown)
         );
         assert_eq!(TraceDataEncoder::parse_transaction_state("INVALID"), None);
+    }
+
+    #[test]
+    fn test_parse_trace_boolean_matches_java_parse_boolean() {
+        // Boolean.parseBoolean: true only for the exact (any-case) spelling
+        // of "true"; "false", mixed-case and unrecognizable text are false.
+        assert!(TraceDataEncoder::parse_trace_boolean("true"));
+        assert!(TraceDataEncoder::parse_trace_boolean("TRUE"));
+        assert!(TraceDataEncoder::parse_trace_boolean("True"));
+        assert!(!TraceDataEncoder::parse_trace_boolean("false"));
+        assert!(!TraceDataEncoder::parse_trace_boolean("FALSE"));
+        assert!(!TraceDataEncoder::parse_trace_boolean("False"));
+        assert!(!TraceDataEncoder::parse_trace_boolean("yes"));
+        assert!(!TraceDataEncoder::parse_trace_boolean(""));
+        assert!(!TraceDataEncoder::parse_trace_boolean("true "));
+    }
+
+    /// #13885: a publish record whose success field is spelled `FALSE` must
+    /// decode as a failed publish, not fall into the legacy-default `true`.
+    #[test]
+    fn decode_pub_uppercase_false_is_not_reported_as_successful() {
+        let line = [
+            "Pub", "1234", "r", "g", "t", "id", "tags", "keys", "host", "7", "2", "0", "FALSE",
+        ];
+        let record = line.join(&TraceConstants::CONTENT_SPLITOR.to_string());
+        let decoded = TraceDataEncoder::decoder_from_trace_data_string(&record);
+        assert_eq!(decoded.len(), 1);
+        assert!(!decoded[0].is_success);
+    }
+
+    /// The same parity for the 14-field publish layout, whose success field
+    /// sits at index 13 with the client host at index 12.
+    #[test]
+    fn decode_pub_14_field_layout_uppercase_true_is_successful() {
+        let line = [
+            "Pub", "1234", "r", "g", "t", "id", "tags", "keys", "host", "7", "2", "0", "chost",
+            "TRUE",
+        ];
+        let record = line.join(&TraceConstants::CONTENT_SPLITOR.to_string());
+        let decoded = TraceDataEncoder::decoder_from_trace_data_string(&record);
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].is_success);
+    }
+
+    /// SubAfter's success field at index 4 accepts mixed-case spellings.
+    #[test]
+    fn decode_sub_after_mixed_case_boolean_matches_java() {
+        for (value, expected) in [("True", true), ("FALSE", false), ("yes", false)] {
+            let line = ["SubAfter", "req-1", "msg-1", "10", value, "g", "0"];
+            let record = line.join(&TraceConstants::CONTENT_SPLITOR.to_string());
+            let decoded = TraceDataEncoder::decoder_from_trace_data_string(&record);
+            assert_eq!(decoded.len(), 1, "field {value:?}");
+            assert_eq!(decoded[0].is_success, expected, "field {value:?}");
+        }
+    }
+
+    /// The EndTransaction transaction-check flag at index 12 follows the
+    /// same parser, so `TRUE` no longer parses-fail into false.
+    #[test]
+    fn decode_end_transaction_uppercase_true_check_flag_is_parsed() {
+        let line = [
+            "EndTransaction",
+            "1234",
+            "r",
+            "g",
+            "t",
+            "id",
+            "tags",
+            "keys",
+            "host",
+            "0",
+            "txn-1",
+            "COMMIT_MESSAGE",
+            "TRUE",
+        ];
+        let record = line.join(&TraceConstants::CONTENT_SPLITOR.to_string());
+        let decoded = TraceDataEncoder::decoder_from_trace_data_string(&record);
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].trace_beans.as_ref().unwrap()[0].from_transaction_check);
+    }
+
+    /// Recall's success field at index 6 accepts an uppercase spelling too.
+    #[test]
+    fn decode_recall_uppercase_boolean_matches_java() {
+        let line = ["Recall", "1234", "r", "g", "t", "id", "FALSE"];
+        let record = line.join(&TraceConstants::CONTENT_SPLITOR.to_string());
+        let decoded = TraceDataEncoder::decoder_from_trace_data_string(&record);
+        assert_eq!(decoded.len(), 1);
+        assert!(!decoded[0].is_success);
     }
 
     fn raw_record(ctx: &TraceContext) -> String {
