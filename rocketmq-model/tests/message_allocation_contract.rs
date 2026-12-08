@@ -17,9 +17,11 @@
 use std::alloc::GlobalAlloc;
 use std::alloc::Layout;
 use std::alloc::System;
+use std::cell::Cell;
 use std::hint::black_box;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::thread;
 
 use bytes::Bytes;
 use cheetah_string::CheetahText;
@@ -28,13 +30,16 @@ use rocketmq_model::message::{HostAddr, Message, Properties, StoreMeta, StoredMe
 
 struct CountingAllocator;
 
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    // The test harness can allocate concurrently on other threads.
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
 
 // SAFETY: The allocator delegates all memory operations to the standard
-// allocator and only records allocation counts for this integration test crate.
+// allocator and only updates a non-allocating thread-local counter.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        let _ = ALLOCATIONS.try_with(|allocations| allocations.set(allocations.get().saturating_add(1)));
         // SAFETY: The call is delegated unchanged to the standard allocator.
         unsafe { System.alloc(layout) }
     }
@@ -49,10 +54,42 @@ unsafe impl GlobalAlloc for CountingAllocator {
 static GLOBAL: CountingAllocator = CountingAllocator;
 
 fn allocations_for<R>(operation: impl FnOnce() -> R) -> usize {
-    ALLOCATIONS.store(0, Ordering::Relaxed);
+    ALLOCATIONS.with(|allocations| allocations.set(0));
     let result = operation();
     black_box(&result);
-    ALLOCATIONS.load(Ordering::Relaxed)
+    ALLOCATIONS.with(Cell::get)
+}
+
+#[test]
+fn allocation_measurements_ignore_other_threads() {
+    let start = AtomicBool::new(false);
+    let finished = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !start.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+            drop(black_box(Box::new(7_u8)));
+            finished.store(true, Ordering::Release);
+        });
+
+        let allocations = allocations_for(|| {
+            start.store(true, Ordering::Release);
+            while !finished.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+        });
+        assert_eq!(
+            allocations, 0,
+            "allocations on another thread must not affect the measurement"
+        );
+    });
+
+    assert_eq!(
+        allocations_for(|| Box::new(black_box(7_u8))),
+        1,
+        "allocations on the measured thread must still be counted"
+    );
 }
 
 #[test]
