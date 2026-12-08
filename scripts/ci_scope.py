@@ -55,7 +55,13 @@ def classify(paths: list[str], members: tuple[str, ...], *, full: bool = False) 
         "full_features": full or feature_config,
         "automation": full or any(path in {
             ".github/workflows/auto_approve_pull_requests.yml",
+            ".github/workflows/pr-opened.yml",
+            ".github/workflows/pr-closed.yml",
+            ".github/workflows/pr-review-updated.yml",
+            ".github/workflows/pr-metadata.yml",
+            "scripts/pr_metadata.cjs",
             "scripts/tests/test_auto_approve.cjs",
+            "scripts/tests/test_pr_metadata.cjs",
         } for path in paths),
         "rust": full or global_config or root_workflow
         or any(path in {"rustfmt.toml", ".clippy.toml"} or under(path, members) for path in code),

@@ -1,11 +1,9 @@
 name: Auto Approve Pull Requests
 
 on:
-  pull_request_target:
-    types: [ opened, synchronize, reopened, ready_for_review ]
   # GitHub Actions does not emit check_suite triggers for its own check suites.
   workflow_run:
-    workflows: [ "RocketMQ Rust CI" ]
+    workflows: [ "PR opened", "PR review updated", "RocketMQ Rust CI" ]
     types: [ completed ]
   check_suite:
     types: [ completed ]
@@ -16,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: approve-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.check_suite.pull_requests[0].number || github.run_id }}
+  group: approve-${{ github.event.workflow_run.pull_requests[0].number || github.event.check_suite.pull_requests[0].number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -24,8 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     if: >-
-      github.event_name == 'pull_request_target' ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+        (github.event.workflow_run.path == '.github/workflows/pr-opened.yml' ||
+         github.event.workflow_run.path == '.github/workflows/pr-review-updated.yml' ||
+         github.event.workflow_run.path == '.github/workflows/rocketmq-rust-ci.yaml')) ||
       (github.event_name == 'check_suite' && github.event.check_suite.pull_requests[0])
 
     steps:
@@ -38,10 +38,12 @@ jobs:
             // Completion events trigger another short check; do not occupy a runner waiting for CI.
             // This privileged workflow reads metadata only: never check out or execute PR code.
             const { owner, repo } = context.repo;
-            const { pull_request, workflow_run, check_suite } = context.payload;
+            const { workflow_run, check_suite } = context.payload;
             if (workflow_run && workflow_run.event !== 'pull_request') return false;
-            const eventHead = workflow_run?.head_sha || check_suite?.head_sha || pull_request?.head.sha;
-            let candidate = pull_request || workflow_run?.pull_requests?.[0] || check_suite?.pull_requests?.[0];
+            const eventHead = workflow_run?.head_sha || check_suite?.head_sha;
+            const linked = workflow_run?.pull_requests || check_suite?.pull_requests || [];
+            if (linked.length > 1) return false;
+            let [candidate] = linked;
             // Fork workflow completions can omit pull_requests; resolve them through the commit API.
             if (!candidate && workflow_run) {
               const associated = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
@@ -49,6 +51,8 @@ jobs:
               });
               const current = associated.filter(pr =>
                 pr.state === 'open' && pr.head.sha === eventHead &&
+                workflow_run.head_repository?.id && pr.head.repo?.id === workflow_run.head_repository.id &&
+                pr.head.ref === workflow_run.head_branch &&
                 pr.base.repo.full_name === `${owner}/${repo}`
               );
               if (current.length !== 1) return false;

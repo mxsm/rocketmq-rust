@@ -36,10 +36,12 @@ const evaluate = workflowScript(0);
 const contextRepo = { owner: 'owner', repo: 'repo' };
 const pullRequest = {
   number: 7, state: 'open', draft: false,
-  base: { ref: 'main', repo: { full_name: 'owner/repo' } }, head: { sha: 'current-head' },
+  base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+  head: { sha: 'current-head', ref: 'topic', repo: { id: 26 } },
 };
 const completion = pull_requests => ({
-  workflow_run: { event: 'pull_request', head_sha: 'current-head', pull_requests },
+  workflow_run: { event: 'pull_request', head_sha: 'current-head', pull_requests,
+    head_branch: 'topic', head_repository: { id: 26 } },
 });
 
 async function ready({
@@ -133,6 +135,14 @@ test('stale completion cannot approve a newer PR head', async () => {
   assert.equal(await ready({ payload: completion([{ number: 7 }]),
     pr: { ...pullRequest, head: { sha: 'newer-head' } },
     checks: [success('Linux'), success('Coverage')] }), false);
+});
+
+test('completion with a different source branch or multiple candidate PRs skips approval', async () => {
+  const checks = [success('Linux'), success('Coverage')];
+  for (const head of [{ ...pullRequest.head, repo: { id: 27 } }, { ...pullRequest.head, ref: 'other' }]) {
+    assert.equal(await ready({ payload: completion([]), associated: [{ ...pullRequest, head }], checks }), false);
+  }
+  assert.equal(await ready({ payload: completion([{ number: 7 }, { number: 8 }]), checks }), false);
 });
 
 test('closed PRs and push workflow completions do not approve', async () => {

@@ -170,9 +170,9 @@ jobs:
         if: steps.scope.outputs.routing == 'true'
         run: bash ./scripts/check-agents-routing.sh
 
-      - name: Test automatic approval decisions
+      - name: Test PR automation
         if: steps.scope.outputs.automation == 'true'
-        run: node --test scripts/tests/test_auto_approve.cjs
+        run: node --test scripts/tests/test_auto_approve.cjs scripts/tests/test_pr_metadata.cjs
 
       - name: Install system dependencies (Ubuntu)
         if: steps.scope.outputs.rust == 'true'

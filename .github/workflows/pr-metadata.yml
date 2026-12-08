@@ -1,0 +1,73 @@
+name: Update PR comments and labels
+
+on:
+  workflow_run:
+    workflows: [PR opened, PR closed]
+    types: [completed]
+  # Conflicted PRs do not produce pull_request runs, even when closed without merging.
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-metadata
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/pr_metadata.cjs
+          sparse-checkout-cone-mode: false
+
+      - name: Find PRs opened or closed since the previous successful scan
+        id: scan
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { findChanges } = require('./scripts/pr_metadata.cjs');
+            const { opened, closed } = await findChanges(github, context);
+            core.setOutput('opened', JSON.stringify(opened));
+            core.setOutput('closed', JSON.stringify(closed));
+
+      - name: Welcome new contributors
+        if: steps.scan.outputs.opened != '[]'
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBERS: ${{ steps.scan.outputs.opened }}
+        with:
+          github-token: ${{ secrets.BOT_TOKEN }}
+          script: |
+            const { applyToPulls, welcome } = require('./scripts/pr_metadata.cjs');
+            await applyToPulls(JSON.parse(process.env.PR_NUMBERS), n => welcome(github, context.repo, n), core);
+
+      - name: Copy labels from linked issues
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' && steps.scan.outputs.opened != '[]' }}
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBERS: ${{ steps.scan.outputs.opened }}
+        with:
+          github-token: ${{ secrets.BOT_TOKEN_1 }}
+          script: |
+            const { applyToPulls, syncIssueLabels } = require('./scripts/pr_metadata.cjs');
+            await applyToPulls(JSON.parse(process.env.PR_NUMBERS), n => syncIssueLabels(github, context.repo, n), core);
+
+      - name: Update closed PR labels
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' && steps.scan.outputs.closed != '[]' }}
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBERS: ${{ steps.scan.outputs.closed }}
+        with:
+          github-token: ${{ secrets.BOT_TOKEN }}
+          script: |
+            const { applyToPulls, updateClosedLabels } = require('./scripts/pr_metadata.cjs');
+            await applyToPulls(JSON.parse(process.env.PR_NUMBERS), n => updateClosedLabels(github, context.repo, n), core);
