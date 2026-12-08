@@ -14,7 +14,7 @@ Identify Dependabot from the PR author (GitHub REST returns `user.login` as `dep
 1. Read the bot PR's base branch, dependency names, proposed versions, and diff. Identify the tracking issue. When none exists, create one if authorized or ask for the issue before publishing. Use the bot PR number only as a source reference.
 2. Start a maintainer branch from the current tip of that base, or reuse the branch of an existing replacement PR for the same update. Apply the requested update locally, regenerate affected lockfiles with the owning package manager when applicable, and make any necessary compatibility edits. Compare the final diff with the bot proposal and run the affected project's focused checks.
 3. Commit the validated changes with the maintainer's configured Git identity. Push the maintainer branch and open or update its PR against the same base using the [project PR submission conventions](../rocketmq-rust-pr-submitter/SKILL.md). Link the bot PR in the description (for example, `Replaces #456`) and use `Fixes #123` for the tracking issue. Close the bot PR only when the user requests it.
-4. Return the replacement PR link for a submission request. When merge is also authorized, apply the review, CI, self-approval, and title rules below to the replacement PR's head. Use the replacement PR number in the approval body and merge subject.
+4. Return the replacement PR link for a submission request. When merge is also authorized, apply the review, CI, self-approval, and title rules below to the replacement PR's head. Use the replacement PR number in the merge subject and the standard `LGTM!` approval body.
 
 ## Review the implementation against the issue
 
@@ -44,15 +44,16 @@ Read the full diff at the current PR head. The documentation and website rule ap
 
 ## Set the PR title, approval body, and merge subject
 
-Prefer the linked issue's title text. For a template prefix such as `[Doc📝]`, carry the emoji into the PR title once and use the summary that follows the prefix. If the title has no emoji, a fitting one is preferred and omission is fine. Preserve a conforming PR title, including the compact `]📝Summary` spelling used for new submissions. Append the parenthesized PR number directly to the PR title for both the approval body and the merge commit subject.
+Prefer the linked issue's title text. For a template prefix such as `[Doc📝]`, carry the emoji into the PR title once and use the summary that follows the prefix. If the title has no emoji, a fitting one is preferred and omission is fine. Preserve a conforming PR title, including the compact `]📝Summary` spelling used for new submissions. Append the parenthesized PR number directly to the PR title for the merge commit subject. The approval review body is always exactly `LGTM!`, independent of the title and PR number.
 
 | Destination | Example for issue #123 and PR #456 |
 | --- | --- |
 | PR title | `[ISSUE #123]🐛 Fix message loss during broker shutdown` |
-| Approval body and merge commit subject | `[ISSUE #123]🐛 Fix message loss during broker shutdown(#456)` |
+| Approval body | `LGTM!` |
+| Merge commit subject | `[ISSUE #123]🐛 Fix message loss during broker shutdown(#456)` |
 
-When omitting the emoji, put one space after `]`, as in `[ISSUE #123] Fix message loss during broker shutdown`. Use the exact single-line text for the approval and merge subject. Put review findings and CI details in the conversation.
+When omitting the emoji, put one space after `]`, as in `[ISSUE #123] Fix message loss during broker shutdown`. Use the exact single-line text for each destination. Put review findings and CI details in the conversation, not in the approval body.
 
-1. Correct the PR title if needed. When formal approval is requested or required, confirm an eligible reviewer approved the reviewed commit. To submit an authorized approval, use GitHub's create-review API with `event=APPROVE`, the reviewed `commit_id`, and the exact `body`. GitHub prohibits self-approval. For an authorized merge of the submitter's own PR, proceed directly if neither the user nor branch rules require approval. Otherwise report the outstanding review.
+1. Correct the PR title if needed. When formal approval is requested or required, confirm an eligible reviewer approved the reviewed commit. To submit an authorized approval, use GitHub's create-review API with `event=APPROVE`, the reviewed `commit_id`, and `body="LGTM!"` with no additional text. GitHub prohibits self-approval. For an authorized merge of the submitter's own PR, proceed directly if neither the user nor branch rules require approval. Otherwise report the outstanding review.
 2. Use a repository-supported merge method that accepts an explicit commit subject. With `gh pr merge`, pass `--subject` and `--match-head-commit` on both the ordinary and admin paths. If new commits arrive, review the new diff and reapply its CI policy before proceeding. If the available merge method cannot preserve the subject, report the blocker.
-3. Verify the merged state and read the landed commit subject from GitHub. Check it against the expected text and any approval body submitted in this workflow. Follow a queued merge until it completes or encounters a blocker. After an ambiguous response or timeout, read the existing review and merge state before retrying. Report the PR link, review conclusion, actual CI state, and approval and merge outcomes.
+3. Verify the merged state and read the landed commit subject from GitHub. Check it against the expected merge subject. If an approval review was submitted in this workflow, verify separately that its body is exactly `LGTM!`. Follow a queued merge until it completes or encounters a blocker. After an ambiguous response or timeout, read the existing review and merge state before retrying. Report the PR link, review conclusion, actual CI state, and approval and merge outcomes.
