@@ -193,8 +193,8 @@ impl FilterFactory {
     ///
     /// # Performance
     ///
-    /// This operation is lock-free for reads and performs an atomic reference
-    /// count increment on the returned `Arc`.
+    /// The lookup acquires a read lock on the registry shard for `filter_type`.
+    /// On a hit, it clones the filter's `Arc` while holding the read guard.
     pub fn get(&self, filter_type: &str) -> Option<Arc<dyn Filter>> {
         FILTER_REGISTRY.get(filter_type).map(|entry| Arc::clone(&*entry))
     }
