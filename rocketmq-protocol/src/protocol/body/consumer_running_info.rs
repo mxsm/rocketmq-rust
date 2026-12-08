@@ -316,7 +316,7 @@ impl ConsumerRunningInfo {
         })?;
 
         let push = matches!(first.consume_type, ConsumeType::ConsumePassively);
-        let start_for_a_while = (now_millis - first.prop_consumer_start_timestamp) > (1000 * 60 * 2);
+        let start_for_a_while = now_millis.saturating_sub(first.prop_consumer_start_timestamp) > (1000 * 60 * 2);
 
         if push && start_for_a_while {
             let expected = first.subscriptions_without_version();
@@ -355,7 +355,7 @@ impl ConsumerRunningInfo {
                             "{} {} can't lock for a while, {}ms\n",
                             client_id,
                             k,
-                            now_millis - v.last_lock_timestamp
+                            now_millis.saturating_sub(v.last_lock_timestamp)
                         ));
                     } else if v.droped && v.try_unlock_times > 0 {
                         sb.push_str(&format!(
@@ -364,7 +364,7 @@ impl ConsumerRunningInfo {
                         ));
                     }
                 } else {
-                    let diff = now_millis - v.last_consume_timestamp;
+                    let diff = now_millis.saturating_sub(v.last_consume_timestamp);
 
                     if diff > (1000 * 60) && v.cached_msg_count > 0 {
                         sb.push_str(&format!(
@@ -409,6 +409,57 @@ mod tests {
                 consistent
             );
         }
+    }
+
+    #[test]
+    fn client_clock_ahead_preserves_subscription_startup_grace() {
+        let mut first = ConsumerRunningInfo::new();
+        first.prop_consumer_start_timestamp = 1001;
+        let mut second = ConsumerRunningInfo::new();
+        second.subscription_set.insert(SubscriptionData {
+            topic: "orders".into(),
+            ..Default::default()
+        });
+        let clients = BTreeMap::from([("a".to_owned(), first), ("b".to_owned(), second)]);
+        assert!(ConsumerRunningInfo::analyze_subscription_at(clients.clone(), 1000).is_ok());
+        assert!(ConsumerRunningInfo::analyze_subscription_at(clients, 121_002).is_err());
+    }
+
+    #[test]
+    fn client_clock_ahead_does_not_report_a_stalled_consumer() {
+        let mut info = ConsumerRunningInfo::new();
+        info.mq_table.insert(
+            MessageQueue::from_parts("orders", "broker-a", 0),
+            ProcessQueueInfo {
+                cached_msg_count: 1,
+                last_consume_timestamp: 1001,
+                ..Default::default()
+            },
+        );
+        assert!(
+            ConsumerRunningInfo::analyze_process_queue_at("a".into(), info.clone(), 1000)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(ConsumerRunningInfo::analyze_process_queue_at("a".into(), info, 61_002)
+            .unwrap()
+            .contains("60001ms"));
+    }
+
+    #[test]
+    fn client_clock_ahead_does_not_wrap_the_unlocked_queue_age() {
+        let mut info = ConsumerRunningInfo::new();
+        info.consume_orderly = true;
+        info.mq_table.insert(
+            MessageQueue::from_parts("orders", "broker-a", 0),
+            ProcessQueueInfo {
+                locked: false,
+                last_lock_timestamp: 1001,
+                ..Default::default()
+            },
+        );
+        let report = ConsumerRunningInfo::analyze_process_queue_at("a".into(), info, 1000).unwrap();
+        assert!(report.ends_with("can't lock for a while, 0ms\n"), "{report}");
     }
 
     #[test]
