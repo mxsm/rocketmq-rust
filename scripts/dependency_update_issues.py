@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tomllib
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -64,6 +65,13 @@ def compatible_upgrade(current: str, target: str) -> bool:
 
 def identifier(*values: str) -> str:
     return hashlib.sha256("\0".join(values).encode()).hexdigest()[:20]
+
+
+def print_status(message: str) -> None:
+    # Escape only characters that stdout cannot encode (for example, emoji
+    # on Windows with CP1252). Keep the issue metadata itself unchanged.
+    encoding = sys.stdout.encoding or "utf-8"
+    print(message.encode(encoding, errors="backslashreplace").decode(encoding), flush=True)
 
 
 @dataclass(frozen=True)
@@ -115,6 +123,8 @@ class Update:
 def read_scopes(root: Path) -> list[Scope]:
     import yaml  # Only the read-only scan job needs PyYAML.
 
+    # Resolve both sides of the containment check, including Windows path aliases.
+    root = root.resolve()
     config = yaml.safe_load((root / ".github/dependabot.yml").read_text(encoding="utf-8"))
     scopes = []
     for entry in config["updates"]:
@@ -303,7 +313,7 @@ def discover(root: Path) -> list[Update]:
     updates = []
     for scope in read_scopes(root):
         candidates = scanners[scope.ecosystem](root, scope)
-        print(f"{scope.ecosystem}: {scope.display}: {len(candidates)} compatible updates", flush=True)
+        print_status(f"{scope.ecosystem}: {scope.display}: {len(candidates)} compatible updates")
         updates.extend(candidates)
     return updates
 
@@ -493,7 +503,7 @@ def publish(updates: list[Update], github: GitHub) -> None:
         issue = github.request("issues", {
             "title": update.title, "body": issue_body(update), "labels": issue_labels(update, labels),
         })
-        print(f"Created #{issue['number']}: {update.title}", flush=True)
+        print_status(f"Created #{issue['number']}: {update.title}")
 
 
 def main() -> None:
@@ -507,7 +517,7 @@ def main() -> None:
     if args.command == "scan":
         updates = discover(ROOT)
         for update in updates:
-            print(update.title)
+            print_status(update.title)
         if args.output:
             args.output.write_text(json.dumps([asdict(update) for update in updates], indent=2), encoding="utf-8")
     else:
