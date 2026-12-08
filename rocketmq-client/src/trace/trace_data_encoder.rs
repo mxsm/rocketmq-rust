@@ -951,8 +951,7 @@ mod tests {
     #[test]
     fn decode_pub_14_field_layout_uppercase_true_is_successful() {
         let line = [
-            "Pub", "1234", "r", "g", "t", "id", "tags", "keys", "host", "7", "2", "0", "chost",
-            "TRUE",
+            "Pub", "1234", "r", "g", "t", "id", "tags", "keys", "host", "7", "2", "0", "chost", "TRUE",
         ];
         let record = line.join(&TraceConstants::CONTENT_SPLITOR.to_string());
         let decoded = TraceDataEncoder::decoder_from_trace_data_string(&record);
