@@ -87,10 +87,12 @@ pub trait MessageStoreReader: Send + Sync + 'static {
     /// Get the offset of the message in the commit log (physical offset).
     fn get_commit_log_offset_in_queue(&self, topic: &CheetahString, queue_id: i32, consume_queue_offset: i64) -> i64;
 
-    /// Look up the physical offset of the message by timestamp.
+    /// Looks up a logical ConsumeQueue offset by message store timestamp.
+    ///
+    /// Uses [`BoundaryType::Lower`].
     fn get_offset_in_queue_by_time(&self, topic: &CheetahString, queue_id: i32, timestamp: i64) -> i64;
 
-    /// Look up the physical offset of the message by timestamp with boundary type.
+    /// Looks up a logical ConsumeQueue offset by message store timestamp using `boundary_type`.
     fn get_offset_in_queue_by_time_with_boundary(
         &self,
         topic: &CheetahString,
