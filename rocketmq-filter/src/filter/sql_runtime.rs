@@ -634,6 +634,9 @@ impl<'a> Lexer<'a> {
             }
             Ok(Token::Double(value))
         } else {
+            if matches!(self.peek_byte(0), Some(b'l' | b'L')) && !token.trim_start_matches('-').starts_with('0') {
+                self.cursor += 1;
+            }
             token
                 .parse::<i64>()
                 .map(Token::Long)
@@ -1236,6 +1239,28 @@ mod tests {
     fn compile_rejects_non_string_contains_operand() {
         let error = compile_error("a CONTAINS 1");
         assert_eq!(error.kind(), rocketmq_error::FilterCompileErrorKind::UnsupportedOperand);
+    }
+
+    #[test]
+    fn decimal_long_suffix_in_selectors() {
+        for (selector, property) in [
+            ("id = 42L", "42"),
+            ("id = -42l", "-42"),
+            ("id BETWEEN 9007199254740993l AND 9007199254740993L", "9007199254740993"),
+            ("id = 9223372036854775807L", "9223372036854775807"),
+        ] {
+            assert_eq!(evaluate(selector, &[("id", property)]).unwrap(), Value::Boolean(true));
+        }
+        for selector in [
+            "id = 0L",
+            "id = 01L",
+            "id = 1.5L",
+            "id = 1e2L",
+            "id = 1LL",
+            "id = 9223372036854775808L",
+        ] {
+            assert!(compile_expression(selector).is_err(), "{selector}");
+        }
     }
 
     #[test]
