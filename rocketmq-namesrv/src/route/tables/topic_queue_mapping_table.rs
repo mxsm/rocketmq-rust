@@ -242,10 +242,11 @@ impl TopicQueueMappingInfoTable {
         removed_count
     }
 
-    /// Iterate over all topic mappings
+    /// Collects all static topic mappings into an owned vector.
     ///
-    /// # Returns
-    /// Vector of (TopicName, HashMap<BrokerName, TopicQueueMappingInfo>)
+    /// Each entry contains a public topic name and an owned map from public broker
+    /// names to `Arc<TopicQueueMappingInfo>` handles. The handles share the
+    /// underlying mapping information with the table.
     pub fn iter_all(&self) -> Vec<(TopicName, HashMap<BrokerName, Arc<TopicQueueMappingInfo>>)> {
         self.inner
             .iter()
