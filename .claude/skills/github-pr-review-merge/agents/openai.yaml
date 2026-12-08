@@ -1,4 +1,4 @@
 interface:
   display_name: "Review and Merge a GitHub PR"
   short_description: "Review PRs, request changes, and merge when eligible"
-  default_prompt: "Use $github-pr-review-merge to review the PR against its linked issue, request changes for blocking findings, and apply the CI policy before approving and merging."
+  default_prompt: "Use $github-pr-review-merge to select among competing PRs first, then review the retained PR against its linked issue and request changes or merge under the CI policy."

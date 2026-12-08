@@ -1,11 +1,11 @@
 ---
 name: github-pr-review-merge
-description: Review RocketMQ Rust pull requests against linked issues, request changes for blocking findings, apply the CI policy before approval and merge, and prepare maintainer-owned Dependabot replacements.
+description: Select among competing RocketMQ Rust pull requests before reviewing code. Review against linked issues, request changes for blockers, apply CI and merge policy, and prepare maintainer-owned Dependabot replacements.
 ---
 
 # Review and merge a pull request
 
-Use the repository and PRs identified by the user. For a review-only request, report findings in the conversation unless the user asks to submit a GitHub review. A request to approve and merge if the review is clear authorizes a GitHub request for changes when there are blocking findings. For an eligible PR, it authorizes the necessary title correction, approval, and merge. Honor narrower requests.
+Use the repository and PRs identified by the user. For a review-only request, report findings in the conversation unless the user asks to submit a GitHub review. A request to approve and merge if the review is clear authorizes a GitHub request for changes when there are blocking findings. For an eligible PR, it authorizes the necessary title correction, approval, and merge. For a PR queue, that workflow also covers duplicate closures under the selection rules below. Honor narrower requests.
 
 ## Submit a Dependabot update from a maintainer branch
 
@@ -16,9 +16,23 @@ Identify Dependabot from the PR author (GitHub REST returns `user.login` as `dep
 3. Commit the validated changes with the maintainer's configured Git identity. Push the maintainer branch and open or update its PR against the same base using the [project PR submission conventions](../rocketmq-rust-pr-submitter/SKILL.md). Link the bot PR in the description (for example, `Replaces #456`) and use `Fixes #123` for the tracking issue. Close the bot PR only when the user requests it.
 4. Return the replacement PR link for a submission request. When merge is also authorized, apply the review, CI, self-approval, and title rules below to the replacement PR's head. Use the replacement PR number in the merge subject and the standard `LGTM!` approval body.
 
-## Review the implementation against the issue
+## Identify the primary issue
 
-Identify the primary issue from the user's request, GitHub's linked issues, or a closing reference in the PR description. Read the issue title, description, and discussion that affects acceptance. A number in the PR title is a clue. If the sources conflict or several issues could be primary, review what you can and ask which issue should supply the title before editing or approving the PR.
+Identify the primary issue from the user's request, GitHub's linked issues, or a closing reference in the PR description. Read the issue title, description, and discussion that affects acceptance. A number in the PR title is a clue. If the sources conflict or several issues could be primary, clarify the link before taking action that depends on it. Continue reviewing PRs whose primary issue is clear.
+
+## Select among competing PRs before reviewing code
+
+Use the primary issue, target branch, PR descriptions, and discussion to identify open PRs that propose alternative fixes for the same work on the same base. Make this selection from GitHub metadata before reading the diffs. Keep complementary PRs and PRs with unclear scope open.
+
+Check each author's merged PR history in this repository. A first-time contributor is a human author with no previously merged PR when you make the selection. Rank first-time contributors first. Within each priority group, rank by GitHub creation time, earliest first. If timestamps match, prefer the lower PR number.
+
+When the group has no first-time contributor, retain the earliest PR and close the later duplicates within the authorized scope before reviewing code. If the retained PR needs revisions, keep it open as the review target and request changes there.
+
+When the group includes a first-time contributor, review the highest-ranked PR first. If a blocker makes it ineligible, report the blocker and consider the next candidate. After GitHub confirms a merge, recheck the remaining diffs and close fully superseded duplicates within the authorized scope.
+
+For each duplicate closure, confirm that the PR is still open and covers the same work. Post one English comment thanking the author, linking the issue and the retained PR, and explaining the deciding rule. For the earliest-submission case, explain that the retained PR was opened first or that its lower number broke a timestamp tie. Check for an existing explanation before retrying. Close the duplicate after posting the explanation. For review-only requests or competing PRs outside the authorized scope, report the selection and proposed closures in the conversation.
+
+## Review the implementation against the issue
 
 Compare each acceptance criterion with the diff at the current PR head. Follow the affected call paths and check whether the tests exercise the requested behavior. Run a focused check when it would settle a material question.
 
@@ -29,16 +43,6 @@ Keep the PR open for revision when the review confirms a defect or an unmet acce
 When GitHub feedback is authorized, verify the PR head before posting or retrying. Review the new diff if the head has changed. Reuse equivalent feedback already posted for the reviewed commit. Otherwise submit one English review with `event=REQUEST_CHANGES`, the reviewed `commit_id`, and the findings in the body. Use inline locations or links to the reviewed code where helpful. If GitHub permits only comments, post the findings in one PR comment.
 
 Summarize the blockers in the conversation with a link to the published feedback or the reason posting failed. Review any new head before approving or merging.
-
-## Choose among competing PRs for one issue
-
-Find open PRs linked to the issue through GitHub or a closing reference. Compare their current diffs against the issue and apply this policy to PRs targeting the same base that propose alternative fixes for the same work. Keep complementary PRs open.
-
-1. Give first-time contributors priority. For this policy, a first-time contributor is a human author with no previously merged PR in this repository when you make the selection. Check the author's merged PR history in the repository.
-2. Within each priority group, prefer the PR with the earliest GitHub creation time. If the timestamps match, prefer the lower PR number.
-3. Apply the review, branch requirements, and CI policy below to the preferred PR. Follow pending checks only when that policy requires a wait. If a blocker makes it ineligible, report the blocker and consider the next candidate. When the user authorizes action on a specific PR only, report any preferred alternative and stay within that scope.
-
-After GitHub confirms the selected PR merged, recheck each remaining PR's current diff. For every still-open PR fully superseded by the merge, thank the contributor, link the issue and the merged PR, and explain which priority rule or eligibility requirement determined the selection. Post that explanation and close the duplicate when the authorized workflow covers it. For review-only requests or actions outside the authorized scope, report the proposed closures to the user.
 
 ## Apply the CI policy to the reviewed changes
 
