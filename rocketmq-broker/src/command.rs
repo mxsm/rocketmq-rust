@@ -133,16 +133,14 @@ pub struct Args {
 }
 
 impl Args {
-    /// Validate command line arguments
+    /// Validates the supplied configuration file and NameServer address list.
     ///
-    /// Performs comprehensive validation:
-    /// - Check if config file exists and is a regular file
-    /// - Validate name server address format
-    /// - Verify ROCKETMQ_HOME environment variable if needed
+    /// The Broker checks the RocketMQ home directory separately during startup.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// `Ok(())` if validation succeeds, otherwise returns `BrokerArgsError`
+    /// Returns an error if the supplied configuration path is missing or is not a
+    /// regular file, or if a nonempty NameServer address in the list is invalid.
     pub fn validate(&self) -> Result<(), BrokerArgsError> {
         // Validate config file if provided
         if let Some(ref config_file) = self.config_file {
