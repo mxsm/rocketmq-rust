@@ -1,0 +1,13 @@
+name: PR review updated
+
+on:
+  pull_request:
+    types: [synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

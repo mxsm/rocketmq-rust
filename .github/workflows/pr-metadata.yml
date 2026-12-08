@@ -1,0 +1,77 @@
+name: Update PR comments and labels
+
+on:
+  workflow_run:
+    workflows: [PR opened, PR closed]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  resolve:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.path == '.github/workflows/pr-opened.yml' ||
+       github.event.workflow_run.path == '.github/workflows/pr-closed.yml')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      number: ${{ steps.resolve.outputs.number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # On workflow_run this is the default branch commit, including for fork PRs.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/pr_metadata.cjs
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve the PR from GitHub run metadata
+        id: resolve
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { resolvePullRequest } = require('./scripts/pr_metadata.cjs');
+            const pr = await resolvePullRequest(github, context);
+            if (pr) core.setOutput('number', pr.number);
+            else core.info('No matching PR in the expected state.');
+
+  update:
+    needs: resolve
+    if: needs.resolve.outputs.number
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-metadata-${{ needs.resolve.outputs.number }}
+      cancel-in-progress: false
+    env:
+      PR_NUMBER: ${{ needs.resolve.outputs.number }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/pr_metadata.cjs
+          sparse-checkout-cone-mode: false
+
+      - name: Welcome the contributor or update closed PR labels
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.BOT_TOKEN }}
+          script: |
+            const { updatePullRequest } = require('./scripts/pr_metadata.cjs');
+            await updatePullRequest(github, context, Number(process.env.PR_NUMBER));
+
+      - name: Copy labels from linked issues
+        if: >-
+          !cancelled() && steps.checkout.outcome == 'success' &&
+          github.event.workflow_run.path == '.github/workflows/pr-opened.yml'
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.BOT_TOKEN_1 }}
+          script: |
+            const { syncIssueLabels } = require('./scripts/pr_metadata.cjs');
+            await syncIssueLabels(github, context, Number(process.env.PR_NUMBER));
