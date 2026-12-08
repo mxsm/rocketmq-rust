@@ -14,115 +14,186 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { resolvePullRequest, updatePullRequest, syncIssueLabels } = require('../pr_metadata.cjs');
+const { findChanges, applyToPulls, welcome, updateClosedLabels, syncIssueLabels } = require('../pr_metadata.cjs');
 
-const base = { id: 10 };
-const fork = { id: 20, owner: { login: 'contributor' } };
-const pr = {
-  number: 7, state: 'open', base: { ref: 'main', repo: base },
-  head: { ref: 'topic', repo: fork, sha: 'head' }, user: { login: 'contributor' }, labels: [],
-};
+const repo = { owner: 'upstream', repo: 'repo' };
+const context = { repo, runId: 42 };
+const origin = '2026-01-01T00:00:00Z';
+const openedAt = '2026-01-01T00:04:00Z';
+const firstScan = '2026-01-01T00:07:00Z';
+const closedAt = '2026-01-01T00:14:00Z';
+const secondScan = '2026-01-01T00:22:00Z';
 
-function context(activity, overrides = {}) {
+function forkPR(overrides = {}) {
   return {
-    repo: { owner: 'owner', repo: 'repo' },
-    payload: { repository: base, workflow_run: {
-      path: `.github/workflows/pr-${activity}.yml`, event: 'pull_request',
-      head_sha: 'head', head_repository: fork, head_branch: 'topic', pull_requests: [], ...overrides,
-    } },
+    number: 7, pull_request: {}, state: 'open', user: { login: 'contributor' }, base: { ref: 'main', repo },
+    head: { ref: 'topic', repo: { full_name: 'contributor/repo', fork: true } },
+    mergeable: false, mergeable_state: 'dirty', merged_at: null, closed_at: null,
+    created_at: openedAt, updated_at: openedAt, body: 'Fixes #12', labels: [], ...overrides,
   };
 }
 
-function api(current, { associated = [], byBranch = [], comments = [], issues = {} } = {}) {
+function api(pr) {
+  const comments = [];
   const writes = [];
+  const runs = { now: firstScan, schedule: [], workflow_run: [] };
+  const pages = [[pr]];
+  const issues = { 12: { labels: [{ name: 'cli' }, { name: 'good first issue' }, { name: 'help wanted' }] } };
   const rest = {
-    pulls: { list() {}, get: async ({ pull_number }) => {
-      assert.equal(pull_number, current.number);
-      return { data: current };
+    actions: {
+      getWorkflowRun: async () => ({ data: { workflow_id: 15, created_at: runs.now, head_branch: 'main' } }),
+      getWorkflow: async () => ({ data: { created_at: origin } }),
+      listWorkflowRuns: async ({ event, branch, status }) => {
+        assert.equal(branch, 'main');
+        assert.equal(status, 'success');
+        return { data: { workflow_runs: runs[event] } };
+      },
+    },
+    pulls: { get: async ({ pull_number }) => {
+      assert.equal(pull_number, pr.number);
+      return { data: pr };
     } },
-    repos: { listPullRequestsAssociatedWithCommit() {} },
     users: { getAuthenticated: async () => ({ data: { id: 2 } }) },
     issues: {
+      listForRepo() {},
       listComments() {},
       get: async ({ issue_number }) => {
         if (!issues[issue_number]) throw Object.assign(new Error('missing issue'), { status: 404 });
         return { data: issues[issue_number] };
       },
-      createComment: async values => writes.push(['comment', values]),
-      addLabels: async values => writes.push(['add', values]),
-      removeLabel: async values => writes.push(['remove', values]),
+      createComment: async ({ issue_number, body }) => {
+        assert.equal(issue_number, pr.number);
+        comments.push({ user: { id: 2 }, body });
+        writes.push('comment');
+      },
+      addLabels: async ({ issue_number, labels }) => {
+        assert.equal(issue_number, pr.number);
+        for (const name of labels) {
+          if (!pr.labels.some(label => label.name === name)) pr.labels.push({ name });
+        }
+        writes.push(['add', labels]);
+      },
+      removeLabel: async ({ issue_number, name }) => {
+        assert.equal(issue_number, pr.number);
+        pr.labels = pr.labels.filter(label => label.name !== name);
+        writes.push(['remove', name]);
+      },
     },
   };
-  return { rest, writes, paginate: async (method, options) => {
-    if (method === rest.issues.listComments) return comments;
-    if (method === rest.pulls.list) {
-      assert.equal(options.head, 'contributor:topic');
-      assert.equal(options.state, 'closed');
-      return byBranch;
-    }
-    assert.equal(method, rest.repos.listPullRequestsAssociatedWithCommit);
-    assert.ok(options.commit_sha);
-    return associated;
-  } };
+  const paginate = async (method, { issue_number }) => {
+    assert.equal(method, rest.issues.listComments);
+    assert.equal(issue_number, pr.number);
+    return comments;
+  };
+  paginate.iterator = async function* (method, params) {
+    assert.equal(method, rest.issues.listForRepo);
+    const previous = [...runs.schedule, ...runs.workflow_run].map(run => run.created_at);
+    const since = previous.sort().at(-1) || origin;
+    assert.equal(Date.parse(params.since), Date.parse(since) - 1000);
+    assert.deepEqual(params, { ...repo, state: 'all', sort: 'created', direction: 'asc', per_page: 100, since: params.since });
+    for (const data of pages) yield { data };
+  };
+  return { rest, paginate, runs, pages, comments, writes, issues };
 }
 
-test('opening a fork PR resolves through GitHub even after a subsequent push', async () => {
-  const current = { ...pr, head: { ...pr.head, sha: 'later' } };
-  assert.equal(await resolvePullRequest(api(current, { associated: [current] }), context('opened')), current);
-});
+async function scan(client) {
+  const changes = await findChanges(client, context);
+  for (const number of changes.opened) {
+    await welcome(client, repo, number);
+    await syncIssueLabels(client, repo, number);
+  }
+  for (const number of changes.closed) await updateClosedLabels(client, repo, number);
+  return changes;
+}
 
-test('ambiguous PRs, foreign branches and unrelated runs leave metadata alone', async () => {
-  const call = (associated, overrides = {}) =>
-    resolvePullRequest(api(pr, { associated }), context('opened', overrides));
-  assert.equal(await call([pr, pr]), undefined);
-  assert.equal(await call([pr], { head_repository: { id: 42 } }), undefined);
-  assert.equal(await call([pr], { head_branch: 'other' }), undefined);
-  assert.equal(await call([pr], { event: 'push' }), undefined);
-  assert.equal(await call([pr], { path: '.github/workflows/unrelated.yml' }), undefined);
-  assert.equal(await call([{ ...pr, base: { repo: { id: 42 } } }]), undefined);
-});
-
-test('close runs resolve the merged commit and skip a PR that has reopened', async () => {
-  const merged = { ...pr, state: 'closed', merged_at: '2026-01-01', merge_commit_sha: 'merge' };
-  const run = context('closed', { head_sha: 'merge', head_repository: base, head_branch: 'main' });
-  assert.equal(await resolvePullRequest(api(merged, { associated: [merged] }), run), merged);
-  assert.equal(await resolvePullRequest(api(pr), context('closed', { pull_requests: [{ number: 7 }] })), undefined);
-});
-
-test('opening adds the three review labels and welcomes a main-branch contributor once', async () => {
+test('scheduled scans welcome a conflicted fork PR and clean up after it closes unmerged without a PR run', async () => {
+  const pr = forkPR();
   const client = api(pr);
-  await updatePullRequest(client, context('opened'), 7);
-  const [[add, labels], [comment, message]] = client.writes;
-  assert.equal(add, 'add');
-  assert.equal(labels.issue_number, 7);
-  assert.deepEqual(labels.labels, ['ready to review', 'waiting-review', 'auto merge']);
-  assert.equal(comment, 'comment');
-  assert.ok(message.body.includes('@contributor'));
-  const replay = api(pr, { comments: [{ body: message.body, user: { id: 2 } }] });
-  await updatePullRequest(replay, context('opened'), 7);
-  assert.deepEqual(replay.writes, []);
-  const otherBase = api({ ...pr, base: { ...pr.base, ref: 'release' } });
-  await updatePullRequest(otherBase, context('opened'), 7);
-  assert.deepEqual(otherBase.writes, []);
+  assert.deepEqual(await scan(client), { opened: [7], closed: [] });
+  assert.match(client.comments[0].body, /@contributor/);
+  assert.deepEqual(pr.labels.map(l => l.name).sort(), ['auto merge', 'cli', 'ready to review', 'waiting-review']);
+
+  // Replay a failed run before the checkpoint advances.
+  const priorWrites = client.writes.length;
+  await scan(client);
+  assert.equal(client.comments.length, 1);
+  assert.equal(client.writes.length, priorWrites);
+
+  Object.assign(pr, { state: 'closed', closed_at: closedAt, updated_at: closedAt });
+  client.runs.schedule = [{ created_at: firstScan }];
+  client.runs.now = secondScan;
+  assert.deepEqual(await scan(client), { opened: [], closed: [7] });
+  assert.equal(pr.merged_at, null);
+  assert.equal(pr.mergeable, false);
+  assert.deepEqual(pr.labels.map(l => l.name).sort(), ['approved', 'auto merge', 'cli']);
+  const closedWrites = client.writes.length;
+  await scan(client);
+  assert.equal(client.writes.length, closedWrites);
 });
 
-test('closing an unmerged PR removes only present review labels and marks it approved', async () => {
-  const current = { ...pr, state: 'closed', labels: [{ name: 'waiting-review' }, { name: 'docs' }] };
-  const client = api(current, { byBranch: [current] });
-  assert.equal(await resolvePullRequest(client, context('closed')), current);
-  await updatePullRequest(client, context('closed'), 7);
-  assert.deepEqual(client.writes.map(([action, data]) => [action, data.name || data.labels]), [
-    ['remove', 'waiting-review'], ['add', ['approved']],
-  ]);
+test('a PR that opens and closes between scans receives its welcome, issue labels and closed status', async () => {
+  const pr = forkPR({ state: 'closed', closed_at: closedAt, updated_at: closedAt });
+  const client = api(pr);
+  client.runs.now = secondScan;
+  assert.deepEqual(await scan(client), { opened: [7], closed: [7] });
+  assert.equal(client.comments.length, 1);
+  assert.deepEqual(pr.labels.map(l => l.name).sort(), ['approved', 'cli']);
 });
 
-test('linked issue labels are deduplicated and contributor-only labels stay on the issue', async () => {
-  const client = api({ ...pr, body: 'Fixes #11, closes #12, fixes #13, resolves #12 and closes #14.' }, { issues: {
-    12: { labels: [{ name: 'docs' }, { name: 'good first issue' }] },
-    13: { labels: [{ name: 'docs' }, { name: 'help wanted' }, { name: 'cli' }] },
-    14: { pull_request: {}, labels: [{ name: 'unrelated PR' }] },
-  } });
-  await syncIssueLabels(client, context('opened'), 7);
-  assert.deepEqual(client.writes.map(([action, data]) => [action, data.issue_number, data.labels]),
-    [['add', 7, ['docs', 'cli']]]);
+test('scan pages from the last successful wakeup and ignores unrelated edits and later lifecycle events', async () => {
+  const changed = forkPR({ number: 8, created_at: origin, closed_at: closedAt, updated_at: closedAt });
+  const client = api(changed);
+  client.runs.schedule = [{ created_at: origin }];
+  client.runs.workflow_run = [{ created_at: firstScan }];
+  client.runs.now = secondScan;
+  client.pages.splice(0, 1,
+    [forkPR({ number: 9, created_at: '2026-01-02T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' })],
+    [forkPR({ number: 10, created_at: origin, updated_at: secondScan }), changed],
+    [changed, { number: 11, created_at: closedAt, closed_at: closedAt }],
+  );
+  assert.deepEqual(await findChanges(client, context), { opened: [], closed: [8] });
+});
+
+test('a delayed scan still discovers a closure from a previous day', async () => {
+  const pr = forkPR({ state: 'closed', closed_at: closedAt, updated_at: closedAt });
+  const client = api(pr);
+  client.runs.schedule = [{ created_at: firstScan }];
+  client.runs.now = '2026-01-03T00:00:00Z';
+  assert.deepEqual(await findChanges(client, context), { opened: [], closed: [7] });
+});
+
+test('a change in the checkpoint second is included and an older run cannot replay later work', async () => {
+  const client = api(forkPR({ created_at: firstScan, updated_at: firstScan }));
+  client.runs.schedule = [{ created_at: firstScan }];
+  assert.deepEqual(await findChanges(client, context), { opened: [7], closed: [] });
+  client.runs.schedule = [{ created_at: secondScan }];
+  assert.deepEqual(await findChanges(client, context), { opened: [], closed: [] });
+});
+
+test('a reopened PR avoids stale closure writes and non-main PRs only inherit issue labels', async () => {
+  const pr = forkPR({ base: { ref: 'release', repo } });
+  const client = api(pr);
+  await updateClosedLabels(client, repo, 7);
+  await scan(client);
+  assert.deepEqual(client.writes, [['add', ['cli']]]);
+});
+
+test('only linked issues contribute labels and a contributor cannot impersonate the welcome bot', async () => {
+  const pr = forkPR({ body: 'Fixes #11, closes #12, resolves #12, fixes #13.' });
+  const client = api(pr);
+  client.issues[13] = { pull_request: {}, labels: [{ name: 'unrelated' }] };
+  client.comments.push({ user: { id: 3 }, body: '🔊@contributor 🚀Thanks for your contribution🎉！' });
+  await scan(client);
+  assert.equal(client.comments.length, 2);
+  assert.deepEqual(pr.labels.map(l => l.name).sort(), ['auto merge', 'cli', 'ready to review', 'waiting-review']);
+});
+
+test('failure on one PR fails the scan for retry and allows other PRs to be handled', async () => {
+  const failures = [], applied = [];
+  await applyToPulls([7, 8], async n => {
+    if (n === 7) throw new Error('service unavailable');
+    applied.push(n);
+  }, { setFailed: message => failures.push(message) });
+  assert.deepEqual(applied, [8]);
+  assert.deepEqual(failures, ['PR #7: service unavailable']);
 });
