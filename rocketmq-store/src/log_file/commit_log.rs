@@ -819,9 +819,17 @@ impl CommitLog {
     /// - **Memory hints**: Applies platform-specific optimizations (madvise, etc.)
     /// - **Zero-copy reuse**: Minimizes allocations during load
     ///
-    /// # Feature Flag
-    /// The `fast-load` cargo feature enables parallel loading (enabled by default).
-    /// To disable and use safe sequential loading, compile with `--no-default-features`.
+    /// # Loading controls
+    ///
+    /// Set `ROCKETMQ_SAFE_LOAD` to `1` or `true` (case-insensitive) to select the
+    /// compatibility sequential loader instead of the optimized loader.
+    ///
+    /// In the optimized loader, parallel processing is enabled when `fast-load` is
+    /// enabled (the default) or `safe-load` is absent. Turning off default features
+    /// alone does not select sequential processing. To process metadata and create
+    /// mappings sequentially within the optimized loader, build this package with
+    /// `--no-default-features --features local_file_store,safe-load`. If both
+    /// features are enabled, `fast-load` takes precedence.
     ///
     /// # Behavior Equivalence
     /// This implementation maintains exact semantic equivalence with the original:
