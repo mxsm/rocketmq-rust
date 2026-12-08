@@ -176,19 +176,19 @@ impl TraceDataEncoder {
         // Handle different line lengths for backward compatibility
         let (is_success, offset_msg_id, client_host) = if line.len() == 13 {
             (
-                line[12].parse().unwrap_or(true),
+                line[12].eq_ignore_ascii_case("true"),
                 CheetahString::default(),
                 CheetahString::default(),
             )
         } else if line.len() == 14 {
             (
-                line[13].parse().unwrap_or(true),
+                line[13].eq_ignore_ascii_case("true"),
                 CheetahString::from_slice(line[12]),
                 CheetahString::default(),
             )
         } else if line.len() >= 15 {
             (
-                line[13].parse().unwrap_or(true),
+                line[13].eq_ignore_ascii_case("true"),
                 CheetahString::from_slice(line[12]),
                 CheetahString::from_slice(line[14]),
             )
@@ -277,7 +277,7 @@ impl TraceDataEncoder {
             trace_type: Some(TraceType::SubAfter),
             request_id: CheetahString::from_slice(line[1]),
             cost_time: line[3].parse().ok()?,
-            is_success: line[4].parse().unwrap_or(false),
+            is_success: line[4].eq_ignore_ascii_case("true"),
             context_code,
             time_stamp,
             group_name,
@@ -309,7 +309,7 @@ impl TraceDataEncoder {
             msg_type,
             transaction_id: Some(CheetahString::from_slice(line[10])),
             transaction_state: Self::parse_transaction_state(line[11]),
-            from_transaction_check: line[12].parse().unwrap_or(false),
+            from_transaction_check: line[12].eq_ignore_ascii_case("true"),
             ..Default::default()
         };
 
@@ -342,7 +342,7 @@ impl TraceDataEncoder {
             time_stamp: line[1].parse().ok()?,
             region_id: CheetahString::from_slice(line[2]),
             group_name: CheetahString::from_slice(line[3]),
-            is_success: line[6].parse().unwrap_or(false),
+            is_success: line[6].eq_ignore_ascii_case("true"),
             trace_beans: Some(vec![bean]),
             ..Default::default()
         };
@@ -548,6 +548,35 @@ mod tests {
     use crate::trace::trace_type::TraceType;
 
     use super::*;
+
+    #[test]
+    fn trace_boolean_fields_follow_java_parse_boolean() {
+        let record_starts = [
+            "Pub|1|r|g|t|id|tags|keys|host|7|2|0|?",
+            "Pub|1|r|g|t|id|tags|keys|host|7|2|0|offset|?",
+            "Pub|1|r|g|t|id|tags|keys|host|7|2|0|offset|?|client",
+            "SubAfter|request|id|2|?|keys|0",
+            "Recall|1|r|g|t|id|?",
+            "EndTransaction|1|r|g|t|id|tags|keys|host|2|tx|COMMIT_MESSAGE|?",
+        ];
+        for template in record_starts {
+            for (value, expected) in [("true", true), ("TrUe", true), ("FALSE", false), ("other", false)] {
+                let record = template.replace('?', value).replace('|', "\x01");
+                let contexts = TraceDataEncoder::decoder_from_trace_data_string(&record);
+                let [ctx] = contexts.as_slice() else {
+                    panic!("expected one context for {template}")
+                };
+                let flag = if ctx.trace_type == Some(TraceType::EndTransaction) {
+                    ctx.trace_beans.as_ref().unwrap()[0].from_transaction_check
+                } else {
+                    ctx.is_success
+                };
+                assert_eq!(flag, expected, "{template} with {value}");
+            }
+        }
+        let legacy = "Pub|1|r|g|t|id|tags|keys|host|7|2|0".replace('|', "\x01");
+        assert!(TraceDataEncoder::decoder_from_trace_data_string(&legacy)[0].is_success);
+    }
 
     #[test]
     fn test_decode_empty_trace_data() {
