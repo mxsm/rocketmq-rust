@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, TextIOWrapper
 import json
 from pathlib import Path
 import tempfile
@@ -70,10 +71,41 @@ updates:
     open-pull-requests-limit: 0
 """)
         (self.root / "ui").mkdir()
-        self.assertEqual(bot.read_scopes(self.root), [bot.Scope("cargo", "."), bot.Scope("npm", "ui")])
+        expected = [bot.Scope("cargo", "."), bot.Scope("npm", "ui")]
+        for root in (self.root, self.root / "ui" / ".."):
+            with self.subTest(root=root):
+                self.assertEqual(bot.read_scopes(root), expected)
         config.write_text(config.read_text().replace("limit: 0", "limit: 10"), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Unsupported issue-only Dependabot entry"):
             bot.read_scopes(self.root)
+
+    def test_scopes_reject_directories_outside_resolved_root(self):
+        self.write(".github/dependabot.yml", """
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /..
+    open-pull-requests-limit: 0
+""")
+        (self.root / "ui").mkdir()
+        with self.assertRaisesRegex(ValueError, "Invalid dependency directory"):
+            bot.read_scopes(self.root / "ui" / "..")
+
+    def test_scan_logs_titles_with_stdout_encoding(self):
+        update = candidate()
+        for encoding, expected_title in (
+            ("utf-8", update.title), ("cp1252", update.title.replace("✨", r"\u2728")),
+        ):
+            with self.subTest(encoding=encoding):
+                with TextIOWrapper(BytesIO(), encoding=encoding, errors="strict", newline="\n") as output:
+                    with (
+                        patch.object(bot, "discover", return_value=[update]),
+                        patch("sys.argv", ["dependency_update_issues.py", "scan"]),
+                        redirect_stdout(output),
+                    ):
+                        bot.main()
+                    output.flush()
+                    self.assertEqual(output.buffer.getvalue().decode(encoding), expected_title + "\n")
 
     def test_cargo_updates_only_direct_locked_versions(self):
         lock = self.write("Cargo.lock", f"""
@@ -251,8 +283,13 @@ class IssuePublicationTests(unittest.TestCase):
             return {"number": 123}
 
         github.request.side_effect = create
-        bot.publish([update], github)
-        bot.publish([update], github)
+        with TextIOWrapper(BytesIO(), encoding="cp1252", errors="strict", newline="\n") as output:
+            with redirect_stdout(output):
+                bot.publish([update], github)
+                bot.publish([update], github)
+            output.flush()
+            escaped_title = update.title.replace("✨", r"\u2728")
+            self.assertIn(f"Created #123: {escaped_title}", output.buffer.getvalue().decode("cp1252"))
         github.request.assert_called_once()
         github.list.assert_any_call("issues", state="closed", creator="github-actions[bot]")
         github.list.assert_any_call("issues", state="closed", creator="mxsm")
