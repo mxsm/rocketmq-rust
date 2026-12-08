@@ -173,7 +173,8 @@ impl HttpTinyClient {
     /// * `url` - The URL to request
     /// * `headers` - Optional list of headers (key-value pairs)
     /// * `param_values` - Optional list of query parameters (key-value pairs)
-    /// * `encoding` - Character encoding (e.g., "UTF-8")
+    /// * `encoding` - Validated charset label for the generated `Content-Type`
+    ///   header. Query pairs are percent-encoded from UTF-8.
     /// * `read_timeout_ms` - Timeout in milliseconds
     ///
     /// # Returns
@@ -229,7 +230,8 @@ impl HttpTinyClient {
     /// * `url` - The URL to request
     /// * `headers` - Optional list of headers (key-value pairs)
     /// * `param_values` - Optional list of form parameters (key-value pairs)
-    /// * `encoding` - Character encoding (e.g., "UTF-8")
+    /// * `encoding` - Validated charset label for the generated `Content-Type`
+    ///   header. Form pairs are percent-encoded from UTF-8.
     /// * `read_timeout_ms` - Timeout in milliseconds
     ///
     /// # Returns

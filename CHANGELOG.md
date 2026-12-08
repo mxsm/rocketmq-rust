@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **docs(transport):** Clarify that `HttpTinyClient`'s encoding argument sets the `Content-Type` charset while query and form pairs are percent-encoded from UTF-8 ([#13881](https://github.com/mxsm/rocketmq-rust/issues/13881)).
 - **fix(broker):** Use the next mapping segment to translate static topic pull retry offsets so consumers advance past the previous segment ([#13766](https://github.com/mxsm/rocketmq-rust/issues/13766)).
 - **docs(model):** Make the SIMD JSON round-trip example runnable and show the mutable byte buffer required for in-place parsing ([#13773](https://github.com/mxsm/rocketmq-rust/issues/13773)).
 - **docs(model):** Show how to compute a CRC-32 checksum over a borrowed subslice ([#13868](https://github.com/mxsm/rocketmq-rust/issues/13868)).
