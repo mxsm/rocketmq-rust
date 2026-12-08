@@ -7,6 +7,12 @@ description: Select among competing RocketMQ Rust pull requests before reviewing
 
 Use the repository and PRs identified by the user. For a review-only request, report findings in the conversation unless the user asks to submit a GitHub review. A request to approve and merge if the review is clear authorizes a GitHub request for changes when there are blocking findings. For an eligible PR, it authorizes the necessary title correction, approval, and merge. For a PR queue, that workflow also covers duplicate closures under the selection rules below. Honor narrower requests.
 
+## Mention the PR author in review feedback
+
+Read the author login from the PR receiving the feedback using `gh pr view <number> --json author --jq .author.login` or the REST PR field `user.login`. For a duplicate-closure comment, use the author of the PR being closed.
+
+Start each PR conversation comment, inline review comment, thread reply, and `COMMENT` or `REQUEST_CHANGES` review body with a plain-text `@` followed by that login. For example, `@octocat, please add a regression test for this shutdown race.` Keep `APPROVE` reviews exactly `LGTM!`.
+
 ## Submit a Dependabot update from a maintainer branch
 
 Identify Dependabot from the PR author (GitHub REST returns `user.login` as `dependabot[bot]`). For review only, inspect the proposed update and report findings. When asked to submit or carry the update through to merge, use a maintainer-owned replacement PR as follows.
