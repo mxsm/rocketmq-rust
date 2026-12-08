@@ -155,9 +155,13 @@ impl TraceDataEncoder {
     // ==================== Decoder Helper Methods ====================
 
     #[inline]
-    fn decode_pub_context(line: &[&str]) -> Option<TraceContext> {
+    fn decode_pub_context(mut line: &[&str]) -> Option<TraceContext> {
         if line.len() < 12 {
             return None;
+        }
+        // Java's String.split drops trailing empty fields before selecting the publish layout.
+        while line.len() > 12 && line.last() == Some(&"") {
+            line = &line[..line.len() - 1];
         }
 
         let time_stamp = line[1].parse().ok()?;
@@ -574,8 +578,18 @@ mod tests {
                 assert_eq!(flag, expected, "{template} with {value}");
             }
         }
-        let legacy = "Pub|1|r|g|t|id|tags|keys|host|7|2|0".replace('|', "\x01");
-        assert!(TraceDataEncoder::decoder_from_trace_data_string(&legacy)[0].is_success);
+        for (suffix, expected) in [
+            ("", true),
+            ("|", true),
+            ("||", true),
+            ("|TrUe|", true),
+            ("|FALSE|", false),
+            ("|offset||client", false),
+        ] {
+            let record = format!("Pub|1|r|g|t|id|tags|keys|host|7|2|0{suffix}").replace('|', "\x01");
+            let contexts = TraceDataEncoder::decoder_from_trace_data_string(&record);
+            assert_eq!(contexts[0].is_success, expected, "{suffix:?}");
+        }
     }
 
     #[test]
