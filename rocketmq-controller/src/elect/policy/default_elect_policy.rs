@@ -193,23 +193,13 @@ fn compare_broker_info(a: &BrokerLiveInfo, b: &BrokerLiveInfo) -> Ordering {
 }
 
 impl ElectPolicy for DefaultElectPolicy {
-    /// Elects a new master broker from available replicas.
+    /// Elects a master from the sync state set, then tries the replica set if needed.
     ///
-    /// The election process:
-    /// 1. First tries to elect from sync_state_brokers (fully synchronized replicas)
-    /// 2. If that fails, falls back to all_replica_brokers
-    /// 3. Returns None if no valid candidate is found in either set
+    /// When `broker_id` is `Some(id)`, each attempt considers only that broker.
+    /// Returns `None` when the requested broker is ineligible in both sets.
     ///
-    /// # Arguments
-    /// * `cluster_name` - The cluster name
-    /// * `broker_name` - The broker group name
-    /// * `sync_state_brokers` - Brokers in the sync state set (fully synchronized)
-    /// * `all_replica_brokers` - All available replica brokers
-    /// * `old_master` - The previous master broker ID
-    /// * `broker_id` - Preferred broker ID for election
-    ///
-    /// # Returns
-    /// The elected broker ID, or None if election fails
+    /// When `broker_id` is `None`, each attempt keeps an eligible `old_master`
+    /// if present, then considers the other eligible brokers.
     fn elect(
         &self,
         cluster_name: &str,
