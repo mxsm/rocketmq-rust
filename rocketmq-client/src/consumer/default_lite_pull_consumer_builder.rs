@@ -279,7 +279,12 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the maximum size in MiB of messages cached per queue (default: 100).
+    /// Sets the per-queue cached message-body size threshold for delaying pulls.
+    ///
+    /// The default is 100 MiB. Before pulling, LitePull rounds cached message-body
+    /// bytes down to whole MiB. The size check delays the pull when that count is
+    /// strictly greater than the threshold. With the default threshold, this
+    /// check first delays a pull at 101 MiB.
     pub fn pull_threshold_size_for_queue(mut self, threshold: i32) -> Self {
         self.pull_threshold_size_for_queue = threshold;
         self
