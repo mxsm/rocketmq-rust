@@ -746,18 +746,16 @@ pub trait ConsumerOffsetControl: Send + Sync {
     /// * `persist` - When `true`, the committed offsets are persisted to the broker.
     async fn commit_with_set(&self, message_queues: HashSet<MessageQueue>, persist: bool);
 
-    /// Returns the last committed offset for the specified [`MessageQueue`].
+    /// Reads the committed offset for `message_queue`.
     ///
-    /// This function does not block the calling thread.
-    ///
-    /// # Arguments
-    ///
-    /// * `message_queue` - The queue to query.
+    /// `DefaultLitePullConsumer` accepts queries for queues outside the current
+    /// assignment. It checks memory first, then consults the offset store on a
+    /// cache miss. It returns `Ok(-1)` when the store reports a missing offset.
     ///
     /// # Errors
     ///
-    /// Returns an error if the queue is not assigned to this consumer or if the offset
-    /// cannot be retrieved from the offset store.
+    /// The default client requires a running consumer and an initialized offset
+    /// store. A read failure reported by the store as `-2` also returns an error.
     async fn committed(&self, message_queue: &MessageQueue) -> crate::ClientResult<i64>;
 
     /// Commits all consumed offsets for all assigned queues to the local offset store.
