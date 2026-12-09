@@ -315,11 +315,26 @@ impl MappedBuffer {
         Ok(total_written)
     }
 
-    /// Batch writes multiple data slices with one lock acquisition.
+    /// Writes slices in iterator order while holding a single write lock.
     ///
-    /// # Errors
+    /// Offsets are relative to this buffer. Returns `Some(total)` with the number
+    /// of bytes copied. If a range overflows or falls outside this buffer, returns
+    /// `None` before writing any bytes from the batch.
     ///
-    /// Returns a mapped-file request error for the first out-of-bounds write.
+    /// # Examples
+    ///
+    /// ```
+    /// use memmap2::MmapMut;
+    /// use rocketmq_store_local::mapped_file::MappedBuffer;
+    ///
+    /// let mapping = MmapMut::map_anon(16).unwrap();
+    /// let buffer = MappedBuffer::from_mmap(mapping, 0, 16).unwrap();
+    /// assert_eq!(buffer.batch_write([(0, &b"ok"[..])]), Some(2));
+    ///
+    /// // The second write extends past the end, so the first is not applied either.
+    /// assert_eq!(buffer.batch_write([(0, &b"no"[..]), (15, &b"xx"[..])]), None);
+    /// assert_eq!(&buffer.read_copy(0..2).unwrap()[..], b"ok");
+    /// ```
     pub fn batch_write<'a, I>(&self, writes: I) -> Option<usize>
     where
         I: IntoIterator<Item = (usize, &'a [u8])>,
