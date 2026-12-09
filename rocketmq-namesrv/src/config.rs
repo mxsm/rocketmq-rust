@@ -925,8 +925,14 @@ impl NamesrvConfig {
         Self::default()
     }
 
-    /// Returns a JSON string representation of the NamesrvConfig.
-    /// Compatible with Java version
+    /// Serializes this NameServer configuration as a JSON object of string values.
+    ///
+    /// The keys use configuration names such as `clusterTest`. Boolean and numeric
+    /// settings are serialized as JSON strings.
+    ///
+    /// # Errors
+    ///
+    /// Returns a serialization error message if the JSON object cannot be encoded.
     pub fn get_all_configs_format_string(&self) -> Result<String, String> {
         let mut json_map = HashMap::new();
         json_map.insert("rocketmqHome".to_string(), Value::String(self.rocketmq_home.clone()));
