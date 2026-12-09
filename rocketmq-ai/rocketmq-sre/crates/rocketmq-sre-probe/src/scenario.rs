@@ -327,7 +327,12 @@ pub enum ProbeBudgetRejection {
     Duration,
 }
 
-/// Runs one scenario, always requesting driver cleanup afterward.
+/// Runs a probe scenario and awaits driver cleanup before returning its result.
+///
+/// The configured timeout covers consumer startup, sending, and waiting for
+/// acknowledgements. Cleanup is awaited after that timed operation, including
+/// after a timeout. Dropping the future before cleanup completes can leave
+/// the cleanup unfinished.
 pub async fn run_scenario<D>(driver: &mut D, plan: &ProbePlan, scenario: ProbeScenario) -> ProbeRunResult
 where
     D: ProbeDriver,
