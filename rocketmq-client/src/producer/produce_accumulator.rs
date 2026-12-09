@@ -615,16 +615,16 @@ fn estimated_message_retained_bytes(message: &Message) -> usize {
         .saturating_add(property_bytes)
 }
 
-fn split_send_results(send_result: &SendResult, count: usize) -> crate::ClientResult<Vec<SendResult>> {
+fn split_send_results(mut send_result: SendResult, count: usize) -> crate::ClientResult<Vec<SendResult>> {
     let Some(msg_id) = send_result.msg_id.as_ref() else {
         return Err(crate::mq_client_err!("sendResult is illegal"));
     };
 
     if !msg_id.as_str().contains(',') {
-        return Ok(vec![send_result.clone(); count]);
+        return Ok(vec![send_result; count]);
     }
 
-    let Some(offset_msg_id) = send_result.offset_msg_id.as_ref() else {
+    let Some(offset_msg_id) = send_result.offset_msg_id.take() else {
         return Err(crate::mq_client_err!("sendResult is illegal"));
     };
 
@@ -1325,7 +1325,7 @@ mod tests {
             17,
         );
 
-        let split = split_send_results(&send_result, 2).expect("valid per-message batch result");
+        let split = split_send_results(send_result, 2).expect("valid per-message batch result");
 
         assert_eq!(split.len(), 2);
         assert_eq!(split[0].msg_id.as_ref().unwrap().as_str(), "msg-a");
@@ -1346,7 +1346,7 @@ mod tests {
             17,
         );
 
-        let split = split_send_results(&send_result, 2).expect("single msg id keeps Java batch-queue result");
+        let split = split_send_results(send_result, 2).expect("single msg id keeps Java batch-queue result");
 
         assert_eq!(split.len(), 2);
         assert_eq!(split[0].msg_id.as_ref().unwrap().as_str(), "single-msg-id");
@@ -1367,7 +1367,7 @@ mod tests {
             17,
         );
 
-        let error = split_send_results(&send_result, 2).expect_err("mismatched per-message ids are illegal");
+        let error = split_send_results(send_result, 2).expect_err("mismatched per-message ids are illegal");
 
         assert!(client_exception(&error).to_string().contains("sendResult is illegal"));
     }
@@ -1382,7 +1382,7 @@ mod tests {
             17,
         );
 
-        let error = split_send_results(&send_result, 2).expect_err("per-message msg id requires offset msg id");
+        let error = split_send_results(send_result, 2).expect_err("per-message msg id requires offset msg id");
 
         assert!(client_exception(&error).to_string().contains("sendResult is illegal"));
     }
@@ -1397,7 +1397,7 @@ mod tests {
             17,
         );
 
-        let error = split_send_results(&send_result, 2).expect_err("missing msg id is illegal");
+        let error = split_send_results(send_result, 2).expect_err("missing msg id is illegal");
 
         assert!(client_exception(&error).to_string().contains("sendResult is illegal"));
     }
