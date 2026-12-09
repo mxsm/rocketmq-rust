@@ -19,7 +19,11 @@ use super::SystemKey;
 use crate::common::message::MessageConst;
 
 impl Properties {
-    /// Returns the nonempty keys separated by spaces.
+    /// Returns the owned message keys parsed from the space-separated `KEYS` property.
+    ///
+    /// Skips empty entries and preserves the order of the remaining keys.
+    /// Returns `None` when the property is absent and `Some(Vec::new())`
+    /// when the property is present and contains only spaces.
     pub fn keys(&self) -> Option<Vec<String>> {
         self.get(SystemKey::Keys).map(|keys| {
             keys.split(MessageConst::KEY_SEPARATOR)
