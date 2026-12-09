@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(observability):** Clarify that the scheduled statistics printer callbacks do nothing ([#13963](https://github.com/mxsm/rocketmq-rust/issues/13963)).
 - **docs(client):** Document that `ConsumeMessageServiceTrait::update_core_pool_size` is an optional hook whose default implementation does nothing ([#13964](https://github.com/mxsm/rocketmq-rust/issues/13964)).
 - **docs(store-local):** Document the byte count and all-or-nothing range validation of `MappedBuffer::batch_write` ([#13937](https://github.com/mxsm/rocketmq-rust/issues/13937)).
 - **docs(store-local):** Clarify the boolean return value of `MappedBuffer::write` for successful and rejected writes ([#13978](https://github.com/mxsm/rocketmq-rust/issues/13978)).
