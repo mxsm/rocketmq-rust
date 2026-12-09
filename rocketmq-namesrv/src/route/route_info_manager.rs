@@ -1357,9 +1357,8 @@ impl RouteInfoManager {
     /// 1. Validate all brokers exist in broker_addr_table
     /// 2. Insert queue data into topic_queue_table
     ///
-    /// Without locking, a concurrent unregister_broker could delete a broker
-    /// between validation and insertion, causing inconsistent state where
-    /// topic_queue_table references non-existent brokers.
+    /// The route mutation gate prevents concurrent broker unregistration from removing a broker
+    /// between validation and queue data insertion.
     ///
     /// ## Lock Strategy
     ///
@@ -1492,6 +1491,24 @@ impl RouteInfoManager {
     ///
     /// This method removes a broker under the route mutation gate and publishes every
     /// affected topic before releasing that gate.
+    ///
+    /// For synchronous broker unregistration, use [`Self::un_register_broker`] with one request header.
+    ///
+    /// ```ignore
+    /// use rocketmq_protocol::protocol::header::namesrv::broker_request::UnRegisterBrokerRequestHeader;
+    ///
+    /// let request = UnRegisterBrokerRequestHeader {
+    ///     cluster_name,
+    ///     broker_addr,
+    ///     broker_name,
+    ///     broker_id,
+    /// };
+    /// manager.un_register_broker(vec![request]);
+    /// ```
+    ///
+    /// The call applies the route changes synchronously and returns `()`. A caller that returns
+    /// `RouteResult<()>` can return `Ok(())` after the call.
+    #[deprecated(note = "Use RouteInfoManager::un_register_broker with a single request header.")]
     pub fn unregister_broker(
         &self,
         cluster_name: CheetahString,
@@ -1975,10 +1992,8 @@ impl RouteInfoManager {
     /// 2. Close the channel for expired brokers (logged for tracking)
     /// 3. Call onChannelDestroy to trigger async batch unregistration
     ///
-    /// The key difference from directly calling unregister_broker:
-    /// - uses BatchUnregistrationService for better performance
-    /// - Submissions are batched and processed together
-    /// - This coalesces source-table cleanup and snapshot publication
+    /// The batch unregistration service processes expired broker requests together and coalesces
+    /// route cleanup and snapshot publication.
     pub fn scan_not_active_broker(&self) -> usize {
         let scan_started = std::time::Instant::now();
         debug!("start scanNotActiveBroker");
