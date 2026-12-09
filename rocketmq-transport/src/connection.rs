@@ -1835,8 +1835,8 @@ impl Connection {
     ///
     /// # Performance
     ///
-    /// This is a fast, lock-free read from the watch channel receiver.
-    /// No system calls or network operations involved.
+    /// Copies the current state while holding the watch receiver's read guard.
+    /// The guard is released before this method returns.
     ///
     /// # Example
     ///
