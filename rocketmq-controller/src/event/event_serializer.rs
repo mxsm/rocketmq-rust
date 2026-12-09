@@ -135,22 +135,31 @@ impl EventSerializer {
         self.serialize(&event.into())
     }
 
-    /// Deserialize bytes to an event
+    /// Deserializes an event from a big-endian `i16` type ID and a JSON body.
     ///
-    /// The format is: [event_type_id: 2 bytes][json_data: N bytes]
+    /// Returns `Ok(Some(event))` for a decoded event. Returns `Ok(None)` for a
+    /// short header, a nonpositive or unknown type ID, an empty body, or a
+    /// `ReadEvent` record.
     ///
-    /// # Arguments
-    /// * `bytes` - The bytes to deserialize
+    /// # Errors
     ///
-    /// # Returns
-    /// * `Ok(Some(Event))` - The deserialized event
-    /// * `Ok(None)` - If data is invalid but not an error (matches Java null behavior)
-    /// * `Err(Error)` - If deserialization fails with a critical error
+    /// Returns a serialization error if a supported event's nonempty JSON body
+    /// cannot be decoded.
     ///
-    /// # Example
-    /// ```ignore
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_controller::{EventSerializer, EventType};
+    ///
     /// let serializer = EventSerializer::new();
-    /// let event = serializer.deserialize(&bytes)?;
+    ///
+    /// let mut read_record = EventType::ReadEvent.id().to_be_bytes().to_vec();
+    /// read_record.extend_from_slice(b"{}");
+    /// assert!(serializer.deserialize(&read_record).unwrap().is_none());
+    ///
+    /// let mut malformed = EventType::ElectMaster.id().to_be_bytes().to_vec();
+    /// malformed.push(b'{');
+    /// assert!(serializer.deserialize(&malformed).is_err());
     /// ```
     pub fn deserialize(&self, bytes: &[u8]) -> ControllerResult<Option<Event>> {
         // Check minimum length (at least 2 bytes for event type)
