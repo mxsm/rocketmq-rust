@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(filter):** Make the `BooleanExpression` example runnable and show how a message property is matched ([#13938](https://github.com/mxsm/rocketmq-rust/issues/13938)).
 - **docs(controller):** Clarify the result cases and JSON error for `EventSerializer::deserialize` ([#13927](https://github.com/mxsm/rocketmq-rust/issues/13927)).
 - **refactor(model):** The producer `Message` now holds its body as `Option<Bytes>` and its properties as one `Properties`; `MessageBody` and `MessageProperties` are removed, and the transaction ID is derived from the properties instead of being stored. Property setters on `Message` and `MessageAccessor`, and `MessageClientIDSetter::set_uniq_id`, return a `PropertyError` for an invalid name or value or for properties over 65,535 bytes, so producers, the Broker and the Store reject such a message where the property is set instead of when it is encoded. A timer message whose properties cannot take the timer fields is dropped with a warning, and the end-transaction hook reports a transaction ID only after `SEND_OK`, as in Java ([#13603](https://github.com/mxsm/rocketmq-rust/issues/13603)).
 - **refactor(sre):** Name the HTTP-status-to-audit-result mapping helper explicitly ([#13489](https://github.com/mxsm/rocketmq-rust/issues/13489)).
