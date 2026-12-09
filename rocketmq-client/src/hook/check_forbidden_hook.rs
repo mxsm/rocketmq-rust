@@ -25,10 +25,9 @@ use crate::hook::check_forbidden_context::CheckForbiddenContext;
 ///
 /// # Examples
 ///
-/// ```ignore
-/// use rocketmq_client::CheckForbiddenContext;
-/// use rocketmq_client::CheckForbiddenHook;
-/// use crate::ClientResult;
+/// ```
+/// use rocketmq_client_rust::{CheckForbiddenContext, CheckForbiddenHook, ClientResult};
+/// use rocketmq_error::{Error, AUTH_PERMISSION_DENIED};
 ///
 /// struct RegionValidator;
 ///
@@ -37,15 +36,24 @@ use crate::hook::check_forbidden_context::CheckForbiddenContext;
 ///         "RegionValidator"
 ///     }
 ///
-///     fn check_forbidden(&self, context: &CheckForbiddenContext) -> ClientResult<()> {
-///         if let Some(broker_addr) = &context.broker_addr {
-///             if broker_addr.contains("forbidden-region") {
-///                 return Err("Cannot send to forbidden region".into());
-///             }
+///     fn check_forbidden(&self, context: &CheckForbiddenContext<'_>) -> ClientResult<()> {
+///         if context
+///             .broker_addr
+///             .as_ref()
+///             .is_some_and(|addr| addr.as_str().contains("forbidden-region"))
+///         {
+///             return Err(Error::new(&AUTH_PERMISSION_DENIED).into());
 ///         }
 ///         Ok(())
 ///     }
 /// }
+///
+/// let hook = RegionValidator;
+/// let allowed = CheckForbiddenContext::new().with_broker_addr("west.example:10911");
+/// let denied = CheckForbiddenContext::new().with_broker_addr("forbidden-region.example:10911");
+/// assert!(hook.check_forbidden(&allowed).is_ok());
+/// let error = hook.check_forbidden(&denied).unwrap_err();
+/// assert!(error.is(&AUTH_PERMISSION_DENIED));
 /// ```
 pub trait CheckForbiddenHook: Send + Sync {
     /// Returns the unique name of this hook.
