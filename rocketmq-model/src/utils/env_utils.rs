@@ -34,15 +34,10 @@ impl EnvUtils {
         std::env::var(key).ok()
     }
 
-    /// Retrieves the value of the specified environment variable or returns a default value if the
-    /// variable is not set.
+    /// Reads `key` from the process environment as a `String`.
     ///
-    /// # Arguments
-    /// * `key` - The name of the environment variable to retrieve.
-    /// * `default` - The default value to return if the environment variable is not set.
-    ///
-    /// # Returns
-    /// A `String` containing the value of the environment variable, or the default value.
+    /// Uses `default` when [`std::env::var`] returns an error, including an
+    /// unset variable or a non-Unicode value.
     pub fn get_property_or_default<K: AsRef<OsStr>>(key: K, default: impl Into<String>) -> String {
         std::env::var(key).unwrap_or_else(|_| default.into())
     }

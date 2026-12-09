@@ -115,9 +115,10 @@ pub struct ControllerCli {
     #[arg(short = 'p', long = "print-config-item", help = "Print all config items")]
     pub print_config_item: bool,
 
-    /// Enable test/development mode with fake identifiers
+    /// Records whether `-m` (`--print-important-config`) was passed.
     ///
-    /// When enabled, uses test-mode configurations for development purposes.
+    /// Controller startup currently ignores this field. Use `-p`
+    /// (`--print-config-item`) to print the configuration and exit.
     #[arg(short = 'm', long = "print-important-config", help = "Print important config items")]
     pub print_important_config: bool,
 

@@ -76,7 +76,7 @@ deleteWhen = "04"
 | `broker.flushConsumerOffsetInterval` | u64 / `5000` ms | 消费偏移量持久化间隔，与客户端提交偏移量的间隔不同。 |
 | `broker.registerNameServerPeriod` | u64 / `30000` ms | 注册周期。不同 NameServer 上的注册可见性可能不同。 |
 | `broker.registerBrokerTimeoutMills` | i32 / `24000` ms | Broker 注册请求超时，外部键名保留 `Mills` 拼写。 |
-| `broker.compressedRegister` | bool / `false` | 用 deflate 压缩注册体。Topic 超过约 5,000 个时建议开启，见 [Topic 很多的 Broker](../operations/capacity-performance.md#topic-很多的-broker)。 |
+| `broker.compressedRegister` | bool / `false` | 用 zlib 压缩注册体。Topic 超过约 5,000 个时建议开启。先升级 NameServer 再升级 Broker，见 [Topic 很多的 Broker](../operations/capacity-performance.md#topic-很多的-broker)。 |
 | `broker.forceRegister` | bool / `true` | 设为 `false` 时，只在 NameServer 的数据版本不同时才发送 Topic 表；版本查询仍会刷新存活时间。开启分片注册时不起作用。 |
 | `broker.enableSplitRegistration` | bool / `false` | 按 `broker.splitRegistrationSize` 分批发送 Topic 表。只在单次注册会超过 10 万个 Topic 或 16 MiB 时使用；开启后每个周期都会发送全部 Topic。 |
 | `broker.splitRegistrationSize` | i32 / `800` | 每个分片注册请求的 Topic 数；小于等于 0 时每个请求一个 Topic，与 Java 相同。 |

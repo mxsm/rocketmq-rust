@@ -196,15 +196,14 @@ pub trait Expression: Send + Sync + fmt::Display {
     ///
     /// # Examples
     ///
-    /// ```ignore
-    /// let expr = SomeExpression::new();
-    /// let context = MessageEvaluationContext::new();
+    /// ```
+    /// use rocketmq_filter::expression::{
+    ///     AlwaysTrueExpression, EmptyEvaluationContext, Expression, Value,
+    /// };
     ///
-    /// match expr.evaluate(&context) {
-    ///     Ok(Value::Boolean(true)) => println!("Expression is true"),
-    ///     Ok(value) => println!("Result: {}", value),
-    ///     Err(e) => eprintln!("Evaluation failed: {}", e),
-    /// }
+    /// let expression = AlwaysTrueExpression;
+    /// let context = EmptyEvaluationContext;
+    /// assert!(matches!(expression.evaluate(&context), Ok(Value::Boolean(true))));
     /// ```
     fn evaluate(&self, context: &dyn EvaluationContext) -> Result<Value, EvaluationError>;
 }
