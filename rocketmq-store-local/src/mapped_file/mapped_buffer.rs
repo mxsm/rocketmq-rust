@@ -69,11 +69,10 @@ pub struct MappedBuffer {
 }
 
 impl MappedBuffer {
-    /// Creates a buffer that exclusively takes ownership of a mutable mapping.
+    /// Takes ownership of `mmap` and wraps the range `offset..offset + len`.
     ///
-    /// # Errors
-    ///
-    /// Returns a mapped-file request error when the requested region is outside the mapping.
+    /// Returns `Some(buffer)` when the range is contained in the mapping.
+    /// Returns `None` when the end offset overflows or exceeds the mapping length.
     pub fn from_mmap(mmap: MmapMut, offset: usize, len: usize) -> Option<Self> {
         Self::from_mmap_checked(mmap, offset, len).ok()
     }
