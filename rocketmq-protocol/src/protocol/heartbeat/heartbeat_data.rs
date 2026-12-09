@@ -99,7 +99,11 @@ impl HeartbeatData {
         let mut keyed_consumers = Vec::with_capacity(self.consumer_data_set.len());
         for consumer in &self.consumer_data_set {
             let canonical = CanonicalConsumerData::from(consumer);
-            let sort_key = serde_json::to_vec(&canonical)?;
+            let sort_key = if self.consumer_data_set.len() > 1 {
+                serde_json::to_vec(&canonical)?
+            } else {
+                Vec::new()
+            };
             keyed_consumers.push((sort_key, canonical));
         }
         keyed_consumers.sort_unstable_by(|left, right| left.0.cmp(&right.0));

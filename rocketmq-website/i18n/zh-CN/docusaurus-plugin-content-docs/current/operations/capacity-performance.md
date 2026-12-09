@@ -48,10 +48,12 @@ RocksDB 存储的元数据仍伴随本地 CommitLog。分层存储是另一个�
 | 单个 Broker 的 Topic 数 | Broker 配置 |
 | --- | --- |
 | 约 5,000 以内（注册体约 1 MB 以内） | 保持默认。 |
-| 超过约 5,000 | 设置 `broker.compressedRegister = true`，并考虑 `broker.forceRegister = false`。 |
+| 超过约 5,000 | 设置 `broker.compressedRegister = true`（适用于 RocketMQ Rust Broker；Apache RocketMQ Broker 见下文），并考虑 `broker.forceRegister = false`。 |
 | 超过 10 万，或未压缩注册体接近 16 MiB | 再设置 `broker.enableSplitRegistration = true`。 |
 
-- **`compressedRegister`** 用 deflate 压缩注册体。5,000 个 Topic 的测试中注册体从 1.04 MB 降到 15 KB；测试用的 Topic 名非常相似，真实名字的压缩比会低一些。Broker 每个周期对每个 NameServer 的编码时间从 0.9 ms 变为 9 ms，NameServer 解码没有变慢。Java 和 Rust NameServer 都接受压缩注册。
+- **`compressedRegister`** 用 zlib 压缩注册体。5,000 个 Topic 的测试中注册体从 1.04 MB 降到 15 KB；测试用的 Topic 名非常相似，真实名字的压缩比会低一些。Broker 每个周期对每个 NameServer 的编码时间从 0.9 ms 变为 9 ms，NameServer 解码没有变慢。
+  - **先升级 NameServer。** RocketMQ Rust 1.1.0 及更早版本用裸 DEFLATE 压缩注册体，Java NameServer 不接受。之后的版本改用与 Java 相同的 zlib，Java 和 Rust NameServer 都能接受。新版 Rust NameServer 仍接受旧 Rust Broker 的裸 DEFLATE，但 1.1.0 及更早的 Rust NameServer 不接受新 Broker 的 zlib 注册体。集群使用压缩注册时，先升级全部 NameServer，再升级 Broker。
+  - **不要在 Apache RocketMQ Broker 上开启。** Apache RocketMQ 5.5.0 Broker 设置 `compressedRegister=true` 后会压缩注册体，但请求头里的 `compressed` 仍是 `false`。Java 和 Rust NameServer 都会拒绝这样的注册，该 Broker 的 Topic 不会出现在路由中。这类 Broker 改用 `forceRegister = false`，Topic 极多时再开启分片注册。
 - **`forceRegister = false`** 先发一个很小的 `QUERY_DATA_VERSION` 请求，只有 NameServer 返回有变化时才发送 Topic 表。查询本身也会刷新 Broker 的存活时间；NameServer 不认识该 Broker 时（例如重启后）会返回有变化。每个无变化的周期都能省下 Broker 的编码和 NameServer 的解码，后者每 2 万个 Topic 约 11–13 ms CPU。默认值 `true` 与 Java 相同。
 - **`enableSplitRegistration`** 每个请求只带 `broker.splitRegistrationSize`（默认 800）个 Topic。Rust NameServer 单次注册最多接受 10 万个 Topic、线上 16 MiB、解压后 64 MiB，每个 remoting 帧也限制在 16 MiB。只在碰到这些上限时才开启分片。开启后每个分片都会推进 Topic 数据版本，Broker 每个周期都会发送全部 Topic，`forceRegister` 不再起作用。
 

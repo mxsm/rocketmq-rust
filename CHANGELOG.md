@@ -10,12 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **docs(client):** Describe the rebalance mode returned by `RebalanceImpl::try_query_assignment`, including cached decisions and the client-side fallback ([#13936](https://github.com/mxsm/rocketmq-rust/issues/13936)).
+- **docs(transport):** Clarify the absolute request deadline in the RPC client ([#13962](https://github.com/mxsm/rocketmq-rust/issues/13962)).
+- **docs(observability):** Clarify that the scheduled statistics printer callbacks do nothing ([#13963](https://github.com/mxsm/rocketmq-rust/issues/13963)).
+- **docs(client):** Document that `ConsumeMessageServiceTrait::update_core_pool_size` is an optional hook whose default implementation does nothing ([#13964](https://github.com/mxsm/rocketmq-rust/issues/13964)).
 - **docs(store-local):** Document the byte count and all-or-nothing range validation of `MappedBuffer::batch_write` ([#13937](https://github.com/mxsm/rocketmq-rust/issues/13937)).
+- **docs(store-local):** Clarify the boolean return value of `MappedBuffer::write` for successful and rejected writes ([#13978](https://github.com/mxsm/rocketmq-rust/issues/13978)).
 - **docs(filter):** Make the `BooleanExpression` example runnable and show how a message property is matched ([#13938](https://github.com/mxsm/rocketmq-rust/issues/13938)).
+- **docs(model):** Document the default for unset or non-Unicode environment variables in `EnvUtils::get_property_or_default` ([#13981](https://github.com/mxsm/rocketmq-rust/issues/13981)).
 - **docs(controller):** Clarify the result cases and JSON error for `EventSerializer::deserialize` ([#13927](https://github.com/mxsm/rocketmq-rust/issues/13927)).
+- **docs(store):** Explain that `MappedFileBuilder::build` validates required settings at runtime before opening or creating the file ([#13961](https://github.com/mxsm/rocketmq-rust/issues/13961)).
 - **refactor(model):** The producer `Message` now holds its body as `Option<Bytes>` and its properties as one `Properties`; `MessageBody` and `MessageProperties` are removed, and the transaction ID is derived from the properties instead of being stored. Property setters on `Message` and `MessageAccessor`, and `MessageClientIDSetter::set_uniq_id`, return a `PropertyError` for an invalid name or value or for properties over 65,535 bytes, so producers, the Broker and the Store reject such a message where the property is set instead of when it is encoded. A timer message whose properties cannot take the timer fields is dropped with a warning, and the end-transaction hook reports a transaction ID only after `SEND_OK`, as in Java ([#13603](https://github.com/mxsm/rocketmq-rust/issues/13603)).
+- **docs(broker):** Clarify the primary configuration fallback and return value of `ConfigManager::load` ([#13979](https://github.com/mxsm/rocketmq-rust/issues/13979)).
 - **refactor(sre):** Name the HTTP-status-to-audit-result mapping helper explicitly ([#13489](https://github.com/mxsm/rocketmq-rust/issues/13489)).
 - **refactor(namesrv):** Rename the private `RegistrationOutcome` to `BrokerRegistrationApplyResult`; variants and registration behavior are unchanged ([#13949](https://github.com/mxsm/rocketmq-rust/issues/13949)).
+- **docs(filter):** Replace the placeholder `Expression::evaluate` example with a runnable example that checks the typed result ([#13980](https://github.com/mxsm/rocketmq-rust/issues/13980)).
 
 ### Deprecated
 
@@ -27,9 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(protocol):** Rust Brokers now compress registration bodies (`compressedRegister=true`) with zlib, the format Apache RocketMQ uses, so Java NameServers accept them. Rust NameServers accept both zlib and the raw DEFLATE that 1.1.0 and earlier Brokers send ([#13852](https://github.com/mxsm/rocketmq-rust/issues/13852)).
+  - Upgrade every Rust NameServer before upgrading Brokers that send compressed registrations. A Rust NameServer at 1.1.0 or earlier rejects the zlib body, so the Broker's registration fails and its routes expire from that NameServer.
 - **docs(namesrv):** Describe the JSON object of string values returned by `NamesrvConfig::get_all_configs_format_string` instead of calling it Java-compatible ([#13939](https://github.com/mxsm/rocketmq-rust/issues/13939)).
 - **docs(transport):** Clarify that `HttpTinyClient`'s encoding argument sets the `Content-Type` charset while query and form pairs are percent-encoded from UTF-8 ([#13881](https://github.com/mxsm/rocketmq-rust/issues/13881)).
 - **fix(broker):** Use the next mapping segment to translate static topic pull retry offsets so consumers advance past the previous segment ([#13766](https://github.com/mxsm/rocketmq-rust/issues/13766)).
+- **docs(broker):** Document that the transactional service constructor panics when the transaction metrics checkpoint cannot be loaded ([#13992](https://github.com/mxsm/rocketmq-rust/issues/13992)).
 - **docs(model):** Make the SIMD JSON round-trip example runnable and show the mutable byte buffer required for in-place parsing ([#13773](https://github.com/mxsm/rocketmq-rust/issues/13773)).
 - **docs(model):** Show how to compute a CRC-32 checksum over a borrowed subslice ([#13868](https://github.com/mxsm/rocketmq-rust/issues/13868)).
 - **docs(model):** Document the midnight fallback for tokens that do not parse as integers in `is_it_time_to_do` ([#13879](https://github.com/mxsm/rocketmq-rust/issues/13879)).
