@@ -45,34 +45,17 @@ use crate::expression::Expression;
 ///
 /// # Example
 ///
-/// ```ignore
-/// use rocketmq_filter::expression::{BooleanExpression, MessageEvaluationContext};
+/// ```
+/// use rocketmq_filter::expression::{BooleanExpression, MessageEvaluationContext, PropertyEqualsExpression};
 ///
-/// // Custom expression implementation
-/// struct PropertyEqualsExpression {
-///     property_name: String,
-///     expected_value: String,
-/// }
-///
-/// impl BooleanExpression for PropertyEqualsExpression {
-///     fn matches(&self, context: &dyn EvaluationContext) -> bool {
-///         context
-///             .get(&self.property_name)
-///             .map(|v| v.as_str() == self.expected_value.as_str())
-///             .unwrap_or(false)
-///     }
-/// }
-///
-/// // Usage
-/// let expr = PropertyEqualsExpression {
-///     property_name: "region".to_string(),
-///     expected_value: "us-west".to_string(),
-/// };
-///
+/// let expr = PropertyEqualsExpression::new("region", "us-west");
 /// let mut context = MessageEvaluationContext::new();
-/// context.put("region", "us-west");
 ///
-/// assert!(expr.matches(&context)); // true
+/// assert!(!expr.matches(&context));
+/// context.put("region", "us-east");
+/// assert!(!expr.matches(&context));
+/// context.put("region", "us-west");
+/// assert!(expr.matches(&context));
 /// ```
 ///
 /// # Compatibility
