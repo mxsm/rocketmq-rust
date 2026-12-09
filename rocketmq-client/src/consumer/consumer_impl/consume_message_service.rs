@@ -270,7 +270,9 @@ pub trait ConsumeMessageServiceTrait {
     /// * `await_terminate_millis` - The number of milliseconds to wait for termination.
     async fn shutdown(&self, await_terminate_millis: u64);
 
-    /// Updates the core pool size of the service.
+    /// Updates the core pool size of the service when supported.
+    ///
+    /// This hook is optional; the default implementation does nothing.
     ///
     /// # Arguments
     ///
