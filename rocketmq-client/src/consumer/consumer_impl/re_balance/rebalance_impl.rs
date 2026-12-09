@@ -351,23 +351,12 @@ where
             .unwrap_or(true)
     }
 
-    /// Attempts to query the assignment for a given topic.
+    /// Selects whether to use Broker-side assignment for `topic`.
     ///
-    /// This function checks if the topic is already present in the client or broker rebalance
-    /// tables. If not, it queries the assignment from the broker using the allocation strategy.
-    ///
-    /// # Arguments
-    ///
-    /// * `topic` - A reference to a `CheetahString` representing the topic to query.
-    ///
-    /// # Returns
-    ///
-    /// A `bool` indicating whether the assignment query was successful.
-    ///
-    /// # Errors
-    ///
-    /// This function logs errors if the allocation strategy is not set or if the query assignment
-    /// fails.
+    /// Returns `true` for a cached Broker-side decision or a successful probe.
+    /// Returns `false` for a cached client-side decision, missing prerequisites,
+    /// or a probe that ends without a successful result. The caller uses `false`
+    /// to run client-side rebalance.
     async fn try_query_assignment(&self, topic: &CheetahString) -> bool {
         // Check topic_client_rebalance
         if self.topic_client_rebalance.contains_key(topic) {
