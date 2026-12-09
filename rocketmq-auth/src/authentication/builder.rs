@@ -36,11 +36,18 @@ use crate::AuthServiceResult;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use rocketmq_auth::AuthenticationContextBuilder;
+/// ```
+/// use rocketmq_auth::{AuthenticationContextBuilder, DefaultAuthenticationContextBuilder};
+/// use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 ///
 /// let builder = DefaultAuthenticationContextBuilder::new();
-/// let context = builder.build_from_remoting(channel_context, &request)?;
+/// let request = RemotingCommand::create_remoting_command(10);
+///
+/// let context = builder.build_from_remoting(&request, Some("channel-1")).unwrap();
+/// assert_eq!(context.base.channel_id().map(|id| id.as_str()), Some("channel-1"));
+///
+/// let context = builder.build_from_remoting(&request, None).unwrap();
+/// assert!(context.base.channel_id().is_none());
 /// ```
 pub trait AuthenticationContextBuilder<Context> {
     /// Build an authentication context from a gRPC request.
@@ -81,8 +88,8 @@ pub trait AuthenticationContextBuilder<Context> {
     ///
     /// # Arguments
     ///
-    /// * `channel_context` - The channel handler context (provides channel ID)
-    /// * `request` - The remoting command request
+    /// * `request` - The Remoting command.
+    /// * `channel_id` - An optional channel identifier supplied by the caller.
     ///
     /// # Returns
     ///
