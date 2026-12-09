@@ -217,11 +217,10 @@ impl MappedBuffer {
         self.with_write_range_checked(offset..end, |destination| destination.copy_from_slice(data))
     }
 
-    /// Writes data at the specified offset within this buffer.
+    /// Copies `data` into this buffer at a relative `offset`.
     ///
-    /// # Errors
-    ///
-    /// Returns a mapped-file request error when the write exceeds the buffer bounds.
+    /// Returns `true` after copying the bytes. Returns `false` before copying
+    /// if the range exceeds the buffer or computing its end overflows.
     pub fn write(&self, offset: usize, data: &[u8]) -> bool {
         self.write_checked(offset, data).is_ok()
     }
