@@ -76,7 +76,7 @@ All paths in this table are relative to the TOML root. Defaults describe startup
 | `broker.flushConsumerOffsetInterval` | u64 / `5000` ms | Consumer-offset persistence interval; distinct from the client's offset submission interval. |
 | `broker.registerNameServerPeriod` | u64 / `30000` ms | Registration period. Registration visibility can differ between NameServers. |
 | `broker.registerBrokerTimeoutMills` | i32 / `24000` ms | Broker registration request timeout. Preserve the external spelling `Mills`. |
-| `broker.compressedRegister` | bool / `false` | Deflates the registration body. Recommended above about 5,000 topics; see [Brokers with many topics](../operations/capacity-performance.md#brokers-with-many-topics). |
+| `broker.compressedRegister` | bool / `false` | Compresses the registration body with zlib. Recommended above about 5,000 topics. Upgrade NameServers before Brokers; see [Brokers with many topics](../operations/capacity-performance.md#brokers-with-many-topics). |
 | `broker.forceRegister` | bool / `true` | `false` sends the topic table only when the NameServer's data version differs; the version query still renews liveness. Ignored when split registration is on. |
 | `broker.enableSplitRegistration` | bool / `false` | Sends the topic table in batches of `broker.splitRegistrationSize`. Use only when one registration would exceed 100,000 topics or 16 MiB; every period then sends every topic. |
 | `broker.splitRegistrationSize` | i32 / `800` | Topics per split registration request; values of zero or less send one topic per request, as in Java. |
