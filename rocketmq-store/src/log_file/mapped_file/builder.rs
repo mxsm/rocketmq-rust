@@ -37,11 +37,12 @@ fn mapped_file_load_failure(source: impl std::error::Error + Send + Sync + 'stat
         .with_source(source)
 }
 
-/// Builder for configuring and creating mapped file instances.
+/// Builder for creating a mapped file.
 ///
-/// Provides a fluent API for constructing mapped files with custom settings.
-/// This pattern enables clear, self-documenting configuration while enforcing
-/// required parameters at compile time.
+/// Supply the path with [`Self::new`] and set a file size before calling
+/// [`Self::build`]. The build call validates the configuration before opening
+/// or creating the file and returns a configuration error for missing or
+/// invalid required settings.
 ///
 /// # Required Parameters
 ///
