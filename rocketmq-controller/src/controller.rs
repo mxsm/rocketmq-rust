@@ -293,14 +293,21 @@ pub trait Controller: Send + Sync {
     /// RemotingCommand indicating success or rejection
     async fn apply_broker_id(&self, request: &ApplyBrokerIdRequestHeader) -> ControllerResult<Option<RemotingCommand>>;
 
-    /// Clean up broker data from controller
+    /// Cleans replica and sync-state metadata for a Broker set.
     ///
-    /// Removes all metadata associated with a broker (e.g., after permanent decommission).
+    /// `request` identifies the Broker set (`broker_name`, optional `cluster_name`) and carries
+    /// optional `broker_controller_ids_to_clean` and `clean_living_broker`.
     ///
-    /// # Arguments
+    /// With `clean_living_broker` set to `false`, supplied replica IDs limit cleanup to those
+    /// replicas. Cleanup is rejected if any listed replica is still alive, or if the ID list is
+    /// malformed. An omitted ID list targets the whole set, and is rejected while the set still
+    /// has a master.
     ///
-    /// * `cluster_name` - The cluster name
-    /// * `broker_name` - The broker name to clean
+    /// With `clean_living_broker` set to `true`, the liveness checks are skipped and cleanup
+    /// targets the whole set even when replica IDs are provided.
+    ///
+    /// Cleanup of an unknown Broker set is rejected. When per-replica cleanup removes every
+    /// replica, the Broker set metadata is removed as well.
     ///
     /// # Returns
     ///
