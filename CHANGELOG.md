@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(protocol):** Rust Brokers now compress registration bodies (`compressedRegister=true`) with zlib, the format Apache RocketMQ uses, so Java NameServers accept them. Rust NameServers accept both zlib and the raw DEFLATE that 1.1.0 and earlier Brokers send ([#13852](https://github.com/mxsm/rocketmq-rust/issues/13852)).
+  - Upgrade every Rust NameServer before upgrading Brokers that send compressed registrations. A Rust NameServer at 1.1.0 or earlier rejects the zlib body, so the Broker's registration fails and its routes expire from that NameServer.
 - **docs(namesrv):** Describe the JSON object of string values returned by `NamesrvConfig::get_all_configs_format_string` instead of calling it Java-compatible ([#13939](https://github.com/mxsm/rocketmq-rust/issues/13939)).
 - **docs(transport):** Clarify that `HttpTinyClient`'s encoding argument sets the `Content-Type` charset while query and form pairs are percent-encoded from UTF-8 ([#13881](https://github.com/mxsm/rocketmq-rust/issues/13881)).
 - **fix(broker):** Use the next mapping segment to translate static topic pull retry offsets so consumers advance past the previous segment ([#13766](https://github.com/mxsm/rocketmq-rust/issues/13766)).
