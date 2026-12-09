@@ -1564,6 +1564,7 @@ impl MappedFileQueue {
     /// * `unit_size` - Size of each unit (for ConsumeQueue, typically CQ_STORE_UNIT_SIZE)
     ///
     /// # Returns
+    ///
     /// Counts files removed from the namespace in legacy mode and retirement
     /// tickets accepted in managed mode. Neither count measures disk space freed.
     pub fn delete_expired_file_by_offset(&self, offset: i64, unit_size: i32) -> i32 {
