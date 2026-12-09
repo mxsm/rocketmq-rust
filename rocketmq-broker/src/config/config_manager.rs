@@ -33,16 +33,12 @@ pub trait ConfigManager {
         true
     }
 
-    /// Loads the configuration from a file.
+    /// Attempts to load the primary configuration file.
     ///
-    /// This method attempts to load the configuration from a file whose path is returned by
-    /// `config_file_path`. If the file content is empty, it attempts to load from a backup
-    /// file. If the file content is not empty, it decodes the content and logs a success
-    /// message.
-    ///
-    /// # Returns
-    /// * `true` if the configuration is successfully loaded and decoded.
-    /// * `false` if the configuration loading fails.
+    /// For nonempty primary content, calls [`Self::decode`] and returns `true`
+    /// when that call returns. For an empty or unreadable primary, returns
+    /// the result of [`Self::load_bak`]. With the default backup behavior,
+    /// missing primary and backup files yield `true` without calling `decode`.
     fn load(&self) -> bool {
         let file_name = self.config_file_path();
         let result = file_utils::file_to_string(file_name.as_str());
