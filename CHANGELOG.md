@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **docs(client):** Document that `ConsumeMessageServiceTrait::update_core_pool_size` is an optional hook whose default implementation does nothing ([#13964](https://github.com/mxsm/rocketmq-rust/issues/13964)).
 - **docs(store-local):** Document the byte count and all-or-nothing range validation of `MappedBuffer::batch_write` ([#13937](https://github.com/mxsm/rocketmq-rust/issues/13937)).
+- **docs(store-local):** Clarify the boolean return value of `MappedBuffer::write` for successful and rejected writes ([#13978](https://github.com/mxsm/rocketmq-rust/issues/13978)).
 - **docs(filter):** Make the `BooleanExpression` example runnable and show how a message property is matched ([#13938](https://github.com/mxsm/rocketmq-rust/issues/13938)).
 - **docs(model):** Document the default for unset or non-Unicode environment variables in `EnvUtils::get_property_or_default` ([#13981](https://github.com/mxsm/rocketmq-rust/issues/13981)).
 - **docs(controller):** Clarify the result cases and JSON error for `EventSerializer::deserialize` ([#13927](https://github.com/mxsm/rocketmq-rust/issues/13927)).
