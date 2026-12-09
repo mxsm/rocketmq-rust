@@ -146,7 +146,12 @@ pub fn retain_history_points(mut points: Vec<HistoryPoint>, max_points_per_serie
     retained
 }
 
-/// Applies per-series, global-series, and global-point limits, always evicting oldest data first.
+/// Applies per-series, series-count, and total-point limits in that order.
+///
+/// Keeps the newest points in each series. If there are too many series,
+/// drops the series whose newest points are oldest. Then evicts the
+/// oldest remaining points across all surviving series.
+/// A zero limit returns an empty result.
 pub fn retain_history_points_bounded(points: Vec<HistoryPoint>, retention: HistoryRetention) -> Vec<HistoryPoint> {
     if retention.max_points_per_series == 0 || retention.max_series == 0 || retention.max_total_points == 0 {
         return Vec::new();
