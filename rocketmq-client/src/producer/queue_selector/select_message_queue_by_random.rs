@@ -30,12 +30,18 @@ use crate::producer::message_queue_selector::MessageQueueSelector;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use rocketmq_client_rust::SelectMessageQueueByRandom;
-/// use rocketmq_client_rust::MessageQueueSelector;
+/// ```
+/// use rocketmq_client_rust::{MessageQueueSelector, SelectMessageQueueByRandom};
+/// use rocketmq_model::common::message::message_queue::MessageQueue;
+/// use rocketmq_model::message::Message;
 ///
-/// let selector = SelectMessageQueueByRandom;
-/// let queue = selector.select(&message_queues, &message, &());
+/// let selector = SelectMessageQueueByRandom::new();
+/// let queues = [MessageQueue::from_parts("orders", "broker-a", 0)];
+/// let message = Message::builder().topic("orders").build().unwrap();
+///
+/// let selected = selector.select(&queues, &message, &());
+/// assert_eq!(selected.as_ref(), Some(&queues[0]));
+/// assert!(selector.select(&[], &message, &()).is_none());
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SelectMessageQueueByRandom;

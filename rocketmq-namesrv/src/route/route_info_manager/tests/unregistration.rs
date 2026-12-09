@@ -259,12 +259,20 @@ async fn cancelling_an_explicit_batch_releases_the_mutation_gate_and_turn_before
         let _ = reply.send(turn.is_some());
     });
     let available = Arc::new(OnceLock::new());
+    // With a single registered dispatcher, tracing-core registers a callsite first reached on
+    // another test thread against that thread's default and caches `never`, skipping
+    // `BlockingLog`. A second live dispatcher makes registration consult every dispatcher.
+    let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     tracing::subscriber::with_default(
         BlockingLog {
             channels: parking_lot::Mutex::new(Some((start, result))),
             available: Arc::clone(&available),
         },
-        || drop(batch),
+        || {
+            // Recompute interest a registration in progress may have cached before both existed.
+            tracing::callsite::rebuild_interest_cache();
+            drop(batch)
+        },
     );
     worker.join().unwrap();
     assert_eq!(available.get(), Some(&true));

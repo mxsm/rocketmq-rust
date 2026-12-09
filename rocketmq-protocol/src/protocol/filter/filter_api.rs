@@ -42,7 +42,8 @@ impl FilterAPI {
         }
 
         for tag in tags {
-            let tag = tag.trim();
+            // Match java.lang.String.trim() when deriving both the tag name and its broker filter code.
+            let tag = tag.trim_matches(|c| c <= '\u{20}');
             if !tag.is_empty() {
                 subscription_data.tags_set.insert(tag.into());
                 subscription_data.code_set.insert(JavaStringHasher::hash_str(tag));
@@ -109,6 +110,20 @@ mod tests {
         for tag in ["tag1", "tag2"] {
             assert!(subscription_data.code_set.contains(&JavaStringHasher::hash_str(tag)));
         }
+    }
+
+    #[test]
+    fn tag_subscriptions_trim_only_java_boundary_characters() {
+        let topic = "orders".into();
+        let expression = " \u{a0}blue\u{a0} || \u{1f}green\u{1f}".into();
+        let subscription = FilterAPI::build_subscription_data(&topic, &expression).unwrap();
+
+        assert_eq!(subscription.sub_string, expression);
+        for tag in ["\u{a0}blue\u{a0}", "green"] {
+            assert!(subscription.tags_set.contains(tag));
+            assert!(subscription.code_set.contains(&JavaStringHasher::hash_str(tag)));
+        }
+        assert!(!subscription.code_set.contains(&JavaStringHasher::hash_str("blue")));
     }
 
     #[test]
