@@ -485,7 +485,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn next_token(&mut self) -> Result<SpannedToken, FilterCompileError> {
-        self.skip_whitespace();
+        self.skip_whitespace_and_comments()?;
         if self.cursor >= self.bytes.len() {
             return Ok(SpannedToken::new(Token::End, self.position_offset + self.cursor));
         }
@@ -675,9 +675,25 @@ impl<'a> Lexer<'a> {
         self.bytes.get(self.cursor + offset).copied()
     }
 
-    fn skip_whitespace(&mut self) {
-        while self.cursor < self.bytes.len() && self.bytes[self.cursor].is_ascii_whitespace() {
-            self.cursor += 1;
+    fn skip_whitespace_and_comments(&mut self) -> Result<(), FilterCompileError> {
+        loop {
+            while self.cursor < self.bytes.len() && self.bytes[self.cursor].is_ascii_whitespace() {
+                self.cursor += 1;
+            }
+            let remaining = &self.input[self.cursor..];
+            if let Some(comment) = remaining.strip_prefix("/*") {
+                let end = comment.find("*/").ok_or_else(|| {
+                    compile_error::lex_error(
+                        FilterCompileErrorKind::UnexpectedToken,
+                        self.position_offset + self.cursor,
+                    )
+                })?;
+                self.cursor += 2 + end + 2;
+            } else if remaining.starts_with("--") {
+                self.cursor += remaining.find(['\r', '\n']).unwrap_or(remaining.len());
+            } else {
+                return Ok(());
+            }
         }
     }
 }
@@ -1267,6 +1283,24 @@ mod tests {
     fn compile_rejects_invalid_number_exponent() {
         let error = compile_error("a = 1e");
         assert_eq!(error.kind(), rocketmq_error::FilterCompileErrorKind::InvalidNumber);
+    }
+
+    #[test]
+    fn ignores_comments_between_sql_tokens() {
+        for (selector, expected) in [
+            ("price /* unit */ >= 9", true),
+            ("price /* unit */ >= 10", false),
+            ("price -- unit\r\n >= 9", true),
+            ("price -- unit\n >= 10", false),
+            ("price >= 9 -- trailing", true),
+            ("/*价*/price/**/-- unit\r>=-1", true),
+            ("note = '/* -- */'", true),
+        ] {
+            let actual = evaluate(selector, &[("price", "9"), ("note", "/* -- */")]).unwrap();
+            assert_eq!(actual, Value::Boolean(expected), "{selector}");
+        }
+        assert_eq!(compile_error("  price /* unfinished").position(), Some(8));
+        assert!(compile_expression("/* only */").is_err());
     }
 
     #[test]
