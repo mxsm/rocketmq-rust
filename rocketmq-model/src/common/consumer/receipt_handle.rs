@@ -211,21 +211,16 @@ impl ReceiptHandle {
         self.next_visible_time <= current_millis() as i64
     }
 
-    /// Decode a receipt handle from its string representation
+    /// Parses a space-delimited receipt handle.
     ///
-    /// Parses a separator-delimited string into a ReceiptHandle instance.
-    ///
-    /// # Arguments
-    /// * `receipt_handle` - The encoded receipt handle string
-    ///
-    /// # Returns
-    /// * `Ok(ReceiptHandle)` - Successfully decoded handle
-    /// * `Err(String)` - Parse error with description
+    /// The first eight fields are required. The ninth field is the CommitLog offset,
+    /// which defaults to `-1` when omitted. Fields after the ninth are ignored when
+    /// decoding. [`Self::receipt_handle`] returns the original input.
     ///
     /// # Errors
-    /// Returns an error if:
-    /// - The string has fewer than 8 fields
-    /// - Any numeric field fails to parse
+    ///
+    /// Returns an error when fewer than eight fields are supplied or a parsed
+    /// integer field cannot be read as its required type.
     ///
     /// # Example
     /// ```
