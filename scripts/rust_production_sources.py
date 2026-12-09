@@ -28,11 +28,12 @@ import environment_write_guard as rust_source
 
 
 EXCLUDED_ROOTS = {"benches", "examples", "fixtures", "fixture", "fuzz", "target", "tests"}
-EXTERNAL_MODULE = re.compile(
+MODULE_HEADER = (
     r"(?P<attributes>(?:#\s*\[[^]]*\]\s*)*)"
-    r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*;",
-    re.MULTILINE,
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?\bmod\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
 )
+EXTERNAL_MODULE = re.compile(MODULE_HEADER + ";", re.MULTILINE)
+INLINE_MODULE = re.compile(MODULE_HEADER + r"\{", re.MULTILINE)
 CFG_ATTRIBUTE = re.compile(r"#\s*\[\s*cfg\s*\((?P<body>.*?)\)\s*\]", re.DOTALL)
 PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"(?P<path>[^"\r\n]+)"\s*\]')
 
@@ -48,6 +49,44 @@ class DiscoveryFinding:
 class PendingSource:
     path: Path
     module_dir: Path
+
+
+def _module_requires_test(
+    declaration: re.Match[str],
+    masked: str,
+    source: str,
+    cfg_requires_test: Callable[[str], bool],
+) -> bool:
+    start, end = declaration.span("attributes")
+    # Match actual attributes in the masked text, retaining literal values
+    # (such as feature = "test-support") from the original source.
+    return any(
+        cfg_requires_test(source[match.start("body"):match.end("body")])
+        for match in CFG_ATTRIBUTE.finditer(masked, start, end)
+    )
+
+
+def _test_only_inline_module_ranges(
+    masked: str,
+    source: str,
+    cfg_requires_test: Callable[[str], bool],
+) -> list[tuple[int, int]]:
+    """Locate bodies of inline modules that cannot be present in production."""
+    ranges: list[tuple[int, int]] = []
+    for declaration in INLINE_MODULE.finditer(masked):
+        if not _module_requires_test(declaration, masked, source, cfg_requires_test):
+            continue
+        opening = declaration.end() - 1
+        depth = 1
+        for index in range(opening + 1, len(masked)):
+            if masked[index] == "{":
+                depth += 1
+            elif masked[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    ranges.append((opening + 1, index))
+                    break
+    return ranges
 
 
 def _relative(root: Path, path: Path) -> str:
@@ -223,9 +262,14 @@ def production_sources(
             continue
         masked = rust_source.mask_comments_and_literals(source)
         relative = _relative(root, current.path)
+        test_ranges = _test_only_inline_module_ranges(masked, source, cfg_requires_test)
         for declaration in EXTERNAL_MODULE.finditer(masked):
+            # An external child of a test-only inline module is also test-only,
+            # even if its own declaration does not repeat the cfg attribute.
+            if any(start <= declaration.start("name") < end for start, end in test_ranges):
+                continue
             attributes = source[declaration.start("attributes") : declaration.end("attributes")]
-            if any(cfg_requires_test(match.group("body")) for match in CFG_ATTRIBUTE.finditer(attributes)):
+            if _module_requires_test(declaration, masked, source, cfg_requires_test):
                 continue
             name = declaration.group("name")
             if re.search(r"#\s*\[\s*cfg_attr\b[^]]*\bpath\s*=", attributes):
