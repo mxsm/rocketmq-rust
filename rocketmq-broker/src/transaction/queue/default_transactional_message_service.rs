@@ -156,8 +156,9 @@ where
     ///
     /// # Panics
     ///
-    /// Panics when the configured process memory limit is invalid. Production
-    /// composition should prefer [`Self::try_new`].
+    /// Panics if [`Self::try_new`] returns an error, including when the operation
+    /// budget cannot be initialized or the transaction metrics checkpoint
+    /// cannot be loaded. Use [`Self::try_new`] to handle these errors.
     pub fn new(
         transactional_message_bridge: TransactionalMessageBridge<MS>,
         broker_config: Arc<BrokerConfig>,

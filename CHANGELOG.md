@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(namesrv):** Describe the JSON object of string values returned by `NamesrvConfig::get_all_configs_format_string` instead of calling it Java-compatible ([#13939](https://github.com/mxsm/rocketmq-rust/issues/13939)).
 - **docs(transport):** Clarify that `HttpTinyClient`'s encoding argument sets the `Content-Type` charset while query and form pairs are percent-encoded from UTF-8 ([#13881](https://github.com/mxsm/rocketmq-rust/issues/13881)).
 - **fix(broker):** Use the next mapping segment to translate static topic pull retry offsets so consumers advance past the previous segment ([#13766](https://github.com/mxsm/rocketmq-rust/issues/13766)).
+- **docs(broker):** Document that the transactional service constructor panics when the transaction metrics checkpoint cannot be loaded ([#13992](https://github.com/mxsm/rocketmq-rust/issues/13992)).
 - **docs(model):** Make the SIMD JSON round-trip example runnable and show the mutable byte buffer required for in-place parsing ([#13773](https://github.com/mxsm/rocketmq-rust/issues/13773)).
 - **docs(model):** Show how to compute a CRC-32 checksum over a borrowed subslice ([#13868](https://github.com/mxsm/rocketmq-rust/issues/13868)).
 - **docs(model):** Document the midnight fallback for tokens that do not parse as integers in `is_it_time_to_do` ([#13879](https://github.com/mxsm/rocketmq-rust/issues/13879)).
