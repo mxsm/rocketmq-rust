@@ -1390,6 +1390,15 @@
         },
         {
           "category": "stable",
+          "declaration": "pub use rocketmq_model::message::StoredMessage",
+          "identity": "rocketmq-client/src/lib.rs:pub use rocketmq_model::message::StoredMessage",
+          "owner": "client",
+          "path": "rocketmq-client/src/lib.rs",
+          "rationale": "canonical received-message model returned by the consumer read APIs and exposed at the Client root",
+          "removal_condition": "retain while the stable consumer read APIs return StoredMessage"
+        },
+        {
+          "category": "stable",
           "declaration": "pub use crate::ClientConfig",
           "identity": "rocketmq-client/src/prelude.rs:pub use crate::ClientConfig",
           "owner": "client",
@@ -2334,7 +2343,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 259
+      "maximum_exports": 260
     },
     "rocketmq-model": {
       "entries": [
@@ -2534,6 +2543,15 @@
         },
         {
           "category": "experimental",
+          "declaration": "pub mod message",
+          "identity": "rocketmq-protocol/src/lib.rs:pub mod message",
+          "owner": "protocol",
+          "path": "rocketmq-protocol/src/lib.rs",
+          "rationale": "shared stored-message frame and batch codecs used across Store, Broker, Client, and Proxy",
+          "removal_condition": "promote with an API decision or narrow/remove before 2.0.0"
+        },
+        {
+          "category": "experimental",
           "declaration": "pub mod protocol",
           "identity": "rocketmq-protocol/src/lib.rs:pub mod protocol",
           "owner": "protocol",
@@ -2695,7 +2713,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 21
+      "maximum_exports": 22
     },
     "rocketmq-runtime": {
       "entries": [
@@ -4252,6 +4270,15 @@
     },
     "rocketmq-store": {
       "entries": [
+        {
+          "category": "experimental",
+          "declaration": "pub mod append",
+          "identity": "rocketmq-store/src/lib.rs:pub mod append",
+          "owner": "store",
+          "path": "rocketmq-store/src/lib.rs",
+          "rationale": "typed append inputs and metadata shared with Broker; Store owns the physical CommitLog append result",
+          "removal_condition": "promote with an API decision or narrow/remove before 2.0.0"
+        },
         {
           "category": "experimental",
           "declaration": "pub mod test_support",
@@ -6197,7 +6224,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 216
+      "maximum_exports": 217
     },
     "rocketmq-store-local": {
       "entries": [

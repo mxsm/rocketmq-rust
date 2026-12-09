@@ -242,6 +242,66 @@ fn test_runtime() {
         self.assertEqual([], safety)
         self.assertEqual([], debt)
 
+    def test_scan_tree_excludes_external_modules_in_test_only_inline_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "crate" / "src"
+            source.mkdir(parents=True)
+            (source / "lib.rs").write_text(
+                (
+                    "mod live;\n"
+                    "#[cfg(test)]\nmod tests {\n"
+                    "    mod fixture;\n"
+                    "    mod nested { mod helper; }\n"
+                    "}\n"
+                    '#[cfg(any(test, feature = "test-support"))]\n'
+                    "#[allow(dead_code)]\nmod qualification { mod probe; }\n"
+                ),
+                encoding="utf-8",
+            )
+            (source / "live.rs").write_text("fn run() { panic!(); }\n", encoding="utf-8")
+            for relative in ("tests/fixture.rs", "tests/nested/helper.rs", "qualification/probe.rs"):
+                path = source / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fn fixture() { panic!(); unsafe {} }\n", encoding="utf-8")
+
+            safety, debt = self.guard.scan_tree(root)
+
+        self.assertEqual([], safety)
+        self.assertEqual(["crate/src/live.rs"], [entry["path"] for entry in debt])
+
+    def test_scan_tree_keeps_external_modules_in_mixed_cfg_inline_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "crate" / "src"
+            source.mkdir(parents=True)
+            (source / "lib.rs").write_text(
+                '#[cfg(any(test, unix))]\n#[doc = "Example: #[cfg(test)]"]\n'
+                "mod platform { mod missing; }\n",
+                encoding="utf-8",
+            )
+
+            safety, debt = self.guard.scan_tree(root)
+
+        self.assertEqual([], debt)
+        self.assertTrue(any("missing production module missing" in finding.reason for finding in safety))
+
+    def test_test_only_field_does_not_hide_following_production_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "crate" / "src"
+            source.mkdir(parents=True)
+            (source / "lib.rs").write_text(
+                "struct Config { #[cfg(test)] fixture: bool, }\nmod live;\n",
+                encoding="utf-8",
+            )
+            (source / "live.rs").write_text("fn run() { panic!(); }\n", encoding="utf-8")
+
+            safety, debt = self.guard.scan_tree(root)
+
+        self.assertEqual([], safety)
+        self.assertEqual(["crate/src/live.rs"], [entry["path"] for entry in debt])
+
     def test_scan_tree_keeps_modules_that_can_compile_without_test_cfg(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
