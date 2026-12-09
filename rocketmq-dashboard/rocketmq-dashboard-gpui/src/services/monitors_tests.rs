@@ -18,7 +18,7 @@ use rocketmq_dashboard_common::{
     AuditEvent, AuditFilter, AuditQuery, EnvironmentId, MonitorRuleStatus, MonitorRuleView, MonitorThresholds,
     OperationActor,
 };
-use rocketmq_runtime::{ChildServiceContext, ProcessMemoryLimit, RuntimeConfig, RuntimeOwner};
+use rocketmq_runtime::{ChildServiceContext, ProcessMemoryLimit, RuntimeConfig, RuntimeOwner, heap_future};
 
 use super::*;
 use crate::{
@@ -144,15 +144,18 @@ pub(crate) fn saved(outcome: MonitorRuleCommitResult) -> MonitorRuleView {
 #[test]
 fn monitor_rules_cas_is_per_environment_and_rejects_delete_recreate_and_stale_configuration() {
     let fixture = Fixture::new();
-    fixture.runtime.block_on(async {
+    fixture.runtime.block_on(heap_future(|| async {
+        // Unoptimized coverage builds retain large future-construction temporaries in the
+        // caller's poll frame. Build each service future in a short-lived frame instead.
+        let mutate_rule = |revision, request| heap_future(|| fixture.services.mutate_monitor_rule(revision, request));
         let first_environment = fixture.environment();
-        let first = saved(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 0, 0)).await.unwrap());
+        let first = saved(mutate_rule(0, fixture.request("orders", 0, 0, 0)).await.unwrap());
         assert!(first.updated_at_epoch_ms.is_some());
         assert_eq!(first.status, MonitorRuleStatus::Ready);
-        assert!(matches!(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 9, 9)).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: Some(rule) } if rule == first));
+        assert!(matches!(mutate_rule(0, fixture.request("orders", 0, 9, 9)).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: Some(rule) } if rule == first));
         let (one, two) = tokio::join!(
-            fixture.services.mutate_monitor_rule(0, fixture.request("orders", first.revision, 2, 20)),
-            fixture.services.mutate_monitor_rule(0, fixture.request("orders", first.revision, 3, 30)),
+            mutate_rule(0, fixture.request("orders", first.revision, 2, 20)),
+            mutate_rule(0, fixture.request("orders", first.revision, 3, 30)),
         );
         let current = match (one.unwrap(), two.unwrap()) {
             (MonitorRuleCommitResult::Saved(rule), MonitorRuleCommitResult::Conflict { latest: Some(latest) })
@@ -160,21 +163,21 @@ fn monitor_rules_cas_is_per_environment_and_rejects_delete_recreate_and_stale_co
             other => panic!("Exactly one concurrent edit must commit: {other:?}"),
         };
         let delete = MonitorRuleMutation { change: MonitorRuleChange::Delete, ..fixture.request("orders", current.revision, 0, 0) };
-        assert_eq!(fixture.services.mutate_monitor_rule(0, delete.clone()).await.unwrap(), MonitorRuleCommitResult::Deleted);
-        assert_eq!(fixture.services.mutate_monitor_rule(0, delete).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: None });
-        let recreated = saved(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 4, 40)).await.unwrap());
+        assert_eq!(mutate_rule(0, delete.clone()).await.unwrap(), MonitorRuleCommitResult::Deleted);
+        assert_eq!(mutate_rule(0, delete).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: None });
+        let recreated = saved(mutate_rule(0, fixture.request("orders", 0, 4, 40)).await.unwrap());
         assert!(recreated.revision > current.revision);
-        assert!(matches!(fixture.services.mutate_monitor_rule(0, fixture.request("orders", current.revision, 99, 99)).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: Some(rule) } if rule == recreated));
+        assert!(matches!(mutate_rule(0, fixture.request("orders", current.revision, 99, 99)).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: Some(rule) } if rule == recreated));
         let (progress, _) = tokio::sync::mpsc::unbounded_channel();
-        fixture.services.mutate_with_progress(ConfigMutation::CreateEnvironment("Staging".into()), progress).await.unwrap();
+        heap_future(|| fixture.services.mutate_with_progress(ConfigMutation::CreateEnvironment("Staging".into()), progress)).await.unwrap();
         assert_ne!(fixture.environment(), first_environment);
-        assert!(fixture.services.monitor_rules(fixture.revision()).await.unwrap().rules.is_empty());
-        saved(fixture.services.mutate_monitor_rule(fixture.revision(), fixture.request("orders", 0, 7, 70)).await.unwrap());
+        assert!(heap_future(|| fixture.services.monitor_rules(fixture.revision())).await.unwrap().rules.is_empty());
+        saved(mutate_rule(fixture.revision(), fixture.request("orders", 0, 7, 70)).await.unwrap());
         let (progress, _) = tokio::sync::mpsc::unbounded_channel();
-        fixture.services.mutate_with_progress(ConfigMutation::SwitchEnvironment(first_environment), progress).await.unwrap();
-        assert_eq!(fixture.services.monitor_rules(fixture.revision()).await.unwrap().rules, vec![recreated]);
-        assert!(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 1, 1)).await.is_err());
-    });
+        heap_future(|| fixture.services.mutate_with_progress(ConfigMutation::SwitchEnvironment(first_environment), progress)).await.unwrap();
+        assert_eq!(heap_future(|| fixture.services.monitor_rules(fixture.revision())).await.unwrap().rules, vec![recreated]);
+        assert!(mutate_rule(0, fixture.request("orders", 0, 1, 1)).await.is_err());
+    }));
     fixture.runtime.shutdown_runtime_blocking().unwrap();
 }
 
