@@ -169,7 +169,7 @@ impl BatchDelivery {
             if batch.state() != BatchState::Closing {
                 return;
             }
-            let results = outcome.and_then(|receipt| split_send_results(&receipt, batch.count));
+            let results = outcome.and_then(|receipt| split_send_results(receipt, batch.count));
             let callbacks = std::mem::take(&mut batch.send_callbacks);
             release_hold_size(&self.held_bytes, batch.messages_size.load(Ordering::Acquire) as u64);
             batch.resource_permits.clear();
