@@ -14,22 +14,15 @@
 
 use crate::statistics::statistics_item::StatisticsItem;
 
-/// `StatisticsItemScheduledPrinter` is a struct that provides functionality for scheduling and
-/// removing `StatisticsItem`.
+/// A placeholder printer for statistics items.
+///
+/// [`Self::schedule`] and [`Self::remove`] are no-ops.
 pub struct StatisticsItemScheduledPrinter;
 
 impl StatisticsItemScheduledPrinter {
-    /// Schedules a `StatisticsItem`.
-    ///
-    /// # Arguments
-    ///
-    /// * `statistics_item` - A reference to the `StatisticsItem` that needs to be scheduled.
+    /// Receives an item scheduling notification as a no-op.
     pub fn schedule(&self, _statistics_item: &StatisticsItem) {}
 
-    /// Removes a `StatisticsItem`.
-    ///
-    /// # Arguments
-    ///
-    /// * `statistics_item` - A reference to the `StatisticsItem` that needs to be removed.
+    /// Receives an item removal notification as a no-op.
     pub fn remove(&self, _statistics_item: &StatisticsItem) {}
 }
