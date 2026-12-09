@@ -443,13 +443,14 @@ impl ExtraInfoUtil {
             string_builder.push(';');
         }
 
+        let mut number = itoa::Buffer::new();
         string_builder.push_str(Self::get_retry_from_topic(topic));
         string_builder.push_str(KEY_SEPARATOR);
-        string_builder.push_str(&queue_id.to_string());
+        string_builder.push_str(number.format(queue_id));
         string_builder.push_str(KEY_SEPARATOR);
 
         for (i, offset) in msg_offsets.iter().enumerate() {
-            string_builder.push_str(&offset.to_string());
+            string_builder.push_str(number.format(*offset));
             if i < msg_offsets.len() - 1 {
                 string_builder.push(',');
             }
