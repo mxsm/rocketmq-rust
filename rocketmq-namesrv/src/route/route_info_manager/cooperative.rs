@@ -41,9 +41,9 @@ use tracing::Instrument;
 use super::deduplicate_unregistrations;
 use super::log_unregistrations;
 use super::BrokerRegistration;
+use super::BrokerRegistrationApplyResult;
 use super::BrokerUnregistration;
 use super::MinBrokerIdNotice;
-use super::RegistrationOutcome;
 use super::RouteInfoManager;
 use crate::route::batch_unregistration_service::BrokerUnregistrationRequest;
 use crate::route::error::RouteResult;
@@ -239,8 +239,8 @@ impl RouteInfoManager {
             };
             drop(registration);
             match outcome {
-                RegistrationOutcome::Refused(result) => Ok(result),
-                RegistrationOutcome::Applied(mut applied) => {
+                BrokerRegistrationApplyResult::Refused(result) => Ok(result),
+                BrokerRegistrationApplyResult::Applied(mut applied) => {
                     self.publish_route_snapshots_in_chunks(
                         std::mem::take(&mut applied.dirty_topics),
                         std::mem::take(&mut applied.notices),

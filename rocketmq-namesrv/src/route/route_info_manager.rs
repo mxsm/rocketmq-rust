@@ -415,7 +415,7 @@ fn routing_topics_from_fixture(full: TopicConfigAndMappingSerializeWrapper) -> R
 }
 
 /// The table changes of one registration, made under the mutation gate.
-enum RegistrationOutcome {
+enum BrokerRegistrationApplyResult {
     /// The registration was refused; `None` is Java's null result.
     Refused(Option<RegisterBrokerResult>),
     /// The tables were updated; the dirty topics still have to be published.
@@ -568,8 +568,8 @@ impl RouteInfoManager {
         let _registration_guard = registration_span.enter();
         let route_mutation = self.route_mutations.begin_mutation();
         match self.apply_broker_registration(&route_mutation, &registration_span, &mut registration, None, None)? {
-            RegistrationOutcome::Refused(result) => Ok(result),
-            RegistrationOutcome::Applied(mut applied) => {
+            BrokerRegistrationApplyResult::Refused(result) => Ok(result),
+            BrokerRegistrationApplyResult::Applied(mut applied) => {
                 self.publish_topic_route_snapshots(&route_mutation, std::mem::take(&mut applied.dirty_topics));
                 drop(route_mutation);
                 Ok(Some(self.finish_broker_registration(applied, &registration_span)))
@@ -588,7 +588,7 @@ impl RouteInfoManager {
         registration: &mut BrokerRegistration,
         presence: Option<&TopicQueuePresence>,
         first_topics: Option<cooperative::FirstRegistrationTopics>,
-    ) -> RouteResult<RegistrationOutcome> {
+    ) -> RouteResult<BrokerRegistrationApplyResult> {
         let BrokerRegistration {
             cluster_name,
             broker_addr,
@@ -642,7 +642,7 @@ impl RouteInfoManager {
                 self.metrics.record_broker_registration(self.active_broker_count());
                 self.metrics.record_registration_delta("rejected", 0);
                 registration_span.record("result", "rejected");
-                return Ok(RegistrationOutcome::Refused(match rejected {
+                return Ok(BrokerRegistrationApplyResult::Refused(match rejected {
                     BrokerAddrUpdate::SingleTopicBeforeFirstRegistration => None,
                     _ => Some(result),
                 }));
@@ -794,7 +794,7 @@ impl RouteInfoManager {
         } else {
             None
         };
-        Ok(RegistrationOutcome::Applied(AppliedRegistration {
+        Ok(BrokerRegistrationApplyResult::Applied(AppliedRegistration {
             result,
             dirty_topics,
             notices: notice.into_iter().collect(),
@@ -2694,7 +2694,7 @@ mod tests {
                 )
                 .expect("unchanged registration should apply")
         };
-        let RegistrationOutcome::Applied(applied) = outcome else {
+        let BrokerRegistrationApplyResult::Applied(applied) = outcome else {
             panic!("an unchanged registration is not refused");
         };
         assert!(
