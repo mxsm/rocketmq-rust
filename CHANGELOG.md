@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(transport):** Clarify the absolute request deadline in the RPC client ([#13962](https://github.com/mxsm/rocketmq-rust/issues/13962)).
 - **docs(observability):** Clarify that the scheduled statistics printer callbacks do nothing ([#13963](https://github.com/mxsm/rocketmq-rust/issues/13963)).
 - **docs(client):** Document that `ConsumeMessageServiceTrait::update_core_pool_size` is an optional hook whose default implementation does nothing ([#13964](https://github.com/mxsm/rocketmq-rust/issues/13964)).
 - **docs(store-local):** Document the byte count and all-or-nothing range validation of `MappedBuffer::batch_write` ([#13937](https://github.com/mxsm/rocketmq-rust/issues/13937)).

@@ -240,7 +240,9 @@ impl RpcClientImpl {
     ///
     /// * `addr` - Target broker address
     /// * `request` - RPC request with custom header
-    /// * `timeout_millis` - Request timeout in milliseconds
+    /// * `deadline` - The absolute request deadline shared by the pre-send check
+    ///   and the outbound transport invocation. Its original millisecond budget
+    ///   is used in diagnostics.
     /// * `config` - Response handling configuration
     async fn handle_request<H, R>(
         &self,
