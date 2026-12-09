@@ -37,12 +37,11 @@ impl NamespaceUtil {
             string_builder.push_str(mix_all::DLQ_GROUP_TOPIC_PREFIX);
         }
 
-        if let Some(index) =
-            NamespaceUtil::without_retry_and_dlq(resource_with_namespace).find(NamespaceUtil::NAMESPACE_SEPARATOR)
+        if let Some((_, resource)) = Self::without_retry_and_dlq(resource_with_namespace)
+            .split_once(Self::NAMESPACE_SEPARATOR)
+            .filter(|(namespace, _)| !namespace.is_empty())
         {
-            let resource_without_namespace =
-                &NamespaceUtil::without_retry_and_dlq(resource_with_namespace)[index + 1..];
-            return string_builder + resource_without_namespace;
+            return string_builder + resource;
         }
 
         resource_with_namespace.to_string()
@@ -187,6 +186,18 @@ mod tests {
             NamespaceUtil::without_namespace("my_namespace%my_resource"),
             "my_resource"
         );
+    }
+
+    #[test]
+    fn without_namespace_preserves_leading_separators() {
+        for resource in ["%orders", "%", "%x%y", "%RETRY%%workers", "%DLQ%%workers"] {
+            assert_eq!(NamespaceUtil::without_namespace(resource), resource);
+        }
+        assert_eq!(
+            NamespaceUtil::without_namespace("%RETRY%tenant%workers"),
+            "%RETRY%workers"
+        );
+        assert_eq!(NamespaceUtil::without_namespace("%DLQ%tenant%workers"), "%DLQ%workers");
     }
 
     #[test]
