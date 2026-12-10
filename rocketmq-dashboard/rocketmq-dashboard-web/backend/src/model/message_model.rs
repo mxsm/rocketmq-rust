@@ -25,6 +25,8 @@ pub struct MessageQuery {
     pub end: Option<i64>,
     pub page_num: Option<u32>,
     pub page_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_preview_bytes: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,7 +50,16 @@ pub struct MessageView {
     pub flag: i32,
     pub prepared_transaction_offset: i64,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_body: Option<OriginalMessageBody>,
     pub properties: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginalMessageBody {
+    pub bytes: usize,
+    pub prefix: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -22,6 +22,7 @@ export interface DashboardPageContext {
 export interface DashboardToolScope {
   user: { username: string | null; role: 'admin' | 'local_operator' };
   environment: ToolEnvironment;
+  currentProxyAddr?: string | null;
   webmcpMode: 'read' | 'write';
   page: DashboardPageContext;
   toolGroups: readonly string[];
