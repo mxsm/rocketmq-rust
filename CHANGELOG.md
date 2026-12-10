@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **refactor(sre):** Name the HTTP-status-to-audit-result mapping helper explicitly ([#13489](https://github.com/mxsm/rocketmq-rust/issues/13489)).
 - **refactor(namesrv):** Rename the private `RegistrationOutcome` to `BrokerRegistrationApplyResult`; variants and registration behavior are unchanged ([#13949](https://github.com/mxsm/rocketmq-rust/issues/13949)).
 - **docs(filter):** Replace the placeholder `Expression::evaluate` example with a runnable example that checks the typed result ([#13980](https://github.com/mxsm/rocketmq-rust/issues/13980)).
+- **docs(protocol):** Clarify that `ProducerInfo::remote_ip` returns producer address text, including socket endpoints, `embedded`, and `session:` labels ([#14095](https://github.com/mxsm/rocketmq-rust/issues/14095)).
 
 ### Deprecated
 
