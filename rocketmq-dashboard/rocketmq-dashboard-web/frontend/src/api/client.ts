@@ -110,7 +110,8 @@ export function safeServerErrorMessage(code: string, status: number): Message {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init: RequestInit, headers?: Record<string, string>): Promise<T> {
+  init.signal?.throwIfAborted();
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}${path}`, {
@@ -118,19 +119,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        ...init?.headers
+        ...headers
       }
     });
   } catch {
+    init.signal?.throwIfAborted();
     throw ApiClientError.localized('NETWORK_ERROR', 'Unable to reach the dashboard backend.');
   }
 
+  init.signal?.throwIfAborted();
   if (response.status === 401) notifyAuthenticationExpired();
   if (response.headers.get('x-dashboard-audit') === 'failed') {
     window.dispatchEvent(new AuditWriteWarning());
   }
 
   const responseText = await response.text();
+  init.signal?.throwIfAborted();
   if (responseText.trim() === '') {
     throw ApiClientError.localized(
       'EMPTY_RESPONSE',
@@ -169,21 +173,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload.data;
 }
 
-export const apiClient = {
-  get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown) =>
-    request<T>(path, {
-      method: 'POST',
-      body: body === undefined ? undefined : JSON.stringify(body)
-    }),
-  put: <T>(path: string, body?: unknown) =>
-    request<T>(path, {
-      method: 'PUT',
-      body: body === undefined ? undefined : JSON.stringify(body)
-    }),
-  delete: <T>(path: string, body?: unknown) =>
-    request<T>(path, {
-      method: 'DELETE',
-      body: body === undefined ? undefined : JSON.stringify(body)
-    })
-};
+export function createApiClient(options?: { headers?: Record<string, string>; signal?: AbortSignal }) {
+  const headers = { ...options?.headers };
+  const signal = options?.signal;
+  return {
+    get: <T>(path: string) => request<T>(path, signal ? { signal } : {}, headers),
+    post: <T>(path: string, body?: unknown) =>
+      request<T>(path, {
+        method: 'POST',
+        body: body === undefined ? undefined : JSON.stringify(body),
+        ...(signal && { signal })
+      }, headers),
+    put: <T>(path: string, body?: unknown) =>
+      request<T>(path, {
+        method: 'PUT',
+        body: body === undefined ? undefined : JSON.stringify(body),
+        ...(signal && { signal })
+      }, headers),
+    delete: <T>(path: string, body?: unknown) =>
+      request<T>(path, {
+        method: 'DELETE',
+        body: body === undefined ? undefined : JSON.stringify(body),
+        ...(signal && { signal })
+      }, headers)
+  };
+}
+
+export const apiClient = createApiClient();

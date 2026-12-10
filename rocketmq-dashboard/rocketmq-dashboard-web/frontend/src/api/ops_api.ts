@@ -1,6 +1,10 @@
 import { apiClient } from './client';
 import type { StorageStatusView } from '../types/ops';
 
-export const opsApi = {
-  getStorageStatus: () => apiClient.get<StorageStatusView>('/api/ops/storage/status')
-};
+export function createOpsApi(client = apiClient) {
+  return {
+    getStorageStatus: () => client.get<StorageStatusView>('/api/ops/storage/status')
+  };
+}
+
+export const opsApi = createOpsApi();

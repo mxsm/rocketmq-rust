@@ -14,16 +14,20 @@ function toQueryString(params: Record<string, string | number | undefined | null
   return query ? `?${query}` : '';
 }
 
-export const messageApi = {
-  list: (params: MessageQueryParams = {}) => apiClient.get<MessageListView>(`/api/messages${toQueryString({ ...params })}`),
-  byKey: (topic: string, key: string) =>
-    apiClient.get<MessageListView>(`/api/messages/by-key?topic=${encodeURIComponent(topic)}&key=${encodeURIComponent(key)}`),
-  byId: (topic: string, messageId: string) =>
-    apiClient.get<MessageListView>(`/api/messages${toQueryString({ topic, messageId })}`),
-  trace: (messageId: string, topic: string, traceTopic = 'RMQ_SYS_TRACE_TOPIC') =>
-    apiClient.get<MessageTraceView>(
-      `/api/messages/${encodeURIComponent(messageId)}/trace${toQueryString({ topic, traceTopic })}`
-    ),
-  resend: (messageId: string, request: MessageResendRequest) =>
-    apiClient.post<MessageResendResult>(`/api/messages/${encodeURIComponent(messageId)}/resend`, request)
-};
+export function createMessageApi(client = apiClient) {
+  return {
+    list: (params: MessageQueryParams = {}) => client.get<MessageListView>(`/api/messages${toQueryString({ ...params })}`),
+    byKey: (topic: string, key: string) =>
+      client.get<MessageListView>(`/api/messages/by-key?topic=${encodeURIComponent(topic)}&key=${encodeURIComponent(key)}`),
+    byId: (topic: string, messageId: string) =>
+      client.get<MessageListView>(`/api/messages${toQueryString({ topic, messageId })}`),
+    trace: (messageId: string, topic: string, traceTopic = 'RMQ_SYS_TRACE_TOPIC') =>
+      client.get<MessageTraceView>(
+        `/api/messages/${encodeURIComponent(messageId)}/trace${toQueryString({ topic, traceTopic })}`
+      ),
+    resend: (messageId: string, request: MessageResendRequest) =>
+      client.post<MessageResendResult>(`/api/messages/${encodeURIComponent(messageId)}/resend`, request)
+  };
+}
+
+export const messageApi = createMessageApi();
