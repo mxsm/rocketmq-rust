@@ -95,10 +95,10 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// The latest CqUnit
     fn get_latest_unit(&self) -> Option<CqUnit>;
 
-    /// Get the last commit log offset
+    /// Returns the exclusive physical CommitLog end offset of the last queue entry.
     ///
-    /// # Returns
-    /// The last commit log offset
+    /// The end is the entry's physical start offset plus its length in bytes.
+    /// Returns `-1` when the last entry cannot be obtained, including an empty queue.
     fn get_last_offset(&self) -> i64;
 
     /// Get the minimum offset (index) in the queue
