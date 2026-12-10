@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(namesrv):** Describe `FilterServerTable::get_all_broker_addrs` as returning a vector of cloned `Arc<BrokerAddrInfo>` handles that can outlive the table, not an iterator of borrowed addresses ([#14035](https://github.com/mxsm/rocketmq-rust/issues/14035)).
 - **docs(proxy):** Clarify that `RemotingConfig::access_endpoint` resolves against the configured listen address, so an ephemeral `:0` listen port stays `0`, while the running Remoting server resolves the advertised endpoint after binding ([#14036](https://github.com/mxsm/rocketmq-rust/issues/14036)).
 - **docs(client):** Correct the `MessagePoll::poll` performance note: cloning a `StoredMessage` shares a present `Bytes` body instead of copying it, while the result vector and other cloned fields can still allocate ([#14056](https://github.com/mxsm/rocketmq-rust/issues/14056)).
 - **docs(sre):** Document the operation-owner cancellation and shutdown settlement checks that `ChangeExecutor::ready` runs before the PostgreSQL journal and Agent capability probes ([#14057](https://github.com/mxsm/rocketmq-rust/issues/14057)).
