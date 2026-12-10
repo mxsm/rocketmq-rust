@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(transport):** Describe both branches of `Channel::send`: a direct connection awaits the send under the optional deadline, the outbound queue returns after `try_send` with the deadline attached for the worker, the command's flags are preserved rather than marked oneway, no response waiter is registered, and the error is `rocketmq_error::SharedError` rather than `ChannelSendRequestFailed` ([#14054](https://github.com/mxsm/rocketmq-rust/issues/14054)).
 - **docs(sre):** Document the operation-owner cancellation and shutdown settlement checks that `ChangeExecutor::ready` runs before the PostgreSQL journal and Agent capability probes ([#14057](https://github.com/mxsm/rocketmq-rust/issues/14057)).
 - **docs(store-local):** Document that `TimerPayloadPartitionManifest::load` skips undecodable manifest copies, falls back to an empty manifest when no copy decodes, and fails on a partition key mismatch or a read error other than `NotFound` ([#14037](https://github.com/mxsm/rocketmq-rust/issues/14037)).
 - **docs(controller):** Document the whole-microsecond precision and the completed-timeline error of `FailoverTimeline::record_elapsed` ([#14038](https://github.com/mxsm/rocketmq-rust/issues/14038)).

@@ -345,7 +345,23 @@ impl Channel {
         self.inner.send_oneway(request, timeout_millis).await
     }
 
-    /// Enqueues a request without waiting for a response.
+    /// Sends a request without waiting for a response.
+    ///
+    /// A channel that owns its connection sends directly and awaits
+    /// `send_command_with_deadline`, using `timeout_millis` as the deadline when one
+    /// is given. A channel driven by a send task instead hands the request to the
+    /// outbound queue: `Ok(())` means `try_send` accepted it, and the same deadline
+    /// travels with the request, so it can still expire in the queue or while the
+    /// writer waits for the socket. `None` means the call has no deadline.
+    ///
+    /// Unlike [`Channel::send_oneway`], the command's flags are kept as they are:
+    /// this method does not mark the request oneway. No response waiter is registered,
+    /// so a reply the peer sends for this request has nobody to wake.
+    ///
+    /// # Errors
+    ///
+    /// Returns `rocketmq_error::SharedError` when the deadline has already passed, the
+    /// direct send fails or times out, or the outbound queue is full or closed.
     pub async fn send(
         &self,
         request: RemotingCommand,
@@ -948,20 +964,26 @@ impl ChannelInner {
             })
     }
 
-    /// Sends a request without waiting for response (async enqueue only).
+    /// Sends a request without waiting for a response.
     ///
-    /// Similar to `send_oneway`, but does not mark the request as oneway.
-    /// Use when caller doesn't care about response but request is not marked as oneway protocol.
+    /// A direct connection (`send_task_id` is `None`) awaits the send, under the
+    /// deadline when `timeout_millis` is `Some`. Otherwise the request goes to the
+    /// outbound queue: `try_send` returns as soon as the queue accepts it, with the
+    /// deadline (`None` when absent) attached for the worker that writes it.
+    ///
+    /// Similar to `send_oneway`, but the command's flags are preserved instead of being
+    /// marked oneway. No response waiter is registered.
     ///
     /// # Arguments
     ///
     /// * `request` - The command to send
-    /// * `timeout_millis` - Optional timeout for enqueuing
+    /// * `timeout_millis` - Optional deadline in milliseconds
     ///
     /// # Returns
     ///
-    /// - `Ok(())`: Request successfully enqueued
-    /// - `Err(ChannelSendRequestFailed)`: Failed to enqueue
+    /// - `Ok(())`: The direct send finished, or the outbound queue accepted the request
+    /// - `Err(rocketmq_error::SharedError)`: An elapsed deadline, a full or closed
+    ///   outbound queue, or a failed direct send
     pub async fn send(
         &self,
         request: RemotingCommand,
