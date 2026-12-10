@@ -1,13 +1,22 @@
 import { AuditWriteWarning, auditWarningMessage } from '../api/client';
 import { t, useFeedback } from '../i18n';
 import type { ReactNode } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/Sheet';
 import Sidebar from './Sidebar';
 import Header from './Header';
 import { WebMcpBoundary } from '../webmcp/WebMcpBoundary';
 import type { WebMcpShellBindings } from '../webmcp/shell-state';
+import { useWebMcpStatus } from '../webmcp/status';
+
+const AgentActivityBar = lazy(() => import('../webmcp/activity/AgentActivityBar'));
+
+function WebMcpActivitySlot() {
+  const { status, stopped } = useWebMcpStatus();
+  if (!stopped && status !== 'read' && status !== 'write') return null;
+  return <Suspense fallback={null}><AgentActivityBar /></Suspense>;
+}
 
 interface AppLayoutProps {
   children: ReactNode;
@@ -71,6 +80,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
             setMobileNavigationOpen(true);
           }}
         />
+        {webMcp && <WebMcpActivitySlot />}
         <main className="content">
           {auditWarning ? <div className="audit-warning" role="status">{auditWarning}</div> : null}
           {children}

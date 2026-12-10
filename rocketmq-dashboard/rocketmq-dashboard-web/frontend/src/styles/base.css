@@ -69,7 +69,7 @@ a {
 }
 
 select {
-  color-scheme: dark;
+  color-scheme: inherit;
 }
 
 /* Native option lists are drawn by the browser; give them the card colors explicitly. */

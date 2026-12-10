@@ -1,5 +1,5 @@
 import LanguageSelect from '../components/LanguageSelect';
-import { t, type Message } from '../i18n';
+import { t, useLocale, type Message } from '../i18n';
 import { ChevronDown, LockKeyhole, Menu, RefreshCw, Server, UserCircle } from 'lucide-react';
 import type { Ref } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -8,9 +8,11 @@ import { authApi } from '../api/auth_api';
 import { configApi } from '../api/config_api';
 import type { SessionView } from '../types/auth';
 import type { WebMcpShellBindings } from '../webmcp/shell-state';
+import { useWebMcpStatus } from '../webmcp/status';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/DropdownMenu';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/ui/Tooltip';
 
 interface HeaderProps {
   menuButtonRef?: Ref<HTMLButtonElement>;
@@ -145,6 +147,7 @@ export default function Header({ menuButtonRef, onMenuOpen, webMcp }: HeaderProp
         </Badge>
       </div>
       <div className="topbar-actions">
+        <WebMcpStatusBadge />
         <LanguageSelect />
         <Button type="button" variant="ghost" size="icon" loading={refreshing} aria-label={t('Refresh configuration')} onClick={loadConfig}>
           <RefreshCw size={16} aria-hidden="true" />
@@ -171,5 +174,26 @@ export default function Header({ menuButtonRef, onMenuOpen, webMcp }: HeaderProp
         )}
       </div>
     </header>
+  );
+}
+
+export function WebMcpStatusBadge() {
+  useLocale();
+  const { status, stopped, toolNames } = useWebMcpStatus();
+  if (status === 'unsupported') return null;
+
+  const label = stopped ? t('WebMCP stopped') : status === 'read' ? t('WebMCP read-only')
+    : status === 'write' ? t('WebMCP write') : t('WebMCP off');
+  const tone = stopped ? 'warning' : status === 'read' ? 'info' : status === 'write' ? 'success' : 'neutral';
+
+  return (
+    <TooltipProvider delayDuration={200}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span id="webmcp-status-badge" tabIndex={0} className="topbar-webmcp"><Badge tone={tone}>{label}</Badge></span>
+        </TooltipTrigger>
+        <TooltipContent>{t('Available tools: {count}', { count: toolNames.length })}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }
