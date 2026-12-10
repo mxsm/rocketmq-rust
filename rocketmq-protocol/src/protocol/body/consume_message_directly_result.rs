@@ -23,9 +23,12 @@ use crate::protocol::body::cm_result::CMResult;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ConsumeMessageDirectlyResult {
     order: bool,
+    #[serde(alias = "autoCommit")]
     auto_commit: bool,
+    #[serde(alias = "consumeResult")]
     consume_result: Option<CMResult>,
     remark: Option<CheetahString>,
+    #[serde(alias = "spentTimeMills")]
     spent_time_mills: u64,
 }
 
@@ -127,6 +130,20 @@ mod tests {
 
     use super::*;
     use crate::protocol::body::cm_result::CMResult;
+    use crate::protocol::RemotingDeserializable;
+
+    #[test]
+    fn decode_java_direct_consume_result() {
+        let json =
+            br#"{"autoCommit":false,"consumeResult":"CR_LATER","order":true,"remark":"retry","spentTimeMills":37}"#;
+        let result = ConsumeMessageDirectlyResult::decode(json).unwrap();
+
+        assert!(result.order());
+        assert!(!result.auto_commit());
+        assert_eq!(result.consume_result(), Some(&CMResult::CRLater));
+        assert_eq!(result.remark().map(|s| s.as_str()), Some("retry"));
+        assert_eq!(result.spent_time_mills(), 37);
+    }
 
     #[test]
     fn consume_message_directly_result_default_initializes_correctly() {
