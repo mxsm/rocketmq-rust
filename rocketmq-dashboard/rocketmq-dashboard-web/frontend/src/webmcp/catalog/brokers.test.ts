@@ -51,6 +51,30 @@ it('unions exact keys and prefixes for each requested broker section and always 
   harness.expectRequests('get_broker', [config, runtime]);
 });
 
+it.each([
+  ['username/password pair', 'initAuthenticationUser', 'synthetic-user:synthetic-bootstrap-proof'],
+  ['serialized user', 'initAuthenticationUser', '{"username":"synthetic-user","password":"synthetic-bootstrap-proof"}'],
+  ['normalized alias', 'INIT_AUTHENTICATION_USER', 'synthetic-user:synthetic-bootstrap-proof']
+])('redacts broker bootstrap data supplied as a %s', async (_format, bootstrapKey, bootstrapValue) => {
+  const innerKey = 'innerClientAuthenticationCredentials';
+  const harness = await toolHarness(brokerTools, {
+    [config]: { entries: {
+      [bootstrapKey]: bootstrapValue,
+      [innerKey]: '{"accessKey":"synthetic-inner-user","secretKey":"synthetic-inner-proof"}',
+      authenticationEnabled: 'true'
+    } }
+  });
+  const result = await harness.invoke('get_broker', {
+    brokerName: 'broker-a', sections: ['config'], keys: [bootstrapKey, innerKey, 'authenticationEnabled']
+  });
+  expect(result).toMatchObject({ ok: true });
+  expect(result.data).toEqual({
+    config: { entries: { [bootstrapKey]: '<redacted>', [innerKey]: '<redacted>', authenticationEnabled: 'true' } }
+  });
+  expect(JSON.stringify(result)).not.toMatch(/synthetic-/);
+  harness.expectRequests('get_broker', [config]);
+});
+
 it('defaults to runtime and returns its first 25 sorted entries when no key filter is supplied', async () => {
   const entries = Array.from({ length: 30 }, (_, index) => ['entry' + String(index).padStart(2, '0'), String(index)]);
   const harness = await toolHarness(brokerTools, { [runtime]: { entries: Object.fromEntries([...entries].reverse()) } });

@@ -5,10 +5,12 @@ import { array, object, string } from '../schema';
 const identifier = '^[A-Za-z0-9_%.-]+$';
 const entryKey = '^[A-Za-z0-9_.-]+$';
 const sensitiveKey = /password|passwd|secret|token|credential|accesskey|privatekey|certificate|keystore|truststore|cookie|session|authorization|databaseurl|tls|ssl/;
+// BrokerConfig exports credential-bearing bootstrap identities under these property names.
+const bootstrapCredentialKeys = new Set(['initauthenticationuser', 'innerclientauthenticationcredentials']);
 
 export function publicValue(key: string, value: string) {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return sensitiveKey.test(normalized) ||
+  return bootstrapCredentialKeys.has(normalized) || sensitiveKey.test(normalized) ||
     /[a-z][a-z\d+.-]*:\/\/|(?:^|\s)(?:\/\/|www\.)|[\w-]+:[^\s]+@|-----BEGIN |\b(?:password|passwd|secret|token|cookie|authorization|access.?key)\s*[=:]/i.test(value)
     ? '<redacted>' : value;
 }
