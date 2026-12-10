@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(broker):** Document that `BrokerRuntime::initialize_metadata` returns `Result<(), BrokerStartupError>`, including its load order and error mapping ([#14006](https://github.com/mxsm/rocketmq-rust/issues/14006)).
 - **docs(client):** Correct the `TraceDispatcher::append` Rustdoc: it accepts `TraceContext` for producer and consumer traces, can queue before the worker starts, and rejects other context types or a full or closed queue ([#14007](https://github.com/mxsm/rocketmq-rust/issues/14007)).
 - **docs(store-local):** Describe `FlushStrategy::Periodic` as a stored configuration value rather than a scheduled flush with a data-loss window; the mapped-file flush path uses the caller's page threshold, the builder accepts only `Async`, and CommitLog scheduling reads `MessageStoreConfig` ([#14039](https://github.com/mxsm/rocketmq-rust/issues/14039)).
+- **docs(store):** Clarify that `MappedFileBuilder::file_from_offset` checks the expected offset against the numeric file name before opening or creating the file ([#14108](https://github.com/mxsm/rocketmq-rust/issues/14108)).
 - **docs(observability):** Clarify that the stats item update timestamp starts at creation time ([#14008](https://github.com/mxsm/rocketmq-rust/issues/14008)).
 
 - **docs(sre):** Clarify that the `run_scenario` probe timeout excludes driver cleanup, which is awaited afterward, including after a timeout ([#13982](https://github.com/mxsm/rocketmq-rust/issues/13982)).
