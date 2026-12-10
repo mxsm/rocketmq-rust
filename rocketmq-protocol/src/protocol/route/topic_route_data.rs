@@ -57,6 +57,9 @@ impl TopicRouteData {
 
     pub fn topic_route_data_changed(&self, old_data: Option<&TopicRouteData>) -> bool {
         let Some(old_data) = old_data else { return true };
+        if self == old_data {
+            return false;
+        }
         let mut now = TopicRouteData::from_existing(self);
         let mut old = TopicRouteData::from_existing(old_data);
         now.queue_datas.sort();
