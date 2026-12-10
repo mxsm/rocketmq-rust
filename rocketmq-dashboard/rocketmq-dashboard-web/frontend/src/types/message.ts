@@ -1,3 +1,8 @@
+export interface OriginalMessageBody {
+  bytes: number;
+  prefix: number[];
+}
+
 export interface MessageView {
   topic: string;
   messageId: string;
@@ -16,6 +21,7 @@ export interface MessageView {
   flag: number;
   preparedTransactionOffset: number;
   body: string;
+  originalBody?: OriginalMessageBody;
   properties: Record<string, string>;
 }
 
@@ -30,6 +36,7 @@ export interface MessageQueryParams {
   messageId?: string;
   begin?: number;
   end?: number;
+  pageSize?: number;
 }
 
 export interface MessageResendRequest {

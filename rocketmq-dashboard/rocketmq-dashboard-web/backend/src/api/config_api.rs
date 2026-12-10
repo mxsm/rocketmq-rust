@@ -17,6 +17,7 @@ use crate::api::request::ApiPath as Path;
 use crate::api::request::ApiQuery as Query;
 use crate::error::DashboardError;
 use crate::middleware::AuditTerminalFactSink;
+use crate::middleware::RequestChannel;
 use crate::middleware::successful_mutation_audit_event;
 use crate::model::AddressRequest;
 use crate::model::ApiResponse;
@@ -59,12 +60,14 @@ pub async fn replace_nameservers(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Json(request): Json<NameserverListRequest>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let resource_name = request.current_namesrv.clone();
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigNameserverReplace,
         AuditResourceType::Nameserver,
         resource_name.as_deref(),
@@ -80,12 +83,14 @@ pub async fn add_nameserver(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Json(request): Json<AddressRequest>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let resource_name = request.address.clone();
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigNameserverAdd,
         AuditResourceType::Nameserver,
         Some(&resource_name),
@@ -101,12 +106,14 @@ pub async fn switch_nameserver(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Json(request): Json<EndpointRequest>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let resource_name = request.endpoint_id.0.clone();
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigNameserverSwitch,
         AuditResourceType::Nameserver,
         Some(&resource_name),
@@ -122,12 +129,14 @@ pub async fn delete_nameserver(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Path(endpoint_id): Path<EndpointId>,
     Query(expected_revision): Query<ExpectedRevision>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigNameserverDelete,
         AuditResourceType::Nameserver,
         Some(&endpoint_id.0),
@@ -149,11 +158,13 @@ pub async fn set_vip_channel(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Json(request): Json<BoolSettingRequest>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigVipSet,
         AuditResourceType::Environment,
         None,
@@ -169,11 +180,13 @@ pub async fn set_tls(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Json(request): Json<BoolSettingRequest>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigTlsSet,
         AuditResourceType::Environment,
         None,
@@ -189,12 +202,14 @@ pub async fn add_proxy(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Json(request): Json<AddressRequest>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let resource_name = request.address.clone();
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigProxyAdd,
         AuditResourceType::Proxy,
         Some(&resource_name),
@@ -210,12 +225,14 @@ pub async fn switch_proxy(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Json(request): Json<EndpointRequest>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let resource_name = request.endpoint_id.0.clone();
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigProxySwitch,
         AuditResourceType::Proxy,
         Some(&resource_name),
@@ -231,12 +248,14 @@ pub async fn delete_proxy(
     State(state): State<AppState>,
     Extension(audit): Extension<AuditTerminalFactSink>,
     Extension(actor): Extension<AuthenticatedActor>,
+    channel: Option<axum::Extension<RequestChannel>>,
     Path(endpoint_id): Path<EndpointId>,
     Query(expected_revision): Query<ExpectedRevision>,
 ) -> Result<Json<ApiResponse<ConfigMutationResult>>, DashboardError> {
     let atomic_audit = config_audit(
         &state,
         &actor,
+        channel.as_ref().map(|channel| &channel.0),
         AuditAction::ConfigProxyDelete,
         AuditResourceType::Proxy,
         Some(&endpoint_id.0),
@@ -257,12 +276,14 @@ pub async fn delete_proxy(
 fn config_audit(
     state: &AppState,
     actor: &AuthenticatedActor,
+    channel: Option<&RequestChannel>,
     action: AuditAction,
     resource_type: AuditResourceType,
     resource_name: Option<&str>,
 ) -> crate::model::AuditEvent {
     successful_mutation_audit_event(
         actor,
+        channel,
         action,
         resource_type,
         resource_name,

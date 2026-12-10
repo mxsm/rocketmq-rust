@@ -64,6 +64,7 @@ describe('ConsumerDetailContent', () => {
       namesrvAddrList: ['127.0.0.1:9876'],
       useVIPChannel: false,
       useTLS: false,
+      webmcpMode: 'off',
       currentProxyAddr: null,
       proxyAddrList: [],
       storageBackend: 'sqlite',

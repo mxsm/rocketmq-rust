@@ -14,6 +14,7 @@
 
 use crate::config::AuthConfig;
 use crate::error::DashboardError;
+use crate::middleware::mutation_audit_detail;
 use crate::model::AuditAction;
 use crate::model::AuditActor;
 use crate::model::AuditEvent;
@@ -242,7 +243,7 @@ pub async fn logout(state: &AppState, actor: &AuthenticatedActor) -> Result<Sess
                     resource_name: actor.actor.username.clone(),
                     environment_id: None,
                     outcome: AuditOutcome::Succeeded,
-                    detail: None,
+                    detail: Some(mutation_audit_detail(AuditAction::SessionRevokeCurrent, None)),
                     created_at_ms: now,
                 },
             )
@@ -315,7 +316,7 @@ pub async fn revoke_all_sessions(
                 resource_name: Some(username.clone()),
                 environment_id: None,
                 outcome: AuditOutcome::Succeeded,
-                detail: None,
+                detail: Some(mutation_audit_detail(AuditAction::SessionRevokeAll, None)),
                 created_at_ms: now,
             },
         )

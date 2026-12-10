@@ -9,6 +9,7 @@ import LoadingState from '../components/LoadingState';
 import PageHeader from '../components/PageHeader';
 import RefreshButton from '../components/RefreshButton';
 import StatusBadge from '../components/StatusBadge';
+import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import type { AuditEventPage, AuditOutcome } from '../types/audit';
@@ -91,7 +92,7 @@ export default function AuditPage() {
                 <tr key={event.eventId}>
                   <td>{formatTime(event.createdAtMs)}</td><td>{event.actor}</td><td><code>{event.action}</code></td>
                   <td>{event.resourceName ?? event.resourceType}</td><td><StatusBadge status={event.outcome} tone={event.outcome === 'succeeded' ? 'success' : event.outcome === 'failed' ? 'danger' : 'warning'} /></td>
-                  <td><code className="audit-detail">{safeJson(event.detail)}</code></td>
+                  <td><AuditSource detail={event.detail} /><code className="audit-detail">{safeJson(event.detail)}</code></td>
                 </tr>
               ))}</tbody>
             </table></div>
@@ -108,6 +109,17 @@ export default function AuditPage() {
         ) : null}
       </section>
     </>
+  );
+}
+
+function AuditSource({ detail }: { detail: unknown }) {
+  if (!detail || typeof detail !== 'object' || !('channel' in detail) || detail.channel !== 'webmcp') return null;
+  const tool = 'tool' in detail && typeof detail.tool === 'string' ? detail.tool : undefined;
+  return (
+    <div className="audit-source">
+      <Badge tone="info">{t('WebMCP')}</Badge>
+      {tool && <code>{tool}</code>}
+    </div>
   );
 }
 

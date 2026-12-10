@@ -12,8 +12,12 @@ function toQueryString(params: Partial<DlqMessageQueryParams> = {}) {
   return query ? `?${query}` : '';
 }
 
-export const dlqApi = {
-  list: (params: DlqMessageQueryParams) => apiClient.get<MessageListView>(`/api/messages/dlq${toQueryString(params)}`),
-  resend: (payload: DlqBatchResendRequest) => apiClient.post<DlqMessageResendResult[]>('/api/messages/dlq/resend', payload),
-  export: (params: DlqMessageQueryParams) => apiClient.get<DlqExportView>(`/api/messages/dlq/export${toQueryString(params)}`)
-};
+export function createDlqApi(client = apiClient) {
+  return {
+    list: (params: DlqMessageQueryParams) => client.get<MessageListView>(`/api/messages/dlq${toQueryString(params)}`),
+    resend: (payload: DlqBatchResendRequest) => client.post<DlqMessageResendResult[]>('/api/messages/dlq/resend', payload),
+    export: (params: DlqMessageQueryParams) => client.get<DlqExportView>(`/api/messages/dlq/export${toQueryString(params)}`)
+  };
+}
+
+export const dlqApi = createDlqApi();

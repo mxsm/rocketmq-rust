@@ -10,11 +10,15 @@ function queryString(query: object) {
   return encoded ? `?${encoded}` : '';
 }
 
-export const auditApi = {
-  listSessions: (query: { username?: string; cursor?: string; limit?: number } = {}) =>
-    apiClient.get<SessionListPage>(`/api/auth/sessions${queryString(query)}`),
-  revokeAllSessions: (username: string) =>
-    apiClient.post<{ revoked: number }>('/api/auth/sessions/revoke-all', { username }),
-  listEvents: (query: AuditEventQuery = {}) =>
-    apiClient.get<AuditEventPage>(`/api/audit/events${queryString(query)}`)
-};
+export function createAuditApi(client = apiClient) {
+  return {
+    listSessions: (query: { username?: string; cursor?: string; limit?: number } = {}) =>
+      client.get<SessionListPage>(`/api/auth/sessions${queryString(query)}`),
+    revokeAllSessions: (username: string) =>
+      client.post<{ revoked: number }>('/api/auth/sessions/revoke-all', { username }),
+    listEvents: (query: AuditEventQuery = {}) =>
+      client.get<AuditEventPage>(`/api/audit/events${queryString(query)}`)
+  };
+}
+
+export const auditApi = createAuditApi();

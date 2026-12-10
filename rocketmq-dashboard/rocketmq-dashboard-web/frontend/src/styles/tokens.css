@@ -172,3 +172,48 @@
   --shadow-overlay: 0 24px 64px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(0 0 0 / 0.4);
   --focus-ring: 0 0 0 3px var(--primary-border);
 }
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --background: #edf2f6;
+  --background-deep: #e6edf3;
+  --card: #ffffff;
+  --chrome: #ffffff;
+  --surface: #ffffff;
+  --surface-raised: #f5f8fb;
+  --surface-inset: #f0f4f8;
+  --surface-overlay: #ffffff;
+  --control: #eaf0f5;
+  --control-hover: #dce7f0;
+  --control-active: #cfdeeb;
+  --primary: #00677d;
+  --primary-hover: #005467;
+  --primary-soft: #e1f5f9;
+  --primary-border: #92cbd7;
+  --primary-foreground: #ffffff;
+  --success: #14643c;
+  --success-soft: #e3f6e9;
+  --success-border: #a5d5b6;
+  --warning: #785200;
+  --warning-soft: #fff5d8;
+  --warning-border: #dfc781;
+  --destructive: #a42347;
+  --destructive-soft: #fdeaf0;
+  --destructive-border: #e7a7b9;
+  --info: #075e77;
+  --info-soft: #e4f5fa;
+  --info-border: #a2d1de;
+  --foreground: #172636;
+  --muted-foreground: #3d5165;
+  --subtle-foreground: #50677d;
+  --link: var(--primary);
+  --icon: var(--foreground);
+  --icon-muted: var(--muted-foreground);
+  --icon-subtle: var(--subtle-foreground);
+  --icon-on-primary: var(--primary-foreground);
+  --border-subtle: #e0e8ef;
+  --border: #d3dfe9;
+  --border-strong: #b6c7d6;
+  --ring: var(--primary);
+  --shadow-overlay: 0 12px 32px rgb(23 38 54 / 0.2);
+}

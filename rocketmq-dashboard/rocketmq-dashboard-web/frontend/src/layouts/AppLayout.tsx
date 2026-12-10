@@ -1,11 +1,22 @@
 import { AuditWriteWarning, auditWarningMessage } from '../api/client';
 import { t, useFeedback } from '../i18n';
 import type { ReactNode } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/Sheet';
 import Sidebar from './Sidebar';
 import Header from './Header';
+import { WebMcpBoundary } from '../webmcp/WebMcpBoundary';
+import type { WebMcpShellBindings } from '../webmcp/shell-state';
+import { useWebMcpStatus } from '../webmcp/status';
+
+const AgentActivityBar = lazy(() => import('../webmcp/activity/AgentActivityBar'));
+
+function WebMcpActivitySlot() {
+  const { status, stopped } = useWebMcpStatus();
+  if (!stopped && status !== 'read' && status !== 'write') return null;
+  return <Suspense fallback={null}><AgentActivityBar /></Suspense>;
+}
 
 interface AppLayoutProps {
   children: ReactNode;
@@ -49,7 +60,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  return (
+  const renderShell = (webMcp?: WebMcpShellBindings) => (
     <div
       className="app-shell"
       onAnimationEnd={(event) => {
@@ -62,12 +73,14 @@ export default function AppLayout({ children }: AppLayoutProps) {
       </div>
       <div className="workspace">
         <Header
+          webMcp={webMcp}
           menuButtonRef={navigationTriggerRef}
           onMenuOpen={() => {
             restoreNavigationFocusRef.current = true;
             setMobileNavigationOpen(true);
           }}
         />
+        {webMcp && <WebMcpActivitySlot />}
         <main className="content">
           {auditWarning ? <div className="audit-warning" role="status">{auditWarning}</div> : null}
           {children}
@@ -92,4 +105,6 @@ export default function AppLayout({ children }: AppLayoutProps) {
       </Sheet>
     </div>
   );
+  if (import.meta.env.VITE_WEBMCP === 'off') return renderShell();
+  return <WebMcpBoundary>{renderShell}</WebMcpBoundary>;
 }

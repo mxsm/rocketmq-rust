@@ -28,6 +28,7 @@ const initialConfig: DashboardConfigView = {
   currentNamesrv: null,
   useVIPChannel: false,
   useTLS: false,
+  webmcpMode: 'off',
   proxyAddrList: ['proxy-a:8081', 'proxy-b:8081'],
   currentProxyAddr: 'proxy-a:8081',
   storageBackend: 'file',

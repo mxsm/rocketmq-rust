@@ -12,6 +12,7 @@ export const configuredDashboard: DashboardConfigView = {
   namesrvAddrList: ['127.0.0.1:9876'],
   useVIPChannel: false,
   useTLS: true,
+  webmcpMode: 'off',
   currentProxyAddr: null,
   proxyAddrList: [],
   storageBackend: 'sqlite',

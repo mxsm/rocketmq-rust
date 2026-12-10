@@ -1015,6 +1015,19 @@
   white-space: nowrap;
 }
 
+.audit-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+  margin-bottom: var(--space-4);
+}
+
+.audit-source code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* Message operations */
 .settings-workspace {
   display: grid;

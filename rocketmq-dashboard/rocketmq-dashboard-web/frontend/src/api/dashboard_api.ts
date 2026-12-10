@@ -28,14 +28,18 @@ export async function readHistoryPages(
   throw new Error('History response exceeded the safe page limit');
 }
 
-const brokerHistoryPage = (query: DashboardHistoryQuery) =>
-  apiClient.get<DashboardHistorySeries>(`/api/dashboard/brokers/history${toQueryString(query)}`);
-const topicHistoryPage = (query: DashboardHistoryQuery) =>
-  apiClient.get<DashboardHistorySeries>(`/api/dashboard/topics/history${toQueryString(query)}`);
+export function createDashboardApi(client = apiClient) {
+  const brokerHistoryPage = (query: DashboardHistoryQuery) =>
+    client.get<DashboardHistorySeries>(`/api/dashboard/brokers/history${toQueryString(query)}`);
+  const topicHistoryPage = (query: DashboardHistoryQuery) =>
+    client.get<DashboardHistorySeries>(`/api/dashboard/topics/history${toQueryString(query)}`);
 
-export const dashboardApi = {
-  overview: () => apiClient.get<DashboardOverview>('/api/dashboard/overview'),
-  topicCurrent: () => apiClient.get<DashboardTopicCurrent>('/api/dashboard/topic-current'),
-  brokerHistory: (query: DashboardHistoryQuery) => readHistoryPages(brokerHistoryPage, query),
-  topicHistory: (query: DashboardHistoryQuery) => readHistoryPages(topicHistoryPage, query)
-};
+  return {
+    overview: () => client.get<DashboardOverview>('/api/dashboard/overview'),
+    topicCurrent: () => client.get<DashboardTopicCurrent>('/api/dashboard/topic-current'),
+    brokerHistory: (query: DashboardHistoryQuery) => readHistoryPages(brokerHistoryPage, query),
+    topicHistory: (query: DashboardHistoryQuery) => readHistoryPages(topicHistoryPage, query)
+  };
+}
+
+export const dashboardApi = createDashboardApi();

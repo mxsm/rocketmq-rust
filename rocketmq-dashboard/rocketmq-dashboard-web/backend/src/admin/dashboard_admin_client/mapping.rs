@@ -194,8 +194,12 @@ pub(super) fn map_acl_policy(policy: core::DashboardAclPolicy) -> AclPolicyView 
     }
 }
 
-pub(super) fn map_message_list(list: core::DashboardMessageList) -> MessageListView {
-    let mut items = list.items.into_iter().map(map_message).collect::<Vec<_>>();
+pub(super) fn map_message_list(list: core::DashboardMessageList, preview_bytes: Option<usize>) -> MessageListView {
+    let mut items = list
+        .items
+        .into_iter()
+        .map(|message| map_message(message, preview_bytes))
+        .collect::<Vec<_>>();
     items.sort_by_key(|message| Reverse(message.store_timestamp));
     MessageListView {
         total: list.total,
@@ -203,7 +207,11 @@ pub(super) fn map_message_list(list: core::DashboardMessageList) -> MessageListV
     }
 }
 
-pub(super) fn map_message(message: core::DashboardMessage) -> MessageView {
+fn map_message(message: core::DashboardMessage, preview_bytes: Option<usize>) -> MessageView {
+    let original_body = preview_bytes.map(|limit| crate::model::OriginalMessageBody {
+        bytes: message.body.len(),
+        prefix: message.body[..message.body.len().min(limit)].to_vec(),
+    });
     let mut properties = message.properties;
     let store_message_id = message.message_id;
     let message_id = properties
@@ -230,6 +238,7 @@ pub(super) fn map_message(message: core::DashboardMessage) -> MessageView {
         flag: message.flag,
         prepared_transaction_offset: message.prepared_transaction_offset,
         body: String::from_utf8_lossy(&message.body).into_owned(),
+        original_body,
         properties,
     }
 }
@@ -325,6 +334,7 @@ mod tests {
 
     use super::csv_escape;
     use super::map_message;
+    use super::map_message_list;
     use super::map_producer_connection;
     use super::unique_admin_group;
 
@@ -351,12 +361,11 @@ mod tests {
         assert_eq!(groups.lock().expect("group collection lock").len(), CALLERS);
     }
 
-    #[test]
-    fn maps_owned_message_without_protocol_types() {
+    fn sample_message(body: Vec<u8>) -> DashboardMessage {
         let mut properties = BTreeMap::new();
         properties.insert("UNIQ_KEY".to_string(), "client-id".to_string());
         properties.insert("STORE_MESSAGE_ID".to_string(), "producer-spoofed-id".to_string());
-        let message = DashboardMessage {
+        DashboardMessage {
             topic: "Orders".to_string(),
             message_id: "store-id".to_string(),
             keys: None,
@@ -373,11 +382,14 @@ mod tests {
             sys_flag: 0,
             flag: 0,
             prepared_transaction_offset: 0,
-            body: b"hello".to_vec(),
+            body,
             properties,
-        };
+        }
+    }
 
-        let mapped = map_message(message);
+    #[test]
+    fn maps_owned_message_without_protocol_types() {
+        let mapped = map_message(sample_message(b"hello".to_vec()), None);
 
         assert_eq!(mapped.message_id, "client-id");
         assert_eq!(mapped.body, "hello");
@@ -385,6 +397,28 @@ mod tests {
             mapped.properties.get("STORE_MESSAGE_ID").map(String::as_str),
             Some("store-id")
         );
+    }
+
+    #[test]
+    fn message_preview_preserves_original_binary_prefix_and_legacy_wire_format() {
+        let bytes = [0xff, 0xc3, 0x28, 0x00].repeat(150);
+        let make_list = || rocketmq_admin_core::core::dashboard::DashboardMessageList {
+            items: vec![sample_message(bytes.clone())],
+            total: 1,
+        };
+        let preview = serde_json::to_value(map_message_list(make_list(), Some(512))).unwrap();
+        let legacy = serde_json::to_value(map_message_list(make_list(), None)).unwrap();
+
+        let row = &preview["items"][0];
+        assert_eq!(row["messageId"], "client-id");
+        assert_eq!(row["originalBody"]["bytes"], 600);
+        assert_eq!(row["originalBody"]["prefix"], serde_json::json!(bytes[..512]));
+        let legacy_row = &legacy["items"][0];
+        assert!(legacy_row.get("originalBody").is_none());
+        assert_eq!(legacy_row["body"], String::from_utf8_lossy(&bytes).as_ref());
+        let mut legacy_projection = row.clone();
+        legacy_projection.as_object_mut().unwrap().remove("originalBody");
+        assert_eq!(&legacy_projection, legacy_row);
     }
 
     #[test]

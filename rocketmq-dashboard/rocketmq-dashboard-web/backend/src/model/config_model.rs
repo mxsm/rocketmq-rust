@@ -288,6 +288,8 @@ pub struct DashboardConfigView {
     pub proxy_addr_list: Vec<String>,
     pub storage_backend: StorageEngine,
     pub storage_mode: StorageMode,
+    #[serde(default)]
+    pub webmcp_mode: crate::config::WebMcpMode,
 }
 
 impl DashboardConfigView {
@@ -336,6 +338,7 @@ impl DashboardConfigView {
             current_proxy_addr: active_for(EndpointType::Proxy),
             proxy_addr_list: addresses_for(EndpointType::Proxy),
             storage_backend,
+            webmcp_mode: Default::default(),
             storage_mode: match storage_backend {
                 StorageEngine::File | StorageEngine::Sqlite => StorageMode::SingleNode,
                 StorageEngine::MySql | StorageEngine::Postgres => StorageMode::MultiNode,
@@ -383,6 +386,7 @@ impl Default for DashboardConfigView {
             proxy_addr_list: vec!["127.0.0.1:8080".to_string()],
             storage_backend: StorageEngine::File,
             storage_mode: StorageMode::SingleNode,
+            webmcp_mode: Default::default(),
         }
     }
 }

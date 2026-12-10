@@ -60,6 +60,7 @@ use crate::model::DlqMessageQuery;
 use crate::model::DlqMessageRef;
 use crate::model::DlqMessageResendResult;
 use crate::model::MessageListView;
+use crate::model::MessageQuery;
 use crate::model::MessageResendRequest;
 use crate::model::MessageResendResult;
 use crate::model::MessageTraceNode;
@@ -629,7 +630,7 @@ impl DashboardAdminClient {
         Ok(map_acl_mutation(result))
     }
 
-    #[allow(clippy::too_many_arguments, reason = "preserves the existing HTTP query facade")]
+    #[allow(clippy::too_many_arguments, reason = "retains the existing public message query API")]
     pub async fn query_messages(
         &self,
         topic: Option<&str>,
@@ -640,32 +641,60 @@ impl DashboardAdminClient {
         page_num: Option<u32>,
         page_size: Option<u32>,
     ) -> Result<MessageListView, DashboardError> {
-        let topic = topic.ok_or_else(|| {
-            DashboardError::Validation(match message_id {
-                Some(_) => "Message ID query requires topic. Use /api/messages?topic=...&messageId=...".to_string(),
-                None => "Message query requires topic with either key or messageId".to_string(),
-            })
-        })?;
-        validate_name(topic, "Topic")?;
-        if let Some(key) = key {
-            validate_name(key, "Message key")?;
-        }
-        if let Some(message_id) = message_id {
-            validate_name(message_id, "Message ID")?;
-        }
-        if key.is_none() && message_id.is_none() {
-            validate_message_window(begin, end)?;
-        }
-        let query = core::DashboardMessageQuery {
-            topic: Some(topic.to_string()),
+        self.query_messages_with_options(MessageQuery {
+            topic: topic.map(ToString::to_string),
             key: key.map(ToString::to_string),
             message_id: message_id.map(ToString::to_string),
             begin,
             end,
             page_num,
             page_size,
+            body_preview_bytes: None,
+        })
+        .await
+    }
+
+    pub(crate) async fn query_messages_with_options(
+        &self,
+        query: MessageQuery,
+    ) -> Result<MessageListView, DashboardError> {
+        let MessageQuery {
+            topic,
+            key,
+            message_id,
+            begin,
+            end,
+            page_num,
+            page_size,
+            body_preview_bytes,
+        } = query;
+        let preview_bytes = validate_body_preview_request(body_preview_bytes, key.as_deref(), message_id.as_deref())?;
+        let topic = topic.ok_or_else(|| {
+            DashboardError::Validation(match message_id {
+                Some(_) => "Message ID query requires topic. Use /api/messages?topic=...&messageId=...".to_string(),
+                None => "Message query requires topic with either key or messageId".to_string(),
+            })
+        })?;
+        validate_name(&topic, "Topic")?;
+        if let Some(key) = key.as_deref() {
+            validate_name(key, "Message key")?;
+        }
+        if let Some(message_id) = message_id.as_deref() {
+            validate_name(message_id, "Message ID")?;
+        }
+        if key.is_none() && message_id.is_none() {
+            validate_message_window(begin, end)?;
+        }
+        let query = core::DashboardMessageQuery {
+            topic: Some(topic),
+            key,
+            message_id,
+            begin,
+            end,
+            page_num,
+            page_size,
         };
-        self.run_message_query(&query).await
+        self.run_message_query(&query, preview_bytes).await
     }
 
     pub async fn query_message_by_key(&self, topic: &str, key: &str) -> Result<MessageListView, DashboardError> {
@@ -734,7 +763,7 @@ impl DashboardAdminClient {
             page_size: query.page_size,
         };
         let list = run_admin_rpc!(self, |admin| admin.dashboard_query_dlq_messages(&query))?;
-        Ok(map_message_list(list))
+        Ok(map_message_list(list, None))
     }
 
     pub async fn resend_dlq_messages(
@@ -763,9 +792,13 @@ impl DashboardAdminClient {
         })
     }
 
-    async fn run_message_query(&self, query: &core::DashboardMessageQuery) -> Result<MessageListView, DashboardError> {
+    async fn run_message_query(
+        &self,
+        query: &core::DashboardMessageQuery,
+        preview_bytes: Option<usize>,
+    ) -> Result<MessageListView, DashboardError> {
         let list = run_admin_rpc!(self, |admin| admin.dashboard_query_messages(query))?;
-        Ok(map_message_list(list))
+        Ok(map_message_list(list, preview_bytes))
     }
 
     async fn acquire_admin_session(&self) -> Result<Arc<ManagedAdminSession>, DashboardError> {
@@ -1006,6 +1039,20 @@ fn map_acl_user(user: core::DashboardAclUser) -> AclUserView {
         password: None,
         user_type: user.user_type,
         user_status: user.user_status,
+    }
+}
+
+fn validate_body_preview_request(
+    preview_bytes: Option<u16>,
+    key: Option<&str>,
+    message_id: Option<&str>,
+) -> Result<Option<usize>, DashboardError> {
+    match preview_bytes {
+        None => Ok(None),
+        Some(bytes @ 1..=512) if key.is_none() && message_id.is_some() => Ok(Some(usize::from(bytes))),
+        Some(_) => Err(DashboardError::Validation(
+            "bodyPreviewBytes must be 1–512 and requires a message ID lookup without a key".to_string(),
+        )),
     }
 }
 

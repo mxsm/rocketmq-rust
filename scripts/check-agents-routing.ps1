@@ -166,6 +166,54 @@ foreach ($packageJson in Get-FilesByName -FileName "package.json") {
     Assert-TextContains -Text $rootAgentsText -Needle $relativeDirectory -Context "Root AGENTS.md Node project routing"
 }
 
+# `.claude/skills/**` and `.claude/glossary/**` mirror their `.agents/` copies. Compare content with
+# carriage returns removed so that checkout line endings do not count as drift.
+function Read-NormalizedBytes {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    return [byte[]]@($bytes | Where-Object { $_ -ne 13 })
+}
+
+function Get-RelativeFiles {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        return @()
+    }
+    $prefix = (Get-Item -LiteralPath $Directory).FullName.TrimEnd([char[]]@("\", "/"))
+    return @(Get-ChildItem -LiteralPath $Directory -File -Recurse -Force |
+        ForEach-Object { $_.FullName.Substring($prefix.Length).TrimStart([char[]]@("\", "/")) -replace "\\", "/" } |
+        Sort-Object)
+}
+
+$mirroredFileCount = 0
+foreach ($mirrorRoot in @("skills", "glossary")) {
+    $sourceRoot = Join-Path $script:RepoRoot ".agents/$mirrorRoot"
+    $copyRoot = Join-Path $script:RepoRoot ".claude/$mirrorRoot"
+
+    foreach ($relative in Get-RelativeFiles -Directory $sourceRoot) {
+        $mirroredFileCount++
+        $copyPath = Join-Path $copyRoot $relative
+        if (-not (Test-Path -LiteralPath $copyPath -PathType Leaf)) {
+            Add-Failure "Missing mirror: .claude/$mirrorRoot/$relative"
+            continue
+        }
+        $sourceBytes = Read-NormalizedBytes -Path (Join-Path $sourceRoot $relative)
+        $copyBytes = Read-NormalizedBytes -Path $copyPath
+        if ($sourceBytes.Length -ne $copyBytes.Length -or
+            [System.Convert]::ToBase64String($sourceBytes) -ne [System.Convert]::ToBase64String($copyBytes)) {
+            Add-Failure "Mirror differs from .agents/$mirrorRoot/${relative}: .claude/$mirrorRoot/$relative"
+        }
+    }
+
+    foreach ($relative in Get-RelativeFiles -Directory $copyRoot) {
+        if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot $relative) -PathType Leaf)) {
+            Add-Failure "Mirror has no .agents source: .claude/$mirrorRoot/$relative"
+        }
+    }
+}
+
 $requiredWorkflows = @(
     ".github/workflows/rocketmq-rust-ci.yaml",
     ".github/workflows/fuzz-ci.yml",
@@ -193,4 +241,4 @@ if ($script:Failures.Count -gt 0) {
     exit 1
 }
 
-Write-Output "AGENTS_ROUTING_CHECK_OK standalone_cargo=$standaloneCargoCount node_projects=$nodeProjectCount routes=$($requiredRoutePaths.Count)"
+Write-Output "AGENTS_ROUTING_CHECK_OK standalone_cargo=$standaloneCargoCount node_projects=$nodeProjectCount routes=$($requiredRoutePaths.Count) mirrored_files=$mirroredFileCount"
