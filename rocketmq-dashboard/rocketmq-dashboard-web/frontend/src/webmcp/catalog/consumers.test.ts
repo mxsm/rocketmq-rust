@@ -122,3 +122,29 @@ it.each([
     .toMatchObject({ ok: false, error: { code: 'PROXY_NOT_CONFIGURED' } });
   expect(harness.fetch).not.toHaveBeenCalled();
 });
+
+it.each(['.', '..', '.\n', '..\n'])('rejects unsafe consumer path segments %j without a request', async (segment) => {
+  const harness = await toolHarness(readTools);
+  for (const [tool, args] of [
+    ['get_consumer_group', { group: segment, sections: ['config'] }],
+    ['get_consumer_client', { group: segment, clientId: 'worker' }],
+    ['get_consumer_client', { group: 'orders', clientId: segment }]
+  ] as const) {
+    expect(await harness.invoke(tool, args)).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+  }
+  expect(harness.fetch).not.toHaveBeenCalled();
+});
+
+it('keeps dotted group and client names and encodes a literal percent escape once', async () => {
+  const group = 'orders..eu';
+  const summaryPath = '/api/consumers/orders..eu?mode=nameServer';
+  const clientPath = '/api/consumers/orders..eu/clients/%252e/running-info?mode=nameServer';
+  const harness = await toolHarness(readTools, {
+    [summaryPath]: { ...summary, group },
+    [clientPath]: { subscriptions: [], processQueues: [], properties: [], truncated: false }
+  });
+  expect(await harness.invoke('get_consumer_group', { group, sections: ['summary'] })).toMatchObject({ ok: true });
+  expect(await harness.invoke('get_consumer_client', { group, clientId: '%2e' })).toMatchObject({ ok: true });
+  expect(harness.fetch.mock.calls.map(([path]) => new URL(path, 'https://dashboard.invalid').pathname))
+    .toEqual(['/api/consumers/orders..eu', '/api/consumers/orders..eu/clients/%252e/running-info']);
+});

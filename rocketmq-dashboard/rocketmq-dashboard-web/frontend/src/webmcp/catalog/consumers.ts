@@ -8,7 +8,7 @@ import { safeMetadata } from './messages';
 const scopeInput = string({
   maxLength: 10, enum: ['nameServer', 'proxy'], description: 'Query through the NameServer or the configured Proxy.'
 });
-const groupInput = string({ maxLength: 128, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Exact consumer group name.' });
+const groupInput = string({ maxLength: 128, pattern: '^(?!\\.{1,2}$)[A-Za-z0-9_%+.-]+(?![\\s\\S])', description: 'Exact consumer group name.' });
 
 function queryScope(mode: ConsumerQueryMode = 'nameServer', proxyAddress?: string | null): ConsumerQueryScope | undefined {
   if (mode === 'nameServer') return { mode };
@@ -159,7 +159,7 @@ const getConsumerClient = defineTool({
   annotations: { readOnlyHint: true },
   input: object({
     group: groupInput,
-    clientId: string({ maxLength: 256, pattern: '^[A-Za-z0-9_%@+.#:\\[\\]-]+$', description: 'Exact consumer client ID.' }),
+    clientId: string({ maxLength: 256, pattern: '^(?!\\.{1,2}$)[A-Za-z0-9_%@+.#:\\[\\]-]+(?![\\s\\S])', description: 'Exact consumer client ID.' }),
     scope: scopeInput
   }, ['group', 'clientId']),
   async run({ group, clientId, scope }, { apis, currentProxyAddr }) {

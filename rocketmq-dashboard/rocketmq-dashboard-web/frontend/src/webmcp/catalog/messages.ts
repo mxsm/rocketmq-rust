@@ -39,6 +39,9 @@ export function safeMetadata(value?: string | null) {
 
 const topicInput = string({ maxLength: 127, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Exact topic name.' });
 const messageIdInput = string({ maxLength: 128, pattern: '^[A-Za-z0-9_%.-]+$', description: 'Exact message ID.' });
+const traceMessageIdInput = string({
+  maxLength: 128, pattern: '^(?!\\.{1,2}$)[A-Za-z0-9_%.-]+(?![\\s\\S])', description: 'Exact message ID.'
+});
 const keyInput = string({ maxLength: 128, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Exact message key.' });
 const messageLimit = integer({ min: 1, max: 20, description: 'Maximum number of messages to return.' });
 
@@ -134,7 +137,7 @@ const getMessageTrace = defineTool({
   description: 'Returns the trace nodes for a message in chronological order.',
   annotations: { readOnlyHint: true },
   input: object({
-    topic: topicInput, messageId: messageIdInput,
+    topic: topicInput, messageId: traceMessageIdInput,
     traceTopic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Override the default trace topic.' })
   }, ['topic', 'messageId']),
   async run({ topic, messageId, traceTopic }, { apis }) {

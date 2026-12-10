@@ -630,7 +630,34 @@ impl DashboardAdminClient {
         Ok(map_acl_mutation(result))
     }
 
-    pub async fn query_messages(&self, query: MessageQuery) -> Result<MessageListView, DashboardError> {
+    #[allow(clippy::too_many_arguments, reason = "retains the existing public message query API")]
+    pub async fn query_messages(
+        &self,
+        topic: Option<&str>,
+        key: Option<&str>,
+        message_id: Option<&str>,
+        begin: Option<i64>,
+        end: Option<i64>,
+        page_num: Option<u32>,
+        page_size: Option<u32>,
+    ) -> Result<MessageListView, DashboardError> {
+        self.query_messages_with_options(MessageQuery {
+            topic: topic.map(ToString::to_string),
+            key: key.map(ToString::to_string),
+            message_id: message_id.map(ToString::to_string),
+            begin,
+            end,
+            page_num,
+            page_size,
+            body_preview_bytes: None,
+        })
+        .await
+    }
+
+    pub(crate) async fn query_messages_with_options(
+        &self,
+        query: MessageQuery,
+    ) -> Result<MessageListView, DashboardError> {
         let MessageQuery {
             topic,
             key,
@@ -671,17 +698,8 @@ impl DashboardAdminClient {
     }
 
     pub async fn query_message_by_key(&self, topic: &str, key: &str) -> Result<MessageListView, DashboardError> {
-        self.query_messages(MessageQuery {
-            topic: Some(topic.to_string()),
-            key: Some(key.to_string()),
-            message_id: None,
-            begin: None,
-            end: None,
-            page_num: None,
-            page_size: None,
-            body_preview_bytes: None,
-        })
-        .await
+        self.query_messages(Some(topic), Some(key), None, None, None, None, None)
+            .await
     }
 
     pub async fn query_message_by_id(&self, message_id: &str) -> Result<MessageListView, DashboardError> {

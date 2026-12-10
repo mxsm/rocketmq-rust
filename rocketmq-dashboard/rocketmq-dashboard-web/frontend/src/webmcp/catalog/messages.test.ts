@@ -150,3 +150,19 @@ it('returns safe API errors for missing message traces', async () => {
   expect(await harness.invoke('get_message_trace', { topic, messageId })).toMatchObject(notFoundResult);
   harness.expectRequests('get_message_trace', [path]);
 });
+
+it.each(['.', '..', '.\n', '..\n'])('rejects unsafe trace message IDs %j without a request', async (messageId) => {
+  const harness = await toolHarness(readTools);
+  expect(await harness.invoke('get_message_trace', { topic, messageId }))
+    .toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } });
+  expect(harness.fetch).not.toHaveBeenCalled();
+});
+
+it('preserves dotted trace IDs and treats a literal percent escape as part of the ID', async () => {
+  const dottedPath = '/api/messages/a..b/trace?topic=Orders&traceTopic=RMQ_SYS_TRACE_TOPIC';
+  const escapedPath = '/api/messages/%252E/trace?topic=Orders&traceTopic=RMQ_SYS_TRACE_TOPIC';
+  const harness = await toolHarness(readTools, { [dottedPath]: { nodes: [] }, [escapedPath]: { nodes: [] } });
+  expect(await harness.invoke('get_message_trace', { topic, messageId: 'a..b' })).toMatchObject({ ok: true });
+  expect(await harness.invoke('get_message_trace', { topic, messageId: '%2E' })).toMatchObject({ ok: true });
+  harness.expectRequests('get_message_trace', [dottedPath, escapedPath]);
+});
