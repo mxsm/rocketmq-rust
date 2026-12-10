@@ -211,6 +211,23 @@ audit details have a `channel` of `ui` for manual activity or `webmcp` for
 validated tool requests, with the tool identifier recorded as `detail.tool`.
 Existing audit records may omit this metadata.
 
+### Native browser tests
+
+Install Google Chrome 149 or later with support for `WebMCPTesting`, then run
+the suite from the Web Dashboard frontend directory:
+
+```sh
+npm ci
+npm run test:e2e:webmcp
+```
+
+The `native` project enables Chrome's WebMCP and testing features. The `manual`
+project disables both to exercise ordinary dashboard pages. Both use headless
+Chrome and serve fixture API responses through Playwright, so a Rust backend and
+RocketMQ cluster are unnecessary. Vite starts on `127.0.0.1:32124`. Set
+`DASHBOARD_WEBMCP_TEST_PORT` to use a different free port. Playwright writes
+failure traces and other test artifacts to a unique system temporary directory.
+
 ## Local Kind Deployment
 
 The repository Kind acceptance runner builds the backend and frontend images,
