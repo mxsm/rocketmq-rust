@@ -26,14 +26,16 @@ use crate::expression::Expression;
 /// # Design Philosophy
 ///
 /// - **Deterministic**: Same input always produces same output
-/// - **Non-panicking**: Never panics; edge cases return `false`
+/// - **Non-panicking**: Never panics
 /// - **Object-safe**: Can be used as `Box<dyn BooleanExpression>` or `Arc<dyn BooleanExpression>`
 /// - **Thread-safe**: Can be safely shared across threads when wrapped in `Arc`
 ///
 /// # Edge Case Handling
 ///
+/// - A missing property makes `PropertyEqualsExpression` return `false`.
+///   Wrapping that comparison in `NotExpression` makes it return `true`.
+///
 /// Following Java RocketMQ semantics:
-/// - Missing variables in context → return `false`
 /// - Type mismatch in comparison → return `false`
 /// - Invalid operations → return `false`
 /// - Null/None values → return `false`
@@ -93,10 +95,11 @@ pub trait BooleanExpression: Send + Sync + Expression {
     ///
     /// Unlike the Java version which throws `Exception`, this method returns `false`
     /// for any error conditions:
-    /// - Variable not found in context
     /// - Type conversion failures
     /// - Invalid operations (e.g., comparing incompatible types)
     /// - Any other evaluation errors
+    ///
+    /// A missing property's effect on the final result depends on the predicate and how it is combined.
     ///
     /// # Example
     ///
