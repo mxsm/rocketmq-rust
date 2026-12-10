@@ -5,13 +5,17 @@ import type {
   ConsumerMonitorView
 } from '../types/monitor';
 
-export const monitorApi = {
-  listConsumerMonitors: (environmentId: string) =>
-    apiClient.get<ConsumerMonitorView[]>(`/api/monitors/consumers?environmentId=${encodeURIComponent(environmentId)}`),
-  saveConsumerMonitor: (payload: ConsumerMonitorUpsertRequest) =>
-    apiClient.post<ConsumerMonitorMutationResult>('/api/monitors/consumers', payload),
-  deleteConsumerMonitor: (environmentId: string, consumerGroup: string, expectedRevision: number) =>
-    apiClient.delete<ConsumerMonitorMutationResult>(
-      `/api/monitors/consumers/${encodeURIComponent(consumerGroup)}?environmentId=${encodeURIComponent(environmentId)}&expectedRevision=${expectedRevision}`
-    )
-};
+export function createMonitorApi(client = apiClient) {
+  return {
+    listConsumerMonitors: (environmentId: string) =>
+      client.get<ConsumerMonitorView[]>(`/api/monitors/consumers?environmentId=${encodeURIComponent(environmentId)}`),
+    saveConsumerMonitor: (payload: ConsumerMonitorUpsertRequest) =>
+      client.post<ConsumerMonitorMutationResult>('/api/monitors/consumers', payload),
+    deleteConsumerMonitor: (environmentId: string, consumerGroup: string, expectedRevision: number) =>
+      client.delete<ConsumerMonitorMutationResult>(
+        `/api/monitors/consumers/${encodeURIComponent(consumerGroup)}?environmentId=${encodeURIComponent(environmentId)}&expectedRevision=${expectedRevision}`
+      )
+  };
+}
+
+export const monitorApi = createMonitorApi();
