@@ -72,6 +72,14 @@ pub enum DashboardError {
         #[source]
         source: DashboardErrorSource,
     },
+    #[error("Invalid dashboard agent tool header")]
+    WebMcpToolHeaderInvalid,
+    #[error("WebMCP is disabled")]
+    WebMcpDisabled,
+    #[error("WebMCP writes are disabled")]
+    WebMcpWriteDisabled,
+    #[error("This operation is unavailable to WebMCP tools")]
+    WebMcpToolNotAllowed,
     #[error("API route was not found")]
     RouteNotFound,
     #[error("HTTP method is not allowed for this route")]
@@ -163,6 +171,24 @@ impl DashboardError {
             Self::RequestRejection {
                 status, code, message, ..
             } => DashboardHttpProjection::fixed(*status, code, message),
+            Self::WebMcpToolHeaderInvalid => DashboardHttpProjection::fixed(
+                StatusCode::BAD_REQUEST,
+                "WEBMCP_TOOL_HEADER_INVALID",
+                "Invalid dashboard agent tool header",
+            ),
+            Self::WebMcpDisabled => {
+                DashboardHttpProjection::fixed(StatusCode::FORBIDDEN, "WEBMCP_DISABLED", "WebMCP is disabled")
+            }
+            Self::WebMcpWriteDisabled => DashboardHttpProjection::fixed(
+                StatusCode::FORBIDDEN,
+                "WEBMCP_WRITE_DISABLED",
+                "WebMCP writes are disabled",
+            ),
+            Self::WebMcpToolNotAllowed => DashboardHttpProjection::fixed(
+                StatusCode::FORBIDDEN,
+                "WEBMCP_TOOL_NOT_ALLOWED",
+                "This operation is unavailable to WebMCP tools",
+            ),
             Self::RouteNotFound => {
                 DashboardHttpProjection::fixed(StatusCode::NOT_FOUND, "API_ROUTE_NOT_FOUND", "API route was not found")
             }

@@ -20,6 +20,7 @@ const configured: DashboardConfigView = {
   namesrvAddrList: ['127.0.0.1:9876'],
   useVIPChannel: false,
   useTLS: false,
+  webmcpMode: 'off',
   currentProxyAddr: 'proxy-a:8081',
   proxyAddrList: ['proxy-a:8081'],
   storageBackend: 'sqlite',

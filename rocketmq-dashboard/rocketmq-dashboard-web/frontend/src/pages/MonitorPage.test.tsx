@@ -32,6 +32,7 @@ describe('MonitorPage', () => {
     namesrvAddrList: [],
     useVIPChannel: false,
     useTLS: false,
+    webmcpMode: 'off',
     currentProxyAddr: null,
     proxyAddrList: [],
     storageBackend: 'sqlite',

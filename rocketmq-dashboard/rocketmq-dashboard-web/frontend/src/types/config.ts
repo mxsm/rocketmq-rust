@@ -27,6 +27,7 @@ export interface DashboardConfigView {
   proxyAddrList: string[];
   storageBackend: StorageEngine;
   storageMode: StorageMode;
+  webmcpMode: 'off' | 'read' | 'write';
 }
 
 export type NameserverAvailabilityStatus = 'available' | 'unavailable';

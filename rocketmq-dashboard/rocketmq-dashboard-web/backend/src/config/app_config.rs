@@ -24,6 +24,29 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebMcpMode {
+    #[default]
+    Off,
+    Read,
+    Write,
+}
+
+impl WebMcpMode {
+    fn from_env_value(value: Result<String, env::VarError>) -> Result<Self, DashboardError> {
+        match value {
+            Err(env::VarError::NotPresent) => Ok(Self::Off),
+            Ok(value) if value.eq_ignore_ascii_case("off") => Ok(Self::Off),
+            Ok(value) if value.eq_ignore_ascii_case("read") => Ok(Self::Read),
+            Ok(value) if value.eq_ignore_ascii_case("write") => Ok(Self::Write),
+            _ => Err(DashboardError::Config(
+                "DASHBOARD_WEB_WEBMCP_MODE must be off, read, or write".to_string(),
+            )),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppConfig {
     pub server: ServerConfig,
@@ -33,6 +56,7 @@ pub struct AppConfig {
     pub dashboard_history_retention_days: u32,
     pub dashboard_history_retention_batch_size: u32,
     pub dashboard_history_lease_ttl_secs: u64,
+    pub webmcp_mode: WebMcpMode,
     pub initial_config: DashboardConfigView,
     pub admin_credentials: Option<AdminCredentials>,
 }
@@ -57,6 +81,7 @@ impl fmt::Debug for AppConfig {
                 "dashboard_history_lease_ttl_secs",
                 &self.dashboard_history_lease_ttl_secs,
             )
+            .field("webmcp_mode", &self.webmcp_mode)
             .field("initial_config", &self.initial_config)
             .field("admin_credentials", &self.admin_credentials.as_ref().map(|_| REDACTED))
             .finish()
@@ -441,6 +466,7 @@ impl AppConfig {
                 86_400,
             )?,
             initial_config,
+            webmcp_mode: WebMcpMode::from_env_value(env::var("DASHBOARD_WEB_WEBMCP_MODE"))?,
             admin_credentials: admin_credentials_from_env()?,
         })
     }
@@ -537,6 +563,30 @@ fn positive_u64(name: &str, value: u64, maximum: u64) -> Result<u64, DashboardEr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn webmcp_mode_accepts_only_supported_environment_values() {
+        use super::WebMcpMode;
+        use std::env::VarError;
+
+        assert_eq!(
+            WebMcpMode::from_env_value(Err(VarError::NotPresent)).unwrap(),
+            WebMcpMode::Off
+        );
+        for (input, mode) in [
+            ("OFF", WebMcpMode::Off),
+            ("READ", WebMcpMode::Read),
+            ("WrItE", WebMcpMode::Write),
+        ] {
+            assert_eq!(WebMcpMode::from_env_value(Ok(input.to_string())).unwrap(), mode);
+        }
+        for input in ["maybe", "", " read "] {
+            let error = WebMcpMode::from_env_value(Ok(input.to_string())).unwrap_err();
+            assert!(matches!(error, super::DashboardError::Config(message)
+                if message == "DASHBOARD_WEB_WEBMCP_MODE must be off, read, or write"));
+        }
+        assert!(WebMcpMode::from_env_value(Err(VarError::NotUnicode("invalid".into()))).is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -666,6 +716,7 @@ mod tests {
             dashboard_history_retention_days: 30,
             dashboard_history_retention_batch_size: 500,
             dashboard_history_lease_ttl_secs: 30,
+            webmcp_mode: Default::default(),
             initial_config: DashboardConfigView::default(),
             admin_credentials: Some(
                 AdminCredentials::try_new("access-value", "secret-value", Some("token-value".to_string()))

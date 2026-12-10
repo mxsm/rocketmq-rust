@@ -117,6 +117,7 @@ export const fixtureConfig: DashboardConfigView = {
   namesrvAddrList: ['127.0.0.1:9876', '10.0.4.11:9876', '10.0.4.12:9876'],
   useVIPChannel: false,
   useTLS: false,
+  webmcpMode: 'off',
   currentProxyAddr: null,
   proxyAddrList: [],
   storageBackend: 'file',

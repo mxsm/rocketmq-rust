@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::RequestChannel;
 use crate::model::AuditAction;
 use crate::model::AuditEvent;
 use crate::model::AuditOutcome;
@@ -127,7 +128,20 @@ pub async fn audit_mutation(State(state): State<AppState>, mut request: Request,
     let (Some((action, resource_type)), Some(actor)) = (operation, actor) else {
         return next.run(request).await;
     };
-    let environment_id = state.published().environment.environment_id;
+    let channel = request
+        .extensions()
+        .get::<RequestChannel>()
+        .cloned()
+        .unwrap_or_default();
+    let session_revocation = matches!(
+        action,
+        AuditAction::SessionRevokeCurrent | AuditAction::SessionRevokeAll
+    );
+    // The session service already owns the atomic audit for manual revocations.
+    if session_revocation && matches!(channel, RequestChannel::Ui) {
+        return next.run(request).await;
+    }
+    let environment_id = (!session_revocation).then(|| state.published().environment.environment_id);
     let fact_sink = AuditTerminalFactSink::default();
     request.extensions_mut().insert(fact_sink.clone());
     match state
@@ -155,9 +169,9 @@ pub async fn audit_mutation(State(state): State<AppState>, mut request: Request,
                 environment_id: fact
                     .as_ref()
                     .and_then(|fact| fact.environment_id.clone())
-                    .or(Some(environment_id)),
+                    .or(environment_id),
                 outcome: fact.map_or(fallback_outcome, |fact| fact.outcome),
-                detail: Some(redact_audit_value(serde_json::json!({"operation": action.code()}))),
+                detail: Some(mutation_audit_detail(action, Some(&channel))),
                 created_at_ms: now_millis(),
             };
             if state.persistence.append_audit_event(event).await.is_err() && response.status().is_success() {
@@ -174,8 +188,9 @@ pub async fn audit_mutation(State(state): State<AppState>, mut request: Request,
 
 /// Creates the narrow successful-event projection that a repository can
 /// commit atomically with a configuration or monitor mutation.
-pub fn successful_mutation_audit_event(
+pub(crate) fn successful_mutation_audit_event(
     actor: &AuthenticatedActor,
+    channel: Option<&RequestChannel>,
     action: AuditAction,
     resource_type: AuditResourceType,
     resource_name: Option<&str>,
@@ -192,9 +207,22 @@ pub fn successful_mutation_audit_event(
             .map(str::to_string),
         environment_id,
         outcome: AuditOutcome::Succeeded,
-        detail: Some(redact_audit_value(serde_json::json!({"operation": action.code()}))),
+        detail: Some(mutation_audit_detail(action, channel)),
         created_at_ms: now_millis(),
     }
+}
+
+pub(crate) fn mutation_audit_detail(action: AuditAction, channel: Option<&RequestChannel>) -> serde_json::Value {
+    let operation = action.code();
+    let detail = match channel {
+        Some(RequestChannel::WebMcp { tool }) => serde_json::json!({
+            "operation": operation,
+            "channel": "webmcp",
+            "tool": tool,
+        }),
+        Some(RequestChannel::Ui) | None => serde_json::json!({"operation": operation, "channel": "ui"}),
+    };
+    redact_audit_value(detail)
 }
 
 fn safe_resource_name(action: AuditAction, path: &str) -> Option<String> {
@@ -242,8 +270,10 @@ fn audit_persistence_failed_response(mut response: Response) -> Response {
     response
 }
 
-fn mutation_for(method: &Method, path: &str) -> Option<(AuditAction, AuditResourceType)> {
+pub(crate) fn mutation_for(method: &Method, path: &str) -> Option<(AuditAction, AuditResourceType)> {
     let operation = match (method, path) {
+        (&Method::POST, "/api/auth/logout") => (AuditAction::SessionRevokeCurrent, AuditResourceType::Session),
+        (&Method::POST, "/api/auth/sessions/revoke-all") => (AuditAction::SessionRevokeAll, AuditResourceType::Session),
         (&Method::PUT, "/api/config/nameservers") => {
             (AuditAction::ConfigNameserverReplace, AuditResourceType::Nameserver)
         }

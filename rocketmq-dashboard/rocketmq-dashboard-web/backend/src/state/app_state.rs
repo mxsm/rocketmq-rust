@@ -64,6 +64,7 @@ pub struct AppState {
     pub(crate) environment_refresh_lock: Arc<Mutex<()>>,
     persisted_mutation_context: rocketmq_runtime::ChildServiceContext,
     pub auth_state: Arc<AuthState>,
+    pub(crate) webmcp_mode: crate::config::WebMcpMode,
     pub history_runtime: DashboardHistoryRuntime,
     pub session_audit_cleanup_runtime: SessionAuditCleanupRuntime,
     pub storage_metrics: StorageMetrics,
@@ -118,10 +119,9 @@ impl AppState {
         let auth_state = Arc::new(AuthState::new(config.auth)?);
         let environment = load_or_create_default_environment(&persistence, &config.initial_config).await?;
         let history_environment_id = environment.environment_id.clone();
-        let published_environment = Arc::new(std::sync::RwLock::new(PublishedEnvironment::from_environment(
-            environment,
-            persistence.storage_backend(),
-        )));
+        let mut published = PublishedEnvironment::from_environment(environment, persistence.storage_backend());
+        published.config.webmcp_mode = config.webmcp_mode;
+        let published_environment = Arc::new(std::sync::RwLock::new(published));
         let convergence_context = client_runtime.component("dashboard-environment-convergence");
         let persisted_mutation_context = client_runtime.component("dashboard-persisted-mutation-owner");
         let admin_client = DashboardAdminClient::new(
@@ -161,6 +161,7 @@ impl AppState {
             environment_refresh_lock: Arc::new(Mutex::new(())),
             persisted_mutation_context,
             auth_state,
+            webmcp_mode: config.webmcp_mode,
             history_runtime,
             session_audit_cleanup_runtime,
             storage_metrics,
@@ -347,12 +348,14 @@ async fn refresh_published_default_environment(
     Ok(environment)
 }
 
-fn publish_if_current_or_newer(current: &mut PublishedEnvironment, candidate: PublishedEnvironment) -> bool {
+fn publish_if_current_or_newer(current: &mut PublishedEnvironment, mut candidate: PublishedEnvironment) -> bool {
     if current.environment.environment_id != candidate.environment.environment_id
         || candidate.environment.revision < current.environment.revision
     {
         return false;
     }
+    // WebMCP policy is process-local and cannot be changed by an environment update.
+    candidate.config.webmcp_mode = current.config.webmcp_mode;
     *current = candidate;
     true
 }
@@ -444,6 +447,7 @@ mod tests {
             dashboard_history_retention_days: 30,
             dashboard_history_retention_batch_size: 500,
             dashboard_history_lease_ttl_secs: 30,
+            webmcp_mode: Default::default(),
             initial_config: DashboardConfigView::default(),
             admin_credentials: None,
         }
