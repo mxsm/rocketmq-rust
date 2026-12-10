@@ -61,7 +61,9 @@ impl MessageSelector {
     ///
     /// # Arguments
     ///
-    /// * `sql` - SQL92 filter expression. If `None`, empty, or `"*"`, selects all messages.
+    /// * `sql` - A SQL92 predicate such as `price > 100`. The constructor stores
+    ///   the supplied text. Subscription rejects an empty SQL92 expression.
+    ///   To match all tags, pass `"*"` to [`Self::by_tag`].
     ///
     /// # Examples
     ///
