@@ -154,6 +154,27 @@ class AgentsRoutingTests(unittest.TestCase):
         (self.repository / ".github/workflows/rocketmq-rust-ci.yaml").unlink()
         self.assert_routing(1, "Missing required workflow: .github/workflows/rocketmq-rust-ci.yaml")
 
+    def test_skill_mirrors_ignore_line_endings(self) -> None:
+        self.write(".agents/skills/demo/SKILL.md", "# Demo\n\nStep.\n")
+        (self.repository / ".claude/skills/demo").mkdir(parents=True)
+        (self.repository / ".claude/skills/demo/SKILL.md").write_bytes(b"# Demo\r\n\r\nStep.\r\n")
+        self.write(".agents/glossary/terms.md", "term\n")
+        self.write(".claude/glossary/terms.md", "term\n")
+        self.assert_routing(0, "mirrored_files=2")
+
+    def test_skill_mirror_drift_is_reported(self) -> None:
+        self.write(".agents/skills/demo/SKILL.md", "# Demo\n\nStep.\n")
+        self.write(".claude/skills/demo/SKILL.md", "# Demo\n\nOld step.\n")
+        self.assert_routing(
+            1, "Mirror differs from .agents/skills/demo/SKILL.md: .claude/skills/demo/SKILL.md",
+        )
+
+    def test_missing_and_orphaned_skill_mirrors_are_reported(self) -> None:
+        self.write(".agents/skills/demo/references/list.md", "item\n")
+        self.write(".claude/skills/demo/old.md", "item\n")
+        self.assert_routing(1, "Missing mirror: .claude/skills/demo/references/list.md")
+        self.assert_routing(1, "Mirror has no .agents source: .claude/skills/demo/old.md")
+
     def test_missing_root_guide_is_reported(self) -> None:
         (self.repository / "AGENTS.md").unlink()
         self.assert_routing(1, "Missing required file: AGENTS.md")

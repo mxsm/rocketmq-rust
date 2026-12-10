@@ -129,6 +129,36 @@ while IFS= read -r package_json; do
   assert_text_contains "$ROOT_AGENTS_TEXT" "$relative_directory" "Root AGENTS.md Node project routing"
 done < <(find_files_by_name "package.json")
 
+# `.claude/skills/**` and `.claude/glossary/**` mirror their `.agents/` copies. Compare content with
+# carriage returns removed so that checkout line endings do not count as drift.
+same_text_content() {
+  cmp -s <(tr -d '\r' <"$1") <(tr -d '\r' <"$2")
+}
+
+mirrored_file_count=0
+for mirror_root in skills glossary; do
+  source_root="$ROOT/.agents/$mirror_root"
+  copy_root="$ROOT/.claude/$mirror_root"
+  [[ -d "$source_root" || -d "$copy_root" ]] || continue
+
+  while IFS= read -r source_file; do
+    relative="${source_file#"$source_root"/}"
+    mirrored_file_count=$((mirrored_file_count + 1))
+    if [[ ! -f "$copy_root/$relative" ]]; then
+      add_failure "Missing mirror: .claude/$mirror_root/$relative"
+    elif ! same_text_content "$source_file" "$copy_root/$relative"; then
+      add_failure "Mirror differs from .agents/$mirror_root/$relative: .claude/$mirror_root/$relative"
+    fi
+  done < <(find "$source_root" -type f 2>/dev/null | sort)
+
+  while IFS= read -r copy_file; do
+    relative="${copy_file#"$copy_root"/}"
+    if [[ ! -f "$source_root/$relative" ]]; then
+      add_failure "Mirror has no .agents source: .claude/$mirror_root/$relative"
+    fi
+  done < <(find "$copy_root" -type f 2>/dev/null | sort)
+done
+
 REQUIRED_WORKFLOWS=(
   ".github/workflows/rocketmq-rust-ci.yaml"
   ".github/workflows/fuzz-ci.yml"
@@ -156,5 +186,5 @@ if (( ${#FAILURES[@]} > 0 )); then
   exit 1
 fi
 
-printf 'AGENTS_ROUTING_CHECK_OK standalone_cargo=%d node_projects=%d routes=%d\n' \
-  "$standalone_cargo_count" "$node_project_count" "${#REQUIRED_ROUTE_PATHS[@]}"
+printf 'AGENTS_ROUTING_CHECK_OK standalone_cargo=%d node_projects=%d routes=%d mirrored_files=%d\n' \
+  "$standalone_cargo_count" "$node_project_count" "${#REQUIRED_ROUTE_PATHS[@]}" "$mirrored_file_count"
