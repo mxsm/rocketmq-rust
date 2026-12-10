@@ -19,6 +19,8 @@ use cheetah_string::CheetahString;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BrokerMemberGroup {
@@ -49,6 +51,17 @@ impl BrokerMemberGroup {
 #[serde(rename_all = "camelCase")]
 pub struct GetBrokerMemberGroupResponseBody {
     pub broker_member_group: Option<BrokerMemberGroup>,
+}
+
+impl GetBrokerMemberGroupResponseBody {
+    /// Decodes a NameServer response whose broker IDs may be unquoted Java Fastjson keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the body cannot be read as a broker member group response.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
+    }
 }
 
 #[cfg(test)]
@@ -103,6 +116,20 @@ mod tests {
             group.broker_addrs.get(&1).unwrap(),
             &CheetahString::from("127.0.0.1:10911")
         );
+    }
+
+    #[test]
+    fn decode_java_broker_member_group_response_with_numeric_broker_ids() {
+        let body = br#"{"brokerMemberGroup":{"brokerAddrs":{0:"127.0.0.1:10911",12:"127.0.0.2:10911"},"brokerName":"broker-a","cluster":"DefaultCluster"}}"#;
+        let group = GetBrokerMemberGroupResponseBody::decode(body)
+            .unwrap()
+            .broker_member_group
+            .unwrap();
+
+        assert_eq!(group.cluster, "DefaultCluster");
+        assert_eq!(group.broker_name, "broker-a");
+        assert_eq!(group.broker_addrs[&0], "127.0.0.1:10911");
+        assert_eq!(group.broker_addrs[&12], "127.0.0.2:10911");
     }
 
     #[test]
