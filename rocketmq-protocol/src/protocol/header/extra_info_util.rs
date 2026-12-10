@@ -463,28 +463,22 @@ impl ExtraInfoUtil {
         if msg_offset_info.is_empty() {
             return Ok(msg_offset_map);
         }
-        let array = if !msg_offset_info.contains(";") {
-            vec![msg_offset_info]
-        } else {
-            msg_offset_info.split(";").collect::<Vec<&str>>()
-        };
-
-        for one in array {
-            let split: Vec<&str> = one.split(KEY_SEPARATOR).collect();
-            if split.len() != 3 {
+        for entry in msg_offset_info.split(';') {
+            let mut fields = entry.split(KEY_SEPARATOR);
+            let (Some(retry), Some(queue_id), Some(offset_list), None) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
                 return Err(illegal_argument("parse msgOffsetInfo error"));
-            }
+            };
 
-            let key = format!("{}@{}", split[0], split[1]);
+            let key = format!("{retry}@{queue_id}");
             let offsets = match msg_offset_map.entry(key) {
                 std::collections::hash_map::Entry::Occupied(_) => {
                     return Err(illegal_argument("parse msgOffsetMap error, duplicate"));
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Vec::with_capacity(8)),
             };
-            let msg_offsets: Vec<&str> = split[2].split(",").collect();
-
-            for msg_offset in msg_offsets {
+            for msg_offset in offset_list.split(',') {
                 let offset = msg_offset
                     .parse::<i64>()
                     .map_err(|_| illegal_argument("parse msgOffset error"))?;
