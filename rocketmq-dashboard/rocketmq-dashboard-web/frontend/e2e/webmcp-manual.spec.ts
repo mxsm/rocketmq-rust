@@ -40,3 +40,19 @@ test('renders the principal dashboard pages with native WebMCP disabled', async 
   expect(requests.filter(({ agentTool }) => agentTool !== undefined)).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test('serves the dashboard favicon from a nested route', async ({ page }) => {
+  await interceptDashboardApi(page);
+  await page.goto('/messages/dlq');
+  await expect(page.getByRole('heading', { name: 'Dead-letter messages' })).toBeVisible();
+
+  const icon = page.locator('head link[rel="icon"]');
+  await expect(icon).toHaveAttribute('href', '/favicon.ico');
+  const response = await page.request.get(new URL('/favicon.ico', page.url()).href);
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-type']).toMatch(/^image\/(?:x-icon|vnd\.microsoft\.icon)(?:;|$)/i);
+  const body = await response.body();
+  expect(body.length).toBeGreaterThan(22);
+  expect([...body.subarray(0, 4)]).toEqual([0, 0, 1, 0]);
+  expect(body.readUInt16LE(4)).toBeGreaterThan(0);
+});
