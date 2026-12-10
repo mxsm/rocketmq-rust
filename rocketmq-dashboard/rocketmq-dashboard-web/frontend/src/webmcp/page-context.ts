@@ -10,7 +10,7 @@ const detailPages = {
 } as const;
 
 export function safeName(value?: string | null) {
-  return typeof value === 'string' && /^[A-Za-z0-9_%.-]{1,128}$/.test(value) ? value : null;
+  return typeof value === 'string' && /^[A-Za-z0-9_%|.-]{1,128}$/.test(value) ? value : null;
 }
 
 function safeEndpoint(value?: string | null) {

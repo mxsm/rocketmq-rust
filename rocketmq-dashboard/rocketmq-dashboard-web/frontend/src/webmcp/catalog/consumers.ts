@@ -8,7 +8,7 @@ import { safeMetadata } from './messages';
 const scopeInput = string({
   maxLength: 10, enum: ['nameServer', 'proxy'], description: 'Query through the NameServer or the configured Proxy.'
 });
-const groupInput = string({ maxLength: 128, pattern: '^(?!\\.{1,2}$)[A-Za-z0-9_%+.-]+(?![\\s\\S])', description: 'Exact consumer group name.' });
+const groupInput = string({ maxLength: 128, pattern: '^(?!\\.{1,2}$)[A-Za-z0-9_%|+.-]+(?![\\s\\S])', description: 'Exact consumer group name.' });
 
 function queryScope(mode: ConsumerQueryMode = 'nameServer', proxyAddress?: string | null): ConsumerQueryScope | undefined {
   if (mode === 'nameServer') return { mode };
@@ -39,7 +39,7 @@ const listConsumerGroups = defineTool({
   description: 'Lists consumer group activity and lag with search, sorting and paging.',
   annotations: { readOnlyHint: true },
   input: object({
-    search: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%+. -]*$', description: 'Case-insensitive group name search.' }),
+    search: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%|+. -]*$', description: 'Case-insensitive group name search.' }),
     sortBy: string({ maxLength: 4, enum: ['lag', 'tps', 'name'], description: 'Sort by lag, TPS or name. Defaults to lag.' }),
     onlyLagging: boolean({ description: 'Include only groups with positive lag.' }),
     includeSystem: boolean({ description: 'Include system consumer groups.' }),
@@ -86,7 +86,7 @@ const getConsumerGroup = defineTool({
     sections: array(string({ maxLength: 11, enum: sections }), {
       maxItems: 5, description: 'Sections to return. Defaults to summary and progress.'
     }),
-    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Limit progress to this topic.' }),
+    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%|+.-]+$', description: 'Limit progress to this topic.' }),
     scope: scopeInput
   }, ['group']),
   async run({ group, sections = ['summary', 'progress'], topic, scope }, { apis, environment, currentProxyAddr }) {
