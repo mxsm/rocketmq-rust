@@ -182,7 +182,11 @@ impl ChangeExecutor {
         self
     }
 
-    /// Returns true when PostgreSQL and the typed Agent boundary are ready.
+    /// Reports whether the executor is ready to accept work.
+    ///
+    /// Returns `false` if the attached operation owner has been cancelled or a
+    /// shutdown storage-settlement failure has been recorded. Otherwise, both
+    /// the PostgreSQL journal probe and Agent capability probe must succeed.
     pub async fn ready(&self) -> bool {
         !self.observation_cancelled()
             && self.settlement_healthy()
