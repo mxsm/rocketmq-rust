@@ -347,12 +347,15 @@ impl Channel {
 
     /// Sends a request without waiting for a response.
     ///
-    /// A channel that owns its connection sends directly and awaits
-    /// `send_command_with_deadline`, using `timeout_millis` as the deadline when one
-    /// is given. A channel driven by a send task instead hands the request to the
-    /// outbound queue: `Ok(())` means `try_send` accepted it, and the same deadline
-    /// travels with the request, so it can still expire in the queue or while the
-    /// writer waits for the socket. `None` means the call has no deadline.
+    /// `timeout_millis` is a relative budget, not an absolute time: `Some(500)` gives
+    /// this call 500 ms from the moment it is made, and the implementation converts
+    /// that budget to a deadline. A channel that owns its connection sends directly
+    /// and awaits the send: with a budget it awaits `send_command_with_deadline`, and
+    /// with `None` it awaits `send_command`, which sets no deadline. A channel driven
+    /// by a send task instead hands the request to the outbound queue: `Ok(())` means
+    /// `try_send` accepted it, and the deadline converted from the budget travels with
+    /// the request, so it can still expire in the queue or while the writer waits for
+    /// the socket. `None` means the request carries no deadline.
     ///
     /// Unlike [`Channel::send_oneway`], the command's flags are kept as they are:
     /// this method does not mark the request oneway. No response waiter is registered,
@@ -360,7 +363,7 @@ impl Channel {
     ///
     /// # Errors
     ///
-    /// Returns `rocketmq_error::SharedError` when the deadline has already passed, the
+    /// Returns `rocketmq_error::SharedError` when the budget has already passed, the
     /// direct send fails or times out, or the outbound queue is full or closed.
     pub async fn send(
         &self,
@@ -966,23 +969,23 @@ impl ChannelInner {
 
     /// Sends a request without waiting for a response.
     ///
-    /// A direct connection (`send_task_id` is `None`) awaits the send, under the
-    /// deadline when `timeout_millis` is `Some`. Otherwise the request goes to the
-    /// outbound queue: `try_send` returns as soon as the queue accepts it, with the
-    /// deadline (`None` when absent) attached for the worker that writes it.
-    ///
-    /// Similar to `send_oneway`, but the command's flags are preserved instead of being
-    /// marked oneway. No response waiter is registered.
+    /// [`Channel::send`] states the timeout contract for both kinds of channel:
+    /// `timeout_millis` is a relative budget measured from the call, a direct
+    /// connection awaits the send under it (or calls `send_command` when it is
+    /// `None`), and a channel driven by a send task returns as soon as `try_send`
+    /// accepts the request, with the deadline attached for the worker that writes it.
+    /// Similar to `send_oneway`, but the command's flags are preserved instead of
+    /// being marked oneway. No response waiter is registered.
     ///
     /// # Arguments
     ///
     /// * `request` - The command to send
-    /// * `timeout_millis` - Optional deadline in milliseconds
+    /// * `timeout_millis` - Optional timeout budget in milliseconds, measured from this call
     ///
     /// # Returns
     ///
     /// - `Ok(())`: The direct send finished, or the outbound queue accepted the request
-    /// - `Err(rocketmq_error::SharedError)`: An elapsed deadline, a full or closed
+    /// - `Err(rocketmq_error::SharedError)`: An elapsed budget, a full or closed
     ///   outbound queue, or a failed direct send
     pub async fn send(
         &self,
