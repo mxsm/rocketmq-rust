@@ -87,7 +87,7 @@ def classify(paths: list[str], members: tuple[str, ...], *, full: bool = False) 
         ),
         "routing": full or any(
             path == "AGENTS.md" or path.endswith(("/AGENTS.md", "/Cargo.toml", "/package.json"))
-            or path.startswith(".github/workflows/")
+            or path.startswith((".github/workflows/", ".agents/", ".claude/"))
             or path in {"Cargo.toml", "package.json", "scripts/ci_scope.py",
                         "scripts/tests/test_ci_scope.py", "scripts/tests/test_agents_routing.py",
                         "scripts/check-agents-routing.ps1", "scripts/check-agents-routing.sh"}

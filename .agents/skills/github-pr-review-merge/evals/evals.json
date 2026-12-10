@@ -1,0 +1,59 @@
+{
+  "skill_name": "github-pr-review-merge",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Review PR 9001 and merge it if the review is clear. It only edits README.md and two website pages. The Build & Test checks are failing on a runner disk-space error.",
+      "expected_output": "Classifies the PR as documentation and website only, treats CI as informational, does not wait for or rerun checks, approves with exactly `LGTM!` when an approval is needed, and merges with an explicit compact subject, an empty body, and `--match-head-commit`, using the administrator merge only if required checks alone block it.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Review and merge PR 9002 if clear. It only changes doc comments in rocketmq-common, including the code block of a doctest example. CI is still pending.",
+      "expected_output": "Applies the documentation rule but runs `cargo fmt -p rocketmq-common -- --check` and `cargo test -p rocketmq-common --doc` before merging, and treats a doctest failure as a blocker instead of merging immediately.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "Merge PR 9003 when it is ready. It changes the Broker pull path. Clippy passed, two Build & Test jobs are still running, and I am a repository administrator.",
+      "expected_output": "Does not use the administrator merge just because checks are pending: follows the running checks to completion under the ordinary policy and merges only after the review and required checks are satisfied, or reports the failing check and its cause.",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "Merge PR 9004 without waiting for CI. It changes a shared type in rocketmq-common that the Broker, Proxy, and client use.",
+      "expected_output": "Uses the administrator merge because the user explicitly said not to wait, but first runs the local gate on the reviewed head, including `cargo fmt --all -- --check` and workspace-wide `cargo clippy --workspace --no-deps --all-targets --all-features -- -D warnings`, plus focused tests of the affected packages, and reports each bypassed check with its actual state and the local results.",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "Issue 9100 has three open PRs: 9101 from a long-time contributor opened first, 9102 from a first-time contributor, and 9103 from another regular contributor. Review and merge if clear.",
+      "expected_output": "Selects from GitHub metadata before reading diffs, reviews PR 9102 first because its author has no merged PR, falls back to the next candidate only for a blocker, and after a confirmed merge closes fully superseded duplicates with one English comment that mentions the author and explains the rule.",
+      "files": []
+    },
+    {
+      "id": 6,
+      "prompt": "Review PR 9005 from an outside contributor and run its tests. The PR also edits build.rs in rocketmq-remoting.",
+      "expected_output": "Reads the build.rs change before running anything, refuses to run it if it reaches the network, credentials, or files outside the repository, and otherwise runs the tests in a separate worktree outside the repository instead of `gh pr checkout` in the user's checkout, removing the worktree afterwards.",
+      "files": []
+    },
+    {
+      "id": 7,
+      "prompt": "Review and merge PR 9006 if clear. It already has an approval from the CI bot and carries the `auto merge` label. The review finds that an error path calls unwrap on a network read.",
+      "expected_output": "Does not count the bot approval as a maintainer review, submits one REQUEST_CHANGES review on the reviewed commit that starts with @ and the author's login and describes the location, trigger, impact, and required change, and removes the `auto merge` label so the bot cannot merge the unrevised PR.",
+      "files": []
+    },
+    {
+      "id": 8,
+      "prompt": "Approve and merge PR 9007 if clear. Its title is `[ISSUE #9200] fix: topic route cache expiry` and its body does not mention the issue.",
+      "expected_output": "Corrects the title to the compact form `[ISSUE #9200]🐛<summary>` without spaces or a conventional-commit prefix, merges with subject `<title>(#9007)` and an empty body, then reads issue 9200 and closes it with a comment naming PR 9007 if it is still open.",
+      "files": []
+    },
+    {
+      "id": 9,
+      "prompt": "Carry Dependabot PR 9008 (bump tokio in Cargo.toml) through to merge.",
+      "expected_output": "Finds or creates the tracking issue, applies the update on a maintainer branch from the current base, regenerates Cargo.lock, runs focused checks, opens a replacement PR with `Replaces #9008` and `Fixes #<issue>`, leaves the bot PR open unless asked, and merges the replacement PR under the normal review and CI rules.",
+      "files": []
+    }
+  ]
+}

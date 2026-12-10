@@ -43,7 +43,7 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
-ALLOWED_NON_ASCII = frozenset("\U0001F41B\U0001F4DD\u2728\U0001F680\u267B\uFE0F\U0001F9EA\ufeff")
+ALLOWED_NON_ASCII = frozenset("🐛📝✨🚀♻️🧪\ufe0f\ufeff")
 
 
 TITLE_MARKER_RE = re.compile(
