@@ -47,6 +47,7 @@ export default function WebMcpProvider({
 
   const stop = useCallback(() => {
     clear();
+    clearActivity();
     setStopped(true);
   }, [clear]);
 

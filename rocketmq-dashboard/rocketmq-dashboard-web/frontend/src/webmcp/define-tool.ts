@@ -1,5 +1,5 @@
 import { ApiClientError, safeServerErrorMessage } from '../api/client';
-import { currentActivitySession, recordActivity, type ToolOutcome } from './activity/activity-store';
+import { currentActivitySession, recordActivity, startCall, type ToolOutcome } from './activity/activity-store';
 import { agentApis } from './agent-client';
 import type { ModelContextTool, ToolAnnotations } from './model-context';
 import { bounded } from './output';
@@ -114,13 +114,16 @@ export function defineTool<T>({
           const active = combineSignals([registration, caller, deadline.signal]);
           let timer: ReturnType<typeof setTimeout> | undefined;
           let onAbort: (() => void) | undefined;
-          let summary: Readonly<Record<string, string>> | undefined;
+          let call: ReturnType<typeof startCall>;
+          let reported = false;
           const report = (outcome: ToolOutcome) => {
-            if (activitySession === currentActivitySession()) {
-              recordActivity(name, outcome, performance.now() - started, summary);
+            if (!reported && activitySession === currentActivitySession()) {
+              reported = true;
+              recordActivity(name, outcome, performance.now() - started, undefined, call);
             }
           };
           const checkedResult = (outcome: ToolOutcome, result: object) => {
+            if (!stillPermitted()) throw cancelled();
             report(outcome);
             if (!stillPermitted()) throw cancelled();
             return result;
@@ -130,13 +133,14 @@ export function defineTool<T>({
             const current = scope();
             if (active.signal.aborted || !current) throw cancelled();
             if (!input.accepts(raw)) {
+              call = startCall(name);
               return checkedResult('invalid_input', {
                 ok: false,
                 error: { code: 'INVALID_ARGUMENT', message: 'Tool arguments do not match the input schema.', retryable: false }
               });
             }
 
-            summary = argsSummary?.(raw);
+            call = startCall(name, argsSummary?.(raw));
             timer = setTimeout(() => deadline.abort(), timeoutMs);
             const result = await new Promise<ToolRunResult>((resolve, reject) => {
               onAbort = () => reject(cancelled());
