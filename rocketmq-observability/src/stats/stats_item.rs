@@ -110,10 +110,10 @@ impl StatsItem {
         self.times.sum()
     }
 
-    /// Returns the wall-clock timestamp (milliseconds since UNIX epoch) of the last
-    /// [`add`](Self::add) or [`increment`](Self::increment) call.
+    /// Returns the last-update timestamp in milliseconds since the Unix epoch.
     ///
-    /// A value of `0` means the item has never been written to.
+    /// It starts at the item's creation time. Calls to [`Self::add`] or
+    /// [`Self::increment`] refresh the timestamp.
     #[inline]
     pub fn get_last_update_timestamp(&self) -> u64 {
         self.last_update_timestamp.load(Ordering::Relaxed)
