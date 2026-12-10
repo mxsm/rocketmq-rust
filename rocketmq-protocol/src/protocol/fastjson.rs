@@ -12,6 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use serde::de::DeserializeOwned;
+
+use crate::protocol::RemotingDeserializable;
+
+pub(super) fn decode_with_numeric_keys<T: DeserializeOwned>(bytes: &[u8]) -> rocketmq_error::Result<T> {
+    T::decode(bytes).or_else(|error| {
+        let normalized = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(quote_unquoted_numeric_object_keys)
+            .ok_or(error)?;
+        T::decode_str(&normalized)
+    })
+}
+
 /// Quotes signed decimal object keys emitted by Java FastJSON, leaving string literals intact.
 pub(super) fn quote_unquoted_numeric_object_keys(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
