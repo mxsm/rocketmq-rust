@@ -59,7 +59,7 @@ const openPage = defineTool({
   annotations: {},
   input: object({
     page: string({ maxLength: 15, enum: Object.keys(paths) as Page[], description: 'Dashboard destination.' }),
-    target: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%./ -]+$', description: 'Resource name for a detail page.' }),
+    target: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%|./ -]+$', description: 'Resource name for a detail page.' }),
     filters: filtersInput
   }, ['page']),
   argsSummary: ({ page }) => ({ page }),
