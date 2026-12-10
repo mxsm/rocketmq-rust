@@ -74,13 +74,17 @@ impl RemotingConfig {
         Ok(self.socket_addr()?.port())
     }
 
-    /// Returns the `host:port` that Remoting route responses advertise for every Broker.
+    /// Resolves the Proxy access endpoint from the configured listen address.
+    ///
+    /// An explicit access port is preserved. Otherwise, this uses the configured
+    /// listen port, which can be `0` for an ephemeral listener. The running
+    /// Remoting server resolves the advertised endpoint after binding.
     ///
     /// # Errors
     ///
-    /// Returns a configuration error when the listen or access address is malformed, or
-    /// when the listener binds all interfaces, no access address is set, and no local
-    /// address can be found.
+    /// Returns a configuration error for an invalid listen or access address, or
+    /// when the configured listen address is a wildcard, the access address is
+    /// unset or blank, and a local IP address cannot be resolved.
     pub fn access_endpoint(&self) -> ProxyResult<String> {
         self.access_endpoint_for(self.socket_addr()?)
     }
