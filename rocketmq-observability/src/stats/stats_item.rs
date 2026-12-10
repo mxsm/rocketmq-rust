@@ -94,11 +94,11 @@ impl StatsItem {
         }
     }
 
-    /// Returns the current accumulated value.
+    /// Returns the observed sum of the accumulated value counter.
     ///
-    /// # Thread Safety
-    /// This method uses `Ordering::Relaxed` for optimal performance.
-    /// The returned value is a snapshot at the time of the call.
+    /// The base counter and any stripes are read separately with relaxed
+    /// ordering. Concurrent updates may be observed at different points in
+    /// the read.
     #[inline]
     pub fn get_value(&self) -> u64 {
         self.value.sum()

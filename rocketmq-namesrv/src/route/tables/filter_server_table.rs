@@ -120,10 +120,10 @@ impl FilterServerTable {
         self.inner.clear();
     }
 
-    /// Get all broker addresses with filter servers
+    /// Returns a vector of shared broker address handles from the filter server table.
     ///
-    /// # Returns
-    /// Iterator over broker address info references
+    /// Each entry is a clone of the stored `Arc<BrokerAddrInfo>`. The returned
+    /// handles can outlive the table.
     pub fn get_all_broker_addrs(&self) -> Vec<Arc<BrokerAddrInfo>> {
         self.inner.iter().map(|entry| entry.key().clone()).collect()
     }
