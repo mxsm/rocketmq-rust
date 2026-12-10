@@ -24,18 +24,7 @@ use crate::model::MessageTraceView;
 use crate::state::AppState;
 
 pub async fn query_messages(state: &AppState, query: MessageQuery) -> Result<MessageListView, DashboardError> {
-    state
-        .admin_client
-        .query_messages(
-            query.topic.as_deref(),
-            query.key.as_deref(),
-            query.message_id.as_deref(),
-            query.begin,
-            query.end,
-            query.page_num,
-            query.page_size,
-        )
-        .await
+    state.admin_client.query_messages(query).await
 }
 
 pub async fn query_message_by_key(state: &AppState, topic: &str, key: &str) -> Result<MessageListView, DashboardError> {

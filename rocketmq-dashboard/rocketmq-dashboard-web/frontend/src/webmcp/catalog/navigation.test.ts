@@ -6,13 +6,17 @@ import { readTools } from '.';
 import { navigationTools } from './navigation';
 import { toolHarness } from './tool-test-support';
 
-it('registers the ten stage tools with read annotations except navigation', async () => {
+it('registers all eighteen tools with their expected read and content annotations', async () => {
   const { context } = await toolHarness(readTools);
   expect(Object.fromEntries((await context.getTools()).map(({ name, annotations }) => [name, annotations]))).toEqual({
     get_dashboard_context: { readOnlyHint: true }, get_cluster_overview: { readOnlyHint: true },
     get_topology: { readOnlyHint: true }, get_metric_history: { readOnlyHint: true },
     list_brokers: { readOnlyHint: true }, get_broker: { readOnlyHint: true }, list_topics: { readOnlyHint: true },
-    get_topic: { readOnlyHint: true }, list_producers: { readOnlyHint: true }, open_page: {}
+    get_topic: { readOnlyHint: true }, list_producers: { readOnlyHint: true }, open_page: {},
+    list_consumer_groups: { readOnlyHint: true }, get_consumer_group: { readOnlyHint: true },
+    get_consumer_client: { readOnlyHint: true }, query_messages: { readOnlyHint: true },
+    get_message: { readOnlyHint: true, untrustedContentHint: true }, get_message_trace: { readOnlyHint: true },
+    query_dlq_messages: { readOnlyHint: true, untrustedContentHint: true }, list_audit_events: { readOnlyHint: true }
   });
 });
 

@@ -6,7 +6,8 @@ import { FakeModelContext } from '../testing/fake-model-context';
 afterEach(() => vi.unstubAllGlobals());
 
 export async function toolHarness(
-  definitions: ToolDefinition[], replies: Record<string, unknown> = {}, navigate: DashboardToolScope['navigate'] = vi.fn()
+  definitions: ToolDefinition[], replies: Record<string, unknown> = {}, navigate: DashboardToolScope['navigate'] = vi.fn(),
+  configuration: Pick<DashboardToolScope, 'currentProxyAddr'> = {}
 ) {
   const fetch = vi.fn(async (path: string, _request: RequestInit) => {
     if (!Object.prototype.hasOwnProperty.call(replies, path)) throw new Error('Unexpected test API path: ' + path);
@@ -22,7 +23,8 @@ export async function toolHarness(
     webmcpMode: 'read',
     page: { name: 'dashboard', params: {}, query: {} },
     toolGroups: ['context'],
-    navigate
+    navigate,
+    ...configuration
   };
   await registry.replaceAll(definitions, () => scope);
   return {
