@@ -150,13 +150,18 @@ impl ConsumeStats {
 
     pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
         let mut body = String::new();
+        self.append_java_compatible_json(&mut body)?;
+        Ok(body)
+    }
+
+    pub(super) fn append_java_compatible_json(&self, body: &mut String) -> rocketmq_error::Result<()> {
         body.push_str("{\"offsetTable\":{");
 
         for (index, (queue, offset)) in self.offset_table.iter().enumerate() {
             if index > 0 {
                 body.push(',');
             }
-            append_message_queue_object_key(&mut body, queue)?;
+            append_message_queue_object_key(body, queue)?;
             body.push(':');
             body.push_str(
                 &serde_json::to_string(offset)
@@ -170,7 +175,7 @@ impl ConsumeStats {
                 .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
         );
         body.push('}');
-        Ok(body)
+        Ok(())
     }
 }
 

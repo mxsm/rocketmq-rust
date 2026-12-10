@@ -65,7 +65,7 @@ impl ConsumeStatsList {
                     if stats_index > 0 {
                         body.push(',');
                     }
-                    body.push_str(&stats.to_java_compatible_json()?);
+                    stats.append_java_compatible_json(&mut body)?;
                 }
                 body.push(']');
             }
