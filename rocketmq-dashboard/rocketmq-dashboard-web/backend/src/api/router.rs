@@ -258,6 +258,7 @@ mod tests {
     use axum::http::header::ALLOW;
     use axum::http::header::CONTENT_TYPE;
     use axum::http::header::SET_COOKIE;
+    use axum::response::IntoResponse;
     use axum::response::Response;
     use axum::routing::get;
     use rocketmq_admin_core::client_adapter::ClientRuntime;
@@ -449,6 +450,38 @@ mod tests {
     async fn assert_webmcp_response(response: Response, status: StatusCode, code: &str) {
         assert_eq!(response.status(), status, "{code}");
         assert_eq!(webmcp_json(response).await["code"], code);
+    }
+
+    #[test]
+    fn legacy_message_query_retains_public_signature_and_missing_topic_response() {
+        let directory = tempfile::tempdir().expect("data directory");
+        let owner = RuntimeOwner::new().expect("runtime owner");
+        owner.block_on(async {
+            let (state, runtime) = test_state(&owner, directory.path().to_path_buf()).await;
+            let old_call = state
+                .admin_client
+                .query_messages(None, None, Some("client-id"), None, None, None, None)
+                .await
+                .expect_err("message ID lookup must include a topic");
+            let response = old_call.into_response();
+            let legacy_wire = webmcp_json(response).await;
+
+            let app = build_router(state);
+            let cookie = login_cookie(&app).await;
+            let response = webmcp_request(
+                &app,
+                Method::GET,
+                "/api/messages?messageId=client-id",
+                Some(&cookie),
+                &[],
+                Body::empty(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(webmcp_json(response).await, legacy_wire);
+            runtime.shutdown().await.log_if_unhealthy();
+        });
+        owner.shutdown_runtime_blocking().expect("runtime shutdown");
     }
 
     #[test]

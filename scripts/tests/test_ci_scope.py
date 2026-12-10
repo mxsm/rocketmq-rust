@@ -46,6 +46,11 @@ class CiScopeTests(unittest.TestCase):
         enabled = {name for name, value in self.scope("rocketmq-client/AGENTS.md").items() if value}
         self.assertEqual({"routing"}, enabled)
 
+    def test_skill_mirrors_only_run_routing(self) -> None:
+        for path in (".agents/skills/demo/SKILL.md", ".claude/glossary/terms.md"):
+            enabled = {name for name, value in self.scope(path).items() if value}
+            self.assertEqual({"routing"}, enabled, path)
+
     def test_approval_changes_run_decision_tests_without_compiling_rust(self) -> None:
         scope = self.scope(".github/workflows/auto_approve_pull_requests.yml")
         self.assertTrue(scope["automation"] and scope["routing"])

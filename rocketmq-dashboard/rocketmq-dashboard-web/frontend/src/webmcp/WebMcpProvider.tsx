@@ -47,6 +47,7 @@ export default function WebMcpProvider({
 
   const stop = useCallback(() => {
     clear();
+    clearActivity();
     setStopped(true);
   }, [clear]);
 
@@ -97,6 +98,7 @@ export default function WebMcpProvider({
       const scope = (): DashboardToolScope | undefined => isActive() ? {
         user,
         environment,
+        currentProxyAddr: config.currentProxyAddr,
         webmcpMode: status,
         page: dashboardPageContext(route.current.location),
         toolGroups: groups,

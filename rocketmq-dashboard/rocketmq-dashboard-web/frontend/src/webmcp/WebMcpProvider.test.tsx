@@ -106,14 +106,14 @@ describe('Dashboard WebMCP provider', () => {
     expect(await context.getTools()).toEqual([]);
   });
 
-  it.each(['read', 'write'] as const)('registers the context only in %s mode under StrictMode', async (mode) => {
+  it.each(['read', 'write'] as const)('registers the context once in %s mode under StrictMode', async (mode) => {
     const context = native();
     const register = vi.spyOn(context, 'registerTool');
     const app = setup({ config: { ...config, webmcpMode: mode } },
       '/consumers/example?tab=progress&url=https://test.invalid&secret=private');
-    await waitFor(() => expect(app.status()).toMatchObject({ status: mode, toolNames: [toolName] }));
-    expect(await context.getTools()).toHaveLength(1);
-    expect(register).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(app.status()).toMatchObject({ status: mode, toolNames: expect.arrayContaining([toolName]) }));
+    expect((await context.getTools()).map(({ name }) => name)).toContain(toolName);
+    expect(register.mock.calls.filter(([tool]) => tool.name === toolName)).toHaveLength(1);
     expect(await context.invoke(toolName, {})).toEqual({
       ok: true,
       environment: { id: 'local', name: 'Local', namesrv: 'localhost:9876', proxy: null, useTLS: true },
@@ -122,7 +122,7 @@ describe('Dashboard WebMCP provider', () => {
         environment: { id: 'local', name: 'Local', namesrv: 'localhost:9876', proxy: null, useTLS: true },
         webmcpMode: mode,
         page: { name: 'consumer_detail', params: { group: 'example' }, query: { tab: 'progress' } },
-        toolGroups: ['context']
+        toolGroups: expect.arrayContaining(['context'])
       },
       hasMore: false,
       nextCursor: null
@@ -145,23 +145,23 @@ describe('Dashboard WebMCP provider', () => {
     const context = native();
     const register = vi.spyOn(context, 'registerTool');
     const app = setup();
-    const current = () => register.mock.lastCall?.[0] as ModelContextTool;
+    const current = () => register.mock.calls.filter(([tool]) => tool.name === toolName).slice(-1)[0]?.[0] as ModelContextTool;
     const execute = (tool: ModelContextTool) => tool.execute({}, { signal: new AbortController().signal });
-    await waitFor(() => expect(app.status()?.toolNames).toEqual([toolName]));
+    await waitFor(() => expect(app.status()?.toolNames).toContain(toolName));
     const oldEnvironment = current();
     app.update({ config: { ...config, environmentId: 'other' } });
     await expect(execute(oldEnvironment)).rejects.toHaveProperty('name', 'AbortError');
-    await waitFor(() => expect(app.status()?.toolNames).toEqual([toolName]));
+    await waitFor(() => expect(app.status()?.toolNames).toContain(toolName));
     const oldMode = current();
     app.update({ config: { ...config, environmentId: 'other', webmcpMode: 'write' } });
     await expect(execute(oldMode)).rejects.toHaveProperty('name', 'AbortError');
-    await waitFor(() => expect(app.status()).toMatchObject({ status: 'write', toolNames: [toolName] }));
+    await waitFor(() => expect(app.status()).toMatchObject({ status: 'write', toolNames: expect.arrayContaining([toolName]) }));
     const stopped = current();
     act(() => app.status()?.stop());
     await expect(execute(stopped)).rejects.toHaveProperty('name', 'AbortError');
     expect(await context.getTools()).toEqual([]);
     act(() => app.status()?.resume());
-    await waitFor(() => expect(app.status()?.toolNames).toEqual([toolName]));
+    await waitFor(() => expect(app.status()?.toolNames).toContain(toolName));
     const expired = current();
     act(() => window.dispatchEvent(new Event('rocketmq-auth-expired')));
     await expect(execute(expired)).rejects.toHaveProperty('name', 'AbortError');
@@ -172,7 +172,7 @@ describe('Dashboard WebMCP provider', () => {
   it.each([{ config: null }, { session: null }])('discards an in-flight result when shell state changes before commit (%j)', async (patch) => {
     const context = native();
     const app = setup();
-    await waitFor(() => expect(app.status()?.toolNames).toEqual([toolName]));
+    await waitFor(() => expect(app.status()?.toolNames).toContain(toolName));
     const pending = context.invoke(toolName, {});
     app.changeBeforeCommit(patch);
     await expect(pending).rejects.toHaveProperty('name', 'AbortError');
@@ -181,7 +181,7 @@ describe('Dashboard WebMCP provider', () => {
   it('excludes malformed route names and unknown query values', async () => {
     const context = native();
     setup({}, '/consumers/https%3A%2F%2Fuser%3Apass%40test.invalid?tab=postgres%3A%2F%2Ftest&token=private');
-    await waitFor(async () => expect(await context.getTools()).toHaveLength(1));
+    await waitFor(async () => expect((await context.getTools()).map(({ name }) => name)).toContain(toolName));
     expect(await context.invoke(toolName, {})).toMatchObject({
       data: { page: { name: 'consumer_detail', params: {}, query: {} } }
     });

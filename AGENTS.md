@@ -152,8 +152,8 @@ For a standalone Cargo project without more specific commands, use `cargo fmt --
 - For changes to project layout, AGENTS routing, or the routing scripts, run the lightweight
   `.\scripts\check-agents-routing.ps1` on Windows or `bash ./scripts/check-agents-routing.sh` elsewhere,
   plus `git diff --check`. A new standalone Cargo or Node project needs a same-directory `AGENTS.md` and a
-  linked row in the repository map. The checker covers routing structure, not command wording or
-  source identity.
+  linked row in the repository map. The checker covers routing structure and the `.claude/` skill and
+  glossary mirrors, not command wording or source identity.
 - Keep paired Markdown/HTML artifacts aligned. Do not commit build output, audit artifacts, logs, coverage,
   Node build directories, or other temporary validation output.
 

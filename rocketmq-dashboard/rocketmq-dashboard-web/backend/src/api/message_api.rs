@@ -36,6 +36,8 @@ use serde::Deserialize;
 pub struct MessageKeyQuery {
     pub topic: String,
     pub key: String,
+    pub begin: Option<i64>,
+    pub end: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,9 +60,31 @@ pub async fn query_message_by_key(
     State(state): State<AppState>,
     Query(query): Query<MessageKeyQuery>,
 ) -> Result<Json<ApiResponse<MessageListView>>, DashboardError> {
-    Ok(Json(ApiResponse::success(
-        service::query_message_by_key(&state, &query.topic, &query.key).await?,
-    )))
+    let result = match (query.begin, query.end) {
+        (None, None) => service::query_message_by_key(&state, &query.topic, &query.key).await?,
+        (Some(begin), Some(end)) if begin > 0 && end >= begin && end - begin <= 7 * 24 * 60 * 60 * 1000 => {
+            service::query_messages(
+                &state,
+                MessageQuery {
+                    topic: Some(query.topic),
+                    key: Some(query.key),
+                    message_id: None,
+                    begin: Some(begin),
+                    end: Some(end),
+                    page_num: None,
+                    page_size: None,
+                    body_preview_bytes: None,
+                },
+            )
+            .await?
+        }
+        _ => {
+            return Err(DashboardError::Validation(
+                "Message key query requires both timestamps in order, at most seven days apart".to_string(),
+            ));
+        }
+    };
+    Ok(Json(ApiResponse::success(result)))
 }
 
 pub async fn query_message_by_id(
