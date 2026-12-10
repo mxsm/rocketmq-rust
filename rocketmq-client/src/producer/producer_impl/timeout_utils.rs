@@ -25,39 +25,12 @@ use crate::ClientError;
 use crate::ClientResult;
 use tokio::time::timeout;
 
-/// Applies a timeout to a future operation.
+/// Applies a timeout of `duration` to `future` and returns its result.
 ///
-/// This function wraps a future with a timeout, returning a `TimeoutError` if the
-/// operation does not complete within the specified duration.
+/// # Errors
 ///
-/// # Arguments
-///
-/// * `duration` - The maximum time to wait for the operation to complete
-/// * `future` - The future operation to execute
-///
-/// # Returns
-///
-/// * `ClientResult<T>` - The result of the operation or a timeout error
-///
-/// # Example
-///
-/// ```ignore
-/// use crate::ClientResult;
-/// use std::time::Duration;
-///
-/// async fn send_message() -> ClientResult<String> {
-///     // Simulate work
-///     tokio::time::sleep(Duration::from_millis(100)).await;
-///     Ok("Message sent".to_string())
-/// }
-///
-/// # async fn example() -> ClientResult<()> {
-/// use rocketmq_client_rust::with_timeout;
-/// let result: ClientResult<String> = with_timeout(Duration::from_secs(1), send_message()).await;
-/// assert!(result.is_ok());
-/// # Ok(())
-/// # }
-/// ```
+/// Forwards errors returned by `future`. If the timeout elapses, returns a
+/// [`crate::ClientError`] with the `CORE_OPERATION_TIMED_OUT` descriptor.
 pub async fn with_timeout<F, T>(duration: Duration, future: F) -> ClientResult<T>
 where
     F: Future<Output = ClientResult<T>>,
