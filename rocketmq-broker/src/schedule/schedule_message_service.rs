@@ -1269,20 +1269,16 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
         }
     }
 
-    /// Corrects the delivery timestamp to prevent messages from being delivered too early
-    /// due to system clock issues or invalid tags code.
+    /// Normalizes the candidate delivery timestamp for this delay level.
     ///
-    /// If the delivery timestamp is more than one full delay period in the future,
-    /// it's corrected to the current time to force immediate delivery.
+    /// Returns `now` if the schedule service is unavailable or the candidate
+    /// exceeds `now + delay_time`, where `delay_time` is the configured delay
+    /// for this level. Otherwise returns `deliver_timestamp` unchanged.
     ///
     /// # Arguments
     ///
     /// * `now` - Current system time in milliseconds
-    /// * `deliver_timestamp` - Target delivery timestamp from tags code
-    ///
-    /// # Returns
-    ///
-    /// Corrected delivery timestamp that won't exceed `now + delay_time`
+    /// * `deliver_timestamp` - Candidate due time in milliseconds, derived from the tags code
     ///
     /// # Example
     ///
