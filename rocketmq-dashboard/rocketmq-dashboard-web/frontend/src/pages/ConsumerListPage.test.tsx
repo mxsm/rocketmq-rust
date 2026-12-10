@@ -97,6 +97,7 @@ describe('ConsumerListPage', () => {
       namesrvAddrList: ['127.0.0.1:9876'],
       useVIPChannel: false,
       useTLS: false,
+      webmcpMode: 'off',
       currentProxyAddr: '127.0.0.1:8080',
       proxyAddrList: ['127.0.0.1:8080'],
       storageBackend: 'sqlite',

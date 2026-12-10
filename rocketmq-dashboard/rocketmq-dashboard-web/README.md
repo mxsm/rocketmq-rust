@@ -185,6 +185,32 @@ npm run dev
 
 The Vite dev server proxies `/api` to `http://127.0.0.1:8082`.
 
+## WebMCP
+
+Set the backend environment variable `DASHBOARD_WEB_WEBMCP_MODE` to control requests
+marked as browser tool calls. Values are case-insensitive. Invalid values prevent
+the backend from starting.
+
+| Mode | Browser tool policy |
+| --- | --- |
+| off (default) | Rejects tool calls. |
+| read | Allows eligible reads and rejects mutations. |
+| write | Also allows topic creation and updates, consumer group creation and updates, consumer offset resets through the consumer endpoint, and topic test messages. |
+
+Client thread dumps, DLQ exports, administrative session listing, session
+revocation, and mutations outside the allowlist are always unavailable to tools.
+The configured mode is exposed as `webmcpMode` in the dashboard config response.
+Serve the dashboard over HTTPS in production because browser WebMCP requires a
+secure context. The frontend nginx configuration restricts tool access and framing
+to the dashboard origin.
+
+`X-Dashboard-Agent-Tool` identifies tool requests for the mode gate and audit
+attribution. It grants no permissions. Requests remain subject to the same
+session authentication and authorization as manual dashboard requests. Mutation
+audit details have a `channel` of `ui` for manual activity or `webmcp` for
+validated tool requests, with the tool identifier recorded as `detail.tool`.
+Existing audit records may omit this metadata.
+
 ## Local Kind Deployment
 
 The repository Kind acceptance runner builds the backend and frontend images,

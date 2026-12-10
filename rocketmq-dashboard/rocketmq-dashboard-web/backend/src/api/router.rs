@@ -26,10 +26,13 @@ use crate::api::producer_api;
 use crate::api::topic_api;
 use crate::api::topology_api;
 use crate::error::DashboardError;
+use crate::middleware::AGENT_TOOL_HEADER;
+use crate::middleware::agent_channel;
 use crate::middleware::audit_mutation;
 use crate::middleware::http_trace_layer;
 use crate::middleware::optional_auth;
 use crate::middleware::require_auth;
+use crate::middleware::webmcp_gate;
 use crate::state::AppState;
 use axum::Router;
 use axum::http::HeaderValue;
@@ -161,9 +164,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/config/proxies", post(config_api::add_proxy))
         .route("/api/config/proxies/current", put(config_api::switch_proxy))
         .route("/api/config/proxies/{endpoint_id}", delete(config_api::delete_proxy))
-        // Authentication is outermost so the audit middleware receives the
-        // repository-validated actor extension, never a client claim.
+        // Each route layer wraps the previous one. Authenticate first, then
+        // parse provenance and audit even the mutations rejected by the gate.
+        .route_layer(middleware::from_fn_with_state(state.clone(), webmcp_gate))
         .route_layer(middleware::from_fn_with_state(state.clone(), audit_mutation))
+        .route_layer(middleware::from_fn(agent_channel))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let session_status_route = Router::new()
@@ -171,14 +176,20 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), optional_auth));
     let secured_auth_routes = Router::new()
         .route("/api/auth/logout", post(auth_api::logout))
-        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
+        .route_layer(middleware::from_fn_with_state(state.clone(), webmcp_gate))
+        .route_layer(middleware::from_fn_with_state(state.clone(), audit_mutation))
+        .route_layer(middleware::from_fn(agent_channel))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     let auth_routes = session_status_route.merge(secured_auth_routes);
 
     let admin_session_audit_routes = Router::new()
         .route("/api/auth/sessions", get(audit_api::list_sessions))
         .route("/api/auth/sessions/revoke-all", post(audit_api::revoke_all_sessions))
         .route("/api/audit/events", get(audit_api::list_events))
-        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
+        .route_layer(middleware::from_fn_with_state(state.clone(), webmcp_gate))
+        .route_layer(middleware::from_fn_with_state(state.clone(), audit_mutation))
+        .route_layer(middleware::from_fn(agent_channel))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let router = Router::new()
         .route("/api/health", get(health_api::health))
@@ -217,7 +228,7 @@ fn cors_layer(origin: HeaderValue) -> CorsLayer {
             axum::http::Method::PUT,
             axum::http::Method::DELETE,
         ])
-        .allow_headers([CONTENT_TYPE])
+        .allow_headers([CONTENT_TYPE, AGENT_TOOL_HEADER])
         .expose_headers([HeaderName::from_static("x-dashboard-audit")])
 }
 
@@ -232,6 +243,8 @@ mod tests {
     use crate::config::ServerConfig;
     use crate::config::SqlPoolConfig;
     use crate::config::StorageConfig;
+    use crate::config::WebMcpMode;
+    use crate::middleware::AGENT_TOOL_HEADER;
     use crate::model::DashboardConfigView;
     use crate::model::StorageEngine;
     use crate::state::AppState;
@@ -239,15 +252,19 @@ mod tests {
     use axum::body::Body;
     use axum::body::to_bytes;
     use axum::http::HeaderValue;
+    use axum::http::Method;
     use axum::http::Request;
     use axum::http::StatusCode;
     use axum::http::header::ALLOW;
     use axum::http::header::CONTENT_TYPE;
     use axum::http::header::SET_COOKIE;
+    use axum::response::Response;
     use axum::routing::get;
     use rocketmq_admin_core::client_adapter::ClientRuntime;
     use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
     use rocketmq_runtime::RuntimeOwner;
+    use serde_json::Value;
+    use serde_json::json;
     use std::path::PathBuf;
     use std::sync::Arc;
     use tower::ServiceExt;
@@ -311,19 +328,24 @@ mod tests {
             dashboard_history_retention_days: 30,
             dashboard_history_retention_batch_size: 500,
             dashboard_history_lease_ttl_secs: 30,
+            webmcp_mode: Default::default(),
             initial_config: DashboardConfigView::default(),
             admin_credentials: None,
         }
     }
 
     async fn test_state(owner: &RuntimeOwner, data_path: PathBuf) -> (AppState, Arc<ClientRuntime>) {
+        test_state_with_config(owner, test_config(data_path)).await
+    }
+
+    async fn test_state_with_config(owner: &RuntimeOwner, config: AppConfig) -> (AppState, Arc<ClientRuntime>) {
         let client_runtime = ClientRuntime::try_new(
             owner.root_context().component("router-auth-test-admin-client"),
             ClientRuntimeConfig::default(),
             rocketmq_observability::TelemetryHandle::noop(),
         )
         .expect("client runtime");
-        let state = AppState::try_new_without_environment_convergence(test_config(data_path), client_runtime.clone())
+        let state = AppState::try_new_without_environment_convergence(config, client_runtime.clone())
             .await
             .expect("app state");
         (state, client_runtime)
@@ -364,7 +386,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_origin_uses_credentialed_preflight_without_panicking() {
+    async fn webmcp_preflight_keeps_credentialed_cors_and_allows_the_agent_header() {
         let app = Router::new()
             .route("/api/ping", get(|| async { "ok" }))
             .layer(cors_layer(HeaderValue::from_static("https://console.example")));
@@ -373,6 +395,7 @@ mod tests {
             .uri("/api/ping")
             .header("origin", "https://console.example")
             .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", AGENT_TOOL_HEADER.as_str())
             .body(Body::empty())
             .expect("valid preflight request");
 
@@ -393,6 +416,377 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("true")
         );
+        let allowed = response.headers()["access-control-allow-headers"].to_str().unwrap();
+        assert!(allowed.split(',').any(|name| name.trim() == AGENT_TOOL_HEADER.as_str()));
+    }
+
+    async fn webmcp_request(
+        app: &Router,
+        method: Method,
+        path: &str,
+        cookie: Option<&str>,
+        tools: &[HeaderValue],
+        body: Body,
+    ) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        for tool in tools {
+            request = request.header(AGENT_TOOL_HEADER, tool);
+        }
+        app.clone().oneshot(request.body(body).unwrap()).await.unwrap()
+    }
+
+    async fn webmcp_json(response: Response) -> Value {
+        let body = to_bytes(response.into_body(), 65_536).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn assert_webmcp_response(response: Response, status: StatusCode, code: &str) {
+        assert_eq!(response.status(), status, "{code}");
+        assert_eq!(webmcp_json(response).await["code"], code);
+    }
+
+    #[test]
+    fn webmcp_gate_enforces_modes_on_actual_dashboard_routes() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = RuntimeOwner::new().unwrap();
+        owner.block_on(async {
+            for (mode, wire_mode) in [
+                (WebMcpMode::Off, "off"),
+                (WebMcpMode::Read, "read"),
+                (WebMcpMode::Write, "write"),
+            ] {
+                let mut config = test_config(directory.path().join(wire_mode));
+                config.webmcp_mode = mode;
+                let (state, runtime) = test_state_with_config(&owner, config).await;
+                let app = build_router(state);
+                let cookie = login_cookie(&app).await;
+                let tool = [HeaderValue::from_static("dashboard_test")];
+
+                let request = |method, path, agent| {
+                    let tools = if agent { tool.as_slice() } else { &[] };
+                    webmcp_request(&app, method, path, Some(&cookie), tools, Body::from("null"))
+                };
+
+                let manual_config = request(Method::GET, "/api/config", false).await;
+                assert_eq!(manual_config.status(), StatusCode::OK);
+                assert_eq!(webmcp_json(manual_config).await["data"]["webmcpMode"], wire_mode);
+                for path in ["/api/config", "/api/audit/events"] {
+                    let read = request(Method::GET, path, true).await;
+                    if mode == WebMcpMode::Off {
+                        assert_webmcp_response(read, StatusCode::FORBIDDEN, "WEBMCP_DISABLED").await;
+                    } else {
+                        assert_eq!(read.status(), StatusCode::OK, "{wire_mode} {path}");
+                    }
+                }
+
+                for (method, path) in [
+                    (Method::POST, "/api/topics"),
+                    (Method::PUT, "/api/topics/orders"),
+                    (Method::POST, "/api/consumers"),
+                    (Method::PUT, "/api/consumers/orders"),
+                    (Method::POST, "/api/consumers/orders/reset-offset"),
+                    (Method::POST, "/api/topics/orders/test-message"),
+                ] {
+                    let response = request(method.clone(), path, true).await;
+                    let (status, code) = match mode {
+                        WebMcpMode::Off => (StatusCode::FORBIDDEN, "WEBMCP_DISABLED"),
+                        WebMcpMode::Read => (StatusCode::FORBIDDEN, "WEBMCP_WRITE_DISABLED"),
+                        // Null JSON reaches the handler extractor without attempting a broker operation.
+                        WebMcpMode::Write => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_JSON_DATA"),
+                    };
+                    assert_webmcp_response(response, status, code).await;
+                    assert_webmcp_response(
+                        request(method, path, false).await,
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "INVALID_JSON_DATA",
+                    )
+                    .await;
+                }
+
+                for (method, path) in [
+                    (Method::DELETE, "/api/topics/orders"),
+                    (Method::POST, "/api/topics/orders/consumer-offset/reset"),
+                    (Method::GET, "/api/messages/dlq/export"),
+                    (Method::GET, "/api/consumers/orders/clients/client-a/jstack"),
+                    (Method::GET, "/api/auth/sessions"),
+                    (Method::POST, "/api/auth/sessions/revoke-all"),
+                    (Method::POST, "/api/auth/logout"),
+                ] {
+                    assert_webmcp_response(
+                        request(method, path, true).await,
+                        StatusCode::FORBIDDEN,
+                        "WEBMCP_TOOL_NOT_ALLOWED",
+                    )
+                    .await;
+                }
+                assert_eq!(
+                    request(Method::HEAD, "/api/messages/dlq/export", true).await.status(),
+                    StatusCode::FORBIDDEN
+                );
+                assert_eq!(
+                    request(Method::GET, "/api/auth/sessions", false).await.status(),
+                    StatusCode::OK
+                );
+                assert_webmcp_response(
+                    request(Method::POST, "/api/auth/sessions/revoke-all", false).await,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "INVALID_JSON_DATA",
+                )
+                .await;
+
+                drop(app);
+                runtime.shutdown().await.log_if_unhealthy();
+            }
+        });
+        owner.shutdown_runtime_blocking().unwrap();
+    }
+
+    #[test]
+    fn webmcp_validates_headers_after_authentication_without_echoing_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = RuntimeOwner::new().unwrap();
+        owner.block_on(async {
+            let mut config = test_config(directory.path().join("dashboard"));
+            config.webmcp_mode = WebMcpMode::Read;
+            let (state, runtime) = test_state_with_config(&owner, config).await;
+            let app = build_router(state);
+            let cookie = login_cookie(&app).await;
+            for (path, bad_headers, values) in [
+                (
+                    "/api/config",
+                    vec![HeaderValue::from_static("Bad-Name")],
+                    &["Bad-Name"][..],
+                ),
+                (
+                    "/api/config",
+                    vec![HeaderValue::from_static("abcdefghijklmnopqrstuvwxyzabcde")],
+                    &["abcdefghijklmnopqrstuvwxyzabcde"][..],
+                ),
+                (
+                    "/api/auth/sessions",
+                    vec![
+                        HeaderValue::from_static("first_tool"),
+                        HeaderValue::from_static("second_tool"),
+                    ],
+                    &["first_tool", "second_tool"][..],
+                ),
+            ] {
+                assert_webmcp_response(
+                    webmcp_request(&app, Method::GET, path, None, &bad_headers, Body::empty()).await,
+                    StatusCode::UNAUTHORIZED,
+                    "AUTH_ERROR",
+                )
+                .await;
+                let rejected =
+                    webmcp_request(&app, Method::GET, path, Some(&cookie), &bad_headers, Body::empty()).await;
+                assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+                let json = webmcp_json(rejected).await;
+                assert_eq!(json["code"], "WEBMCP_TOOL_HEADER_INVALID");
+                for value in values {
+                    assert!(!json.to_string().contains(value));
+                }
+            }
+            assert_eq!(
+                webmcp_request(
+                    &app,
+                    Method::GET,
+                    "/api/config",
+                    Some(&cookie),
+                    &[HeaderValue::from_static("valid_tool_1")],
+                    Body::empty()
+                )
+                .await
+                .status(),
+                StatusCode::OK
+            );
+
+            drop(app);
+            runtime.shutdown().await.log_if_unhealthy();
+        });
+        owner.shutdown_runtime_blocking().unwrap();
+    }
+
+    #[test]
+    fn webmcp_audits_rejected_mutations_and_preserves_transactional_ui_provenance() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = RuntimeOwner::new().unwrap();
+        owner.block_on(async {
+            let mut config = test_config(directory.path().join("dashboard"));
+            config.webmcp_mode = WebMcpMode::Read;
+            let (state, runtime) = test_state_with_config(&owner, config).await;
+            let app = build_router(state);
+            let cookie = login_cookie(&app).await;
+            let tool = [HeaderValue::from_static("create_topic")];
+
+            for (method, path, code) in [
+                (Method::POST, "/api/topics", "WEBMCP_WRITE_DISABLED"),
+                (Method::POST, "/api/auth/logout", "WEBMCP_TOOL_NOT_ALLOWED"),
+                (Method::POST, "/api/auth/sessions/revoke-all", "WEBMCP_TOOL_NOT_ALLOWED"),
+            ] {
+                assert_webmcp_response(
+                    webmcp_request(
+                        &app,
+                        method,
+                        path,
+                        Some(&cookie),
+                        &tool,
+                        Body::from(r#"{"username":"sensitive-request-data","password":"secret"}"#),
+                    )
+                    .await,
+                    StatusCode::FORBIDDEN,
+                    code,
+                )
+                .await;
+            }
+            assert_webmcp_response(
+                webmcp_request(
+                    &app,
+                    Method::POST,
+                    "/api/topics",
+                    Some(&cookie),
+                    &[],
+                    Body::from("null"),
+                )
+                .await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_JSON_DATA",
+            )
+            .await;
+
+            let current =
+                webmcp_json(webmcp_request(&app, Method::GET, "/api/config", Some(&cookie), &[], Body::empty()).await)
+                    .await;
+            let changed = webmcp_request(
+                &app,
+                Method::PUT,
+                "/api/config/tls",
+                Some(&cookie),
+                &[],
+                Body::from(
+                    json!({
+                        "enabled": !current["data"]["useTLS"].as_bool().unwrap(),
+                        "expectedRevision": current["data"]["revision"],
+                        "webmcpMode": "write"
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(changed.status(), StatusCode::OK);
+            assert_eq!(webmcp_json(changed).await["data"]["config"]["webmcpMode"], "read");
+            let current =
+                webmcp_json(webmcp_request(&app, Method::GET, "/api/config", Some(&cookie), &[], Body::empty()).await)
+                    .await;
+            assert_eq!(current["data"]["webmcpMode"], "read");
+
+            let monitor = webmcp_request(
+                &app,
+                Method::POST,
+                "/api/monitors/consumers",
+                Some(&cookie),
+                &[],
+                Body::from(
+                    json!({
+                        "environmentId": current["data"]["environmentId"],
+                        "consumerGroup": "orders", "minCount": 1, "maxDiffTotal": 100, "expectedRevision": 0
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(monitor.status(), StatusCode::OK);
+
+            let logout = webmcp_request(
+                &app,
+                Method::POST,
+                "/api/auth/logout",
+                Some(&cookie),
+                &[],
+                Body::empty(),
+            )
+            .await;
+            assert_eq!(logout.status(), StatusCode::OK);
+            let cookie = login_cookie(&app).await;
+            let revoke_all = webmcp_request(
+                &app,
+                Method::POST,
+                "/api/auth/sessions/revoke-all",
+                Some(&cookie),
+                &[],
+                Body::from(r#"{"username":"admin"}"#),
+            )
+            .await;
+            assert_eq!(revoke_all.status(), StatusCode::OK);
+            assert_eq!(webmcp_json(revoke_all).await["data"]["revoked"], 1);
+            let cookie = login_cookie(&app).await;
+
+            let audit = webmcp_json(
+                webmcp_request(
+                    &app,
+                    Method::GET,
+                    "/api/audit/events",
+                    Some(&cookie),
+                    &[],
+                    Body::empty(),
+                )
+                .await,
+            )
+            .await;
+            let events: Vec<crate::model::AuditEventView> =
+                serde_json::from_value(audit["data"]["events"].clone()).unwrap();
+            use crate::model::AuditAction::{
+                ConfigTlsSet, MonitorUpsert, SessionRevokeAll, SessionRevokeCurrent, TopicCreate,
+            };
+            use crate::model::AuditOutcome::{Rejected, Succeeded};
+            for (action, outcome, agent) in [
+                (TopicCreate, Rejected, true),
+                (TopicCreate, Rejected, false),
+                (SessionRevokeCurrent, Rejected, true),
+                (SessionRevokeCurrent, Succeeded, false),
+                (SessionRevokeAll, Rejected, true),
+                (SessionRevokeAll, Succeeded, false),
+                (ConfigTlsSet, Succeeded, false),
+                (MonitorUpsert, Succeeded, false),
+            ] {
+                let detail = if agent {
+                    json!({"operation": action.code(), "channel": "webmcp", "tool": "create_topic"})
+                } else {
+                    json!({"operation": action.code(), "channel": "ui"})
+                };
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| {
+                            event.action == action && event.outcome == outcome && event.detail.as_ref() == Some(&detail)
+                        })
+                        .count(),
+                    1,
+                    "{action:?} {outcome:?} {detail}"
+                );
+            }
+            let mutation_events = events
+                .iter()
+                .filter(|event| event.action != crate::model::AuditAction::SessionCreate)
+                .count();
+            assert_eq!(mutation_events, 8);
+            assert!(!audit.to_string().contains("sensitive-request-data"));
+            assert!(!audit.to_string().contains("secret"));
+            assert!(
+                !audit
+                    .to_string()
+                    .contains(cookie.strip_prefix("dashboard_session=").unwrap())
+            );
+
+            drop(app);
+            runtime.shutdown().await.log_if_unhealthy();
+        });
+        owner.shutdown_runtime_blocking().unwrap();
     }
 
     #[test]

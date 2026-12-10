@@ -39,6 +39,7 @@ const initialConfig: DashboardConfigView = {
   currentNamesrv: '10.0.0.10:9876',
   useVIPChannel: false,
   useTLS: false,
+  webmcpMode: 'off',
   proxyAddrList: [],
   currentProxyAddr: null,
   storageBackend: 'file',

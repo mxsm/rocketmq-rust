@@ -14,7 +14,9 @@
 pub mod audit_layer;
 pub mod auth_layer;
 pub mod trace_layer;
+mod webmcp_layer;
 
 pub use audit_layer::*;
 pub use auth_layer::*;
 pub use trace_layer::*;
+pub(crate) use webmcp_layer::*;
