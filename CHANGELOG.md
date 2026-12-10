@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(store-local):** Document that `TimerPayloadPartitionManifest::load` skips undecodable manifest copies, falls back to an empty manifest when no copy decodes, and fails on a partition key mismatch or a read error other than `NotFound` ([#14037](https://github.com/mxsm/rocketmq-rust/issues/14037)).
 - **docs(controller):** Document the whole-microsecond precision and the completed-timeline error of `FailoverTimeline::record_elapsed` ([#14038](https://github.com/mxsm/rocketmq-rust/issues/14038)).
 - **docs(broker):** Document that `BrokerRuntime::initialize_metadata` returns `Result<(), BrokerStartupError>`, including its load order and error mapping ([#14006](https://github.com/mxsm/rocketmq-rust/issues/14006)).
 - **docs(client):** Correct the `TraceDispatcher::append` Rustdoc: it accepts `TraceContext` for producer and consumer traces, can queue before the worker starts, and rejects other context types or a full or closed queue ([#14007](https://github.com/mxsm/rocketmq-rust/issues/14007)).
