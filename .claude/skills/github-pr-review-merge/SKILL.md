@@ -36,10 +36,7 @@ Identify the primary issue from the user's request, GitHub's linked issues, or a
 
 When the user names a plan or task document for the work, as is common for PRs that other agents opened, its acceptance criteria, file ownership, and validation gates are acceptance sources alongside the issue. Do not copy private document paths or content into public feedback.
 
-Check the repository automation that can act on the PR:
-
-- `.github/workflows/auto_approve_pull_requests.yml` approves the head with a bot account once the required checks pass, with the body `LGTM - Required CI checks passed ✅`. That approval records CI, not a review. It does not satisfy a request for a maintainer review.
-- `.github/workflows/auto_merge.yml` squash-merges a PR labeled `auto merge` once it has one approval, using GitHub's automatic message. Note the label before reviewing: a bot approval can merge the PR before the review ends.
+`.github/workflows/auto_approve_pull_requests.yml` approves the head with a bot account once the required checks pass, with the body `LGTM - Required CI checks passed ✅`. That approval records CI, not a review. It does not satisfy a request for a maintainer review.
 
 ## Select among competing PRs before reviewing code
 
@@ -78,7 +75,7 @@ Select checks from the development validation rules in `AGENTS.md` and the neare
 
 Keep the PR open for revision when the review confirms a defect, an unmet acceptance criterion, or a broken repository rule. For each blocker, describe the affected location, the triggering input or condition, the observed impact, and the change required for approval. A failed check warrants a request for changes when it exposes a defect in the PR. Apply the CI policy below to pending checks and infrastructure failures.
 
-When GitHub feedback is authorized, verify the PR head before posting or retrying. Review the new diff if the head has changed. Reuse equivalent feedback already posted for the reviewed commit. Otherwise submit one English review with `event=REQUEST_CHANGES`, the reviewed `commit_id`, and the findings in the body. Use inline locations or links to the reviewed code where helpful. If GitHub permits only comments, post the findings in one PR comment. If the PR carries the `auto merge` label, remove it so that a later bot approval cannot merge the unrevised PR.
+When GitHub feedback is authorized, verify the PR head before posting or retrying. Review the new diff if the head has changed. Reuse equivalent feedback already posted for the reviewed commit. Otherwise submit one English review with `event=REQUEST_CHANGES`, the reviewed `commit_id`, and the findings in the body. Use inline locations or links to the reviewed code where helpful. If GitHub permits only comments, post the findings in one PR comment.
 
 Summarize the blockers in the conversation with a link to the published feedback or the reason posting failed. Review any new head before approving or merging.
 
