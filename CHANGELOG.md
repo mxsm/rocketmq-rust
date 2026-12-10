@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(controller):** Document that `ControllerConfig::config_store_path` defaults to `controller/controller.properties` under the platform user home directory, or relative to the current working directory when the home directory cannot be determined ([#14097](https://github.com/mxsm/rocketmq-rust/issues/14097)).
 - **docs(client):** Clarify what `TraceDispatcher::start` waits for: `AsyncTraceDispatcher` returns once its background worker is registered, starts the trace producer asynchronously in that worker, and returns `Ok(())` without registering another worker when already started ([#14079](https://github.com/mxsm/rocketmq-rust/issues/14079)).
 - **docs(namesrv):** Describe `FilterServerTable::get_all_broker_addrs` as returning a vector of cloned `Arc<BrokerAddrInfo>` handles that can outlive the table, not an iterator of borrowed addresses ([#14035](https://github.com/mxsm/rocketmq-rust/issues/14035)).
 - **docs(proxy):** Clarify that `RemotingConfig::access_endpoint` resolves against the configured listen address, so an ephemeral `:0` listen port stays `0`, while the running Remoting server resolves the advertised endpoint after binding ([#14036](https://github.com/mxsm/rocketmq-rust/issues/14036)).
