@@ -434,16 +434,17 @@ impl AsyncTraceDispatcher {
 }
 
 impl TraceDispatcher for AsyncTraceDispatcher {
-    /// Starts the trace dispatcher and its background worker task.
+    /// Registers the background worker that starts the trace producer.
     ///
-    /// Initializes the internal trace producer, spawns the worker task for
-    /// batch processing, and marks the dispatcher as started. This method
-    /// can be called only once; subsequent calls are ignored.
+    /// The initial call returns once the worker is registered. The producer
+    /// starts asynchronously in that worker. A call that sees the dispatcher
+    /// already marked as started returns `Ok(())` without registering another
+    /// worker.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dispatcher has already been started or if
-    /// internal state initialization fails.
+    /// Returns an error if the worker receiver or trace producer is unavailable,
+    /// or if the worker cannot be registered.
     fn start(&self, name_srv_addr: &str, access_channel: AccessChannel) -> ClientResult<()> {
         // CAS to ensure we only start once
         if self

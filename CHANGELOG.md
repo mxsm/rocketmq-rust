@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(client):** Clarify what `TraceDispatcher::start` waits for: `AsyncTraceDispatcher` returns once its background worker is registered, starts the trace producer asynchronously in that worker, and returns `Ok(())` without registering another worker when already started ([#14079](https://github.com/mxsm/rocketmq-rust/issues/14079)).
 - **docs(namesrv):** Describe `FilterServerTable::get_all_broker_addrs` as returning a vector of cloned `Arc<BrokerAddrInfo>` handles that can outlive the table, not an iterator of borrowed addresses ([#14035](https://github.com/mxsm/rocketmq-rust/issues/14035)).
 - **docs(proxy):** Clarify that `RemotingConfig::access_endpoint` resolves against the configured listen address, so an ephemeral `:0` listen port stays `0`, while the running Remoting server resolves the advertised endpoint after binding ([#14036](https://github.com/mxsm/rocketmq-rust/issues/14036)).
 - **docs(client):** Correct the `MessagePoll::poll` performance note: cloning a `StoredMessage` shares a present `Bytes` body instead of copying it, while the result vector and other cloned fields can still allocate ([#14056](https://github.com/mxsm/rocketmq-rust/issues/14056)).

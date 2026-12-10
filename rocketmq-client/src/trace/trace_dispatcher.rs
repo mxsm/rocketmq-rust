@@ -54,17 +54,20 @@ pub enum Type {
 /// # Lifecycle
 ///
 /// 1. Create and configure the dispatcher
-/// 2. Call [`start`](TraceDispatcher::start) to initialize and connect
+/// 2. Call [`start`](TraceDispatcher::start) to start the dispatcher before appending trace contexts
 /// 3. Call [`append`](TraceDispatcher::append) to add trace contexts
 /// 4. Call [`flush`](TraceDispatcher::flush) periodically or before shutdown
 /// 5. Explicitly shut down the dispatcher for graceful cleanup. Async
 ///    implementations should expose and document a non-blocking async shutdown
 ///    entry point for callers running on a Tokio worker.
 pub trait TraceDispatcher: Any {
-    /// Starts the trace dispatcher and establishes connection to the trace backend.
+    /// Starts the dispatcher with the given NameServer address and access channel.
     ///
-    /// This method initializes the dispatcher's internal state and establishes
-    /// any necessary connections to name servers or trace storage systems.
+    /// What this call waits for depends on the implementation.
+    /// [`crate::AsyncTraceDispatcher`] registers a background worker and returns
+    /// once the worker is registered; the trace producer starts asynchronously in
+    /// that worker. A call that sees the dispatcher already marked as started
+    /// returns `Ok(())` without registering another worker.
     ///
     /// # Parameters
     ///
@@ -73,13 +76,12 @@ pub trait TraceDispatcher: Any {
     ///
     /// # Returns
     ///
-    /// Returns `Ok(())` if the dispatcher started successfully, or an error if
-    /// initialization or connection failed.
+    /// Returns `Ok(())` when startup setup completes, or an error if that setup
+    /// fails.
     ///
     /// # Notes
     ///
     /// This method should be called once before any trace data is appended.
-    /// Calling it multiple times may result in undefined behavior.
     fn start(&self, name_srv_addr: &str, access_channel: AccessChannel) -> crate::ClientResult<()>;
 
     /// Attempts to queue a trace context for later transmission.
