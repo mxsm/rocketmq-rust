@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(store-local):** Describe `FlushStrategy::Periodic` as a stored configuration value rather than a scheduled flush with a data-loss window; the mapped-file flush path uses the caller's page threshold, the builder accepts only `Async`, and CommitLog scheduling reads `MessageStoreConfig` ([#14039](https://github.com/mxsm/rocketmq-rust/issues/14039)).
+
 - **docs(sre):** Clarify that the `run_scenario` probe timeout excludes driver cleanup, which is awaited afterward, including after a timeout ([#13982](https://github.com/mxsm/rocketmq-rust/issues/13982)).
 - **docs(client):** Describe the rebalance mode returned by `RebalanceImpl::try_query_assignment`, including cached decisions and the client-side fallback ([#13936](https://github.com/mxsm/rocketmq-rust/issues/13936)).
 - **docs(transport):** Clarify the absolute request deadline in the RPC client ([#13962](https://github.com/mxsm/rocketmq-rust/issues/13962)).
