@@ -99,7 +99,15 @@ impl TimerPayloadPartitionManifest {
         }
     }
 
-    /// Loads the newest valid A/B copy, or returns an empty manifest when neither exists.
+    /// Loads the highest-generation decodable manifest copy for `key`.
+    ///
+    /// Skips missing copies and copies that fail to decode. Returns an empty
+    /// manifest for `key` when neither copy yields a decodable manifest.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PartitionMismatch` if a decoded copy has a different key.
+    /// Propagates file read errors other than `NotFound`.
     pub(crate) fn load(directory: &Path, key: TimerPayloadPartitionKey) -> Result<Self, PartitionManifestFailure> {
         let mut candidates = Vec::with_capacity(2);
         for name in [MANIFEST_A, MANIFEST_B] {

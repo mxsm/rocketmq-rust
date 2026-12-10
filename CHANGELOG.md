@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(store-local):** Document that `TimerPayloadPartitionManifest::load` skips undecodable manifest copies, falls back to an empty manifest when no copy decodes, and fails on a partition key mismatch or a read error other than `NotFound` ([#14037](https://github.com/mxsm/rocketmq-rust/issues/14037)).
 - **docs(store-local):** Describe `FlushStrategy::Periodic` as a stored configuration value rather than a scheduled flush with a data-loss window; the mapped-file flush path uses the caller's page threshold, the builder accepts only `Async`, and CommitLog scheduling reads `MessageStoreConfig` ([#14039](https://github.com/mxsm/rocketmq-rust/issues/14039)).
 
 - **docs(sre):** Clarify that the `run_scenario` probe timeout excludes driver cleanup, which is awaited afterward, including after a timeout ([#13982](https://github.com/mxsm/rocketmq-rust/issues/13982)).
