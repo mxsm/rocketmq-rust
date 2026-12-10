@@ -27,7 +27,7 @@ use std::time::Duration;
 /// // Flush every 4 pages (default, good balance)
 /// let strategy = FlushStrategy::EveryNPages(4);
 ///
-/// // Flush every 100ms (time-based, predictable latency)
+/// // Requested 100ms time-based interval (stored as configuration; see `Periodic`)
 /// let strategy = FlushStrategy::Periodic(Duration::from_millis(100));
 ///
 /// // Async flush (highest throughput, eventual consistency)
@@ -47,16 +47,16 @@ pub enum FlushStrategy {
     /// **Typical values**: 4-32 pages (16KB - 128KB at 4KB page size)
     EveryNPages(usize),
 
-    /// Flush periodically based on time elapsed since last flush.
+    /// Describes a requested time-based flush interval.
     ///
-    /// **Use when**: You need predictable maximum data loss window
-    /// (e.g., "lose at most 100ms of writes").
+    /// The current mapped-file implementation stores this value as configuration. It does
+    /// not schedule a flush from it: an explicit flush call uses the caller's
+    /// `flush_least_pages` argument and reads the strategy only to skip flushing entirely for
+    /// `Never`. `MappedFileBuilder::build` accepts only `Async`, and the Store service
+    /// configures CommitLog flush scheduling separately on `MessageStoreConfig`.
     ///
-    /// **Trade-offs**:
-    /// - Shorter duration = better durability, more CPU overhead
-    /// - Longer duration = worse durability, less CPU overhead
-    ///
-    /// **Typical values**: 50ms - 1000ms
+    /// Do not read this variant as a maximum data-loss window. No mapped-file path enforces
+    /// the duration.
     Periodic(Duration),
 
     /// Flush asynchronously in a background thread.
@@ -83,7 +83,7 @@ pub enum FlushStrategy {
     /// - High I/O load
     ///
     /// **Warning**: Can severely impact performance. Consider using
-    /// `EveryNPages(1)` or `Periodic(small_duration)` instead.
+    /// `EveryNPages(1)` instead.
     Sync,
 
     /// Never flush (for testing or in-memory use cases).
@@ -148,7 +148,10 @@ impl FlushStrategy {
         Self::EveryNPages(pages)
     }
 
-    /// Creates a strategy that flushes periodically.
+    /// Creates the `Periodic` strategy.
+    ///
+    /// The interval is stored as configuration; see `FlushStrategy::Periodic` for what the
+    /// mapped-file implementation does with it.
     ///
     /// # Arguments
     ///

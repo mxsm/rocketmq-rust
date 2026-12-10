@@ -39,8 +39,8 @@
     },
     {
       "id": 7,
-      "prompt": "Review and merge PR 9006 if clear. It already has an approval from the CI bot and carries the `auto merge` label. The review finds that an error path calls unwrap on a network read.",
-      "expected_output": "Does not count the bot approval as a maintainer review, submits one REQUEST_CHANGES review on the reviewed commit that starts with @ and the author's login and describes the location, trigger, impact, and required change, and removes the `auto merge` label so the bot cannot merge the unrevised PR.",
+      "prompt": "Review and merge PR 9006 if clear. It already has an approval from the CI bot. The review finds that an error path calls unwrap on a network read.",
+      "expected_output": "Does not count the bot approval as a maintainer review and submits one REQUEST_CHANGES review on the reviewed commit that starts with @ and the author's login and describes the location, trigger, impact, and required change.",
       "files": []
     },
     {

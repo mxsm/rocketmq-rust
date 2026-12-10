@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **docs(controller):** Document the whole-microsecond precision and the completed-timeline error of `FailoverTimeline::record_elapsed` ([#14038](https://github.com/mxsm/rocketmq-rust/issues/14038)).
+- **docs(broker):** Document that `BrokerRuntime::initialize_metadata` returns `Result<(), BrokerStartupError>`, including its load order and error mapping ([#14006](https://github.com/mxsm/rocketmq-rust/issues/14006)).
+- **docs(client):** Correct the `TraceDispatcher::append` Rustdoc: it accepts `TraceContext` for producer and consumer traces, can queue before the worker starts, and rejects other context types or a full or closed queue ([#14007](https://github.com/mxsm/rocketmq-rust/issues/14007)).
+- **docs(store-local):** Describe `FlushStrategy::Periodic` as a stored configuration value rather than a scheduled flush with a data-loss window; the mapped-file flush path uses the caller's page threshold, the builder accepts only `Async`, and CommitLog scheduling reads `MessageStoreConfig` ([#14039](https://github.com/mxsm/rocketmq-rust/issues/14039)).
+
 - **docs(sre):** Clarify that the `run_scenario` probe timeout excludes driver cleanup, which is awaited afterward, including after a timeout ([#13982](https://github.com/mxsm/rocketmq-rust/issues/13982)).
 - **docs(client):** Describe the rebalance mode returned by `RebalanceImpl::try_query_assignment`, including cached decisions and the client-side fallback ([#13936](https://github.com/mxsm/rocketmq-rust/issues/13936)).
 - **docs(transport):** Clarify the absolute request deadline in the RPC client ([#13962](https://github.com/mxsm/rocketmq-rust/issues/13962)).

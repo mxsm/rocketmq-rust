@@ -8,8 +8,8 @@ const listProducers = defineTool({
   description: 'Lists producer groups and connection counts. Supply both topic and producer group to inspect client connections.',
   annotations: { readOnlyHint: true },
   input: object({
-    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%.-]+$', description: 'Exact topic name.' }),
-    producerGroup: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%.-]+$', description: 'Exact producer group name.' })
+    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%|.-]+$', description: 'Exact topic name.' }),
+    producerGroup: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%|.-]+$', description: 'Exact producer group name.' })
   }),
   argsSummary: ({ topic, producerGroup }) => ({
     ...(topic && { topic }),

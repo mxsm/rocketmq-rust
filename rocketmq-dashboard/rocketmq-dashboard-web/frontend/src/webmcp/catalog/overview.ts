@@ -63,7 +63,7 @@ const getMetricHistory = defineTool({
   input: object({
     kind: string({ maxLength: 6, enum: ['broker', 'topic'], description: 'Metric family.' }),
     date: string({ maxLength: 10, pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Calendar date in YYYY-MM-DD format. Defaults to today.' }),
-    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%.-]+$', description: 'Exact topic name for topic history.' })
+    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%|.-]+$', description: 'Exact topic name for topic history.' })
   }, ['kind']),
   argsSummary: ({ topic }): Record<string, string> => topic ? { topic } : {},
   async run({ kind, date = today(), topic }, { apis }) {
