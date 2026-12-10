@@ -146,7 +146,13 @@ impl TimelineManifestV1 {
         )?)
     }
 
-    /// Returns active runs overlapping an exclusive due range.
+    /// Returns clones of active run descriptors selected by due-time bounds.
+    ///
+    /// A run is selected when its maximum due time is at least `from_inclusive_ms`
+    /// and its minimum due time is less than `to_exclusive_ms`. For a nonempty
+    /// interval, this selects candidate runs for `[from_inclusive_ms, to_exclusive_ms)`.
+    /// The comparisons use only the descriptor bounds and also apply when the
+    /// requested bounds are equal or reversed.
     pub fn runs_in_range(&self, from_inclusive_ms: i64, to_exclusive_ms: i64) -> Vec<TimelineRunDescriptor> {
         self.active_runs
             .iter()
