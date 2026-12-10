@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(client):** Correct the `TraceDispatcher::append` Rustdoc: it accepts `TraceContext` for producer and consumer traces, can queue before the worker starts, and rejects other context types or a full or closed queue ([#14007](https://github.com/mxsm/rocketmq-rust/issues/14007)).
 - **docs(sre):** Clarify that the `run_scenario` probe timeout excludes driver cleanup, which is awaited afterward, including after a timeout ([#13982](https://github.com/mxsm/rocketmq-rust/issues/13982)).
 - **docs(client):** Describe the rebalance mode returned by `RebalanceImpl::try_query_assignment`, including cached decisions and the client-side fallback ([#13936](https://github.com/mxsm/rocketmq-rust/issues/13936)).
 - **docs(transport):** Clarify the absolute request deadline in the RPC client ([#13962](https://github.com/mxsm/rocketmq-rust/issues/13962)).
