@@ -104,7 +104,7 @@ function safeSummary(argsSummary: ToolActivity['argsSummary']) {
   // Only explicitly selected names pass through to the activity UI and log.
   const entries = Object.entries(argsSummary ?? {}).filter(([key, value]) =>
     /^[a-z][a-zA-Z0-9]{0,29}$/.test(key) &&
-    typeof value === 'string' && /^[a-zA-Z0-9_%.-]{1,128}$/.test(value)
+    typeof value === 'string' && /^[a-zA-Z0-9_%|.-]{1,128}$/.test(value)
   );
   return entries.length ? Object.freeze(Object.fromEntries(entries.slice(0, 5))) : undefined;
 }

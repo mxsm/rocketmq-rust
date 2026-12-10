@@ -33,21 +33,19 @@ impl BrokerMetadata {
 }
 
 impl BrokerRuntime {
-    /// Load the original configuration data from the corresponding configuration files
-    /// located under the `${HOME}\config` directory.
+    /// Loads the Broker's metadata during startup.
     ///
-    /// This function initializes broker metadata by loading several manager components
-    /// in sequence:
-    /// - Topic configuration manager
-    /// - Topic queue mapping manager
-    /// - Consumer offset manager
-    /// - Subscription group manager
-    /// - Consumer filter manager
-    /// - Consumer order information manager
+    /// Checks metadata I/O and loads the topic configuration first. Then loads
+    /// the topic queue mappings, consumer offsets, subscription groups, consumer
+    /// filters, and consumer order information. All five loaders in this group
+    /// run before their results are checked. Returns `Ok(())` when all loads succeed.
     ///
-    /// The loaders are invoked in order and combined using logical AND. If all loaders
-    /// return `true`, the function returns `true`. If any loader fails (returns `false`),
-    /// the whole initialization is considered failed and the function returns `false`.
+    /// # Errors
+    ///
+    /// Returns a [`BrokerStartupError`] for a metadata I/O initialization error
+    /// or a failed load. It preserves error sources from metadata I/O and the
+    /// topic configuration coordinator.
+    /// A loader that reports `false` produces an error naming that component.
     pub(super) async fn initialize_metadata(&self) -> Result<(), BrokerStartupError> {
         info!("======Starting initialize metadata========");
         if let Some(Err(error)) = self.composition.state.metadata_io.as_ref() {

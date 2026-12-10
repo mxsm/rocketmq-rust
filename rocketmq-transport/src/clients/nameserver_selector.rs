@@ -194,22 +194,15 @@ impl LatencyTracker {
             .record_error();
     }
 
-    /// Selects the best nameserver from available candidates.
+    /// Selects a NameServer candidate, returning `None` for an empty slice.
     ///
-    /// # Selection Algorithm
+    /// Among candidates with recorded metrics and fewer than three consecutive
+    /// errors, chooses the lowest score. The score is P99 latency in whole
+    /// milliseconds plus 100 per consecutive error. Ties keep input order.
     ///
-    /// 1. Filter out unhealthy nameservers (>3 consecutive errors)
-    /// 2. Sort by score (P99 latency + error penalty)
-    /// 3. Return lowest-score (best) nameserver
-    /// 4. Fall back to first candidate if no metrics available
-    ///
-    /// # Arguments
-    ///
-    /// * `candidates` - Available nameserver addresses
-    ///
-    /// # Returns
-    ///
-    /// Best nameserver address, or `None` if no healthy candidates
+    /// If no tracked candidate is healthy, chooses the first address without
+    /// metrics. If all candidates are unhealthy, returns the first candidate
+    /// so the caller can still attempt recovery.
     pub fn select_best<'a>(&self, candidates: &'a [CheetahString]) -> Option<&'a CheetahString> {
         if candidates.is_empty() {
             return None;

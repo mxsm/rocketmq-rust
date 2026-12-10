@@ -37,7 +37,7 @@ export function safeMetadata(value?: string | null) {
   return typeof value === 'string' && !sensitiveText.test(value) ? value : null;
 }
 
-const topicInput = string({ maxLength: 127, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Exact topic name.' });
+const topicInput = string({ maxLength: 127, pattern: '^[A-Za-z0-9_%|+.-]+$', description: 'Exact topic name.' });
 const messageIdInput = string({ maxLength: 128, pattern: '^[A-Za-z0-9_%.-]+$', description: 'Exact message ID.' });
 const traceMessageIdInput = string({
   maxLength: 128, pattern: '^(?!\\.{1,2}$)[A-Za-z0-9_%.-]+(?![\\s\\S])', description: 'Exact message ID.'
@@ -138,7 +138,7 @@ const getMessageTrace = defineTool({
   annotations: { readOnlyHint: true },
   input: object({
     topic: topicInput, messageId: traceMessageIdInput,
-    traceTopic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Override the default trace topic.' })
+    traceTopic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%|+.-]+$', description: 'Override the default trace topic.' })
   }, ['topic', 'messageId']),
   async run({ topic, messageId, traceTopic }, { apis }) {
     const { nodes } = await apis.message.trace(messageId, topic, traceTopic);
@@ -156,7 +156,7 @@ const queryDlq = defineTool({
   description: 'Lists dead-letter message metadata for a consumer group and time window, with optional key or ID filters.',
   annotations: { readOnlyHint: true, untrustedContentHint: true },
   input: object({
-    consumerGroup: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%+.-]+$', description: 'Exact consumer group name.' }),
+    consumerGroup: string({ maxLength: 128, pattern: '^[A-Za-z0-9_%|+.-]+$', description: 'Exact consumer group name.' }),
     key: keyInput, messageId: messageIdInput, ...timeWindowInput,
     cursor: string({ maxLength: 10, pattern: '^[1-9][0-9]*$', description: 'Page cursor from the preceding result.' }),
     limit: messageLimit

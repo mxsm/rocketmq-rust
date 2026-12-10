@@ -15,7 +15,7 @@ const listTopics = defineTool({
   description: 'Lists topics with queue counts and permissions. Use it to find exact topic names before calling get_topic.',
   annotations: { readOnlyHint: true },
   input: object({
-    search: string({ maxLength: 127, pattern: '^[A-Za-z0-9_% .-]*$', description: 'Case-insensitive substring of the topic name.' }),
+    search: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%| .-]*$', description: 'Case-insensitive substring of the topic name.' }),
     type: string({ maxLength: 6, enum: ['normal', 'retry', 'dlq', 'system'], description: 'Topic category.' }),
     includeSystem: boolean({ description: 'Include system topics. Defaults to false.' }),
     cursor: string({ maxLength: 26, pattern: '^[A-Za-z0-9+/]{1,24}={0,2}$', description: 'Cursor from the preceding result.' }),
@@ -59,7 +59,7 @@ const getTopic = defineTool({
   description: 'Reads selected topic detail sections, including route, queue offsets, configuration and consumer backlog.',
   annotations: { readOnlyHint: true },
   input: object({
-    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%.-]+$', description: 'Exact topic name.' }),
+    topic: string({ maxLength: 127, pattern: '^[A-Za-z0-9_%|.-]+$', description: 'Exact topic name.' }),
     sections: array(sectionName, { maxItems: 5, description: 'Sections to read. Defaults to info, stats and consumers.' })
   }, ['topic']),
   argsSummary: ({ topic }) => ({ topic }),

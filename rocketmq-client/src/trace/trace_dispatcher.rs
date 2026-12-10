@@ -82,26 +82,15 @@ pub trait TraceDispatcher: Any {
     /// Calling it multiple times may result in undefined behavior.
     fn start(&self, name_srv_addr: &str, access_channel: AccessChannel) -> crate::ClientResult<()>;
 
-    /// Appends a trace context to the dispatcher's queue for later transmission.
+    /// Attempts to queue a trace context for later transmission.
     ///
-    /// This method adds trace data to an internal buffer. The data is typically
-    /// sent in batches to minimize network overhead and performance impact.
+    /// Returns `true` when the context is queued and `false` when rejected.
+    /// The accepted context type and queue behavior depend on the implementation.
+    /// Implementations should attempt admission without waiting for queue capacity.
     ///
-    /// # Parameters
-    ///
-    /// * `ctx` - The trace context containing message metadata. The actual type depends on whether
-    ///   this is producer or consumer tracing (e.g., `TraceContext` for producers, `ConsumeContext`
-    ///   for consumers).
-    ///
-    /// # Returns
-    ///
-    /// Returns `true` if the context was successfully queued, `false` if the
-    /// queue is full or the dispatcher is not ready.
-    ///
-    /// # Notes
-    ///
-    /// This method should be non-blocking and fast to avoid impacting message
-    /// production or consumption performance.
+    /// [`crate::AsyncTraceDispatcher`] accepts `TraceContext` for both producer
+    /// and consumer traces. It can queue a context before its worker starts.
+    /// It returns `false` for a different context type or a full or closed queue.
     fn append(&self, ctx: &dyn std::any::Any) -> bool;
 
     /// Flushes all pending trace data to the trace backend.

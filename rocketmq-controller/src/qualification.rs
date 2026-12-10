@@ -117,15 +117,17 @@ impl FailoverTimeline {
         self.record_elapsed(milestone, self.started_at.elapsed())
     }
 
-    /// Records the next milestone with an explicitly supplied T0-relative duration.
+    /// Records the next failover milestone at the supplied duration since T0.
     ///
-    /// This deterministic entry point is intended for virtual-time tests and imported
-    /// fault-injection observations.
+    /// The timeline stores and compares elapsed times in whole microseconds.
+    /// Durations that truncate to the same microsecond may share a timestamp.
     ///
     /// # Errors
     ///
-    /// Returns an error when the milestone is out of order, the elapsed time regresses,
-    /// or the duration cannot be represented as microseconds.
+    /// Returns `TimelineComplete` if the timeline is complete,
+    /// `UnexpectedMilestone` if a different milestone is expected,
+    /// `DurationOverflow` if the whole microsecond count exceeds `u64`, or
+    /// `ElapsedTimeRegression` if the stored microsecond count would decrease.
     pub fn record_elapsed(
         &mut self,
         milestone: FailoverMilestone,
