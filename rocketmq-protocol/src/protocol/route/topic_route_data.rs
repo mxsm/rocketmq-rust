@@ -18,13 +18,13 @@ use cheetah_string::CheetahString;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
 use crate::protocol::fastjson::quote_unquoted_numeric_object_keys;
 use crate::protocol::route::route_data_view::BrokerData;
 use crate::protocol::route::route_data_view::QueueData;
 use crate::protocol::route::topic_route_json;
 use crate::protocol::route::topic_route_json::MapKeyOrder;
 use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
-use crate::protocol::RemotingDeserializable;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, Eq, PartialEq)]
 pub struct TopicRouteData {
@@ -57,6 +57,9 @@ impl TopicRouteData {
 
     pub fn topic_route_data_changed(&self, old_data: Option<&TopicRouteData>) -> bool {
         let Some(old_data) = old_data else { return true };
+        if self == old_data {
+            return false;
+        }
         let mut now = TopicRouteData::from_existing(self);
         let mut old = TopicRouteData::from_existing(old_data);
         now.queue_datas.sort();
@@ -108,18 +111,7 @@ impl TopicRouteData {
     }
 
     pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
-        match <Self as RemotingDeserializable>::decode(bytes) {
-            Ok(route_data) => Ok(route_data),
-            Err(error) => {
-                let Ok(raw_body) = std::str::from_utf8(bytes) else {
-                    return Err(error);
-                };
-                let Some(normalized_body) = quote_unquoted_numeric_object_keys(raw_body) else {
-                    return Err(error);
-                };
-                <Self as RemotingDeserializable>::decode_str(&normalized_body)
-            }
-        }
+        decode_with_numeric_keys(bytes)
     }
 }
 

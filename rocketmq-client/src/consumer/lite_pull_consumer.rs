@@ -440,12 +440,12 @@ pub trait MessagePoll: Send + Sync {
     ///
     /// # Performance
     ///
-    /// All messages are deep-cloned, including message body and properties. For a 2KB message,
-    /// each poll returning 32 messages allocates approximately 90KB. At 100 polls per second,
-    /// this results in approximately 9MB/s of allocations.
+    /// `DefaultLitePullConsumer` clones each `StoredMessage` into an owned result.
+    /// A present `Bytes` body shares its backing storage with the original.
+    /// The result vector and other cloned fields can still allocate.
     ///
-    /// For workloads that do not require owned messages, [`poll_zero_copy()`](Self::poll_zero_copy) avoids
-    /// this allocation overhead.
+    /// [`Self::poll_zero_copy`] returns shared message handles and skips the
+    /// per-message `StoredMessage` clone.
     ///
     /// # Examples
     ///

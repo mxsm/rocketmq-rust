@@ -42,10 +42,15 @@ fn time_millis_to_human_string2(timestamp: i64) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct QueueTimeSpan {
+    #[serde(alias = "messageQueue")]
     pub message_queue: Option<MessageQueue>,
+    #[serde(alias = "minTimeStamp")]
     pub min_time_stamp: i64,
+    #[serde(alias = "maxTimeStamp")]
     pub max_time_stamp: i64,
+    #[serde(alias = "consumeTimeStamp")]
     pub consume_time_stamp: i64,
+    #[serde(alias = "delayTime")]
     pub delay_time: i64,
 }
 
@@ -107,6 +112,25 @@ impl QueueTimeSpan {
 mod tests {
 
     use super::*;
+    use crate::protocol::body::query_consume_time_span_body::QueryConsumeTimeSpanBody;
+
+    #[test]
+    fn decode_java_queue_time_span_in_admin_response() {
+        let json = r#"{"consumeTimeSpanSet":[{
+            "messageQueue":{"topic":"orders","brokerName":"broker-a","queueId":2},
+            "minTimeStamp":1000,"maxTimeStamp":9000,"consumeTimeStamp":5000,"delayTime":4000
+        }]}"#;
+        let body: QueryConsumeTimeSpanBody = serde_json::from_str(json).unwrap();
+        let span = &body.consume_time_span_set[0];
+        let queue = span.message_queue.as_ref().unwrap();
+        assert_eq!(queue.topic_str(), "orders");
+        assert_eq!(queue.broker_name().as_str(), "broker-a");
+        assert_eq!(queue.queue_id(), 2);
+        assert_eq!(span.min_time_stamp, 1000);
+        assert_eq!(span.max_time_stamp, 9000);
+        assert_eq!(span.consume_time_stamp, 5000);
+        assert_eq!(span.delay_time, 4000);
+    }
 
     #[test]
     fn queue_span_serde_round_trip() {

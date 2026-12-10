@@ -19,9 +19,8 @@ use cheetah_string::CheetahString;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::protocol::fastjson::quote_unquoted_numeric_object_keys;
+use crate::protocol::fastjson::decode_with_numeric_keys;
 use crate::protocol::route::route_data_view::BrokerData;
-use crate::protocol::RemotingDeserializable;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClusterInfo {
@@ -44,18 +43,7 @@ impl ClusterInfo {
     }
 
     pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
-        match <Self as RemotingDeserializable>::decode(bytes) {
-            Ok(cluster_info) => Ok(cluster_info),
-            Err(error) => {
-                let Ok(raw_body) = std::str::from_utf8(bytes) else {
-                    return Err(error);
-                };
-                let Some(normalized_body) = quote_unquoted_numeric_object_keys(raw_body) else {
-                    return Err(error);
-                };
-                <Self as RemotingDeserializable>::decode_str(&normalized_body)
-            }
-        }
+        decode_with_numeric_keys(bytes)
     }
 }
 
