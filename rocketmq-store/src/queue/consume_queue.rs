@@ -45,11 +45,16 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// An iterator over CqUnits
     fn iterate_from(&self, start_index: i64) -> Option<Box<dyn Iterator<Item = CqUnit> + Send + '_>>;
 
-    /// Get the units from the start offset with count limit
+    /// Returns an iterator starting at the specified logical queue offset.
+    ///
+    /// `ConsumeQueue` yields at most `count` units. A nonpositive count
+    /// yields no units if an iterator is returned. `BatchConsumeQueue`
+    /// ignores `count` and uses the same iterator as `iterate_from`.
+    /// Apply `Iterator::take` when the caller needs its own limit.
     ///
     /// # Parameters
     /// * `start_index` - The starting index
-    /// * `count` - Maximum number of units to iterate
+    /// * `count` - Maximum number of units for `ConsumeQueue` (ignored by `BatchConsumeQueue`)
     ///
     /// # Returns
     /// An iterator over CqUnits

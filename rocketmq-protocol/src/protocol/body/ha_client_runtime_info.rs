@@ -20,12 +20,14 @@ use serde::Serialize;
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HAClientRuntimeInfo {
+    #[serde(default)]
     pub master_addr: String,
     pub transferred_byte_in_second: u64,
     pub max_offset: u64,
     pub last_read_timestamp: u64,
     pub last_write_timestamp: u64,
     pub master_flush_offset: u64,
+    #[serde(default)]
     pub is_activated: bool,
 }
 

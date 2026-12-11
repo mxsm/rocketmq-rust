@@ -74,26 +74,25 @@ impl RecallMessageHandle {
         let raw_string = String::from_utf8(raw_bytes)
             .map_err(|source| crate::error::serialization_source("decode", "RecallHandle", source))?;
 
-        let mut items: Vec<&str> = raw_string.split(SEPARATOR).collect();
-        while items.len() > 1 && items.last().is_some_and(|item| item.is_empty()) {
-            items.pop();
-        }
-
-        if items.is_empty() || items[0] != VERSION_1 || items.len() < 5 {
+        let text = raw_string.trim_end_matches(SEPARATOR);
+        let mut fields = text.split(SEPARATOR);
+        let [Some(VERSION_1), Some(topic), Some(broker), Some(timestamp), Some(message_id)] =
+            std::array::from_fn(|_| fields.next())
+        else {
             return Err(crate::error::serialization_decode_failed(
                 "RecallHandle",
                 format!(
                     "invalid format: expected 'v1 topic broker timestamp msgid', got {} parts",
-                    items.len()
+                    text.split(SEPARATOR).count()
                 ),
             ));
-        }
+        };
 
         Ok(RecallMessageHandle::V1(HandleV1::new(
-            CheetahString::from_slice(items[1]),
-            CheetahString::from_slice(items[2]),
-            CheetahString::from_slice(items[3]),
-            CheetahString::from_slice(items[4]),
+            CheetahString::from_slice(topic),
+            CheetahString::from_slice(broker),
+            CheetahString::from_slice(timestamp),
+            CheetahString::from_slice(message_id),
         )))
     }
 
