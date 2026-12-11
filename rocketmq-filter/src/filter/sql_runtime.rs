@@ -70,7 +70,10 @@ struct SqlExpression {
 
 impl Expression for SqlExpression {
     fn evaluate(&self, context: &dyn EvaluationContext) -> Result<Value, EvaluationError> {
-        self.root.evaluate(context)
+        Ok(match self.root.evaluate_bool(context)? {
+            Some(value) => Value::Boolean(value),
+            None => Value::Null,
+        })
     }
 }
 
@@ -85,7 +88,6 @@ enum ExprNode {
     Literal(Value),
     Property(CheetahString),
     Now,
-    BooleanCast(Box<ExprNode>),
     Not(Box<ExprNode>),
     Logical {
         op: LogicalOp,
@@ -136,13 +138,6 @@ impl ExprNode {
                 .map(Value::String)
                 .unwrap_or(Value::Null)),
             ExprNode::Now => Ok(Value::Long(current_millis() as i64)),
-            ExprNode::BooleanCast(expr) => Ok(match expr.evaluate(context)? {
-                Value::Null => Value::Null,
-                value => match coerce_bool(&value) {
-                    Some(boolean) => Value::Boolean(boolean),
-                    None => Value::Boolean(false),
-                },
-            }),
             ExprNode::Not(expr) => Ok(match expr.evaluate_bool(context)? {
                 Some(value) => Value::Boolean(!value),
                 None => Value::Null,
@@ -230,10 +225,13 @@ impl ExprNode {
     }
 
     fn evaluate_bool(&self, context: &dyn EvaluationContext) -> Result<Option<bool>, EvaluationError> {
-        match self.evaluate(context)? {
-            Value::Null => Ok(None),
-            value => Ok(coerce_bool(&value)),
-        }
+        Ok(match self.evaluate(context)? {
+            Value::Null => None,
+            Value::Boolean(value) => Some(value),
+            Value::Long(number) => Some(number != 0),
+            Value::Double(number) => Some(number != 0.0),
+            Value::String(string) => Some(string.eq_ignore_ascii_case("true")),
+        })
     }
 }
 
@@ -339,24 +337,6 @@ fn eval_compare_values(op: CompareOp, left: &Value, right: &Value) -> Result<Opt
         CompareOp::Gt | CompareOp::Gte | CompareOp::Lt | CompareOp::Lte => Err(EvaluationError::InvalidOperation(
             CheetahString::from_static_str("ordering comparison requires numeric operands"),
         )),
-    }
-}
-
-fn coerce_bool(value: &Value) -> Option<bool> {
-    match value {
-        Value::Boolean(boolean) => Some(*boolean),
-        Value::Long(number) => Some(*number != 0),
-        Value::Double(number) => Some(*number != 0.0),
-        Value::String(string) => {
-            if string.eq_ignore_ascii_case("true") {
-                Some(true)
-            } else if string.eq_ignore_ascii_case("false") {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        Value::Null => None,
     }
 }
 
@@ -798,12 +778,6 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Result<ExprNode, FilterCompileError> {
-        if self.consume(Token::LParen) {
-            let expr = self.nested(Self::parse_expression)?;
-            self.expect(Token::RParen)?;
-            return Ok(expr);
-        }
-
         let left = self.parse_value()?;
         if self.consume(Token::Is) {
             let negated = self.consume(Token::Not);
@@ -843,12 +817,18 @@ impl Parser {
             });
         }
 
-        Ok(ExprNode::BooleanCast(Box::new(left)))
+        Ok(left)
     }
 
     fn parse_value(&mut self) -> Result<ExprNode, FilterCompileError> {
         // Java treats unary plus as the identity on the following operand.
         while self.consume(Token::Plus) {}
+        if self.consume(Token::LParen) {
+            let expr = self.nested(Self::parse_expression)?;
+            self.expect(Token::RParen)?;
+            return Ok(expr);
+        }
+
         let SpannedToken { token, position } = self.next();
         token
             .into_expression()
@@ -1262,6 +1242,23 @@ mod tests {
     fn compile_rejects_non_string_contains_operand() {
         let error = compile_error("a CONTAINS 1");
         assert_eq!(error.kind(), rocketmq_error::FilterCompileErrorKind::UnsupportedOperand);
+    }
+
+    #[test]
+    fn evaluates_parenthesized_operands() {
+        let properties = [("amount", "2")];
+        for (selector, expected) in [
+            ("(amount) = (2)", Value::Boolean(true)),
+            ("amount > ((2))", Value::Boolean(false)),
+            ("amount BETWEEN (1) AND (3)", Value::Boolean(true)),
+            ("(missing) = (2)", Value::Null),
+            ("NOT ((amount) = 3 OR (missing) IS NOT NULL)", Value::Boolean(true)),
+        ] {
+            assert_eq!(evaluate(selector, &properties).unwrap(), expected, "{selector}");
+        }
+        for selector in ["amount = ()", "amount = (2", "amount BETWEEN (3) AND (1)"] {
+            assert!(compile_expression(selector).is_err(), "{selector}");
+        }
     }
 
     #[test]
