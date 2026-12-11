@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(broker):** Describe `DeliverDelayedMessageTimerTask::correct_deliver_timestamp` as normalizing the candidate delivery timestamp: it returns `now` when the schedule service is unavailable or the candidate exceeds `now + delay_time`, and returns the candidate unchanged otherwise ([#14078](https://github.com/mxsm/rocketmq-rust/issues/14078)).
 - **docs(filter):** Clarify missing-property behavior in `BooleanExpression`: a missing property makes `PropertyEqualsExpression` return `false` and makes a `NotExpression` wrapping it return `true`, so `matches` no longer lists a missing variable as an error that returns `false` ([#14094](https://github.com/mxsm/rocketmq-rust/issues/14094)).
 - **docs(controller):** Document that `ControllerConfig::config_store_path` defaults to `controller/controller.properties` under the platform user home directory, or relative to the current working directory when the home directory cannot be determined ([#14097](https://github.com/mxsm/rocketmq-rust/issues/14097)).
 - **docs(client):** Correct the `sql` argument of `MessageSelector::by_sql`: subscription rejects an empty SQL92 expression and `"*"` is not a SQL92 match-all; pass `"*"` to `MessageSelector::by_tag` to match all tags ([#14093](https://github.com/mxsm/rocketmq-rust/issues/14093)).
