@@ -14,6 +14,8 @@
 
 #![recursion_limit = "256"]
 
+mod args;
+mod consume;
 #[path = "../support.rs"]
 mod support;
 
@@ -49,6 +51,7 @@ enum Scenario {
     Async,
     Batch,
     LitePull,
+    Push(consume::ConsumeScenario),
 }
 
 impl Scenario {
@@ -58,9 +61,7 @@ impl Scenario {
             "async" | "producerasync" => Ok(Self::Async),
             "batch" | "producerbatch" => Ok(Self::Batch),
             "lite-pull" | "litepull" | "litepullbenchmark" => Ok(Self::LitePull),
-            other => Err(ClientError::illegal_argument(format!(
-                "unknown scenario '{other}', expected sync, async, batch, or lite-pull"
-            ))),
+            other => consume::ConsumeScenario::parse(other).map(Self::Push),
         }
     }
 
@@ -70,13 +71,14 @@ impl Scenario {
             Self::Async => "async",
             Self::Batch => "batch",
             Self::LitePull => "lite-pull",
+            Self::Push(scenario) => scenario.as_str(),
         }
     }
 
     fn operation(self) -> Operation {
         match self {
             Self::Sync | Self::Async | Self::Batch => Operation::Send,
-            Self::LitePull => Operation::Consume,
+            Self::LitePull | Self::Push(_) => Operation::Consume,
         }
     }
 }
@@ -114,6 +116,7 @@ struct Config {
     batch_size: usize,
     /// Async sends that may await their callbacks at once.
     inflight: usize,
+    consume: consume::ConsumeOptions,
     timeout_ms: u64,
     use_tls: bool,
     access_key: Option<String>,
@@ -139,6 +142,7 @@ struct Stats {
     /// left unsubmitted because the window never freed a slot. They also count as send failures.
     unfinished_count: usize,
     latency_us: Vec<u64>,
+    duplicate_count: Option<usize>,
 }
 
 /// Wall-clock bounds of the run, so external samplers can attribute process CPU to the measured
@@ -151,6 +155,7 @@ struct Phases {
 }
 
 /// The measured window: it starts after clients are started (and LitePull messages are seeded).
+#[derive(Clone, Copy)]
 struct MeasureWindow {
     started: Instant,
     started_epoch_ms: u128,
@@ -181,7 +186,7 @@ impl MeasureWindow {
     }
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 struct LatencySummary {
     samples: usize,
     average: f64,
@@ -215,6 +220,8 @@ struct BenchmarkResult {
     throughput_messages_per_second: f64,
     payload_mib_per_second: f64,
     latency_us: LatencySummary,
+    #[serde(flatten)]
+    consumption: Option<consume::DeliveryReport>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -229,15 +236,24 @@ struct BenchmarkReport<'a> {
     workload: BenchmarkWorkload,
     /// The async in-flight window; absent for the other scenarios.
     async_inflight: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    consume_mode: Option<consume::ConsumeMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    consume_role: Option<consume::ConsumeRole>,
     phases: Phases,
     result: BenchmarkResult,
 }
 
 #[tokio::main]
 pub async fn main() -> ClientResult<()> {
+    let config = Config::parse_from(std::env::args().skip(1))?;
     let example_runtime = support::ExampleClientRuntime::try_new("client-production-benchmark")?;
-    let client_runtime = example_runtime.client_runtime();
-    let config = Config::parse()?;
+    let result = run(example_runtime.client_runtime(), config).await;
+    example_runtime.shutdown().await;
+    result
+}
+
+async fn run(client_runtime: Arc<ClientRuntime>, config: Config) -> ClientResult<()> {
     let body = vec![b'a'; config.message_size];
 
     println!(
@@ -263,22 +279,47 @@ pub async fn main() -> ClientResult<()> {
                 Scenario::Sync => run_sync(&mut producer, &config, &body).await,
                 Scenario::Async => run_async(&mut producer, &config, &body).await,
                 Scenario::Batch => run_batch(&mut producer, &config, &body).await,
-                Scenario::LitePull => unreachable!("lite-pull is handled by the outer match"),
+                Scenario::LitePull | Scenario::Push(_) => unreachable!("consumers are handled by the outer match"),
             };
             let (elapsed, phases) = window.finish(None);
             producer.shutdown().await;
             (stats?, elapsed, phases)
         }
         Scenario::LitePull => run_lite_pull(client_runtime, &config, &body).await?,
+        Scenario::Push(scenario) => consume::run(client_runtime, &config, scenario, &body).await?,
     };
 
-    print_complete_summary(&stats, elapsed, config.scenario.operation());
+    print_complete_summary(&stats, elapsed, config.operation());
     if let Some(output_json) = &config.output_json {
         write_json_report(output_json, &config, &stats, elapsed, phases)?;
     }
-    example_runtime.shutdown().await;
-
+    if stats.duplicate_count.is_some() && stats.unfinished_count > 0 {
+        return Err(ClientError::illegal_argument(format!(
+            "{} expected messages were not delivered before the timeout",
+            stats.unfinished_count
+        )));
+    }
     Ok(())
+}
+
+impl Config {
+    fn operation(&self) -> Operation {
+        if matches!(self.scenario, Scenario::Push(_)) && self.consume.role == consume::ConsumeRole::Producer {
+            Operation::Send
+        } else {
+            self.scenario.operation()
+        }
+    }
+}
+
+fn acl_hook(config: &Config) -> Option<Arc<AclClientRPCHook>> {
+    let access_key = config.access_key.as_deref()?;
+    let secret_key = config.secret_key.as_deref()?;
+    let credentials = match config.security_token.as_deref() {
+        Some(token) => SessionCredentials::with_token(access_key, secret_key, token),
+        None => SessionCredentials::with_keys(access_key, secret_key),
+    };
+    Some(Arc::new(AclClientRPCHook::new(credentials)))
 }
 
 fn build_producer(client_runtime: Arc<ClientRuntime>, config: &Config) -> ClientResult<DefaultMQProducer> {
@@ -288,14 +329,8 @@ fn build_producer(client_runtime: Arc<ClientRuntime>, config: &Config) -> Client
         .send_msg_timeout(config.timeout_ms as u32)
         .use_tls(config.use_tls);
 
-    if let (Some(access_key), Some(secret_key)) = (&config.access_key, &config.secret_key) {
-        let credentials = match &config.security_token {
-            Some(security_token) => {
-                SessionCredentials::with_token(access_key.as_str(), secret_key.as_str(), security_token.as_str())
-            }
-            None => SessionCredentials::with_keys(access_key.as_str(), secret_key.as_str()),
-        };
-        builder = builder.rpc_hook(Arc::new(AclClientRPCHook::new(credentials)));
+    if let Some(hook) = acl_hook(config) {
+        builder = builder.rpc_hook(hook);
     }
 
     Ok(builder.build())
@@ -319,14 +354,8 @@ fn build_lite_pull_consumer(
         .auto_commit(false)
         .use_tls(config.use_tls);
 
-    if let (Some(access_key), Some(secret_key)) = (&config.access_key, &config.secret_key) {
-        let credentials = match &config.security_token {
-            Some(security_token) => {
-                SessionCredentials::with_token(access_key.as_str(), secret_key.as_str(), security_token.as_str())
-            }
-            None => SessionCredentials::with_keys(access_key.as_str(), secret_key.as_str()),
-        };
-        builder = builder.rpc_hook(Arc::new(AclClientRPCHook::new(credentials)));
+    if let Some(hook) = acl_hook(config) {
+        builder = builder.rpc_hook(hook);
     }
 
     builder.build()
@@ -448,6 +477,7 @@ async fn run_async(producer: &mut DefaultMQProducer, config: &Config, body: &[u8
         response_failed_count: response_failed_count.load(Ordering::Relaxed),
         unfinished_count,
         latency_us,
+        duplicate_count: None,
     })
 }
 
@@ -670,13 +700,15 @@ fn write_json_report(
 fn benchmark_report<'a>(config: &'a Config, stats: &Stats, elapsed: Duration, phases: Phases) -> BenchmarkReport<'a> {
     let elapsed_secs = elapsed.as_secs_f64().max(0.000_001);
     let successful_bytes = stats.success_count.saturating_mul(config.message_size);
+    let latency = latency_summary(&stats.latency_us);
+    let is_push = matches!(config.scenario, Scenario::Push(_));
     BenchmarkReport {
         schema_version: 1,
         artifact_kind: "rocketmq_message_path_measurement",
         run_id: &config.run_id,
         generated_at_epoch_ms: epoch_ms(),
         scenario: config.scenario.as_str(),
-        operation: config.scenario.operation().as_str(),
+        operation: config.operation().as_str(),
         target: BenchmarkTarget {
             namesrv_addr: &config.namesrv_addr,
             topic: &config.topic,
@@ -684,9 +716,16 @@ fn benchmark_report<'a>(config: &'a Config, stats: &Stats, elapsed: Duration, ph
         workload: BenchmarkWorkload {
             message_count: config.message_count,
             message_size_bytes: config.message_size,
-            batch_size: config.batch_size,
+            batch_size: match config.scenario {
+                Scenario::Push(scenario) if config.operation() == Operation::Consume => {
+                    scenario.listener_batch_size() as usize
+                }
+                _ => config.batch_size,
+            },
         },
         async_inflight: (config.scenario == Scenario::Async).then_some(config.inflight),
+        consume_mode: is_push.then_some(config.consume.mode),
+        consume_role: is_push.then_some(config.consume.role),
         phases,
         result: BenchmarkResult {
             duration_us: elapsed_us_u64(elapsed),
@@ -696,7 +735,12 @@ fn benchmark_report<'a>(config: &'a Config, stats: &Stats, elapsed: Duration, ph
             unfinished_count: stats.unfinished_count,
             throughput_messages_per_second: stats.success_count as f64 / elapsed_secs,
             payload_mib_per_second: successful_bytes as f64 / (1024.0 * 1024.0) / elapsed_secs,
-            latency_us: latency_summary(&stats.latency_us),
+            consumption: stats.duplicate_count.map(|duplicates| consume::DeliveryReport {
+                consumed_count: stats.success_count + duplicates,
+                duplicate_count: duplicates,
+                store_to_consume_latency_us: latency.clone(),
+            }),
+            latency_us: latency,
         },
     }
 }
@@ -759,120 +803,6 @@ fn epoch_ms() -> u128 {
         .unwrap_or_default()
 }
 
-impl Config {
-    fn parse() -> ClientResult<Self> {
-        let mut config = Self {
-            namesrv_addr: env_or("ROCKETMQ_NAMESRV_ADDR", "127.0.0.1:9876"),
-            topic: env_or("ROCKETMQ_TEST_TOPIC", "TopicTest"),
-            producer_group: unique_group(),
-            scenario: Scenario::Sync,
-            message_count: 100,
-            message_size: 128,
-            batch_size: 16,
-            inflight: DEFAULT_ASYNC_INFLIGHT,
-            timeout_ms: 30_000,
-            use_tls: env_flag("ROCKETMQ_ENABLE_TLS_SMOKE"),
-            access_key: env_non_empty("ROCKETMQ_ACL_ACCESS_KEY"),
-            secret_key: env_non_empty("ROCKETMQ_ACL_SECRET_KEY"),
-            security_token: env_non_empty("ROCKETMQ_ACL_SECURITY_TOKEN"),
-            output_json: None,
-            run_id: unique_run_id(),
-        };
-
-        let mut args = std::env::args().skip(1);
-        while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--namesrv" => config.namesrv_addr = next_arg(&mut args, "--namesrv")?,
-                "--topic" => config.topic = next_arg(&mut args, "--topic")?,
-                "--producer-group" => config.producer_group = next_arg(&mut args, "--producer-group")?,
-                "--scenario" => config.scenario = Scenario::parse(next_arg(&mut args, "--scenario")?.as_str())?,
-                "--message-count" => {
-                    config.message_count =
-                        parse_positive_usize(next_arg(&mut args, "--message-count")?, "--message-count")?;
-                }
-                "--message-size" => {
-                    config.message_size =
-                        parse_positive_usize(next_arg(&mut args, "--message-size")?, "--message-size")?;
-                }
-                "--batch-size" => {
-                    config.batch_size = parse_positive_usize(next_arg(&mut args, "--batch-size")?, "--batch-size")?;
-                }
-                "--inflight" => {
-                    config.inflight = parse_positive_usize(next_arg(&mut args, "--inflight")?, "--inflight")?;
-                }
-                "--timeout-ms" => {
-                    config.timeout_ms = parse_positive_u64(next_arg(&mut args, "--timeout-ms")?, "--timeout-ms")?;
-                }
-                "--tls" => config.use_tls = true,
-                "--acl" => {
-                    let access_key = config.access_key.take().ok_or_else(|| {
-                        ClientError::illegal_argument("--acl requires --access-key or ROCKETMQ_ACL_ACCESS_KEY")
-                    })?;
-                    let secret_key = config.secret_key.take().ok_or_else(|| {
-                        ClientError::illegal_argument("--acl requires --secret-key or ROCKETMQ_ACL_SECRET_KEY")
-                    })?;
-                    config.access_key = Some(access_key);
-                    config.secret_key = Some(secret_key);
-                }
-                "--access-key" => config.access_key = Some(next_arg(&mut args, "--access-key")?),
-                "--secret-key" => config.secret_key = Some(next_arg(&mut args, "--secret-key")?),
-                "--security-token" => config.security_token = Some(next_arg(&mut args, "--security-token")?),
-                "--output-json" => {
-                    config.output_json = Some(PathBuf::from(next_arg(&mut args, "--output-json")?));
-                }
-                "--run-id" => config.run_id = next_arg(&mut args, "--run-id")?,
-                other => return Err(ClientError::illegal_argument(format!("unknown argument: {other}"))),
-            }
-        }
-
-        if config.namesrv_addr.trim().is_empty() {
-            return Err(ClientError::illegal_argument("--namesrv must not be blank"));
-        }
-        if config.topic.trim().is_empty() {
-            return Err(ClientError::illegal_argument("--topic must not be blank"));
-        }
-        if config.run_id.trim().is_empty() {
-            return Err(ClientError::illegal_argument("--run-id must not be blank"));
-        }
-        if config
-            .output_json
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            return Err(ClientError::illegal_argument("--output-json must not be blank"));
-        }
-        if config.access_key.is_some() != config.secret_key.is_some() {
-            return Err(ClientError::illegal_argument(
-                "ACL benchmark requires both access key and secret key",
-            ));
-        }
-
-        Ok(config)
-    }
-}
-
-fn next_arg(args: &mut impl Iterator<Item = String>, option: &str) -> ClientResult<String> {
-    args.next()
-        .filter(|value| !value.starts_with("--"))
-        .ok_or_else(|| ClientError::illegal_argument(format!("{option} requires a value")))
-}
-
-fn parse_positive_usize(value: String, option: &str) -> ClientResult<usize> {
-    value
-        .parse::<usize>()
-        .ok()
-        .filter(|parsed| *parsed > 0)
-        .ok_or_else(|| ClientError::illegal_argument(format!("{option} must be a positive integer")))
-}
-
-fn parse_positive_u64(value: String, option: &str) -> ClientResult<u64> {
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|parsed| *parsed > 0)
-        .ok_or_else(|| ClientError::illegal_argument(format!("{option} must be a positive integer")))
-}
-
 fn env_or(name: &str, default_value: &str) -> String {
     std::env::var(name)
         .ok()
@@ -932,6 +862,7 @@ mod tests {
             message_size: 1_024,
             batch_size: 1,
             inflight: DEFAULT_ASYNC_INFLIGHT,
+            consume: consume::ConsumeOptions::default(),
             timeout_ms: 3_000,
             use_tls: false,
             access_key: None,
