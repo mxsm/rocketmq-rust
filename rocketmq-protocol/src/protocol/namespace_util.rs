@@ -53,7 +53,7 @@ impl NamespaceUtil {
         }
 
         let resource_without_retry_and_dlq = NamespaceUtil::without_retry_and_dlq(resource_with_namespace);
-        if resource_without_retry_and_dlq.starts_with(&format!("{}{}", namespace, NamespaceUtil::NAMESPACE_SEPARATOR)) {
+        if Self::has_namespace_prefix(resource_without_retry_and_dlq, namespace) {
             return NamespaceUtil::without_namespace(resource_with_namespace);
         }
 
@@ -102,7 +102,7 @@ impl NamespaceUtil {
 
         let resource_without_retry_and_dlq = NamespaceUtil::without_retry_and_dlq(resource);
 
-        resource_without_retry_and_dlq.starts_with(&format!("{}{}", namespace, NamespaceUtil::NAMESPACE_SEPARATOR))
+        Self::has_namespace_prefix(resource_without_retry_and_dlq, namespace)
     }
 
     pub fn wrap_namespace_and_retry(
@@ -131,6 +131,12 @@ impl NamespaceUtil {
         }
 
         NamespaceUtil::STRING_BLANK.to_string()
+    }
+
+    fn has_namespace_prefix(resource: &str, namespace: &str) -> bool {
+        resource
+            .strip_prefix(namespace)
+            .is_some_and(|rest| rest.starts_with(Self::NAMESPACE_SEPARATOR))
     }
 
     fn without_retry_and_dlq(original_resource: &str) -> &str {
