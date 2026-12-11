@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(transport):** Describe both branches of `Channel::send`: `timeout_millis` is a relative budget measured from the call, a direct connection awaits the send under it (or calls `send_command` when it is `None`), the outbound queue returns after `try_send` with the deadline attached for the worker, the command's flags are preserved rather than marked oneway, no response waiter is registered, and the error is `rocketmq_error::SharedError` rather than `ChannelSendRequestFailed` ([#14054](https://github.com/mxsm/rocketmq-rust/issues/14054)).
 - **docs(client):** Clarify what `TraceDispatcher::start` waits for: `AsyncTraceDispatcher` returns once its background worker is registered, starts the trace producer asynchronously in that worker, and returns `Ok(())` without registering another worker when already started ([#14079](https://github.com/mxsm/rocketmq-rust/issues/14079)).
 - **docs(namesrv):** Describe `FilterServerTable::get_all_broker_addrs` as returning a vector of cloned `Arc<BrokerAddrInfo>` handles that can outlive the table, not an iterator of borrowed addresses ([#14035](https://github.com/mxsm/rocketmq-rust/issues/14035)).
 - **docs(namesrv):** Clarify that the bootstrap builder returns a runtime in `Created` and that boot loads configuration, prepares remoting, and starts broker health monitoring ([#14107](https://github.com/mxsm/rocketmq-rust/issues/14107)).
