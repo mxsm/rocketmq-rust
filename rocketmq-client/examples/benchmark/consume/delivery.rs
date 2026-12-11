@@ -44,8 +44,11 @@ impl MessageListenerConcurrently for Listener {
         messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
-        self.0.observe(messages, epoch_ms());
-        Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
+        Ok(if self.0.observe(messages, epoch_ms()) {
+            ConsumeConcurrentlyStatus::ConsumeSuccess
+        } else {
+            ConsumeConcurrentlyStatus::ReconsumeLater
+        })
     }
 }
 
@@ -55,8 +58,11 @@ impl MessageListenerOrderly for Listener {
         messages: &[&StoredMessage],
         _context: &mut ConsumeOrderlyContext,
     ) -> ClientResult<ConsumeOrderlyStatus> {
-        self.0.observe(messages, epoch_ms());
-        Ok(ConsumeOrderlyStatus::Success)
+        Ok(if self.0.observe(messages, epoch_ms()) {
+            ConsumeOrderlyStatus::Success
+        } else {
+            ConsumeOrderlyStatus::SuspendCurrentQueueAMoment
+        })
     }
 }
 
@@ -112,9 +118,9 @@ impl Deliveries {
         }
     }
 
-    pub(super) fn observe(&self, messages: &[&StoredMessage], arrival_ms: u128) {
+    pub(super) fn observe(&self, messages: &[&StoredMessage], arrival_ms: u128) -> bool {
         if self.finished.get().is_some() || self.error.get().is_some() {
-            return;
+            return true;
         }
         let mut first_deliveries = 0;
         let mut duplicates = 0;
@@ -122,12 +128,13 @@ impl Deliveries {
             if message.tags() != Some(self.tags.matched.as_str()) {
                 if message.tags() == Some(self.tags.missed.as_str()) {
                     self.fail("consumer received an unexpected miss-tag message from its own run");
+                    return false;
                 }
                 continue;
             }
             if self.scenario == ConsumeScenario::Pop && message.property(SystemKey::PopCk).is_none_or(str::is_empty) {
                 self.fail("pop-c1 delivery has no POP_CK receipt; configure the group's POP mode on the broker");
-                return;
+                return false;
             }
             let property = message.property(SEQUENCE);
             if property == Some(READY) {
@@ -138,25 +145,42 @@ impl Deliveries {
             }
             let Some(sequence) = property.and_then(|value| value.parse::<usize>().ok()) else {
                 self.fail("delivery is missing a numeric BENCH_SEQ");
-                return;
+                return false;
             };
             let stride = self.scenario.stride();
             if sequence >= self.source_count || !sequence.is_multiple_of(stride) {
                 self.fail("delivery has a BENCH_SEQ outside the workload or TAG selection");
-                return;
+                return false;
             }
             self.started.get_or_init(MeasureWindow::start);
-            let Ok(stored_ms) = u128::try_from(message.store_timestamp()) else {
-                self.fail("negative broker store timestamp");
-                return;
-            };
-            let latency_us = arrival_ms
-                .checked_sub(stored_ms)
+            let store_ms = message.store_timestamp();
+            let encoded = u128::try_from(store_ms)
+                .ok()
+                .filter(|stored_ms| *stored_ms != 0)
+                .and_then(|stored_ms| arrival_ms.checked_sub(stored_ms))
                 .and_then(|ms| u64::try_from(ms).ok())
-                .and_then(|ms| ms.checked_mul(1_000));
-            let Some(encoded) = latency_us.filter(|_| stored_ms != 0).and_then(|us| us.checked_add(1)) else {
-                self.fail("missing or incomparable broker store timestamp; verify local container clocks");
-                return;
+                .and_then(|ms| ms.checked_mul(1_000))
+                .and_then(|us| us.checked_add(1));
+            let Some(encoded) = encoded else {
+                let signed = i128::try_from(arrival_ms)
+                    .ok()
+                    .and_then(|ms| ms.checked_sub(i128::from(store_ms)));
+                if self.error.set("unusable broker store timestamp".to_owned()).is_ok() {
+                    let reason = if store_ms <= 0 {
+                        "nonpositive-store"
+                    } else if signed.is_some_and(|delta| delta < 0) {
+                        "negative-store-to-listener"
+                    } else {
+                        "unrepresentable-latency"
+                    };
+                    let delta = signed.map_or_else(|| "out-of-range".to_owned(), |value| value.to_string());
+                    eprintln!(
+                        "[ClockError] reason={reason} store_epoch_ms={store_ms} arrival_epoch_ms={arrival_ms} signed_delta_ms={delta} seq={sequence} queue={} queue_offset={} commitlog_offset={} born_epoch_ms={}",
+                        message.queue_id(), message.queue_offset(), message.meta.commit_log_offset, message.born_timestamp()
+                    );
+                    self.changed.notify_one();
+                }
+                return false;
             };
             if self.samples[sequence / stride]
                 .compare_exchange(0, encoded, Ordering::Relaxed, Ordering::Relaxed)
@@ -169,7 +193,7 @@ impl Deliveries {
         }
 
         if first_deliveries + duplicates == 0 {
-            return;
+            return true;
         }
         if self.scenario == ConsumeScenario::Io10 {
             // The listener runs on the client's blocking executor. Include the simulated I/O
@@ -183,6 +207,7 @@ impl Deliveries {
         if unique == self.samples.len() {
             self.finish();
         }
+        true
     }
 
     fn finish(&self) {

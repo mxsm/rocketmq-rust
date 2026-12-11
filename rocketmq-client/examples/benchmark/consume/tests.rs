@@ -49,6 +49,7 @@ fn parses_all_scenarios_and_preserves_legacy_report_contract() {
         };
         assert_eq!(scenario.as_str(), id);
         assert_eq!(scenario.listener_batch_size(), batch);
+        assert_eq!(config.workload_batch_size(), batch as usize);
         assert_eq!(scenario.stride(), stride);
         let tags = Tags::new("run");
         assert_eq!(
@@ -85,9 +86,12 @@ fn parses_separate_process_roles_and_rejects_invalid_arguments() {
         "37",
         "--scenario",
         "pop-c1",
+        "--batch-size",
+        "7",
     ])
     .unwrap();
     assert_eq!(options.operation(), Operation::Send);
+    assert_eq!(options.workload_batch_size(), 7);
     assert_eq!(options.consume.role, ConsumeRole::Producer);
     assert_eq!(options.consume.mode, ConsumeMode::Follow);
     assert_eq!(options.consume.group.as_deref(), Some("group"));
@@ -167,6 +171,35 @@ fn rejects_unfiltered_out_of_range_and_uncomparable_deliveries() {
         deliveries.observe(&[&stored(tag, sequence, timestamp)], 100);
         assert!(deliveries.check_error().is_err(), "{tag} {sequence} {timestamp}");
     }
+}
+
+#[test]
+fn first_invalid_callback_requests_retry_and_fails_the_run() {
+    use rocketmq_client_rust::{
+        ConsumeConcurrentlyContext, ConsumeConcurrentlyStatus, ConsumeOrderlyContext, ConsumeOrderlyStatus,
+        MessageListenerConcurrently, MessageListenerOrderly,
+    };
+
+    let message = stored("Bench-run", "0", 0);
+    let concurrent = delivery::Listener(Arc::new(
+        Deliveries::new(1, ConsumeScenario::Concurrent, Tags::new("run")).unwrap(),
+    ));
+    let context = ConsumeConcurrentlyContext::new(Default::default());
+    assert_eq!(
+        MessageListenerConcurrently::consume_message(&concurrent, &[&message], &context).unwrap(),
+        ConsumeConcurrentlyStatus::ReconsumeLater
+    );
+    assert!(concurrent.0.check_error().is_err());
+
+    let orderly = delivery::Listener(Arc::new(
+        Deliveries::new(1, ConsumeScenario::Orderly, Tags::new("run")).unwrap(),
+    ));
+    let mut context = ConsumeOrderlyContext::new(Default::default());
+    assert_eq!(
+        MessageListenerOrderly::consume_message(&orderly, &[&message], &mut context).unwrap(),
+        ConsumeOrderlyStatus::SuspendCurrentQueueAMoment
+    );
+    assert!(orderly.0.check_error().is_err());
 }
 
 #[test]
