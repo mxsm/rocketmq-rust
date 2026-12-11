@@ -50,6 +50,12 @@ fn illegal_argument(message: impl Into<String>) -> Error {
     crate::error::invalid_argument(message)
 }
 
+fn pop_info_fields(entry: &str) -> Option<(&str, &str, &str)> {
+    let mut fields = entry.split(KEY_SEPARATOR);
+    let parts = (fields.next()?, fields.next()?, fields.next()?);
+    fields.next().is_none().then_some(parts)
+}
+
 impl ExtraInfoUtil {
     /// Parses the fixed POP receipt-handle prefix without allocating its fields.
     pub fn parse_ack_extra_info(extra_info: &str) -> Result<AckExtraInfo<'_>> {
@@ -464,10 +470,7 @@ impl ExtraInfoUtil {
             return Ok(msg_offset_map);
         }
         for entry in msg_offset_info.split(';') {
-            let mut fields = entry.split(KEY_SEPARATOR);
-            let (Some(retry), Some(queue_id), Some(offset_list), None) =
-                (fields.next(), fields.next(), fields.next(), fields.next())
-            else {
+            let Some((retry, queue_id, offset_list)) = pop_info_fields(entry) else {
                 return Err(illegal_argument("parse msgOffsetInfo error"));
             };
 
@@ -495,28 +498,21 @@ impl ExtraInfoUtil {
         if start_offset_info.is_empty() {
             return Ok(start_offset_map);
         }
-        let array = if !start_offset_info.contains(";") {
-            vec![start_offset_info]
-        } else {
-            start_offset_info.split(";").collect::<Vec<&str>>()
-        };
-
-        for one in array {
-            let split: Vec<&str> = one.split(KEY_SEPARATOR).collect();
-            if split.len() != 3 {
+        for entry in start_offset_info.split(';') {
+            let Some((retry, queue_id, value)) = pop_info_fields(entry) else {
                 return Err(illegal_argument(format!(
                     "parse startOffsetInfo error, {start_offset_info}"
                 )));
-            }
+            };
 
-            let key = format!("{}@{}", split[0], split[1]);
+            let key = format!("{retry}@{queue_id}");
             if start_offset_map.contains_key(&key) {
                 return Err(illegal_argument("parse startOffsetMap error, duplicate"));
             }
 
             start_offset_map.insert(
                 key,
-                split[2]
+                value
                     .parse::<i64>()
                     .map_err(|_| illegal_argument("parse startOffset error"))?,
             );
@@ -531,21 +527,14 @@ impl ExtraInfoUtil {
         if order_count_info.is_empty() {
             return Ok(order_count_map);
         }
-        let array = if !order_count_info.contains(";") {
-            vec![order_count_info]
-        } else {
-            order_count_info.split(";").collect::<Vec<&str>>()
-        };
-
-        for one in array {
-            let split: Vec<&str> = one.split(KEY_SEPARATOR).collect();
-            if split.len() != 3 {
+        for entry in order_count_info.split(';') {
+            let Some((retry, queue_id, value)) = pop_info_fields(entry) else {
                 return Err(illegal_argument(format!(
                     "parse orderCountInfo error {order_count_info}"
                 )));
-            }
+            };
 
-            let key = format!("{}@{}", split[0], split[1]);
+            let key = format!("{retry}@{queue_id}");
             if order_count_map.contains_key(&key) {
                 return Err(illegal_argument(format!(
                     "parse orderCountInfo error, duplicate, {order_count_info}"
@@ -554,7 +543,7 @@ impl ExtraInfoUtil {
 
             order_count_map.insert(
                 key,
-                split[2]
+                value
                     .parse::<i32>()
                     .map_err(|_| illegal_argument("parse orderCountInfo error"))?,
             );
