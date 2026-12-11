@@ -20,7 +20,8 @@ pub trait Compressor {
     /// # Arguments
     ///
     /// * `src` - Bytes ready to compress.
-    /// * `level` - Compression level used to balance compression rate and time consumption.
+    /// * `level` - Requested compression level. The built-in LZ4, Zlib, and Zstd
+    ///   compressors ignore this argument and use their own encoder settings.
     ///
     /// # Returns
     ///
