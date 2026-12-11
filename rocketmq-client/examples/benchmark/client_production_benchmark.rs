@@ -264,7 +264,7 @@ async fn run(client_runtime: Arc<ClientRuntime>, config: Config) -> ClientResult
         config.scenario.as_str(),
         config.message_count,
         config.message_size,
-        config.batch_size,
+        config.workload_batch_size(),
         config.inflight,
         config.use_tls,
         config.access_key.is_some()
@@ -303,6 +303,13 @@ async fn run(client_runtime: Arc<ClientRuntime>, config: Config) -> ClientResult
 }
 
 impl Config {
+    fn workload_batch_size(&self) -> usize {
+        match (self.scenario, self.operation()) {
+            (Scenario::Push(scenario), Operation::Consume) => scenario.listener_batch_size() as usize,
+            _ => self.batch_size,
+        }
+    }
+
     fn operation(&self) -> Operation {
         if matches!(self.scenario, Scenario::Push(_)) && self.consume.role == consume::ConsumeRole::Producer {
             Operation::Send
@@ -716,12 +723,7 @@ fn benchmark_report<'a>(config: &'a Config, stats: &Stats, elapsed: Duration, ph
         workload: BenchmarkWorkload {
             message_count: config.message_count,
             message_size_bytes: config.message_size,
-            batch_size: match config.scenario {
-                Scenario::Push(scenario) if config.operation() == Operation::Consume => {
-                    scenario.listener_batch_size() as usize
-                }
-                _ => config.batch_size,
-            },
+            batch_size: config.workload_batch_size(),
         },
         async_inflight: (config.scenario == Scenario::Async).then_some(config.inflight),
         consume_mode: is_push.then_some(config.consume.mode),
