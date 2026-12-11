@@ -85,6 +85,19 @@ mod tests {
     use crate::protocol::RemotingSerializable;
 
     #[test]
+    fn decodes_java_producer_table_entries() {
+        let body = br#"{"data":{"orders":[{"clientId":"producer-a","remoteIP":"127.0.0.1:20911",
+            "language":"JAVA","version":33,"lastUpdateTimestamp":1700000000123}]}}"#;
+        let table = ProducerTableInfo::decode(body).unwrap();
+        let producer = &table.data()["orders"][0];
+        assert_eq!(producer.client_id(), "producer-a");
+        assert_eq!(producer.remote_ip(), "127.0.0.1:20911");
+        assert_eq!(producer.language(), LanguageCode::JAVA);
+        assert_eq!(producer.version(), 33);
+        assert_eq!(producer.last_update_timestamp(), 1700000000123);
+    }
+
+    #[test]
     fn test_producer_table_info() {
         let mut table = ProducerTableInfo::default();
         assert!(table.data().is_empty());

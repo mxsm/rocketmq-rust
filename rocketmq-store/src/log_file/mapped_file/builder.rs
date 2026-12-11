@@ -253,14 +253,15 @@ impl MappedFileBuilder {
         self
     }
 
-    /// Sets the file starting offset.
+    /// Records the starting offset expected in the numeric file name.
     ///
-    /// This is typically extracted from the filename in RocketMQ's naming
-    /// convention (e.g., "00000000000000000000" = offset 0).
+    /// [`Self::build`] derives the offset from the file name. If an expected offset
+    /// was supplied, a mismatch returns a configuration error before the file is
+    /// opened or created.
     ///
     /// # Arguments
     ///
-    /// * `offset` - Starting offset for this file
+    /// * `offset` - The expected numeric value of the file name.
     ///
     /// # Returns
     ///
