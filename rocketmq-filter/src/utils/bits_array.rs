@@ -38,7 +38,13 @@ impl BitsArray {
         }
     }
 
-    /// Create a BitsArray from bytes with specified bit length
+    /// Creates a bit array by copying `bytes`. The supplied `bit_length` must
+    /// equal `bytes.len() * 8`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bytes` is empty or `bit_length` differs from the
+    /// number of bits in the slice.
     pub fn from_bytes_with_length(bytes: &[u8], bit_length: usize) -> Result<Self> {
         if bytes.is_empty() {
             return Err(invalid_filter("empty_bytes"));
