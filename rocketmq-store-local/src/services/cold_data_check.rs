@@ -89,7 +89,10 @@ impl ColdDataCheckService {
         Self { residency_probe }
     }
 
-    /// Check if the data at the given offset is in page cache
+    /// Returns `true` unconditionally, without probing the page cache.
+    ///
+    /// Use [`Self::is_msg_in_cold_area`] to look up the observed cold status of a
+    /// specific consumer group, topic, queue, and offset.
     pub fn is_data_in_page_cache(&self) -> bool {
         true
     }

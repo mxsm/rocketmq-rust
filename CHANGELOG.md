@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(store-local):** Clarify that `ColdDataCheckService::is_data_in_page_cache` returns `true` without probing the page cache and link to the keyed observed-residency lookup ([#14127](https://github.com/mxsm/rocketmq-rust/issues/14127)).
 - **docs(client):** Make the `SelectMessageQueueByHash` Rustdoc example a runnable doctest with concrete queues, message, and key, asserting the selected queue and the empty-slice `None` result ([#14077](https://github.com/mxsm/rocketmq-rust/issues/14077)).
 - **docs(broker):** Describe `DeliverDelayedMessageTimerTask::correct_deliver_timestamp` as normalizing the candidate delivery timestamp: it returns `now` when the schedule service is unavailable or the candidate exceeds `now + delay_time`, and returns the candidate unchanged otherwise ([#14078](https://github.com/mxsm/rocketmq-rust/issues/14078)).
 - **docs(filter):** Clarify missing-property behavior in `BooleanExpression`: a missing property makes `PropertyEqualsExpression` return `false` and makes a `NotExpression` wrapping it return `true`, so `matches` no longer lists a missing variable as an error that returns `false` ([#14094](https://github.com/mxsm/rocketmq-rust/issues/14094)).
