@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(store-local):** Clarify the boolean return value of `MappedBuffer::write` for successful and rejected writes ([#13978](https://github.com/mxsm/rocketmq-rust/issues/13978)).
 - **docs(filter):** Make the `BooleanExpression` example runnable and show how a message property is matched ([#13938](https://github.com/mxsm/rocketmq-rust/issues/13938)).
 - **docs(model):** Document the default for unset or non-Unicode environment variables in `EnvUtils::get_property_or_default` ([#13981](https://github.com/mxsm/rocketmq-rust/issues/13981)).
+- **docs(model):** Clarify that `MessageBuilder::property` sets a system property and link to `raw_property` for application-defined properties ([#14109](https://github.com/mxsm/rocketmq-rust/issues/14109)).
 - **docs(controller):** Clarify the result cases and JSON error for `EventSerializer::deserialize` ([#13927](https://github.com/mxsm/rocketmq-rust/issues/13927)).
 - **docs(controller):** Clarify that `ControllerCli::validate` checks the optional configuration path, while `load_config` reads and parses the file ([#14106](https://github.com/mxsm/rocketmq-rust/issues/14106)).
 - **docs(store):** Explain that `MappedFileBuilder::build` validates required settings at runtime before opening or creating the file ([#13961](https://github.com/mxsm/rocketmq-rust/issues/13961)).

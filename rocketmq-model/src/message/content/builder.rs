@@ -197,7 +197,9 @@ impl MessageBuilder {
         self.insert(SystemKey::TraceSwitch, if enabled { "true" } else { "false" })
     }
 
-    /// Sets a custom property directly using SystemKey.
+    /// Sets the RocketMQ system property selected by `key`.
+    ///
+    /// Use [`Self::raw_property`] to set an application-defined property by name.
     #[inline]
     pub fn property(self, key: SystemKey, value: impl AsRef<str>) -> Self {
         self.insert(key, value.as_ref())
