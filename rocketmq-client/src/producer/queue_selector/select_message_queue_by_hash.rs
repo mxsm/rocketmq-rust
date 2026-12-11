@@ -119,13 +119,24 @@ fn java_long_hash_code(value: u64) -> i32 {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use rocketmq_client_rust::SelectMessageQueueByHash;
+/// ```rust
 /// use rocketmq_client_rust::MessageQueueSelector;
+/// use rocketmq_client_rust::SelectMessageQueueByHash;
+/// use rocketmq_model::common::message::message_queue::MessageQueue;
+/// use rocketmq_model::message::Message;
 ///
-/// let selector = SelectMessageQueueByHash;
-/// let order_id = 12345;
-/// let queue = selector.select(&message_queues, &message, &order_id);
+/// let selector = SelectMessageQueueByHash::new();
+/// let queues: Vec<_> = (0..3)
+///     .map(|queue_id| MessageQueue::from_parts("orders", "broker-a", queue_id))
+///     .collect();
+/// let message = Message::builder().topic("orders").build().unwrap();
+///
+/// // The i32 hash is -5; `-5 % 3` is -2, and its absolute value selects index 2.
+/// let selected = selector.select(&queues, &message, &-5_i32).unwrap();
+/// assert_eq!(selected.queue_id(), 2);
+///
+/// // An empty queue list selects nothing.
+/// assert!(selector.select(&[], &message, &-5_i32).is_none());
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SelectMessageQueueByHash;
