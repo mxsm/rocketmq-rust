@@ -89,9 +89,11 @@ pub struct ControllerConfig {
     /// directory or converting its path to Unicode fails, the fallback is `.`.
     pub rocketmq_home: String,
 
-    /// Configuration file storage path
+    /// Path to the controller configuration file.
     ///
-    /// Defaults to $HOME/controller/controller.properties
+    /// Defaults to `controller/controller.properties` under the platform user
+    /// home directory. If the home directory cannot be determined, the path
+    /// is relative to the current working directory.
     pub config_store_path: PathBuf,
 
     /// Controller type: "Raft"

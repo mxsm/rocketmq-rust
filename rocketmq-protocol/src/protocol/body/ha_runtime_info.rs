@@ -39,6 +39,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decodes_java_ha_status_without_an_activation_flag() {
+        let mut status = serde_json::json!({
+            "master": true, "masterCommitLogMaxOffset": 300, "inSyncSlaveNums": 0, "haConnectionInfo": [],
+            "haClientRuntimeInfo": {
+                "lastReadTimestamp": 0, "lastWriteTimestamp": 0, "masterFlushOffset": 0,
+                "maxOffset": 0, "transferredByteInSecond": 0
+            }
+        });
+        let primary: HARuntimeInfo = serde_json::from_value(status.clone()).unwrap();
+        assert_eq!(primary.master_commit_log_max_offset, 300);
+        assert!(primary.ha_client_runtime_info.master_addr.is_empty());
+        assert!(!primary.ha_client_runtime_info.is_activated);
+
+        status["master"] = false.into();
+        status["haClientRuntimeInfo"]["masterAddr"] = "127.0.0.1:10912".into();
+        let replica: HARuntimeInfo = serde_json::from_value(status).unwrap();
+        assert_eq!(replica.ha_client_runtime_info.master_addr, "127.0.0.1:10912");
+        assert!(!replica.ha_client_runtime_info.is_activated);
+    }
+
+    #[test]
     fn legacy_json_defaults_new_group_transfer_metrics() {
         let value = serde_json::json!({
             "master": true,

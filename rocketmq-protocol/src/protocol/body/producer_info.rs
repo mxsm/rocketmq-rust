@@ -26,9 +26,13 @@ use crate::protocol::LanguageCode;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProducerInfo {
     /// Unique identifier for the producer client
+    #[serde(alias = "clientId")]
     client_id: String,
 
-    /// IP address of the producer client
+    /// Address text recorded for this producer.
+    ///
+    /// Broker snapshots can contain a socket endpoint, `embedded`, or a `session:` label.
+    #[serde(alias = "remoteIP")]
     remote_ip: String,
 
     /// Programming language of the producer client SDK
@@ -38,6 +42,7 @@ pub struct ProducerInfo {
     version: i32,
 
     /// Last time this producer information was updated (timestamp in milliseconds)
+    #[serde(alias = "lastUpdateTimestamp")]
     last_update_timestamp: i64,
 }
 
@@ -46,7 +51,7 @@ impl ProducerInfo {
     ///
     /// # Parameters
     /// * `client_id` - Unique identifier for the producer client
-    /// * `remote_ip` - IP address of the producer client
+    /// * `remote_ip` - Producer address text as reported by the broker
     /// * `language` - Programming language of the producer client SDK
     /// * `version` - Version of the producer client SDK
     /// * `last_update_timestamp` - Last time this producer was updated (timestamp in milliseconds)
@@ -76,12 +81,12 @@ impl ProducerInfo {
         self.client_id = client_id.into();
     }
 
-    /// Get the remote IP address
+    /// Returns the stored producer address text.
     pub fn remote_ip(&self) -> &str {
         &self.remote_ip
     }
 
-    /// Set the remote IP address
+    /// Stores the supplied producer address text verbatim.
     pub fn set_remote_ip(&mut self, remote_ip: impl Into<String>) {
         self.remote_ip = remote_ip.into();
     }

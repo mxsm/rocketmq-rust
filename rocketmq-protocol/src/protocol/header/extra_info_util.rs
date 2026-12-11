@@ -625,11 +625,16 @@ impl ExtraInfoUtil {
     }
 
     /// Get retry flag with pop check
-    fn get_retry_from_topic_pop_ck(topic: &str, pop_ck: Option<&str>) -> Result<String> {
-        match pop_ck {
-            Some(ck) => Self::get_retry(&Self::split(ck)),
-            None => Ok(Self::get_retry_from_topic(topic).to_owned()),
-        }
+    fn get_retry_from_topic_pop_ck<'a>(topic: &str, pop_ck: Option<&'a str>) -> Result<&'a str> {
+        let Some(ck) = pop_ck else {
+            return Ok(Self::get_retry_from_topic(topic));
+        };
+        ck.split(KEY_SEPARATOR).nth(4).ok_or_else(|| {
+            illegal_argument(format!(
+                "getRetry fail, extraInfoStrs length {}",
+                ck.split(KEY_SEPARATOR).count()
+            ))
+        })
     }
 }
 
