@@ -121,9 +121,10 @@ impl FollowPacer {
         if sequence == 0 {
             self.first = self.last;
             self.anchor = self.last;
-        } else if self.last.duration_since(due) > Duration::from_millis(1) {
-            // Allow one timer tick of scheduling jitter. After a longer pause release just this
-            // message, then pace the remainder from now. Missed slots never accumulate.
+        } else if self.last.duration_since(due) > Duration::from_millis(8) {
+            // A millisecond timer routinely wakes more than one tick late on Linux.
+            // Keep the absolute cadence across that jitter (at 1,000/s at most eight
+            // overdue slots), but discard accumulated debt after a longer stall.
             self.anchor = self.last;
             self.anchor_sequence = sequence;
             self.resets += 1;
@@ -187,6 +188,22 @@ mod tests {
         assert_eq!(Duration::ZERO, scheduled_offset(0, 3));
         assert_eq!(Duration::from_nanos(333_333_333), scheduled_offset(1, 3));
         assert_eq!(Duration::from_secs(10), scheduled_offset(30, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn millisecond_timer_jitter_does_not_slow_the_offered_rate() {
+        let mut pacer = FollowPacer::new(1_000);
+        pacer.admit(0).await.unwrap();
+        // Model a scheduler waking once every three ticks. The three due sends must
+        // use their original slots so that each cycle still offers 1,000 messages/s.
+        for tick in 0..10 {
+            tokio::time::advance(Duration::from_millis(3)).await;
+            for slot in 1..=3 {
+                pacer.admit(tick * 3 + slot).await.unwrap();
+            }
+        }
+        assert_eq!(pacer.resets, 0);
+        assert_eq!(pacer.last - pacer.first, Duration::from_millis(30));
     }
 
     #[tokio::test(start_paused = true)]
