@@ -1154,9 +1154,10 @@ impl Builder {
         self
     }
 
-    /// Build the NameServerBootstrap with configured settings
+    /// Builds a NameServer bootstrap with its runtime in the `Created` state.
     ///
-    /// Creates all necessary components and initializes them immediately.
+    /// During [`NameServerBootstrap::boot`], the runtime loads persisted configuration,
+    /// prepares the remoting server, and starts scheduled broker health monitoring.
     #[instrument(skip(self), name = "build_bootstrap")]
     pub fn build(self) -> NameServerBootstrap {
         let namesrv_metrics = NameServerMetrics::from_handle(&self.telemetry);

@@ -26,11 +26,13 @@ use crate::protocol::LanguageCode;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProducerInfo {
     /// Unique identifier for the producer client
+    #[serde(alias = "clientId")]
     client_id: String,
 
     /// Address text recorded for this producer.
     ///
     /// Broker snapshots can contain a socket endpoint, `embedded`, or a `session:` label.
+    #[serde(alias = "remoteIP")]
     remote_ip: String,
 
     /// Programming language of the producer client SDK
@@ -40,6 +42,7 @@ pub struct ProducerInfo {
     version: i32,
 
     /// Last time this producer information was updated (timestamp in milliseconds)
+    #[serde(alias = "lastUpdateTimestamp")]
     last_update_timestamp: i64,
 }
 
