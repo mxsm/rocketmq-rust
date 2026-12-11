@@ -135,15 +135,14 @@ impl ControllerCli {
         Self::parse()
     }
 
-    /// Validate parsed arguments
+    /// Checks that the optional configuration path exists and is a file.
     ///
-    /// Checks for:
-    /// - Config file exists if specified
-    /// - Config file is readable
+    /// This does not read or parse the file; [`Self::load_config`] does that.
+    /// If no path is supplied, this returns `Ok(())`.
     ///
     /// # Errors
     ///
-    /// Returns error if validation fails
+    /// Returns an error if the supplied path does not exist or is not a file.
     pub fn validate(&self) -> ControllerResult<()> {
         // Validate config file if specified
         if let Some(ref path) = self.config_file {

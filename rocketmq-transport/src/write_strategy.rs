@@ -617,7 +617,9 @@ where
         Ok(())
     }
 
-    /// Writes a bounded ordered payload batch and flushes exactly once.
+    /// Writes a nonempty payload batch in order and flushes once after all
+    /// payloads have been written. On a healthy writer, an empty batch returns
+    /// `Ok(())` without calling `on_start`, writing, or flushing.
     ///
     /// # Errors
     ///

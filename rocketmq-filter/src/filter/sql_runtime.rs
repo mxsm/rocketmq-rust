@@ -414,6 +414,7 @@ fn stringify_value(value: &Value) -> String {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
+    Plus,
     Ident(CheetahString),
     String(CheetahString),
     Long(i64),
@@ -493,6 +494,10 @@ impl<'a> Lexer<'a> {
         let position = self.position_offset + self.cursor;
         let byte = self.bytes[self.cursor];
         let token = match byte {
+            b'+' => {
+                self.cursor += 1;
+                Token::Plus
+            }
             b'(' => {
                 self.cursor += 1;
                 Token::LParen
@@ -842,6 +847,8 @@ impl Parser {
     }
 
     fn parse_value(&mut self) -> Result<ExprNode, FilterCompileError> {
+        // Java treats unary plus as the identity on the following operand.
+        while self.consume(Token::Plus) {}
         let SpannedToken { token, position } = self.next();
         token
             .into_expression()
@@ -1255,6 +1262,28 @@ mod tests {
     fn compile_rejects_non_string_contains_operand() {
         let error = compile_error("a CONTAINS 1");
         assert_eq!(error.kind(), rocketmq_error::FilterCompileErrorKind::UnsupportedOperand);
+    }
+
+    #[test]
+    fn evaluates_unary_plus_on_scalar_operands() {
+        let properties = [("amount", "2"), ("minimum", "1")];
+        for (selector, expected) in [
+            ("amount >= +2", true),
+            ("amount > +2", false),
+            ("amount BETWEEN + 1 AND +2L", true),
+            ("+amount = ++amount", true),
+            ("amount > +.5", true),
+            ("amount > + /* bound */ minimum", true),
+        ] {
+            assert_eq!(
+                evaluate(selector, &properties).unwrap(),
+                Value::Boolean(expected),
+                "{selector}"
+            );
+        }
+        for selector in ["amount > +", "amount + 2 = 4"] {
+            assert!(compile_expression(selector).is_err(), "{selector}");
+        }
     }
 
     #[test]
