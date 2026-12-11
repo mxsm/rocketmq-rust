@@ -95,21 +95,16 @@ pub trait TraceDispatcher: Any {
     /// It returns `false` for a different context type or a full or closed queue.
     fn append(&self, ctx: &dyn std::any::Any) -> bool;
 
-    /// Flushes all pending trace data to the trace backend.
+    /// Requests a flush of buffered trace data.
     ///
-    /// This method forces immediate transmission of all buffered trace contexts,
-    /// bypassing any batching delay. It's typically called during shutdown or
-    /// at regular intervals to ensure trace data is not lost.
+    /// The built-in async dispatcher blocks until its worker acknowledges the flush
+    /// or the wait times out. A successful acknowledgement means the worker finished
+    /// processing the buffer. Individual trace sends can still fail and be logged.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// Returns `Ok(())` if all pending data was successfully flushed, or an error
-    /// if transmission failed.
-    ///
-    /// # Notes
-    ///
-    /// This operation may block until all data is sent. For production systems,
-    /// consider implementing a timeout mechanism.
+    /// The built-in dispatcher returns an error if it has not started, the command
+    /// cannot be queued, or the acknowledgement times out or is interrupted.
     fn flush(&self) -> crate::ClientResult<()>;
 
     /// Shuts down the trace dispatcher and releases all resources.
