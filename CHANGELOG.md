@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(filter):** Correct the `BloomFilter::calc_bit_positions` formula: `i` runs from `1` through `k`, `h1 + i * h2` uses wrapping 32-bit arithmetic with `h1` as the low and `h2` as the high half of the 64-bit hash, and a negative result is bitwise complemented before taking it modulo `m`; add a runnable doctest ([#14128](https://github.com/mxsm/rocketmq-rust/issues/14128)).
 - **docs(client):** Make the `SelectMessageQueueByHash` Rustdoc example a runnable doctest with concrete queues, message, and key, asserting the selected queue and the empty-slice `None` result ([#14077](https://github.com/mxsm/rocketmq-rust/issues/14077)).
 - **docs(broker):** Describe `DeliverDelayedMessageTimerTask::correct_deliver_timestamp` as normalizing the candidate delivery timestamp: it returns `now` when the schedule service is unavailable or the candidate exceeds `now + delay_time`, and returns the candidate unchanged otherwise ([#14078](https://github.com/mxsm/rocketmq-rust/issues/14078)).
 - **docs(filter):** Clarify missing-property behavior in `BooleanExpression`: a missing property makes `PropertyEqualsExpression` return `false` and makes a `NotExpression` wrapping it return `true`, so `matches` no longer lists a missing variable as an error that returns `false` ([#14094](https://github.com/mxsm/rocketmq-rust/issues/14094)).
