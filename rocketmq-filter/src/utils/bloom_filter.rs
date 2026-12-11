@@ -94,8 +94,19 @@ impl BloomFilter {
     /// Implements the Kirsch-Mitzenmacher optimization:
     /// "Less Hashing, Same Performance: Building a Better Bloom Filter"
     ///
-    /// Uses two hash values (h1, h2) to generate k hash positions:
-    /// g(i) = h1 + i * h2 (mod m)
+    /// For each `i` from `1` through `k`, combine the low (`h1`) and high (`h2`)
+    /// signed 32-bit halves of the 64-bit hash as `h1 + i * h2` using wrapping
+    /// arithmetic. If the result is negative, take its bitwise complement. The bit
+    /// position is the resulting nonnegative value modulo `m`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_filter::utils::bloom_filter::BloomFilter;
+    ///
+    /// let filter = BloomFilter::create_by_fn(10, 100).unwrap();
+    /// assert_eq!(filter.calc_bit_positions("test_key"), vec![207, 444, 278, 214]);
+    /// ```
     pub fn calc_bit_positions(&self, s: &str) -> Vec<i32> {
         let mut bit_positions = vec![0i32; self.k as usize];
 
