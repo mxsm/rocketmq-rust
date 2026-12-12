@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(store-local):** Clarify when `AllocateMappedFileService::put_request_and_return_mapped_file` returns `Ok(None)` and why the primary request can succeed even if the service skips pre-allocation of the following file ([#14276](https://github.com/mxsm/rocketmq-rust/issues/14276)).
+- **docs(store-local):** Clarify how `MemoryLockManager` handles budget exhaustion and locker errors in strict and warn-only modes ([#14277](https://github.com/mxsm/rocketmq-rust/issues/14277)).
 - **docs(admin-tui):** Add English and Chinese instructions for reproducing queue lag, the broker map and monitoring trends, with terminal screenshots at 160×48 and 80×24, table fallbacks and monitoring limits ([#14266](https://github.com/mxsm/rocketmq-rust/issues/14266)).
 - **docs(client):** Document both uses of `DefaultLitePullConsumerBuilder::pull_threshold_for_all`: delaying pulls when total cached messages exceed a positive threshold (disabled when nonpositive) and sizing the bounded consume-request queue at construction ([#14206](https://github.com/mxsm/rocketmq-rust/issues/14206)).
 - **admin-tui:** Reuse unchanged chart content when focus or elapsed time changes. Press `F3` to stop decorative motion while keeping command progress and elapsed time visible ([#14242](https://github.com/mxsm/rocketmq-rust/issues/14242)).
