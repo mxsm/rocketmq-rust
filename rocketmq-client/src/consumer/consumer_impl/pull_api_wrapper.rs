@@ -287,7 +287,7 @@ impl PullAPIWrapper {
         }
     }
 
-    /// Pulls messages from the broker asynchronously.
+    /// Pulls messages using the selected communication mode.
     ///
     /// # Arguments
     ///
@@ -303,13 +303,20 @@ impl PullAPIWrapper {
     /// * `broker_suspend_max_time_millis` - The maximum time in milliseconds for which the broker
     ///   can suspend the pull request.
     /// * `timeout_millis` - The timeout for the pull request in milliseconds.
-    /// * `communication_mode` - The communication mode (e.g., sync, async).
-    /// * `pull_callback` - The callback to execute when the pull request completes.
+    /// * `communication_mode` - Selects synchronous, asynchronous, or one-way dispatch.
+    /// * `pull_callback` - Receives asynchronous pull completions in `Async` mode.
     ///
     /// # Returns
     ///
-    /// A `Result` containing an `Option` with the `PullResultExt` if successful, or an
-    /// `MQClientError` if an error occurs.
+    /// `Sync` waits for the broker response and returns `Ok(Some(result))`.
+    /// `Async` requests a background pull and returns `Ok(None)`. The background
+    /// path uses the callback to report the result. `Oneway` returns `Ok(None)`
+    /// without sending a pull command.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`crate::ClientError`] if request preparation or a synchronous
+    /// pull fails.
     #[allow(
         clippy::too_many_arguments,
         reason = "existing pull wire adapter signature is tracked by the lint debt registry"
