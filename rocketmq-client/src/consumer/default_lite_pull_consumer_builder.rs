@@ -296,7 +296,14 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the maximum total number of cached messages across all queues (default: 10000).
+    /// Sets the global cached-message threshold for delaying pulls.
+    ///
+    /// The default is 10,000. A positive threshold delays a pull when the total
+    /// cached message count across assigned queues exceeds it. A nonpositive
+    /// value disables this count check.
+    ///
+    /// When the consumer is created, this setting also sizes the bounded queue
+    /// of consume requests. A single request can contain several messages.
     pub fn pull_threshold_for_all(mut self, threshold: i64) -> Self {
         self.pull_threshold_for_all = threshold;
         self
