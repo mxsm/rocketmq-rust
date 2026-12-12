@@ -51,22 +51,56 @@ const REVEAL_ROWS_PER_TICK: usize = 4;
 const HIGHLIGHT_LIMIT: usize = 4096;
 const BAR_MAX_WIDTH: u16 = 44;
 
-/// Returns the area that result rows are drawn in.
-///
-/// The frame's layout pass and the painter share this so the viewport that is
-/// clamped is exactly the one that is shown.
-pub(super) fn body_area(area: Rect, grid: bool) -> Rect {
-    let inner = widgets::inset(area);
-    let header = u16::from(grid).min(inner.height);
-    Rect {
-        x: inner.x.saturating_add(1),
-        y: inner.y + header,
-        width: inner.width.saturating_sub(2),
-        height: inner.height - header,
+/// Geometry shared by viewport synchronization, painting and hit registration.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ResultLayout {
+    area: Rect,
+    chart: Rect,
+    header: Rect,
+    /// The full selectable strip includes the row pointer and trailing padding.
+    rows: Rect,
+    /// Text and columns use the narrower span between the two padding cells.
+    pub(super) body: Rect,
+    scrollbar: Rect,
+}
+
+impl ResultLayout {
+    pub(super) fn new(area: Rect, grid: bool) -> Self {
+        let inner = widgets::inset(area);
+        // Reserve the chart position without taking any rows from the current view.
+        let chart = Rect { height: 0, ..inner };
+        let header = Rect {
+            y: chart.bottom(),
+            height: u16::from(grid).min(inner.height - chart.height),
+            ..inner
+        };
+        let rows = Rect {
+            y: header.bottom(),
+            height: inner.bottom().saturating_sub(header.bottom()),
+            ..inner
+        };
+        let body = Rect {
+            x: rows.x.saturating_add(1),
+            width: rows.width.saturating_sub(2),
+            ..rows
+        };
+        let scrollbar = Rect {
+            x: area.right().saturating_sub(1),
+            width: area.width.min(1),
+            ..rows
+        };
+        Self {
+            area,
+            chart,
+            header,
+            rows,
+            body,
+            scrollbar,
+        }
     }
 }
 
-pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut ViewCache) {
+pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view: &mut ViewCache) {
     let state = ctx.state;
     let motion = state.motion();
     let focused = state.focus == FocusArea::Result;
@@ -98,39 +132,38 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
     if let Some(status) = status(ctx) {
         block = block.title_top(status.right_aligned());
     }
-    let body = body_area(area, result.is_some_and(|result| result.grid().is_some()));
     if let Some(result) = result {
         if matches!(result.body(), ResultBody::Lines(_)) {
             let wrap = if result.wraps() { " wrap on " } else { " wrap off " };
             block = block.title_bottom(Line::from(Span::styled(wrap, theme::faint())));
         }
-        if let Some(position) = position(result, body) {
+        if let Some(position) = position(result, layout.body) {
             block = block.title_bottom(position.right_aligned());
         }
     }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    view.register(area, HitTarget::Result);
-    if inner.is_empty() {
+    frame.render_widget(block, layout.area);
+    view.register(layout.area, HitTarget::Result);
+    if layout.chart.is_empty() && layout.header.is_empty() && layout.rows.is_empty() {
         return;
     }
 
     let buffer = frame.buffer_mut();
     match result {
-        _ if running => paint_running(buffer, ctx, inner),
-        None => paint_guide(buffer, ctx, inner),
+        _ if running => paint_running(buffer, ctx, layout.rows),
+        None => paint_guide(buffer, ctx, layout.rows),
         Some(result) => {
             match result.body() {
-                ResultBody::Grid(grid) => paint_grid(buffer, ctx, inner, body, result, grid, view),
-                ResultBody::Lines(_) => paint_lines(buffer, ctx, body, result),
+                ResultBody::Grid(grid) => paint_grid(buffer, ctx, layout, result, grid, view),
+                ResultBody::Lines(_) => paint_lines(buffer, ctx, layout.body, result),
             }
+            let track = layout.scrollbar;
             widgets::scrollbar(
                 buffer,
-                area.right() - 1,
-                body.y,
-                body.height,
+                track.x,
+                track.y,
+                track.height,
                 result.row_count(),
-                usize::from(body.height),
+                view.result_rows,
                 result.top(),
                 if focused { theme::CYAN } else { theme::FAINT },
             );
@@ -166,7 +199,7 @@ fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
 /// Builds the viewport position shown in the bottom border.
 fn position(result: &ResultView, body: Rect) -> Option<Line<'static>> {
     let total = result.row_count();
-    if total == 0 {
+    if total == 0 || body.is_empty() {
         return None;
     }
     let text = match result.body() {
@@ -206,26 +239,29 @@ fn revealed_rows(ctx: &Ctx<'_>) -> usize {
 fn paint_grid(
     buffer: &mut Buffer,
     ctx: &Ctx<'_>,
-    inner: Rect,
-    body: Rect,
+    layout: ResultLayout,
     result: &ResultView,
     grid: &Grid,
     view: &mut ViewCache,
 ) {
+    let body = layout.body;
     let window = grid.column_window(result.column(), body.width);
-    effects::fill(buffer, Rect { height: 1, ..inner }, theme::SURFACE);
+    effects::fill(buffer, layout.header, theme::SURFACE);
     let mut x = body.x;
     for (column, width) in &window.columns {
         put_cell(
             buffer,
             x,
-            inner.y,
+            layout.header.y,
             &grid.headers()[*column],
             *width,
             grid.is_numeric(*column),
             theme::bright(),
         );
         x += width + COLUMN_GAP;
+    }
+    if body.is_empty() {
+        return;
     }
     if grid.row_count() == 0 {
         widgets::put(buffer, body.x, body.y, "No rows.", theme::faint(), body.width);
@@ -239,9 +275,9 @@ fn paint_grid(
             break;
         }
         let row = Rect {
-            y: body.y + offset as u16,
+            y: layout.rows.y + offset as u16,
             height: 1,
-            ..inner
+            ..layout.rows
         };
         view.register(row, HitTarget::ResultRow(index));
 
@@ -257,7 +293,7 @@ fn paint_grid(
             effects::fill(buffer, row, background);
         }
         let style = if selected {
-            widgets::put(buffer, inner.x, row.y, theme::GLYPH_POINTER, theme::bright(), 1);
+            widgets::put(buffer, row.x, row.y, theme::GLYPH_POINTER, theme::bright(), 1);
             theme::bright()
         } else {
             theme::text()
@@ -730,12 +766,24 @@ mod tests {
     }
 
     #[test]
-    fn body_area_reserves_the_header_row_of_a_grid() {
+    fn result_layout_aligns_grid_rows_content_and_scrollbar() {
         let area = Rect::new(10, 5, 40, 12);
+        let grid = ResultLayout::new(area, true);
+        assert_eq!(grid.chart, Rect::new(11, 6, 38, 0));
+        assert_eq!(grid.header, Rect::new(11, 6, 38, 1));
+        assert_eq!(grid.rows, Rect::new(11, 7, 38, 9));
+        assert_eq!(grid.body, Rect::new(12, 7, 36, 9));
+        assert_eq!(grid.scrollbar, Rect::new(49, 7, 1, 9));
 
-        assert_eq!(body_area(area, false), Rect::new(12, 6, 36, 10));
-        assert_eq!(body_area(area, true), Rect::new(12, 7, 36, 9));
-        assert_eq!(body_area(Rect::new(0, 0, 2, 2), true).height, 0);
-        assert!(body_area(Rect::new(0, 0, 0, 0), true).is_empty());
+        let document = ResultLayout::new(area, false);
+        assert!(document.header.is_empty());
+        assert_eq!(document.body, Rect::new(12, 6, 36, 10));
+        assert_eq!(document.scrollbar, Rect::new(49, 6, 1, 10));
+        for height in 0..=3 {
+            let short = ResultLayout::new(Rect::new(0, 0, 40, height), true);
+            assert_eq!(short.body.height, 0);
+            assert!(short.scrollbar.is_empty());
+        }
+        assert!(ResultLayout::new(Rect::default(), true).body.is_empty());
     }
 }
