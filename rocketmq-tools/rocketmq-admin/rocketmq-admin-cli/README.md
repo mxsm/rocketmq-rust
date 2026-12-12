@@ -25,12 +25,12 @@ The CLI separates local dispatch from remote execution.
 
 - `main.rs` handles the release version flags and parses arguments once on the dedicated 16 MiB stack.
   `RocketMQCli` normalizes Java-compatible options such as `-bn`, `-pdf` and space-separated booleans.
-- `show`, help, usage errors and Bash, Zsh and Fish completion run before runtime startup.
+- `show`, `find`, `explain`, help, usage errors and all four completion generators run before runtime startup.
   Remote commands initialize remoting defaults, start the owned runtime and client, and validate ACL
   environment variables before dispatch. The client shuts down before the runtime owner.
 - The private catalog reads canonical names, aliases, options and conflicts from Clap. It pairs each
   path with its reviewed effects. The 102 commands in 17 domains cover 94 active Java operations and
-  eight Rust additions. Aliases, auto-generated help, `show` and the two excluded BrokerContainer
+  eight Rust additions. Aliases, auto-generated help, `show`, `find`, `explain` and the two excluded BrokerContainer
   operations do not count as domain commands.
 - **Command adapters**: subcommands convert CLI arguments into
   `rocketmq-admin-core` request DTOs, call core services, and render structured
@@ -48,7 +48,7 @@ Future TUI or GUI adapters should depend on `rocketmq-admin-core`, not on
 - Java-compatible admin command names for cluster, broker, topic, consumer,
   message, auth, HA, export, and controller operations.
 - Root help, per-domain help, and a categorized `show` command table.
-- Shell completion generation for `bash`, `zsh`, and `fish`.
+- Shell completion generation for `bash`, `zsh`, `fish`, and `powershell`.
 - NameServer address input through `-n` / `--namesrvAddr` on commands that need
   cluster access.
 - Compatibility handling for selected Java admin flags and command aliases.
@@ -75,6 +75,7 @@ Generate shell completion:
 cargo run -p rocketmq-admin-cli -- --generate-completion bash
 cargo run -p rocketmq-admin-cli -- --generate-completion zsh
 cargo run -p rocketmq-admin-cli -- --generate-completion fish
+cargo run -p rocketmq-admin-cli -- --generate-completion powershell
 ```
 
 Build a release binary:
@@ -90,6 +91,59 @@ target/release/rocketmq-admin-cli
 ```
 
 On Windows, Cargo adds the `.exe` suffix.
+
+## Find a command and check its effects
+
+```bash
+rocketmq-admin-cli find lag
+rocketmq-admin-cli find 消费堆积
+rocketmq-admin-cli find topic topicRoute
+rocketmq-admin-cli explain message queryMsgByUniqueKey --flags='-g,-d'
+rocketmq-admin-cli explain broker updateBrokerConfig --flags='--dry-run,--yes'
+```
+
+`find` searches the local catalog. It ranks exact paths and command names first, then aliases,
+English and Chinese task terms, and finally descriptions. It shows at most three results and a
+help command. Searching never runs a match.
+
+For `lag`, supply a nonblank group name to `consumerProgress -g` to check one group. A blank or
+omitted `-g` can scan groups. `startMonitoring` scans groups for one round by default.
+`skipAccumulatedMessage` changes offsets.
+
+`explain` accepts a domain, a command or its alias, and optional comma-separated option names.
+Omit values, credentials and message bodies. Required execution options may be left out.
+Unknown, repeated or conflicting names fail without echoing the input. Neither discovery command
+reads credentials or contacts the cluster.
+
+Option values can change the scope. For `consumer consumer` and `consumer consumerStatus`,
+a blank `-i` can query every client in the group. For `export rocksDBConfigToJson`, nonblank
+remote addresses select broker export (`-n` also requires `-c`). If all remote addresses are blank,
+`-p` and `-t` can select a local RocksDB read and a nonblank `-e` can overwrite a JSON file.
+
+For `message queryMsgByUniqueKey` the arrow marks the selected combination. The table describes
+what running the underlying command can do.
+
+| Options | Possible effect |
+| --- | --- |
+| Neither | A query result can write the message body to a temporary file. |
+| `-g` only | The query can still write the body file. |
+| `-d` only | The query can still write the body file. |
+| `-g` and `-d` | With a nonblank group and client ID, a push consumer may process the message directly. |
+
+A blank group or client ID can return to the query path. Temporary body files go under
+`rocketmq/msgbodys` in the system temporary directory.
+
+### PowerShell completion
+
+Generate and load the completion script once per session.
+
+```powershell
+rocketmq-admin-cli.exe --generate-completion powershell | Set-Content -Encoding utf8 .\rocketmq-admin-cli.ps1
+. .\rocketmq-admin-cli.ps1
+```
+
+Tab completes the bare command and its `.exe` form from static names and choices such as
+`--perm` values `2`, `4` and `6`. Tab never launches the CLI or queries a broker.
 
 ## What a dry run checks
 

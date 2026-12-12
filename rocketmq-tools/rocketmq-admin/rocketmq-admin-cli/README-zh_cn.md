@@ -20,10 +20,10 @@ CLI 将本地分派和远端执行分开处理。
 
 - `main.rs` 处理发布版本参数，在使用 16 MiB 栈的独立线程上解析一次命令行。
   `RocketMQCli` 保留 Java 兼容写法，包括 `-bn`、`-pdf` 和以空格分隔的布尔值。
-- `show`、帮助、用法错误和 Bash、Zsh、Fish 补全在创建运行时前处理完毕。
+- `show`、`find`、`explain`、帮助、用法错误和四种补全脚本的生成在创建运行时前处理完毕。
   远端命令先初始化远程通信默认值，启动运行时和客户端，校验 ACL 环境变量后再执行。退出时先关闭客户端，再关闭运行时。
 - 私有命令目录从 Clap 提取规范名称、别名、选项和互斥约束，按完整命令路径记录已核查的副作用。
-  17 个命令域共 102 个命令，涵盖 94 个活跃 Java 操作和 8 个 Rust 扩展。别名、自动生成的帮助、独立的 `show`
+  17 个命令域共 102 个命令，涵盖 94 个活跃 Java 操作和 8 个 Rust 扩展。别名、自动生成的帮助、独立的 `show`、`find`、`explain`
   和两个已排除的 BrokerContainer 操作不计入域命令。
 - **命令适配器**：各 subcommand 将 CLI 参数转换为 `rocketmq-admin-core` request DTO，调用 core service，并渲染结构化结果。
 - **Core services**：`rocketmq-admin-core` 持有 CLI 和 TUI 复用的 admin request model、service、routing 和 RPC-facing 行为。
@@ -35,7 +35,7 @@ CLI 将本地分派和远端执行分开处理。
 
 - 为 cluster、broker、topic、consumer、message、auth、HA、export 和 controller 操作提供 Java-compatible admin command names。
 - 提供 root help、domain help 和分类 `show` 命令表。
-- 为 `bash`、`zsh` 和 `fish` 生成 shell completion。
+- 为 `bash`、`zsh`、`fish` 和 `powershell` 生成 shell completion。
 - 在需要访问集群的命令上通过 `-n` / `--namesrvAddr` 输入 NameServer 地址。
 - 支持部分 Java admin flag 和 command alias 兼容处理。
 - 提供 table、JSON 和 YAML formatter 基础设施。
@@ -59,6 +59,7 @@ cargo run -p rocketmq-admin-cli -- show
 cargo run -p rocketmq-admin-cli -- --generate-completion bash
 cargo run -p rocketmq-admin-cli -- --generate-completion zsh
 cargo run -p rocketmq-admin-cli -- --generate-completion fish
+cargo run -p rocketmq-admin-cli -- --generate-completion powershell
 ```
 
 构建 release binary：
@@ -74,6 +75,54 @@ target/release/rocketmq-admin-cli
 ```
 
 在 Windows 上，Cargo 会添加 `.exe` 后缀。
+
+## 搜索命令并检查副作用
+
+```bash
+rocketmq-admin-cli find lag
+rocketmq-admin-cli find 消费堆积
+rocketmq-admin-cli find topic topicRoute
+rocketmq-admin-cli explain message queryMsgByUniqueKey --flags='-g,-d'
+rocketmq-admin-cli explain broker updateBrokerConfig --flags='--dry-run,--yes'
+```
+
+`find` 只搜索本地目录，优先匹配完整路径和命令名，其次匹配别名、中英文任务词和命令说明。
+最多显示三项结果和一条帮助命令。搜索不会执行匹配到的命令。
+
+搜索 `lag` 或“消费堆积”时，给 `consumerProgress -g` 传入非空白组名可核对单个消费组。
+省略 `-g` 或传入空白值可能扫描多个组。`startMonitoring` 默认扫描一轮消费组。
+`skipAccumulatedMessage` 会改写位点。
+
+`explain` 接收命令域、命令名或别名。可通过 `--flags` 传入用逗号分隔的选项名。
+请省略选项值、凭据和消息正文。执行命令所需的必填项可以留空。未知、重复或互斥的选项会报错，错误中不会回显输入。
+两个命令均不读取凭据，不连接集群。
+
+选项值会影响操作范围。对于 `consumer consumer` 和 `consumer consumerStatus`，`-i` 为空白时可能查询组内全部客户端。
+对于 `export rocksDBConfigToJson`，非空白的远端地址会选择 Broker 导出模式，使用 `-n` 时还需要 `-c`。
+如果远端地址均为空白，`-p` 和 `-t` 可能转为读取本地 RocksDB，非空白的 `-e` 可能覆盖 JSON 文件。
+
+对于 `message queryMsgByUniqueKey`，箭头标出所选组合。下表说明实际执行原命令时可能产生的副作用。
+
+| 选项组合 | 可能的副作用 |
+| --- | --- |
+| 两项都不传 | 查询结果可能将消息正文写入临时文件。 |
+| 仅传 `-g` | 查询仍可能写入正文文件。 |
+| 仅传 `-d` | 查询仍可能写入正文文件。 |
+| 同时传 `-g` 和 `-d` | 消费组和客户端 ID 均非空时，Push 消费者可能直接消费这条消息。 |
+
+消费组或客户端 ID 为空白时，可能退回普通查询路径。正文文件位于系统临时目录下的 `rocketmq/msgbodys`。
+
+### PowerShell 补全
+
+在当前会话生成并加载一次补全脚本。
+
+```powershell
+rocketmq-admin-cli.exe --generate-completion powershell | Set-Content -Encoding utf8 .\rocketmq-admin-cli.ps1
+. .\rocketmq-admin-cli.ps1
+```
+
+脚本同时支持 `rocketmq-admin-cli` 和带 `.exe` 的命令名。按 Tab 时使用静态命令、选项和候选值，
+例如 `--perm` 的 `2`、`4` 和 `6`。补全过程不会启动 CLI 或查询 Broker。
 
 ## 预览会检查什么
 
