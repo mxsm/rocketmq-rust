@@ -18,6 +18,7 @@ use cheetah_string::CheetahString;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
 use crate::protocol::DataVersion;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
@@ -29,6 +30,15 @@ pub struct ConsumerOffsetSerializeWrapper {
 }
 
 impl ConsumerOffsetSerializeWrapper {
+    /// Decodes a broker offset snapshot whose queue IDs may be unquoted Java Fastjson keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the body cannot be read as a consumer offset snapshot.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
+    }
+
     /// Returns a reference to the data_version field.
     pub fn data_version(&self) -> &DataVersion {
         &self.data_version
@@ -59,6 +69,27 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn decode_consumer_offsets_with_java_and_quoted_queue_ids() {
+        for body in [
+            r#"{"dataVersion":{"counter":2,"stateVersion":0,"timestamp":1234},"offsetTable":{"orders@group-a":{0:123,1:456}}}"#,
+            r#"{"dataVersion":{"counter":2,"stateVersion":0,"timestamp":1234},"offsetTable":{"orders@group-a":{"0":123,"1":456}}}"#,
+        ] {
+            let wrapper = ConsumerOffsetSerializeWrapper::decode(body.as_bytes()).unwrap();
+            assert_eq!(wrapper.data_version().counter(), 2);
+            assert_eq!(
+                wrapper.offset_table_ref()["orders@group-a"],
+                HashMap::from([(0, 123), (1, 456)])
+            );
+        }
+    }
+
+    #[test]
+    fn decode_rejects_invalid_consumer_offsets_with_java_queue_ids() {
+        let body = br#"{"dataVersion":{"counter":2,"stateVersion":0,"timestamp":1234},"offsetTable":{"orders@group-a":{0:"bad"}}}"#;
+        assert!(ConsumerOffsetSerializeWrapper::decode(body).is_err());
+    }
 
     #[test]
     fn test_consumer_offset_serialize_wrapper_insert_and_retrieve() {
