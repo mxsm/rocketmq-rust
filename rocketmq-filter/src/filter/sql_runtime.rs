@@ -54,35 +54,23 @@ pub(crate) fn compile_expression(expr: &str) -> Result<Box<dyn Expression>, Filt
     }
 
     let mut parser = Parser::new(trimmed, position_offset)?;
-    let parsed = parser.parse_expression();
-    if !parser.uses_grouped_operand {
-        if let Some(error) = parser.legacy_bounds_error {
-            return Err(error);
-        }
-    }
-    let root = parsed?;
-    parser.expect_end()?;
-    if parser.uses_grouped_operand {
-        parser.check_boolean(&root, position_offset);
-        if let Some(error) = parser.grouped_operand_error {
-            return Err(error);
-        }
-    }
-
+    let root = parser.parse_selector()?;
     Ok(Box::new(SqlExpression {
         source: trimmed.to_string(),
         root,
+        syntax: parser.syntax,
     }))
 }
 
 struct SqlExpression {
     source: String,
     root: ExprNode,
+    syntax: OperandSyntax,
 }
 
 impl Expression for SqlExpression {
     fn evaluate(&self, context: &dyn EvaluationContext) -> Result<Value, EvaluationError> {
-        Ok(match self.root.evaluate_bool(context)? {
+        Ok(match self.root.evaluate_bool(context, self.syntax)? {
             Some(value) => Value::Boolean(value),
             None => Value::Null,
         })
@@ -144,7 +132,7 @@ impl ExprNode {
         }
     }
 
-    fn evaluate(&self, context: &dyn EvaluationContext) -> Result<Value, EvaluationError> {
+    fn evaluate(&self, context: &dyn EvaluationContext, syntax: OperandSyntax) -> Result<Value, EvaluationError> {
         match self {
             ExprNode::Literal(value) | ExprNode::NegatedNumber(value) => Ok(value.clone()),
             ExprNode::Property(name) => Ok(context
@@ -152,31 +140,37 @@ impl ExprNode {
                 .map(Value::String)
                 .unwrap_or(Value::Null)),
             ExprNode::Now => Ok(Value::Long(current_millis() as i64)),
-            ExprNode::Not(expr) => Ok(match expr.evaluate_bool(context)? {
+            ExprNode::Not(expr) => Ok(match expr.evaluate_bool(context, syntax)? {
                 Some(value) => Value::Boolean(!value),
                 None => Value::Null,
             }),
             ExprNode::Logical { op, left, right } => {
-                let left = left.evaluate_bool(context)?;
-                Ok(match op.eval(left, || right.evaluate_bool(context))? {
+                let left = left.evaluate_bool(context, syntax)?;
+                Ok(match op.eval(left, || right.evaluate_bool(context, syntax))? {
                     Some(value) => Value::Boolean(value),
                     None => Value::Null,
                 })
             }
             ExprNode::Compare { op, left, right } => {
-                let left = left.evaluate(context)?;
-                let right = right.evaluate(context)?;
-                Ok(match eval_compare_values(*op, &left, &right)? {
+                let left = left.evaluate(context, syntax)?;
+                let right = right.evaluate(context, syntax)?;
+                let result = match (syntax, op) {
+                    (OperandSyntax::Grouped, CompareOp::Eq | CompareOp::Ne) => {
+                        grouped_equality(&left, &right)?.map(|equal| equal ^ (*op == CompareOp::Ne))
+                    }
+                    _ => eval_compare_values(*op, &left, &right)?,
+                };
+                Ok(match result {
                     Some(value) => Value::Boolean(value),
                     None => Value::Null,
                 })
             }
             ExprNode::IsNull { expr, negated } => {
-                let is_null = matches!(expr.evaluate(context)?, Value::Null);
+                let is_null = matches!(expr.evaluate(context, syntax)?, Value::Null);
                 Ok(Value::Boolean(if *negated { !is_null } else { is_null }))
             }
             ExprNode::InList { expr, items, negated } => {
-                let value = expr.evaluate(context)?;
+                let value = expr.evaluate(context, syntax)?;
                 if matches!(value, Value::Null) {
                     return Ok(Value::Null);
                 }
@@ -198,15 +192,15 @@ impl ExprNode {
                 high,
                 negated,
             } => {
-                let value = expr.evaluate(context)?;
+                let value = expr.evaluate(context, syntax)?;
                 let (logical, lower_op, upper_op) = if *negated {
                     (LogicalOp::Or, CompareOp::Lt, CompareOp::Gt)
                 } else {
                     (LogicalOp::And, CompareOp::Gte, CompareOp::Lte)
                 };
-                let lower = eval_compare_values(lower_op, &value, &low.evaluate(context)?)?;
+                let lower = eval_compare_values(lower_op, &value, &low.evaluate(context, syntax)?)?;
                 let result = logical.eval(lower, || {
-                    eval_compare_values(upper_op, &value, &high.evaluate(context)?)
+                    eval_compare_values(upper_op, &value, &high.evaluate(context, syntax)?)
                 })?;
                 Ok(match result {
                     Some(value) => Value::Boolean(value),
@@ -223,7 +217,7 @@ impl ExprNode {
                     return Ok(Value::Boolean(false));
                 }
 
-                let Value::String(subject) = expr.evaluate(context)? else {
+                let Value::String(subject) = expr.evaluate(context, syntax)? else {
                     return Ok(Value::Boolean(false));
                 };
 
@@ -238,13 +232,18 @@ impl ExprNode {
         }
     }
 
-    fn evaluate_bool(&self, context: &dyn EvaluationContext) -> Result<Option<bool>, EvaluationError> {
-        Ok(match self.evaluate(context)? {
+    fn evaluate_bool(
+        &self,
+        context: &dyn EvaluationContext,
+        syntax: OperandSyntax,
+    ) -> Result<Option<bool>, EvaluationError> {
+        Ok(match self.evaluate(context, syntax)? {
             Value::Null => None,
             Value::Boolean(value) => Some(value),
             Value::Long(number) => Some(number != 0),
             Value::Double(number) => Some(number != 0.0),
-            Value::String(string) => Some(string.eq_ignore_ascii_case("true")),
+            // Java's boolean cast only accepts an actual Boolean property value.
+            Value::String(string) => Some(syntax == OperandSyntax::Legacy && string.eq_ignore_ascii_case("true")),
         })
     }
 }
@@ -305,6 +304,47 @@ enum StringMatchOp {
     Contains,
     StartsWith,
     EndsWith,
+}
+
+fn grouped_equality(left: &Value, right: &Value) -> Result<Option<bool>, EvaluationError> {
+    // ComparisonExpression.createEqual tests the left operand first when exactly
+    // one side is null. Two null results compare equal.
+    let equal = match (left, right) {
+        (Value::Null, Value::Null) => true,
+        (Value::Null, _) => return Ok(None),
+        (_, Value::Null) => false,
+        (Value::String(text), Value::Boolean(value)) => text.eq_ignore_ascii_case("true") == *value,
+        // The Java 5.5 comparator accepts string-to-boolean conversion only with
+        // the string on the left. The reverse order fails during evaluation.
+        (Value::Boolean(_), Value::String(_)) => {
+            return Err(EvaluationError::InvalidOperation(CheetahString::from_static_str(
+                "cannot compare a boolean left operand with a string right operand",
+            )))
+        }
+        (Value::String(text), Value::Long(value)) | (Value::Long(value), Value::String(text)) => {
+            // Java narrows the unsigned decimal literal to Integer before applying unary minus.
+            let parsed = if value.unsigned_abs() <= i32::MAX as u64 {
+                text.parse::<i32>().map(i64::from)
+            } else {
+                text.parse::<i64>()
+            };
+            parsed.map_err(|_| {
+                EvaluationError::InvalidOperation(CheetahString::from_static_str("invalid integer comparison operand"))
+            })? == *value
+        }
+        (Value::String(text), Value::Double(value)) | (Value::Double(value), Value::String(text)) => {
+            let text = text.trim_matches(|c: char| c <= ' ');
+            let text = text.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(text);
+            let parsed = text.parse::<f64>().map_err(|_| {
+                EvaluationError::InvalidOperation(CheetahString::from_static_str(
+                    "invalid floating-point comparison operand",
+                ))
+            })?;
+            parsed.total_cmp(value) == Ordering::Equal
+        }
+        _ => return eval_compare_values(CompareOp::Eq, left, right),
+    };
+    Ok(Some(equal))
 }
 
 fn eval_compare_values(op: CompareOp, left: &Value, right: &Value) -> Result<Option<bool>, EvaluationError> {
@@ -448,6 +488,25 @@ enum Token {
 }
 
 impl Token {
+    fn is_predicate_suffix(&self) -> bool {
+        matches!(
+            self,
+            Self::Eq
+                | Self::Ne
+                | Self::Lt
+                | Self::Lte
+                | Self::Gt
+                | Self::Gte
+                | Self::Is
+                | Self::Not
+                | Self::In
+                | Self::Between
+                | Self::Contains
+                | Self::StartsWith
+                | Self::EndsWith
+        )
+    }
+
     fn matches_kind(&self, expected: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(expected)
     }
@@ -722,6 +781,12 @@ struct ParsedOperand {
     grouped: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperandSyntax {
+    Legacy,
+    Grouped,
+}
+
 impl ParsedOperand {
     fn unsupported(&self) -> FilterCompileError {
         compile_error::semantic_error(FilterCompileErrorKind::UnsupportedOperand, self.position)
@@ -758,9 +823,8 @@ struct Parser {
     tokens: Vec<SpannedToken>,
     cursor: usize,
     nesting: usize,
+    syntax: OperandSyntax,
     uses_grouped_operand: bool,
-    grouped_operand_error: Option<FilterCompileError>,
-    legacy_bounds_error: Option<FilterCompileError>,
 }
 
 impl Parser {
@@ -788,30 +852,55 @@ impl Parser {
             tokens,
             cursor: 0,
             nesting: 0,
+            syntax: OperandSyntax::Legacy,
             uses_grouped_operand: false,
-            grouped_operand_error: None,
-            legacy_bounds_error: None,
         })
     }
 
-    // An outer operator can turn a previously parsed predicate into an operand.
-    // Defer its type error until we know whether the selector used this syntax.
-    fn check_if_grouped(&mut self, result: Result<(), FilterCompileError>) {
-        if self.grouped_operand_error.is_none() {
-            self.grouped_operand_error = result.err();
+    fn parse_selector(&mut self) -> Result<ExprNode, FilterCompileError> {
+        let legacy_error = match self.parse_complete_expression() {
+            Ok(expr) => return Ok(expr),
+            Err(error) => error,
+        };
+        if !self.uses_grouped_operand && !self.tokens.iter().any(|token| token.token == Token::LParen) {
+            return Err(legacy_error);
+        }
+
+        // Reuse the tokens. A group used as an operand selects Java precedence and
+        // comparison semantics for the expression, including earlier subexpressions.
+        let legacy_saw_operand_group = self.uses_grouped_operand;
+        self.cursor = 0;
+        self.syntax = OperandSyntax::Grouped;
+        self.uses_grouped_operand = false;
+        let result = self.parse_complete_expression();
+        if legacy_saw_operand_group || self.uses_grouped_operand {
+            result
+        } else {
+            Err(legacy_error)
         }
     }
 
-    fn check_boolean(&mut self, expr: &ExprNode, position: usize) {
-        if matches!(
-            expr,
-            ExprNode::NegatedNumber(_) | ExprNode::Literal(Value::Long(_) | Value::Double(_) | Value::String(_))
-        ) {
-            self.check_if_grouped(Err(compile_error::semantic_error(
+    fn parse_complete_expression(&mut self) -> Result<ExprNode, FilterCompileError> {
+        let position = self.position();
+        let root = self.parse_expression()?;
+        self.expect_end()?;
+        self.check_boolean(&root, position)?;
+        Ok(root)
+    }
+
+    fn check_boolean(&self, expr: &ExprNode, position: usize) -> Result<(), FilterCompileError> {
+        if self.syntax == OperandSyntax::Grouped
+            && matches!(
+                expr,
+                ExprNode::NegatedNumber(_) | ExprNode::Literal(Value::Long(_) | Value::Double(_) | Value::String(_))
+            )
+        {
+            return Err(compile_error::semantic_error(
                 FilterCompileErrorKind::UnsupportedOperand,
                 position,
-            )));
+            ));
         }
+        Ok(())
     }
 
     fn nested<T>(
@@ -835,10 +924,10 @@ impl Parser {
         let left_position = self.position();
         let mut expr = self.parse_and()?;
         while self.consume(Token::Or) {
-            self.check_boolean(&expr, left_position);
+            self.check_boolean(&expr, left_position)?;
             let right_position = self.position();
             let right = self.parse_and()?;
-            self.check_boolean(&right, right_position);
+            self.check_boolean(&right, right_position)?;
             expr = ExprNode::Logical {
                 op: LogicalOp::Or,
                 left: Box::new(expr),
@@ -852,10 +941,10 @@ impl Parser {
         let left_position = self.position();
         let mut expr = self.parse_not()?;
         while self.consume(Token::And) {
-            self.check_boolean(&expr, left_position);
+            self.check_boolean(&expr, left_position)?;
             let right_position = self.position();
             let right = self.parse_not()?;
-            self.check_boolean(&right, right_position);
+            self.check_boolean(&right, right_position)?;
             expr = ExprNode::Logical {
                 op: LogicalOp::And,
                 left: Box::new(expr),
@@ -866,10 +955,8 @@ impl Parser {
     }
 
     fn parse_not(&mut self) -> Result<ExprNode, FilterCompileError> {
-        if self.consume(Token::Not) {
-            let position = self.position();
+        if self.syntax == OperandSyntax::Legacy && self.consume(Token::Not) {
             let expression = self.nested(Self::parse_not)?;
-            self.check_boolean(&expression, position);
             return Ok(ExprNode::Not(Box::new(expression)));
         }
 
@@ -877,14 +964,18 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Result<ExprNode, FilterCompileError> {
-        let starts_with_paren = self.peek().token == Token::LParen;
+        if self.syntax == OperandSyntax::Legacy && self.consume(Token::LParen) {
+            let expr = self.nested(Self::parse_expression)?;
+            self.expect(Token::RParen)?;
+            self.uses_grouped_operand |= self.peek().token.is_predicate_suffix();
+            return Ok(expr);
+        }
         let left = self.parse_value()?;
         let grouped = left.grouped;
         let suffix_start = self.cursor;
-        let expr = self.parse_predicate(left)?;
-        // Parentheses enclosing a complete predicate already belonged to the old grammar.
-        self.uses_grouped_operand |= grouped && (!starts_with_paren || self.cursor != suffix_start);
-        Ok(expr)
+        let expr = self.parse_predicate(left);
+        self.uses_grouped_operand |= grouped && self.cursor != suffix_start;
+        expr
     }
 
     fn parse_predicate(&mut self, left: ParsedOperand) -> Result<ExprNode, FilterCompileError> {
@@ -899,8 +990,8 @@ impl Parser {
 
         let negated_special = self.consume(Token::Not);
         if self.consume(Token::In) {
-            if !matches!(left.expr, ExprNode::Property(_)) {
-                self.check_if_grouped(Err(left.unsupported()));
+            if self.syntax == OperandSyntax::Grouped && !matches!(left.expr, ExprNode::Property(_)) {
+                return Err(left.unsupported());
             }
             return self.parse_in_list(left.expr, negated_special);
         }
@@ -923,13 +1014,15 @@ impl Parser {
         if let Some(op) = self.parse_compare_op() {
             let right = self.parse_value()?;
             self.uses_grouped_operand |= right.grouped;
-            let valid = match op {
-                CompareOp::Eq | CompareOp::Ne => left.check_equality(&right),
-                CompareOp::Lt | CompareOp::Lte | CompareOp::Gt | CompareOp::Gte => {
-                    left.check_ordering().and_then(|()| right.check_ordering())
+            if self.syntax == OperandSyntax::Grouped {
+                match op {
+                    CompareOp::Eq | CompareOp::Ne => left.check_equality(&right)?,
+                    CompareOp::Lt | CompareOp::Lte | CompareOp::Gt | CompareOp::Gte => {
+                        left.check_ordering()?;
+                        right.check_ordering()?;
+                    }
                 }
-            };
-            self.check_if_grouped(valid);
+            }
             return Ok(ExprNode::Compare {
                 op,
                 left: Box::new(left.expr),
@@ -942,9 +1035,24 @@ impl Parser {
 
     fn parse_value(&mut self) -> Result<ParsedOperand, FilterCompileError> {
         // Java treats unary plus as the identity on the following operand.
+        let has_unary_plus = self.peek().token == Token::Plus;
         while self.consume(Token::Plus) {}
         let SpannedToken { token, position } = self.next();
+        if self.syntax == OperandSyntax::Grouped && token == Token::Not {
+            let operand = self.nested(Self::parse_value)?;
+            self.check_boolean(&operand.expr, operand.position)?;
+            return Ok(ParsedOperand {
+                expr: ExprNode::Not(Box::new(operand.expr)),
+                position,
+                grouped: operand.grouped,
+            });
+        }
         if token == Token::LParen {
+            if self.syntax == OperandSyntax::Legacy {
+                self.uses_grouped_operand = true;
+                return Err(compile_error::parse_error(position));
+            }
+            self.uses_grouped_operand |= has_unary_plus;
             let expr = self.nested(Self::parse_expression)?;
             self.expect(Token::RParen)?;
             return Ok(ParsedOperand {
@@ -969,11 +1077,11 @@ impl Parser {
         let value = token
             .into_constant()
             .ok_or_else(|| compile_error::parse_error(position))?;
-        if !matches!(value, Value::String(_)) {
-            self.check_if_grouped(Err(compile_error::semantic_error(
+        if self.syntax == OperandSyntax::Grouped && !matches!(value, Value::String(_)) {
+            return Err(compile_error::semantic_error(
                 FilterCompileErrorKind::UnsupportedOperand,
                 position,
-            )));
+            ));
         }
         Ok(value)
     }
@@ -999,13 +1107,16 @@ impl Parser {
         let high_position = self.position();
         let high = self.parse_value()?;
         self.uses_grouped_operand |= low.grouped || high.grouped;
-        self.check_if_grouped(
-            left.check_ordering()
-                .and_then(|()| low.check_ordering())
-                .and_then(|()| high.check_ordering()),
-        );
+        if self.syntax == OperandSyntax::Grouped {
+            left.check_ordering()?;
+            low.check_ordering()?;
+            high.check_ordering()?;
+        }
 
-        if let (Some(low_value), Some(high_value)) = (low.expr.literal(), high.expr.literal()) {
+        // Java checks bound order only for BETWEEN with two constants.
+        let check_bounds = self.syntax == OperandSyntax::Legacy
+            || (!negated && matches!((&low.expr, &high.expr), (ExprNode::Literal(_), ExprNode::Literal(_))));
+        if let Some((low_value, high_value)) = low.expr.literal().zip(high.expr.literal()).filter(|_| check_bounds) {
             let error = if matches!(low_value, Value::Null) || matches!(high_value, Value::Null) {
                 Some(compile_error::semantic_error(
                     FilterCompileErrorKind::InvalidBetweenBounds,
@@ -1029,11 +1140,7 @@ impl Parser {
                 }
             };
             if let Some(error) = error {
-                // Java checks bound order only for BETWEEN with two constants.
-                if !negated && matches!((&low.expr, &high.expr), (ExprNode::Literal(_), ExprNode::Literal(_))) {
-                    return Err(error);
-                }
-                self.legacy_bounds_error.get_or_insert(error);
+                return Err(error);
             }
         }
 
@@ -1434,6 +1541,67 @@ mod tests {
                 "{selector}"
             );
             assert_eq!(error.position(), selector.find('('), "{selector}");
+        }
+    }
+
+    #[test]
+    fn grouped_selectors_bind_prefix_not_before_the_predicate() {
+        let properties = [("amount", "2")];
+        for (selector, expected) in [
+            ("NOT (amount) = 3", false),
+            ("NOT amount = (3)", false),
+            ("NOT ((amount) = 3)", true),
+            ("(amount) NOT IN ('3')", true),
+            ("NOT NOT (amount) = FALSE", true),
+            ("NOT amount = 3", true),
+        ] {
+            assert_eq!(
+                evaluate(selector, &properties).unwrap(),
+                Value::Boolean(expected),
+                "{selector}"
+            );
+        }
+        assert_eq!(evaluate("(missing) = NOT (amount)", &properties).unwrap(), Value::Null);
+        assert_eq!(
+            compile_error("NOT (amount) IN ('3')").kind(),
+            rocketmq_error::FilterCompileErrorKind::UnsupportedOperand
+        );
+    }
+
+    #[test]
+    fn grouped_equality_distinguishes_left_right_and_two_null_results() {
+        let properties = [("amount", "2")];
+        for (selector, expected) in [
+            ("(amount = 2) <> (missing = 1)", Value::Boolean(true)),
+            ("(missing = 2) = (missing = 1)", Value::Boolean(true)),
+            ("(missing = 1) <> (amount = 2)", Value::Null),
+            ("(missing = 2) <> (missing = 1)", Value::Boolean(false)),
+            ("(amount) = (missing)", Value::Boolean(false)),
+            ("(missing) = (2)", Value::Null),
+            ("amount <> missing", Value::Null),
+        ] {
+            assert_eq!(evaluate(selector, &properties).unwrap(), expected, "{selector}");
+        }
+    }
+
+    #[test]
+    fn grouped_equality_converts_property_values_in_operand_order() {
+        let properties = [("text", "true"), ("other", "abc"), ("number", "2")];
+        for (selector, expected) in [
+            ("NOT (text) = TRUE", true),
+            ("(text) = (TRUE)", true),
+            ("(other) = (FALSE)", true),
+            ("(number) <> (2)", false),
+            ("(2.0) = (number)", true),
+        ] {
+            assert_eq!(
+                evaluate(selector, &properties).unwrap(),
+                Value::Boolean(expected),
+                "{selector}"
+            );
+        }
+        for selector in ["(TRUE) = (text)", "(other) = (2)", "(2.5) = (other)"] {
+            assert!(evaluate(selector, &properties).is_err(), "{selector}");
         }
     }
 
