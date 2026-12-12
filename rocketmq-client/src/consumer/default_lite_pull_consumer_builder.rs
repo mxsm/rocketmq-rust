@@ -273,7 +273,10 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the maximum number of messages cached per queue (default: 1000).
+    /// Sets the per-queue cached message count above which LitePull delays a pull.
+    ///
+    /// The default is 1,000 messages. This check delays the next pull only when
+    /// the cached count exceeds the threshold. A batch can take the count above it.
     pub fn pull_threshold_for_queue(mut self, threshold: i64) -> Self {
         self.pull_threshold_for_queue = threshold;
         self

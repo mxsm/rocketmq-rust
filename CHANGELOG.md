@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Clarify that `DefaultLitePullConsumerBuilder::pull_threshold_for_queue` is the per-queue cached message count above which LitePull delays a pull, not a hard maximum, since a batch can take the count above the default of 1,000 ([#14178](https://github.com/mxsm/rocketmq-rust/issues/14178)).
 - **docs(store-local):** Document that `MappedBuffer::read_copy` returns an owned `Bytes` copy independent of later writes and returns `None` when `range` is reversed or out of bounds ([#14172](https://github.com/mxsm/rocketmq-rust/issues/14172)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 
