@@ -59,6 +59,37 @@ impl CleanExpiredCQSubCommand {
             self.dry_run,
         )
     }
+
+    pub(in crate::commands) fn try_local_preview(&self) -> CanonicalResult<bool> {
+        let request = self.request()?;
+        let Some(report) = request.local_preview() else {
+            return Ok(false);
+        };
+        Self::print_result(&request, &report)?;
+        Ok(true)
+    }
+
+    fn print_result(
+        request: &CleanExpiredConsumeQueueRequest,
+        report: &CleanExpiredConsumeQueueReport,
+    ) -> CanonicalResult<()> {
+        print_scan_summary(
+            report,
+            request.cluster_name().map(|value| value.as_str()),
+            request.topic().map(|value| value.as_str()),
+        );
+        if request.topic().is_some() {
+            println!("The topic selects brokers. Cleanup covers each entire broker.");
+        }
+        print_cleanup_results(report);
+        print_cleanup_report(report);
+
+        if !report.failures.is_empty() {
+            return Err(crate::errors::broker_response_failed("CLEAN_EXPIRED_CONSUME_QUEUE", -1));
+        }
+
+        Ok(())
+    }
 }
 
 impl CommandExecute for CleanExpiredCQSubCommand {
@@ -74,22 +105,7 @@ impl CommandExecute for CleanExpiredCQSubCommand {
             client_runtime.clone(),
         )
         .await?;
-        print_scan_summary(
-            &report,
-            request.cluster_name().map(|value| value.as_str()),
-            request.topic().map(|value| value.as_str()),
-        );
-        if request.topic().is_some() {
-            println!("The topic selects brokers. Cleanup covers each entire broker.");
-        }
-        print_cleanup_results(&report);
-        print_cleanup_report(&report);
-
-        if !report.failures.is_empty() {
-            return Err(crate::errors::broker_response_failed("CLEAN_EXPIRED_CONSUME_QUEUE", -1));
-        }
-
-        Ok(())
+        Self::print_result(&request, &report)
     }
 }
 

@@ -101,11 +101,21 @@ impl UpdateTopicListSubCommand {
         }
     }
 
-    async fn execute_with<F>(&self, submit: impl FnOnce(UpdateTopicListRequest) -> F) -> CanonicalResult<()>
-    where
-        F: Future<Output = CanonicalResult<UpdateTopicListResult>>,
-    {
-        if !self.file.is_file() {
+    pub(in crate::commands) fn is_dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    pub(in crate::commands) async fn preview(&self) -> CanonicalResult<()> {
+        Self::validate_preview(&self.read_request().await?)?;
+        println!("Validated locally. Cluster not checked.");
+        Ok(())
+    }
+
+    async fn read_request(&self) -> CanonicalResult<UpdateTopicListRequest> {
+        if !tokio::fs::metadata(&self.file)
+            .await
+            .is_ok_and(|metadata| metadata.is_file())
+        {
             return Err(crate::errors::argument_invalid(
                 "the file path doesn't point to a valid file",
             ));
@@ -127,13 +137,17 @@ impl UpdateTopicListSubCommand {
                 return Err(crate::errors::argument_invalid("the file isn't in json or yaml format"));
             };
 
-        let request = self.request(topic_configs)?;
-        if self.dry_run {
-            Self::validate_preview(&request)?;
-            println!("Validated locally. Cluster not checked.");
-            return Ok(());
-        }
+        self.request(topic_configs)
+    }
 
+    async fn execute_with<F>(&self, submit: impl FnOnce(UpdateTopicListRequest) -> F) -> CanonicalResult<()>
+    where
+        F: Future<Output = CanonicalResult<UpdateTopicListResult>>,
+    {
+        if self.is_dry_run() {
+            return self.preview().await;
+        }
+        let request = self.read_request().await?;
         let result = submit(request).await?;
         Self::print_result(&result);
         Ok(())
