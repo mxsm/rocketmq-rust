@@ -21,7 +21,7 @@ use super::TraceType;
 pub fn encode_records(records: &[TraceRecord]) -> CheetahString {
     let mut output = String::new();
     for record in records {
-        output.push_str(&record.trace_type.to_string());
+        output.push_str(record.trace_type.wire_name());
         for field in &record.fields {
             output.push(TraceConstants::CONTENT_SPLITOR);
             output.push_str(field);
