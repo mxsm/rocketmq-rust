@@ -95,8 +95,8 @@ fn owned_runtime_entrypoints_use_runtime_owner() {
             "rocketmq-admin-tui runtime shutdown report is unhealthy",
         ),
         (
-            "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/main.rs",
-            "RuntimeOwner::plan(admin_cli_runtime_config())",
+            "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/rocketmq_cli/process.rs",
+            "RuntimeOwner::plan(config)",
             "rocketmq-admin-cli runtime shutdown report is unhealthy",
         ),
     ];
@@ -113,6 +113,15 @@ fn owned_runtime_entrypoints_use_runtime_owner() {
             "{entrypoint} must keep the runtime shutdown health warning"
         );
     }
+
+    // The CLI dispatches synchronous commands before creating a runtime.
+    let admin_cli = "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/main.rs";
+    let source = fs::read_to_string(workspace_root.join(admin_cli))
+        .unwrap_or_else(|error| panic!("failed to read {admin_cli}: {error}"));
+    assert!(
+        source.contains("cli.run(admin_cli_runtime_config())"),
+        "{admin_cli} must pass its runtime configuration to the CLI dispatcher"
+    );
 }
 
 #[test]
