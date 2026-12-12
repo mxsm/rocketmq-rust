@@ -73,7 +73,26 @@ pub fn string_to_file(str_content: &str, file_name: impl AsRef<Path>) -> Runtime
         .map_err(metadata_io_error)
 }
 
-/// Creates the metadata io error value.
+/// Wraps `error` as an internal metadata persistence failure.
+///
+/// The returned error has kind [`RuntimeErrorKind::Internal`](crate::RuntimeErrorKind::Internal)
+/// and operation [`RuntimeOperation::PersistMetadata`].
+/// The supplied error is retained as its source.
+///
+/// # Examples
+///
+/// ```
+/// use std::error::Error;
+/// use std::io;
+/// use rocketmq_runtime::common::file_utils::metadata_io_error;
+/// use rocketmq_runtime::{RuntimeErrorKind, RuntimeOperation};
+///
+/// let error = metadata_io_error(io::Error::from(io::ErrorKind::WriteZero));
+/// assert_eq!(error.kind(), RuntimeErrorKind::Internal);
+/// assert_eq!(error.operation(), RuntimeOperation::PersistMetadata);
+/// let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+/// assert_eq!(source.kind(), io::ErrorKind::WriteZero);
+/// ```
 pub fn metadata_io_error(error: impl std::error::Error + Send + Sync + 'static) -> RuntimeError {
     RuntimeError::internal(RuntimeOperation::PersistMetadata, error)
 }
