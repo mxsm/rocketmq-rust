@@ -19,6 +19,7 @@ use rocketmq_model::topic::TopicConfig;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
 use crate::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMappingDetail;
 use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use crate::protocol::DataVersion;
@@ -170,6 +171,17 @@ impl<T> From<TopicConfigAndMappingWire<T>> for BrokerTopicConfigAndMapping<T> {
                 data_version: wire.data_version,
             },
         }
+    }
+}
+
+impl TopicConfigAndMappingSerializeWrapper {
+    /// Decodes a broker topic snapshot with possibly unquoted queue IDs in Java static topic mappings.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the body cannot be read as a topic and mapping snapshot.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
     }
 }
 
@@ -336,6 +348,30 @@ mod tests {
             assert!(current.is_none(), "missing {missing} must still fail");
             assert!(reference.is_none(), "missing {missing} failed before as well");
         }
+    }
+
+    #[test]
+    fn decode_java_static_topic_keys_in_broker_and_admin_responses() {
+        use crate::protocol::body::topic_info_wrapper::TopicConfigSerializeWrapper as TopicPage;
+
+        let body = br#"{
+            "dataVersion":{"counter":1,"stateVersion":0,"timestamp":1234},
+            "mappingDataVersion":{"counter":2,"stateVersion":0,"timestamp":1234},
+            "topicConfigTable":{"orders":{"topicName":"orders","readQueueNums":4,"writeQueueNums":4,
+                "perm":6,"topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,"attributes":{}}},
+            "topicQueueMappingDetailMap":{"orders":{"topic":"orders","totalQueues":4,"epoch":7,"dirty":false,
+                "currIdMap":{3:1},"hostedQueues":{3:[]}}},
+            "topicQueueMappingInfoMap":{}
+        }"#;
+
+        let snapshot = TopicConfigAndMappingSerializeWrapper::decode(body).unwrap();
+        let detail = &snapshot.topic_queue_mapping_detail_map()["orders"];
+        assert_eq!(detail.topic_queue_mapping_info.curr_id_map.as_ref().unwrap()[&3], 1);
+        assert!(detail.hosted_queues.as_ref().unwrap().contains_key(&3));
+
+        let page = TopicPage::decode(body).unwrap();
+        assert_eq!(page.topic_config_table().unwrap()["orders"].read_queue_nums, 4);
+        assert_eq!(page.data_version().unwrap().counter(), 1);
     }
 
     #[test]
