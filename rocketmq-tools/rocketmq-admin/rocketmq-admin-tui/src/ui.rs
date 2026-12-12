@@ -80,6 +80,11 @@ pub(crate) enum HitTarget {
     Result,
     /// Absolute row of a tabular result.
     ResultRow(usize),
+    /// Bars select a row but never open it, even on repeated clicks.
+    QueueBar {
+        execution_id: u64,
+        row: usize,
+    },
     /// Inside an open overlay.
     Overlay,
     /// Outside an open overlay.
@@ -93,13 +98,15 @@ pub(crate) enum HitTarget {
 #[derive(Debug, Default)]
 pub(crate) struct ViewCache {
     color_depth: ColorDepth,
+    terminal_area: Option<Rect>,
     hits: Vec<(Rect, HitTarget)>,
     hover: Option<Position>,
     tree_top: usize,
     args_top: usize,
     pub(crate) tree_rows: usize,
-    /// Data row capacity of the last visible result, excluding borders and the grid header.
+    /// Data rows available below the optional chart and table header.
     pub(crate) result_rows: usize,
+    pub(crate) chart_available: bool,
     /// Largest scroll offset the open overlay can use.
     pub(crate) overlay_max_scroll: usize,
     pub(crate) overlay_rows: usize,
@@ -131,7 +138,35 @@ impl ViewCache {
     /// A resize can be followed by input before the next frame is drawn.
     pub(crate) fn invalidate_layout(&mut self) {
         self.hits.clear();
+        self.terminal_area = None;
         self.result_rows = 0;
+        self.chart_available = false;
+    }
+
+    /// Discard mouse coordinates on a mode change, but keep paging accurate if
+    /// another key arrives before the next draw. A resize invalidates the area too.
+    pub(crate) fn reflow_result(&mut self, state: &mut AppState) {
+        self.hits.clear();
+        if let Some(area) = self.terminal_area {
+            let panes = frames(area, state);
+            self.layout_result(state, &panes);
+        }
+    }
+
+    fn layout_result(&mut self, state: &mut AppState, panes: &Frames) -> Option<result::ResultLayout> {
+        self.result_rows = 0;
+        self.chart_available = false;
+        let area = panes.result?;
+        let running = state.execution.phase() == ExecutionPhase::Running;
+        let wide = panes.sidebar.is_some() || state.result_zoom;
+        let result = state.result_mut().filter(|_| !running);
+        let layout = result::ResultLayout::for_result(area, result.as_deref(), wide);
+        self.chart_available = layout.chart_available;
+        if let Some(result) = result {
+            self.result_rows = usize::from(layout.body.height);
+            result.sync(layout.body.width, self.result_rows);
+        }
+        Some(layout)
     }
 
     fn register(&mut self, area: Rect, target: HitTarget) {
@@ -300,17 +335,9 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
         return;
     }
 
+    view.terminal_area = Some(area);
     let frames = frames(area, state);
-    let result_layout = frames.result.map(|area| {
-        let running = state.execution.phase() == ExecutionPhase::Running;
-        let result = state.result_mut().filter(|_| !running);
-        let layout = result::ResultLayout::new(area, result.as_ref().is_some_and(|r| r.grid().is_some()));
-        if let Some(result) = result {
-            view.result_rows = usize::from(layout.body.height);
-            result.sync(layout.body.width, view.result_rows);
-        }
-        layout
-    });
+    let result_layout = view.layout_result(state, &frames);
 
     let ctx = Ctx::new(state, view.hover);
     header::paint(frame, &ctx, frames.header, view);
@@ -323,7 +350,7 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     if let Some(layout) = result_layout {
         result::paint(frame, &ctx, layout, view);
     }
-    footer::paint(frame, &ctx, frames.footer);
+    footer::paint(frame, &ctx, frames.footer, view.chart_available);
 
     paint_comet(frame, &ctx, &frames);
     paint_intro(frame, &ctx, &frames);

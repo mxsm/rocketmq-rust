@@ -17,10 +17,13 @@
 //! A result is measured once when it arrives: column widths, numeric columns, and
 //! line breaks are cached so a frame only touches the rows that are on screen.
 
+mod queue_lag;
+
+pub(crate) use queue_lag::QueueSnapshot;
+
 use crate::text::display_width;
 use crate::text::wrap;
 use crate::view_model::CommandResultViewModel;
-use crate::view_model::QueueMetrics;
 
 const MIN_COLUMN_WIDTH: usize = 3;
 const MAX_COLUMN_WIDTH: usize = 48;
@@ -71,13 +74,6 @@ pub struct ColumnWindow {
     pub hidden_right: bool,
 }
 
-/// Queue IDs are local to a topic and broker. Keep the source execution with the whole set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QueueSnapshot {
-    pub(crate) execution_id: u64,
-    pub(crate) metrics: Box<QueueMetrics>,
-}
-
 /// Tabular result with cached column measurements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grid {
@@ -85,7 +81,7 @@ pub struct Grid {
     rows: Vec<Vec<String>>,
     widths: Vec<u16>,
     numeric: Vec<bool>,
-    pub(crate) queue_snapshot: Option<QueueSnapshot>,
+    pub(crate) queue_snapshot: Option<Box<QueueSnapshot>>,
 }
 
 impl Grid {
@@ -260,7 +256,7 @@ impl ResultView {
                     .queue_metrics
                     .zip(consumer_execution)
                     .filter(|(metrics, _)| metrics.matches_rows(grid.row_count()))
-                    .map(|(metrics, execution_id)| QueueSnapshot { execution_id, metrics });
+                    .map(|(metrics, execution_id)| Box::new(QueueSnapshot::new(execution_id, *metrics)));
                 ResultBody::Grid(grid)
             }
             CommandResultViewModel::Table(table) => ResultBody::Lines(
@@ -343,6 +339,28 @@ impl ResultView {
             ResultBody::Grid(grid) => Some(grid),
             ResultBody::Lines(_) => None,
         }
+    }
+
+    pub(crate) fn queue_chart(&self) -> Option<&QueueSnapshot> {
+        self.grid()?
+            .queue_snapshot
+            .as_deref()
+            .filter(|snapshot| !snapshot.metrics.rows.is_empty())
+    }
+
+    /// The view preference belongs to this result, independent of the selected command.
+    pub(crate) fn toggle_queue_chart(&mut self) -> bool {
+        if let ResultBody::Grid(grid) = &mut self.body {
+            if let Some(snapshot) = grid
+                .queue_snapshot
+                .as_mut()
+                .filter(|snapshot| !snapshot.metrics.rows.is_empty())
+            {
+                snapshot.table_only = !snapshot.table_only;
+                return true;
+            }
+        }
+        false
     }
 
     pub fn top(&self) -> usize {

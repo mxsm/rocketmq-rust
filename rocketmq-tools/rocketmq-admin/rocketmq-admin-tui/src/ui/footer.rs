@@ -30,7 +30,7 @@ use crate::text::display_width;
 
 type Hint = (&'static str, &'static str);
 
-pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect) {
+pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, chart_available: bool) {
     if area.is_empty() {
         return;
     }
@@ -56,7 +56,13 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect) {
     }
 
     // Hints are listed by importance; whatever does not fit is dropped from the end.
-    for (key, action) in hints(state) {
+    let mut keys = hints(state);
+    if chart_available && state.focus == FocusArea::Result && state.overlay() == Overlay::None {
+        if let Some(snapshot) = state.result().and_then(|result| result.queue_chart()) {
+            keys.insert(1, ("v", if snapshot.table_only { "queue lag" } else { "table" }));
+        }
+    }
+    for (key, action) in keys {
         let gap = if area.width >= super::SPLIT_MIN_WIDTH { 2 } else { 1 };
         let width = (display_width(key) + display_width(action) + 3) as u16;
         if x.saturating_add(width) > limit {
