@@ -73,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **refactor(namesrv):** Rename the private `RegistrationOutcome` to `BrokerRegistrationApplyResult`; variants and registration behavior are unchanged ([#13949](https://github.com/mxsm/rocketmq-rust/issues/13949)).
 - **docs(filter):** Replace the placeholder `Expression::evaluate` example with a runnable example that checks the typed result ([#13980](https://github.com/mxsm/rocketmq-rust/issues/13980)).
 - **docs(protocol):** Clarify that `ProducerInfo::remote_ip` returns producer address text, including socket endpoints, `embedded`, and `session:` labels ([#14095](https://github.com/mxsm/rocketmq-rust/issues/14095)).
+- **deps:** Update `@testing-library/user-event` from 14.6.13 to 14.6.15 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14264](https://github.com/mxsm/rocketmq-rust/issues/14264)).
 
 ### Deprecated
 
