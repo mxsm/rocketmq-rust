@@ -123,6 +123,7 @@ impl ProductionProxyRestartClient {
         if restart_config.targets.is_empty() {
             return Err(ExecutionAgentError::Configuration);
         }
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut kube_config = Config::infer()
             .await
