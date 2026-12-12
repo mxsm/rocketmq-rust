@@ -255,6 +255,7 @@ impl BrokerOuterAPI {
     pub async fn update_name_server_address_list(&self, addrs: CheetahString) {
         let addr_vec = addrs
             .split_str(";")
+            .map(str::trim)
             .map(CheetahString::from_slice)
             .collect::<Vec<CheetahString>>();
         self.remoting_client.update_name_server_address_list(addr_vec).await
@@ -1848,6 +1849,27 @@ mod tests {
     use rocketmq_protocol::protocol::SerializeType;
 
     use super::*;
+
+    #[tokio::test]
+    async fn nameserver_address_list_trims_each_configured_endpoint() {
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("nameserver-address-list");
+        let api = BrokerOuterAPI::new(
+            Arc::new(TransportClientConfig::default()),
+            runtime.service_context("broker-outer-api"),
+            TransportTelemetry::noop(),
+        );
+        api.update_name_server_address_list(" localhost:9876 ; [::1]:9877 ;".into())
+            .await;
+        let mut addresses = api.remoting_client.get_name_server_address_list();
+        addresses.sort();
+        assert_eq!(
+            addresses,
+            vec![
+                CheetahString::from_static_str("[::1]:9877"),
+                CheetahString::from_static_str("localhost:9876")
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn late_ordinary_route_reply_preserves_the_newer_static_mapping() {
