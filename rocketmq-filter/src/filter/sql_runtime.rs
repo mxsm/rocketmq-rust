@@ -54,8 +54,20 @@ pub(crate) fn compile_expression(expr: &str) -> Result<Box<dyn Expression>, Filt
     }
 
     let mut parser = Parser::new(trimmed, position_offset)?;
-    let root = parser.parse_expression()?;
+    let parsed = parser.parse_expression();
+    if !parser.uses_grouped_operand {
+        if let Some(error) = parser.legacy_bounds_error {
+            return Err(error);
+        }
+    }
+    let root = parsed?;
     parser.expect_end()?;
+    if parser.uses_grouped_operand {
+        parser.check_boolean(&root, position_offset);
+        if let Some(error) = parser.grouped_operand_error {
+            return Err(error);
+        }
+    }
 
     Ok(Box::new(SqlExpression {
         source: trimmed.to_string(),
@@ -86,6 +98,8 @@ impl fmt::Display for SqlExpression {
 #[derive(Debug, Clone, PartialEq)]
 enum ExprNode {
     Literal(Value),
+    // Java represents unary minus as an expression, even when the numeric value is folded.
+    NegatedNumber(Value),
     Property(CheetahString),
     Now,
     Not(Box<ExprNode>),
@@ -125,14 +139,14 @@ enum ExprNode {
 impl ExprNode {
     fn literal(&self) -> Option<&Value> {
         match self {
-            Self::Literal(value) => Some(value),
+            Self::Literal(value) | Self::NegatedNumber(value) => Some(value),
             _ => None,
         }
     }
 
     fn evaluate(&self, context: &dyn EvaluationContext) -> Result<Value, EvaluationError> {
         match self {
-            ExprNode::Literal(value) => Ok(value.clone()),
+            ExprNode::Literal(value) | ExprNode::NegatedNumber(value) => Ok(value.clone()),
             ExprNode::Property(name) => Ok(context
                 .get_string(name.as_str())
                 .map(Value::String)
@@ -349,9 +363,19 @@ fn coerce_boolean_literal(value: &Value) -> Option<bool> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Number {
     Long(i64),
     Double(f64),
+}
+
+impl From<Number> for Value {
+    fn from(number: Number) -> Self {
+        match number {
+            Number::Long(value) => Self::Long(value),
+            Number::Double(value) => Self::Double(value),
+        }
+    }
 }
 
 impl Number {
@@ -397,8 +421,8 @@ enum Token {
     Plus,
     Ident(CheetahString),
     String(CheetahString),
-    Long(i64),
-    Double(f64),
+    Number(Number),
+    NegatedNumber(Number),
     Boolean(bool),
     Null,
     Now,
@@ -431,8 +455,7 @@ impl Token {
     fn into_constant(self) -> Option<Value> {
         match self {
             Self::String(value) => Some(Value::String(value)),
-            Self::Long(value) => Some(Value::Long(value)),
-            Self::Double(value) => Some(Value::Double(value)),
+            Self::Number(value) | Self::NegatedNumber(value) => Some(value.into()),
             Self::Boolean(value) => Some(Value::Boolean(value)),
             Self::Null => Some(Value::Null),
             _ => None,
@@ -443,6 +466,7 @@ impl Token {
         match self {
             Self::Ident(name) => Some(ExprNode::Property(name)),
             Self::Now => Some(ExprNode::Now),
+            Self::NegatedNumber(value) => Some(ExprNode::NegatedNumber(value.into())),
             token => token.into_constant().map(ExprNode::Literal),
         }
     }
@@ -526,7 +550,8 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'\'' => self.read_string(position)?,
-            b'0'..=b'9' | b'.' | b'-' => self.read_number(position)?,
+            b'0'..=b'9' | b'.' => Token::Number(self.read_number(position)?),
+            b'-' => Token::NegatedNumber(self.read_number(position)?),
             _ if is_ident_start(byte) => self.read_identifier(),
             _ => {
                 return Err(compile_error::lex_error(
@@ -564,7 +589,7 @@ impl<'a> Lexer<'a> {
         ))
     }
 
-    fn read_number(&mut self, position: usize) -> Result<Token, FilterCompileError> {
+    fn read_number(&mut self, position: usize) -> Result<Number, FilterCompileError> {
         let start = self.cursor;
         if self.bytes[self.cursor] == b'-' {
             self.cursor += 1;
@@ -617,14 +642,14 @@ impl<'a> Lexer<'a> {
                     position,
                 ));
             }
-            Ok(Token::Double(value))
+            Ok(Number::Double(value))
         } else {
             if matches!(self.peek_byte(0), Some(b'l' | b'L')) && !token.trim_start_matches('-').starts_with('0') {
                 self.cursor += 1;
             }
             token
                 .parse::<i64>()
-                .map(Token::Long)
+                .map(Number::Long)
                 .map_err(|_| compile_error::lex_error(FilterCompileErrorKind::InvalidNumber, position))
         }
     }
@@ -693,31 +718,39 @@ fn is_ident_part(byte: u8) -> bool {
 
 struct ParsedOperand {
     expr: ExprNode,
-    group_start: Option<usize>,
+    position: usize,
+    grouped: bool,
 }
 
 impl ParsedOperand {
-    // Grouping can introduce a predicate where the original grammar accepted only scalar tokens.
-    // Keep the existing coercion rules for unparenthesized operands.
-    fn check_group(self, accepts: impl FnOnce(&ExprNode) -> bool) -> Result<ExprNode, FilterCompileError> {
-        if let Some(position) = self.group_start {
-            if !accepts(&self.expr) {
-                return Err(compile_error::semantic_error(
-                    FilterCompileErrorKind::UnsupportedOperand,
-                    position,
-                ));
-            }
-        }
-        Ok(self.expr)
+    fn unsupported(&self) -> FilterCompileError {
+        compile_error::semantic_error(FilterCompileErrorKind::UnsupportedOperand, self.position)
     }
 
-    fn into_ordering_operand(self) -> Result<ExprNode, FilterCompileError> {
-        self.check_group(|expr| {
-            matches!(
-                expr,
-                ExprNode::Property(_) | ExprNode::Now | ExprNode::Literal(Value::Long(_) | Value::Double(_))
-            )
-        })
+    fn check_ordering(&self) -> Result<(), FilterCompileError> {
+        match self.expr {
+            ExprNode::Property(_)
+            | ExprNode::Now
+            | ExprNode::NegatedNumber(_)
+            | ExprNode::Literal(Value::Long(_) | Value::Double(_)) => Ok(()),
+            _ => Err(self.unsupported()),
+        }
+    }
+
+    fn check_equality(&self, right: &Self) -> Result<(), FilterCompileError> {
+        if matches!(self.expr, ExprNode::Literal(Value::Null)) {
+            return Err(self.unsupported());
+        }
+        // Java checks constant compatibility in operand order. Predicates and unary
+        // expressions can evaluate to the same values without being constants.
+        match (&self.expr, &right.expr) {
+            (_, ExprNode::Literal(Value::Null))
+            | (
+                ExprNode::Literal(Value::Boolean(_)),
+                ExprNode::Literal(Value::Long(_) | Value::Double(_) | Value::String(_)),
+            ) => Err(right.unsupported()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -725,6 +758,9 @@ struct Parser {
     tokens: Vec<SpannedToken>,
     cursor: usize,
     nesting: usize,
+    uses_grouped_operand: bool,
+    grouped_operand_error: Option<FilterCompileError>,
+    legacy_bounds_error: Option<FilterCompileError>,
 }
 
 impl Parser {
@@ -752,7 +788,30 @@ impl Parser {
             tokens,
             cursor: 0,
             nesting: 0,
+            uses_grouped_operand: false,
+            grouped_operand_error: None,
+            legacy_bounds_error: None,
         })
+    }
+
+    // An outer operator can turn a previously parsed predicate into an operand.
+    // Defer its type error until we know whether the selector used this syntax.
+    fn check_if_grouped(&mut self, result: Result<(), FilterCompileError>) {
+        if self.grouped_operand_error.is_none() {
+            self.grouped_operand_error = result.err();
+        }
+    }
+
+    fn check_boolean(&mut self, expr: &ExprNode, position: usize) {
+        if matches!(
+            expr,
+            ExprNode::NegatedNumber(_) | ExprNode::Literal(Value::Long(_) | Value::Double(_) | Value::String(_))
+        ) {
+            self.check_if_grouped(Err(compile_error::semantic_error(
+                FilterCompileErrorKind::UnsupportedOperand,
+                position,
+            )));
+        }
     }
 
     fn nested<T>(
@@ -773,9 +832,13 @@ impl Parser {
     }
 
     fn parse_or(&mut self) -> Result<ExprNode, FilterCompileError> {
+        let left_position = self.position();
         let mut expr = self.parse_and()?;
         while self.consume(Token::Or) {
+            self.check_boolean(&expr, left_position);
+            let right_position = self.position();
             let right = self.parse_and()?;
+            self.check_boolean(&right, right_position);
             expr = ExprNode::Logical {
                 op: LogicalOp::Or,
                 left: Box::new(expr),
@@ -786,9 +849,13 @@ impl Parser {
     }
 
     fn parse_and(&mut self) -> Result<ExprNode, FilterCompileError> {
+        let left_position = self.position();
         let mut expr = self.parse_not()?;
         while self.consume(Token::And) {
+            self.check_boolean(&expr, left_position);
+            let right_position = self.position();
             let right = self.parse_not()?;
+            self.check_boolean(&right, right_position);
             expr = ExprNode::Logical {
                 op: LogicalOp::And,
                 left: Box::new(expr),
@@ -800,7 +867,9 @@ impl Parser {
 
     fn parse_not(&mut self) -> Result<ExprNode, FilterCompileError> {
         if self.consume(Token::Not) {
+            let position = self.position();
             let expression = self.nested(Self::parse_not)?;
+            self.check_boolean(&expression, position);
             return Ok(ExprNode::Not(Box::new(expression)));
         }
 
@@ -808,7 +877,17 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Result<ExprNode, FilterCompileError> {
+        let starts_with_paren = self.peek().token == Token::LParen;
         let left = self.parse_value()?;
+        let grouped = left.grouped;
+        let suffix_start = self.cursor;
+        let expr = self.parse_predicate(left)?;
+        // Parentheses enclosing a complete predicate already belonged to the old grammar.
+        self.uses_grouped_operand |= grouped && (!starts_with_paren || self.cursor != suffix_start);
+        Ok(expr)
+    }
+
+    fn parse_predicate(&mut self, left: ParsedOperand) -> Result<ExprNode, FilterCompileError> {
         if self.consume(Token::Is) {
             let negated = self.consume(Token::Not);
             self.expect(Token::Null)?;
@@ -820,11 +899,13 @@ impl Parser {
 
         let negated_special = self.consume(Token::Not);
         if self.consume(Token::In) {
-            let left = left.check_group(|expr| matches!(expr, ExprNode::Property(_)))?;
-            return self.parse_in_list(left, negated_special);
+            if !matches!(left.expr, ExprNode::Property(_)) {
+                self.check_if_grouped(Err(left.unsupported()));
+            }
+            return self.parse_in_list(left.expr, negated_special);
         }
         if self.consume(Token::Between) {
-            return self.parse_between(left.into_ordering_operand()?, negated_special);
+            return self.parse_between(left, negated_special);
         }
         if self.consume(Token::Contains) {
             return self.parse_string_match(left.expr, StringMatchOp::Contains, negated_special);
@@ -841,16 +922,18 @@ impl Parser {
 
         if let Some(op) = self.parse_compare_op() {
             let right = self.parse_value()?;
-            let (left, right) = match op {
-                CompareOp::Eq | CompareOp::Ne => (left.expr, right.expr),
+            self.uses_grouped_operand |= right.grouped;
+            let valid = match op {
+                CompareOp::Eq | CompareOp::Ne => left.check_equality(&right),
                 CompareOp::Lt | CompareOp::Lte | CompareOp::Gt | CompareOp::Gte => {
-                    (left.into_ordering_operand()?, right.into_ordering_operand()?)
+                    left.check_ordering().and_then(|()| right.check_ordering())
                 }
             };
+            self.check_if_grouped(valid);
             return Ok(ExprNode::Compare {
                 op,
-                left: Box::new(left),
-                right: Box::new(right),
+                left: Box::new(left.expr),
+                right: Box::new(right.expr),
             });
         }
 
@@ -866,7 +949,8 @@ impl Parser {
             self.expect(Token::RParen)?;
             return Ok(ParsedOperand {
                 expr,
-                group_start: Some(position),
+                position,
+                grouped: true,
             });
         }
 
@@ -875,15 +959,23 @@ impl Parser {
             .ok_or_else(|| compile_error::parse_error(position))?;
         Ok(ParsedOperand {
             expr,
-            group_start: None,
+            position,
+            grouped: false,
         })
     }
 
     fn parse_constant_value(&mut self) -> Result<Value, FilterCompileError> {
         let SpannedToken { token, position } = self.next();
-        token
+        let value = token
             .into_constant()
-            .ok_or_else(|| compile_error::parse_error(position))
+            .ok_or_else(|| compile_error::parse_error(position))?;
+        if !matches!(value, Value::String(_)) {
+            self.check_if_grouped(Err(compile_error::semantic_error(
+                FilterCompileErrorKind::UnsupportedOperand,
+                position,
+            )));
+        }
+        Ok(value)
     }
 
     fn parse_in_list(&mut self, left: ExprNode, negated: bool) -> Result<ExprNode, FilterCompileError> {
@@ -900,45 +992,55 @@ impl Parser {
         })
     }
 
-    fn parse_between(&mut self, left: ExprNode, negated: bool) -> Result<ExprNode, FilterCompileError> {
+    fn parse_between(&mut self, left: ParsedOperand, negated: bool) -> Result<ExprNode, FilterCompileError> {
         let low_position = self.position();
-        let low = self.parse_value()?.into_ordering_operand()?;
+        let low = self.parse_value()?;
         self.expect(Token::And)?;
         let high_position = self.position();
-        let high = self.parse_value()?.into_ordering_operand()?;
+        let high = self.parse_value()?;
+        self.uses_grouped_operand |= low.grouped || high.grouped;
+        self.check_if_grouped(
+            left.check_ordering()
+                .and_then(|()| low.check_ordering())
+                .and_then(|()| high.check_ordering()),
+        );
 
-        if let (Some(low), Some(high)) = (low.literal(), high.literal()) {
-            if matches!(low, Value::Null) || matches!(high, Value::Null) {
-                return Err(compile_error::semantic_error(
+        if let (Some(low_value), Some(high_value)) = (low.expr.literal(), high.expr.literal()) {
+            let error = if matches!(low_value, Value::Null) || matches!(high_value, Value::Null) {
+                Some(compile_error::semantic_error(
                     FilterCompileErrorKind::InvalidBetweenBounds,
-                    if matches!(low, Value::Null) {
+                    if matches!(low_value, Value::Null) {
                         low_position
                     } else {
                         high_position
                     },
-                ));
-            }
-            match eval_compare_values(CompareOp::Lte, low, high) {
-                Ok(Some(false)) => {
-                    return Err(compile_error::semantic_error(
+                ))
+            } else {
+                match eval_compare_values(CompareOp::Lte, low_value, high_value) {
+                    Ok(Some(false)) => Some(compile_error::semantic_error(
                         FilterCompileErrorKind::InvalidBetweenBounds,
                         high_position,
-                    ));
-                }
-                Ok(Some(true) | None) => {}
-                Err(_) => {
-                    return Err(compile_error::semantic_error(
+                    )),
+                    Ok(Some(true) | None) => None,
+                    Err(_) => Some(compile_error::semantic_error(
                         FilterCompileErrorKind::UnsupportedOperand,
                         high_position,
-                    ));
+                    )),
                 }
+            };
+            if let Some(error) = error {
+                // Java checks bound order only for BETWEEN with two constants.
+                if !negated && matches!((&low.expr, &high.expr), (ExprNode::Literal(_), ExprNode::Literal(_))) {
+                    return Err(error);
+                }
+                self.legacy_bounds_error.get_or_insert(error);
             }
         }
 
         Ok(ExprNode::Between {
-            expr: Box::new(left),
-            low: Box::new(low),
-            high: Box::new(high),
+            expr: Box::new(left.expr),
+            low: Box::new(low.expr),
+            high: Box::new(high.expr),
             negated,
         })
     }
@@ -1332,6 +1434,82 @@ mod tests {
                 "{selector}"
             );
             assert_eq!(error.position(), selector.find('('), "{selector}");
+        }
+    }
+
+    #[test]
+    fn grouped_equality_rejects_invalid_operands_during_compilation() {
+        for (selector, invalid) in [
+            ("amount = (NULL) OR amount = 2", "(NULL)"),
+            ("(NULL) <> amount", "(NULL)"),
+            ("(amount) = NULL", "NULL"),
+            ("NULL <> (amount)", "NULL"),
+            ("(TRUE) = (1)", "(1)"),
+            ("FALSE <> (('false'))", "(('false'))"),
+            ("(+TRUE) = 2.5", "2.5"),
+            ("flag = 1 AND (amount = ((NULL)))", "((NULL))"),
+            ("amount = (TRUE = 1)", "1"),
+            ("amount = (NOT 1)", "1"),
+            ("(TRUE) = (flag OR 'x')", "'x'"),
+            ("(amount = NULL) = (flag = 1)", "NULL"),
+            ("amount = NULL OR amount = (2)", "NULL"),
+        ] {
+            let error = compile_error(selector);
+            assert_eq!(
+                error.kind(),
+                rocketmq_error::FilterCompileErrorKind::UnsupportedOperand,
+                "{selector}"
+            );
+            assert_eq!(error.position(), selector.find(invalid), "{selector}");
+        }
+    }
+
+    #[test]
+    fn grouped_equality_preserves_valid_operands_and_ungrouped_selectors() {
+        let properties = [("amount", "2"), ("flag", "1")];
+        for (selector, expected) in [
+            ("(NULL) IS NULL", Value::Boolean(true)),
+            ("(missing) = (2)", Value::Null),
+            ("(amount = 2) = (flag = 1)", Value::Boolean(true)),
+            ("(1) = (TRUE)", Value::Boolean(false)),
+            ("(FALSE) <> (TRUE)", Value::Boolean(true)),
+            ("TRUE = ((-0))", Value::Boolean(false)),
+            ("(FALSE) <> -2.5", Value::Boolean(true)),
+            ("(TRUE) = (amount = 2)", Value::Boolean(true)),
+            ("(amount = NULL)", Value::Null),
+            ("TRUE = 1", Value::Boolean(false)),
+        ] {
+            assert_eq!(evaluate(selector, &properties).unwrap(), expected, "{selector}");
+        }
+    }
+
+    #[test]
+    fn grouped_comparisons_check_the_other_operands() {
+        for (selector, invalid) in [
+            ("(amount) < TRUE", "TRUE"),
+            ("'2' > (amount)", "'2'"),
+            ("(amount) BETWEEN 1 AND '3'", "'3'"),
+            ("(amount) NOT IN ('2', 3)", "3"),
+        ] {
+            let error = compile_error(selector);
+            assert_eq!(
+                error.kind(),
+                rocketmq_error::FilterCompileErrorKind::UnsupportedOperand,
+                "{selector}"
+            );
+            assert_eq!(error.position(), selector.find(invalid), "{selector}");
+        }
+        for (selector, expected) in [
+            ("amount NOT BETWEEN (4) AND 2", true),
+            ("amount BETWEEN (-1) AND (-2)", false),
+            ("(amount NOT BETWEEN 4 AND 2) = (TRUE)", true),
+            ("amount IN (1, 2)", true),
+        ] {
+            assert_eq!(
+                evaluate(selector, &[("amount", "2")]).unwrap(),
+                Value::Boolean(expected),
+                "{selector}"
+            );
         }
     }
 
