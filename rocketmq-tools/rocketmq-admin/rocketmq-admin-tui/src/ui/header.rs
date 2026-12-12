@@ -246,7 +246,7 @@ fn status_line(ctx: &Ctx<'_>, width: usize) -> Line<'static> {
     let (glyph, color, timed) = match &state.execution {
         CommandExecutionState::Idle => (theme::GLYPH_RING, theme::SUCCESS, false),
         CommandExecutionState::Confirming { .. } => (theme::GLYPH_ATTENTION, theme::WARNING, false),
-        CommandExecutionState::Running { .. } => (theme::spinner(ctx.tick), theme::CYAN, true),
+        CommandExecutionState::Running { .. } => (ctx.running_marker(), theme::CYAN, true),
         CommandExecutionState::Succeeded { .. } => (theme::GLYPH_OK, theme::SUCCESS, true),
         CommandExecutionState::Failed { .. } => (theme::GLYPH_FAIL, theme::DANGER, true),
         CommandExecutionState::Cancelled { .. } => (theme::GLYPH_STOP, theme::WARNING, false),

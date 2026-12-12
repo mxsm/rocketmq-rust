@@ -102,6 +102,7 @@ pub(crate) enum HitTarget {
 #[derive(Debug, Default)]
 pub(crate) struct ViewCache {
     pub(crate) icons: crate::terminal::BrokerIcons,
+    trends: result::trends::Cache,
     color_depth: ColorDepth,
     terminal_area: Option<Rect>,
     hits: Vec<(Rect, HitTarget)>,
@@ -307,6 +308,14 @@ impl<'a> Ctx<'a> {
         self.hover.is_some_and(|position| area.contains(position))
     }
 
+    fn running_marker(&self) -> &'static str {
+        if self.state.motion().enabled() {
+            theme::spinner(self.tick)
+        } else {
+            theme::GLYPH_DOT
+        }
+    }
+
     /// Returns the border color of `pane`, easing between the idle and focused colors.
     fn pane_border(&self, pane: Pane) -> Color {
         let motion = self.state.motion();
@@ -345,6 +354,7 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
         .set_style(area, Style::new().fg(theme::TEXT).bg(theme::BACKGROUND));
 
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        view.trends = Default::default();
         overlay::paint_too_small(frame, area);
         finish(frame, view);
         return;
@@ -353,6 +363,9 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     view.terminal_area = Some(area);
     let frames = frames(area, state);
     let result_layout = view.layout_result(state, &frames);
+    if !view.trends_visible(state) {
+        view.trends = Default::default();
+    }
 
     let ctx = Ctx::new(state, view.hover);
     header::paint(frame, &ctx, frames.header, view);
