@@ -109,7 +109,7 @@ fn catalog_distinguishes_side_effects_that_command_names_hide() {
         ("release-checkpoint.create-set", "Create local file"),
         ("export.rocksDBConfigToJson", "broker export"),
     ] {
-        assert!(effect(path).unwrap().contains(expected), "{path}");
+        assert!(effect(path).unwrap().summary.contains(expected), "{path}");
     }
     assert!(effect("future.copyUser").is_none());
 }

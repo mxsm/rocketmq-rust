@@ -28,13 +28,17 @@ use tabled::settings::object::Columns;
 
 use crate::rocketmq_cli::RocketMQCli;
 
+mod discovery;
+pub(super) use discovery::explain;
+pub(super) use discovery::find;
+
 struct Entry {
     path: String,
     aliases: Vec<String>,
     flags: BTreeMap<String, Vec<String>>,
     conflicts: BTreeSet<(String, String)>,
     groups: Vec<Group>,
-    effect: &'static str,
+    effect: Effect,
     remark: String,
 }
 
@@ -83,6 +87,28 @@ fn domain_entries(mut root: Command) -> CanonicalResult<Vec<Entry>> {
     Ok(entries)
 }
 
+pub(crate) fn option_names(arg: &clap::Arg) -> Vec<String> {
+    let mut names = Vec::new();
+    for short in arg
+        .get_short()
+        .into_iter()
+        .chain(arg.get_all_short_aliases().into_iter().flatten())
+    {
+        names.push(format!("-{short}"));
+    }
+    for long in arg
+        .get_long()
+        .into_iter()
+        .chain(arg.get_all_aliases().into_iter().flatten())
+    {
+        names.push(format!("--{long}"));
+    }
+    if arg.get_long() == Some("brokerName") {
+        names.push("-bn".to_owned());
+    }
+    names
+}
+
 impl Entry {
     fn from_command(path: String, command: &Command) -> CanonicalResult<Self> {
         let effect = effect(&path).ok_or_else(|| crate::errors::configuration_missing("admin command effect"))?;
@@ -90,25 +116,7 @@ impl Entry {
         let mut conflicts = BTreeSet::new();
         for arg in command.get_arguments() {
             let id = arg.get_id().as_str();
-            let mut names = Vec::new();
-            for short in arg
-                .get_short()
-                .into_iter()
-                .chain(arg.get_all_short_aliases().into_iter().flatten())
-            {
-                names.push(format!("-{short}"));
-            }
-            for long in arg
-                .get_long()
-                .into_iter()
-                .chain(arg.get_all_aliases().into_iter().flatten())
-            {
-                names.push(format!("--{long}"));
-            }
-            if arg.get_long() == Some("brokerName") {
-                names.push("-bn".to_owned());
-            }
-            flags.insert(id.to_owned(), names);
+            flags.insert(id.to_owned(), option_names(arg));
             for other in command.get_arg_conflicts_with(arg) {
                 let other = other.get_id().as_str();
                 conflicts.insert((id.min(other).to_owned(), id.max(other).to_owned()));
@@ -172,31 +180,40 @@ impl Entry {
 
 // Describe the strongest supported behavior, including conditional branches.
 // This is display metadata only. It must never authorize execution.
-fn effect(path: &str) -> Option<&'static str> {
-    Some(match path {
-        "message.decodeMessageId" => "Local computation",
+struct Effect {
+    risk: &'static str,
+    summary: &'static str,
+}
+
+fn effect(path: &str) -> Option<Effect> {
+    let (risk, summary) = match path {
+        "message.decodeMessageId" => ("LOCAL", "Local computation"),
         "message.dumpCompactionLog"
         | "export.exportMetadataInRocksDB"
         | "release-checkpoint.capabilities"
         | "release-checkpoint.verify-set"
-        | "release-checkpoint.restore-verify" => "Read local files",
-        "release-checkpoint.create-set" => "Create local file",
+        | "release-checkpoint.restore-verify" => ("LOCAL", "Read local files"),
+        "release-checkpoint.create-set" => ("LOCAL FILE", "Create local file"),
         "export.exportConfigs"
         | "export.exportMetadata"
         | "export.exportMetrics"
         | "consumer.consumer"
-        | "consumer.consumerStatus" => "Remote read, may write local files",
-        "export.rocksDBConfigToJson" => "Local file read/write or broker export",
-        "export.exportPopRecord" => "Broker export or remote preview",
-        "message.queryMsgByUniqueKey" => "May write a local body file or deliver directly to a consumer",
+        | "consumer.consumerStatus" => ("LOCAL FILE", "Remote read, may write local files"),
+        "export.rocksDBConfigToJson" => ("EXPORT", "Local file read/write or broker export"),
+        "export.exportPopRecord" => ("EXPORT", "Broker export or remote preview"),
+        "message.queryMsgByUniqueKey" => (
+            "DIRECT DELIVERY",
+            "May write a local body file or deliver directly to a consumer",
+        ),
         "cluster.clusterRT" | "broker.sendMsgStatus" | "message.sendMessage" | "message.checkMsgSendRT" => {
-            "Send messages"
+            ("SEND", "Send messages")
         }
-        "message.consumeMessage" | "message.printMsg" | "message.printMsgByQueue" => "Pull messages",
-        "topic.updateStaticTopic" | "topic.remappingStaticTopic" => "Remote change and local mapping files",
-        "topic.updateTopicList" => "Remote change or local file preview",
-        "broker.cleanExpiredCQ" => "Broker-wide cleanup or preview",
-        "broker.updateBrokerConfig" => "Remote change or remote preview",
+        "message.consumeMessage" | "message.printMsg" | "message.printMsgByQueue" => ("PULL", "Pull messages"),
+        "topic.updateStaticTopic" | "topic.remappingStaticTopic" => ("WRITE", "Remote change and local mapping files"),
+        "topic.updateTopicList" => ("WRITE", "Remote change or local file preview"),
+        "broker.setCommitLogReadAheadMode" => ("WRITE", "Read or change broker configuration"),
+        "broker.cleanExpiredCQ" => ("WRITE", "Broker-wide cleanup or preview"),
+        "broker.updateBrokerConfig" => ("WRITE", "Remote change or remote preview"),
         "auth.copyAcl"
         | "auth.copyUser"
         | "auth.createAcl"
@@ -210,7 +227,6 @@ fn effect(path: &str) -> Option<&'static str> {
         | "broker.resetMasterFlushOffset"
         | "broker.updateColdDataFlowCtrGroupConfig"
         | "broker.removeColdDataFlowCtrGroupConfig"
-        | "broker.setCommitLogReadAheadMode"
         | "broker.switchTimerEngine"
         | "consumer.deleteSubGroup"
         | "consumer.setConsumeMode"
@@ -232,7 +248,8 @@ fn effect(path: &str) -> Option<&'static str> {
         | "topic.deleteTopic"
         | "topic.updateOrderConf"
         | "topic.updateTopic"
-        | "topic.updateTopicPerm" => "Remote change",
+        | "topic.updateTopicPerm" => ("WRITE", "Remote change"),
+        "consumer.startMonitoring" => ("SCAN", "One round by default"),
         "auth.getAcl"
         | "auth.getUser"
         | "auth.listAcl"
@@ -247,7 +264,6 @@ fn effect(path: &str) -> Option<&'static str> {
         | "connection.producerConnection"
         | "consumer.consumerProgress"
         | "consumer.getConsumerConfig"
-        | "consumer.startMonitoring"
         | "controller.getControllerConfig"
         | "controller.getControllerMetaData"
         | "ha.getSyncStateSet"
@@ -271,9 +287,10 @@ fn effect(path: &str) -> Option<&'static str> {
         | "topic.topicClusterList"
         | "topic.topicList"
         | "topic.topicRoute"
-        | "topic.topicStatus" => "Remote read",
+        | "topic.topicStatus" => ("READ", "Remote read"),
         _ => return None,
-    })
+    };
+    Some(Effect { risk, summary })
 }
 
 #[derive(Tabled)]
@@ -301,7 +318,7 @@ impl Entry {
         Row {
             category,
             command,
-            effect: self.effect,
+            effect: self.effect.summary,
             remark,
         }
     }

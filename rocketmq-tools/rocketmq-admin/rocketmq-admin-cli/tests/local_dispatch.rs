@@ -260,3 +260,306 @@ fn show_lists_each_canonical_path_once_with_bounded_columns() {
         assert_eq!(leaf.get_name(), command);
     }
 }
+
+fn catalog_output(args: &[&str]) -> String {
+    let output = invoke(args, true);
+    assert!(
+        output.status.success(),
+        "{args:?} {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn find_lag_is_local_stable_and_never_offers_an_offset_write_example() {
+    let text = catalog_output(&["find", "lag"]);
+    assert!(text.contains("Local catalog") && text.contains("3 matches across 102 commands"));
+    let mut lines = text.lines();
+    for (name, risk, scope) in [
+        ("consumer consumerProgress", "READ", "One group with -g"),
+        ("consumer startMonitoring", "SCAN", "One round by default"),
+        ("offset skipAccumulatedMessage", "WRITE", "Changes offsets"),
+    ] {
+        let line = lines.find(|line| line.contains(name)).unwrap();
+        assert!(line.contains(risk) && line.contains(scope), "{line}");
+    }
+    assert!(text.contains("consumer consumerProgress --help"));
+    assert!(text.contains("nonblank") && text.contains("blank or omitted -g can scan groups"));
+    assert!(!text.contains("rocketmq-admin-cli offset skipAccumulatedMessage "));
+    for term in ["积压", "消费堆积", "LAG", "backlog"] {
+        assert_eq!(text, catalog_output(&["find", term]));
+    }
+    assert!(catalog_output(&["find", "argument-secret-marker"]).contains("0 matches"));
+}
+
+#[test]
+fn explain_unique_key_distinguishes_all_four_effects_locally() {
+    for (flags, options, effect) in [
+        (None, "Neither flag", "LOCAL FILE"),
+        (Some("--flags=-g"), "-g only", "LOCAL FILE"),
+        (Some("--flags=--clientId"), "-d only", "LOCAL FILE"),
+        (Some("--flags=-g,-d"), "-g and -d", "DIRECT DELIVERY"),
+        (
+            Some("--flags=--clientId,--consumerGroup"),
+            "-g and -d",
+            "DIRECT DELIVERY",
+        ),
+    ] {
+        let mut args = vec!["explain", "message", "queryMsgByUniqueKey"];
+        args.extend(flags);
+        let text = catalog_output(&args);
+        assert!(text.contains("Local inspection") && text.contains("No requests sent"));
+        let selected = text.lines().find(|line| line.starts_with('>')).unwrap();
+        assert!(selected.contains(options) && selected.contains(effect), "{text}");
+        assert!(text.contains("push consumer") && text.contains("temporary") && text.contains("body"));
+        assert_eq!(text.matches("LOCAL FILE").count(), 3);
+        assert!(!text.contains("inspect message"));
+    }
+}
+
+#[test]
+fn powershell_completion_is_static_and_supports_options_and_values() {
+    let text = catalog_output(&["--generate-completion", "PowerShell"]);
+    assert!(text.contains("Register-ArgumentCompleter -Native"));
+    for item in [
+        "'rocketmq-admin-cli'",
+        "'rocketmq-admin-cli.exe'",
+        "'find'",
+        "'explain'",
+        "'--flags'",
+        "'--perm'",
+        "'2'",
+        "'4'",
+        "'6'",
+        "'powershell'",
+    ] {
+        assert!(text.contains(item), "{item}");
+    }
+    for forbidden in [
+        "Invoke-Expression",
+        "Invoke-WebRequest",
+        "Start-Process",
+        "& rocketmq-admin-cli",
+    ] {
+        assert!(!text.contains(forbidden));
+    }
+}
+
+#[test]
+fn find_prefers_canonical_names_then_aliases_tasks_and_descriptions() {
+    for (args, expected) in [
+        (&["find", "topic", "topicRoute"][..], "topic topicRoute"),
+        (&["find", "consumer"], "consumer consumer"),
+        (&["find", "consumerProgress"], "consumer consumerProgress"),
+        (&["find", "auth.listUsers"], "auth listUser"),
+        (&["find", "printMessage"], "message printMsg"),
+        (&["find", "topic"], "topic topicList"),
+        (&["find", "路由"], "topic topicRoute"),
+        (&["find", "Examine topic route info"], "topic topicRoute"),
+        (&["find", "copyUser"], "auth copyUser"),
+    ] {
+        let text = catalog_output(args);
+        let mut lines = text.lines().skip_while(|line| !line.starts_with("Command")).skip(1);
+        let top = lines.next().unwrap();
+        assert!(top.starts_with(&format!("{expected} ")), "{text}");
+        assert!(lines.take_while(|line| !line.starts_with("Help")).count() <= 2);
+        if expected == "auth copyUser" {
+            assert!(top.contains("WRITE"));
+            assert!(
+                text.lines()
+                    .filter(|line| line.contains("rocketmq-admin-cli"))
+                    .all(|line| line.ends_with("--help"))
+            );
+        }
+    }
+}
+
+#[test]
+fn explain_rejects_raw_values_duplicates_conflicts_and_unavailable_paths_without_echo() {
+    for args in [
+        &["find", " "][..],
+        &["explain", "argument-secret-marker", "copyUser"],
+        &["explain", "auth", "argument-secret-marker"],
+        &["explain", "message", "queryMsgByUniqueKey", "argument-secret-marker"],
+        &[
+            "explain",
+            "message",
+            "queryMsgByUniqueKey",
+            "--flags=-g=argument-secret-marker",
+        ],
+        &[
+            "explain",
+            "message",
+            "queryMsgByUniqueKey",
+            "--flags=-g,argument-secret-marker",
+        ],
+        &[
+            "explain",
+            "message",
+            "queryMsgByUniqueKey",
+            "--flags=--argument-secret-marker",
+        ],
+        &["explain", "message", "queryMsgByUniqueKey", "--flags=-g, --clientId"],
+        &["explain", "message", "queryMsgByUniqueKey", "--flags="],
+        &["explain", "message", "queryMsgByUniqueKey", "--flags=-g,,-d"],
+        &["explain", "message", "queryMsgByUniqueKey", "--flags=-d,"],
+        &[
+            "explain",
+            "message",
+            "queryMsgByUniqueKey",
+            "--flags=-g,--consumerGroup",
+        ],
+        &["explain", "message", "queryMsgByUniqueKey", "--flags=--dryRun"],
+        &["explain", "broker", "updateBrokerConfig", "--flags=--dryRun,--dry-run"],
+        &["explain", "broker", "updateBrokerConfig", "--flags=-b,--clusterName"],
+        &["explain", "broker", "updateBrokerConfig", "--flags=-v,--property"],
+        &[
+            "explain",
+            "broker",
+            "setCommitLogReadAheadMode",
+            "--flags=--enable,--show-only",
+        ],
+        &["explain", "controller", "electMaster", "--flags=-bn,--brokerName"],
+        &["explain", "consumer", "updateSubGroupList", "--flags=--file,-f"],
+        &["explain", "topic", "updateTopicList", "--flags=-b,-c"],
+    ] {
+        let output = invoke(&[&["--verbose"][..], args].concat(), true);
+        assert_eq!(output.status.code(), Some(64), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("core.argument.invalid"));
+    }
+}
+
+#[test]
+fn explain_accepts_aliases_and_partial_selections_without_inferring_values() {
+    for (group, command, flags, expected) in [
+        ("auth", "listUsers", "--verbose", "auth listUser"),
+        ("controller", "electMaster", "-bn", "WRITE"),
+        ("consumer", "updateSubGroupList", "--file", "WRITE"),
+        ("consumer", "consumer", "-i", "READ"),
+        ("consumer", "consumerStatus", "-g", "LOCAL FILE"),
+        ("message", "printMessage", "--printBody", "boolean value"),
+        ("topic", "updateTopicList", "--dry-run", "LOCAL"),
+        ("broker", "updateBrokerConfig", "--dry-run,--yes", "READ"),
+        ("broker", "cleanExpiredCQ", "--dryRun,-b", "LOCAL"),
+        ("broker", "cleanExpiredCQ", "--dryRun,-b,-t", "READ"),
+        ("broker", "cleanExpiredCQ", "-t", "Broker-wide"),
+        ("broker", "setCommitLogReadAheadMode", "--show-only", "READ"),
+        ("broker", "setCommitLogReadAheadMode", "--disable", "WRITE"),
+        ("export", "exportPopRecord", "-d", "No POP export"),
+        ("export", "rocksDBConfigToJson", "-p,--exportFile", "LOCAL FILE"),
+        ("export", "rocksDBConfigToJson", "-p,-b", "EXPORT"),
+        ("export", "rocksDBConfigToJson", "-p,--namesrvAddr", "EXPORT"),
+        ("cluster", "clusterRT", "--verbose", "SEND"),
+    ] {
+        local_success(&["explain", group, command, &format!("--flags={flags}")], expected);
+    }
+}
+
+#[test]
+fn explain_warns_when_blank_values_can_expand_the_read_scope() {
+    for flags in ["--flags=-g", "--flags=--groupName,-t"] {
+        let text = catalog_output(&["explain", "consumer", "consumerProgress", flags]);
+        assert!(
+            text.contains("nonblank") && text.contains("blank -g can scan groups"),
+            "{text}"
+        );
+    }
+    for command in ["consumer", "consumerStatus"] {
+        local_success(
+            &["explain", "consumer", command, "--flags=-i"],
+            "blank -i can query all clients",
+        );
+    }
+}
+
+#[test]
+fn explain_includes_local_overwrite_when_remote_addresses_may_be_blank() {
+    for flags in [
+        "--flags=-b,-p,-t,-e",
+        "--flags=-n,-p,-t,-e",
+        "--flags=--namesrvAddr,--brokerAddr,-p,-t,--exportFile",
+    ] {
+        let text = catalog_output(&["explain", "export", "rocksDBConfigToJson", flags]);
+        for detail in [
+            "broker export",
+            "remote addresses are blank",
+            "read local RocksDB",
+            "nonblank -e can overwrite a JSON file",
+        ] {
+            assert!(text.contains(detail), "{text}");
+        }
+    }
+}
+
+#[test]
+fn explain_order_config_distinguishes_read_and_write_methods_without_accepting_values() {
+    let text = catalog_output(&["explain", "topic", "updateOrderConf", "--flags=-m"]);
+    assert!(text.contains("get reads") && text.contains("put and delete change"));
+    assert_eq!(
+        invoke(&["explain", "topic", "updateOrderConf", "--flags=-m=get"], true)
+            .status
+            .code(),
+        Some(64)
+    );
+}
+
+#[test]
+fn bash_completion_transitions_reach_nested_options_and_values() {
+    let script = catalog_output(&["--generate-completion", "bash"]);
+    assert!(script.contains("_rocketmq__admin__cli()"));
+    assert!(script.lines().any(
+        |line| line.trim_start().starts_with("complete -F _rocketmq__admin__cli ")
+            && line.ends_with(" rocketmq-admin-cli")
+    ));
+    let cases = script
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_suffix(')'))
+        .collect::<std::collections::BTreeSet<_>>();
+    for transition in script.lines().map(str::trim).filter_map(|line| {
+        line.strip_prefix("cmd=\"")
+            .and_then(|s| s.strip_suffix('"'))
+            .filter(|name| !name.is_empty())
+    }) {
+        assert!(cases.contains(transition), "No case for {transition}");
+    }
+    assert!(cases.contains("rocketmq__admin__cli__subcmd__message,printMessage"));
+    assert!(cases.contains("rocketmq__admin__cli__subcmd__release__subcmd__checkpoint,create-set"));
+    let mut topic = script
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "rocketmq__admin__cli__subcmd__topic__subcmd__updateTopic)")
+        .skip(1)
+        .take_while(|line| !line.starts_with("rocketmq__admin__cli"));
+    assert!(topic.any(|line| line == "--perm)"));
+    assert!(topic.next().unwrap().contains("compgen -W \"2 4 6\""));
+}
+
+#[test]
+fn discovery_closed_stdout_reports_one_sanitized_io_error() {
+    for args in [
+        &["find", "lag"][..],
+        &["explain", "message", "queryMsgByUniqueKey", "--flags=-g,-d"],
+        &["--generate-completion", "bash"],
+        &["--generate-completion", "fish"],
+        &["--generate-completion", "zsh"],
+        &["--generate-completion", "powershell"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_rocketmq-admin-cli"))
+            .args(args)
+            .stdout(writer)
+            .env("rocketmq.serialize.type", "invalid-serialization-marker")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(70), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "ERROR core.io.failed: I/O operation failed",
+            "{args:?}"
+        );
+    }
+}

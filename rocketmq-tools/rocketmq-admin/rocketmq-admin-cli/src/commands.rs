@@ -31,6 +31,7 @@ mod release_checkpoint;
 mod stats;
 mod topic;
 
+pub(crate) use catalog::option_names;
 use clap::Parser;
 use clap::Subcommand;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
@@ -183,7 +184,22 @@ pub enum Commands {
     #[command(about = "Topic commands")]
     Topic(topic::TopicCommands),
 
-    #[command(about = "Category commands show")]
+    /// Search local help by command, alias or task in English or Chinese
+    Find {
+        #[arg(required = true, num_args = 1.., value_name = "TASK")]
+        query: Vec<String>,
+    },
+
+    /// Inspect the effects of option names locally without executing a command
+    Explain {
+        domain: String,
+        command: String,
+        /// Comma-separated option names only, for example --flags=-g,-d
+        #[arg(long, allow_hyphen_values = true, value_name = "NAMES")]
+        flags: Option<String>,
+    },
+
+    #[command(about = "List domain commands and their effects")]
     Show(ClassificationTablePrint),
 }
 
@@ -211,6 +227,8 @@ impl CommandExecute for Commands {
             Commands::ReleaseCheckpoint(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Stats(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Topic(value) => value.execute(credentials, client_runtime.clone()).await,
+            Commands::Find { query } => catalog::find(query),
+            Commands::Explain { domain, command, flags } => catalog::explain(domain, command, flags.as_deref()),
             Commands::Show(value) => value.execute(credentials, client_runtime.clone()).await,
         }
     }
@@ -229,6 +247,14 @@ impl Commands {
     // Dispatch from parsed values, never from a command-name prefix or a risk label.
     pub(crate) fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
         match self {
+            Self::Find { query } => {
+                catalog::find(query)?;
+                Ok(Dispatch::Complete)
+            }
+            Self::Explain { domain, command, flags } => {
+                catalog::explain(domain, command, flags.as_deref())?;
+                Ok(Dispatch::Complete)
+            }
             Self::Show(_) => {
                 catalog::print()?;
                 Ok(Dispatch::Complete)
