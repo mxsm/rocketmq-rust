@@ -26,7 +26,10 @@ use super::*;
 use crate::admin_facade::test_client_runtime;
 use crate::state::InputTarget;
 use crate::state::Overlay;
+use crate::test_support::find;
 use crate::view_model::TableViewModel;
+
+mod workflows;
 
 fn app() -> RocketmqTuiApp {
     RocketmqTuiApp::new(test_client_runtime())
@@ -65,17 +68,7 @@ fn draw(app: &mut RocketmqTuiApp) -> Terminal<TestBackend> {
 
 /// Returns the cell at which `needle` starts on the drawn screen.
 fn locate(terminal: &Terminal<TestBackend>, needle: &str) -> (u16, u16) {
-    let buffer = terminal.backend().buffer();
-    (0..buffer.area.height)
-        .find_map(|y| {
-            let row = (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<Vec<_>>();
-            (0..row.len())
-                .find(|x| row[*x..].concat().starts_with(needle))
-                .map(|x| (x as u16, y))
-        })
-        .unwrap_or_else(|| panic!("{needle:?} is not on screen"))
+    find(terminal.backend().buffer(), needle).unwrap_or_else(|| panic!("{needle:?} is not on screen"))
 }
 
 fn mouse(app: &mut RocketmqTuiApp, kind: MouseEventKind, (column, row): (u16, u16), modifiers: KeyModifiers) {

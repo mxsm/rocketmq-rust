@@ -74,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **test(admin-tui):** Cover queue selection across scrolling and resizing, broker and monitoring row details, and password masking and cancellation during repeated Run clicks ([#14210](https://github.com/mxsm/rocketmq-rust/issues/14210)).
 - **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
 
 ### Fixed

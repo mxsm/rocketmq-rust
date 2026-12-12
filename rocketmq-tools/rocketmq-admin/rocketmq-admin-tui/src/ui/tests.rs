@@ -13,13 +13,14 @@
 // limitations under the License.
 
 use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
 use ratatui::Terminal;
 
 use super::*;
 use crate::result_view::ResultTone;
 use crate::state::CommandExecutionState;
 use crate::state::ToastLevel;
+use crate::test_support::find;
+use crate::test_support::screen;
 use crate::view_model::CommandResultViewModel;
 use crate::view_model::OperationSummaryViewModel;
 use crate::view_model::TableViewModel;
@@ -42,27 +43,6 @@ fn settled() -> AppState {
     let mut state = AppState::new(Some("127.0.0.1:9876"));
     settle(&mut state);
     state
-}
-
-fn symbols(buffer: &Buffer, y: u16) -> Vec<&str> {
-    (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect()
-}
-
-fn screen(buffer: &Buffer) -> String {
-    (0..buffer.area.height)
-        .map(|y| symbols(buffer, y).concat())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Returns the cell at which `needle` starts.
-fn find(buffer: &Buffer, needle: &str) -> Option<(u16, u16)> {
-    (0..buffer.area.height).find_map(|y| {
-        let row = symbols(buffer, y);
-        (0..row.len())
-            .find(|x| row[*x..].concat().starts_with(needle))
-            .map(|x| (x as u16, y))
-    })
 }
 
 fn table(rows: usize, columns: usize) -> CommandResultViewModel {
@@ -438,24 +418,36 @@ fn the_text_cursor_follows_the_focused_input() {
 fn secrets_are_masked_in_the_form_and_in_the_confirmation() {
     let mut state = settled();
     select(&mut state, "auth.user.create");
+    let password = "hunter2-secret";
+    let mask = theme::GLYPH_MASK.repeat(password.chars().count());
     state.form.set_value("username", "alice".to_string());
-    state.form.set_value("password", "hunter2-secret".to_string());
+    state.form.set_value("password", password.to_string());
     state.focus = FocusArea::Args;
     state.focus_arg(3);
 
     let form = draw(&mut state, &mut ViewCache::default(), 120, 36);
     let form = screen(form.backend().buffer());
-    assert!(form.contains("alice"), "{form}");
-    assert!(!form.contains("hunter2"), "{form}");
-    assert!(form.contains(&theme::GLYPH_MASK.repeat(14)), "{form}");
+    assert!(!form.contains("hunter2"));
+    assert!(form.contains("alice"));
+    assert!(form.contains(&mask));
 
     confirming(&mut state, "auth.user.create", "confirm");
     settle(&mut state);
-    let dialog = draw(&mut state, &mut ViewCache::default(), 120, 36);
-    let dialog = screen(dialog.backend().buffer());
-    assert!(dialog.contains("Confirm command"), "{dialog}");
-    assert!(dialog.contains("MUTATING"), "{dialog}");
-    assert!(!dialog.contains("hunter2"), "{dialog}");
+    let mut view = ViewCache::default();
+    let terminal = draw(&mut state, &mut view, 120, 36);
+    let buffer = terminal.backend().buffer();
+    let dialog = screen(buffer);
+    assert!(!dialog.contains("hunter2"));
+    assert!(dialog.contains("Confirm command"));
+    assert!(dialog.contains("MUTATING"));
+    // The dimmed form can still show a mask behind the confirmation.
+    assert!((0..buffer.area.height).any(|y| {
+        let row: String = (0..buffer.area.width)
+            .filter(|&x| view.target_at(x, y) == Some(HitTarget::Overlay))
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        row.contains("Password") && row.contains(&mask)
+    }));
 }
 
 #[test]
