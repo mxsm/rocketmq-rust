@@ -207,7 +207,7 @@ impl BrokerAddrTable {
         self.inner.clear();
     }
 
-    /// Update broker address for a specific broker ID
+    /// Sets the address for a broker ID on an existing broker entry.
     ///
     /// # Arguments
     /// * `broker_name` - Broker name
@@ -215,7 +215,23 @@ impl BrokerAddrTable {
     /// * `address` - New broker address
     ///
     /// # Returns
-    /// true if broker exists and address was updated
+    /// Returns `true` if the broker name exists, including when the ID is new
+    /// or already maps to the supplied address. Returns `false` if the broker
+    /// name is absent.
+    ///
+    /// # Example
+    /// ```
+    /// use rocketmq_namesrv::route::tables::BrokerAddrTable;
+    /// use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+    ///
+    /// let table = BrokerAddrTable::new();
+    /// let broker = BrokerData::new("cluster".into(), "broker-a".into(), Default::default(), None);
+    /// assert!(table.insert("broker-a".into(), broker).is_none());
+    ///
+    /// assert!(table.update_broker_address("broker-a", 1, "replica:10911"));
+    /// assert!(table.update_broker_address("broker-a", 1, "replica:10911"));
+    /// assert!(!table.update_broker_address("unknown", 1, "replica:10911"));
+    /// ```
     pub fn update_broker_address(
         &self,
         broker_name: &str,
