@@ -376,28 +376,26 @@ impl AuthenticationFactory {
         ))
     }
 
-    /// Internal helper for compute-if-absent pattern with double-checked locking
-    ///
-    /// This implements the singleton pattern with lazy initialization and caching.
-    /// Uses double-checked locking to avoid lock contention on cached values.
+    /// Returns the cached instance or creates a candidate outside the cache mutex.
     ///
     /// # Arguments
     ///
-    /// * `key` - Cache key (usually "{PREFIX}_{config_name}")
-    /// * `factory_fn` - Factory function to create the instance if not cached
+    /// * `key` - Cache key for this instance.
+    /// * `factory_fn` - Creates a candidate on a cache miss.
     ///
     /// # Returns
     ///
-    /// * `Ok(Arc<dyn Any>)` - Cached or newly created instance
-    /// * `Err(AuthServiceError)` - If factory function fails or lock acquisition fails
+    /// Returns the cached or newly inserted `Arc<dyn Any + Send + Sync>`.
+    /// Returns an error if the factory fails or the cache mutex is poisoned.
     ///
     /// # Algorithm
     ///
-    /// 1. Check cache without lock (fast path)
-    /// 2. If not found, acquire lock
-    /// 3. Double-check inside lock
-    /// 4. If still not found, call factory_fn
-    /// 5. Store in cache and return
+    /// 1. Lock the cache and return a clone of the stored `Arc` on a hit.
+    /// 2. On a miss, release the lock and call `factory_fn`.
+    /// 3. Lock the cache again. Reuse any instance inserted in the meantime.
+    ///    Otherwise, cache and return the new instance.
+    ///
+    /// Concurrent callers that miss the same key may each run their factory.
     fn compute_if_absent<F>(key: &str, factory_fn: F) -> AuthServiceResult<Arc<dyn Any + Send + Sync>>
     where
         F: FnOnce() -> AuthServiceResult<Arc<dyn Any + Send + Sync>>,
