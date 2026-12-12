@@ -255,7 +255,10 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the number of concurrent pull threads (default: 20).
+    /// Sets the maximum number of concurrent broker pull requests for this consumer.
+    ///
+    /// Pulls across all assigned queues share this limit. The default is 20,
+    /// and the value must be greater than zero.
     pub fn pull_thread_nums(mut self, nums: usize) -> Self {
         self.pull_thread_nums = nums;
         self
