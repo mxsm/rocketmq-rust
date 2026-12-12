@@ -16,6 +16,7 @@
 
 mod broker_map;
 mod queue_lag;
+mod trends;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -39,6 +40,7 @@ use crate::result_view::ResultBody;
 use crate::result_view::ResultTone;
 use crate::result_view::ResultView;
 use crate::result_view::COLUMN_GAP;
+use crate::state::AppState;
 use crate::state::CommandExecutionState;
 use crate::state::ExecutionPhase;
 use crate::state::FocusArea;
@@ -60,6 +62,7 @@ const BAR_MAX_WIDTH: u16 = 44;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ResultLayout {
     area: Rect,
+    trends: Option<trends::Layout>,
     chart: Rect,
     pub(super) chart_available: bool,
     header: Rect,
@@ -71,6 +74,21 @@ pub(super) struct ResultLayout {
 }
 
 impl ResultLayout {
+    pub(super) fn prepare_trends(&mut self, state: &mut AppState, wide: bool) -> Option<usize> {
+        let total = state.lag_history()?.series().len();
+        let layout = trends::Layout::new(self.area, wide)?;
+        self.chart_available = true;
+        if state.trend.table_only {
+            return None;
+        }
+        let rows = usize::from(layout.rows.height);
+        let cursor = &mut state.trend;
+        cursor.selected = cursor.selected.min(total - 1);
+        cursor.top = widgets::scroll_into_view(cursor.top, cursor.selected, total, rows, 0);
+        self.trends = Some(layout);
+        Some(rows)
+    }
+
     pub(super) fn for_result(area: Rect, result: Option<&ResultView>, wide: bool) -> Self {
         let inner = widgets::inset(area);
         let chart = result
@@ -118,6 +136,7 @@ impl ResultLayout {
         };
         Self {
             area,
+            trends: None,
             chart,
             chart_available,
             header,
@@ -152,6 +171,10 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         }
     }
 
+    if let (Some(layout), Some(history)) = (layout.trends, state.lag_history()) {
+        trends::paint(frame, ctx, layout, history, view);
+        return;
+    }
     let mut title = vec![widgets::pane_title(result.map_or("Result", ResultView::title), focused)];
     if state.result_zoom {
         title.push(Span::styled("zoomed ", theme::faint()));

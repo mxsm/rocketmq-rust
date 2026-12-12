@@ -410,6 +410,7 @@ impl RocketmqTuiApp {
                 self.state.last_error = None;
                 self.state.progress_message = Some(format!("started {command_id}"));
                 self.state.clear_result();
+                self.state.trend = monitoring::TrendCursor::default();
                 self.state.mark_run_started();
                 self.state.execution = CommandExecutionState::Running {
                     execution_id,
