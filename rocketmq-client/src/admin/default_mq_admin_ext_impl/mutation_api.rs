@@ -1012,41 +1012,43 @@ impl MQAdminMutationExt for DefaultMQAdminExtImpl {
         force: bool,
     ) -> crate::ClientResult<HashMap<MessageQueue, u64>> {
         let timestamp = timestamp_to_java_long("resetOffsetByTimestamp", timestamp)?;
-        let topic_route = MQAdminMutationExt::mutation_topic_route(self, topic.clone()).await?;
+        // A topic the NameServer does not know is an error, as in Java's
+        // examineTopicRouteInfo; an empty table would read as a reset of zero queues.
+        let Some(route_data) = MQAdminMutationExt::mutation_topic_route(self, topic.clone()).await? else {
+            return Err(ClientError::route_not_found(&topic));
+        };
         let mut offset_table = HashMap::new();
         let timeout = self.remoting_timeout_millis()?;
 
-        if let Some(route_data) = topic_route {
-            for broker_data in &route_data.broker_datas {
-                if cluster_name
-                    .as_ref()
-                    .is_some_and(|expected| broker_data.cluster() != expected)
-                {
-                    continue;
-                }
-                if let Some(master_addr) = broker_data.broker_addrs().get(&mix_all::MASTER_ID) {
-                    let offsets = self
-                        .mq_client_api()?
-                        .invoke_broker_to_reset_offset(
-                            master_addr,
-                            ResetOffsetRequestHeader {
-                                topic: topic.clone(),
-                                group: consumer_group.clone(),
-                                queue_id: -1,
-                                offset: Some(-1),
-                                timestamp,
-                                is_force: force,
-                                topic_request_header: None,
-                            },
-                            timeout,
-                        )
-                        .await?;
-                    for (queue, offset) in offsets {
-                        offset_table.insert(
-                            queue,
-                            java_long_to_u64_field("resetOffsetByTimestamp", "offset", offset)?,
-                        );
-                    }
+        for broker_data in &route_data.broker_datas {
+            if cluster_name
+                .as_ref()
+                .is_some_and(|expected| broker_data.cluster() != expected)
+            {
+                continue;
+            }
+            if let Some(master_addr) = broker_data.broker_addrs().get(&mix_all::MASTER_ID) {
+                let offsets = self
+                    .mq_client_api()?
+                    .invoke_broker_to_reset_offset(
+                        master_addr,
+                        ResetOffsetRequestHeader {
+                            topic: topic.clone(),
+                            group: consumer_group.clone(),
+                            queue_id: -1,
+                            offset: Some(-1),
+                            timestamp,
+                            is_force: force,
+                            topic_request_header: None,
+                        },
+                        timeout,
+                    )
+                    .await?;
+                for (queue, offset) in offsets {
+                    offset_table.insert(
+                        queue,
+                        java_long_to_u64_field("resetOffsetByTimestamp", "offset", offset)?,
+                    );
                 }
             }
         }
@@ -2090,6 +2092,40 @@ mod detailed_offset_tests {
                 usize::from(force)
             );
         }
+        harness.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reset_by_timestamp_reports_a_topic_the_name_server_does_not_know() {
+        let harness = ProductionAdminHarness::new("reset-missing-route").await;
+        harness
+            .client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .update_name_server_address_list_sync(harness.broker_addr.as_str());
+        harness.ledger.push(
+            RequestCode::GetRouteinfoByTopic,
+            RemotingCommand::create_response_command_with_code(ResponseCode::TopicNotExist),
+        );
+        let before = harness.ledger.snapshot();
+
+        let error = MQAdminMutationExt::reset_consumer_offset(
+            &harness.admin,
+            None,
+            "MissingTestTopic".into(),
+            "group".into(),
+            1_708_330_800_000,
+            false,
+        )
+        .await
+        .expect_err("a missing route is not a reset of zero queues");
+
+        assert!(error.is(&rocketmq_error::ROUTE_TOPIC_NOT_FOUND));
+        assert_request_delta(
+            &before,
+            &harness.ledger.snapshot(),
+            &[(RequestCode::GetRouteinfoByTopic, 1)],
+        );
         harness.shutdown().await;
     }
 

@@ -618,6 +618,7 @@ mod tests {
             ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::CORE_OPERATION_TIMED_OUT)),
             ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED)),
             ClientError::from(MQClientException::new_with_code(999, "offline")),
+            ClientError::route_not_found("MissingTestTopic"),
         ] {
             let current_calls = Cell::new(0);
             let legacy_calls = Cell::new(0);
