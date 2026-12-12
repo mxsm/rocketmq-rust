@@ -22,6 +22,7 @@ use ratatui::Frame;
 use super::theme;
 use super::widgets;
 use super::Ctx;
+use crate::result_view::ChartData;
 use crate::state::AppState;
 use crate::state::ExecutionPhase;
 use crate::state::FocusArea;
@@ -58,8 +59,12 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, chart_availabl
     // Hints are listed by importance; whatever does not fit is dropped from the end.
     let mut keys = hints(state);
     if chart_available && state.focus == FocusArea::Result && state.overlay() == Overlay::None {
-        if let Some(snapshot) = state.result().and_then(|result| result.queue_chart()) {
-            keys.insert(1, ("v", if snapshot.table_only { "queue lag" } else { "table" }));
+        if let Some(snapshot) = state.result().and_then(|result| result.chart()) {
+            let label = match snapshot.data {
+                ChartData::Queues(_) => "queue lag",
+                ChartData::Brokers(_) => "broker map",
+            };
+            keys.insert(1, ("v", if snapshot.table_only { label } else { "table" }));
         }
     }
     for (key, action) in keys {
