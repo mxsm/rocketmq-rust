@@ -25,7 +25,7 @@ use serde_json::Value;
 
 pub use decode::decode_nameserver_view;
 #[cfg(feature = "read-client-adapter")]
-pub(crate) use decode::{route_row_work, view_row_work};
+pub(crate) use decode::{route_row_work, view_row_work, UniqueJson};
 pub use normalize::decode_nameserver_route;
 
 /// Only these source flags are retained from the full private configuration.

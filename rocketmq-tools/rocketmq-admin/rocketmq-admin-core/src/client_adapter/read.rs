@@ -526,6 +526,39 @@ impl ReadAdminSession {
         }
     }
 
+    /// Take one bounded, read-only sample for the selected business topic.
+    /// Uses the context's cluster and pinned masters, independently of its
+    /// doctor probe topic. Supply `std::future::pending()` for no cancellation.
+    /// Cancellation retains completed observations and drops the pending read.
+    /// The caller still owns session shutdown.
+    ///
+    /// # Errors
+    /// Rejects a closed session, VIP rewriting, a different cluster or any
+    /// NameServer selection other than the one pinned endpoint before dispatch.
+    /// Remote failures remain typed evidence in the sample.
+    pub async fn sample_queues(
+        &mut self,
+        pins: &DoctorRequest,
+        request: &crate::core::consumer_observation::QueueSampleRequest,
+        cancelled: impl std::future::Future<Output = ()>,
+    ) -> AdminResult<crate::core::consumer_observation::QueueSample> {
+        self.ensure_open()?;
+        if self.inner.client_config().is_vip_channel_enabled()
+            || pins.cluster() != request.cluster()
+            || self.nameserver_endpoints.len() != 1
+            || self.nameserver_endpoints[0].as_str() != pins.nameserver()
+        {
+            return Err(AdminError::invalid_argument(
+                "sample",
+                "session does not match the exact read targets",
+            ));
+        }
+        Ok(
+            crate::consumer_observation::sample::run(&self.inner, pins, request, self.clock.now_millis(), cancelled)
+                .await,
+        )
+    }
+
     /// Reads one message through the compile-time read-only client and returns
     /// only the fixed body-free metadata contract.
     pub async fn query_message_metadata(

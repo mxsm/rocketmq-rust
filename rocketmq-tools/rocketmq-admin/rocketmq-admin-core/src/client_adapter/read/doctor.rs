@@ -95,6 +95,18 @@ impl DoctorRequest {
         self.masters.keys().map(String::as_str)
     }
 
+    pub(crate) fn pins(&self) -> &BTreeMap<String, String> {
+        &self.masters
+    }
+
+    pub(crate) fn matches_discovery(&self, info: &ClusterInfo) -> bool {
+        let mut members = self
+            .masters()
+            .map(|name| (name.to_owned(), DoctorStatus::NotChecked))
+            .collect();
+        verify_identity(self, info, &mut members).is_ok()
+    }
+
     /// Exact maximum number of RPC attempts, including both NameServer reads.
     pub fn request_limit(&self) -> usize {
         self.masters.len() + 2
@@ -280,7 +292,7 @@ async fn collect(
     // Each in-flight marker is replaced synchronously when its read returns.
     report.identity = DoctorStatus::Interrupted;
     let discovery = report.read(deadline, source.discovery()).await;
-    report.identity = match discovery.and_then(|info| verify_identity(request, info, &mut report.masters)) {
+    report.identity = match discovery.and_then(|info| verify_identity(request, &info, &mut report.masters)) {
         Ok(()) => DoctorStatus::Passed,
         Err(status) => status,
     };
@@ -336,15 +348,15 @@ fn verify_runtime(stats: &KVTable) -> DoctorStatus {
 
 fn verify_identity(
     request: &DoctorRequest,
-    info: ClusterInfo,
+    info: &ClusterInfo,
     results: &mut BTreeMap<String, DoctorStatus>,
 ) -> Check<()> {
-    let clusters = info.cluster_addr_table.ok_or(DoctorStatus::InvalidEvidence)?;
+    let clusters = info.cluster_addr_table.as_ref().ok_or(DoctorStatus::InvalidEvidence)?;
     if clusters.is_empty() {
         return Err(DoctorStatus::InvalidEvidence);
     }
     let names = clusters.get(request.cluster()).ok_or(DoctorStatus::ClusterMismatch)?;
-    let brokers = info.broker_addr_table.ok_or(DoctorStatus::InvalidEvidence)?;
+    let brokers = info.broker_addr_table.as_ref().ok_or(DoctorStatus::InvalidEvidence)?;
     if clusters
         .iter()
         .any(|(cluster, other)| cluster.as_str() != request.cluster() && !names.is_disjoint(other))
@@ -387,7 +399,7 @@ fn verify_identity(
     // The selected brokers are internally consistent. A different cluster
     // must not claim any pinned endpoint, even under a replica ID.
     let pinned: BTreeSet<_> = request.masters.values().map(String::as_str).collect();
-    for (name, broker) in &brokers {
+    for (name, broker) in brokers {
         if !names.contains(name)
             && broker
                 .broker_addrs()

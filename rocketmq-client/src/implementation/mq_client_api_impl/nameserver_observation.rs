@@ -44,6 +44,30 @@ impl MQClientAPIImpl {
                 request
             }
         };
+        self.bounded_observation(endpoint, request, timeout_millis, max_body_bytes)
+            .await
+    }
+
+    pub(crate) async fn cluster_observation_at(
+        &self,
+        endpoint: CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<NameserverReadReply> {
+        if endpoint.is_empty() || timeout_millis == 0 {
+            return Err(mq_client_err!("invalid bounded cluster observation"));
+        }
+        let request = self.create_request_command(RequestCode::GetBrokerClusterInfo, EmptyHeader {});
+        self.bounded_observation(endpoint, request, timeout_millis, 1024 * 1024)
+            .await
+    }
+
+    async fn bounded_observation(
+        &self,
+        endpoint: CheetahString,
+        request: RemotingCommand,
+        timeout_millis: u64,
+        max_body_bytes: usize,
+    ) -> ClientResult<NameserverReadReply> {
         let outcome = self
             .remoting_client
             .invoke_request_with_deadline(

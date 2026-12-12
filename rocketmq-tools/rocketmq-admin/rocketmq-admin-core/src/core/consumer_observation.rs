@@ -23,6 +23,9 @@ use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+mod queue_sample;
+pub use queue_sample::*;
+
 pub const MAX_CONSUMER_OBSERVATION_TARGETS: usize = 64;
 pub const MAX_CONSUMER_PROGRESS_ROWS: usize = 10_000;
 pub const CONSUMER_DETAILS_TOTAL_SATURATED_WARNING: &str = "consumer_details_total_connections_saturated";
