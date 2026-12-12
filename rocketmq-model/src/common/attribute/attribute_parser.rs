@@ -29,24 +29,20 @@ impl AttributeParser {
         }
 
         let mut attributes = HashMap::new();
-        let kvs: Vec<&str> = attributes_modification.split(ATTR_ARRAY_SEPARATOR_COMMA).collect();
-        for kv in kvs {
-            let mut key = String::new();
-            let mut value = String::new();
-            if kv.contains(ATTR_KEY_VALUE_EQUAL_SIGN) {
-                let splits: Vec<&str> = kv.split(ATTR_KEY_VALUE_EQUAL_SIGN).collect();
-                key.push_str(splits[0]);
-                value.push_str(splits[1]);
-                if !key.contains(ATTR_ADD_PLUS_SIGN) {
+        for entry in attributes_modification.split(ATTR_ARRAY_SEPARATOR_COMMA) {
+            let mut fields = entry.split(ATTR_KEY_VALUE_EQUAL_SIGN);
+            let key = fields.next().unwrap_or_default();
+            let value = match fields.next() {
+                Some(_) if !key.contains(ATTR_ADD_PLUS_SIGN) => {
                     return Err(format!("add/alter attribute format is wrong: {key}"));
                 }
-            } else {
-                key.push_str(kv);
-                if !key.contains(ATTR_DELETE_MINUS_SIGN) {
-                    return Err(format!("delete attribute format is wrong: {key}",));
+                Some(value) => value,
+                None if !key.contains(ATTR_DELETE_MINUS_SIGN) => {
+                    return Err(format!("delete attribute format is wrong: {key}"));
                 }
-            }
-            if attributes.insert(key.clone(), value).is_some() {
+                None => "",
+            };
+            if attributes.insert(key.to_owned(), value.to_owned()).is_some() {
                 return Err(format!("key duplication: {key}",));
             }
         }
