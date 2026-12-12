@@ -12,7 +12,8 @@ repository instructions also apply unless this file is more specific.
   `foo/mod.rs`.
 - `rocketmq-sre-contracts` stays independent of networking, async runtimes,
   databases, model SDKs, and RocketMQ implementation crates.
-- `rocketmq-sre-core` depends only on `rocketmq-sre-contracts`.
+- `rocketmq-sre-contracts` is the only RocketMQ crate that `rocketmq-sre-core`
+  may depend on.
 - The connector communicates with RocketMQ MCP over its public wire protocol;
   it must not import the MCP server crate or its Rust DTOs.
 - `rocketmq-sre-client` and `rocketmq-sre-cli` expose fixed read operations
@@ -21,9 +22,13 @@ repository instructions also apply unless this file is more specific.
   Runbook drafts grant no server-side authority.
 - The probe may use producer and consumer APIs only. It must never enable an
   admin or mutation feature.
-- Plan, policy, approval, and audit code must not import target mutation
-  drivers. The Executor and Execution Agent remain mutation-disabled until
-  P3-05 enables the isolated Agent boundary with leases and fencing.
+- Keep target mutation drivers out of plan, policy, approval, audit, and
+  Executor code. The Executor holds no target credentials and dispatches
+  approved changes only through the typed Execution Agent API.
+- Only the Execution Agent may apply approved target changes. Keep its actions
+  disabled by default and register only explicitly enabled, configured handlers.
+  Preserve [lease checks, fencing, and the durable effect ledger](docs/phase03-executor-agent-fencing.md)
+  so a stale lease or a duplicate request cannot trigger another write.
 - Do not expose credentials, message bodies, access tokens, TLS material, or
   full configuration values through logs, evidence, diagnostics, or errors.
 

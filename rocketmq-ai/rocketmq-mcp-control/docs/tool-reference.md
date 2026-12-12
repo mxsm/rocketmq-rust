@@ -827,6 +827,8 @@ Arguments are located only after authorization has passed. A caller that may not
 cluster receives `permission_denied`, `cluster_not_allowed`, or `operation_not_allowed` without `violations`,
 whatever it sent. Envelope readers must accept the optional field; every other code omits it.
 
+## Durable audit records
+
 New durable records use `rocketmq-mcp-control.audit.v3`. A record says who changed which object to what,
 without holding the requested values:
 
@@ -887,8 +889,8 @@ addresses; delimiter-separated plain decimal service-ID components such as `serv
 valid.
 Whitespace, Unicode/control/format characters, paths/URLs, percent escapes, credential/Bearer values, numeric
 top-level labels, canonical or legacy numeric IP/socket values, and endpoint-shaped identities are rejected.
-OAuth construction, audit-context creation, and version-2 recovery enforce the same grammar; legacy version-1
-records remain identity-free.
+OAuth construction, audit-context creation, and recovery of version-2 and version-3 records enforce the same
+grammar. Legacy version-1 records remain identity-free.
 
 All durable sink read/recovery/append errors and transaction timeouts map to `audit_unavailable`, regardless of
 the sink's supplied code or message. Stop mutation attempts, repair durable audit storage, and retry only after

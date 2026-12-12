@@ -3,21 +3,20 @@
 ## Scope and precedence
 
 - Direct user instructions take precedence over repository and skill guidance.
-- Root engineering rules apply throughout the repository. The nearest `AGENTS.md` selects local commands
-  and exceptions; its validation profile replaces the root fallback rather than accumulating full profiles.
-- Apply only instructions relevant to the files and behavior being changed. Resolve routine choices within
-  the authorized scope and continue; ask only when missing information materially changes the outcome.
-- If an instruction actually blocks authorized work, identify its file and explain the specific conflict.
+- Read the `AGENTS.md` guides along each affected path from the root down, including intermediate directories.
+  Inherit applicable rules unless a more specific guide overrides them.
+- Use only the nearest applicable validation instructions per project. Dashboard Web frontend work,
+  for example, inherits the Web project boundaries and uses the frontend checks.
+- Resolve routine choices within scope. If a rule blocks the task, identify the file and conflict.
 
 ## Repository map
 
-The root `Cargo.toml` `[workspace].members` list owns the main Cargo workspace. Root Cargo commands do not
-build standalone Cargo or Node projects; follow the matching local guide when working in these paths:
+The root `Cargo.toml` defines workspace members. Root Cargo checks do not cover standalone Cargo or Node projects.
 
 | Path | Role / local guide |
 | --- | --- |
-| `rocketmq-dashboard/rocketmq-dashboard-common/` | Root workspace member; this guide |
-| `rocketmq-dashboard/rocketmq-dashboard-storage/` | [Native Dashboard storage](rocketmq-dashboard/rocketmq-dashboard-storage/AGENTS.md) |
+| `rocketmq-dashboard/rocketmq-dashboard-common/` | Root workspace member (this guide) |
+| `rocketmq-dashboard/rocketmq-dashboard-storage/` | [Native Dashboard storage](rocketmq-dashboard/rocketmq-dashboard-storage/AGENTS.md) (root workspace member) |
 | `fuzz/` | [Fuzz targets](fuzz/AGENTS.md) |
 | `rocketmq-example/` | [Standalone examples](rocketmq-example/AGENTS.md) |
 | `rocketmq-macros/tests/fixtures/renamed-consumer/` | [Renamed dependency fixture](rocketmq-macros/tests/fixtures/renamed-consumer/AGENTS.md) |
@@ -39,130 +38,93 @@ build standalone Cargo or Node projects; follow the matching local guide when wo
 
 ## Working agreement
 
-- Before editing, inspect relevant files, the nearest guide, and `git status --short`.
-- Preserve existing user changes. Do not overwrite, revert, or reformat unrelated work.
-- Keep changes scoped. Follow existing modules, naming, error handling, and test style; avoid incidental
-  refactors, dependency upgrades, and configuration churn.
-- Prefer `rg` / `rg --files` and patch-style manual edits. Use normal generators and formatters for their outputs.
-- Keep repository scripts, tests, and benchmarks only when they serve a necessary, ongoing maintenance
-  purpose. Do not turn one-off checks into permanent tooling or CI jobs merely to retain them.
-- Temporary scripts in any language created for a single change, development task, debugging session,
-  migration, test/validation run, or one-off performance measurement must run inline or live in the
-  system temporary directory outside the repository. Do not place them under `scripts/`, `tests/`,
-  `benches/`, or any other repository directory.
-- Keep these scripts' temporary input data, caches, logs, reports, and benchmark results outside the
-  repository and out of commits. For Python, use `python -B` or `PYTHONDONTWRITEBYTECODE=1` to avoid
-  generating bytecode caches. Do not use `__pycache__/` (including `scripts/__pycache__/`) to store
-  scripts, and do not commit `__pycache__/` directories or `.pyc` files.
-- Complete authorized implementation and necessary verification without repeated permission requests.
-  Do not create commits, branches, PRs, releases, or remote changes unless the user asks.
-- Missing optional tools or unrelated historical failures should not block independent work. Use a documented
-  setup path when needed; do not change dependencies or lint/CI settings just to bypass a failure.
+- Before editing, inspect `git status --short` and relevant files. Preserve user changes and local conventions.
+  Avoid unrelated refactors, formatting, dependency upgrades, and configuration changes.
+- Create branches, commits, PRs, releases, or remote changes only when the user asks.
+- Keep scripts, tests, benchmarks, and CI jobs in the repository only for ongoing maintenance. Run one-off
+  scripts inline or in the system temp directory outside the repository. Keep their data, caches, logs,
+  and results there too. Use `python -B` or `PYTHONDONTWRITEBYTECODE=1` to prevent bytecode caches.
+- Keep paired Markdown/HTML artifacts aligned. Never commit generated build, audit, or validation output.
+- Load only relevant workflows from `.agents/skills/`. Mirror changes to `.agents/skills/` and
+  `.agents/glossary/` in the corresponding `.claude/` directories.
+
+## Parallel work
+
+- Use subagents when independent investigations, reviews, or implementation tasks benefit from parallel work.
+  Give each a clear scope and assign non-overlapping files for edits.
+- The primary agent coordinates shared contracts, integrates changes, and verifies the final result.
+  Avoid duplicate builds and competing Cargo jobs. Leave unrelated Cargo and rustc processes running.
 
 ## Rust engineering
 
-- Respect `rust-toolchain.toml`, the manifests' `rust-version` (MSRV), `rustfmt.toml`, and `.clippy.toml`.
-  Toolchain or MSRV changes must keep root and standalone manifests, `.clippy.toml`, and CI aligned.
-  Preserve each manifest's edition: the root workspace defaults to Rust 2021, while
-  `rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/` and several standalone projects use Rust 2024.
-- Keep the repository's Apache 2.0 header on new Rust files.
-- Keep features additive and optional dependencies explicitly gated. Preserve default behavior and test
-  the changed feature combinations; `--all-features` does not replace feature-absence tests.
+- Follow `rust-toolchain.toml`, `rustfmt.toml`, `.clippy.toml`, and each manifest's edition and MSRV.
+  Keep toolchain and MSRV changes aligned across root and standalone manifests, Clippy, and CI.
+  Use the repository's Apache 2.0 header on new Rust files.
+- Keep features additive, gate optional dependencies explicitly, and preserve default behavior.
 - Treat public APIs, request/response codes, headers, Serde fields/defaults, and persisted layouts as
   compatibility surfaces. Semantic changes need an explicit decision and migration approach.
-- Prefer enums, config/request structs, builders, and newtypes over ambiguous booleans, numeric modes,
-  or long positional APIs. Use exhaustive matches for project-owned, compatibility-sensitive enums.
-  Keep modules private and exports intentional; preserve needed compatibility through narrow wrappers.
+- Prefer enums, structs, builders, and newtypes over ambiguous flags or long positional APIs. Match
+  project-owned compatibility-sensitive enums exhaustively. Keep modules private and exports narrow.
 - Document non-obvious public invariants and applicable `# Errors`, `# Panics`, and `# Safety` contracts.
-  Comments explain invariants and decisions rather than restating code.
-- Scope new lint allowances narrowly and give a reason. No broad warning suppression.
-  Prefer native async trait methods; do not add `#[async_trait]`.
-- Module size is a review signal, not a gate: revisit cohesion near 500 lines of code and avoid growing a
-  high-touch module past roughly 800 without a local reason (comments, attributes, blank lines, and `use`
-  imports do not count). Split by behavior when useful, never just to satisfy a count.
-- Use typed errors for recoverable input, I/O, network, storage, protocol, and lifecycle failures.
-  Do not add `todo!`, `unimplemented!`, or recoverable-path panic/unwrap/expect. A production facade that
-  can panic needs a documented invariant or a fallible companion API; tests may use assertions and unwraps.
-- Keep unsafe regions minimal with an immediately preceding `// SAFETY:` explanation.
-  Safe wrappers establish their own invariants; caller obligations require an unsafe API and safety contract.
-- `unsafe` may remove a measured hot-path cost, such as a copy, a lock, or a bounds check, when no safe
-  design comes close. Such a change must prove both points in its PR:
-  - **Benefit:** a reproducible before/after benchmark or A/B run on the affected path.
-  - **Soundness:** a written argument for each invariant relied on (aliasing, lifetimes, cross-thread
-    visibility and ordering), plus tests that exercise them: concurrent stress with content checks,
-    fault injection, and Miri or loom where they can run.
-  Keep the unsafe code behind a small safe API, and drop the change if the gain does not hold.
-- Production entrypoints own their runtime through `RuntimeOwner`. Own background work through an injected
-  `ChildServiceContext`, a parent `TaskGroup`, or an established lifecycle owner; shutdown cancels and awaits
-  owned work. Route blocking work through `BlockingExecutor` or an established top-level boundary; do not add
-  detached tasks, ad hoc runtimes, nested `block_on`, or raw `spawn_blocking`. Explain any new ownership
-  boundary in the change. The [runtime guide](rocketmq-runtime/README.md) describes the ownership model.
+  Keep lint allowances narrow and justified. Prefer native async trait methods. Do not add `#[async_trait]`.
+- Review cohesion near 500 lines of code and justify growth past roughly 800 in frequently edited modules.
+  Exclude comments, attributes, blank lines, and imports. Split by behavior, never solely by line count.
+- Use typed errors for recoverable failures. Do not add `todo!`, `unimplemented!`, or recoverable-path
+  panic/unwrap/expect. A production facade that can panic needs a documented invariant or fallible
+  companion API. Tests may use assertions and unwraps.
+- Keep unsafe regions minimal and immediately precede each with a `// SAFETY:` explanation. Safe wrappers
+  must establish their own invariants. Caller obligations require an unsafe API and safety contract.
+- Use `unsafe` for hot-path gains only when no safe design comes close. Keep a small safe API. Include
+  reproducible before/after measurements and a written soundness argument covering aliasing, lifetimes,
+  cross-thread visibility, and ordering in the PR. Use concurrent stress tests with content checks, fault
+  injection, and Miri or loom where available. Drop the change if the gain does not hold.
+- Follow the [runtime ownership model](rocketmq-runtime/README.md). Production entrypoints own a
+  `RuntimeOwner`. An injected `ChildServiceContext`, parent `TaskGroup`, or established lifecycle owner
+  must own background work and cancel and await it at shutdown. Explain new ownership boundaries.
+  Route blocking work through `BlockingExecutor` or an established top-level boundary. Do not add detached
+  tasks, ad hoc runtimes, nested `block_on`, or raw `spawn_blocking`.
 - Never hold synchronous lock guards across `.await`. Keep lock scopes and hot-path allocations small.
-- Prefer `#[tracing::instrument(skip_all, ...)]` with explicit, low-cardinality fields; use call-site
-  `.instrument(...)` only to bind an existing span intentionally. Never log credentials, ACL/TLS material,
-  tokens, message bodies, or entire request/config objects; avoid unsampled per-message spans.
-- Preserve the security and product boundaries defined in local MCP, MCP-control, SRE, and dashboard guides.
-  Lighter development checks do not change runtime authorization, audit, or protocol behavior.
+- Prefer `#[tracing::instrument(skip_all, ...)]` with explicit low-cardinality fields. Use `.instrument(...)`
+  only to bind an existing span. Avoid unsampled per-message spans. Never log credentials, ACL/TLS material,
+  tokens, message bodies, or entire requests or configurations.
+- Preserve MCP, SRE, and Dashboard authorization, audit, protocol, and product boundaries in all builds.
 
 ## Development validation
 
-- Default completion means the affected code compiles, relevant behavior is verified, and intended Rust
-  files pass a package-scoped format check. For behavior changes, reuse or add focused regression coverage
-  that fails without the change.
-- Select the smallest useful target and actual feature set. A test or Clippy run that compiles the affected
-  target can satisfy the compilation check; do not repeat `cargo check` solely to complete a checklist.
-- After relevant checks pass, finish the task. Broaden or repeat only for new edits, failures, or a concrete
-  unresolved risk. Do not add tests that merely restate constants or mirror low-impact implementation details.
-- Keep async tests deterministic with synchronization or virtual time, avoiding sleeps, fixed ports, and
-  external services where practical.
-- Do not run a mutating workspace-wide formatter while unrelated Rust files are dirty.
-- No SHA, file hash, fingerprint, fixed checkout, clean-worktree, historical-baseline, or score requirement
-  is part of routine development. Do not demand all historical findings be cleared before delivering a fix.
-- Report actual results. Address regressions caused by this change; briefly record unrelated failures,
-  missing optional tooling, and untested scope without claiming a pass or expanding into unrelated repairs.
-- Do not kill unrelated Cargo/rustc processes. Allow relevant work to finish within a reasonable task timeout.
-- Pure documentation/instruction changes need only relevant document/script checks. Run Rustdoc or example
-  checks when executable examples or public documentation links could break; website content uses its guide.
+- Compile affected targets, verify behavior, and check formatting for intended Rust files by package.
+  For behavior changes, reuse or add focused regression tests that fail without the change. Prefer
+  synchronization or virtual time over sleeps, fixed ports, and external services in async tests.
+- Test affected feature combinations, including feature absence. An `--all-features` build alone cannot
+  verify default or disabled paths. A test or Clippy build of the affected target can replace `cargo check`.
+- Select the smallest useful checks. Broaden or repeat only for edits, failures, or specific risks.
+  Never run a mutating workspace formatter while unrelated Rust files are dirty.
+- For documentation or instructions alone, check relevant documents and scripts. Include Rustdoc or
+  example checks when public links or executable examples could break. Website content uses its local guide.
 
-Root-workspace commands to select from (these are not an all-targets checklist). `<package>` is the Cargo
-package name, which can differ from the directory: `rocketmq-client/` is `rocketmq-client-rust`.
+Use the Cargo package name (`rocketmq-client/` uses `rocketmq-client-rust`).
 
-```bash
-cargo fmt -p <package> -- --check
-cargo check -p <package>
-cargo test -p <package> <test_name>
-```
+| Purpose | Root workspace command |
+| --- | --- |
+| Formatting | `cargo fmt -p <package> -- --check` |
+| Compile if needed | `cargo check -p <package>` |
+| Focused regression | `cargo test -p <package> <test_name>` |
+| Clippy when useful | `cargo clippy -p <package> --no-deps -- -D warnings` |
 
-When useful for the change, run `cargo clippy -p <package> --no-deps -- -D warnings` with the affected
-features/targets.
-
-For a standalone Cargo project without more specific commands, use `cargo fmt --all -- --check`,
-`cargo check`, and a focused `cargo test <test_name>` from its root, selecting only relevant work as above.
+For standalone Cargo projects without local commands, select `cargo fmt --all -- --check`, `cargo check`,
+and focused `cargo test <test_name>` from the project root.
 
 ## Shared changes and integration
 
-- Use current manifests to identify consumers when APIs, features, wire/storage contracts, or shared behavior
-  change. Validate the directly affected consumers and scenarios; a local internal edit does not automatically
-  trigger all standalone projects or fuzz targets.
-- Runtime ownership changes need relevant cancellation/shutdown/resource tests. Error mapping changes need
-  relevant error/redaction tests. RocksDB and telemetry changes need their affected feature combinations.
-- Full-workspace Clippy, feature matrices, metadata consumer audits, long fuzzing, interoperability,
-  performance, and deployment/fault tests are not part of a routine final response or PR preparation.
-  Select them when the task requires that evidence.
-- For changes to project layout, AGENTS routing, or the routing scripts, run the lightweight
-  `.\scripts\check-agents-routing.ps1` on Windows or `bash ./scripts/check-agents-routing.sh` elsewhere,
-  plus `git diff --check`. A new standalone Cargo or Node project needs a same-directory `AGENTS.md` and a
-  linked row in the repository map. The checker covers routing structure and the `.claude/` skill and
-  glossary mirrors, not command wording or source identity.
-- Keep paired Markdown/HTML artifacts aligned. Do not commit build output, audit artifacts, logs, coverage,
-  Node build directories, or other temporary validation output.
+- For API, feature, wire/storage contract, or shared behavior changes, use current manifests to identify
+  and validate directly affected consumers. Run broader checks only when the task requires them.
+- Test cancellation, shutdown, and cleanup when runtime ownership changes. Test errors and redaction when
+  error mappings change. Cover affected RocksDB and telemetry feature combinations.
+- Give each new standalone Cargo or Node project a local `AGENTS.md` and a linked row in the map above.
+  For layout, routing, or routing script changes, run `git diff --check` and the routing and mirror check
+  (`.\scripts\check-agents-routing.ps1` on Windows or `bash ./scripts/check-agents-routing.sh` elsewhere).
 
-## Project skills and reporting
+## Reporting
 
-- Project skills under `.agents/skills/` cover issue drafting, good-first-issue preparation, PR preparation,
-  PR review and merging, local cluster setup, substantial Rustdoc, and English-to-Chinese translation; read
-  only the one the task needs. `.claude/skills/**` and `.claude/glossary/**` mirror their `.agents/` copies;
-  keep edits aligned.
-- Keep the final response concise: what changed, relevant validation results, and any material limitation.
-  Include command details needed to reproduce a failure; summarize routine successful checks.
-  Mention unrelated worktree changes only when they matter.
+Fix regressions from the change and continue independent work despite unrelated failures. Never change
+dependencies or lint/CI settings to bypass a failure. Briefly report changes, actual checks, material
+gaps such as missing tools, and commands to reproduce failures.
