@@ -77,22 +77,18 @@ impl NamespaceUtil {
             return resource_without_namespace;
         }
 
-        let mut string_builder = String::new();
-
-        if NamespaceUtil::is_retry_topic(resource_without_namespace.as_str()) {
-            string_builder.push_str(mix_all::RETRY_GROUP_TOPIC_PREFIX);
+        let resource = resource_without_namespace.as_str();
+        let mut wrapped =
+            String::with_capacity(namespace.len() + Self::NAMESPACE_SEPARATOR.len_utf8() + resource.len());
+        if Self::is_retry_topic(resource) {
+            wrapped.push_str(mix_all::RETRY_GROUP_TOPIC_PREFIX);
+        } else if Self::is_dlq_topic(resource) {
+            wrapped.push_str(mix_all::DLQ_GROUP_TOPIC_PREFIX);
         }
-
-        if NamespaceUtil::is_dlq_topic(resource_without_namespace.as_str()) {
-            string_builder.push_str(mix_all::DLQ_GROUP_TOPIC_PREFIX);
-        }
-        let resource_without_retry_and_dlq = NamespaceUtil::without_retry_and_dlq(resource_without_namespace.as_str());
-        CheetahString::from_string(
-            string_builder
-                + namespace.as_str()
-                + &NamespaceUtil::NAMESPACE_SEPARATOR.to_string()
-                + resource_without_retry_and_dlq,
-        )
+        wrapped.push_str(namespace.as_str());
+        wrapped.push(Self::NAMESPACE_SEPARATOR);
+        wrapped.push_str(Self::without_retry_and_dlq(resource));
+        CheetahString::from_string(wrapped)
     }
 
     pub fn is_already_with_namespace(resource: &str, namespace: &str) -> bool {
