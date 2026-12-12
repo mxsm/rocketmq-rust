@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -23,6 +24,7 @@ use crate::commands::ArgSpec;
 use crate::commands::CommandCategory;
 use crate::commands::CommandSpec;
 use crate::commands::RiskLevel;
+use crate::monitoring;
 use crate::motion::ease_out_cubic;
 use crate::motion::progress;
 use crate::motion::Tracked;
@@ -30,6 +32,7 @@ use crate::motion::FRAMES_PER_SECOND;
 use crate::result_view::ResultTone;
 use crate::result_view::ResultView;
 use crate::view_model::CommandResultViewModel;
+use crate::view_model::TableMetrics;
 use rocketmq_error::Result as CanonicalResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,6 +653,9 @@ pub struct AppState {
     pub execution: CommandExecutionState,
     pub last_error: Option<String>,
     pub progress_message: Option<String>,
+    /// Last published snapshot while running, then Core's reconciled window.
+    pub(crate) monitoring: Option<Arc<monitoring::History>>,
+    pub(crate) trend: monitoring::TrendCursor,
     pub show_help: bool,
     pub confirm_input: String,
     /// Scroll offset of the open overlay.
@@ -698,6 +704,8 @@ impl AppState {
             execution: CommandExecutionState::Idle,
             last_error: None,
             progress_message: None,
+            monitoring: None,
+            trend: monitoring::TrendCursor::default(),
             show_help: false,
             confirm_input: String::new(),
             overlay_scroll: 0,
@@ -967,9 +975,42 @@ impl AppState {
         self.result.as_mut()
     }
 
+    pub(crate) fn lag_history(&self) -> Option<&monitoring::History> {
+        match &self.execution {
+            CommandExecutionState::Running { command_id, .. } | CommandExecutionState::Succeeded { command_id, .. }
+                if command_id == monitoring::COMMAND =>
+            {
+                self.monitoring.as_deref().filter(|h| !h.series().is_empty())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn move_trend(&mut self, delta: isize) {
+        if let Some(history) = self.lag_history() {
+            self.trend.selected = self
+                .trend
+                .selected
+                .saturating_add_signed(delta)
+                .min(history.series().len() - 1);
+        }
+    }
+
+    pub(crate) fn open_trend(&mut self) {
+        if let Some(fields) = self
+            .lag_history()
+            .and_then(|history| history.fields(self.trend.selected))
+        {
+            self.detail = Some(RowDetail {
+                title: "Lag history · snapshot".into(),
+                fields,
+            });
+            self.overlay_scroll = 0;
+        }
+    }
+
     /// Replaces the displayed result with a freshly prepared one.
     pub fn set_result(&mut self, result: CommandResultViewModel, tone: ResultTone) {
-        self.detail = None;
         // A different command can be highlighted by the time the worker completes.
         let execution = match &self.execution {
             CommandExecutionState::Running {
@@ -978,10 +1019,24 @@ impl AppState {
             } => Some((command_id.as_str(), *execution_id)),
             _ => None,
         };
+        let monitoring = match (&result, execution) {
+            (CommandResultViewModel::Table(table), Some((monitoring::COMMAND, _))) => match &table.metrics {
+                Some(TableMetrics::Monitoring(history)) => Some(Arc::clone(history)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let (Some(live), Some(finished)) = (&self.monitoring, &monitoring) {
+            self.trend.reconcile(live, finished);
+        } else {
+            self.detail = None;
+        }
+        self.monitoring = monitoring;
         self.result = Some(ResultView::new(result, tone, execution));
     }
 
     pub fn clear_result(&mut self) {
+        self.monitoring = None;
         self.detail = None;
         self.result = None;
     }

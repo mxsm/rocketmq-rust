@@ -16,7 +16,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Stylize;
+use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::text::Span;
 
@@ -29,11 +29,28 @@ use super::HitTarget;
 use super::ViewCache;
 use crate::result_view::BrokerMap;
 use crate::result_view::ColumnWindow;
+use crate::state::Overlay;
 use crate::text::display_width;
 use crate::text::truncate;
 use crate::view_model::Rate;
 
-pub(super) const ICON_WIDTH: u16 = 92;
+// Alternate neighboring cells so square glyphs remain separate in fonts
+// whose filled squares extend to both edges of the character cell.
+const INBOUND: [Color; 2] = [Color::Rgb(35, 244, 241), Color::Rgb(13, 199, 223)];
+const OUTBOUND: [Color; 2] = [Color::Rgb(236, 151, 255), Color::Rgb(193, 105, 237)];
+const OUTLINE: Color = Color::Rgb(119, 141, 173);
+const ICON_WIDTH: u16 = 92;
+const ICON_ROWS: u16 = 5;
+
+pub(super) fn height(width: u16, available: u16) -> u16 {
+    match (width >= ICON_WIDTH, available) {
+        (true, 16..) => 16,
+        (true, 12..) => 12,
+        (true, 10..) => 10,
+        _ => 9,
+    }
+}
+
 /// Leave room for a full u64 instance ID and markers even with many brokers.
 const BROKER_WIDTH: u16 = 27;
 
@@ -58,7 +75,15 @@ pub(super) fn paint(
     } else {
         format!("{}–{} / {} brokers", start + 1, start + count, brokers.len())
     };
-    let mut info = format!("Cluster {}/{}  ·  {range}", position.cluster + 1, map.cluster_count());
+    let mut info = if map.cluster_count() == 1 {
+        range
+    } else {
+        format!(
+            "Cluster {}/{}  ·  {range}  ·  All clusters below",
+            position.cluster + 1,
+            map.cluster_count()
+        )
+    };
     if area.width >= ICON_WIDTH {
         let noun = if cluster.instances == 1 {
             "instance"
@@ -67,41 +92,59 @@ pub(super) fn paint(
         };
         info.push_str(&format!("  ·  {} {noun}", cluster.instances));
     }
-    widgets::put(buffer, area.x + 1, area.y, "Broker map", theme::bold(theme::CYAN), 10);
-    widgets::put_line_right(
+    let title = theme::bold(theme::CYAN);
+    widgets::put(buffer, area.x + 1, area.y, "Broker map", title, 10);
+    let rule = area.width.saturating_sub(display_width(&info) as u16 + 15);
+    widgets::put(
         buffer,
         area.x + 12,
+        area.y,
+        &"─".repeat(usize::from(rule)),
+        theme::colored(theme::CYAN),
+        rule,
+    );
+    widgets::put_line_right(
+        buffer,
+        area.x + 13,
         area.right() - 1,
         area.y,
-        &Line::styled(info, theme::muted()),
+        &Line::styled(info, title),
     );
 
+    let framed = area.height == 16;
+    let icons = area.height >= 10;
+    for y in (area.y + 2..area.bottom() - 1).step_by(2) {
+        for x in (area.x + 2..area.right() - 1).step_by(4) {
+            widgets::put(buffer, x, y, "·", theme::colored(theme::SURFACE_RAISED), 1);
+        }
+    }
     let root = Line::from(vec![
-        Span::styled(" ◆ ", theme::bold(theme::CYAN)),
+        Span::styled("◊  ", title),
         Span::styled(
-            truncate(&selected.cluster, usize::from(area.width - 6)),
+            truncate(&selected.cluster, usize::from(area.width - 9)),
             theme::bright(),
         ),
-        Span::raw(" "),
-    ])
-    .bg(theme::SURFACE_RAISED);
-    widgets::put_line_centered(buffer, area, area.y + 1, &root);
-    let icons = area.width >= ICON_WIDTH;
-    let label_y = area.bottom() - 4;
-    let branch_y = label_y - if icons { 3 } else { 1 };
-    for y in area.y + 2..branch_y {
-        widgets::put(buffer, center(area), y, "│", theme::accent(), 1);
-    }
-
+    ]);
+    let root_y = area.y + if framed || !icons { 2 } else { 1 };
+    label(buffer, area, root_y, root, theme::CYAN, framed || !icons);
+    let branch_y = root_y + if framed || !icons { 2 } else { 1 };
+    let node_y = area.bottom() - 2;
+    let label_y = node_y - if framed { 3 } else { 2 };
     let slots = branches(buffer, area, branch_y, count);
     for (i, (slot, broker)) in slots.into_iter().zip(&brokers[start..]).enumerate() {
         let current = start + i == position.broker;
         if icons {
-            server(buffer, slot, label_y - 2, current);
+            let rows = label_y - branch_y - 1 - u16::from(framed);
+            let icon = Rect::new(slot.x, branch_y + 1, slot.width, rows);
+            let can_draw = rows == ICON_ROWS && ctx.state.overlay() == Overlay::None;
+            if !can_draw || !view.icons.place(buffer, icon, current) {
+                server(buffer, icon, current);
+            }
         }
-        let name = truncate(&map.rows[broker.indices[0]].broker, usize::from(slot.width - 2));
-        let style = if current { theme::accent() } else { theme::text() };
-        widgets::put_line_centered(buffer, slot, label_y, &Line::styled(name, style));
+        let name = truncate(&map.rows[broker.indices[0]].broker, usize::from(slot.width - 6));
+        let color = if current { OUTBOUND[0] } else { theme::CYAN };
+        let style = if framed { theme::bright() } else { theme::bold(color) };
+        label(buffer, slot, label_y, Line::styled(name, style), color, framed);
 
         let capacity = usize::from((slot.width - 2) / broker.pitch);
         let len = broker.indices.len().min(capacity);
@@ -113,7 +156,7 @@ pub(super) fn paint(
         let mut span = slot;
         span.width = (len as u16).saturating_mul(broker.pitch.max(10)).min(slot.width - 2);
         span.x = center(slot) - span.width / 2;
-        let y = label_y + 2;
+        let y = node_y;
         if first > 0 {
             widgets::put(buffer, span.x - 1, y, "‹", theme::muted(), 1);
         }
@@ -140,7 +183,7 @@ pub(super) fn paint(
                 effects::fill(buffer, hit, theme::SURFACE_RAISED);
                 theme::bold(theme::CYAN)
             } else {
-                theme::muted()
+                theme::bold(theme::TEXT)
             };
             widgets::put(buffer, x, y, &text, style, width);
         }
@@ -185,68 +228,105 @@ fn branches(buffer: &mut Buffer, area: Rect, y: u16, count: usize) -> Vec<Rect> 
     slots
 }
 
-fn server(buffer: &mut Buffer, slot: Rect, y: u16, selected: bool) {
+fn label(buffer: &mut Buffer, slot: Rect, y: u16, name: Line<'_>, color: Color, framed: bool) {
+    // A variation selector can widen the preceding character when the
+    // entire line is measured. Keep even these labels inside their slot.
+    let width = name.width().min(usize::from(slot.width.saturating_sub(4))) as u16 + 4;
+    let x = center(slot) - width / 2;
+    let style = theme::colored(color);
+    if framed {
+        let line = "─".repeat(usize::from(width - 2));
+        widgets::put(buffer, x, y - 1, &format!("╭{line}╮"), style, width);
+        widgets::put(buffer, x, y + 1, &format!("╰{line}╯"), style, width);
+        widgets::put(buffer, center(slot), y + 1, "┬", style, 1);
+    }
+    let edge = if framed { "│" } else { " " };
+    widgets::put(buffer, x, y, &format!("{edge} "), style, 2);
+    widgets::put_line(buffer, x + 2, y, &name, width - 4);
+    widgets::put(buffer, x + width - 2, y, &format!(" {edge}"), style, 2);
+}
+
+fn server(buffer: &mut Buffer, area: Rect, selected: bool) {
     let face = if selected { theme::PRIMARY } else { theme::CYAN };
     let side = if selected {
         theme::SELECTION_EDGE
     } else {
         theme::mix(face, theme::BACKGROUND, 0.5)
     };
-    for row in y..y + 2 {
+    let y = area.y + (area.height - 3) / 2;
+    if area.height >= ICON_ROWS {
+        widgets::put_line_centered(buffer, area, y - 1, &Line::styled("▗▄▄▄▄▄▖", theme::colored(face)));
+        widgets::put_line_centered(buffer, area, y + 3, &Line::styled("▝▀▀▀▀▀▘", theme::colored(side)));
+    }
+    for row in y..y + 3 {
         let line = Line::from(vec![
             Span::styled("▐", theme::colored(side)),
             Span::styled("▪ ━━ ", theme::bold(theme::BACKGROUND).bg(face)),
             Span::styled("▌", theme::colored(side)),
         ]);
-        widgets::put_line_centered(buffer, slot, row, &line);
+        widgets::put_line_centered(buffer, area, row, &line);
     }
 }
 
-/// Compact the eight original columns so both directions fit even at 72 inner cells.
-/// Horizontal movement still advances by one original field.
-pub(super) fn columns(first: usize, width: u16) -> ColumnWindow {
+/// Project the unmodified source cells into the six fields of the map.
+pub(super) fn columns(map: &BrokerMap, width: u16) -> (ColumnWindow, u16) {
+    let gap = if width >= 90 { 2 } else { 1 };
     let extra = width.saturating_sub(70);
-    let cluster = 7 + (extra / 4).min(7);
-    let broker = 8 + (extra / 8).min(10);
-    let id = 2 + (extra / 12).min(5);
-    let address = 16 + (extra / 10).min(12);
-    let version = 5 + (extra / 15).min(3);
-    let tps = (width - 7 - cluster - broker - id - address - version - 6) / 2;
-    let widths = [cluster, broker, id, address, version, tps, tps, 6];
-    ColumnWindow {
-        columns: widths.into_iter().enumerate().skip(first).collect(),
-        hidden_left: first > 0,
+    let broker = 8 + (extra / 10).min(10);
+    let id = 2 + (extra / 18).min(5);
+    let address = 16 + (extra / 10).min(14);
+    let tps = (width - 5 * gap - broker - id - address - 8) / 2;
+    let widths = [broker, id, address, tps, tps, 8];
+    let window = ColumnWindow {
+        columns: BrokerMap::COLUMNS
+            .into_iter()
+            .zip(widths)
+            .skip(map.first_column)
+            .collect(),
+        hidden_left: map.first_column > 0,
         hidden_right: false,
+    };
+    (window, gap)
+}
+
+pub(super) fn paint_state(buffer: &mut Buffer, area: Rect, active: &str) {
+    if active == "true" {
+        widgets::put(
+            buffer,
+            area.x,
+            area.y,
+            "● Active",
+            theme::bold(theme::SUCCESS),
+            area.width,
+        );
+    } else {
+        // A missing runtime sample can also yield false. Keep the source value neutral.
+        widgets::put(buffer, area.x, area.y, active, theme::muted(), area.width);
     }
 }
 
 pub(super) fn paint_rate(buffer: &mut Buffer, cell: Rect, map: &BrokerMap, row: usize, column: usize) {
-    let (rate, color) = if column == 5 {
-        (map.rows[row].input, theme::CYAN)
+    let (rate, colors) = if column == 5 {
+        (map.rows[row].input, INBOUND)
     } else {
-        (map.rows[row].output, theme::PRIMARY)
+        (map.rows[row].output, OUTBOUND)
     };
     let Some(rate) = rate else {
         put_cell(buffer, cell.x, cell.y, "—", cell.width, true, theme::muted());
         return;
     };
-    let digits = (cell.width / 2).clamp(6, 10);
-    let width = cell.width - digits - 1;
-    let units = bar_units(rate, map.maximum, width);
-    const PARTS: [&str; 9] = ["░", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
+    let digits = (cell.width / 3).clamp(7, 14);
+    let width = (cell.width - digits - 1).min(24);
+    let filled = filled_cells(rate, map.maximum, width);
     for step in 0..width {
-        let level = units.saturating_sub(u32::from(step) * 8).min(8);
-        let style = theme::colored(if level == 0 { theme::BORDER } else { color });
-        widgets::put(buffer, cell.x + step, cell.y, PARTS[level as usize], style, 1);
+        let (glyph, color) = if step < filled {
+            ("■", colors[usize::from(step % 2)])
+        } else {
+            ("□", OUTLINE)
+        };
+        widgets::put(buffer, cell.x + step, cell.y, glyph, theme::colored(color), 1);
     }
-    let value = rate.value();
-    let mut label = value.to_string();
-    if label.len() > usize::from(digits) {
-        label = format!("{value:.1e}");
-        if label.len() > usize::from(digits) {
-            label = format!("{value:.0e}");
-        }
-    }
+    let label = rate_label(rate.value(), usize::from(digits));
     put_cell(
         buffer,
         cell.right() - digits,
@@ -254,15 +334,39 @@ pub(super) fn paint_rate(buffer: &mut Buffer, cell: Rect, map: &BrokerMap, row: 
         &label,
         digits,
         true,
-        theme::bold(color),
+        theme::bright(),
     );
 }
 
-fn bar_units(rate: Rate, maximum: Option<Rate>, width: u16) -> u32 {
+fn rate_label(value: f64, digits: usize) -> String {
+    let number = value.to_string();
+    let whole = number.find('.').unwrap_or(number.len());
+    let mut label = String::with_capacity(number.len() + whole / 3);
+    for (i, digit) in number.char_indices() {
+        if i > 0 && i < whole && (whole - i).is_multiple_of(3) {
+            label.push(',');
+        }
+        label.push(digit);
+    }
+    if label.len() <= digits {
+        label
+    } else if number.len() <= digits {
+        number
+    } else {
+        let compact = format!("{value:.1e}");
+        if compact.len() <= digits {
+            compact
+        } else {
+            format!("{value:.0e}")
+        }
+    }
+}
+
+fn filled_cells(rate: Rate, maximum: Option<Rate>, width: u16) -> u16 {
     if rate.value() == 0.0 {
         return 0;
     }
-    // Normalize before multiplication to keep even the largest finite rate in range.
+    // Divide before multiplying and keep even a very small positive rate visible.
     let fraction = rate.value() / maximum.unwrap_or(rate).value();
-    ((fraction * f64::from(width) * 8.0).round() as u32).max(1)
+    ((fraction * f64::from(width)).round() as u16).max(1)
 }

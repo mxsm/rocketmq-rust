@@ -80,6 +80,10 @@ pub(crate) enum HitTarget {
     Result,
     /// Absolute row of a tabular result.
     ResultRow(usize),
+    TrendRow {
+        execution_id: u64,
+        row: usize,
+    },
     /// Chart elements select a row but never open it, even on repeated clicks.
     ChartRow {
         execution_id: u64,
@@ -97,6 +101,7 @@ pub(crate) enum HitTarget {
 /// input can be resolved against the layout that is actually on screen.
 #[derive(Debug, Default)]
 pub(crate) struct ViewCache {
+    pub(crate) icons: crate::terminal::BrokerIcons,
     color_depth: ColorDepth,
     terminal_area: Option<Rect>,
     hits: Vec<(Rect, HitTarget)>,
@@ -159,14 +164,23 @@ impl ViewCache {
         let area = panes.result?;
         let running = state.execution.phase() == ExecutionPhase::Running;
         let wide = panes.sidebar.is_some() || state.result_zoom;
-        let result = state.result_mut().filter(|_| !running);
-        let layout = result::ResultLayout::for_result(area, result.as_deref(), wide);
+        let result = state.result().filter(|_| !running);
+        let mut layout = result::ResultLayout::for_result(area, result, wide);
+        if let Some(rows) = layout.prepare_trends(state, wide) {
+            self.chart_available = true;
+            self.result_rows = rows;
+            return Some(layout);
+        }
         self.chart_available = layout.chart_available;
-        if let Some(result) = result {
+        if let Some(result) = state.result_mut().filter(|_| !running) {
             self.result_rows = usize::from(layout.body.height);
             result.sync(layout.body.width, self.result_rows);
         }
         Some(layout)
+    }
+
+    pub(crate) fn trends_visible(&self, state: &AppState) -> bool {
+        self.chart_available && !state.trend.table_only && state.lag_history().is_some()
     }
 
     fn register(&mut self, area: Rect, target: HitTarget) {
@@ -325,6 +339,7 @@ impl<'a> Ctx<'a> {
 pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCache) {
     let area = frame.area();
     view.invalidate_layout();
+    view.icons.begin_frame(area);
     frame
         .buffer_mut()
         .set_style(area, Style::new().fg(theme::TEXT).bg(theme::BACKGROUND));

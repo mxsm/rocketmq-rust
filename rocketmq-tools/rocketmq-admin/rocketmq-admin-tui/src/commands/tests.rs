@@ -118,7 +118,7 @@ fn executor_dispatch_future_stays_boxed_to_avoid_stack_growth() {
     let facade = TuiAdminFacade::new(test_client_runtime());
     let form = CommandFormState::for_command(command);
 
-    let future = execute_command_with_progress(&facade, command, &form, |_| {});
+    let future = execute_command_with_progress(&facade, command, &form, None, |_| {});
 
     assert!(size_of_val(&future) <= 32);
 }

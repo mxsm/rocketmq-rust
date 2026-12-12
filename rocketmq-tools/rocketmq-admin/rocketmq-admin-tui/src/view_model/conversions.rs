@@ -72,8 +72,11 @@ use serde::Serialize;
 use super::CommandResultViewModel;
 use super::KeyValueViewModel;
 use super::OperationSummaryViewModel;
+use super::TableMetrics;
 use super::TableViewModel;
 use crate::admin_facade::MessagePullCapture;
+use crate::monitoring::History;
+use crate::monitoring::MonitorOptions;
 
 impl CommandResultViewModel {
     pub fn from_debug(title: impl Into<String>, value: &impl Debug) -> Self {
@@ -489,7 +492,7 @@ impl CommandResultViewModel {
         }
     }
 
-    pub fn consumer_monitoring(title: impl Into<String>, result: &MonitoringResult) -> Self {
+    pub fn consumer_monitoring(title: impl Into<String>, result: &MonitoringResult, options: MonitorOptions) -> Self {
         let mut rows = result.events.iter().map(monitoring_event_row).collect::<Vec<_>>();
         if result.truncated {
             rows.push(vec![
@@ -501,7 +504,17 @@ impl CommandResultViewModel {
                 format!("groups: {}, errors: {}", result.groups_scanned, result.error_count),
             ]);
         }
-        Self::table(title, &["Event", "Round", "Group", "Topic", "Metric", "Detail"], rows)
+        Self::Table(TableViewModel {
+            title: title.into(),
+            headers: ["Event", "Round", "Group", "Topic", "Metric", "Detail"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            rows,
+            metrics: Some(TableMetrics::Monitoring(std::sync::Arc::new(History::from_result(
+                options, result,
+            )))),
+        })
     }
 
     pub fn message_query_by_key(title: impl Into<String>, result: &QueryMessageByKeyResult) -> Self {
@@ -1635,8 +1648,8 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "undone-msgs".to_string(),
             round.to_string(),
-            consumer_group.clone(),
-            topic.clone(),
+            sanitize_cell(consumer_group),
+            sanitize_cell(topic),
             format!("total={undone_msgs_total}, single_mq={undone_msgs_single_mq}"),
             undone_msgs_delay_time_millis
                 .map(|delay| format!("delay_ms={delay}"))
@@ -1651,7 +1664,7 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "running-info".to_string(),
             round.to_string(),
-            consumer_group.clone(),
+            sanitize_cell(consumer_group),
             String::new(),
             format!("clients={client_count}"),
             format!(
@@ -1670,9 +1683,9 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "error".to_string(),
             round.to_string(),
-            consumer_group.clone().unwrap_or_default(),
+            sanitize_cell(consumer_group.as_deref().unwrap_or_default()),
             String::new(),
-            operation.clone(),
+            sanitize_cell(operation),
             sanitize_cell(error),
         ],
         MonitoringEvent::EndRound {
@@ -1819,7 +1832,7 @@ fn message_properties_summary(message: &StoredMessage) -> String {
 }
 
 fn sanitize_cell(value: &str) -> String {
-    value.replace('\r', "\\r").replace('\n', "\\n")
+    crate::text::escape_line(value).into_owned()
 }
 
 fn truncate_cell(value: &str, max_chars: usize) -> String {

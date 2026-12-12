@@ -27,7 +27,6 @@ use std::time::Instant;
 
 use crossterm::event::EventStream;
 use ratatui::DefaultTerminal;
-use ratatui::Frame;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_error::Result as CanonicalResult;
@@ -42,7 +41,9 @@ use tokio_stream::StreamExt;
 use crate::action::Action;
 use crate::admin_facade::TuiAdminFacade;
 use crate::commands::execute_command_with_progress;
+use crate::monitoring;
 use crate::motion::FRAMES_PER_SECOND;
+use crate::progress::CommandProgress;
 use crate::result_view::ResultTone;
 use crate::state::AppState;
 use crate::state::CommandExecutionState;
@@ -62,6 +63,7 @@ pub struct RocketmqTuiApp {
     action_rx: mpsc::Receiver<QueuedAction>,
     action_queue_diagnostics: Arc<ActionQueueDiagnostics>,
     running_task: Option<RunningCommandTask>,
+    monitoring: Option<monitoring::Reader>,
     command_tasks: JoinSet<Option<Action>>,
     view: ViewCache,
     /// Mouse capture setting that still has to reach the terminal.
@@ -104,6 +106,9 @@ pub struct ActionQueueSnapshot {
     pub capacity: usize,
     pub queued: usize,
     pub queued_bytes: usize,
+    /// Estimated monitoring payload outside the queue. Different versions
+    /// may share individual rounds.
+    pub monitoring_bytes: usize,
     pub oldest_age_millis: Option<u64>,
     pub accepted: u64,
     pub rejected: u64,
@@ -169,6 +174,7 @@ impl RocketmqTuiApp {
             action_rx,
             action_queue_diagnostics: Arc::new(ActionQueueDiagnostics::default()),
             running_task: None,
+            monitoring: None,
             command_tasks: JoinSet::new(),
             view: ViewCache::new(ColorDepth::detect()),
             pending_mouse_capture: None,
@@ -196,6 +202,16 @@ impl RocketmqTuiApp {
             capacity: self.action_tx.max_capacity(),
             queued,
             queued_bytes,
+            monitoring_bytes: self
+                .state
+                .monitoring
+                .as_ref()
+                .map_or(0, |history| history.retained_bytes())
+                .saturating_add(
+                    self.monitoring
+                        .as_ref()
+                        .map_or(0, |reader| reader.slot_bytes(self.state.monitoring.as_ref())),
+                ),
             oldest_age_millis,
             accepted: self.action_queue_diagnostics.accepted.load(Ordering::Relaxed),
             rejected: self.action_queue_diagnostics.rejected.load(Ordering::Relaxed),
@@ -244,11 +260,18 @@ fn try_send_progress(
     sender: &mpsc::Sender<QueuedAction>,
     diagnostics: &ActionQueueDiagnostics,
     execution_id: u64,
-    message: String,
+    progress: CommandProgress<'_>,
 ) {
     match sender.try_reserve() {
         Ok(permit) => {
-            permit.send(diagnostics.enqueue(Action::ProgressUpdated { execution_id, message }));
+            permit.send(diagnostics.enqueue(Action::ProgressUpdated {
+                execution_id,
+                monitor_event: match &progress {
+                    CommandProgress::Monitoring { sequence, .. } => Some(*sequence),
+                    CommandProgress::Text(_) => None,
+                },
+                message: progress.into_message(),
+            }));
             diagnostics.accepted.fetch_add(1, Ordering::Relaxed);
         }
         Err(mpsc::error::TrySendError::Full(())) => {
@@ -270,14 +293,19 @@ impl RocketmqTuiApp {
     async fn run_events(&mut self, terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
         let period = Duration::from_secs(1) / FRAMES_PER_SECOND as u32;
         let mut interval = tokio::time::interval(period);
+        self.view.icons = crate::terminal::BrokerIcons::detect();
         let mut events = EventStream::new();
         while !self.should_quit() {
             tokio::select! {
                 _ = interval.tick() => {
-                    self.redraw |= crate::terminal::recover_if_disturbed(terminal, self.state.mouse_capture())?;
+                    if crate::terminal::recover_if_disturbed(terminal, self.state.mouse_capture())? {
+                        self.view.icons.invalidate();
+                        self.redraw = true;
+                    }
+                    self.refresh_monitoring();
                     self.state.advance_animation();
                     if self.take_frame_due() {
-                        crate::terminal::draw(terminal, |frame| self.draw(frame))?;
+                        crate::terminal::draw(terminal, &mut self.view, |frame, view| crate::ui::render(frame, &mut self.state, view))?;
                     }
                 },
                 Some(Ok(event)) = events.next() => {
@@ -303,6 +331,7 @@ impl RocketmqTuiApp {
             capacity = queue.capacity,
             queued = queue.queued,
             queued_bytes = queue.queued_bytes,
+            monitoring_bytes = queue.monitoring_bytes,
             oldest_age_millis = queue.oldest_age_millis,
             accepted = queue.accepted,
             rejected = queue.rejected,
@@ -327,6 +356,20 @@ impl RocketmqTuiApp {
             }
     }
 
+    fn refresh_monitoring(&mut self) {
+        let Some(reader) = self.monitoring.as_mut() else { return };
+        if self.state.execution.execution_id() != Some(reader.execution_id) {
+            return;
+        }
+        if let Some(update) = reader.latest() {
+            if reader.accept_progress(update.sequence) {
+                self.state.progress_message = Some(update.message);
+            }
+            self.state.monitoring = Some(update.history);
+            self.redraw = true;
+        }
+    }
+
     fn apply_action(&mut self, action: Action) {
         match action {
             Action::Quit => self.quit(),
@@ -345,6 +388,12 @@ impl RocketmqTuiApp {
                 command_id,
                 expected,
             } => {
+                // A replacement command may enter confirmation without ever
+                // reaching start_execution. Retire the old live feed now.
+                if self.monitoring.is_some() {
+                    self.abort_running_task();
+                    self.state.progress_message = None;
+                }
                 self.state.confirm_input.clear();
                 self.state.last_error = None;
                 self.state.execution = CommandExecutionState::Confirming {
@@ -357,9 +406,11 @@ impl RocketmqTuiApp {
                 execution_id,
                 command_id,
             } => {
+                self.monitoring = None;
                 self.state.last_error = None;
                 self.state.progress_message = Some(format!("started {command_id}"));
                 self.state.clear_result();
+                self.state.trend = monitoring::TrendCursor::default();
                 self.state.mark_run_started();
                 self.state.execution = CommandExecutionState::Running {
                     execution_id,
@@ -373,6 +424,7 @@ impl RocketmqTuiApp {
             } => {
                 if self.is_current_running_execution(execution_id) {
                     self.clear_running_task(execution_id);
+                    self.monitoring = None;
                     self.state.set_result(result, ResultTone::Normal);
                     self.state.progress_message = Some(format!("finished {command_id}"));
                     self.state.mark_run_finished();
@@ -389,6 +441,7 @@ impl RocketmqTuiApp {
             } => {
                 if self.is_current_running_execution(execution_id) {
                     self.clear_running_task(execution_id);
+                    self.monitoring = None;
                     self.state.last_error = Some(error.clone());
                     self.state.progress_message = Some(format!("failed {command_id}"));
                     self.state.set_result(
@@ -415,6 +468,8 @@ impl RocketmqTuiApp {
                     };
                     self.state.confirm_input.clear();
                     if was_running {
+                        self.monitoring = None;
+                        self.state.monitoring = None;
                         self.state.mark_run_finished();
                         self.state.progress_message =
                             Some("cancelled locally; late result will be ignored".to_string());
@@ -434,6 +489,9 @@ impl RocketmqTuiApp {
                 self.state.overlay_scroll = 0;
             }
             Action::ResultCleared => {
+                if let Some(reader) = &mut self.monitoring {
+                    reader.clear();
+                }
                 self.state.clear_result();
                 self.state.last_error = None;
                 self.state.progress_message = None;
@@ -449,8 +507,18 @@ impl RocketmqTuiApp {
                 }
             }
             Action::ArgChanged { name, value } => self.state.form.set_value(&name, value),
-            Action::ProgressUpdated { execution_id, message } => {
-                if self.is_current_running_execution(execution_id) {
+            Action::ProgressUpdated {
+                execution_id,
+                message,
+                monitor_event,
+            } => {
+                if self.is_current_running_execution(execution_id)
+                    && monitor_event.is_none_or(|sequence| {
+                        self.monitoring
+                            .as_mut()
+                            .is_some_and(|reader| reader.accept_progress(sequence))
+                    })
+                {
                     self.state.progress_message = Some(message);
                 }
             }
@@ -534,13 +602,20 @@ impl RocketmqTuiApp {
         let form = self.state.form.clone();
         let progress_tx = self.action_tx.clone();
         let progress_diagnostics = Arc::clone(&self.action_queue_diagnostics);
+        let updates = (command.id == monitoring::COMMAND).then(|| self.monitoring_channel(execution_id));
         let operation = async move {
-            execute_command_with_progress(&facade, &command, &form, move |message| {
-                try_send_progress(&progress_tx, &progress_diagnostics, execution_id, message);
+            execute_command_with_progress(&facade, &command, &form, updates, move |progress| {
+                try_send_progress(&progress_tx, &progress_diagnostics, execution_id, progress);
             })
             .await
         };
         self.spawn_command_task(execution_id, command_id, client_runtime, operation);
+    }
+
+    fn monitoring_channel(&mut self, execution_id: u64) -> monitoring::Publisher {
+        let (sender, reader) = monitoring::Reader::channel(execution_id);
+        self.monitoring = Some(reader);
+        sender
     }
 
     fn command_facade(&self, execution_id: u64) -> CanonicalResult<TuiAdminFacade> {
@@ -680,6 +755,9 @@ impl RocketmqTuiApp {
     fn abort_running_task(&mut self) {
         // Dropping the handle is what stops the command.
         self.running_task = None;
+        if self.monitoring.take().is_some() {
+            self.state.monitoring = None;
+        }
     }
 
     fn abort_running_task_if_matches(&mut self, execution_id: u64) {
@@ -706,10 +784,6 @@ impl RocketmqTuiApp {
         if matches!(self.state.focused_tree_item(), Some(CommandTreeItem::Command(_))) {
             self.apply_action(Action::CommandSelected(self.state.selected_command().id.to_string()));
         }
-    }
-
-    fn draw(&mut self, frame: &mut Frame) {
-        crate::ui::render(frame, &mut self.state, &mut self.view);
     }
 }
 
@@ -744,7 +818,7 @@ mod tests {
                 &app.action_tx,
                 &app.action_queue_diagnostics,
                 1,
-                format!("progress-{index}"),
+                CommandProgress::Text(format!("progress-{index}")),
             );
         }
 
@@ -756,6 +830,34 @@ mod tests {
         assert_eq!(snapshot.accepted, ACTION_QUEUE_CAPACITY as u64);
         assert_eq!(snapshot.rejected, 0);
         assert_eq!(snapshot.coalesced, (ACTION_QUEUE_CAPACITY * 3) as u64);
+    }
+
+    #[test]
+    fn monitoring_progress_keeps_execution_id_and_coalesces_when_full() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let diagnostics = ActionQueueDiagnostics::default();
+        let sample = crate::test_support::monitoring();
+        let report = |index: usize| {
+            let progress = CommandProgress::Monitoring {
+                sequence: index + 1,
+                event: crate::progress::MonitoringProgress::from(&sample.events[index]),
+            };
+            try_send_progress(&tx, &diagnostics, 42, progress);
+        };
+        report(1);
+        report(2);
+        assert_eq!(diagnostics.coalesced.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            rx.try_recv().unwrap().action,
+            Action::ProgressUpdated {
+                execution_id: 42,
+                monitor_event: Some(2),
+                message: "monitor event 2: round 1 order-service/OrderCreated lag 1344".into(),
+            }
+        );
+        drop(rx);
+        report(3);
+        assert_eq!(diagnostics.rejected.load(Ordering::Relaxed), 1);
     }
 
     #[test]

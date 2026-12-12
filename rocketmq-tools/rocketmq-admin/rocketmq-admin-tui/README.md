@@ -99,10 +99,55 @@ Common keys (single letters act outside text fields, where they are typed instea
 | `Esc` | Cancel a running command, otherwise step back one level. At the command list a second press quits. |
 | `Ctrl+C` | Cancel a running command, or quit when none is running. |
 | `Ctrl+L` | Clear the current result. |
+| `v` | Switch between a supported chart and its table in the result pane after the command finishes. |
 | `z` / `w` | Zoom the result pane; wrap or unwrap long lines. |
 | `F1` or `?` | Toggle help. |
 | `F2` / `F3` | Switch mouse capture or animations on and off. |
 | `q` or `Ctrl+Q` | Quit. |
+
+### Live consumer lag
+
+Run `consumer.start_monitoring` with **Undone Msgs** enabled. For a multi-round
+example, set **Rounds** to 60, **Round Interval** to 5000 ms and **Max Events**
+to 1024. Enable **Running Info** for client counts and subscription status.
+More groups or topics can exhaust the event budget before the last round.
+
+Press `Tab` from the form to focus the result and `z` to zoom. Use the arrow
+keys or click a group and topic row to inspect its lag history. The horizontal
+axis counts rounds. A single measurement appears as a point. A gap breaks the
+trend and leaves the change unavailable until two adjacent rounds have values.
+Press `Enter` for details. `Esc` closes the overlay first, then cancels an
+active run if pressed again.
+
+After completion, `v` switches between the trend and the original events.
+Each view keeps its own cursor. When space is tight or lag sampling is off,
+the TUI shows text progress and the event table.
+
+### Broker map
+
+Run `cluster.list` with **More Stats** set to `false`. In the result pane, select
+an instance ID or a TPS meter to highlight its address. Violet marks the
+selected broker. Each square represents the same fraction of the largest
+inbound or outbound rate in this result. An empty meter means zero and a dash
+means the rate is unavailable. The connectors show membership only.
+
+Press `Enter` for all eight original fields, including the full TPS annotations.
+Press `v` to switch between the map and the original table. If space is tight,
+press `z` to zoom. The daily summary stays in table form.
+
+The TUI embeds both server icons. Set these environment variables before launch.
+
+| Variable | Effect |
+|---|---|
+| `ROCKETMQ_TUI_GRAPHICS` | `auto` (default) uses environment hints for Windows Terminal or a Sixel-specific `TERM` value. Use `sixel` to request images on a compatible terminal, or `text` to use character icons. |
+| `ROCKETMQ_TUI_CELL_PIXELS` | Optional pixel width and height of a terminal cell, e.g. `10x20`. Set this only if the images do not fit their cells. |
+
+On Windows, automatic selection assumes a direct Windows Terminal session
+with Sixel support when both `WT_SESSION` and `WT_PROFILE_ID` are set and no
+older version is reported. Use `text` on versions before 1.22 or if images
+are missing. Other platforms need a measurable cell size or a pixel override
+to render images. A nonempty `NO_COLOR` disables inline images. The map falls
+back to the original table when space is tight.
 
 ## Command Coverage
 
@@ -152,6 +197,23 @@ Command execution is separated from UI handling:
 7. `CommandResultViewModel` converts structured results into TUI-friendly
    tables, JSON, text, key/value rows, or summaries.
 8. Late results from cancelled tasks are ignored by execution ID.
+
+For `consumer.start_monitoring`, the command task receives typed round boundaries,
+lag samples, running information and errors before it queues a progress line.
+When the queue is full, the UI can skip an intermediate line. The final table
+still uses the events retained by Core under **Max Events**. Live errors identify
+the failed operation and its scope. Open the final error row with `Enter` to
+read the details. Message pulls continue to use text progress.
+
+Each monitoring run tracks the first 64 consumer group and topic pairs for up
+to 60 rounds. Missing samples stay distinct from measured zeroes. Press
+`Ctrl+L` to clear the display while collection continues. The next snapshot
+refreshes the display. Starting a new run resets the history.
+
+During a run, only a received `EndRound` confirms a completed round. When
+**Max Events** is full, Core can keep running without sending more events.
+The final result reports the number of rounds Core completed and indicates
+truncation only if Core actually omitted events.
 
 Runtime threads are created with a 16 MiB stack. The admin, client, and transport
 call graph that a command awaits needs about 1.3 MiB in an unoptimized Windows

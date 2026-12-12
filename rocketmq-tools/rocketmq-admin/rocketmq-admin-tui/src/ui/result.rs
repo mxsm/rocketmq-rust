@@ -16,6 +16,7 @@
 
 mod broker_map;
 mod queue_lag;
+mod trends;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -31,14 +32,15 @@ use super::widgets;
 use super::Ctx;
 use super::HitTarget;
 use super::ViewCache;
+use crate::result_view::BrokerMap;
 use crate::result_view::ChartData;
-use crate::result_view::ColumnWindow;
 use crate::result_view::Grid;
 use crate::result_view::LineKind;
 use crate::result_view::ResultBody;
 use crate::result_view::ResultTone;
 use crate::result_view::ResultView;
 use crate::result_view::COLUMN_GAP;
+use crate::state::AppState;
 use crate::state::CommandExecutionState;
 use crate::state::ExecutionPhase;
 use crate::state::FocusArea;
@@ -60,6 +62,7 @@ const BAR_MAX_WIDTH: u16 = 44;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ResultLayout {
     area: Rect,
+    trends: Option<trends::Layout>,
     chart: Rect,
     pub(super) chart_available: bool,
     header: Rect,
@@ -71,6 +74,21 @@ pub(super) struct ResultLayout {
 }
 
 impl ResultLayout {
+    pub(super) fn prepare_trends(&mut self, state: &mut AppState, wide: bool) -> Option<usize> {
+        let total = state.lag_history()?.series().len();
+        let layout = trends::Layout::new(self.area, wide)?;
+        self.chart_available = true;
+        if state.trend.table_only {
+            return None;
+        }
+        let rows = usize::from(layout.rows.height);
+        let cursor = &mut state.trend;
+        cursor.selected = cursor.selected.min(total - 1);
+        cursor.top = widgets::scroll_into_view(cursor.top, cursor.selected, total, rows, 0);
+        self.trends = Some(layout);
+        Some(rows)
+    }
+
     pub(super) fn for_result(area: Rect, result: Option<&ResultView>, wide: bool) -> Self {
         let inner = widgets::inset(area);
         let chart = result
@@ -79,9 +97,7 @@ impl ResultLayout {
         // At the minimum height the chart uses nine rows, leaving the header and four data rows.
         let height = match chart.filter(|chart| !chart.table_only).map(|chart| &chart.data) {
             Some(ChartData::Queues(_)) => (inner.height / 2).clamp(9, 14),
-            Some(ChartData::Brokers(_)) => {
-                (inner.height - 5).min(if inner.width >= broker_map::ICON_WIDTH { 11 } else { 9 })
-            }
+            Some(ChartData::Brokers(_)) => broker_map::height(inner.width, inner.height - 5),
             None => 0,
         };
         Self::split(
@@ -120,6 +136,7 @@ impl ResultLayout {
         };
         Self {
             area,
+            trends: None,
             chart,
             chart_available,
             header,
@@ -154,12 +171,25 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         }
     }
 
+    if let (Some(layout), Some(history)) = (layout.trends, state.lag_history()) {
+        trends::paint(frame, ctx, layout, history, view);
+        return;
+    }
     let mut title = vec![widgets::pane_title(result.map_or("Result", ResultView::title), focused)];
     if state.result_zoom {
         title.push(Span::styled("zoomed ", theme::faint()));
     }
-    let mut block = widgets::pane(border).title_top(Line::from(title));
-    if let Some(status) = status(ctx) {
+    let mut title = Line::from(title);
+    let available = usize::from(layout.area.width).saturating_sub(title.width() + 8);
+    let status = status(ctx, available);
+    if let Some(status) = status.as_ref().filter(|_| state.monitoring.is_some()) {
+        let room = usize::from(layout.area.width).saturating_sub(status.width() + 4);
+        if title.width() > room {
+            title = Line::styled(truncate(" Monitoring ", room).into_owned(), theme::accent());
+        }
+    }
+    let mut block = widgets::pane(border).title_top(title);
+    if let Some(status) = status {
         block = block.title_top(status.right_aligned());
     }
     if let Some(result) = result {
@@ -202,7 +232,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 }
 
 /// Builds the outcome marker shown in the top border.
-fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
+fn status(ctx: &Ctx<'_>, available: usize) -> Option<Line<'static>> {
     let state = ctx.state;
     let duration = state.run_duration().map(widgets::format_duration);
     let (glyph, text, color) = match state.execution.phase() {
@@ -220,6 +250,23 @@ fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
         ExecutionPhase::Failed => (theme::GLYPH_FAIL, "failed".to_string(), theme::DANGER),
         ExecutionPhase::Cancelled => (theme::GLYPH_STOP, "cancelled".to_string(), theme::WARNING),
     };
+    let text = if let Some(history) = state.monitoring.as_ref().filter(|_| {
+        matches!(
+            state.execution.phase(),
+            ExecutionPhase::Running | ExecutionPhase::Succeeded
+        )
+    }) {
+        let summary = history.status();
+        if display_width(&summary) + display_width(&text) + 3 <= available {
+            format!("{summary} · {text}")
+        } else if display_width(&summary) <= available {
+            summary
+        } else {
+            history.compact_status()
+        }
+    } else {
+        text
+    };
     Some(Line::from(Span::styled(
         format!(" {glyph} {} ", text.trim_end()),
         theme::bold(color),
@@ -235,7 +282,18 @@ fn position(result: &ResultView, layout: ResultLayout) -> Option<Line<'static>> 
     }
     let text = match result.body() {
         ResultBody::Grid(grid) => {
-            let (window, _) = columns(layout, result, grid);
+            if let Some(map) = visible_map(layout, result) {
+                let columns = if map.first_column == 0 {
+                    String::new()
+                } else {
+                    format!(" · ◂ cols {}-6/6", map.first_column + 1)
+                };
+                return Some(Line::styled(
+                    format!(" row {}/{total}{columns} ", result.cursor() + 1),
+                    theme::faint(),
+                ));
+            }
+            let window = grid.column_window(result.column(), body.width);
             let (Some((first, _)), Some((last, _))) = (window.columns.first(), window.columns.last()) else {
                 return None;
             };
@@ -267,15 +325,11 @@ fn revealed_rows(ctx: &Ctx<'_>) -> usize {
         .map_or(usize::MAX, |age| (age as usize + 1) * REVEAL_ROWS_PER_TICK)
 }
 
-fn columns(layout: ResultLayout, result: &ResultView, grid: &Grid) -> (ColumnWindow, u16) {
-    if !layout.chart.is_empty()
-        && result
-            .chart()
-            .is_some_and(|chart| matches!(chart.data, ChartData::Brokers(_)))
-    {
-        return (broker_map::columns(result.column(), layout.body.width), 1);
+fn visible_map(layout: ResultLayout, result: &ResultView) -> Option<&BrokerMap> {
+    match &result.chart()?.data {
+        ChartData::Brokers(map) if !layout.chart.is_empty() => Some(map),
+        _ => None,
     }
-    (grid.column_window(result.column(), layout.body.width), COLUMN_GAP)
 }
 
 fn paint_grid(
@@ -301,7 +355,11 @@ fn paint_grid(
             }
         }
     }
-    let (window, gap) = columns(layout, result, grid);
+    let (window, gap) = if let Some((map, _)) = brokers {
+        broker_map::columns(map, body.width)
+    } else {
+        (grid.column_window(result.column(), body.width), COLUMN_GAP)
+    };
     effects::fill(buffer, layout.header, theme::SURFACE);
     let mut x = body.x;
     for (column, width) in &window.columns {
@@ -311,12 +369,16 @@ fn paint_grid(
             layout.header.y,
             match *column {
                 2 if brokers.is_some() => "ID",
-                4 if brokers.is_some() && *width < 7 => "Ver.",
+                7 if brokers.is_some() => "State",
                 _ => &grid.headers()[*column],
             },
             *width,
-            grid.is_numeric(*column),
-            theme::bright(),
+            grid.is_numeric(*column) && !(brokers.is_some() && matches!(*column, 5 | 6)),
+            if brokers.is_some() {
+                theme::accent()
+            } else {
+                theme::bright()
+            },
         );
         x += width + gap;
     }
@@ -370,6 +432,8 @@ fn paint_grid(
                         row: index,
                     },
                 );
+            } else if brokers.is_some() && *column == 7 {
+                broker_map::paint_state(buffer, Rect::new(x, row.y, *width, 1), grid.cell(index, *column));
             } else {
                 put_cell(
                     buffer,

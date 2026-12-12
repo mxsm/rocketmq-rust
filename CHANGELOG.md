@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(transport):** Document that `send_wait_response` registers the pending request in `ChannelInner::response_table` before writing directly or enqueueing the command, that a queued write carries the reservation so `handle_send` can complete it on a send error, and that the response path completes a matching request by owner and opaque ID ([#14228](https://github.com/mxsm/rocketmq-rust/issues/14228)).
+- **admin-tui:** Preserve typed monitoring events until the command task formats progress. Live errors identify the round, group, and operation. The final event table retains the error details and escapes terminal controls ([#14235](https://github.com/mxsm/rocketmq-rust/issues/14235)).
 - **admin-tui:** Retain typed queue offsets and signed lag values alongside consumer progress rows, preserving the original table and row details ([#14217](https://github.com/mxsm/rocketmq-rust/issues/14217)).
 - **admin-tui:** Page through tables by the number of visible data rows and keep mouse selection aligned with the displayed rows after resizing or zooming ([#14214](https://github.com/mxsm/rocketmq-rust/issues/14214)).
 - **admin-tui:** Refresh the command workspace with the Pulse theme, fit short forms into two columns when space allows, and keep execution status and risk indicators visible on narrow terminals ([#14212](https://github.com/mxsm/rocketmq-rust/issues/14212)).
@@ -78,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **admin-tui:** Watch consumer lag by group and topic during monitoring. Select a sparkline to inspect the history, peak and change since the previous round. After completion, press `v` to switch to the original events without losing either selection ([#14240](https://github.com/mxsm/rocketmq-rust/issues/14240)).
+- **admin-tui:** Track the latest 60 rounds for up to 64 consumer group and topic pairs per monitoring run. Show confirmed rounds even when the progress queue fills and distinguish a full event limit from a truncated result ([#14237](https://github.com/mxsm/rocketmq-rust/issues/14237)).
+- **admin-tui:** Display stacked server icons in the broker map and compare inbound and outbound TPS with separate rows of filled and outlined squares. Terminals without Sixel support keep character icons ([#14232](https://github.com/mxsm/rocketmq-rust/issues/14232)).
 - **admin-tui:** Map broker instances by cluster and compare inbound and outbound TPS on a shared scale in Cluster List. Select an instance to find its address, press `Enter` for details, or use `v` to see the original table ([#14223](https://github.com/mxsm/rocketmq-rust/issues/14223)).
 - **admin-tui:** Show queue lag by broker in consumer progress results. Select a bar to locate its table row, press `Enter` for details, or use `v` to switch between the chart and the original table ([#14220](https://github.com/mxsm/rocketmq-rust/issues/14220)).
 - **test(admin-tui):** Cover queue selection across scrolling and resizing, broker and monitoring row details, and password masking and cancellation during repeated Run clicks ([#14210](https://github.com/mxsm/rocketmq-rust/issues/14210)).
