@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **deps:** Update `@radix-ui/react-tooltip` from 1.4.1 to 1.4.4 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14091](https://github.com/mxsm/rocketmq-rust/issues/14091)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 
 - **docs(runtime):** Document that `metadata_io_error` returns an `Internal` error with the `PersistMetadata` operation and retains the supplied cause, with a runnable example that matches the kind, operation, and original I/O error ([#14158](https://github.com/mxsm/rocketmq-rust/issues/14158)).
