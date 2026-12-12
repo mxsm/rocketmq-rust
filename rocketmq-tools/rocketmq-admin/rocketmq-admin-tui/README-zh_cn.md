@@ -135,7 +135,9 @@ TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命�
 
 ## 运行模型
 
-`RocketmqTuiApp` 在主线程上持有事件循环。它每秒 tick 30 次，读取 crossterm 事件，应用内部 action，并绘制当前 `AppState`。只有到期的帧才会被绘制：过渡动画期间每个 tick 都绘制；只有环境动效或运行中的命令时隔一个 tick 绘制一次；空闲的界面完全不绘制，因此不会向终端写入任何内容。
+`RocketmqTuiApp` 在主线程上持有事件循环。它每秒 tick 30 次，读取 crossterm 事件，应用内部 action，并绘制当前 `AppState`。
+开启动效时，过渡动画可以在每个 tick 绘制，环境动效每两个 tick 绘制一次。按 `F3` 会立即结束过渡动画并停止指示符旋转。
+命令进度、耗时和选中项仍会更新。没有命令运行且界面稳定后，事件循环停止绘制，不再向终端写入内容。
 
 命令执行与 UI 处理解耦：
 
@@ -221,6 +223,13 @@ cargo test -p rocketmq-admin-tui
 ```bash
 cargo fmt -p rocketmq-admin-tui -- --check
 cargo clippy -p rocketmq-admin-tui --no-deps -- -D warnings
+```
+
+在机器空闲时运行以下测试可测量绘制开销。测试使用 160×48 的内存终端和 48 行、10,000 行两组模拟数据，无需集群。
+计时不包含真实终端的输入输出。对比时请在同一台机器上使用相同的构建配置，多次运行后比较结果。
+
+```bash
+cargo test -p rocketmq-admin-tui --bin rocketmq-admin-tui measure_pulse_rendering -- --ignored --nocapture --test-threads=1
 ```
 
 ## 相关 Crates

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **admin-tui:** Reuse unchanged chart content when focus or elapsed time changes. Press `F3` to stop decorative motion while keeping command progress and elapsed time visible ([#14242](https://github.com/mxsm/rocketmq-rust/issues/14242)).
 - **admin-tui:** Preserve typed monitoring events until the command task formats progress. Live errors identify the round, group, and operation. The final event table retains the error details and escapes terminal controls ([#14235](https://github.com/mxsm/rocketmq-rust/issues/14235)).
 - **admin-tui:** Retain typed queue offsets and signed lag values alongside consumer progress rows, preserving the original table and row details ([#14217](https://github.com/mxsm/rocketmq-rust/issues/14217)).
 - **admin-tui:** Page through tables by the number of visible data rows and keep mouse selection aligned with the displayed rows after resizing or zooming ([#14214](https://github.com/mxsm/rocketmq-rust/issues/14214)).

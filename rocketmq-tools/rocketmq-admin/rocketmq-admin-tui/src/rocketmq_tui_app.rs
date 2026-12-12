@@ -352,6 +352,10 @@ impl RocketmqTuiApp {
             || match self.state.frame_pace() {
                 FramePace::Full => true,
                 FramePace::Ambient => self.state.animation_tick().is_multiple_of(AMBIENT_FRAME_TICKS),
+                FramePace::Clock => crate::motion::clock_due(
+                    self.state.animation_tick(),
+                    self.state.run_duration().unwrap_or_default(),
+                ),
                 FramePace::Still => false,
             }
     }
@@ -1116,7 +1120,7 @@ mod tests {
                 app.take_frame_due()
             })
             .count();
-        assert_eq!(drawn, 5, "a running command is redrawn on every other tick");
+        assert_eq!(drawn, 5, "the initial millisecond clock is redrawn every other tick");
     }
 
     #[test]

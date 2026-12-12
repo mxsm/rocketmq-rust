@@ -24,6 +24,8 @@ use crate::ui::ColorDepth;
 use crate::ui::HitTarget;
 use crate::ui::ViewCache;
 
+mod measure;
+
 fn lag(round: u32, group: &str, topic: &str, value: i64) -> MonitoringEvent {
     MonitoringEvent::UndoneMsgs {
         round,
@@ -62,6 +64,43 @@ fn setup() -> RocketmqTuiApp {
     select(&mut app, COMMAND);
     app.state.set_focus(FocusArea::Result);
     app
+}
+
+#[test]
+fn f3_freezes_running_markers_and_keeps_live_progress() {
+    let mut app = app();
+    select(&mut app, COMMAND);
+    let sender = start(&mut app, 1);
+    press(&mut app, KeyCode::F(3));
+    for _ in 0..4 {
+        let text = render(&mut app);
+        assert!(text.contains("●  Running "), "{text}");
+        assert!(text.matches("● running").count() >= 2, "{text}");
+        assert!(app.state.run_duration().is_some());
+    }
+
+    let mut history = History::new(test_support::monitoring_options());
+    for round in 1..=2 {
+        let sample = lag(round, "orders", "events", 1100 + i64::from(round));
+        history.observe(&sender, round as usize * 2 - 1, MonitoringProgress::from(&sample));
+        history.observe(&sender, round as usize * 2, MonitoringProgress::from(&end(round)));
+        app.redraw = false;
+        app.refresh_monitoring();
+        assert!(app.redraw, "a sample must not wait for the timer");
+        for _ in 0..3 {
+            let text = render(&mut app);
+            assert!(text.lines().take(2).any(|line| line.contains("● running")), "{text}");
+            assert!(
+                text.lines()
+                    .any(|line| line.contains("Lag history") && line.contains('●')),
+                "{text}"
+            );
+            assert!(text.contains(&format!("1,10{round}")), "{text}");
+        }
+    }
+    press(&mut app, KeyCode::F(3));
+    assert!(app.state.motion().enabled());
+    assert!(!render(&mut app).lines().take(2).any(|line| line.contains("● running")));
 }
 
 #[test]

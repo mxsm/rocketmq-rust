@@ -178,10 +178,11 @@ tests. Current coverage:
 
 `RocketmqTuiApp` owns the event loop on the main thread. It ticks 30 times a
 second, reads crossterm events, applies internal actions, and draws the current
-`AppState`. A frame is drawn only when it is due: on every tick during a
-transition, on every other tick while only ambient effects or a running command
-are on screen, and not at all on an idle screen, which therefore writes nothing
-to the terminal.
+`AppState`. With motion enabled, transitions can draw on every tick. Ambient
+effects draw on alternate ticks. Press `F3` to end transitions immediately and
+stop animated indicators. Command progress, elapsed time and selection changes
+remain visible. Once the UI settles and no command is running, the event loop
+stops drawing and writes nothing to the terminal.
 
 Command execution is separated from UI handling:
 
@@ -286,6 +287,15 @@ For relevant Rust changes, select package-scoped checks from the repository root
 ```bash
 cargo fmt -p rocketmq-admin-tui -- --check
 cargo clippy -p rocketmq-admin-tui --no-deps -- -D warnings
+```
+
+To measure rendering locally, run the following test on an idle machine.
+It uses a 160×48 in-memory terminal and synthetic results with 48 and 10,000
+rows. Compare repeated runs on the same machine with the same build profile.
+The measurements exclude terminal I/O and require no cluster.
+
+```bash
+cargo test -p rocketmq-admin-tui --bin rocketmq-admin-tui measure_pulse_rendering -- --ignored --nocapture --test-threads=1
 ```
 
 ## Related Crates

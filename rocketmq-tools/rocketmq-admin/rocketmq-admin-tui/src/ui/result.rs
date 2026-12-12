@@ -16,7 +16,7 @@
 
 mod broker_map;
 mod queue_lag;
-mod trends;
+pub(super) mod trends;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -171,7 +171,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         }
     }
 
-    if let (Some(layout), Some(history)) = (layout.trends, state.lag_history()) {
+    if let (Some(layout), Some(history)) = (layout.trends, state.monitoring.as_ref()) {
         trends::paint(frame, ctx, layout, history, view);
         return;
     }
@@ -238,7 +238,7 @@ fn status(ctx: &Ctx<'_>, available: usize) -> Option<Line<'static>> {
     let (glyph, text, color) = match state.execution.phase() {
         ExecutionPhase::Idle | ExecutionPhase::Confirming => return None,
         ExecutionPhase::Running => (
-            theme::spinner(ctx.tick),
+            ctx.running_marker(),
             format!("running {}", duration.unwrap_or_default()),
             theme::CYAN,
         ),
@@ -451,6 +451,19 @@ fn paint_grid(
 }
 
 fn put_cell(buffer: &mut Buffer, x: u16, y: u16, text: &str, width: u16, align_right: bool, style: Style) {
+    // IDs, addresses and counters commonly fit as one printable byte per cell.
+    // Preserve the grapheme-aware renderer for clipping, controls and Unicode.
+    if text.len() <= usize::from(width) && text.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        let len = text.len() as u16;
+        let indent = if align_right { width - len } else { 0 };
+        for (cell, byte) in effects::row_mut(buffer, x + indent, y, len)
+            .iter_mut()
+            .zip(text.bytes())
+        {
+            cell.set_char(char::from(byte)).set_style(style);
+        }
+        return;
+    }
     let shown = truncate(text, usize::from(width));
     let indent = if align_right {
         width.saturating_sub(display_width(&shown) as u16)
@@ -670,7 +683,7 @@ fn paint_running(buffer: &mut Buffer, ctx: &Ctx<'_>, inner: Rect) {
 
     let lines = [
         Some(Line::from(vec![
-            Span::styled(theme::spinner(ctx.tick), theme::bold(theme::CYAN)),
+            Span::styled(ctx.running_marker(), theme::bold(theme::CYAN)),
             Span::styled("  Running ", theme::muted()),
             Span::styled(truncate(title, width.saturating_sub(12)).into_owned(), theme::bright()),
         ])),
@@ -809,6 +822,31 @@ mod tests {
 
     fn plain(line: &Line<'_>) -> String {
         line.spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn cell_rendering_matches_ratatui_for_offset_buffers_clipping_and_alignment() {
+        let area = Rect::new(7, 3, 9, 2);
+        for (text, x, width) in [
+            ("", 7, 4),
+            ("10.1", 7, 6),
+            ("ABC", 14, 3),
+            ("address", 7, 4),
+            ("主题A", 8, 4),
+            ("a\tb", 8, 4),
+            ("out", 18, 3),
+        ] {
+            for right in [false, true] {
+                let mut expected = Buffer::empty(area);
+                expected.set_style(area, Style::new().bg(theme::SELECTION));
+                let mut actual = expected.clone();
+                let shown = truncate(text, usize::from(width));
+                let pad = if right { width - display_width(&shown) as u16 } else { 0 };
+                widgets::put(&mut expected, x + pad, area.y, &shown, theme::bright(), width - pad);
+                put_cell(&mut actual, x, area.y, text, width, right, theme::bright());
+                assert_eq!(actual, expected, "{text:?}, right={right}");
+            }
+        }
     }
 
     #[test]

@@ -128,7 +128,9 @@ pub struct RowDetail {
 pub enum FramePace {
     /// Nothing on screen depends on time: the next frame can wait for an event.
     Still,
-    /// Only slow, decorative effects or a running command are on screen.
+    /// Only the elapsed time of a running command changes.
+    Clock,
+    /// Only slow, decorative effects are on screen.
     Ambient,
     /// A transition is playing, or something changed that has not been drawn yet.
     Full,
@@ -810,10 +812,9 @@ impl AppState {
         let motion = &self.motion;
         if motion.last_change == motion.tick || motion.in_transition() {
             FramePace::Full
-        } else if matches!(self.execution, CommandExecutionState::Running { .. })
-            || self.toast.is_some()
-            || motion.ambient() > 0.0
-        {
+        } else if !motion.enabled && matches!(self.execution, CommandExecutionState::Running { .. }) {
+            FramePace::Clock
+        } else if (motion.enabled && self.toast.is_some()) || motion.ambient() > 0.0 {
             FramePace::Ambient
         } else {
             FramePace::Still
@@ -1094,8 +1095,7 @@ impl AppState {
 
     /// Returns catalog indices for commands visible under the current filter.
     pub fn visible_command_indices(&self) -> Vec<usize> {
-        self.visible_tree_items()
-            .into_iter()
+        self.tree_items()
             .filter_map(|item| match item {
                 CommandTreeItem::Command(index) => Some(index),
                 CommandTreeItem::Category(_) => None,
@@ -1105,27 +1105,26 @@ impl AppState {
 
     /// Builds the visible category and command tree for the current filter.
     pub fn visible_tree_items(&self) -> Vec<CommandTreeItem> {
-        let search_active = !self.search.trim().is_empty();
-        let mut items = Vec::new();
-        let mut last_category = None;
+        self.tree_items().collect()
+    }
 
-        for (index, command) in self
-            .commands
+    // The clock observes only the cursor. Let that lookup stop early without
+    // allocating the entire command tree on every tick of a settled screen.
+    fn tree_items(&self) -> impl Iterator<Item = CommandTreeItem> + '_ {
+        let search_active = !self.search.trim().is_empty();
+        let mut last_category = None;
+        self.commands
             .iter()
             .enumerate()
             .filter(|(_, command)| command.matches_query(&self.search))
-        {
-            if last_category != Some(command.category) {
-                items.push(CommandTreeItem::Category(command.category));
-                last_category = Some(command.category);
-            }
-
-            if search_active || !self.collapsed_categories.contains(&command.category) {
-                items.push(CommandTreeItem::Command(index));
-            }
-        }
-
-        items
+            .flat_map(move |(index, command)| {
+                let category = command.category;
+                let heading =
+                    (last_category.replace(category) != Some(category)).then_some(CommandTreeItem::Category(category));
+                let entry = (search_active || !self.collapsed_categories.contains(&category))
+                    .then_some(CommandTreeItem::Command(index));
+                heading.into_iter().chain(entry)
+            })
     }
 
     /// Returns the cursor position in the visible command tree.
@@ -1135,7 +1134,7 @@ impl AppState {
 
     /// Returns the visible tree item under the cursor.
     pub fn focused_tree_item(&self) -> Option<CommandTreeItem> {
-        self.visible_tree_items().get(self.tree_cursor).copied()
+        self.tree_items().nth(self.tree_cursor)
     }
 
     /// Returns whether a command category is collapsed.
@@ -1815,7 +1814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_command_and_a_toast_keep_frames_coming_without_motion() {
+    fn without_motion_only_the_run_clock_and_toast_expiry_need_frames() {
         let mut state = AppState::new(None);
         state.toggle_motion();
         for _ in 0..3 {
@@ -1830,11 +1829,7 @@ mod tests {
         state.advance_animation();
         assert_eq!(state.frame_pace(), FramePace::Full, "a change is drawn at once");
         state.advance_animation();
-        assert_eq!(
-            state.frame_pace(),
-            FramePace::Ambient,
-            "the elapsed time keeps counting"
-        );
+        assert_eq!(state.frame_pace(), FramePace::Clock, "the elapsed time keeps counting");
 
         state.execution = CommandExecutionState::Idle;
         state.advance_animation();
@@ -1844,7 +1839,7 @@ mod tests {
         state.notify(ToastLevel::Info, "saved");
         assert_eq!(state.frame_pace(), FramePace::Full);
         state.advance_animation();
-        assert_eq!(state.frame_pace(), FramePace::Ambient);
+        assert_eq!(state.frame_pace(), FramePace::Still);
         for _ in 0..Toast::LIFETIME_TICKS - 2 {
             state.advance_animation();
         }
