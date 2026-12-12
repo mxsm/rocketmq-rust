@@ -104,6 +104,30 @@ For remote previews, the client may also discover NameServer addresses during st
 Remote previews exit with an error when a required read fails, the reported membership is incomplete, or no targets match.
 A listed address alone does not establish reachability or permission to make changes.
 
+## Copying identities and resetting offsets
+
+These commands **change remote state**. Verify the source, destination and scope before running them.
+
+```bash
+rocketmq-admin-cli auth copyUser -f source.example:10911 -t target.example:10911 -u alice,bob
+rocketmq-admin-cli auth copyAcl -f source.example:10911 -t target.example:10911 -s User:alice,User:bob
+rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 1708330800000 -n namesrv.example:9876
+```
+
+- Omitting `-u` or `-s` selects all source records. An explicitly blank selection is rejected.
+  A missing source user is skipped. An empty source produces no writes.
+- The entire batch is read before the first write. A failed lookup or ambiguous identity stops the batch.
+  A successful user lookup returning no record permits creation. ACL copying requires list permission
+  on both brokers. Each selected source subject must match exactly one record. A unique exact match on
+  the destination selects an update. A successful destination list with no exact match selects creation.
+- A denied lookup or denial of every attempted write returns exit code `77`. Partial writes return `70`
+  with individual results. Successful writes are not rolled back. Check the destination before retrying
+  only failed items.
+- Only a broker response of `ConsumerNotOnline` (206) triggers the legacy reset. Both paths use `force=false`.
+  The requested timestamp, including `now`, can leave existing offsets unchanged. The 206 response describes
+  one broker. Others may already have applied the reset. A timeout or permission denial stops the command.
+  Permission denial returns `77`. Verify queue offsets before retrying.
+
 ## Cluster Examples
 
 The commands below require a reachable RocketMQ NameServer and the relevant

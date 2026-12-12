@@ -130,9 +130,45 @@ class AdminOperationGuardTest(unittest.TestCase):
         self.assertEqual(len(fixture["operations"]), 94)
         for operation in fixture["operations"]:
             expected_cases = {"success", "error"}
-            if operation["side_effect_class"] == "read-only-query":
+            if operation["side_effect_class"] == "read-only-query" or operation["cli_command_id"] in {"auth.copyUser", "auth.copyAcl"}:
                 expected_cases.update({"empty", "partial-failure"})
             self.assertEqual({scenario["case"] for scenario in operation["scenarios"]}, expected_cases)
+
+    def test_copy_operations_require_mutation_semantics_even_if_both_inputs_regress(self) -> None:
+        for command in ("auth.copyUser", "auth.copyAcl"):
+            matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
+            goldens = json.loads(GOLDENS.read_text(encoding="utf-8"))
+            operation = next(item for item in matrix["operations"] if item["cli_command_id"] == command)
+            golden = next(item for item in goldens["operations"] if item["cli_command_id"] == command)
+            operation["expected_side_effects"]["class"] = "read-only-query"
+            golden["side_effect_class"] = "read-only-query"
+            with tempfile.TemporaryDirectory() as directory:
+                path = self.write_matrix(matrix, directory)
+                result = run_guard(path, "--goldens", str(self.write_goldens(goldens, directory)))
+                generated = subprocess.run(
+                    [sys.executable, str(GENERATOR), "--matrix", str(path), "--check"],
+                    cwd=ROOT, check=False, capture_output=True, text=True,
+                )
+            self.assertIn("code=copy-side-effect-invalid", result.stdout)
+            self.assertEqual(1, result.returncode)
+            self.assertEqual(1, generated.returncode)
+            self.assertIn("must be a remote-state-mutation", generated.stderr)
+
+    def test_copy_partial_failure_must_preserve_a_partial_write(self) -> None:
+        for command in ("auth.copyUser", "auth.copyAcl"):
+            goldens = json.loads(GOLDENS.read_text(encoding="utf-8"))
+            operation = next(item for item in goldens["operations"] if item["cli_command_id"] == command)
+            self.assertIsNone(operation["read_contract"])
+            cases = {item["case"]: item for item in operation["scenarios"]}
+            self.assertEqual(cases["success"]["state_after"], "desired")
+            self.assertEqual(cases["error"]["state_after"], "baseline")
+            self.assertEqual(cases["empty"]["state_after"], "baseline")
+            self.assertEqual(cases["partial-failure"]["state_after"], "partially-applied")
+            cases["partial-failure"]["state_after"] = "baseline"
+            with tempfile.TemporaryDirectory() as directory:
+                result = run_guard(MATRIX, "--goldens", str(self.write_goldens(goldens, directory)))
+            self.assertEqual(1, result.returncode)
+            self.assertIn("code=golden-scenario-drift", result.stdout)
 
     def test_missing_operation_golden_is_rejected(self) -> None:
         goldens = json.loads(GOLDENS.read_text(encoding="utf-8"))

@@ -85,6 +85,26 @@ target/release/rocketmq-admin-cli
 远端预览遇到必要读取失败、返回的成员信息不完整或没有匹配目标时会以错误退出。
 列出地址不能证明目标可达，也不能证明当前身份有权变更。
 
+## 复制用户、ACL 和重置位点
+
+以下命令会**变更远端状态**。执行前请核对源端、目标端和操作范围。
+
+```bash
+rocketmq-admin-cli auth copyUser -f source.example:10911 -t target.example:10911 -u alice,bob
+rocketmq-admin-cli auth copyAcl -f source.example:10911 -t target.example:10911 -s User:alice,User:bob
+rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 1708330800000 -n namesrv.example:9876
+```
+
+- 省略 `-u` 或 `-s` 会选择源端全部记录。显式传入空白列表会被拒绝。源端查无用户时跳过该用户，源端为空时不写入。
+- 首次写入前先完成整批读取。任何查询失败或身份不明确都会中止本批，写入次数为零。
+  目标用户查询成功且明确无记录时才创建。复制 ACL 需要在源端和目标端都具备列举 ACL 的权限。
+  每个指定的源端主体必须精确匹配唯一记录。目标端列表查询成功后，精确匹配唯一记录时更新，没有精确匹配时创建。
+- 查询被拒或全部写入均被拒时，CLI 以 `77` 退出。写入部分成功时保留逐项结果并以 `70` 退出。
+  已成功的写入不会回滚。请先核对目标端，再单独重试失败项。
+- 仅当 Broker 明确返回 `ConsumerNotOnline`（206）时才回退到旧重置接口，两条路径都使用 `force=false`。
+  即使指定 `now`，也可能保留原有位点。206 只反映一台 Broker 的情况，其他 Broker 可能已执行重置。
+  超时或权限拒绝时命令停止，权限拒绝的退出码为 `77`。重试前请先核对各队列位点。
+
 ## 集群示例
 
 下面的命令需要可访问的 RocketMQ NameServer 以及对应的集群权限。

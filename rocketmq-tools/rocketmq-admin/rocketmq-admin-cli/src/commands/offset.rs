@@ -46,17 +46,17 @@ pub enum OffsetCommands {
 
     #[command(
         name = "resetOffsetByTime",
-        about = "Reset consumer group offsets to a specific timestamp without requiring client restart.",
+        about = "Reset consumer group offsets to a specific timestamp.",
         long_about = r#"Reset consumer group offsets to a specific timestamp.
 
-Resets all queues for the topic.  Active consumers are notified by the broker
-and apply the new offsets immediately - no restart required.
-
-If the consumer group is offline the command falls back to the legacy reset
-method, which requires a consumer restart to take effect.
+Only a broker response of ConsumerNotOnline (206) triggers a legacy reset.
+This response describes one broker. Other brokers may already have applied
+the reset. A legacy reset requires a consumer restart. Both paths use force=false
+and may retain existing offsets, even with "now". After a timeout or denial,
+verify queue offsets before retrying.
 
 TIMESTAMP FORMATS:
-  now                           - current system time (skip all backlog)
+  now                           - current system time
   <millis>                      - milliseconds since epoch  (e.g. 1708330800000)
   yyyy-MM-dd#HH:mm:ss:SSS       - formatted datetime        (e.g. 2024-02-19#10:00:00:000)
 
@@ -64,7 +64,7 @@ EXAMPLES:
   # Replay from a specific date
   resetOffsetByTime -g orderGroup -t orderTopic -s "2024-02-19#10:00:00:000"
 
-  # Skip all accumulated backlog
+  # Request the current time as the target timestamp
   resetOffsetByTime -g orderGroup -t orderTopic -s now
 
   # Reset using epoch milliseconds

@@ -45,14 +45,14 @@ use rocketmq_error::Result as CanonicalResult;
 pub enum AuthCommands {
     #[command(
         name = "copyAcl",
-        about = "Copy acl to cluster",
+        about = "Create or update ACLs on a destination broker after checking all selected subjects",
         long_about = None,
     )]
     CopyAcl(CopyAclSubCommand),
 
     #[command(
         name = "copyUser",
-        about = "Copy user to cluster",
+        about = "Create or update users on a destination broker after checking all selected usernames",
         long_about = None,
     )]
     CopyUsers(CopyUsersSubCommand),
@@ -149,5 +149,66 @@ impl CommandExecute for AuthCommands {
             AuthCommands::UpdateAcl(value) => value.execute(credentials, client_runtime.clone()).await,
             AuthCommands::UpdateUser(value) => value.execute(credentials, client_runtime.clone()).await,
         }
+    }
+}
+
+fn report_copy_failures(
+    operation: &'static str,
+    failures: &[rocketmq_admin_core::client_adapter::services::auth::AuthOperationFailure],
+) -> CanonicalResult<()> {
+    if failures.is_empty() {
+        return Ok(());
+    }
+    for failure in failures {
+        eprintln!(
+            "{operation} failed on {} [{}]: {}",
+            failure.broker_addr, failure.error_code, failure.error
+        );
+    }
+    Err(
+        rocketmq_error::Error::new(&rocketmq_error::BROKER_OPERATION_FAILED).with_context(
+            rocketmq_error::ErrorContext::new().with_text(rocketmq_error::fields::OPERATION_DIAGNOSTIC, operation),
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rocketmq_admin_core::client_adapter::services::auth::{AuthOperationFailure, CopyAclResult, CopyUsersResult};
+    use rocketmq_error::{CliErrorView, CliVerbosity};
+
+    #[test]
+    fn copy_commands_report_partial_writes_with_a_nonzero_exit() {
+        let failure = AuthOperationFailure {
+            broker_addr: "to".into(),
+            error_code: "auth.permission.denied".into(),
+            error: "failed item".into(),
+        };
+        let users = CopyUsersResult {
+            copied_usernames: vec!["alice".into()],
+            skipped_usernames: vec![],
+            failures: vec![failure.clone()],
+        };
+        let acls = CopyAclResult {
+            copied_subjects: vec!["User:alice".into()],
+            skipped_subjects: vec![],
+            failures: vec![failure],
+        };
+        for result in [
+            copy_users_sub_command::render_copy_users_result(users, "from", "to"),
+            copy_acl_sub_command::render_copy_acl_result(acls, "from", "to"),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), rocketmq_error::BROKER_OPERATION_FAILED.code());
+            assert_eq!(
+                CliErrorView::from_error(&error)
+                    .output(CliVerbosity::Default)
+                    .exit_code()
+                    .as_i32(),
+                70
+            );
+        }
+        assert!(report_copy_failures("copyUser", &[]).is_ok());
     }
 }
