@@ -107,6 +107,7 @@ impl ProductionCredentialRotationClient {
             .await
             .map_err(ExecutionAgentError::configuration_source)?;
         kubernetes_config.proxy_url = None;
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::try_from(kubernetes_config).map_err(ExecutionAgentError::configuration_source)?;
         let timeout_millis = u64::try_from(config.request_timeout.as_millis())

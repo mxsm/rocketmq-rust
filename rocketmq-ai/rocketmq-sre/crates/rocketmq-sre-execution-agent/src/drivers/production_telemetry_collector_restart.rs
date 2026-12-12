@@ -51,6 +51,7 @@ impl ProductionTelemetryCollectorRestartClient {
             .await
             .map_err(ExecutionAgentError::configuration_source)?;
         config.proxy_url = None;
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::try_from(config).map_err(ExecutionAgentError::configuration_source)?;
         Ok(Self {

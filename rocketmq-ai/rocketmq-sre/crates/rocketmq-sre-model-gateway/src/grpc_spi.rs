@@ -182,6 +182,7 @@ impl GrpcProviderSpiClient {
     /// credential-owner, or capability error.
     pub async fn connect(endpoint: &str, config: GrpcSpiClientTlsConfig) -> Result<Self, ProviderOperationFailure> {
         config.validate()?;
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let endpoint = normalize_grpc_endpoint(endpoint)?;
         let tls = ClientTlsConfig::new()
