@@ -229,6 +229,8 @@ impl BrokerAddrTable {
     /// assert!(table.insert("broker-a".into(), broker).is_none());
     ///
     /// assert!(table.update_broker_address("broker-a", 1, "replica:10911"));
+    /// // Repeating the same address still returns `true`: it reports that
+    /// // the broker name exists, not that the address changed.
     /// assert!(table.update_broker_address("broker-a", 1, "replica:10911"));
     /// assert!(!table.update_broker_address("unknown", 1, "replica:10911"));
     /// ```
