@@ -30,6 +30,8 @@ mod producer;
 mod queue;
 mod release_checkpoint;
 mod stats;
+pub(crate) mod task;
+pub use task::TaskOutput;
 mod topic;
 
 pub(crate) use catalog::option_names;
@@ -197,6 +199,8 @@ pub enum Commands {
     Find {
         #[arg(required = true, num_args = 1.., value_name = "TASK")]
         query: Vec<String>,
+        #[command(flatten)]
+        output: TaskOutput,
     },
 
     /// Inspect the effects of option names locally without executing a command
@@ -206,6 +210,8 @@ pub enum Commands {
         /// Comma-separated option names only, for example --flags=-g,-d
         #[arg(long, allow_hyphen_values = true, value_name = "NAMES")]
         flags: Option<String>,
+        #[command(flatten)]
+        output: TaskOutput,
     },
 
     #[command(about = "List domain commands and their effects")]
@@ -236,10 +242,15 @@ impl CommandExecute for Commands {
             Commands::ReleaseCheckpoint(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Stats(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Topic(value) => value.execute(credentials, client_runtime.clone()).await,
-            Commands::Context(ContextCommands::Show(args)) => run_blocking(&client_runtime, args.show_job()).await,
-            Commands::Doctor(args) => args.run_doctor(client_runtime).await,
-            Commands::Find { query } => catalog::find(query),
-            Commands::Explain { domain, command, flags } => catalog::explain(domain, command, flags.as_deref()),
+            Commands::Context(_) | Commands::Doctor(_) | Commands::Find { .. } | Commands::Explain { .. } => {
+                let task = self
+                    .task()
+                    .ok_or_else(|| crate::errors::configuration_missing("admin task"))?;
+                let options = task.options;
+                let result = task.embedded(client_runtime).await;
+                result.write(options)?;
+                result.status.error().map_or(Ok(()), Err)
+            }
             Commands::Show(value) => value.execute(credentials, client_runtime.clone()).await,
         }
     }
@@ -251,24 +262,17 @@ pub(crate) enum Dispatch<'a> {
     Complete,
     Blocking(BlockingJob),
     File(Pin<Box<dyn Future<Output = CanonicalResult<()>> + Send + 'a>>),
-    Doctor(&'a ContextArgs),
+    Task(task::Task),
     Remote(&'a Commands),
 }
 
 impl Commands {
     // Dispatch from parsed values, never from a command-name prefix or a risk label.
     pub(crate) fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
+        if let Some(task) = self.task() {
+            return Ok(Dispatch::Task(task));
+        }
         match self {
-            Self::Context(ContextCommands::Show(args)) => Ok(Dispatch::Blocking(args.show_job())),
-            Self::Doctor(args) => Ok(Dispatch::Doctor(args)),
-            Self::Find { query } => {
-                catalog::find(query)?;
-                Ok(Dispatch::Complete)
-            }
-            Self::Explain { domain, command, flags } => {
-                catalog::explain(domain, command, flags.as_deref())?;
-                Ok(Dispatch::Complete)
-            }
             Self::Show(_) => {
                 catalog::print()?;
                 Ok(Dispatch::Complete)

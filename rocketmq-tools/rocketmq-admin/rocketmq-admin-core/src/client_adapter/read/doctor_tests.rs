@@ -92,7 +92,10 @@ impl PassiveReads for Source {
 
 impl Source {
     async fn run(&mut self) -> DoctorReport {
-        check(self, &request(), Instant::now() + DEADLINE).await
+        check(self, &request(), Instant::now() + DEADLINE, std::future::pending())
+            .await
+            .continue_value()
+            .unwrap()
     }
 }
 
@@ -277,7 +280,10 @@ async fn route_must_confirm_queue_owners_names_and_zero_id_addresses() {
 #[tokio::test]
 async fn expired_deadlines_and_exhausted_budgets_never_poll_the_next_request() {
     let mut source = Source::default();
-    let mut expired = check(&mut source, &request(), Instant::now()).await;
+    let mut expired = check(&mut source, &request(), Instant::now(), std::future::pending())
+        .await
+        .continue_value()
+        .unwrap();
     assert_eq!(expired.identity, DoctorStatus::DeadlineSkipped);
     assert_eq!(expired.attempted, 0);
     expired.request_limit = 0;
@@ -322,4 +328,26 @@ fn context_requires_bounded_unique_names_and_endpoints() {
     }
     let duplicates = BTreeMap::from([("a".into(), "broker:10911".into()), ("b".into(), "BROKER:10911".into())]);
     assert!(DoctorRequest::try_new("ns:9876".into(), "east".into(), "orders".into(), duplicates).is_err());
+}
+
+#[tokio::test]
+async fn cancellation_before_dispatch_leaves_every_check_unstarted() {
+    let mut source = Source::default();
+    let report = check(
+        &mut source,
+        &request(),
+        Instant::now() + DEADLINE,
+        std::future::ready(()),
+    )
+    .await
+    .break_value()
+    .unwrap();
+    assert_eq!(report.identity, DoctorStatus::NotChecked);
+    assert_eq!(report.route, DoctorStatus::NotChecked);
+    assert!(report
+        .masters
+        .values()
+        .all(|status| *status == DoctorStatus::NotChecked));
+    assert_eq!((report.attempted, report.succeeded), (0, 0));
+    assert!(source.calls.is_empty());
 }

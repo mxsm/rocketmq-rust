@@ -1,0 +1,31 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "diagnose.lag",
+  "status": "partial",
+  "scope": {
+    "context": "east-test",
+    "group": "order-service",
+    "topic": "OrderCreated"
+  },
+  "coverage": {
+    "expectedSources": 2,
+    "observedSources": 1,
+    "truncated": false
+  },
+  "data": {
+    "observedLag": "300",
+    "totalLag": null,
+    "ratePerSecond": null
+  },
+  "warnings": [
+    "source_timeout"
+  ],
+  "failures": [
+    {
+      "target": "broker-b",
+      "stage": "sample",
+      "retryable": true
+    }
+  ],
+  "exitCode": 70
+}

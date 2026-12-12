@@ -1,0 +1,43 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "find",
+  "status": "local",
+  "scope": {},
+  "coverage": {
+    "expectedSources": null,
+    "observedSources": null,
+    "truncated": false
+  },
+  "data": {
+    "catalogSize": 102,
+    "matchCount": 3,
+    "matches": [
+      {
+        "command": "consumer.consumerProgress",
+        "purpose": "Check lag by queue",
+        "risk": "READ",
+        "scope": "One group with -g (nonblank)",
+        "matchedBy": "task"
+      },
+      {
+        "command": "consumer.startMonitoring",
+        "purpose": "Scan consumer groups",
+        "risk": "SCAN",
+        "scope": "One round by default",
+        "matchedBy": "task"
+      },
+      {
+        "command": "offset.skipAccumulatedMessage",
+        "purpose": "Skip pending messages",
+        "risk": "WRITE",
+        "scope": "Changes offsets",
+        "matchedBy": "task"
+      }
+    ]
+  },
+  "warnings": [
+    "blank_group_can_scan"
+  ],
+  "failures": [],
+  "exitCode": 0
+}

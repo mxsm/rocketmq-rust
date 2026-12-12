@@ -213,6 +213,60 @@ These checks use decoded SDK replies from this session. They do not validate raw
 send probe messages or test write access. A match cannot authorize a later operation.
 Stop before making changes if identity or coverage is incomplete.
 
+## Task reports for terminals and scripts
+
+`find`, `explain`, `context show` and `doctor` accept `--output table` (default), `--output json`
+and `--why`. These options are scoped to each task. Existing domain commands and `show` keep their
+own output and exit behavior.
+
+```bash
+rocketmq-admin-cli find lag --why
+rocketmq-admin-cli explain message queryMsgByUniqueKey --flags=-g,-d --output json
+rocketmq-admin-cli context show --context east-test --output json
+rocketmq-admin-cli doctor --context east-test --output json
+```
+
+English tables stack labels below 80 columns. Use `--why` for match evidence, selected options
+and skipped checks. JSON always includes the structured evidence, regardless of terminal width
+or `--why`. Save the native exit status immediately with `$?` in Bash or `$LASTEXITCODE` in PowerShell.
+
+After successful parsing, JSON mode writes one [versioned document](schema/rocketmq.admin-v1.schema.json)
+to stdout even when configuration, checks or teardown fail. Invalid syntax or unsupported formats
+such as NDJSON exit with 64, leave stdout empty and send a sanitized diagnostic to stderr.
+A broken output pipe returns 70 without retry. Treat missing or incomplete JSON as a delivery failure.
+
+| Status | Exit | Meaning |
+| --- | ---: | --- |
+| `local` / `complete` | 0 | Local inspection or all required reads verified |
+| `invalid` | 64 | Invalid task input, context, required credentials or configuration |
+| `not_found` | 66 | NameServer explicitly reported the requested topic missing |
+| `partial` / `failed` | 70 | Incomplete evidence, identity mismatch, setup or teardown failure |
+| `timeout` | 75 | The check timed out without verifying a master |
+| `denied` | 77 | A required read was denied, even if another succeeded |
+| `cancelled` | 130 | The running check was interrupted |
+
+Run `--generate-completion` separately. Combining it with a parsed task returns `invalid` (64)
+in the selected format and skips execution.
+
+If interrupted, `doctor` keeps completed replies and verified masters. An `interrupted` read counts
+as attempted with no result. A `not_checked` read never started. A missing master during discovery
+is an `identity` failure. A replica detected by a runtime check is a `runtime` failure.
+Rust callers matching `DoctorStatus` exhaustively must handle `DoctorStatus::Interrupted`.
+
+In the [partial doctor example](schema/examples/doctor-partial.json), four replies arrived but
+only one of two masters was verified. Inspect `coverage`, `warnings` and each failure's target,
+stage and retryability. An unknown count is `null`. A measured zero is retained. Bounded counts
+are integers, 64-bit offsets and cumulative counts use decimal strings, and rates are finite numbers
+or `null`. Showing the [top three matches](schema/examples/find-lag.json) does not truncate collection.
+The [effects example](schema/examples/explain-unique-key.json) uses canonical names. The
+[scene 10 lag sample](schema/examples/diagnose-lag-partial.json) illustrates the contract for
+a future operation. This release does not register a `diagnose` command.
+
+JSON excludes raw addresses, paths, credential values and variable names. Logical context,
+cluster, topic and broker names remain visible. Review these names before sharing a report.
+Rust callers constructing `Commands::Find` or `Commands::Explain` now supply
+`output: TaskOutput::default()` from `rocketmq_admin_cli::commands`, or include `..` when matching.
+
 ## What a dry run checks
 
 | Command | Preview flags | Reads allowed during preview | Skipped action |

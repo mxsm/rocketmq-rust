@@ -12,35 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::Future;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rocketmq_admin_core::core::security::AdminCredentials;
 use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorReport, DoctorStatus, ReadAdminBuilder};
-use rocketmq_error::{Error, Result};
-use serde::Serialize;
 
-use super::{ContextReport, References, Selected, TlsPolicy};
-use crate::rocketmq_cli::write_local_output;
+use super::{References, Selected, TlsPolicy};
+use crate::commands::task::{Data, DecimalCount, DoctorOutput, Operation, Report, Setup, Status};
 
 static SESSION_ID: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Setup {
-    Anonymous,
-    ReferencesResolved,
-    MissingCredential,
-    TlsUnavailable,
-    SessionFailed,
-}
-
-#[derive(Serialize)]
-struct DoctorOutput<'a> {
-    context: ContextReport<'a>,
-    setup: Setup,
-    observation: Option<DoctorReport>,
-}
 
 impl References {
     fn resolve(&self) -> Option<AdminCredentials> {
@@ -54,15 +37,9 @@ impl References {
 }
 
 impl Selected {
-    pub(crate) async fn doctor(&self, runtime: Arc<ClientRuntime>) -> Result<()> {
-        let mut output = DoctorOutput {
-            context: self.report(),
-            setup: Setup::Anonymous,
-            observation: None,
-        };
+    pub(crate) async fn doctor(&self, runtime: Arc<ClientRuntime>, cancelled: impl Future<Output = ()>) -> Report {
         if self.tls == TlsPolicy::Required && !cfg!(feature = "tls") {
-            output.setup = Setup::TlsUnavailable;
-            return output.finish();
+            return self.preflight(Setup::TlsUnavailable, Status::Invalid, "tls");
         }
         // A unique instance prevents the SDK pool from sharing an authenticated
         // connection with a different context in an embedded process.
@@ -77,138 +54,151 @@ impl Selected {
             TlsPolicy::Disabled => builder.use_tls(false),
             TlsPolicy::Required => builder.require_verified_tls(),
         };
-        if let Some(references) = &self.credentials {
+        let setup = if let Some(references) = &self.credentials {
             let Some(credentials) = references.resolve() else {
-                output.setup = Setup::MissingCredential;
-                return output.finish();
+                return self.preflight(Setup::MissingCredential, Status::Invalid, "credentials");
             };
             builder = builder.credentials(credentials);
-            output.setup = Setup::ReferencesResolved;
-        }
-
-        let Ok(mut session) = builder.build_and_start().await else {
-            output.setup = Setup::SessionFailed;
-            return output.finish();
+            Setup::ReferencesResolved
+        } else {
+            Setup::Anonymous
         };
-        let result = session.doctor(&self.request).await;
+        let Ok(mut session) = builder.build_and_start().await else {
+            return self.preflight(Setup::SessionFailed, Status::Failed, "session");
+        };
+        let result = session.doctor_until(&self.request, cancelled).await;
         session.shutdown().await;
         match result {
-            Ok(report) => output.observation = Some(report),
-            Err(_) => output.setup = Setup::SessionFailed,
+            Ok(ControlFlow::Continue(observation)) => self.observed(setup, observation),
+            Ok(ControlFlow::Break(observation)) => self.observed(Setup::Cancelled, observation),
+            Err(_) => self.preflight(Setup::SessionFailed, Status::Failed, "session"),
         }
-        output.finish()
     }
-}
 
-impl DoctorOutput<'_> {
-    fn finish(&self) -> Result<()> {
-        let mut lines = vec![
-            format!("Read-only checks | {} | No probe messages", self.context.context),
-            format!("Expected cluster  {}", self.context.expected_cluster),
-            format!("Config file       {}", self.context.source),
-        ];
-        let failure = if let Some(report) = &self.observation {
-            let passed = report
-                .masters
-                .values()
-                .filter(|result| **result == DoctorStatus::Passed)
-                .count();
-            let complete = report.complete();
-            if complete {
-                lines.push("[Matched] The observed cluster matches the selected context.".to_owned());
-            } else {
-                lines.push(
-                    "[Incomplete] Identity or read coverage is unverified. Do not proceed with changes.".to_owned(),
-                );
-            }
-            lines.push(format!("Cluster identity  {}", label(report.identity)));
-            if report.identity == DoctorStatus::Passed {
-                lines.push(format!("Observed cluster  {}", self.context.expected_cluster));
-            }
-            lines.push(format!(
-                "NameServer route  {}  {}",
-                label(report.route),
-                self.context.route_topic
-            ));
-            lines.push(format!(
-                "Broker metadata   {passed} of {} expected masters responded.",
-                report.masters.len()
-            ));
-            for (name, status) in &report.masters {
-                if *status != DoctorStatus::Passed {
-                    lines.push(format!("Missing coverage  {name}  {}", label(*status)));
-                }
-            }
-            lines.push(format!(
-                "Read budget       {} of {} attempted, {} successful, {} ms total limit",
-                report.attempted, report.request_limit, report.succeeded, report.deadline_ms
-            ));
-            let mut outcomes = [report.identity, report.route]
-                .into_iter()
-                .chain(report.masters.values().copied());
-            if complete {
-                None
-            } else if outcomes.clone().any(|s| s == DoctorStatus::Denied) {
-                Some(&rocketmq_error::AUTH_PERMISSION_DENIED)
-            } else if passed == 0
-                && outcomes.any(|s| matches!(s, DoctorStatus::Timeout | DoctorStatus::DeadlineSkipped))
-            {
-                Some(&rocketmq_error::CORE_OPERATION_TIMED_OUT)
-            } else {
-                Some(&rocketmq_error::CORE_SERVICE_FAILED)
-            }
+    fn output(&self, setup: Setup) -> DoctorOutput {
+        DoctorOutput {
+            context: self.context(),
+            setup,
+            identity: DoctorStatus::NotChecked,
+            route: DoctorStatus::NotChecked,
+            masters: self
+                .request
+                .masters()
+                .map(|name| (name.to_owned(), DoctorStatus::NotChecked))
+                .collect(),
+            attempted: Some(0),
+            succeeded: Some(0),
+            deadline_ms: None,
+            probe_messages_sent: DecimalCount(0),
+            write_access: "not_tested",
+        }
+    }
+
+    pub(crate) fn preflight(&self, setup: Setup, status: Status, stage: &'static str) -> Report {
+        let mut report = Report::new(Operation::Doctor, status, Data::Doctor(Box::new(self.output(setup))));
+        report.scope.context = Some(self.name.clone());
+        report.coverage.expected_sources = Some(self.request.masters().len());
+        report.record("task", stage, false);
+        report
+    }
+
+    fn observed(&self, setup: Setup, observation: DoctorReport) -> Report {
+        let passed = observation
+            .masters
+            .values()
+            .filter(|s| **s == DoctorStatus::Passed)
+            .count();
+        let status = if setup == Setup::Cancelled {
+            Status::Cancelled
         } else {
-            lines.push("[Incomplete] No verified identity. Do not proceed with changes.".to_owned());
-            lines.push(format!(
-                "Read budget       0 of {} attempted",
-                self.context.request_limit
-            ));
-            Some(match self.setup {
-                Setup::MissingCredential | Setup::TlsUnavailable => &rocketmq_error::CORE_ARGUMENT_INVALID,
-                _ => &rocketmq_error::CORE_SERVICE_FAILED,
-            })
+            diagnosis(&observation, passed)
         };
-        lines.push(
-            match self.setup {
-                Setup::Anonymous => "Credentials       Anonymous read",
-                Setup::ReferencesResolved => "Credentials       Environment references resolved. Values hidden.",
-                Setup::MissingCredential => {
-                    "Credentials       A referenced environment variable is missing, blank or invalid."
-                }
-                Setup::TlsUnavailable => {
-                    "TLS               Required but unavailable. Build the CLI with --features tls."
-                }
-                Setup::SessionFailed => "Session           Read-only session unavailable.",
-            }
-            .to_owned(),
-        );
-        lines.push("Write access      NOT TESTED. No mutation was attempted.".to_owned());
-        lines.push("A successful read does not prove write permission. Probe messages sent  0".to_owned());
-        let mut text = lines.join("\n");
-        text.push('\n');
-        write_local_output(text.as_bytes())?;
-        if let Some(descriptor) = failure {
-            return Err(Error::new(descriptor));
+        let mut report = Report::new(Operation::Doctor, status, Data::Empty);
+        report.scope.context = Some(self.name.clone());
+        report.coverage.expected_sources = Some(observation.masters.len());
+        if setup != Setup::Cancelled || observation.route == DoctorStatus::Passed {
+            report.coverage.observed_sources = Some(passed);
         }
-        Ok(())
+        if setup == Setup::Cancelled && observation.attempted == 0 {
+            report.record("task", "checks", false);
+        }
+        // A missing ID-zero member is evidence from discovery until the
+        // configured topic route has passed and runtime checks can begin.
+        let master_stage = if observation.route == DoctorStatus::Passed {
+            "runtime"
+        } else {
+            "identity"
+        };
+        for (target, stage, result) in [
+            ("nameserver", "identity", observation.identity),
+            ("nameserver", "route", observation.route),
+        ]
+        .into_iter()
+        .chain(
+            observation
+                .masters
+                .iter()
+                .map(|(name, s)| (name.as_str(), master_stage, *s)),
+        ) {
+            use DoctorStatus::*;
+            let warning = match result {
+                Passed | NotChecked => continue,
+                Interrupted => "read_interrupted",
+                ClusterMismatch => "cluster_mismatch",
+                MasterMissing => "master_missing",
+                UnexpectedMaster => "unexpected_master",
+                Duplicate => "duplicate_identity",
+                InvalidEvidence => "invalid_evidence",
+                RouteMissing => "route_missing",
+                RouteMismatch => "route_mismatch",
+                Denied => "permission_denied",
+                Timeout => "source_timeout",
+                Unavailable => "source_unavailable",
+                DeadlineSkipped => "deadline_reached",
+                BudgetExhausted => "budget_exhausted",
+            };
+            if !report.warnings.contains(&warning) {
+                report.warnings.push(warning);
+            }
+            report.record(target, stage, matches!(result, Timeout | Unavailable | DeadlineSkipped));
+        }
+        report.data = Data::Doctor(Box::new(DoctorOutput {
+            identity: observation.identity,
+            route: observation.route,
+            masters: observation.masters,
+            attempted: Some(observation.attempted),
+            succeeded: Some(observation.succeeded),
+            deadline_ms: Some(observation.deadline_ms),
+            ..self.output(setup)
+        }));
+        report
     }
 }
 
-fn label(status: DoctorStatus) -> &'static str {
-    match status {
-        DoctorStatus::Passed => "PASS",
-        DoctorStatus::NotChecked => "NOT CHECKED",
-        DoctorStatus::ClusterMismatch => "CLUSTER MISMATCH",
-        DoctorStatus::MasterMissing => "MISSING MASTER",
-        DoctorStatus::UnexpectedMaster => "UNEXPECTED MASTER",
-        DoctorStatus::Duplicate => "DUPLICATE IDENTITY",
-        DoctorStatus::InvalidEvidence => "INVALID EVIDENCE",
-        DoctorStatus::RouteMissing => "ROUTE MISSING",
-        DoctorStatus::RouteMismatch => "ROUTE MISMATCH",
-        DoctorStatus::Denied => "PERMISSION DENIED",
-        DoctorStatus::Timeout => "TIMED OUT",
-        DoctorStatus::DeadlineSkipped => "NOT CHECKED (deadline reached)",
-        DoctorStatus::Unavailable => "UNAVAILABLE",
-        DoctorStatus::BudgetExhausted => "NOT CHECKED (budget exhausted)",
+fn diagnosis(observation: &DoctorReport, passed: usize) -> Status {
+    let mut outcomes = [observation.identity, observation.route]
+        .into_iter()
+        .chain(observation.masters.values().copied());
+    if observation.complete() {
+        Status::Complete
+    } else if outcomes.clone().any(|s| s == DoctorStatus::Denied) {
+        Status::Denied
+    } else if observation.route == DoctorStatus::RouteMissing {
+        Status::NotFound
+    } else if passed > 0 {
+        Status::Partial
+    } else if outcomes
+        .clone()
+        .any(|s| matches!(s, DoctorStatus::Timeout | DoctorStatus::DeadlineSkipped))
+        && outcomes.all(|s| {
+            matches!(
+                s,
+                DoctorStatus::Passed | DoctorStatus::NotChecked | DoctorStatus::Timeout | DoctorStatus::DeadlineSkipped
+            )
+        })
+    {
+        Status::Timeout
+    } else {
+        Status::Failed
     }
 }
