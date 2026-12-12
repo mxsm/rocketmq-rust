@@ -91,14 +91,13 @@ impl HAConnectionStateNotificationRequest {
         }
     }
 
-    /// Check if the request has already been completed
+    /// Checks the notification sender without waiting for the mutex.
     ///
+    /// Returns `true` only if the check acquires the mutex and finds the sender slot empty.
+    /// Returns `false` if the sender is still present or the mutex is busy.
     ///
-    /// # Returns
-    /// `true` if the request has been completed, `false` otherwise
-    ///
-    /// # Notes
-    /// This method is not async and does not require locking
+    /// [`Self::complete`] takes the sender before attempting to send the notification,
+    /// so an empty slot does not guarantee successful delivery.
     pub fn is_completed(&self) -> bool {
         self.notification_sender.try_lock().is_ok_and(|guard| guard.is_none())
     }

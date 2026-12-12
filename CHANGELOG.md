@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store-local):** Clarify that `HAConnectionStateNotificationRequest::is_completed` returns `false` if the mutex is busy and that `true` does not guarantee notification delivery ([#14278](https://github.com/mxsm/rocketmq-rust/issues/14278)).
 - **docs(store-local):** Clarify when `AllocateMappedFileService::put_request_and_return_mapped_file` returns `Ok(None)` and why the primary request can succeed even if the service skips pre-allocation of the following file ([#14276](https://github.com/mxsm/rocketmq-rust/issues/14276)).
 - **docs(store-local):** Clarify how `MemoryLockManager` handles budget exhaustion and locker errors in strict and warn-only modes ([#14277](https://github.com/mxsm/rocketmq-rust/issues/14277)).
 - **docs(admin-tui):** Add English and Chinese instructions for reproducing queue lag, the broker map and monitoring trends, with terminal screenshots at 160×48 and 80×24, table fallbacks and monitoring limits ([#14266](https://github.com/mxsm/rocketmq-rust/issues/14266)).
