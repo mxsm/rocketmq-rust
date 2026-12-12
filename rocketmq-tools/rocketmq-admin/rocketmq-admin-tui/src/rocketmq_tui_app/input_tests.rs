@@ -725,6 +725,42 @@ fn mouse_capture_and_motion_can_be_switched_off() {
 }
 
 #[test]
+fn disabling_mouse_capture_discards_pending_clicks_scrolls_and_hover() {
+    let mut app = app();
+    app.state.toggle_motion();
+    show_table(&mut app, 48, 3);
+    let table = draw(&mut app);
+    let (column, row) = locate(&table, "cell-2-0");
+    let background = table.backend().buffer()[(column, row)].bg;
+    let event = |kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    app.handle_event(&event(MouseEventKind::Moved));
+    assert_ne!(draw(&mut app).backend().buffer()[(column, row)].bg, background);
+
+    // The terminal may have sent these events before it received the F2 update.
+    press(&mut app, KeyCode::F(2));
+    app.handle_event(&event(MouseEventKind::Moved));
+    app.handle_event(&event(MouseEventKind::Down(MouseButton::Left)));
+    app.handle_event(&event(MouseEventKind::ScrollDown));
+    assert_eq!(app.state.focus, FocusArea::CommandTree);
+    assert_eq!(app.state.result().unwrap().cursor(), 0);
+    assert_eq!(app.state.result().unwrap().top(), 0);
+    assert_eq!(draw(&mut app).backend().buffer()[(column, row)].bg, background);
+
+    press(&mut app, KeyCode::F(2));
+    app.handle_event(&event(MouseEventKind::Down(MouseButton::Left)));
+    assert_eq!(app.state.result().unwrap().cursor(), 2);
+    app.handle_event(&event(MouseEventKind::ScrollDown));
+    assert_eq!(app.state.result().unwrap().top(), 3);
+}
+
+#[test]
 fn a_rejected_run_moves_to_the_first_invalid_parameter() {
     let mut app = app();
     select(&mut app, "topic.update");
