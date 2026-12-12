@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **docs(broker):** Clarify that the default `ConfigManager::persist_map` ignores the supplied map and delegates to `ConfigManager::persist` ([#14135](https://github.com/mxsm/rocketmq-rust/issues/14135)).
 - **docs(store-local):** Clarify that `ColdDataCheckService::is_data_in_page_cache` returns `true` without probing the page cache and link to the keyed observed-residency lookup ([#14127](https://github.com/mxsm/rocketmq-rust/issues/14127)).
 - **docs(filter):** Correct the `BloomFilter::calc_bit_positions` formula: `i` runs from `1` through `k`, `h1 + i * h2` uses wrapping 32-bit arithmetic with `h1` as the low and `h2` as the high half of the 64-bit hash, and a negative result is bitwise complemented before taking it modulo `m`; add a runnable doctest ([#14128](https://github.com/mxsm/rocketmq-rust/issues/14128)).
 - **docs(client):** Make the `SelectMessageQueueByHash` Rustdoc example a runnable doctest with concrete queues, message, and key, asserting the selected queue and the empty-slice `None` result ([#14077](https://github.com/mxsm/rocketmq-rust/issues/14077)).

@@ -84,10 +84,14 @@ pub trait ConfigManager {
         self.persist()
     }
 
-    /// Persists the configuration with a map.
+    /// Requests persistence of the manager's current configuration.
     ///
-    /// This method persists the configuration with a given map.
-    /// The actual implementation is delegated to the `persist` method.
+    /// The default implementation ignores the supplied map and delegates to
+    /// [`Self::persist`].
+    ///
+    /// # Errors
+    ///
+    /// The default implementation propagates any error returned by [`Self::persist`].
     fn persist_map(&mut self, _m: &HashMap<String, Box<dyn Any>>) -> Result<()> {
         self.persist()
     }
