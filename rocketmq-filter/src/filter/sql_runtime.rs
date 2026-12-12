@@ -691,6 +691,36 @@ fn is_ident_part(byte: u8) -> bool {
     is_ident_start(byte) || byte.is_ascii_digit() || matches!(byte, b'.')
 }
 
+struct ParsedOperand {
+    expr: ExprNode,
+    group_start: Option<usize>,
+}
+
+impl ParsedOperand {
+    // Grouping can introduce a predicate where the original grammar accepted only scalar tokens.
+    // Keep the existing coercion rules for unparenthesized operands.
+    fn check_group(self, accepts: impl FnOnce(&ExprNode) -> bool) -> Result<ExprNode, FilterCompileError> {
+        if let Some(position) = self.group_start {
+            if !accepts(&self.expr) {
+                return Err(compile_error::semantic_error(
+                    FilterCompileErrorKind::UnsupportedOperand,
+                    position,
+                ));
+            }
+        }
+        Ok(self.expr)
+    }
+
+    fn into_ordering_operand(self) -> Result<ExprNode, FilterCompileError> {
+        self.check_group(|expr| {
+            matches!(
+                expr,
+                ExprNode::Property(_) | ExprNode::Now | ExprNode::Literal(Value::Long(_) | Value::Double(_))
+            )
+        })
+    }
+}
+
 struct Parser {
     tokens: Vec<SpannedToken>,
     cursor: usize,
@@ -783,26 +813,27 @@ impl Parser {
             let negated = self.consume(Token::Not);
             self.expect(Token::Null)?;
             return Ok(ExprNode::IsNull {
-                expr: Box::new(left),
+                expr: Box::new(left.expr),
                 negated,
             });
         }
 
         let negated_special = self.consume(Token::Not);
         if self.consume(Token::In) {
+            let left = left.check_group(|expr| matches!(expr, ExprNode::Property(_)))?;
             return self.parse_in_list(left, negated_special);
         }
         if self.consume(Token::Between) {
-            return self.parse_between(left, negated_special);
+            return self.parse_between(left.into_ordering_operand()?, negated_special);
         }
         if self.consume(Token::Contains) {
-            return self.parse_string_match(left, StringMatchOp::Contains, negated_special);
+            return self.parse_string_match(left.expr, StringMatchOp::Contains, negated_special);
         }
         if self.consume(Token::StartsWith) {
-            return self.parse_string_match(left, StringMatchOp::StartsWith, negated_special);
+            return self.parse_string_match(left.expr, StringMatchOp::StartsWith, negated_special);
         }
         if self.consume(Token::EndsWith) {
-            return self.parse_string_match(left, StringMatchOp::EndsWith, negated_special);
+            return self.parse_string_match(left.expr, StringMatchOp::EndsWith, negated_special);
         }
         if negated_special {
             return Err(compile_error::parse_error(self.position()));
@@ -810,6 +841,12 @@ impl Parser {
 
         if let Some(op) = self.parse_compare_op() {
             let right = self.parse_value()?;
+            let (left, right) = match op {
+                CompareOp::Eq | CompareOp::Ne => (left.expr, right.expr),
+                CompareOp::Lt | CompareOp::Lte | CompareOp::Gt | CompareOp::Gte => {
+                    (left.into_ordering_operand()?, right.into_ordering_operand()?)
+                }
+            };
             return Ok(ExprNode::Compare {
                 op,
                 left: Box::new(left),
@@ -817,22 +854,29 @@ impl Parser {
             });
         }
 
-        Ok(left)
+        Ok(left.expr)
     }
 
-    fn parse_value(&mut self) -> Result<ExprNode, FilterCompileError> {
+    fn parse_value(&mut self) -> Result<ParsedOperand, FilterCompileError> {
         // Java treats unary plus as the identity on the following operand.
         while self.consume(Token::Plus) {}
-        if self.consume(Token::LParen) {
+        let SpannedToken { token, position } = self.next();
+        if token == Token::LParen {
             let expr = self.nested(Self::parse_expression)?;
             self.expect(Token::RParen)?;
-            return Ok(expr);
+            return Ok(ParsedOperand {
+                expr,
+                group_start: Some(position),
+            });
         }
 
-        let SpannedToken { token, position } = self.next();
-        token
+        let expr = token
             .into_expression()
-            .ok_or_else(|| compile_error::parse_error(position))
+            .ok_or_else(|| compile_error::parse_error(position))?;
+        Ok(ParsedOperand {
+            expr,
+            group_start: None,
+        })
     }
 
     fn parse_constant_value(&mut self) -> Result<Value, FilterCompileError> {
@@ -858,10 +902,10 @@ impl Parser {
 
     fn parse_between(&mut self, left: ExprNode, negated: bool) -> Result<ExprNode, FilterCompileError> {
         let low_position = self.position();
-        let low = self.parse_value()?;
+        let low = self.parse_value()?.into_ordering_operand()?;
         self.expect(Token::And)?;
         let high_position = self.position();
-        let high = self.parse_value()?;
+        let high = self.parse_value()?.into_ordering_operand()?;
 
         if let (Some(low), Some(high)) = (low.literal(), high.literal()) {
             if matches!(low, Value::Null) || matches!(high, Value::Null) {
@@ -1246,11 +1290,17 @@ mod tests {
 
     #[test]
     fn evaluates_parenthesized_operands() {
-        let properties = [("amount", "2")];
+        let properties = [("amount", "2"), ("flag", "1")];
         for (selector, expected) in [
+            ("amount = (2)", Value::Boolean(true)),
             ("(amount) = (2)", Value::Boolean(true)),
+            ("(amount) > (flag)", Value::Boolean(true)),
             ("amount > ((2))", Value::Boolean(false)),
             ("amount BETWEEN (1) AND (3)", Value::Boolean(true)),
+            ("(amount) IN ('2')", Value::Boolean(true)),
+            ("(amount) NOT IN ('2')", Value::Boolean(false)),
+            ("(amount = 2) = (flag = 1)", Value::Boolean(true)),
+            ("(amount = 2) AND (flag = 1)", Value::Boolean(true)),
             ("(missing) = (2)", Value::Null),
             ("NOT ((amount) = 3 OR (missing) IS NOT NULL)", Value::Boolean(true)),
         ] {
@@ -1258,6 +1308,30 @@ mod tests {
         }
         for selector in ["amount = ()", "amount = (2", "amount BETWEEN (3) AND (1)"] {
             assert!(compile_expression(selector).is_err(), "{selector}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_grouped_operands_at_compile_time() {
+        for selector in [
+            "amount > (flag = 1)",
+            "(amount = 2) < flag",
+            "amount >= +(TRUE)",
+            "amount <= ('2')",
+            "(amount = 2) BETWEEN 1 AND 2",
+            "amount BETWEEN (flag = 1) AND 2",
+            "amount NOT BETWEEN 1 AND (flag = 1)",
+            "(amount = 2) IN ('true')",
+            "((amount = 2)) NOT IN ('false')",
+            "(2) IN ('2')",
+        ] {
+            let error = compile_error(selector);
+            assert_eq!(
+                error.kind(),
+                rocketmq_error::FilterCompileErrorKind::UnsupportedOperand,
+                "{selector}"
+            );
+            assert_eq!(error.position(), selector.find('('), "{selector}");
         }
     }
 
