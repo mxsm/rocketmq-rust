@@ -99,10 +99,29 @@ Common keys (single letters act outside text fields, where they are typed instea
 | `Esc` | Cancel a running command, otherwise step back one level. At the command list a second press quits. |
 | `Ctrl+C` | Cancel a running command, or quit when none is running. |
 | `Ctrl+L` | Clear the current result. |
+| `v` | Switch between a supported chart and its table in the result pane after the command finishes. |
 | `z` / `w` | Zoom the result pane; wrap or unwrap long lines. |
 | `F1` or `?` | Toggle help. |
 | `F2` / `F3` | Switch mouse capture or animations on and off. |
 | `q` or `Ctrl+Q` | Quit. |
+
+### Live consumer lag
+
+Run `consumer.start_monitoring` with **Undone Msgs** enabled. For a multi-round
+example, set **Rounds** to 60, **Round Interval** to 5000 ms and **Max Events**
+to 1024. Enable **Running Info** for client counts and subscription status.
+More groups or topics can exhaust the event budget before the last round.
+
+Press `Tab` from the form to focus the result and `z` to zoom. Use the arrow
+keys or click a group and topic row to inspect its lag history. The horizontal
+axis counts rounds. A single measurement appears as a point. A gap breaks the
+trend and leaves the change unavailable until two adjacent rounds have values.
+Press `Enter` for details. `Esc` closes the overlay first, then cancels an
+active run if pressed again.
+
+After completion, `v` switches between the trend and the original events.
+Each view keeps its own cursor. When space is tight or lag sampling is off,
+the TUI shows text progress and the event table.
 
 ### Broker map
 

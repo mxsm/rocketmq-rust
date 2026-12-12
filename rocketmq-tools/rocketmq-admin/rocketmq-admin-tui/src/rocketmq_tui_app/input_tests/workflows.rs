@@ -197,6 +197,9 @@ fn clearing_monitoring_results_removes_the_selected_event_and_its_hit_region() {
     let mut app = completed("consumer.start_monitoring", monitoring);
     let terminal = draw_sized(&mut app, 160, 40);
     locate(&terminal, "2/2 rounds completed");
+    locate(&terminal, "Lag history");
+    press(&mut app, KeyCode::Char('v'));
+    let terminal = draw_sized(&mut app, 160, 40);
     let sample = locate(&terminal, "total=1248");
     click(&mut app, sample);
     press(&mut app, KeyCode::Enter);

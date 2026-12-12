@@ -17,6 +17,8 @@ use crate::monitoring::{History, Publisher, COMMAND};
 use crate::progress::MonitoringProgress;
 use crate::test_support;
 
+mod trends;
+
 fn start(app: &mut RocketmqTuiApp, id: u64) -> Publisher {
     app.apply_action(Action::CommandStarted {
         execution_id: id,

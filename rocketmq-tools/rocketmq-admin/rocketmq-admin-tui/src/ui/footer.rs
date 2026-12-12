@@ -59,7 +59,23 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, chart_availabl
     // Hints are listed by importance; whatever does not fit is dropped from the end.
     let mut keys = hints(state);
     if chart_available && state.focus == FocusArea::Result && state.overlay() == Overlay::None {
-        if let Some(snapshot) = state.result().and_then(|result| result.chart()) {
+        if state.lag_history().is_some() {
+            if state.trend.table_only {
+                keys.insert(1, ("v", "trends"));
+            } else {
+                keys.clear();
+                if state.execution.phase() == ExecutionPhase::Running {
+                    keys.push(("Esc", "cancel run"));
+                } else {
+                    keys.push(("v", "events"));
+                }
+                keys.extend([
+                    ("↑↓", "row"),
+                    ("Enter", "details"),
+                    ("z", if state.result_zoom { "restore" } else { "zoom" }),
+                ]);
+            }
+        } else if let Some(snapshot) = state.result().and_then(|result| result.chart()) {
             let label = match snapshot.data {
                 ChartData::Queues(_) => "queue lag",
                 ChartData::Brokers(_) => "broker map",

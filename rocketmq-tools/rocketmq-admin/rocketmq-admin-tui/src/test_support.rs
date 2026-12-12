@@ -112,6 +112,7 @@ pub(crate) fn cluster_list() -> ClusterListQueryResult {
 pub(crate) fn monitoring_options() -> crate::monitoring::MonitorOptions {
     crate::monitoring::MonitorOptions {
         rounds: 2,
+        interval_millis: 5000,
         max_events: 128,
         lag: true,
         running_info: true,

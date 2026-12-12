@@ -723,6 +723,7 @@ where
         monitoring::COMMAND => Box::pin(async move {
             let options = MonitorOptions {
                 rounds: form.number_u32("round_count")?,
+                interval_millis: form.number_u64("round_interval_millis")?,
                 lag: form.bool_value("include_undone_msgs")?,
                 running_info: form.bool_value("include_running_info")?,
                 max_events: number_usize_arg(form, "max_events")?,
@@ -731,7 +732,7 @@ where
             let result = facade
                 .start_monitoring_with_progress(
                     options.rounds,
-                    form.number_u64("round_interval_millis")?,
+                    options.interval_millis,
                     options.lag,
                     options.running_info,
                     options.max_events,

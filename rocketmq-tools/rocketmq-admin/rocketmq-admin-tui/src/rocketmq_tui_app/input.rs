@@ -316,6 +316,7 @@ impl RocketmqTuiApp {
             FocusArea::Namesrv => self.submit_namesrv_input(),
             FocusArea::Search => self.submit_search_input(),
             FocusArea::Args => self.apply_action(Action::ExecuteRequested),
+            FocusArea::Result if self.view.trends_visible(&self.state) => self.state.open_trend(),
             FocusArea::Result => {
                 self.state.open_detail();
             }
@@ -364,6 +365,7 @@ impl RocketmqTuiApp {
                 self.emit_selected_command_action();
             }
             FocusArea::Args => self.state.move_arg_focus(delta),
+            FocusArea::Result if self.view.trends_visible(&self.state) => self.state.move_trend(delta),
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
                     result.move_rows(delta);
@@ -378,6 +380,7 @@ impl RocketmqTuiApp {
             FocusArea::CommandTree if delta.is_negative() => self.state.collapse_focused_tree_category(),
             FocusArea::CommandTree => self.state.expand_focused_tree_category(),
             FocusArea::Args => self.cycle_choice(delta.is_negative()),
+            FocusArea::Result if self.view.trends_visible(&self.state) => {}
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
                     result.move_visible_columns(delta, self.view.chart_available);
@@ -395,6 +398,11 @@ impl RocketmqTuiApp {
                 self.emit_selected_command_action();
             }
             FocusArea::Args => self.move_to_edge(pages.is_positive()),
+            FocusArea::Result if self.view.trends_visible(&self.state) => {
+                let delta = pages.saturating_mul(self.view.result_rows as isize);
+                self.state.move_trend(delta);
+                self.state.trend.top = self.state.trend.top.saturating_add_signed(delta);
+            }
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
                     result.move_pages(pages, self.view.result_rows);
@@ -411,6 +419,9 @@ impl RocketmqTuiApp {
                 self.emit_selected_command_action();
             }
             FocusArea::Args => self.state.focus_arg(if end { usize::MAX } else { 0 }),
+            FocusArea::Result if self.view.trends_visible(&self.state) => {
+                self.state.move_trend(if end { isize::MAX } else { isize::MIN });
+            }
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
                     if end {
@@ -456,6 +467,11 @@ impl RocketmqTuiApp {
     }
 
     fn toggle_chart(&mut self) {
+        if self.state.lag_history().is_some() && self.state.result().is_some() {
+            self.state.trend.table_only = !self.state.trend.table_only;
+            self.view.reflow_result(&mut self.state);
+            return;
+        }
         let Some(result) = self.state.result_mut() else {
             return;
         };
@@ -594,6 +610,12 @@ impl RocketmqTuiApp {
             HitTarget::RunButton => self.click_run(),
             HitTarget::Result => self.state.set_focus(FocusArea::Result),
             HitTarget::ResultRow(row) => self.click_result_row(row),
+            HitTarget::TrendRow { execution_id, row } => {
+                if self.view.trends_visible(&self.state) && self.state.execution.execution_id() == Some(execution_id) {
+                    self.state.trend.selected = row;
+                    self.state.set_focus(FocusArea::Result);
+                }
+            }
             HitTarget::ChartRow { execution_id, row } => {
                 if let Some(result) = self.state.result_mut().filter(|result| {
                     result
@@ -675,9 +697,17 @@ impl RocketmqTuiApp {
             Some(HitTarget::Command | HitTarget::ArgRow(_) | HitTarget::ArgChoice { .. } | HitTarget::RunButton) => {
                 self.state.move_arg_focus(direction);
             }
-            Some(HitTarget::Result | HitTarget::ResultRow(_) | HitTarget::ChartRow { .. }) => {
+            Some(HitTarget::TrendRow { execution_id, .. })
+                if self.state.execution.execution_id() != Some(execution_id) => {}
+            Some(
+                HitTarget::Result | HitTarget::ResultRow(_) | HitTarget::ChartRow { .. } | HitTarget::TrendRow { .. },
+            ) => {
                 let rows = self.view.result_rows;
                 if rows == 0 {
+                    return;
+                }
+                if self.view.trends_visible(&self.state) {
+                    self.state.move_trend(direction * WHEEL_ROWS);
                     return;
                 }
                 if let Some(result) = self.state.result_mut() {
