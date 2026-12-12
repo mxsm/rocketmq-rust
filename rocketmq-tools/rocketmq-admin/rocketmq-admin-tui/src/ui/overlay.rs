@@ -61,8 +61,9 @@ const TOAST_EXIT_TICKS: u64 = 12;
 type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
 
 const RISK_SECTION: &str = "Risk levels";
+const CUE_SECTION: &str = "Pulse markers";
 
-const HELP: [HelpSection; 7] = [
+const HELP: [HelpSection; 8] = [
     (
         "Move",
         &[
@@ -91,6 +92,14 @@ const HELP: [HelpSection; 7] = [
             ("Ctrl+U  Ctrl+W", "clear field, delete word"),
             ("Ctrl+D", "restore the defaults"),
             ("Enter", "run the command"),
+        ],
+    ),
+    (
+        CUE_SECTION,
+        &[
+            ("▸ → focus", "active pane, row or group"),
+            ("▌ selected", "selected command"),
+            ("▼ peak", "highest value in a chart"),
         ],
     ),
     (
@@ -216,11 +225,14 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(Span::styled(*title, theme::accent())));
         for (index, (key, action)) in keys.iter().enumerate() {
-            let key_style = match (*title == RISK_SECTION, index) {
-                (true, 0) => theme::bold(theme::risk_color(RiskLevel::Safe)),
-                (true, 1) => theme::bold(theme::risk_color(RiskLevel::Mutating)),
-                (true, _) => theme::bold(theme::risk_color(RiskLevel::Dangerous)),
-                (false, _) => theme::colored(theme::BRIGHT),
+            let key_style = match (*title, index) {
+                (RISK_SECTION, 0) => theme::bold(theme::risk_color(RiskLevel::Safe)),
+                (RISK_SECTION, 1) => theme::bold(theme::risk_color(RiskLevel::Mutating)),
+                (RISK_SECTION, 2) => theme::bold(theme::risk_color(RiskLevel::Dangerous)),
+                (CUE_SECTION, 0) => theme::bold(theme::CYAN),
+                (CUE_SECTION, 1) => theme::bold(theme::SELECTION_EDGE),
+                (CUE_SECTION, 2) => theme::bold(theme::WARNING),
+                _ => theme::colored(theme::BRIGHT),
             };
             lines.push(Line::from(vec![
                 Span::styled(format!("{key:<HELP_KEY_WIDTH$}"), key_style),
@@ -234,7 +246,7 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
 fn paint_help(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, view: &mut ViewCache) {
     let two_columns = area.width >= 2 * HELP_COLUMN_WIDTH + 10;
     let columns = if two_columns {
-        vec![help_column(&HELP[..3]), help_column(&HELP[3..])]
+        vec![help_column(&HELP[..4]), help_column(&HELP[4..])]
     } else {
         vec![help_column(&HELP)]
     };

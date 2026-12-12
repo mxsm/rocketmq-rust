@@ -37,6 +37,10 @@ use crate::text::truncate;
 
 const BRAND: &str = "RocketMQ";
 const NAMESRV_LABEL: &str = "NameServer";
+/// Below this width, the status moves onto the activity rule.
+const WIDE_HEADER: u16 = 80;
+/// The longest execution phase, a glyph and spacing.
+const STATUS_RESERVE: u16 = 15;
 const FIELD_MIN_WIDTH: u16 = 24;
 const FIELD_MAX_WIDTH: u16 = 46;
 /// Ticks between two highlights sweeping across the brand.
@@ -49,30 +53,35 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
     if area.is_empty() {
         return;
     }
-    let bar = Rect { height: 1, ..area };
     let buffer = frame.buffer_mut();
-
-    let mut x = paint_brand(buffer, ctx, bar);
-    x = x.saturating_add(3);
-    let (field_end, cursor) = paint_namesrv(buffer, ctx, bar, x, view);
-
-    let status = status_line(ctx);
-    let left = field_end.saturating_add(2);
-    let right = bar.right().saturating_sub(1);
-    if left < right {
-        widgets::put_line_right(buffer, left, right, bar.y, &status);
-    }
-
+    let wide = area.width >= WIDE_HEADER && area.height > 1;
+    let brand_end = paint_brand(buffer, ctx, area, wide);
+    let field_bar = Rect {
+        width: area.width.saturating_sub(if wide { STATUS_RESERVE } else { 0 }),
+        height: 1,
+        ..area
+    };
+    let (field_end, cursor) = paint_namesrv(buffer, ctx, field_bar, brand_end + if wide { 3 } else { 1 }, view);
     if area.height > 1 {
+        let inset = if wide { 9 } else { 0 };
         paint_rule(
             buffer,
             ctx,
             Rect {
+                x: area.x + inset,
                 y: area.y + 1,
+                width: area.width - inset,
                 height: 1,
-                ..area
             },
         );
+        let (left, y) = if wide {
+            (field_end + 2, area.y)
+        } else {
+            (area.x + 4, area.y + 1)
+        };
+        let right = area.right() - 1;
+        let status = status_line(ctx, usize::from(right - left));
+        widgets::put_line_right(buffer, left, right, y, &status);
     }
     if let Some(cursor) = cursor {
         frame.set_cursor_position(cursor);
@@ -80,19 +89,23 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
 }
 
 /// Draws the brand in the product gradient, with an occasional highlight sweeping across.
-fn paint_brand(buffer: &mut Buffer, ctx: &Ctx<'_>, bar: Rect) -> u16 {
+fn paint_brand(buffer: &mut Buffer, ctx: &Ctx<'_>, bar: Rect, wide: bool) -> u16 {
     let limit = bar.right();
     let mut x = bar.x.saturating_add(1);
     let pulse = crate::motion::wave(ctx.tick, 90) * ctx.state.motion().ambient();
     let mark = theme::mix(theme::PRIMARY, theme::CYAN, pulse);
-    x = widgets::put(
-        buffer,
-        x,
-        bar.y,
-        theme::GLYPH_BRAND,
-        theme::bold(mark),
-        limit.saturating_sub(x),
-    );
+    if wide {
+        // Seven braille cells across two lines, including the plume on the left.
+        // Unlike an emoji, each piece occupies exactly one terminal column.
+        widgets::put(buffer, x + 1, bar.y, "⢀⣤⣤", theme::bold(theme::SELECTION_EDGE), 3);
+        widgets::put(buffer, x + 4, bar.y, "⣶⠛⣿", theme::bright(), 3);
+        widgets::put(buffer, x, bar.y + 1, "⣀⠔", theme::bold(mark), 2);
+        widgets::put(buffer, x + 2, bar.y + 1, "⠴⢛⡿", theme::bold(theme::SELECTION_EDGE), 3);
+        widgets::put(buffer, x + 5, bar.y + 1, "⠋⠁", theme::bright(), 2);
+        x += 7;
+    } else {
+        x = widgets::put(buffer, x, bar.y, theme::GLYPH_BRAND, theme::bold(mark), 1);
+    }
     x = x.saturating_add(1);
 
     let cycle = ctx.tick % SHIMMER_PERIOD;
@@ -128,12 +141,17 @@ fn paint_namesrv(
 ) -> (u16, Option<Position>) {
     let state = ctx.state;
     let limit = bar.right().saturating_sub(1);
+    let focused = state.focus == FocusArea::Namesrv;
     let label_end = widgets::put(
         buffer,
         start,
         bar.y,
         NAMESRV_LABEL,
-        theme::muted(),
+        if focused {
+            theme::bold(theme::CYAN)
+        } else {
+            theme::text()
+        },
         limit.saturating_sub(start),
     );
     let field_x = label_end.saturating_add(1);
@@ -151,7 +169,6 @@ fn paint_namesrv(
         return (label_end, None);
     }
 
-    let focused = state.focus == FocusArea::Namesrv;
     let background = if focused || ctx.hovered(field) {
         theme::SURFACE_RAISED
     } else {
@@ -224,39 +241,43 @@ fn paint_namesrv(
 }
 
 /// Builds the right-aligned execution status.
-fn status_line(ctx: &Ctx<'_>) -> Line<'static> {
+fn status_line(ctx: &Ctx<'_>, width: usize) -> Line<'static> {
     let state = ctx.state;
-    let mut spans = Vec::new();
-    if !state.mouse_capture() {
-        spans.push(Span::styled("mouse off", theme::faint()));
-        spans.push(Span::raw("   "));
-    }
-    if !state.motion().enabled() {
-        spans.push(Span::styled("motion off", theme::faint()));
-        spans.push(Span::raw("   "));
-    }
-
     let (glyph, color, timed) = match &state.execution {
-        CommandExecutionState::Idle => {
-            spans.push(Span::styled("ready", theme::faint()));
-            return Line::from(spans);
-        }
+        CommandExecutionState::Idle => (theme::GLYPH_RING, theme::SUCCESS, false),
         CommandExecutionState::Confirming { .. } => (theme::GLYPH_ATTENTION, theme::WARNING, false),
         CommandExecutionState::Running { .. } => (theme::spinner(ctx.tick), theme::CYAN, true),
         CommandExecutionState::Succeeded { .. } => (theme::GLYPH_OK, theme::SUCCESS, true),
         CommandExecutionState::Failed { .. } => (theme::GLYPH_FAIL, theme::DANGER, true),
         CommandExecutionState::Cancelled { .. } => (theme::GLYPH_STOP, theme::WARNING, false),
     };
-    spans.push(Span::styled(glyph, theme::bold(color)));
-    spans.push(Span::raw(" "));
-    spans.push(Span::styled(state.execution.label(), theme::text()));
-    if let Some(duration) = state.run_duration().filter(|_| timed) {
-        spans.push(Span::styled(
-            format!("  {}", widgets::format_duration(duration)),
-            theme::muted(),
-        ));
+    let mut status = Line::from(Span::styled(format!(" {glyph} "), theme::bold(color)));
+    let mut label = if state.execution == CommandExecutionState::Idle {
+        "ready".to_string()
+    } else {
+        state.execution.label()
+    };
+    if status.width() + display_width(&label) > width {
+        if let Some(space) = label.find(' ') {
+            label.truncate(space);
+        }
     }
-    Line::from(spans)
+    status.push_span(Span::styled(label, theme::text()));
+    if let Some(duration) = state.run_duration().filter(|_| timed) {
+        let elapsed = format!("  {}", widgets::format_duration(duration));
+        if status.width() + elapsed.len() <= width {
+            status.push_span(Span::styled(elapsed, theme::muted()));
+        }
+    }
+    for (disabled, flag) in [
+        (!state.mouse_capture(), "   mouse off"),
+        (!state.motion().enabled(), "   motion off"),
+    ] {
+        if disabled && status.width() + flag.len() <= width {
+            status.push_span(Span::styled(flag, theme::faint()));
+        }
+    }
+    status
 }
 
 /// Draws the rule under the title bar, which doubles as the activity indicator.
@@ -284,7 +305,7 @@ fn paint_rule(buffer: &mut Buffer, ctx: &Ctx<'_>, rule: Rect) {
 
     for index in 0..width {
         let position = index as f32 / width.saturating_sub(1).max(1) as f32;
-        let mut color = theme::mix(theme::BACKGROUND, theme::gradient(position), 0.4);
+        let mut color = theme::mix(theme::BACKGROUND, theme::gradient(position), 0.85);
         let mut symbol = theme::RULE_THIN;
         if let Some(age) = running {
             symbol = theme::RULE_HEAVY;

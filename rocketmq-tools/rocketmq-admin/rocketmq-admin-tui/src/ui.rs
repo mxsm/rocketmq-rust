@@ -139,7 +139,7 @@ impl ViewCache {
 struct Frames {
     header: Rect,
     sidebar: Option<Rect>,
-    command: Option<Rect>,
+    command: Option<workspace::CommandPane>,
     result: Option<Rect>,
     footer: Rect,
 }
@@ -189,12 +189,12 @@ fn frames(area: Rect, state: &AppState) -> Frames {
 
     let (command, result) = match main {
         Some(main) => {
-            let height = command_height(main.height, state.selected_command().args.len());
+            let pane = workspace::CommandPane::layout(main, &state.selected_command().args);
             (
-                Some(Rect { height, ..main }),
+                Some(pane),
                 Some(Rect {
-                    y: main.y + height,
-                    height: main.height - height,
+                    y: pane.area.bottom(),
+                    height: main.height - pane.area.height,
                     ..main
                 }),
             )
@@ -212,9 +212,9 @@ fn frames(area: Rect, state: &AppState) -> Frames {
 }
 
 /// Sizes the command pane to its form, leaving the result pane a usable minimum.
-fn command_height(available: u16, args: usize) -> u16 {
+fn command_height(available: u16, field_rows: usize) -> u16 {
     // Two border rows, the description, and the action row surround the fields.
-    let wanted = u16::try_from(args.max(1)).unwrap_or(u16::MAX).saturating_add(4);
+    let wanted = u16::try_from(field_rows.max(1)).unwrap_or(u16::MAX).saturating_add(4);
     let limit = available.saturating_sub(RESULT_MIN_HEIGHT).max(COMMAND_MIN_HEIGHT);
     wanted.min(limit).min(available)
 }
@@ -263,9 +263,9 @@ impl<'a> Ctx<'a> {
             1.0
         };
         if pane == focused {
-            theme::mix(theme::BORDER, theme::PRIMARY, amount)
+            theme::mix(theme::BORDER, theme::CYAN, amount)
         } else if pane == tracked.previous() && tracked.current() == focused {
-            theme::mix(theme::PRIMARY, theme::BORDER, amount)
+            theme::mix(theme::CYAN, theme::BORDER, amount)
         } else {
             theme::BORDER
         }
@@ -344,7 +344,7 @@ fn paint_comet(frame: &mut Frame, ctx: &Ctx<'_>, frames: &Frames) {
     let area = match state.focus.pane() {
         Pane::Header => None,
         Pane::Sidebar => frames.sidebar,
-        Pane::Command => frames.command,
+        Pane::Command => frames.command.map(|pane| pane.area),
         Pane::Result => frames.result,
     };
     if let Some(area) = area {
@@ -362,7 +362,7 @@ fn paint_intro(frame: &mut Frame, ctx: &Ctx<'_>, frames: &Frames) {
     let stages = [
         Some(frames.header),
         frames.sidebar,
-        frames.command,
+        frames.command.map(|pane| pane.area),
         frames.result,
         Some(frames.footer),
     ];

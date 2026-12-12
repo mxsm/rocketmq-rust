@@ -44,6 +44,9 @@ use crate::text::truncate;
 
 const LABEL_MIN_WIDTH: usize = 8;
 const LABEL_MAX_WIDTH: usize = 24;
+/// Space for a pointer, required marker, gaps and trailing padding.
+const FIELD_PADDING: usize = 8;
+const MIN_VALUE_WIDTH: usize = 16;
 /// Ticks the title takes to brighten after another command is selected.
 const SWAP_TICKS: u64 = 7;
 /// Ticks rejected fields keep flashing.
@@ -51,7 +54,48 @@ const INVALID_TICKS: u64 = 26;
 /// Ticks the run button stays lit after it was triggered.
 const PRESS_TICKS: u64 = 9;
 
-pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut ViewCache) {
+/// The same row geometry sizes the pane, scrolls fields and registers mouse targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CommandPane {
+    pub(super) area: Rect,
+    columns: usize,
+    rows: usize,
+    label_width: u16,
+}
+
+impl CommandPane {
+    pub(super) fn layout(available: Rect, args: &[ArgSpec]) -> Self {
+        let label_width = args
+            .iter()
+            .map(|arg| display_width(arg.label))
+            .max()
+            .unwrap_or(0)
+            .clamp(LABEL_MIN_WIDTH, LABEL_MAX_WIDTH);
+        let half = usize::from(widgets::inset(available).width) / 2;
+        let value_width = half.saturating_sub(label_width + FIELD_PADDING);
+        // Only pair short forms, and only if every choice remains visible and clickable.
+        let compact = (2..=6).contains(&args.len())
+            && value_width >= MIN_VALUE_WIDTH
+            && args.iter().filter_map(|arg| arg.kind.choices()).all(|choices| {
+                let segments = choices.iter().map(|value| display_width(value) + 2).sum::<usize>();
+                segments + choices.len().saturating_sub(1) <= value_width
+            });
+        let columns = if compact { 2 } else { 1 };
+        let rows = args.len().div_ceil(columns);
+        Self {
+            area: Rect {
+                height: super::command_height(available.height, rows),
+                ..available
+            },
+            columns,
+            rows,
+            label_width: label_width as u16,
+        }
+    }
+}
+
+pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, pane: CommandPane, view: &mut ViewCache) {
+    let area = pane.area;
     let state = ctx.state;
     let motion = state.motion();
     let command = state.selected_command();
@@ -64,16 +108,26 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
         1.0
     };
     let title_color = theme::mix(theme::FAINT, if focused { theme::BRIGHT } else { theme::TEXT }, swap);
-    let title = Line::from(vec![
-        Span::styled(format!(" {} ", command.category.as_str()), theme::muted()),
-        Span::styled(theme::GLYPH_PATH, theme::faint()),
-        Span::styled(format!(" {} ", command.title), theme::bold(title_color)),
-    ]);
     let risk = Line::from(Span::styled(
         format!(" {} ", theme::risk_badge(command.risk_level)),
         theme::bold(theme::risk_color(command.risk_level)),
     ))
     .right_aligned();
+    let mut title = Line::from(if focused {
+        Span::styled(format!(" {} ", theme::GLYPH_POINTER), theme::bold(theme::CYAN))
+    } else {
+        Span::raw(" ")
+    });
+    let budget = usize::from(area.width).saturating_sub(2 + risk.width() + title.width() + 1);
+    let category = command.category.as_str();
+    if display_width(category) + 3 + display_width(command.title) <= budget {
+        title.push_span(Span::styled(category, theme::accent()));
+        title.push_span(Span::styled(format!(" {} ", theme::GLYPH_PATH), theme::muted()));
+    }
+    title.push_span(Span::styled(
+        format!("{} ", truncate(command.title, budget)),
+        theme::bold(title_color),
+    ));
     let mut block = widgets::pane(ctx.pane_border(Pane::Command))
         .title_top(title)
         .title_top(risk)
@@ -116,16 +170,16 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
         height: inner.height - u16::from(has_description) - u16::from(has_action),
         ..inner
     };
-    let cursor = paint_fields(buffer, ctx, fields, view);
+    let cursor = paint_fields(buffer, ctx, fields, pane, view);
     widgets::scrollbar(
         buffer,
         area.right() - 1,
         fields.y,
         fields.height,
-        command.args.len(),
+        pane.rows,
         usize::from(fields.height),
         view.args_top,
-        if focused { theme::PRIMARY } else { theme::FAINT },
+        if focused { theme::CYAN } else { theme::FAINT },
     );
     if has_action {
         paint_action(
@@ -145,7 +199,13 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
     }
 }
 
-fn paint_fields(buffer: &mut Buffer, ctx: &Ctx<'_>, fields: Rect, view: &mut ViewCache) -> Option<Position> {
+fn paint_fields(
+    buffer: &mut Buffer,
+    ctx: &Ctx<'_>,
+    fields: Rect,
+    pane: CommandPane,
+    view: &mut ViewCache,
+) -> Option<Position> {
     let state = ctx.state;
     let command = state.selected_command();
     let rows = usize::from(fields.height);
@@ -164,24 +224,26 @@ fn paint_fields(buffer: &mut Buffer, ctx: &Ctx<'_>, fields: Rect, view: &mut Vie
         return None;
     }
 
-    view.args_top = widgets::scroll_into_view(view.args_top, state.form.focused_arg(), command.args.len(), rows, 1);
-    let label_width = command
+    // The viewport uses physical rows. Keyboard focus, hits and cursors use catalog indices.
+    let columns = pane.columns;
+    view.args_top = widgets::scroll_into_view(view.args_top, state.form.focused_arg() / columns, pane.rows, rows, 1);
+    let width = fields.width / columns as u16;
+    let mut cursor = None;
+    for (index, arg) in command
         .args
         .iter()
-        .map(|arg| display_width(arg.label))
-        .max()
-        .unwrap_or(0)
-        .clamp(LABEL_MIN_WIDTH, LABEL_MAX_WIDTH) as u16;
-
-    let mut cursor = None;
-    for (index, arg) in command.args.iter().enumerate().skip(view.args_top).take(rows) {
+        .enumerate()
+        .skip(view.args_top * columns)
+        .take(rows * columns)
+    {
         let row = Rect {
-            y: fields.y + (index - view.args_top) as u16,
+            x: fields.x + (index % columns) as u16 * width,
+            y: fields.y + (index / columns - view.args_top) as u16,
+            width,
             height: 1,
-            ..fields
         };
         view.register(row, HitTarget::ArgRow(index));
-        if let Some(position) = paint_field(buffer, ctx, row, index, arg, label_width, view) {
+        if let Some(position) = paint_field(buffer, ctx, row, index, arg, pane.label_width, view) {
             cursor = Some(position);
         }
     }
@@ -221,7 +283,11 @@ fn paint_field(
         effects::fill(buffer, row, background);
     }
 
-    let pointer_style = if active { theme::accent() } else { theme::faint() };
+    let pointer_style = if active {
+        theme::bold(theme::CYAN)
+    } else {
+        theme::faint()
+    };
     if current {
         widgets::put(buffer, row.x + 1, row.y, theme::GLYPH_POINTER, pointer_style, 1);
     }
@@ -230,7 +296,7 @@ fn paint_field(
     } else if active {
         theme::bright()
     } else {
-        theme::muted()
+        theme::colored(theme::PRIMARY)
     };
     let label_x = row.x + 3;
     widgets::put(buffer, label_x, row.y, arg.label, label_style, label_width);
@@ -245,7 +311,7 @@ fn paint_field(
         );
     }
 
-    let value_x = label_x + label_width + 4;
+    let value_x = row.x + label_width + FIELD_PADDING as u16 - 1;
     let mut value_width = row.right().saturating_sub(value_x + 1);
     if let Some(error) = error {
         // The reason sits at the end of the row; the value keeps at least half of it.
@@ -377,7 +443,12 @@ fn paint_choices(
         } else {
             theme::faint()
         };
-        widgets::put(buffer, cursor, row.y, &format!(" {choice} "), style, segment);
+        let label = if Some(index) == chosen {
+            format!("[{choice}]")
+        } else {
+            format!(" {choice} ")
+        };
+        widgets::put(buffer, cursor, row.y, &label, style, segment);
         view.register(
             Rect {
                 x: cursor,
@@ -414,24 +485,28 @@ fn paint_action(buffer: &mut Buffer, ctx: &Ctx<'_>, row: Rect, view: &mut ViewCa
 
     let (label, foreground, mut background): (String, Color, Color) = if phase == ExecutionPhase::Running {
         (
-            format!(" {} Cancel ", theme::GLYPH_STOP),
+            format!(" {} Cancel  Esc ", theme::GLYPH_STOP),
             theme::BACKGROUND,
             theme::WARNING,
         )
     } else {
         match command.risk_level {
             RiskLevel::Safe => (
-                format!(" {} Run ", theme::GLYPH_RUN),
+                format!(" {} Run  Ctrl+R ", theme::GLYPH_RUN),
                 theme::BRIGHT,
                 theme::PRIMARY_DEEP,
             ),
             // The ellipsis announces the confirmation step that follows.
             RiskLevel::Mutating => (
-                format!(" {} Run… ", theme::GLYPH_RUN),
+                format!(" {} Run…  Ctrl+R ", theme::GLYPH_RUN),
                 theme::BACKGROUND,
                 theme::WARNING,
             ),
-            RiskLevel::Dangerous => (format!(" {} Run… ", theme::GLYPH_RUN), theme::BACKGROUND, theme::DANGER),
+            RiskLevel::Dangerous => (
+                format!(" {} Run…  Ctrl+R ", theme::GLYPH_RUN),
+                theme::BACKGROUND,
+                theme::DANGER,
+            ),
         }
     };
     let button_width = display_width(&label) as u16;
@@ -492,9 +567,7 @@ fn hint(ctx: &Ctx<'_>) -> Line<'static> {
     if state.focus != FocusArea::Args {
         return Line::from(vec![
             widgets::keycap("Enter"),
-            Span::styled(" opens the form   ", theme::faint()),
-            widgets::keycap("Ctrl+R"),
-            Span::styled(" runs", theme::faint()),
+            Span::styled(" opens the form", theme::muted()),
         ]);
     }
     match focused_arg {

@@ -25,6 +25,8 @@ use crate::view_model::CommandResultViewModel;
 use crate::view_model::OperationSummaryViewModel;
 use crate::view_model::TableViewModel;
 
+mod pulse;
+
 fn draw(state: &mut AppState, view: &mut ViewCache, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| render(frame, state, view)).unwrap();
@@ -91,7 +93,7 @@ fn layout_splits_wide_terminals_and_stacks_narrow_ones() {
     let mut state = AppState::new(None);
 
     let wide = frames(Rect::new(0, 0, 120, 40), &state);
-    let (sidebar, command, result) = (wide.sidebar.unwrap(), wide.command.unwrap(), wide.result.unwrap());
+    let (sidebar, command, result) = (wide.sidebar.unwrap(), wide.command.unwrap().area, wide.result.unwrap());
     assert_eq!(wide.header, Rect::new(0, 0, 120, 2));
     assert_eq!(wide.footer, Rect::new(0, 39, 120, 1));
     assert_eq!(sidebar, Rect::new(0, 2, 36, 37));
@@ -107,7 +109,7 @@ fn layout_splits_wide_terminals_and_stacks_narrow_ones() {
     state.focus = FocusArea::Args;
     let narrow = frames(Rect::new(0, 0, 80, 24), &state);
     assert_eq!(narrow.sidebar, None);
-    assert_eq!(narrow.command.unwrap().width, 80);
+    assert_eq!(narrow.command.unwrap().area.width, 80);
     assert!(narrow.result.is_some());
 
     state.result_zoom = true;
@@ -598,7 +600,7 @@ fn focus_lights_the_border_of_the_focused_pane_only() {
 
     // The sidebar starts at column 0 and the command pane at column 36, both on row 2.
     assert_eq!(buffer[(0, 2)].symbol(), "╭");
-    assert_eq!(buffer[(0, 2)].fg, theme::PRIMARY);
+    assert_eq!(buffer[(0, 2)].fg, theme::CYAN);
     assert_eq!(buffer[(36, 2)].symbol(), "╭");
     assert_eq!(buffer[(36, 2)].fg, theme::BORDER);
 }

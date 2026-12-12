@@ -24,21 +24,23 @@ use ratatui::style::Style;
 
 use crate::commands::RiskLevel;
 
-pub(crate) const BACKGROUND: Color = Color::Rgb(11, 15, 26);
-pub(crate) const SURFACE: Color = Color::Rgb(19, 26, 43);
-pub(crate) const SURFACE_RAISED: Color = Color::Rgb(30, 39, 62);
+pub(crate) const BACKGROUND: Color = Color::Rgb(8, 13, 24);
+pub(crate) const SURFACE: Color = Color::Rgb(18, 26, 46);
+pub(crate) const SURFACE_RAISED: Color = Color::Rgb(35, 45, 70);
 /// Background of the row or segment that keyboard input acts on.
-pub(crate) const SELECTION: Color = Color::Rgb(52, 39, 94);
+pub(crate) const SELECTION: Color = Color::Rgb(63, 34, 115);
+/// A saturated edge keeps the selection distinct from the cyan focus border.
+pub(crate) const SELECTION_EDGE: Color = Color::Rgb(168, 85, 247);
 pub(crate) const STRIPE: Color = Color::Rgb(14, 19, 32);
-pub(crate) const BORDER: Color = Color::Rgb(46, 55, 82);
-pub(crate) const TEXT: Color = Color::Rgb(208, 214, 228);
+pub(crate) const BORDER: Color = Color::Rgb(81, 103, 137);
+pub(crate) const TEXT: Color = Color::Rgb(219, 227, 243);
 pub(crate) const BRIGHT: Color = Color::Rgb(242, 244, 250);
-pub(crate) const MUTED: Color = Color::Rgb(153, 163, 185);
-pub(crate) const FAINT: Color = Color::Rgb(98, 109, 136);
-pub(crate) const PRIMARY: Color = Color::Rgb(192, 132, 252);
-pub(crate) const PRIMARY_DEEP: Color = Color::Rgb(147, 82, 235);
+pub(crate) const MUTED: Color = Color::Rgb(177, 190, 216);
+pub(crate) const FAINT: Color = Color::Rgb(133, 149, 177);
+pub(crate) const PRIMARY: Color = Color::Rgb(196, 181, 253);
+pub(crate) const PRIMARY_DEEP: Color = Color::Rgb(113, 48, 201);
 pub(crate) const CYAN: Color = Color::Rgb(34, 211, 238);
-pub(crate) const SUCCESS: Color = Color::Rgb(74, 222, 128);
+pub(crate) const SUCCESS: Color = Color::Rgb(52, 235, 165);
 pub(crate) const WARNING: Color = Color::Rgb(251, 191, 36);
 pub(crate) const DANGER: Color = Color::Rgb(248, 113, 113);
 
@@ -137,7 +139,7 @@ pub(crate) fn mix(from: Color, to: Color, amount: f32) -> Color {
 
 /// Returns the brand gradient, violet at `0.0` through cyan at `1.0`.
 pub(crate) fn gradient(position: f32) -> Color {
-    mix(PRIMARY, CYAN, position)
+    mix(SELECTION_EDGE, CYAN, position)
 }
 
 /// Color capability of the output terminal.

@@ -132,7 +132,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
                 result.row_count(),
                 usize::from(body.height),
                 result.top(),
-                if focused { theme::PRIMARY } else { theme::FAINT },
+                if focused { theme::CYAN } else { theme::FAINT },
             );
         }
     }
@@ -257,7 +257,8 @@ fn paint_grid(
             effects::fill(buffer, row, background);
         }
         let style = if selected {
-            theme::colored(theme::BRIGHT)
+            widgets::put(buffer, inner.x, row.y, theme::GLYPH_POINTER, theme::bright(), 1);
+            theme::bright()
         } else {
             theme::text()
         };
