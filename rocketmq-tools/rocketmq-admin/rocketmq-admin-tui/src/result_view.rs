@@ -534,6 +534,21 @@ impl ResultView {
     }
 
     /// Scrolls grid columns, or pans an unwrapped line document, by `delta` steps.
+    pub fn move_visible_columns(&mut self, delta: isize, chart_available: bool) {
+        if let ResultBody::Grid(grid) = &mut self.body {
+            if let Some(Chart {
+                data: ChartData::Brokers(map),
+                table_only: false,
+                ..
+            }) = grid.chart.as_deref_mut().filter(|_| chart_available)
+            {
+                map.move_columns(delta);
+                return;
+            }
+        }
+        self.move_columns(delta);
+    }
+
     pub fn move_columns(&mut self, delta: isize) {
         match &self.body {
             ResultBody::Grid(grid) => {

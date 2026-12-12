@@ -51,7 +51,10 @@ impl RocketmqTuiApp {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key_event(*key),
             Event::Mouse(mouse) => self.handle_mouse_event(*mouse),
             Event::Paste(text) => self.handle_paste(text),
-            Event::Resize(..) => self.view.invalidate_layout(),
+            Event::Resize(..) => {
+                self.view.icons.invalidate();
+                self.view.invalidate_layout();
+            }
             _ => {}
         }
     }
@@ -377,7 +380,7 @@ impl RocketmqTuiApp {
             FocusArea::Args => self.cycle_choice(delta.is_negative()),
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
-                    result.move_columns(delta);
+                    result.move_visible_columns(delta, self.view.chart_available);
                 }
             }
             FocusArea::Namesrv | FocusArea::Search => {}
@@ -679,7 +682,7 @@ impl RocketmqTuiApp {
                 }
                 if let Some(result) = self.state.result_mut() {
                     if modifiers.contains(KeyModifiers::SHIFT) {
-                        result.move_columns(direction);
+                        result.move_visible_columns(direction, self.view.chart_available);
                     } else {
                         result.scroll_viewport(direction * WHEEL_ROWS, rows);
                     }

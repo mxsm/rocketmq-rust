@@ -27,7 +27,6 @@ use std::time::Instant;
 
 use crossterm::event::EventStream;
 use ratatui::DefaultTerminal;
-use ratatui::Frame;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_error::Result as CanonicalResult;
@@ -270,14 +269,18 @@ impl RocketmqTuiApp {
     async fn run_events(&mut self, terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
         let period = Duration::from_secs(1) / FRAMES_PER_SECOND as u32;
         let mut interval = tokio::time::interval(period);
+        self.view.icons = crate::terminal::BrokerIcons::detect();
         let mut events = EventStream::new();
         while !self.should_quit() {
             tokio::select! {
                 _ = interval.tick() => {
-                    self.redraw |= crate::terminal::recover_if_disturbed(terminal, self.state.mouse_capture())?;
+                    if crate::terminal::recover_if_disturbed(terminal, self.state.mouse_capture())? {
+                        self.view.icons.invalidate();
+                        self.redraw = true;
+                    }
                     self.state.advance_animation();
                     if self.take_frame_due() {
-                        crate::terminal::draw(terminal, |frame| self.draw(frame))?;
+                        crate::terminal::draw(terminal, &mut self.view, |frame, view| crate::ui::render(frame, &mut self.state, view))?;
                     }
                 },
                 Some(Ok(event)) = events.next() => {
@@ -706,10 +709,6 @@ impl RocketmqTuiApp {
         if matches!(self.state.focused_tree_item(), Some(CommandTreeItem::Command(_))) {
             self.apply_action(Action::CommandSelected(self.state.selected_command().id.to_string()));
         }
-    }
-
-    fn draw(&mut self, frame: &mut Frame) {
-        crate::ui::render(frame, &mut self.state, &mut self.view);
     }
 }
 

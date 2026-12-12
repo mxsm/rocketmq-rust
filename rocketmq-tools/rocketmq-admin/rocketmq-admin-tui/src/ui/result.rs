@@ -31,8 +31,8 @@ use super::widgets;
 use super::Ctx;
 use super::HitTarget;
 use super::ViewCache;
+use crate::result_view::BrokerMap;
 use crate::result_view::ChartData;
-use crate::result_view::ColumnWindow;
 use crate::result_view::Grid;
 use crate::result_view::LineKind;
 use crate::result_view::ResultBody;
@@ -79,9 +79,7 @@ impl ResultLayout {
         // At the minimum height the chart uses nine rows, leaving the header and four data rows.
         let height = match chart.filter(|chart| !chart.table_only).map(|chart| &chart.data) {
             Some(ChartData::Queues(_)) => (inner.height / 2).clamp(9, 14),
-            Some(ChartData::Brokers(_)) => {
-                (inner.height - 5).min(if inner.width >= broker_map::ICON_WIDTH { 11 } else { 9 })
-            }
+            Some(ChartData::Brokers(_)) => broker_map::height(inner.width, inner.height - 5),
             None => 0,
         };
         Self::split(
@@ -235,7 +233,18 @@ fn position(result: &ResultView, layout: ResultLayout) -> Option<Line<'static>> 
     }
     let text = match result.body() {
         ResultBody::Grid(grid) => {
-            let (window, _) = columns(layout, result, grid);
+            if let Some(map) = visible_map(layout, result) {
+                let columns = if map.first_column == 0 {
+                    String::new()
+                } else {
+                    format!(" · ◂ cols {}-6/6", map.first_column + 1)
+                };
+                return Some(Line::styled(
+                    format!(" row {}/{total}{columns} ", result.cursor() + 1),
+                    theme::faint(),
+                ));
+            }
+            let window = grid.column_window(result.column(), body.width);
             let (Some((first, _)), Some((last, _))) = (window.columns.first(), window.columns.last()) else {
                 return None;
             };
@@ -267,15 +276,11 @@ fn revealed_rows(ctx: &Ctx<'_>) -> usize {
         .map_or(usize::MAX, |age| (age as usize + 1) * REVEAL_ROWS_PER_TICK)
 }
 
-fn columns(layout: ResultLayout, result: &ResultView, grid: &Grid) -> (ColumnWindow, u16) {
-    if !layout.chart.is_empty()
-        && result
-            .chart()
-            .is_some_and(|chart| matches!(chart.data, ChartData::Brokers(_)))
-    {
-        return (broker_map::columns(result.column(), layout.body.width), 1);
+fn visible_map(layout: ResultLayout, result: &ResultView) -> Option<&BrokerMap> {
+    match &result.chart()?.data {
+        ChartData::Brokers(map) if !layout.chart.is_empty() => Some(map),
+        _ => None,
     }
-    (grid.column_window(result.column(), layout.body.width), COLUMN_GAP)
 }
 
 fn paint_grid(
@@ -301,7 +306,11 @@ fn paint_grid(
             }
         }
     }
-    let (window, gap) = columns(layout, result, grid);
+    let (window, gap) = if let Some((map, _)) = brokers {
+        broker_map::columns(map, body.width)
+    } else {
+        (grid.column_window(result.column(), body.width), COLUMN_GAP)
+    };
     effects::fill(buffer, layout.header, theme::SURFACE);
     let mut x = body.x;
     for (column, width) in &window.columns {
@@ -311,12 +320,16 @@ fn paint_grid(
             layout.header.y,
             match *column {
                 2 if brokers.is_some() => "ID",
-                4 if brokers.is_some() && *width < 7 => "Ver.",
+                7 if brokers.is_some() => "State",
                 _ => &grid.headers()[*column],
             },
             *width,
-            grid.is_numeric(*column),
-            theme::bright(),
+            grid.is_numeric(*column) && !(brokers.is_some() && matches!(*column, 5 | 6)),
+            if brokers.is_some() {
+                theme::accent()
+            } else {
+                theme::bright()
+            },
         );
         x += width + gap;
     }
@@ -370,6 +383,8 @@ fn paint_grid(
                         row: index,
                     },
                 );
+            } else if brokers.is_some() && *column == 7 {
+                broker_map::paint_state(buffer, Rect::new(x, row.y, *width, 1), grid.cell(index, *column));
             } else {
                 put_cell(
                     buffer,
