@@ -28,14 +28,14 @@ pub trait Compressor {
     /// Compressed byte data or an `std::io::Error`.
     fn compress(&self, src: &[u8], level: i32) -> rocketmq_error::Result<Bytes>;
 
-    /// Decompress message by different compressor.
+    /// Decompresses `src` and returns the decoded bytes.
     ///
     /// # Arguments
     ///
     /// * `src` - Bytes ready to decompress.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// Decompressed byte data or an `std::io::Error`.
+    /// Returns a [`rocketmq_error::Error`] if the decoder cannot decompress `src`.
     fn decompress(&self, src: &[u8]) -> rocketmq_error::Result<Bytes>;
 }
