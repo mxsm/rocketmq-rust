@@ -248,11 +248,11 @@ impl MappedBuffer {
         self.with_read_range_checked(range, Bytes::copy_from_slice)
     }
 
-    /// Reads data from the specified range into owning bytes.
+    /// Returns an owned copy of the bytes in `range`, relative to this buffer.
+    /// Later writes to the mapping do not change the returned bytes.
     ///
-    /// # Errors
-    ///
-    /// Returns a mapped-file request error when the range exceeds the buffer bounds.
+    /// Returns `None` if the range is reversed or extends beyond the buffer.
+    /// A valid empty range returns `Some` containing empty bytes.
     pub fn read_copy(&self, range: Range<usize>) -> Option<Bytes> {
         self.read_copy_checked(range).ok()
     }
