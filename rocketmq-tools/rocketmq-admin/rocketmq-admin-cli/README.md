@@ -25,12 +25,13 @@ The CLI separates local dispatch from remote execution.
 
 - `main.rs` handles the release version flags and parses arguments once on the dedicated 16 MiB stack.
   `RocketMQCli` normalizes Java-compatible options such as `-bn`, `-pdf` and space-separated booleans.
-- `show`, `find`, `explain`, help, usage errors and all four completion generators run before runtime startup.
-  Remote commands initialize remoting defaults, start the owned runtime and client, and validate ACL
-  environment variables before dispatch. The client shuts down before the runtime owner.
+- `show`, `find`, `explain`, `context show`, help, usage errors and all four completion generators run
+  before runtime startup. Remote domain commands validate the legacy ACL environment variables.
+  `doctor` uses only the selected context's credential references. Remote commands initialize
+  remoting defaults and shut down the client before the runtime owner.
 - The private catalog reads canonical names, aliases, options and conflicts from Clap. It pairs each
   path with its reviewed effects. The 102 commands in 17 domains cover 94 active Java operations and
-  eight Rust additions. Aliases, auto-generated help, `show`, `find`, `explain` and the two excluded BrokerContainer
+  eight Rust additions. Aliases, auto-generated help, `show`, `find`, `explain`, `context show`, `doctor` and the two excluded BrokerContainer
   operations do not count as domain commands.
 - **Command adapters**: subcommands convert CLI arguments into
   `rocketmq-admin-core` request DTOs, call core services, and render structured
@@ -145,6 +146,73 @@ rocketmq-admin-cli.exe --generate-completion powershell | Set-Content -Encoding 
 Tab completes the bare command and its `.exe` form from static names and choices such as
 `--perm` values `2`, `4` and `6`. Tab never launches the CLI or queries a broker.
 
+## Review the target and check read access
+
+Use `~/.config/rocketmq/contexts.toml` on Linux or `%USERPROFILE%\.config\rocketmq\contexts.toml`
+on Windows. Both commands also accept an absolute local `--context-file` path. Choose a private
+directory. Keep the UTF-8 file at or below 64 KiB and use a regular file without symlinks or
+reparse points.
+
+- On Unix, use an owner-only file such as mode `0600`. The real and effective user must match the owner.
+- On Windows, the process user must own the file. Allow access only to that user, SYSTEM and
+  Administrators. Review inherited grants in the file's Advanced Security settings. A missing
+  DACL, an unsupported access entry or a grant to another principal fails the check.
+
+Replace the example hosts and logical master names with independently verified endpoints.
+Choose an existing topic whose route includes exactly these masters.
+
+```toml
+[contexts.east-test]
+expected_cluster = "EastTestCluster"
+nameserver = "ns-a.example.test:9876"
+route_topic = "OrderCreated"
+tls = "required"
+expected_masters = { broker-a = "a.example.test:10911", broker-b = "b.example.test:10911" }
+
+[contexts.east-test.credentials]
+access_key_env = "EAST_TEST_ACCESS_KEY"
+secret_key_env = "EAST_TEST_SECRET_KEY"
+# security_token_env = "EAST_TEST_SECURITY_TOKEN"
+```
+
+```bash
+rocketmq-admin-cli context show --context east-test
+rocketmq-admin-cli doctor --context east-test
+```
+
+`context show` reads the file locally before starting a client. It reports references as configured
+without reading credential values. `doctor` contacts the selected environment. Neither command
+accepts an address override or changes the selection rules for domain commands.
+
+- Define 1–32 contexts with distinct names, including when compared without case. Select the exact
+  name. Each context requires one NameServer, an expected cluster, a route topic, an explicit TLS
+  policy and 1–64 distinct master names and endpoints. Invalid definitions reject the entire file.
+- Use `tls = "required"` with a CLI built with `cargo build -p rocketmq-admin-cli --features tls`.
+  The check verifies the server certificate, disables test mode and ignores the implicit TLS properties
+  file. The client pool rejects reuse of a TLS connection under a different TLS configuration.
+  A missing feature or failed handshake stops the check. `tls = "disabled"` explicitly selects
+  plaintext. It is never a fallback.
+- The credentials table accepts only distinct uppercase environment variable names. Set both key
+  references and optionally a token reference. A missing or blank referenced value stops `doctor`
+  before any RPC. Omit the entire credentials table for anonymous reads. The legacy ACL variables
+  are ignored unless explicitly referenced.
+
+The read-only session requests cluster membership (106) first. If another broker or replica in any
+cluster claims a configured master address, the check stops before the topic route lookup (105).
+Only after both replies agree on cluster, broker names, ID-zero addresses and queue owners does it
+request runtime metadata (28) once per configured master. If a reply includes `brokerRole`, only
+`ASYNC_MASTER` and `SYNC_MASTER` count toward coverage. Older brokers may omit this field.
+A contradictory reply counts as a successful read but leaves the target unverified.
+
+The budget is two reads plus one per master, with a two-second cap per read and eight seconds
+overall for the checks.
+The report separates attempted and successful reads from identity verification. It shows missing
+coverage and distinguishes permission denial, timeout and unattempted reads.
+
+These checks use decoded SDK replies from this session. They do not validate raw wire data,
+send probe messages or test write access. A match cannot authorize a later operation.
+Stop before making changes if identity or coverage is incomplete.
+
 ## What a dry run checks
 
 | Command | Preview flags | Reads allowed during preview | Skipped action |
@@ -256,6 +324,7 @@ Use `rocketmq-admin-cli <domain> <command> --help` to inspect the accepted argum
 The following paths ignore ACL credentials and remoting defaults, including an invalid
 `rocketmq.serialize.type`. The file commands still require local filesystem access.
 
+- `context show --context <name>` reads only a private local context file.
 - `message decodeMessageId`, `message dumpCompactionLog` and `export exportMetadataInRocksDB`.
 - `export rocksDBConfigToJson` with a local config path and type. Specifying a NameServer or broker
   selects RPC mode even if a local path is also supplied.

@@ -20,10 +20,11 @@ CLI 将本地分派和远端执行分开处理。
 
 - `main.rs` 处理发布版本参数，在使用 16 MiB 栈的独立线程上解析一次命令行。
   `RocketMQCli` 保留 Java 兼容写法，包括 `-bn`、`-pdf` 和以空格分隔的布尔值。
-- `show`、`find`、`explain`、帮助、用法错误和四种补全脚本的生成在创建运行时前处理完毕。
-  远端命令先初始化远程通信默认值，启动运行时和客户端，校验 ACL 环境变量后再执行。退出时先关闭客户端，再关闭运行时。
+- `show`、`find`、`explain`、`context show`、帮助、用法错误和四种补全脚本的生成在创建运行时前处理完毕。
+  远端域命令校验原有 ACL 环境变量。`doctor` 仅使用所选环境的凭据引用。
+  远端命令初始化远程通信默认值，退出时先关闭客户端，再关闭运行时。
 - 私有命令目录从 Clap 提取规范名称、别名、选项和互斥约束，按完整命令路径记录已核查的副作用。
-  17 个命令域共 102 个命令，涵盖 94 个活跃 Java 操作和 8 个 Rust 扩展。别名、自动生成的帮助、独立的 `show`、`find`、`explain`
+  17 个命令域共 102 个命令，涵盖 94 个活跃 Java 操作和 8 个 Rust 扩展。别名、自动生成的帮助、独立的 `show`、`find`、`explain`、`context show`、`doctor`
   和两个已排除的 BrokerContainer 操作不计入域命令。
 - **命令适配器**：各 subcommand 将 CLI 参数转换为 `rocketmq-admin-core` request DTO，调用 core service，并渲染结构化结果。
 - **Core services**：`rocketmq-admin-core` 持有 CLI 和 TUI 复用的 admin request model、service、routing 和 RPC-facing 行为。
@@ -123,6 +124,63 @@ rocketmq-admin-cli.exe --generate-completion powershell | Set-Content -Encoding 
 
 脚本同时支持 `rocketmq-admin-cli` 和带 `.exe` 的命令名。按 Tab 时使用静态命令、选项和候选值，
 例如 `--perm` 的 `2`、`4` 和 `6`。补全过程不会启动 CLI 或查询 Broker。
+
+## 核对环境与读取权限
+
+Linux 默认使用 `~/.config/rocketmq/contexts.toml`，Windows 默认使用 `%USERPROFILE%\.config\rocketmq\contexts.toml`。
+两条命令也可通过 `--context-file` 指定本地绝对路径。请将配置放在私有目录中，使用不超过 64 KiB 的 UTF-8 普通文件，
+避免使用符号链接或重解析点。
+
+- Unix 上可使用 `0600` 权限。文件所有者须与进程的实际用户和有效用户一致，组和其他用户不能有任何权限。
+- Windows 上文件所有者须为进程用户，只能向该用户、SYSTEM 和 Administrators 授予访问权限。
+  请在文件的高级安全设置中检查继承的授权。缺少 DACL、存在不支持的访问条目或向其他主体授权时，检查会失败。
+
+请用独立核实过的地址和逻辑主节点名替换示例值，并选择一条路由恰好覆盖这些主节点的现有 Topic。
+
+```toml
+[contexts.east-test]
+expected_cluster = "EastTestCluster"
+nameserver = "ns-a.example.test:9876"
+route_topic = "OrderCreated"
+tls = "required"
+expected_masters = { broker-a = "a.example.test:10911", broker-b = "b.example.test:10911" }
+
+[contexts.east-test.credentials]
+access_key_env = "EAST_TEST_ACCESS_KEY"
+secret_key_env = "EAST_TEST_SECRET_KEY"
+# security_token_env = "EAST_TEST_SECURITY_TOKEN"
+```
+
+```bash
+rocketmq-admin-cli context show --context east-test
+rocketmq-admin-cli doctor --context east-test
+```
+
+`context show` 在启动客户端前读取本地配置，只报告凭据引用是否已配置，不读取凭据值。
+`doctor` 会连接所选环境。两条命令均拒绝同时指定地址，不改变原有域命令的目标选择规则。
+
+- 可定义 1 至 32 个上下文，名称不能重复，也不能仅大小写不同。选择时须使用准确的名称。
+  每个上下文须明确指定一个 NameServer、预期集群、路由 Topic、TLS 策略和 1 至 64 个名称及地址各不重复的主节点。
+  任意定义无效时拒绝整个配置文件。
+- 设置 `tls = "required"` 时，使用 `cargo build -p rocketmq-admin-cli --features tls` 构建 CLI。
+  检查会验证服务器证书，禁用测试模式，忽略默认 TLS 属性文件。TLS 配置不同时，客户端池拒绝复用已有 TLS 连接。
+  构建缺少 TLS 支持或握手失败时停止检查。
+  只有显式配置 `tls = "disabled"` 才使用明文，不会自动降级。
+- 凭据表只接受互不相同的大写环境变量名。需同时提供访问密钥与私密密钥的引用，令牌引用可选。
+  任一引用缺失或值为空白，`doctor` 在发送 RPC 前停止。省略整个凭据表表示匿名读取。
+  只有显式引用的旧版 ACL 环境变量才会被使用。
+
+只读会话先请求集群成员信息（106）。若任何集群的其他 Broker 或副本也声明使用已配置的主节点地址，
+检查会在查询 Topic 路由（105）前停止。只有集群、Broker 名、ID 为 0 的主节点地址和队列归属核对一致，
+才会向每个配置的主节点请求一次运行时元数据（28）。响应包含 `brokerRole` 时，只有 `ASYNC_MASTER`
+和 `SYNC_MASTER` 计入主节点覆盖率。兼容未提供该字段的旧版 Broker。返回的角色与预期矛盾时，
+本次请求计为读取成功，该目标仍为未核实。
+
+请求预算为两次读取加每个主节点一次，单次读取最多 2 秒，整组检查最多 8 秒。报告分别显示尝试次数、成功读取次数、
+身份匹配结果和缺失目标，区分权限拒绝、超时及未发出请求的情况。
+
+检查只依据本次会话中 SDK 解码后的响应，不验证原始报文，不发送探测消息，也不测试写权限。
+匹配结果不能授权后续操作。身份或覆盖范围核对不完整时，请停止变更。
 
 ## 预览会检查什么
 
@@ -227,6 +285,7 @@ rocketmq-admin-cli topic topicList
 
 下列路径跳过 ACL 凭据和远程通信默认值，即使 `rocketmq.serialize.type` 无效也可以执行。文件操作仍需要相应的本地权限。
 
+- `context show --context <名称>` 仅读取本地私有上下文文件。
 - `message decodeMessageId`、`message dumpCompactionLog` 和 `export exportMetadataInRocksDB`。
 - 指定本地配置路径和类型的 `export rocksDBConfigToJson`。同时指定 NameServer 或 Broker 地址时优先使用 RPC 模式。
 - 仅指定地址且没有 Topic 筛选的 `broker cleanExpiredCQ -b <地址> --dry-run`。

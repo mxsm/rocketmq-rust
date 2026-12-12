@@ -1,0 +1,67 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Small local artifacts whose integrity determines where credentials can go.
+#[cfg(not(windows))]
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+#[cfg(windows)]
+mod windows;
+
+/// Validate and read the same handle. The metadata length is only an early
+/// rejection: the read itself remains capped even if the file grows.
+pub(crate) fn read(path: &Path, limit: usize) -> io::Result<String> {
+    if !path.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let file = open_private(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > limit as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut text = String::new();
+    file.take(limit as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
+}
+
+#[cfg(unix)]
+fn open_private(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+    use rustix::process::{geteuid, getuid};
+    use std::os::unix::fs::MetadataExt;
+
+    let file = File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    if getuid() != geteuid() || metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+use windows::open_private;
+
+#[cfg(not(any(unix, windows)))]
+fn open_private(_: &Path) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}

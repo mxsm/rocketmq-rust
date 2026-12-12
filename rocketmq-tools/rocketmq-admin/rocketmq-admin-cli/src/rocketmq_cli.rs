@@ -95,6 +95,7 @@ impl RocketMQCli {
             Ok(Dispatch::Complete) => Ok(()),
             Ok(Dispatch::Blocking(job)) => crate::commands::run_blocking(&client_runtime, job).await,
             Ok(Dispatch::File(file)) => file.await,
+            Ok(Dispatch::Doctor(args)) => args.run_doctor(client_runtime).await,
             Ok(Dispatch::Remote(commands)) => execute_remote(commands, client_runtime).await,
         };
         self.exit_code(result)

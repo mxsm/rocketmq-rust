@@ -28,6 +28,7 @@ use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::ResourceBudget;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_transport::api::RPCHook;
+use rocketmq_transport::api::TlsConfig;
 use tracing::info;
 
 use crate::base::client_config::ClientConfig;
@@ -48,7 +49,8 @@ struct ClientPoolEntry {
 struct ClientPoolIdentity {
     namesrv_addr: Option<CheetahString>,
     discovery_fingerprint: Option<CheetahString>,
-    use_tls: bool,
+    // Anonymous clients can share an ID but must not inherit a weaker TLS policy.
+    tls: Option<Box<TlsConfig>>,
     vip_channel_enabled: bool,
     api_timeout_millis: u64,
     rpc_hook_identity: Option<usize>,
@@ -65,7 +67,9 @@ impl ClientPoolIdentity {
         Self {
             namesrv_addr: client_config.namesrv_addr.clone(),
             discovery_fingerprint: discovery.map(|config| CheetahString::from_string(config.fingerprint())),
-            use_tls: client_config.use_tls,
+            tls: client_config
+                .use_tls
+                .then(|| Box::new(client_config.tls_config.clone())),
             vip_channel_enabled: client_config.vip_channel_enabled,
             api_timeout_millis: client_config.mq_client_api_timeout,
             rpc_hook_identity: rpc_hook.map(|hook| Arc::as_ptr(hook).cast::<()>() as usize),
@@ -362,6 +366,33 @@ mod tests {
             ..Default::default()
         };
         assert!(runtime.pool().get_or_create(different_config, None).is_err());
+    }
+
+    #[test]
+    fn tls_policy_participates_in_pool_identity_only_when_enabled() {
+        for enabled in [false, true] {
+            let runtime = crate::runtime::test_client_runtime("tls-pool-identity-test");
+            let mut permissive = ClientConfig::default();
+            permissive.set_instance_name("anonymous-pool-owner".into());
+            permissive.set_use_tls(enabled);
+            permissive.set_tls_test_mode_enable(true);
+            permissive.set_tls_client_auth_server(false);
+            let first = runtime.pool().get_or_create(permissive.clone(), None).unwrap();
+            let matching = runtime.pool().get_or_create(permissive.clone(), None).unwrap();
+            assert!(Arc::ptr_eq(first.instance(), matching.instance()));
+
+            let mut verified = permissive;
+            verified.tls_config.config_file.clear();
+            verified.set_tls_test_mode_enable(false);
+            verified.set_tls_client_auth_server(true);
+            let result = runtime.pool().get_or_create(verified, None);
+            if enabled {
+                assert!(result.is_err());
+            } else {
+                assert!(Arc::ptr_eq(first.instance(), result.unwrap().instance()));
+            }
+            assert_eq!(runtime.pool().instance_count(), 1);
+        }
     }
 
     #[test]
