@@ -1273,6 +1273,7 @@ fn phase_five_monitoring_events_render_as_table() {
             error_count: 0,
             truncated: true,
         },
+        crate::test_support::monitoring_options(),
     );
 
     assert_table(
@@ -1310,6 +1311,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
             error_count: 1,
             truncated: false,
         },
+        crate::test_support::monitoring_options(),
     );
     let CommandResultViewModel::Table(monitoring) = monitoring else {
         panic!("monitoring result must be a table");

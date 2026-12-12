@@ -166,6 +166,75 @@ fn quitting_awaits_cancelled_command_cleanup_even_with_a_full_action_queue() {
 }
 
 #[test]
+fn full_action_queue_still_delivers_the_latest_monitoring_snapshot_and_exactly_one_completion() {
+    run_local_test(async {
+        let parent = test_client_runtime();
+        let mut app = RocketmqTuiApp::new(parent.clone());
+        let client = app.command_facade(7).unwrap().client_runtime();
+        app.apply_action(Action::CommandStarted {
+            execution_id: 7,
+            command_id: monitoring::COMMAND.into(),
+        });
+        let sender = app.monitoring_channel(7);
+        let actions = app.action_tx.clone();
+        let diagnostics = app.action_queue_diagnostics.clone();
+        let options = crate::test_support::monitoring_options();
+        let sample = crate::test_support::monitoring();
+        let (live_tx, live_rx) = oneshot::channel();
+        let (resume_tx, resume_rx) = oneshot::channel();
+        app.spawn_command_task(7, monitoring::COMMAND.into(), client.clone(), async move {
+            let mut history = monitoring::History::new(options);
+            let first = crate::progress::MonitoringProgress::from(&sample.events[0]);
+            for _ in 0..ACTION_QUEUE_CAPACITY {
+                try_send_progress(
+                    &actions,
+                    &diagnostics,
+                    7,
+                    CommandProgress::Monitoring {
+                        sequence: 1,
+                        event: first,
+                    },
+                );
+            }
+            for (index, event) in sample.events.iter().enumerate() {
+                let sequence = index + 1;
+                let event = crate::progress::MonitoringProgress::from(event);
+                history.observe(&sender, sequence, event);
+                try_send_progress(
+                    &actions,
+                    &diagnostics,
+                    7,
+                    CommandProgress::Monitoring { sequence, event },
+                );
+            }
+            live_tx.send(()).unwrap();
+            resume_rx.await.unwrap();
+            Ok(CommandResultViewModel::consumer_monitoring("Monitor", &sample, options))
+        });
+        live_rx.await.unwrap();
+        assert_eq!(app.action_queue_snapshot().coalesced, 6);
+        app.refresh_monitoring();
+        assert_eq!(app.state.monitoring.as_ref().unwrap().status(), "2/2 rounds confirmed");
+        let live = Arc::downgrade(app.state.monitoring.as_ref().unwrap());
+        resume_tx.send(()).unwrap();
+        let completion = app.command_tasks.join_next().await.unwrap();
+        app.complete_command_task(completion);
+        assert!(live.upgrade().is_none());
+        assert!(app.command_tasks.is_empty());
+        assert!(app.running_task.is_none());
+        assert_eq!(app.action_queue_snapshot().queued, ACTION_QUEUE_CAPACITY);
+        while let Ok(queued) = app.action_rx.try_recv() {
+            app.action_queue_diagnostics.dequeue(queued.id);
+            app.apply_action(queued.action);
+        }
+        assert_eq!(app.state.monitoring.as_ref().unwrap().status(), "2/2 rounds completed");
+        assert_eq!(app.state.result().unwrap().row_count(), 6);
+        assert_runtime_closed(&client).await;
+        assert!(parent.shutdown().await.is_healthy());
+    });
+}
+
+#[test]
 fn a_closed_parent_rejects_execution_without_spawning_tasks() {
     run_local_test(async {
         let parent = test_client_runtime();

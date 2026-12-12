@@ -189,9 +189,14 @@ fn changing_the_highlighted_command_keeps_the_selected_broker_and_its_raw_column
 
 #[test]
 fn clearing_monitoring_results_removes_the_selected_event_and_its_hit_region() {
-    let monitoring = CommandResultViewModel::consumer_monitoring("Start Monitoring", &test_support::monitoring());
+    let monitoring = CommandResultViewModel::consumer_monitoring(
+        "Start Monitoring",
+        &test_support::monitoring(),
+        test_support::monitoring_options(),
+    );
     let mut app = completed("consumer.start_monitoring", monitoring);
     let terminal = draw_sized(&mut app, 160, 40);
+    locate(&terminal, "2/2 rounds completed");
     let sample = locate(&terminal, "total=1248");
     click(&mut app, sample);
     press(&mut app, KeyCode::Enter);

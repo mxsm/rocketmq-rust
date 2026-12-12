@@ -156,8 +156,17 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
     if state.result_zoom {
         title.push(Span::styled("zoomed ", theme::faint()));
     }
-    let mut block = widgets::pane(border).title_top(Line::from(title));
-    if let Some(status) = status(ctx) {
+    let mut title = Line::from(title);
+    let available = usize::from(layout.area.width).saturating_sub(title.width() + 8);
+    let status = status(ctx, available);
+    if let Some(status) = status.as_ref().filter(|_| state.monitoring.is_some()) {
+        let room = usize::from(layout.area.width).saturating_sub(status.width() + 4);
+        if title.width() > room {
+            title = Line::styled(truncate(" Monitoring ", room).into_owned(), theme::accent());
+        }
+    }
+    let mut block = widgets::pane(border).title_top(title);
+    if let Some(status) = status {
         block = block.title_top(status.right_aligned());
     }
     if let Some(result) = result {
@@ -200,7 +209,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 }
 
 /// Builds the outcome marker shown in the top border.
-fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
+fn status(ctx: &Ctx<'_>, available: usize) -> Option<Line<'static>> {
     let state = ctx.state;
     let duration = state.run_duration().map(widgets::format_duration);
     let (glyph, text, color) = match state.execution.phase() {
@@ -217,6 +226,23 @@ fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
         ),
         ExecutionPhase::Failed => (theme::GLYPH_FAIL, "failed".to_string(), theme::DANGER),
         ExecutionPhase::Cancelled => (theme::GLYPH_STOP, "cancelled".to_string(), theme::WARNING),
+    };
+    let text = if let Some(history) = state.monitoring.as_ref().filter(|_| {
+        matches!(
+            state.execution.phase(),
+            ExecutionPhase::Running | ExecutionPhase::Succeeded
+        )
+    }) {
+        let summary = history.status();
+        if display_width(&summary) + display_width(&text) + 3 <= available {
+            format!("{summary} · {text}")
+        } else if display_width(&summary) <= available {
+            summary
+        } else {
+            history.compact_status()
+        }
+    } else {
+        text
     };
     Some(Line::from(Span::styled(
         format!(" {glyph} {} ", text.trim_end()),

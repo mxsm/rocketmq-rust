@@ -50,6 +50,7 @@ pub enum Action {
     },
     ProgressUpdated {
         execution_id: u64,
+        monitor_event: Option<usize>,
         message: String,
     },
     CancelExecution {
