@@ -2900,7 +2900,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     /// Reference to the metrics collector, or `None` if metrics are disabled
     ///
     /// This method provides access to real-time performance statistics including:
-    /// - Write throughput (ops/sec, MB/s)
+    /// - Write throughput (ops/sec, MiB/s)
     /// - Read operations (total, zero-copy percentage)
     /// - Flush operations (count, average duration)
     /// - Cache hit/miss rates
@@ -3032,7 +3032,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     /// println!("{}", mapped_file.metrics_summary());
     /// // Output:
     /// // MappedFile Metrics:
-    /// // Writes: 10000 (25000.00 writes/sec, 97.66 MB/s)
+    /// // Writes: 10000 (25000.00 writes/sec, 97.66 MiB/s)
     /// // Reads: 5000 (66.7% zero-copy)
     /// // ...
     /// ```
