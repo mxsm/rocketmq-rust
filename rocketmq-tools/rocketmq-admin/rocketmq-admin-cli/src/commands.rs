@@ -14,6 +14,7 @@
 
 mod auth;
 mod broker;
+mod catalog;
 mod cluster;
 mod connection;
 mod consumer;
@@ -30,13 +31,13 @@ mod release_checkpoint;
 mod stats;
 mod topic;
 
+pub(crate) use catalog::option_names;
 use clap::Parser;
 use clap::Subcommand;
-use tabled::Table;
-use tabled::Tabled;
-use tabled::settings::Style;
-
+use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_error::Result as CanonicalResult;
+use rocketmq_runtime::BlockingLane;
+use std::pin::Pin;
 
 /// A trait that defines the execution behavior for commands.
 ///
@@ -183,7 +184,22 @@ pub enum Commands {
     #[command(about = "Topic commands")]
     Topic(topic::TopicCommands),
 
-    #[command(about = "Category commands show")]
+    /// Search local help by command, alias or task in English or Chinese
+    Find {
+        #[arg(required = true, num_args = 1.., value_name = "TASK")]
+        query: Vec<String>,
+    },
+
+    /// Inspect the effects of option names locally without executing a command
+    Explain {
+        domain: String,
+        command: String,
+        /// Comma-separated option names only, for example --flags=-g,-d
+        #[arg(long, allow_hyphen_values = true, value_name = "NAMES")]
+        flags: Option<String>,
+    },
+
+    #[command(about = "List domain commands and their effects")]
     Show(ClassificationTablePrint),
 }
 
@@ -211,22 +227,77 @@ impl CommandExecute for Commands {
             Commands::ReleaseCheckpoint(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Stats(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Topic(value) => value.execute(credentials, client_runtime.clone()).await,
+            Commands::Find { query } => catalog::find(query),
+            Commands::Explain { domain, command, flags } => catalog::explain(domain, command, flags.as_deref()),
             Commands::Show(value) => value.execute(credentials, client_runtime.clone()).await,
         }
     }
 }
 
-// ================for commands table print================
-#[derive(Tabled, Clone)]
-struct Command {
-    #[tabled(rename = "Category")]
-    category: &'static str,
+pub(crate) type BlockingJob = Box<dyn FnOnce() -> CanonicalResult<()> + Send>;
 
-    #[tabled(rename = "Command")]
-    command: &'static str,
+pub(crate) enum Dispatch<'a> {
+    Complete,
+    Blocking(BlockingJob),
+    File(Pin<Box<dyn Future<Output = CanonicalResult<()>> + Send + 'a>>),
+    Remote(&'a Commands),
+}
 
-    #[tabled(rename = "Remark")]
-    remark: &'static str,
+impl Commands {
+    // Dispatch from parsed values, never from a command-name prefix or a risk label.
+    pub(crate) fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
+        match self {
+            Self::Find { query } => {
+                catalog::find(query)?;
+                Ok(Dispatch::Complete)
+            }
+            Self::Explain { domain, command, flags } => {
+                catalog::explain(domain, command, flags.as_deref())?;
+                Ok(Dispatch::Complete)
+            }
+            Self::Show(_) => {
+                catalog::print()?;
+                Ok(Dispatch::Complete)
+            }
+            Self::Broker(broker::BrokerCommands::CleanExpiredCQ(command)) => {
+                if command.try_local_preview()? {
+                    Ok(Dispatch::Complete)
+                } else {
+                    Ok(Dispatch::Remote(self))
+                }
+            }
+            Self::Message(message::MessageCommands::DecodeMessageId(command)) => {
+                command.run_local()?;
+                Ok(Dispatch::Complete)
+            }
+            Self::Message(message::MessageCommands::DumpCompactionLog(command)) => {
+                let command = command.clone();
+                Ok(Dispatch::Blocking(Box::new(move || command.run_local())))
+            }
+            Self::Export(export::ExportCommands::ExportMetadataInRocksDB(command)) => {
+                let command = command.clone();
+                Ok(Dispatch::Blocking(Box::new(move || command.run_local())))
+            }
+            Self::Export(export::ExportCommands::RocksDBConfigToJson(command)) => {
+                Ok(command.local_job()?.map_or(Dispatch::Remote(self), Dispatch::Blocking))
+            }
+            Self::ReleaseCheckpoint(commands) => Ok(Dispatch::File(Box::pin(commands.run_local()))),
+            Self::Topic(topic::TopicCommands::UpdateTopicList(command)) if command.is_dry_run() => {
+                Ok(Dispatch::File(Box::pin(command.preview())))
+            }
+            _ => Ok(Dispatch::Remote(self)),
+        }
+    }
+}
+
+// Async embedders already have a runtime. Keep blocking local I/O off its workers.
+pub(crate) async fn run_blocking(runtime: &ClientRuntime, job: BlockingJob) -> CanonicalResult<()> {
+    runtime
+        .service_context()
+        .blocking(BlockingLane::StorageIo)
+        .spawn_io("admin-cli-local-file", job)
+        .await
+        .map_err(crate::runtime_error)?
 }
 
 #[derive(Parser)]
@@ -238,502 +309,6 @@ impl CommandExecute for ClassificationTablePrint {
         _credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         _client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        let commands: Vec<Command> = vec![
-            Command {
-                category: "Auth",
-                command: "copyAcl",
-                remark: "Copy acl to cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "copyUser",
-                remark: "Copy user to cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "createAcl",
-                remark: "Create acl to cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "createUser",
-                remark: "Create user to cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "deleteAcl",
-                remark: "Delete acl from cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "deleteUser",
-                remark: "Delete user from cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "getAcl",
-                remark: "Get acl from cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "getUser",
-                remark: "Get user from cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "listAcl",
-                remark: "List acl from cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "listUser",
-                remark: "List users from cluster.",
-            },
-            Command {
-                category: "Auth",
-                command: "updateAcl",
-                remark: "Update ACL.",
-            },
-            Command {
-                category: "Auth",
-                command: "updateUser",
-                remark: "Update user to cluster.",
-            },
-            Command {
-                category: "Broker",
-                command: "brokerConsumeStats",
-                remark: "Fetch broker consume stats data.",
-            },
-            Command {
-                category: "Broker",
-                command: "brokerStatus",
-                remark: "Fetch broker runtime status data.",
-            },
-            Command {
-                category: "Broker",
-                command: "cleanExpiredCQ",
-                remark: "Clean expired ConsumeQueue on broker.",
-            },
-            Command {
-                category: "Broker",
-                command: "cleanUnusedTopic",
-                remark: "Clean unused topic on broker.",
-            },
-            Command {
-                category: "Broker",
-                command: "deleteExpiredCommitLog",
-                remark: "Delete expired CommitLog files.",
-            },
-            Command {
-                category: "Broker",
-                command: "getBrokerConfig",
-                remark: "Get broker config by cluster or special broker.",
-            },
-            Command {
-                category: "Broker",
-                command: "getBrokerEpoch",
-                remark: "Fetch broker epoch entries.",
-            },
-            Command {
-                category: "Broker",
-                command: "getColdDataFlowCtrInfo",
-                remark: "Get cold data flow ctr info.",
-            },
-            Command {
-                category: "Broker",
-                command: "removeColdDataFlowCtrGroupConfig",
-                remark: "Remove consumer from cold ctr config.",
-            },
-            Command {
-                category: "Broker",
-                command: "resetMasterFlushOffset",
-                remark: "Reset master flush offset in slave.",
-            },
-            Command {
-                category: "Broker",
-                command: "sendMsgStatus",
-                remark: "Send msg to broker.",
-            },
-            Command {
-                category: "Broker",
-                command: "switchTimerEngine",
-                remark: "Switch the engine of timer message in broker.",
-            },
-            Command {
-                category: "Broker",
-                command: "updateBrokerConfig",
-                remark: "Update broker config by broker or cluster.",
-            },
-            Command {
-                category: "Broker",
-                command: "updateColdDataFlowCtrGroupConfig",
-                remark: "Update cold data flow ctr group config.",
-            },
-            Command {
-                category: "Broker",
-                command: "setCommitLogReadAheadMode",
-                remark: "Set read ahead mode for all commitlog files.",
-            },
-            Command {
-                category: "Cluster",
-                command: "clusterRT",
-                remark: "List All clusters Message Send RT.",
-            },
-            Command {
-                category: "Cluster",
-                command: "clusterList",
-                remark: "List cluster infos.",
-            },
-            Command {
-                category: "Connection",
-                command: "consumerConnection",
-                remark: "Query consumer's socket connection, client version and subscription.",
-            },
-            Command {
-                category: "Connection",
-                command: "producerConnection",
-                remark: "Query producer's socket connection and client version.",
-            },
-            Command {
-                category: "Consumer",
-                command: "consumerStatus",
-                remark: "Query and display consumer's internal data structures.",
-            },
-            Command {
-                category: "Consumer",
-                command: "consumerProgress",
-                remark: "Query consumer progress.",
-            },
-            Command {
-                category: "Consumer",
-                command: "consumer",
-                remark: "Query consumer's connection, status, etc.",
-            },
-            Command {
-                category: "Consumer",
-                command: "deleteSubGroup",
-                remark: "Delete subscription group from broker.",
-            },
-            Command {
-                category: "Consumer",
-                command: "getConsumerConfig",
-                remark: "Get consumer config by subscription group name.",
-            },
-            Command {
-                category: "Consumer",
-                command: "updateSubGroup",
-                remark: "Update consumer sub group.",
-            },
-            Command {
-                category: "Consumer",
-                command: "updateSubGroupList",
-                remark: "Create or update subscription groups in batch.",
-            },
-            Command {
-                category: "Consumer",
-                command: "startMonitoring",
-                remark: "Start Monitoring.",
-            },
-            Command {
-                category: "Consumer",
-                command: "setConsumeMode",
-                remark: "Set consume mode for consumer group.",
-            },
-            Command {
-                category: "Controller",
-                command: "cleanBrokerMetadata",
-                remark: "Clean metadata of broker on controller.",
-            },
-            Command {
-                category: "Controller",
-                command: "getControllerConfig",
-                remark: "Get configuration of controller(s).",
-            },
-            Command {
-                category: "Controller",
-                command: "getControllerMetaData",
-                remark: "Get meta data of controller.",
-            },
-            Command {
-                category: "Controller",
-                command: "electMaster",
-                remark: "Re-elect the specified broker as master.",
-            },
-            Command {
-                category: "Controller",
-                command: "updateControllerConfig",
-                remark: "Update configuration of controller(s).",
-            },
-            Command {
-                category: "Export",
-                command: "exportConfigs",
-                remark: "Export configs",
-            },
-            Command {
-                category: "Export",
-                command: "exportMetadata",
-                remark: "Export metadata.",
-            },
-            Command {
-                category: "Export",
-                command: "exportMetrics",
-                remark: "Export metrics.",
-            },
-            Command {
-                category: "Export",
-                command: "exportMetadataInRocksDB",
-                remark: "Export RocksDB kv config (topics/subscriptionGroups). Recommend to use [mqadmin \
-                         rocksDBConfigToJson]",
-            },
-            Command {
-                category: "Export",
-                command: "exportPopRecord",
-                remark: "Export pop consumer records.",
-            },
-            Command {
-                category: "Export",
-                command: "rocksDBConfigToJson",
-                remark: "Convert RocksDB kv config to json.",
-            },
-            Command {
-                category: "HA",
-                command: "getSyncStateSet",
-                remark: "Fetch sync state set for target brokers.",
-            },
-            Command {
-                category: "HA",
-                command: "haStatus",
-                remark: "Fetch ha runtime status data.",
-            },
-            Command {
-                category: "Lite",
-                command: "getBrokerLiteInfo",
-                remark: "Get broker lite info.",
-            },
-            Command {
-                category: "Lite",
-                command: "getLiteClientInfo",
-                remark: "Get lite client info.",
-            },
-            Command {
-                category: "Lite",
-                command: "getLiteGroupInfo",
-                remark: "Get lite group info.",
-            },
-            Command {
-                category: "Lite",
-                command: "getLiteTopicInfo",
-                remark: "Get lite topic info.",
-            },
-            Command {
-                category: "Lite",
-                command: "getParentTopicInfo",
-                remark: "Get parent topic info.",
-            },
-            Command {
-                category: "Lite",
-                command: "triggerLiteDispatch",
-                remark: "Trigger Lite Dispatch.",
-            },
-            Command {
-                category: "Message",
-                command: "checkMsgSendRT",
-                remark: "Check message send response time.",
-            },
-            Command {
-                category: "Message",
-                command: "consumeMessage",
-                remark: "Consume message.",
-            },
-            Command {
-                category: "Message",
-                command: "decodeMessageId",
-                remark: "Decode unique message ID.",
-            },
-            Command {
-                category: "Message",
-                command: "dumpCompactionLog",
-                remark: "Parse compaction log to message.",
-            },
-            Command {
-                category: "Message",
-                command: "printMsg",
-                remark: "Print Message Detail.",
-            },
-            Command {
-                category: "Message",
-                command: "printMsgByQueue",
-                remark: "Print Message Detail by queueId.",
-            },
-            Command {
-                category: "Message",
-                command: "queryMsgById",
-                remark: "Query message by message ID.",
-            },
-            Command {
-                category: "Message",
-                command: "queryMsgByKey",
-                remark: "Query Message by Key.",
-            },
-            Command {
-                category: "Message",
-                command: "queryMsgByOffset",
-                remark: "Query Message by offset.",
-            },
-            Command {
-                category: "Message",
-                command: "queryMsgByUniqueKey",
-                remark: "Query Message by Unique key.",
-            },
-            Command {
-                category: "Message",
-                command: "queryMsgTraceById",
-                remark: "Query message trace by message ID.",
-            },
-            Command {
-                category: "Message",
-                command: "sendMessage",
-                remark: "Send a message.",
-            },
-            Command {
-                category: "NameServer",
-                command: "addWritePerm",
-                remark: "Add write perm of broker in all name server.",
-            },
-            Command {
-                category: "NameServer",
-                command: "deleteKvConfig",
-                remark: "Delete KV config.",
-            },
-            Command {
-                category: "NameServer",
-                command: "getNamesrvConfig",
-                remark: "Get configs of name server.",
-            },
-            Command {
-                category: "NameServer",
-                command: "updateKvConfig",
-                remark: "Create or update KV config.",
-            },
-            Command {
-                category: "NameServer",
-                command: "updateNamesrvConfig",
-                remark: "Update configs of name server.",
-            },
-            Command {
-                category: "NameServer",
-                command: "wipeWritePerm",
-                remark: "Wipe write perm of broker in all name server.",
-            },
-            Command {
-                category: "Offset",
-                command: "cloneGroupOffset",
-                remark: "Clone offset from other group.",
-            },
-            Command {
-                category: "Offset",
-                command: "getConsumerStatus",
-                remark: "Get consumer status from client.",
-            },
-            Command {
-                category: "Offset",
-                command: "resetOffsetByTime",
-                remark: "Reset consumer group offsets to a specific timestamp (no restart required).",
-            },
-            Command {
-                category: "Offset",
-                command: "resetOffsetByTimeOld",
-                remark: "Reset consumer offset by timestamp (execute this command required client restart).",
-            },
-            Command {
-                category: "Offset",
-                command: "skipAccumulatedMessage",
-                remark: "Skip all messages that are accumulated (not consumed) currently.",
-            },
-            Command {
-                category: "Producer",
-                command: "producer",
-                remark: "Query producer's instances, connection, status, etc.",
-            },
-            Command {
-                category: "Queue",
-                command: "checkRocksdbCqWriteProgress",
-                remark: "Check if rocksdb cq is same as file cq.",
-            },
-            Command {
-                category: "Queue",
-                command: "queryCq",
-                remark: "Query cq command.",
-            },
-            Command {
-                category: "Stats",
-                command: "statsAll",
-                remark: "Topic and Consumer tps stats.",
-            },
-            Command {
-                category: "Topic",
-                command: "allocateMQ",
-                remark: "Allocate MQ.",
-            },
-            Command {
-                category: "Topic",
-                command: "deleteTopic",
-                remark: "Delete topic.",
-            },
-            Command {
-                category: "Topic",
-                command: "remappingStaticTopic",
-                remark: "Remapping static topic.",
-            },
-            Command {
-                category: "Topic",
-                command: "topicClusterList",
-                remark: "Get cluster info for topic.",
-            },
-            Command {
-                category: "Topic",
-                command: "topicList",
-                remark: "Get topic list.",
-            },
-            Command {
-                category: "Topic",
-                command: "topicRoute",
-                remark: "Examine topic route info.",
-            },
-            Command {
-                category: "Topic",
-                command: "topicStatus",
-                remark: "Examine topic status info.",
-            },
-            Command {
-                category: "Topic",
-                command: "updateOrderConf",
-                remark: "Create or update order conf.",
-            },
-            Command {
-                category: "Topic",
-                command: "updateStaticTopic",
-                remark: "Update or create static topic.",
-            },
-            Command {
-                category: "Topic",
-                command: "updateTopicPerm",
-                remark: "Update topic perm.",
-            },
-            Command {
-                category: "Topic",
-                command: "updateTopicList",
-                remark: "Create or update topic configs in batch.",
-            },
-            Command {
-                category: "Topic",
-                command: "updateTopic",
-                remark: "Update or create topic.",
-            },
-        ];
-        let mut table = Table::new(commands);
-        table.with(Style::extended());
-        print!("{table}");
-        Ok(())
+        catalog::print()
     }
 }

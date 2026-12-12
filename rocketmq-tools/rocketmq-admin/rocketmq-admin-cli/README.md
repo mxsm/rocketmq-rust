@@ -21,16 +21,17 @@ services.
 
 ![rocketmq-admin-cli architecture](../../../resources/admin-cli-architecture.svg)
 
-The CLI is intentionally thin:
+The CLI separates local dispatch from remote execution.
 
-- **Entry point**: `main.rs` starts a dedicated Tokio runtime thread and sets the
-  remoting version used by admin requests.
-- **Root parser**: `RocketMQCli` owns `clap` parsing, shell completion
-  generation, and Java-compatible argument normalization such as `-bn` to
-  `--brokerName`.
-- **Command domains**: `commands.rs` exposes admin domains and a shared
-  `CommandExecute` trait. Current tests assert 96 Java-registered commands are
-  reachable under their expected Rust domains.
+- `main.rs` handles the release version flags and parses arguments once on the dedicated 16 MiB stack.
+  `RocketMQCli` normalizes Java-compatible options such as `-bn`, `-pdf` and space-separated booleans.
+- `show`, `find`, `explain`, help, usage errors and all four completion generators run before runtime startup.
+  Remote commands initialize remoting defaults, start the owned runtime and client, and validate ACL
+  environment variables before dispatch. The client shuts down before the runtime owner.
+- The private catalog reads canonical names, aliases, options and conflicts from Clap. It pairs each
+  path with its reviewed effects. The 102 commands in 17 domains cover 94 active Java operations and
+  eight Rust additions. Aliases, auto-generated help, `show`, `find`, `explain` and the two excluded BrokerContainer
+  operations do not count as domain commands.
 - **Command adapters**: subcommands convert CLI arguments into
   `rocketmq-admin-core` request DTOs, call core services, and render structured
   results.
@@ -47,7 +48,7 @@ Future TUI or GUI adapters should depend on `rocketmq-admin-core`, not on
 - Java-compatible admin command names for cluster, broker, topic, consumer,
   message, auth, HA, export, and controller operations.
 - Root help, per-domain help, and a categorized `show` command table.
-- Shell completion generation for `bash`, `zsh`, and `fish`.
+- Shell completion generation for `bash`, `zsh`, `fish`, and `powershell`.
 - NameServer address input through `-n` / `--namesrvAddr` on commands that need
   cluster access.
 - Compatibility handling for selected Java admin flags and command aliases.
@@ -74,6 +75,7 @@ Generate shell completion:
 cargo run -p rocketmq-admin-cli -- --generate-completion bash
 cargo run -p rocketmq-admin-cli -- --generate-completion zsh
 cargo run -p rocketmq-admin-cli -- --generate-completion fish
+cargo run -p rocketmq-admin-cli -- --generate-completion powershell
 ```
 
 Build a release binary:
@@ -89,6 +91,97 @@ target/release/rocketmq-admin-cli
 ```
 
 On Windows, Cargo adds the `.exe` suffix.
+
+## Find a command and check its effects
+
+```bash
+rocketmq-admin-cli find lag
+rocketmq-admin-cli find 消费堆积
+rocketmq-admin-cli find topic topicRoute
+rocketmq-admin-cli explain message queryMsgByUniqueKey --flags='-g,-d'
+rocketmq-admin-cli explain broker updateBrokerConfig --flags='--dry-run,--yes'
+```
+
+`find` searches the local catalog. It ranks exact paths and command names first, then aliases,
+English and Chinese task terms, and finally descriptions. It shows at most three results and a
+help command. Searching never runs a match.
+
+For `lag`, supply a nonblank group name to `consumerProgress -g` to check one group. A blank or
+omitted `-g` can scan groups. `startMonitoring` scans groups for one round by default.
+`skipAccumulatedMessage` changes offsets.
+
+`explain` accepts a domain, a command or its alias, and optional comma-separated option names.
+Omit values, credentials and message bodies. Required execution options may be left out.
+Unknown, repeated or conflicting names fail without echoing the input. Neither discovery command
+reads credentials or contacts the cluster.
+
+Option values can change the scope. For `consumer consumer` and `consumer consumerStatus`,
+a blank `-i` can query every client in the group. For `export rocksDBConfigToJson`, nonblank
+remote addresses select broker export (`-n` also requires `-c`). If all remote addresses are blank,
+`-p` and `-t` can select a local RocksDB read and a nonblank `-e` can overwrite a JSON file.
+
+For `message queryMsgByUniqueKey` the arrow marks the selected combination. The table describes
+what running the underlying command can do.
+
+| Options | Possible effect |
+| --- | --- |
+| Neither | A query result can write the message body to a temporary file. |
+| `-g` only | The query can still write the body file. |
+| `-d` only | The query can still write the body file. |
+| `-g` and `-d` | With a nonblank group and client ID, a push consumer may process the message directly. |
+
+A blank group or client ID can return to the query path. Temporary body files go under
+`rocketmq/msgbodys` in the system temporary directory.
+
+### PowerShell completion
+
+Generate and load the completion script once per session.
+
+```powershell
+rocketmq-admin-cli.exe --generate-completion powershell | Set-Content -Encoding utf8 .\rocketmq-admin-cli.ps1
+. .\rocketmq-admin-cli.ps1
+```
+
+Tab completes the bare command and its `.exe` form from static names and choices such as
+`--perm` values `2`, `4` and `6`. Tab never launches the CLI or queries a broker.
+
+## What a dry run checks
+
+| Command | Preview flags | Reads allowed during preview | Skipped action |
+| --- | --- | --- | --- |
+| `topic updateTopicList` | `--dry-run` | Only the local JSON or YAML file and target arguments. No cluster lookup. | No topic updates. |
+| `broker updateBrokerConfig` | `--dryRun`, `--dry-run` | Cluster membership for `-c`, then current config on each selected broker, including replicas. With `-b`, only that broker's config. | No updates or rollback, even with `--yes`. The CLI hides both old and new values. |
+| `broker cleanExpiredCQ` | `--dryRun`, `--dry-run` | Cluster membership for `-c` or global scope, topic route for `-t`. A lone `-b` just lists the supplied address. | No cleanup. The topic filters brokers. A live cleanup affects the **entire selected broker**. |
+| `export exportPopRecord` | `-d`, `--dryRun` | Cluster membership for `-c`, or the broker configuration for `-b` to resolve its name. | No POP export. |
+
+The `updateTopicList` preview always runs locally. A `cleanExpiredCQ` preview with only `-b` also skips admin session startup.
+For remote previews, the client may also discover NameServer addresses during startup.
+Remote previews exit with an error when a required read fails, the reported membership is incomplete, or no targets match.
+A listed address alone does not establish reachability or permission to make changes.
+
+## Copying identities and resetting offsets
+
+These commands **change remote state**. Verify the source, destination and scope before running them.
+
+```bash
+rocketmq-admin-cli auth copyUser -f source.example:10911 -t target.example:10911 -u alice,bob
+rocketmq-admin-cli auth copyAcl -f source.example:10911 -t target.example:10911 -s User:alice,User:bob
+rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 1708330800000 -n namesrv.example:9876
+```
+
+- Omitting `-u` or `-s` selects all source records. An explicitly blank selection is rejected.
+  A missing source user is skipped. An empty source produces no writes.
+- The entire batch is read before the first write. A failed lookup or ambiguous identity stops the batch.
+  A successful user lookup returning no record permits creation. ACL copying requires list permission
+  on both brokers. Each selected source subject must match exactly one record. A unique exact match on
+  the destination selects an update. A successful destination list with no exact match selects creation.
+- A denied lookup or denial of every attempted write returns exit code `77`. Partial writes return `70`
+  with individual results. Successful writes are not rolled back. Check the destination before retrying
+  only failed items.
+- Only a broker response of `ConsumerNotOnline` (206) triggers the legacy reset. Both paths use `force=false`.
+  The requested timestamp, including `now`, can leave existing offsets unchanged. The 206 response describes
+  one broker. Others may already have applied the reset. A timeout or permission denial stops the command.
+  Permission denial returns `77`. Verify queue offsets before retrying.
 
 ## Cluster Examples
 
@@ -109,10 +202,9 @@ rocketmq-admin-cli nameserver deleteKvConfig -s namespace -k key -n 127.0.0.1:98
 
 # Broker commands
 rocketmq-admin-cli broker getBrokerConfig -c DefaultCluster -n 127.0.0.1:9876
-rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH -n 127.0.0.1:9876
+rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH --dry-run
 
-# Container and export commands
-rocketmq-admin-cli container addBroker -c 127.0.0.1:10911 -b ./conf/broker.conf
+# Export commands
 rocketmq-admin-cli export exportMetrics -c DefaultCluster -f /tmp/rocketmq/export -n 127.0.0.1:9876
 rocketmq-admin-cli export rocksDBConfigToJson -p /tmp/rocketmq/config -t topics -j true
 ```
@@ -141,7 +233,6 @@ rocketmq-admin-cli topic topicList
 | `cluster` | Cluster listing and cluster-wide send latency diagnostics. |
 | `connection` | Consumer and producer connection inspection. |
 | `consumer` | Subscription group, consumer progress, running info, consume mode, and monitoring operations. |
-| `container` | Broker container add and remove operations. |
 | `controller` | Controller config, metadata, master election, and broker metadata cleanup. |
 | `export` | Config, metadata, metrics, POP record, and RocksDB metadata export. |
 | `ha` | HA runtime status and sync-state-set inspection. |
@@ -151,10 +242,27 @@ rocketmq-admin-cli topic topicList
 | `offset` | Clone, reset, skip, and inspect consumer offsets. |
 | `producer` | Producer connection and status inspection. |
 | `queue` | ConsumeQueue query and RocksDB ConsumeQueue write-progress checks. |
+| `release-checkpoint` | Validate capabilities, create a checkpoint set, verify it and check restore proofs from local files. |
 | `stats` | Topic and consumer TPS statistics. |
 | `topic` | Topic create, update, delete, query, permission, static-topic, route, and allocation operations. |
 
-Use `rocketmq-admin-cli show` to print the complete categorized command table.
+Use `rocketmq-admin-cli show` for the canonical paths, possible effects and target constraints.
+For example, `cluster clusterRT` sends messages. Depending on its arguments,
+`message queryMsgByUniqueKey` can write message bodies to disk or trigger direct consumption.
+Use `rocketmq-admin-cli <domain> <command> --help` to inspect the accepted arguments.
+
+## Local commands
+
+The following paths ignore ACL credentials and remoting defaults, including an invalid
+`rocketmq.serialize.type`. The file commands still require local filesystem access.
+
+- `message decodeMessageId`, `message dumpCompactionLog` and `export exportMetadataInRocksDB`.
+- `export rocksDBConfigToJson` with a local config path and type. Specifying a NameServer or broker
+  selects RPC mode even if a local path is also supplied.
+- `broker cleanExpiredCQ -b <address> --dry-run` without a topic filter.
+- All four `release-checkpoint` commands and `topic updateTopicList --dry-run`. These reuse the
+  runtime owner for asynchronous file I/O without starting a client. `create-set` creates a new
+  file and refuses to overwrite an existing one.
 
 ## Output and UX
 
@@ -180,7 +288,7 @@ Use this flow for new CLI commands and Java command migration:
    `rocketmq-admin-cli/src/commands/<domain>/`.
 4. Convert CLI args into the core request DTO.
 5. Call the core service and render the structured result.
-6. Add core tests for request/service behavior.
+6. Review the full path in `src/commands/catalog.rs`. Add core tests for request/service behavior.
 7. Add CLI tests for help output, parsing, aliases, or command smoke behavior.
 
 Keep shared admin RPC orchestration out of CLI command files when it can be
@@ -190,14 +298,17 @@ reused by TUI or future adapters.
 
 ```text
 rocketmq-admin-cli/
-  src/main.rs             runtime setup and CLI entry point
+  src/main.rs             process entry point, release version and parsing
   src/rocketmq_cli.rs     root parser, completion generation, Java-compatible args
-  src/commands.rs         command domain enum, CommandExecute, show table
+  src/commands.rs         command domain enum, CommandExecute and dispatch
+  src/commands/catalog.rs Clap inventory and reviewed command effects
+  src/rocketmq_cli/process.rs runtime and client lifecycle
   src/commands/           domain subcommands and CLI-to-core adapters
   src/formatters/         table, JSON, and YAML output formatters
   src/ui/                 output, prompt, progress, and style helpers
   src/validators.rs       CLI validation helpers
   tests/cli_help.rs       help, completion, aliases, and parser smoke tests
+  tests/local_dispatch.rs local execution and remote configuration boundaries
   tests/java_parity_inventory.rs  Java command inventory reachability tests
 ```
 

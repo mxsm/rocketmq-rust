@@ -29,14 +29,8 @@ impl DumpCompactionLogSubCommand {
     fn request(&self) -> DumpCompactionLogRequest {
         DumpCompactionLogRequest::try_new(self.file.clone())
     }
-}
 
-impl CommandExecute for DumpCompactionLogSubCommand {
-    async fn execute(
-        &self,
-        _credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
-        _client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
-    ) -> CanonicalResult<()> {
+    pub(in crate::commands) fn run_local(&self) -> CanonicalResult<()> {
         let result = MessageService::dump_compaction_log_by_request(&self.request())?;
         if result.missing_file_name {
             println!("miss dump log file name");
@@ -48,6 +42,17 @@ impl CommandExecute for DumpCompactionLogSubCommand {
         }
 
         Ok(())
+    }
+}
+
+impl CommandExecute for DumpCompactionLogSubCommand {
+    async fn execute(
+        &self,
+        _credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
+    ) -> CanonicalResult<()> {
+        let command = self.clone();
+        crate::commands::run_blocking(&client_runtime, Box::new(move || command.run_local())).await
     }
 }
 

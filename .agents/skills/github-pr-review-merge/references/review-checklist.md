@@ -1,9 +1,10 @@
 # PR review checklist
 
-The root `AGENTS.md` and the nearest local `AGENTS.md` are the source of truth; this list points at the
-rules that PRs break most often. Apply only the items that match the changed files. Report a broken rule
-as a blocker when it affects correctness, compatibility, security, or ownership, and as a suggestion
-otherwise.
+Read `AGENTS.md` from the root through each affected path, including intermediate guides.
+Use the nearest applicable validation instructions per project. Apply only relevant items below.
+
+Block approval for defects, unmet acceptance criteria, mandatory repository violations, or material
+risks to correctness, compatibility, security, or ownership. Report optional improvements separately.
 
 ## Scope and hygiene
 

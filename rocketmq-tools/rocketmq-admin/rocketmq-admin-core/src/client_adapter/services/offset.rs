@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::errors;
+use rocketmq_client_rust::ClientError;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
 
@@ -344,6 +345,29 @@ pub enum ResetOffsetByTimeResult {
     },
 }
 
+// Keep both typed RPC errors without exposing broker remarks in public output.
+#[derive(Debug)]
+struct ResetFailures {
+    current: ClientError,
+    legacy: rocketmq_error::Error,
+}
+
+impl std::fmt::Display for ResetFailures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "reset returned ConsumerNotOnline (206), legacy reset failed ({})",
+            self.legacy.descriptor().code().as_str()
+        )
+    }
+}
+
+impl std::error::Error for ResetFailures {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.current)
+    }
+}
+
 pub struct OffsetService;
 
 impl OffsetService {
@@ -485,30 +509,50 @@ impl OffsetService {
         admin: &mut DefaultMQAdminExt,
         request: &ResetOffsetByTimeRequest,
     ) -> CanonicalResult<ResetOffsetByTimeResult> {
-        match admin
-            .reset_offset_by_timestamp(
-                None,
-                request.topic().clone(),
-                request.group().clone(),
-                request.timestamp(),
-                false,
-            )
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)
-        {
+        Self::reset_with(
+            |force| {
+                admin.reset_offset_by_timestamp(
+                    None,
+                    request.topic().clone(),
+                    request.group().clone(),
+                    request.timestamp(),
+                    force,
+                )
+            },
+            |force| {
+                admin.reset_offset_by_timestamp_old(
+                    None,
+                    request.group().clone(),
+                    request.topic().clone(),
+                    request.timestamp(),
+                    force,
+                )
+            },
+        )
+        .await
+    }
+
+    async fn reset_with<Current, Legacy>(
+        current: impl FnOnce(bool) -> Current,
+        legacy: impl FnOnce(bool) -> Legacy,
+    ) -> CanonicalResult<ResetOffsetByTimeResult>
+    where
+        Current: std::future::Future<Output = rocketmq_client_rust::ClientResult<HashMap<MessageQueue, u64>>>,
+        Legacy: std::future::Future<Output = rocketmq_client_rust::ClientResult<Vec<RollbackStats>>>,
+    {
+        match current(false).await {
             Ok(offset_table) => Ok(ResetOffsetByTimeResult::Current(offset_table)),
             Err(err) => {
+                if errors::mutation_response_code(&err) != Some(ResponseCode::ConsumerNotOnline) {
+                    return Err(errors::mutation_error("resetOffsetByTime", err));
+                }
                 let current_error = crate::client_adapter::services::stable_error_message(&err);
-                let rollback_stats = admin
-                    .reset_offset_by_timestamp_old(
-                        None,
-                        request.group().clone(),
-                        request.topic().clone(),
-                        request.timestamp(),
-                        false,
-                    )
-                    .await
-                    .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+                let rollback_stats = legacy(false).await.map_err(|legacy| {
+                    let legacy = errors::mutation_error("resetOffsetByTimeOld", legacy);
+                    let context = legacy.context().clone();
+                    rocketmq_error::Error::caused_by(legacy.descriptor(), ResetFailures { current: err, legacy })
+                        .with_context(context)
+                })?;
                 Ok(ResetOffsetByTimeResult::Legacy {
                     rollback_stats,
                     current_error,
@@ -563,6 +607,135 @@ fn admin_builder_with_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use rocketmq_client_rust::MQClientException;
+    use std::cell::Cell;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn reset_by_time_preserves_non_offline_errors_without_a_second_write() {
+        for error in [
+            ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::CORE_OPERATION_TIMED_OUT)),
+            ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED)),
+            ClientError::from(MQClientException::new_with_code(999, "offline")),
+        ] {
+            let current_calls = Cell::new(0);
+            let legacy_calls = Cell::new(0);
+            let result = OffsetService::reset_with(
+                |force| {
+                    assert!(!force);
+                    current_calls.set(current_calls.get() + 1);
+                    ready(Err(error.clone()))
+                },
+                |_| {
+                    legacy_calls.set(legacy_calls.get() + 1);
+                    ready(Ok(Vec::new()))
+                },
+            )
+            .await;
+            assert_eq!((current_calls.get(), legacy_calls.get()), (1, 0));
+            assert_eq!(result.unwrap_err().code(), error.descriptor().code());
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_rpc_denials_preserve_the_error_and_never_fall_back() {
+        for denied in errors::permission_tests::denied_responses() {
+            let calls = Cell::new(0);
+            let error = OffsetService::reset_with(
+                |_| ready(Err(denied)),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    ready(Ok(Vec::new()))
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(calls.get(), 0);
+            errors::permission_tests::assert_denied(&error);
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_by_time_only_falls_back_on_a_typed_206_and_keeps_force_false() {
+        for error in [
+            ClientError::from_error(errors::broker_response_failed("reset", 206)),
+            ClientError::from(MQClientException::new_with_code(206, "sensitive broker remark")),
+        ] {
+            let calls = Cell::new(0);
+            let expected = crate::client_adapter::services::stable_error_message(&error);
+            let result = OffsetService::reset_with(
+                |force| {
+                    assert!(!force);
+                    calls.set(calls.get() + 1);
+                    ready(Err(error))
+                },
+                |force| {
+                    assert!(!force);
+                    assert_eq!(calls.get(), 1);
+                    calls.set(calls.get() + 1);
+                    ready(Ok(Vec::new()))
+                },
+            )
+            .await
+            .unwrap();
+            let ResetOffsetByTimeResult::Legacy { current_error, .. } = result else {
+                panic!("expected fallback")
+            };
+            assert_eq!(current_error, expected);
+            assert!(!current_error.contains("sensitive broker remark"));
+            assert_eq!(calls.get(), 2);
+        }
+        let result = OffsetService::reset_with(
+            |force| {
+                assert!(!force);
+                ready(Ok(HashMap::new()))
+            },
+            |_| -> std::future::Ready<rocketmq_client_rust::ClientResult<Vec<RollbackStats>>> {
+                panic!("unexpected fallback")
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, ResetOffsetByTimeResult::Current(_)));
+    }
+
+    #[tokio::test]
+    async fn reset_by_time_keeps_both_errors_when_the_legacy_reset_fails() {
+        use std::error::Error;
+        let current = ClientError::from(MQClientException::new_with_code(206, "sensitive broker remark"));
+        let legacy = ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED));
+        let error = OffsetService::reset_with(|_| ready(Err(current)), |_| ready(Err(legacy)))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), rocketmq_error::AUTH_PERMISSION_DENIED.code());
+        let failures = error.source().unwrap().downcast_ref::<ResetFailures>().unwrap();
+        assert_eq!(
+            failures
+                .current
+                .source_ref::<MQClientException>()
+                .unwrap()
+                .response_code(),
+            206
+        );
+        assert_eq!(failures.legacy.descriptor().code(), error.code());
+        assert!(!failures.to_string().contains("sensitive broker remark"));
+    }
+
+    #[tokio::test]
+    async fn legacy_rpc_denials_after_206_preserve_both_errors() {
+        use std::error::Error;
+        for denied in errors::permission_tests::denied_responses() {
+            let current = ClientError::from_error(errors::broker_response_failed("reset", 206));
+            let error = OffsetService::reset_with(|_| ready(Err(current)), |_| ready(Err(denied)))
+                .await
+                .unwrap_err();
+            let failures = error.source().unwrap().downcast_ref::<ResetFailures>().unwrap();
+            assert_eq!(failures.current.broker_response_code(), Some(206));
+            errors::permission_tests::assert_denied(&failures.legacy);
+            assert_eq!(error.code(), failures.legacy.code());
+        }
+    }
 
     #[test]
     fn clone_group_offset_request_trims_fields() {

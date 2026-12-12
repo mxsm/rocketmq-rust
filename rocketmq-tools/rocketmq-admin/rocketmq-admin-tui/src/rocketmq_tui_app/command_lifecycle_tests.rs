@@ -68,6 +68,110 @@ async fn assert_runtime_closed(client_runtime: &ClientRuntime) {
     assert!(report.is_healthy(), "{}", report.to_json());
 }
 
+async fn start_blocked_monitoring(app: &mut RocketmqTuiApp, execution_id: u64) -> (Arc<ClientRuntime>, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    app.apply_action(Action::NamesrvChanged(listener.local_addr().unwrap().to_string()));
+    app.apply_action(Action::SearchChanged(monitoring::COMMAND.into()));
+    let command = app.state.selected_command().clone();
+    assert_eq!(command.id, monitoring::COMMAND);
+    let mut form = app.state.form.clone();
+    // Publish BeginRound immediately, before the first topic-list RPC blocks.
+    form.set_value("max_events", "1".into());
+    let facade = app.command_facade(execution_id).unwrap();
+    let client = facade.client_runtime();
+    app.apply_action(Action::CommandStarted {
+        execution_id,
+        command_id: command.id.into(),
+    });
+    let updates = app.monitoring_channel(execution_id);
+    let actions = app.action_tx.clone();
+    let diagnostics = app.action_queue_diagnostics.clone();
+    app.spawn_command_task(execution_id, command.id.into(), client.clone(), async move {
+        execute_command_with_progress(&facade, &command, &form, Some(updates), |progress| {
+            try_send_progress(&actions, &diagnostics, execution_id, progress);
+        })
+        .await
+    });
+    let (mut peer, _) = listener.accept().await.unwrap();
+    peer.read_u8().await.unwrap();
+    app.refresh_monitoring();
+    assert_eq!(
+        app.state.monitoring.as_ref().unwrap().status(),
+        "0/1 rounds confirmed · event limit reached"
+    );
+    assert_eq!(client.pool().instance_count(), 1);
+    (client, peer)
+}
+
+#[test]
+fn monitoring_restart_ignores_queued_progress_and_waits_for_the_new_client_on_quit() {
+    run_local_test(async {
+        let parent = test_client_runtime();
+        let mut app = RocketmqTuiApp::new(parent.clone());
+        let (old, _old_peer) = start_blocked_monitoring(&mut app, 1).await;
+        let snapshot = Arc::downgrade(app.state.monitoring.as_ref().unwrap());
+        for _ in 1..ACTION_QUEUE_CAPACITY {
+            try_send_progress(
+                &app.action_tx,
+                &app.action_queue_diagnostics,
+                1,
+                CommandProgress::Text("stale".into()),
+            );
+        }
+        assert_eq!(app.action_queue_snapshot().queued, ACTION_QUEUE_CAPACITY);
+        app.apply_action(Action::CancelExecution {
+            execution_id: 1,
+            command_id: monitoring::COMMAND.into(),
+        });
+        assert_eq!(app.action_queue_snapshot().monitoring_bytes, 0);
+        let (next, _next_peer) = start_blocked_monitoring(&mut app, 2).await;
+        assert_eq!(app.action_queue_snapshot().coalesced, 1);
+        let completion = app.command_tasks.join_next().await.unwrap();
+        assert!(matches!(completion, Ok(None)));
+        app.complete_command_task(completion);
+        assert_runtime_closed(&old).await;
+        assert!(snapshot.upgrade().is_none());
+        while let Ok(queued) = app.action_rx.try_recv() {
+            app.action_queue_diagnostics.dequeue(queued.id);
+            app.apply_action(queued.action);
+        }
+        assert!(app.is_current_running_execution(2));
+        assert_eq!(
+            app.state.progress_message.as_deref(),
+            Some("monitor event 1: begin round 1")
+        );
+        assert_eq!(next.pool().instance_count(), 1);
+
+        // Hold the new command's client cleanup open until the UI is waiting
+        // for it. An early return would leave the task and its client alive.
+        let group = next.service_context().task_group();
+        let cancelled = group.cancellation_token();
+        let (stopping_tx, stopping_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        group
+            .spawn("monitor-cleanup", TaskKind::Worker, async move {
+                cancelled.cancelled().await;
+                stopping_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+            })
+            .unwrap();
+        app.quit();
+        let mut shutdown = Box::pin(app.shutdown_commands());
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => panic!("quit returned before the monitoring client drained"),
+            stopping = stopping_rx => stopping.unwrap(),
+        }
+        release_tx.send(()).unwrap();
+        shutdown.await;
+        assert!(app.should_quit() && app.running_task.is_none() && app.command_tasks.is_empty());
+        assert_eq!(app.action_queue_snapshot().monitoring_bytes, 0);
+        assert_runtime_closed(&next).await;
+        assert!(!parent.is_shutdown());
+        assert!(parent.shutdown().await.is_healthy());
+    });
+}
+
 #[test]
 fn commands_are_polled_by_runtime_workers_instead_of_the_interface_thread() {
     run_local_test(async {
@@ -230,6 +334,67 @@ fn full_action_queue_still_delivers_the_latest_monitoring_snapshot_and_exactly_o
         assert_eq!(app.state.monitoring.as_ref().unwrap().status(), "2/2 rounds completed");
         assert_eq!(app.state.result().unwrap().row_count(), 6);
         assert_runtime_closed(&client).await;
+        assert!(parent.shutdown().await.is_healthy());
+    });
+}
+
+#[test]
+fn a_late_monitoring_success_cannot_replace_a_retry_or_its_failure() {
+    run_local_test(async {
+        let parent = test_client_runtime();
+        let mut app = RocketmqTuiApp::new(parent.clone());
+        let mut previous = None;
+        for execution_id in 1..=2 {
+            let client = app.command_facade(execution_id).unwrap().client_runtime();
+            app.apply_action(Action::CommandStarted {
+                execution_id,
+                command_id: monitoring::COMMAND.into(),
+            });
+            let updates = app.monitoring_channel(execution_id);
+            app.spawn_command_task(execution_id, monitoring::COMMAND.into(), client.clone(), async move {
+                let sample = crate::test_support::monitoring();
+                let options = crate::test_support::monitoring_options();
+                let mut history = monitoring::History::new(options);
+                for (index, event) in sample.events.iter().enumerate() {
+                    history.observe(&updates, index + 1, event.into());
+                }
+                if execution_id == 1 {
+                    Ok(CommandResultViewModel::consumer_monitoring("Monitor", &sample, options))
+                } else {
+                    Err(crate::errors::argument_invalid("private-monitoring-marker"))
+                }
+            });
+            // The worker has finished, but the UI has not applied its completion.
+            let completion = app.command_tasks.join_next().await.unwrap();
+            assert_runtime_closed(&client).await;
+            app.refresh_monitoring();
+            let live = Arc::downgrade(app.state.monitoring.as_ref().unwrap());
+            if let Some(late) = previous.take() {
+                app.complete_command_task(late);
+                assert!(app.is_current_running_execution(execution_id));
+                assert!(app.state.result().is_none());
+                assert!(live.upgrade().is_some());
+                app.complete_command_task(completion);
+            } else {
+                assert!(matches!(completion, Ok(Some(Action::CommandSucceeded { .. }))));
+                previous = Some(completion);
+                app.apply_action(Action::CancelExecution {
+                    execution_id,
+                    command_id: monitoring::COMMAND.into(),
+                });
+            }
+            assert!(live.upgrade().is_none());
+        }
+        assert!(matches!(
+            app.state.execution,
+            CommandExecutionState::Failed { execution_id: 2, .. }
+        ));
+        let error = app.state.last_error.as_ref().unwrap();
+        assert_eq!(error, &crate::errors::argument_invalid("").to_string());
+        assert!(!error.contains("private-monitoring-marker"));
+        assert_eq!(app.state.result().unwrap().tone(), ResultTone::Failure);
+        assert_eq!(app.action_queue_snapshot().monitoring_bytes, 0);
+        assert!(app.running_task.is_none() && app.command_tasks.is_empty());
         assert!(parent.shutdown().await.is_healthy());
     });
 }

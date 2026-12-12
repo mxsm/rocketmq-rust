@@ -37,7 +37,7 @@ pub struct CleanExpiredCQSubCommand {
         short = 't',
         long = "topic",
         required = false,
-        help = "Topic scope (select target brokers by topic route)"
+        help = "Filter brokers by topic route. Cleanup covers the entire broker"
     )]
     topic: Option<String>,
 
@@ -45,7 +45,7 @@ pub struct CleanExpiredCQSubCommand {
         long = "dryRun",
         visible_alias = "dry-run",
         required = false,
-        help = "Preview cleanup targets without executing cleanup"
+        help = "List brokers using cluster or route metadata as needed. No cleanup is requested"
     )]
     dry_run: bool,
 }
@@ -58,6 +58,37 @@ impl CleanExpiredCQSubCommand {
             self.topic.clone(),
             self.dry_run,
         )
+    }
+
+    pub(in crate::commands) fn try_local_preview(&self) -> CanonicalResult<bool> {
+        let request = self.request()?;
+        let Some(report) = request.local_preview() else {
+            return Ok(false);
+        };
+        Self::print_result(&request, &report)?;
+        Ok(true)
+    }
+
+    fn print_result(
+        request: &CleanExpiredConsumeQueueRequest,
+        report: &CleanExpiredConsumeQueueReport,
+    ) -> CanonicalResult<()> {
+        print_scan_summary(
+            report,
+            request.cluster_name().map(|value| value.as_str()),
+            request.topic().map(|value| value.as_str()),
+        );
+        if request.topic().is_some() {
+            println!("The topic selects brokers. Cleanup covers each entire broker.");
+        }
+        print_cleanup_results(report);
+        print_cleanup_report(report);
+
+        if !report.failures.is_empty() {
+            return Err(crate::errors::broker_response_failed("CLEAN_EXPIRED_CONSUME_QUEUE", -1));
+        }
+
+        Ok(())
     }
 }
 
@@ -74,22 +105,7 @@ impl CommandExecute for CleanExpiredCQSubCommand {
             client_runtime.clone(),
         )
         .await?;
-        print_scan_summary(
-            &report,
-            request.cluster_name().map(|value| value.as_str()),
-            request.topic().map(|value| value.as_str()),
-        );
-        if request.topic().is_some() {
-            println!("Note: cleanup is broker-scoped; topic is only used to select target brokers.");
-        }
-        print_cleanup_results(&report);
-        print_cleanup_report(&report);
-
-        if !report.failures.is_empty() {
-            return Err(crate::errors::broker_response_failed("CLEAN_EXPIRED_CONSUME_QUEUE", -1));
-        }
-
-        Ok(())
+        Self::print_result(&request, &report)
     }
 }
 
@@ -104,7 +120,7 @@ fn print_scan_summary(report: &CleanExpiredConsumeQueueReport, cluster: Option<&
         println!("- Cluster: {}", cluster);
     }
     if let Some(topic) = topic {
-        println!("- Topic scope: {}", topic);
+        println!("- Topic filter: {}", topic);
     }
     if report.is_global_mode {
         println!("- Scope: global");
@@ -188,20 +204,29 @@ mod tests {
 
     #[test]
     fn parse_with_cluster_topic_and_dry_run() {
-        let cmd = CleanExpiredCQSubCommand::try_parse_from([
-            "cleanExpiredCQ",
-            "-c",
-            "DefaultCluster",
-            "-t",
-            "TestTopic",
-            "--dryRun",
-        ])
-        .unwrap();
-        let request = cmd.request().unwrap();
+        for flag in ["--dryRun", "--dry-run"] {
+            let cmd = CleanExpiredCQSubCommand::try_parse_from([
+                "cleanExpiredCQ",
+                "-c",
+                "DefaultCluster",
+                "-t",
+                "TestTopic",
+                flag,
+            ])
+            .unwrap();
+            let request = cmd.request().unwrap();
+            assert_eq!(request.cluster_name().unwrap().as_str(), "DefaultCluster");
+            assert_eq!(request.topic().unwrap().as_str(), "TestTopic");
+            assert!(request.dry_run());
+        }
+    }
 
-        assert_eq!(request.cluster_name().unwrap().as_str(), "DefaultCluster");
-        assert_eq!(request.topic().unwrap().as_str(), "TestTopic");
-        assert!(request.dry_run());
+    #[test]
+    fn preview_rejects_blank_cleanup_filters_instead_of_scanning_all_brokers() {
+        for filter in ["-c", "-b", "-t"] {
+            let cmd = CleanExpiredCQSubCommand::try_parse_from(["cleanExpiredCQ", filter, " ", "--dry-run"]).unwrap();
+            assert!(cmd.request().is_err());
+        }
     }
 
     #[test]

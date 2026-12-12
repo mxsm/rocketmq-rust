@@ -18,11 +18,15 @@ use ratatui::buffer::Buffer;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterBaseInfoRow;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterListMode;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterListQueryResult;
+use rocketmq_admin_core::client_adapter::services::cluster::ClusterMoreStatsRow;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerGroupProgressResult;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerProgressResult;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerProgressRow;
+use rocketmq_admin_core::client_adapter::services::consumer::GroupConsumeInfo;
 use rocketmq_admin_core::client_adapter::services::consumer::MonitoringEvent;
 use rocketmq_admin_core::client_adapter::services::consumer::MonitoringResult;
+
+use crate::view_model::CommandResultViewModel;
 
 fn symbols(buffer: &Buffer, y: u16) -> Vec<&str> {
     (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect()
@@ -148,4 +152,106 @@ pub(crate) fn monitoring() -> MonitoringResult {
         error_count: 0,
         truncated: false,
     }
+}
+
+/// Each replay identifies a raw row by a unique, visible cell as well as its
+/// original index. A trend selection and a monitoring event have separate cursors.
+pub(crate) struct PulseCase {
+    pub(crate) command: &'static str,
+    pub(crate) result: CommandResultViewModel,
+    pub(crate) chart: Option<&'static str>,
+    pub(crate) row: usize,
+    pub(crate) cell: &'static str,
+}
+
+pub(crate) fn pulse_cases() -> [PulseCase; 6] {
+    let mut queues = consumer_progress();
+    let ConsumerProgressResult::Group(group) = &mut queues else {
+        panic!("expected per-queue progress")
+    };
+    for row in &mut group.rows {
+        row.topic = "订单OrderCreated".repeat(12).into();
+    }
+    group.rows[1].diff = i64::MIN;
+    group.diff_total = group.rows.iter().map(|row| row.diff).sum();
+    let summary = ConsumerProgressResult::All(
+        [("Audit", -1), ("Orders", i64::MAX)]
+            .into_iter()
+            .map(|(group, diff_total)| GroupConsumeInfo {
+                group: group.into(),
+                version: 5,
+                count: 2,
+                consume_type: Default::default(),
+                message_model: Default::default(),
+                consume_tps: 7.5,
+                diff_total,
+            })
+            .collect(),
+    );
+    let mut brokers = cluster_list();
+    brokers.base_rows[0].in_tps.clear();
+    let daily = ClusterListQueryResult {
+        mode: ClusterListMode::MoreStats,
+        base_rows: Vec::new(),
+        more_stats_rows: ["broker-a", "broker-b"]
+            .into_iter()
+            .map(|name| ClusterMoreStatsRow {
+                cluster_name: "Orders".into(),
+                broker_name: name.into(),
+                in_total_yesterday: 1,
+                out_total_yesterday: 0,
+                in_total_today: 3,
+                out_total_today: 4,
+            })
+            .collect(),
+    };
+    let monitor = |rounds| {
+        let mut sample = monitoring();
+        sample.rounds_completed = rounds;
+        sample.groups_scanned = rounds as usize;
+        sample.events.truncate(rounds as usize * 3);
+        let options = crate::monitoring::MonitorOptions {
+            rounds,
+            ..monitoring_options()
+        };
+        PulseCase {
+            command: crate::monitoring::COMMAND,
+            result: CommandResultViewModel::consumer_monitoring("Start Monitoring", &sample, options),
+            chart: Some("Lag history"),
+            row: sample.events.len() - 2,
+            cell: if rounds == 1 { "total=1344" } else { "total=1248" },
+        }
+    };
+    [
+        PulseCase {
+            command: "consumer.progress",
+            result: CommandResultViewModel::consumer_progress("Consumer Progress", Some("Orders".into()), &queues),
+            chart: Some("Queue lag"),
+            row: 20,
+            cell: "121864",
+        },
+        PulseCase {
+            command: "consumer.progress",
+            result: CommandResultViewModel::consumer_progress("Consumer Progress", None, &summary),
+            chart: None,
+            row: 1,
+            cell: "Orders",
+        },
+        PulseCase {
+            command: "cluster.list",
+            result: CommandResultViewModel::cluster_list("Cluster List", &brokers),
+            chart: Some("Broker map"),
+            row: 2,
+            cell: "192.0.2.21:10911",
+        },
+        PulseCase {
+            command: "cluster.list",
+            result: CommandResultViewModel::cluster_list("Cluster List", &daily),
+            chart: None,
+            row: 1,
+            cell: "broker-b",
+        },
+        monitor(1),
+        monitor(2),
+    ]
 }

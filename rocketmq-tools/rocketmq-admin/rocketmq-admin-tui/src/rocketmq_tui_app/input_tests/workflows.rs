@@ -53,6 +53,76 @@ fn assert_detail(app: &RocketmqTuiApp, expected: &[(&str, &str)]) {
 }
 
 #[test]
+fn pulse_replays_preserve_raw_rows_and_details_across_views_and_input_methods() {
+    for case in test_support::pulse_cases() {
+        let mut app = completed(case.command, case.result.clone());
+        let CommandResultViewModel::Table(raw) = case.result else {
+            panic!("expected a raw result table")
+        };
+        let execution = app.state.execution.clone();
+        draw_sized(&mut app, 160, 48);
+        assert_eq!(app.view.chart_available, case.chart.is_some());
+        // For summaries v must be a no-op. For trends this selects the event
+        // table without disturbing the independent series selection.
+        press(&mut app, KeyCode::Char('v'));
+        let table = draw_sized(&mut app, 160, 48);
+        let cell = locate(&table, case.cell);
+        assert_eq!(app.view.target_at(cell.0, cell.1), Some(HitTarget::ResultRow(case.row)));
+        click(&mut app, cell);
+        let expected: Vec<_> = raw.headers.iter().cloned().zip(raw.rows[case.row].clone()).collect();
+        assert_eq!(app.state.result().unwrap().cursor(), case.row);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.detail().unwrap().fields, expected);
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Home);
+        for _ in 0..case.row {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.state.result().unwrap().cursor(), case.row);
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('z'));
+        app.handle_event(&Event::Resize(74, 19));
+        assert_eq!(app.view.target_at(cell.0, cell.1), None);
+        let zoomed = draw_sized(&mut app, 74, 19);
+        if let Some(chart) = case.chart {
+            locate(&zoomed, chart);
+        }
+        app.handle_event(&Event::Resize(73, 19));
+        draw_sized(&mut app, 73, 19);
+        assert!(!app.view.chart_available);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.detail().unwrap().fields, expected);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.state.result_zoom);
+        press(&mut app, KeyCode::Char('z'));
+        let wide = draw_sized(&mut app, 160, 48);
+        if let Some(chart) = case.chart {
+            locate(&wide, chart);
+        }
+        let grid = app.state.result().unwrap().grid().unwrap();
+        assert_eq!(grid.headers(), raw.headers);
+        assert_eq!(grid.row_count(), raw.rows.len());
+        for (index, row) in raw.rows.iter().enumerate() {
+            for (column, value) in row.iter().enumerate() {
+                assert_eq!(grid.cell(index, column), value);
+            }
+        }
+
+        ctrl(&mut app, 'l');
+        draw_sized(&mut app, 160, 48);
+        click(&mut app, cell);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.overlay(), Overlay::None);
+        assert!(!app.view.chart_available);
+        assert!(app.state.result().is_none());
+        assert_eq!(app.action_queue_snapshot().monitoring_bytes, 0);
+        assert_eq!(app.state.execution, execution);
+        assert!(app.running_task.is_none() && app.command_tasks.is_empty());
+    }
+}
+
+#[test]
 fn queue_selection_survives_scrolling_zoom_resize_and_row_details() {
     let progress = CommandResultViewModel::consumer_progress(
         "Consumer Progress",

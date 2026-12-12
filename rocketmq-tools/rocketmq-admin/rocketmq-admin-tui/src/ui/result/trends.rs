@@ -16,7 +16,11 @@
 
 mod plot;
 
+use std::sync::Arc;
+use std::sync::Weak;
+
 use ratatui::buffer::Buffer;
+use ratatui::buffer::Cell;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::Frame;
@@ -31,6 +35,7 @@ use crate::text::truncate;
 use crate::ui::effects;
 use crate::ui::theme;
 use crate::ui::widgets;
+use crate::ui::ColorDepth;
 use crate::ui::Ctx;
 use crate::ui::HitTarget;
 use crate::ui::ViewCache;
@@ -77,7 +82,74 @@ impl Layout {
     }
 }
 
-pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: Layout, history: &History, view: &mut ViewCache) {
+/// One immutable snapshot, one plot, and only the sparklines in the viewport.
+/// A weak identity distinguishes replacements even at the same round and size
+/// without retaining the previous execution's sample window.
+#[derive(Debug, Default)]
+pub(in crate::ui) struct Cache {
+    source: Weak<History>,
+    depth: ColorDepth,
+    chart: Option<(usize, Buffer)>,
+    rows: Rect,
+    top: usize,
+    sparks: Vec<plot::Spark>,
+}
+
+impl Cache {
+    fn bind(&mut self, history: &Arc<History>, depth: ColorDepth) {
+        let source = Arc::downgrade(history);
+        if !self.source.ptr_eq(&source) || self.depth != depth {
+            *self = Self {
+                source,
+                depth,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn paint_chart(&mut self, buffer: &mut Buffer, inner: Rect, history: &History, index: usize) {
+        if self
+            .chart
+            .as_ref()
+            .is_some_and(|(selected, layer)| *selected != index || layer.area != inner)
+        {
+            self.chart = None;
+        }
+        let (_, layer) = self.chart.get_or_insert_with(|| {
+            let mut base = Cell::EMPTY;
+            base.set_fg(theme::TEXT).set_bg(theme::BACKGROUND);
+            let mut layer = Buffer::filled(inner, base);
+            let metrics_width = (inner.width / 5).clamp(24, 36);
+            let metrics = Rect {
+                x: inner.right() - metrics_width,
+                width: metrics_width,
+                ..inner
+            };
+            let plot = Rect {
+                width: inner.width - metrics_width,
+                ..inner
+            };
+            plot::paint(&mut layer, plot, &history.samples(index));
+            stats(&mut layer, metrics, &history.series()[index]);
+            (index, layer)
+        });
+        for (y, cells) in (inner.y..inner.bottom()).zip(layer.content.chunks_exact(usize::from(inner.width))) {
+            effects::row_mut(buffer, inner.x, y, inner.width).clone_from_slice(cells);
+        }
+    }
+
+    fn prepare_sparks(&mut self, history: &History, rows: Rect, top: usize, width: u16) {
+        if self.rows == rows && self.top == top {
+            return;
+        }
+        self.rows = rows;
+        self.top = top;
+        let end = history.series().len().min(top + usize::from(rows.height));
+        self.sparks = (top..end).map(|i| plot::spark(width, &history.samples(i))).collect();
+    }
+}
+
+pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: Layout, history: &Arc<History>, view: &mut ViewCache) {
     let state = ctx.state;
     let index = state.trend.selected;
     let selected = &history.series()[index];
@@ -112,19 +184,9 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: Layout, history: &
     }
     let buffer = frame.buffer_mut();
     progress(buffer, layout.banner, history, state.result_zoom);
-    let inner = widgets::inset(layout.chart);
-    let metrics_width = (inner.width / 5).clamp(24, 36);
-    let metrics = Rect {
-        x: inner.right() - metrics_width,
-        width: metrics_width,
-        ..inner
-    };
-    let plot = Rect {
-        width: inner.width - metrics_width,
-        ..inner
-    };
-    plot::paint(buffer, plot, &history.samples(index));
-    stats(buffer, metrics, selected);
+    view.trends.bind(history, view.color_depth);
+    view.trends
+        .paint_chart(buffer, widgets::inset(layout.chart), history, index);
     list(buffer, ctx, layout, history, view);
 }
 
@@ -250,6 +312,7 @@ fn list(buffer: &mut Buffer, ctx: &Ctx<'_>, layout: Layout, history: &History, v
     let group = (room / 3).min(38);
     let topic = (room / 3).min(42);
     let widths = [group, topic, room - group - topic, numeric[0], numeric[1], numeric[2]];
+    view.trends.prepare_sparks(history, rows, top, widths[2]);
     let header = layout.groups.y + 1;
     let single = if width >= 94 { "Max / queue" } else { "Max / Q" };
     let mut x = rows.x + 2;
@@ -315,15 +378,9 @@ fn list(buffer: &mut Buffer, ctx: &Ctx<'_>, layout: Layout, history: &History, v
         let mut x = row.x + 2;
         for (i, label) in labels.iter().enumerate() {
             if i == 2 {
-                plot::spark(
-                    buffer,
-                    Rect {
-                        x,
-                        width: widths[i],
-                        ..row
-                    },
-                    &history.samples(index),
-                );
+                for &(offset, glyph, color) in &view.trends.sparks[index - top] {
+                    buffer[(x + offset, row.y)].set_char(glyph).set_fg(color);
+                }
             } else {
                 put_cell(buffer, x, row.y, label, widths[i], i >= 3, style);
             }
@@ -340,4 +397,102 @@ fn list(buffer: &mut Buffer, ctx: &Ctx<'_>, layout: Layout, history: &History, v
         top,
         theme::CYAN,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Position;
+    use ratatui::Terminal;
+    use rocketmq_admin_core::client_adapter::services::consumer::MonitoringEvent;
+
+    use super::*;
+    use crate::state::AppState;
+    use crate::state::CommandExecutionState;
+    use crate::state::FocusArea;
+    use crate::test_support;
+
+    fn snapshot(total: i64) -> Arc<History> {
+        let mut result = test_support::monitoring();
+        result.events[4] = MonitoringEvent::UndoneMsgs {
+            round: 2,
+            consumer_group: "order-service".into(),
+            topic: "OrderCreated".into(),
+            undone_msgs_total: total,
+            undone_msgs_single_mq: 5,
+            undone_msgs_delay_time_millis: None,
+        };
+        for i in 0..20 {
+            result.events.insert(
+                5,
+                MonitoringEvent::UndoneMsgs {
+                    round: 2,
+                    consumer_group: format!("group-{i}"),
+                    topic: "events".into(),
+                    undone_msgs_total: i,
+                    undone_msgs_single_mq: i,
+                    undone_msgs_delay_time_millis: None,
+                },
+            );
+        }
+        Arc::new(History::from_result(test_support::monitoring_options(), &result))
+    }
+
+    fn draw(state: &mut AppState, view: &mut ViewCache, width: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        terminal.draw(|frame| crate::ui::render(frame, state, view)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn trend_cache_tracks_snapshot_selection_viewport_and_palette() {
+        let mut state = AppState::new(None);
+        state.toggle_motion();
+        state.execution = CommandExecutionState::Succeeded {
+            command_id: crate::monitoring::COMMAND.into(),
+            execution_id: 1,
+        };
+        state.monitoring = Some(snapshot(1248));
+        let mut view = ViewCache::default();
+        let initial = draw(&mut state, &mut view, 160);
+        assert_eq!(initial, draw(&mut state, &mut view, 160));
+        assert_eq!(view.trends.sparks.len(), view.result_rows);
+        assert!(view.trends.sparks.len() < 21);
+        let old = view.trends.source.clone();
+        let (x, y) = test_support::find(&initial, "group-19").unwrap();
+        state.set_focus(FocusArea::Result);
+        view.set_hover(Some(Position::new(x, y)));
+        let hovered = draw(&mut state, &mut view, 160);
+        assert_eq!(hovered[(x, y)].bg, theme::SURFACE_RAISED);
+        assert_eq!(
+            view.target_at(x, y),
+            Some(HitTarget::TrendRow {
+                execution_id: 1,
+                row: 1
+            })
+        );
+        state.monitoring = Some(snapshot(5789));
+        assert!(old.upgrade().is_none(), "the cache must not pin a previous snapshot");
+        let replacement = draw(&mut state, &mut view, 160);
+        assert!(test_support::screen(&replacement).contains("5,789"));
+        assert!(!test_support::screen(&replacement).contains("1,248"));
+        view.set_hover(None);
+        state.move_trend(1);
+        let selected = draw(&mut state, &mut view, 160);
+        assert_eq!(selected[(x, y)].bg, theme::SELECTION);
+        assert_eq!(view.trends.chart.as_ref().unwrap().0, 1);
+        state.move_trend(19);
+        draw(&mut state, &mut view, 160);
+        assert_eq!(view.trends.top, state.trend.top);
+        assert!(view.trends.top > 0);
+        for (width, depth) in [(140, ColorDepth::TrueColor), (140, ColorDepth::Indexed)] {
+            view.color_depth = depth;
+            let current = draw(&mut state, &mut view, width);
+            assert_eq!(view.trends.depth, depth);
+            assert_eq!(current, draw(&mut state, &mut ViewCache::new(depth), width));
+        }
+        state.trend.table_only = true;
+        draw(&mut state, &mut view, 160);
+        assert!(view.trends.chart.is_none() && view.trends.sparks.is_empty());
+    }
 }

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::sync::Arc;
 
 use clap::CommandFactory;
@@ -30,6 +31,10 @@ use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
 use crate::commands::Commands;
+use crate::commands::Dispatch;
+
+mod powershell;
+mod process;
 
 const ACL_ACCESS_KEY_ENV: &str = "ROCKETMQ_ACL_ACCESS_KEY";
 const ACL_SECRET_KEY_ENV: &str = "ROCKETMQ_ACL_SECRET_KEY";
@@ -45,7 +50,7 @@ pub struct RocketMQCli {
     #[arg(
         long = "generate-completion",
         value_name = "SHELL",
-        help = "Generate shell completion script (bash, zsh, fish)"
+        help = "Generate shell completion script (bash, zsh, fish, powershell)"
     )]
     completion: Option<String>,
 
@@ -72,49 +77,76 @@ impl RocketMQCli {
         }
     }
 
-    pub async fn handle(&self, client_runtime: Arc<ClientRuntime>) -> i32 {
+    fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
         if let Some(shell) = &self.completion {
-            let mut cmd = RocketMQCli::command();
-            let bin_name = "rocketmq-admin-cli";
-
-            match shell.to_lowercase().as_str() {
-                "bash" => {
-                    generate(Bash, &mut cmd, bin_name, &mut std::io::stdout());
-                }
-                "zsh" => {
-                    generate(Zsh, &mut cmd, bin_name, &mut std::io::stdout());
-                }
-                "fish" => {
-                    generate(Fish, &mut cmd, bin_name, &mut std::io::stdout());
-                }
-                _ => {
-                    return render_cli_error(
-                        &crate::errors::argument_invalid(format!(
-                            "unsupported shell '{shell}', supported shells: bash, zsh, fish"
-                        )),
-                        self.verbosity(),
-                    );
-                }
-            }
-            return 0;
+            generate_completion(shell)?;
+            return Ok(Dispatch::Complete);
         }
+        self.commands
+            .as_ref()
+            .ok_or_else(|| crate::errors::argument_invalid("missing command"))?
+            .dispatch()
+    }
 
-        if let Some(ref commands) = self.commands {
-            let credentials = match credentials_from_environment() {
-                Ok(credentials) => credentials,
-                Err(error) => return render_cli_error(&error, self.verbosity()),
-            };
-            if let Err(e) = commands.execute(credentials, client_runtime).await {
-                return render_cli_error(&e, self.verbosity());
-            }
-            0
-        } else {
-            render_cli_error(
-                &crate::errors::argument_invalid("command must be specified; use --help for usage information"),
-                self.verbosity(),
-            )
+    /// Runs a parsed invocation using a caller-owned client runtime.
+    pub async fn handle(&self, client_runtime: Arc<ClientRuntime>) -> i32 {
+        let result = match self.dispatch() {
+            Err(error) => Err(error),
+            Ok(Dispatch::Complete) => Ok(()),
+            Ok(Dispatch::Blocking(job)) => crate::commands::run_blocking(&client_runtime, job).await,
+            Ok(Dispatch::File(file)) => file.await,
+            Ok(Dispatch::Remote(commands)) => execute_remote(commands, client_runtime).await,
+        };
+        self.exit_code(result)
+    }
+
+    fn exit_code(&self, result: CanonicalResult<()>) -> i32 {
+        match result {
+            Ok(()) => 0,
+            Err(error) => render_cli_error(&error, self.verbosity()),
         }
     }
+}
+
+fn generate_completion(shell: &str) -> CanonicalResult<()> {
+    let mut cmd = RocketMQCli::command();
+    let bin_name = "rocketmq-admin-cli";
+    // Several clap_complete generators panic on writer errors. Render the
+    // static command tree in memory and send it through our fallible boundary.
+    let mut script = Vec::new();
+    match shell.to_ascii_lowercase().as_str() {
+        "bash" => {
+            generate(Bash, &mut cmd, bin_name, &mut script);
+            // clap_complete 4.6.12 encodes '-' as '__' in state transitions
+            // but as '__subcmd__' in the binary prefix of nested case labels.
+            // Keep the separator encoding within commands like release-checkpoint.
+            script = String::from_utf8(script)
+                .map_err(|error| crate::errors::serialization_failed_by("bash", error))?
+                .replace(
+                    "rocketmq__subcmd__admin__subcmd__cli__subcmd__",
+                    "rocketmq__admin__cli__subcmd__",
+                )
+                .into_bytes();
+        }
+        "zsh" => generate(Zsh, &mut cmd, bin_name, &mut script),
+        "fish" => generate(Fish, &mut cmd, bin_name, &mut script),
+        "powershell" => powershell::generate(&mut cmd, &mut script)
+            .map_err(|error| crate::errors::io_failed_by("generate_powershell_completion", error))?,
+        _ => return Err(crate::errors::argument_invalid("unsupported completion shell")),
+    }
+    write_local_output(&script)
+}
+
+pub(crate) fn write_local_output(bytes: &[u8]) -> CanonicalResult<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(bytes)
+        .and_then(|()| stdout.flush())
+        .map_err(|error| crate::errors::io_failed_by("write_admin_cli_output", error))
+}
+
+async fn execute_remote(commands: &Commands, runtime: Arc<ClientRuntime>) -> CanonicalResult<()> {
+    commands.execute(credentials_from_environment()?, runtime).await
 }
 
 fn credentials_from_environment() -> CanonicalResult<Option<AdminCredentials>> {
@@ -285,6 +317,32 @@ mod tests {
         assert!(after.expect("verbose after subcommand").verbose);
     }
 
+    #[test]
+    fn synchronous_local_paths_finish_before_runtime_validation() {
+        for args in [
+            &["find", "lag"][..],
+            &["explain", "message", "queryMsgByUniqueKey", "--flags=-g,-d"],
+            &["message", "dumpCompactionLog"],
+            &["message", "decodeMessageId", "-i", "7F0000010000D8260BF075769D36C348"],
+            &["broker", "cleanExpiredCQ", "--dryRun", "-b", "broker.invalid:10911"],
+        ] {
+            let cli = RocketMQCli::try_parse_from(std::iter::once("cli").chain(args.iter().copied())).unwrap();
+            let invalid = rocketmq_runtime::RuntimeConfig {
+                worker_threads: 0,
+                ..Default::default()
+            };
+            assert_eq!(cli.run(invalid).unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn embedded_handle_runs_local_file_work_on_the_owned_blocking_lane() {
+        let cli = RocketMQCli::try_parse_from(["cli", "message", "dumpCompactionLog"]).unwrap();
+        let runtime = crate::commands::test_client_runtime();
+        assert_eq!(cli.handle(runtime.clone()).await, 0);
+        assert!(runtime.shutdown().await.is_healthy());
+    }
+
     #[tokio::test]
     async fn handle_returns_usage_exit_for_missing_command() {
         let cli = RocketMQCli::try_parse_from(["rocketmq-admin-cli"]).unwrap();
@@ -297,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn handle_returns_usage_exit_for_unsupported_completion_shell() {
-        let cli = RocketMQCli::try_parse_from(["rocketmq-admin-cli", "--generate-completion", "powershell"]).unwrap();
+        let cli = RocketMQCli::try_parse_from(["rocketmq-admin-cli", "--generate-completion", "tcsh"]).unwrap();
 
         assert_eq!(
             cli.handle(crate::commands::test_client_runtime()).await,

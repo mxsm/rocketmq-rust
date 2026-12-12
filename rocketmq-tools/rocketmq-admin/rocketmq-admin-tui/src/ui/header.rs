@@ -35,7 +35,7 @@ use crate::state::InputTarget;
 use crate::text::display_width;
 use crate::text::truncate;
 
-const BRAND: &str = "RocketMQ";
+const BRAND: &str = "Rocketmq-rust";
 const NAMESRV_LABEL: &str = "NameServer";
 /// Below this width, the status moves onto the activity rule.
 const WIDE_HEADER: u16 = 80;
@@ -128,7 +128,7 @@ fn paint_brand(buffer: &mut Buffer, ctx: &Ctx<'_>, bar: Rect, wide: bool) -> u16
             limit.saturating_sub(x),
         );
     }
-    widgets::put(buffer, x, bar.y, " Admin", theme::muted(), limit.saturating_sub(x))
+    x
 }
 
 /// Draws the NameServer field and returns its right edge and the text cursor, if it has focus.
@@ -246,7 +246,7 @@ fn status_line(ctx: &Ctx<'_>, width: usize) -> Line<'static> {
     let (glyph, color, timed) = match &state.execution {
         CommandExecutionState::Idle => (theme::GLYPH_RING, theme::SUCCESS, false),
         CommandExecutionState::Confirming { .. } => (theme::GLYPH_ATTENTION, theme::WARNING, false),
-        CommandExecutionState::Running { .. } => (theme::spinner(ctx.tick), theme::CYAN, true),
+        CommandExecutionState::Running { .. } => (ctx.running_marker(), theme::CYAN, true),
         CommandExecutionState::Succeeded { .. } => (theme::GLYPH_OK, theme::SUCCESS, true),
         CommandExecutionState::Failed { .. } => (theme::GLYPH_FAIL, theme::DANGER, true),
         CommandExecutionState::Cancelled { .. } => (theme::GLYPH_STOP, theme::WARNING, false),

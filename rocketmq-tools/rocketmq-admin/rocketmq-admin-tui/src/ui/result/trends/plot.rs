@@ -17,6 +17,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 
 use super::number;
 use crate::monitoring::Samples;
@@ -241,12 +242,16 @@ pub(super) fn paint(buffer: &mut Buffer, outer: Rect, samples: &Samples) {
     }
 }
 
-/// One strip per visible series. Downsampling keeps bucket maxima, but a
-/// missing round leaves a break rather than a bar connecting two runs.
-pub(super) fn spark(buffer: &mut Buffer, row: Rect, samples: &Samples) {
+/// Only cache the foreground. The row background follows focus and hover.
+pub(super) type Spark = Vec<(u16, char, Color)>;
+
+/// Downsampling keeps bucket maxima, but a missing round leaves a break
+/// rather than a bar connecting two runs.
+pub(super) fn spark(width: u16, samples: &Samples) -> Spark {
     const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let values = samples.values();
-    let width = usize::from(row.width).min(values.len());
+    let width = usize::from(width).min(values.len());
+    let mut points = Vec::with_capacity(width);
     let peak = values.iter().flatten().copied().max().unwrap_or_default().max(1);
     let single = values.iter().flatten().count() == 1;
     for i in 0..width {
@@ -261,8 +266,9 @@ pub(super) fn spark(buffer: &mut Buffer, row: Rect, samples: &Samples) {
         } else {
             BLOCKS[h]
         };
-        buffer[(row.x + i as u16, row.y)].set_char(glyph).set_fg(color);
+        points.push((i as u16, glyph, color));
     }
+    points
 }
 
 #[cfg(test)]

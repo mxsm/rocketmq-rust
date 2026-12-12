@@ -33,6 +33,8 @@ use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::Result as CanonicalResult;
 
+mod copy;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthTarget {
     BrokerAddr(CheetahString),
@@ -322,15 +324,8 @@ impl CopyUsersRequest {
         usernames: Option<String>,
     ) -> CanonicalResult<Self> {
         let usernames = usernames
-            .map(|usernames| {
-                usernames
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|username| !username.is_empty())
-                    .map(CheetahString::from)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|usernames| !usernames.is_empty());
+            .map(|names| split_required_csv("usernames", names))
+            .transpose()?;
 
         Ok(Self {
             from_broker: trim_required_cheetah("fromBroker", from_broker)?,
@@ -664,7 +659,9 @@ impl CopyAclRequest {
         to_broker: impl Into<String>,
         subjects: Option<String>,
     ) -> CanonicalResult<Self> {
-        let subjects = subjects.map(split_csv_values).filter(|subjects| !subjects.is_empty());
+        let subjects = subjects
+            .map(|names| split_required_csv("subjects", names))
+            .transpose()?;
 
         Ok(Self {
             from_broker: trim_required_cheetah("fromBroker", from_broker)?,
@@ -1012,64 +1009,7 @@ impl AuthService {
         admin: &DefaultMQAdminExt,
         request: &CopyUsersRequest,
     ) -> CanonicalResult<CopyUsersResult> {
-        let mut skipped_usernames = Vec::new();
-        let mut failures = Vec::new();
-        let user_infos = if let Some(usernames) = request.usernames() {
-            let mut user_infos = Vec::new();
-            for username in usernames {
-                match admin.get_user(request.from_broker().clone(), username.clone()).await {
-                    Ok(Some(user_info)) => user_infos.push(user_info),
-                    Ok(None) => skipped_usernames.push(username.clone()),
-                    Err(error) => failures.push(AuthOperationFailure::from_operation_error(
-                        request.from_broker().clone(),
-                        format!("get user {username}"),
-                        &error,
-                    )),
-                }
-            }
-            user_infos
-        } else {
-            admin
-                .list_users(request.from_broker().clone(), CheetahString::default())
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?
-        };
-
-        let mut copied_usernames = Vec::new();
-        for user_info in user_infos {
-            let Some(username) = user_info.username.clone() else {
-                skipped_usernames.push(CheetahString::default());
-                continue;
-            };
-
-            let copy_result = match admin.get_user(request.to_broker().clone(), username.clone()).await {
-                Ok(Some(_)) => {
-                    admin
-                        .update_user_with_user_info(request.to_broker().clone(), user_info.clone())
-                        .await
-                }
-                Ok(None) | Err(_) => {
-                    admin
-                        .create_user_with_user_info(request.to_broker().clone(), user_info.clone())
-                        .await
-                }
-            };
-
-            match copy_result {
-                Ok(()) => copied_usernames.push(username),
-                Err(error) => failures.push(AuthOperationFailure::from_operation_error(
-                    request.to_broker().clone(),
-                    format!("copy user {username}"),
-                    &error,
-                )),
-            }
-        }
-
-        Ok(CopyUsersResult {
-            copied_usernames,
-            skipped_usernames,
-            failures,
-        })
+        copy::copy_users(admin, request).await
     }
 
     pub async fn create_acl_by_request_with_credentials(
@@ -1311,67 +1251,7 @@ impl AuthService {
         admin: &DefaultMQAdminExt,
         request: &CopyAclRequest,
     ) -> CanonicalResult<CopyAclResult> {
-        let mut skipped_subjects = Vec::new();
-        let mut failures = Vec::new();
-        let acl_infos = if let Some(subjects) = request.subjects() {
-            let mut acl_infos = Vec::new();
-            for subject in subjects {
-                match admin.get_acl(request.from_broker().clone(), subject.clone()).await {
-                    Ok(acl_info) => acl_infos.push(acl_info),
-                    Err(error) => failures.push(AuthOperationFailure::from_operation_error(
-                        request.from_broker().clone(),
-                        format!("get ACL {subject}"),
-                        &error,
-                    )),
-                }
-            }
-            acl_infos
-        } else {
-            admin
-                .list_acl(
-                    request.from_broker().clone(),
-                    CheetahString::default(),
-                    CheetahString::default(),
-                )
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?
-        };
-
-        let mut copied_subjects = Vec::new();
-        for acl_info in acl_infos {
-            let Some(subject) = acl_info.subject.clone() else {
-                skipped_subjects.push(CheetahString::default());
-                continue;
-            };
-
-            let copy_result = match admin.get_acl(request.to_broker().clone(), subject.clone()).await {
-                Ok(_) => {
-                    admin
-                        .update_acl_with_acl_info(request.to_broker().clone(), acl_info.clone())
-                        .await
-                }
-                Err(_) => {
-                    admin
-                        .create_acl_with_acl_info(request.to_broker().clone(), acl_info.clone())
-                        .await
-                }
-            };
-
-            match copy_result {
-                Ok(()) => copied_subjects.push(subject),
-                Err(error) => failures.push(AuthOperationFailure::from_operation_error(
-                    request.to_broker().clone(),
-                    format!("copy ACL {subject}"),
-                    &error,
-                )),
-            }
-        }
-
-        Ok(CopyAclResult {
-            copied_subjects,
-            skipped_subjects,
-            failures,
-        })
+        copy::copy_acl(admin, request).await
     }
 }
 

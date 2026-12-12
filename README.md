@@ -279,8 +279,10 @@ The root Cargo workspace contains 29 crates. Publishable members use the shared 
 | [rocketmq-dashboard-storage](./rocketmq-dashboard/rocketmq-dashboard-storage) | Native dashboard persistence with file storage and optional SQLite, MySQL and PostgreSQL drivers. |
 
 <p align="center">
-  <img src="resources/rocketmq-admin-tui.png" alt="rocketmq-admin-tui showing consumer progress" width="85%"/>
+  <img src="resources/rocketmq-admin-tui.png" alt="Queue lag in rocketmq-admin-tui at 160×48, with broker-b queue 2 selected in the chart and table" width="85%"/>
 </p>
+
+The [TUI guide](./rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/README.md#result-views) shows how to reproduce queue lag, the broker map and monitoring trends at 160×48 and 80×24.
 
 ### Standalone Projects
 
