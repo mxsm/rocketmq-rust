@@ -39,9 +39,32 @@ impl TraceDataEncoder {
     ///
     /// Parses a trace data string containing one or more encoded trace records separated
     /// by field separators. The result vector is pre-allocated based on separator count
-    /// to minimize allocations. Invalid or malformed records are silently skipped.
+    /// to minimize allocations.
+    ///
+    /// Empty records and unknown trace tags are skipped. A `Pub` record is
+    /// skipped if its timestamp, body length, or cost cannot be parsed. An
+    /// invalid or unknown message-type ordinal leaves the bean's `msg_type`
+    /// unset and the publish record is returned if its required fields are valid.
     ///
     /// Returns an empty vector if the input string is empty.
+    ///
+    /// # Examples
+    ///
+    /// A `Pub` record with an unknown message-type ordinal is still decoded,
+    /// while a `Pub` record with an unparseable timestamp is skipped:
+    ///
+    /// ```
+    /// use rocketmq_client_rust::TraceDataEncoder;
+    ///
+    /// let mut fields = ["Pub", "1", "region", "group", "topic", "id", "tag", "key", "host", "42", "3", "999"];
+    /// let decoded = TraceDataEncoder::decoder_from_trace_data_string(&fields.join("\u{1}"));
+    /// assert_eq!(decoded.len(), 1);
+    /// let beans = decoded[0].trace_beans.as_ref().unwrap();
+    /// assert!(beans[0].msg_type.is_none());
+    ///
+    /// fields[1] = "bad-timestamp";
+    /// assert!(TraceDataEncoder::decoder_from_trace_data_string(&fields.join("\u{1}")).is_empty());
+    /// ```
     pub fn decoder_from_trace_data_string(trace_data: &str) -> Vec<TraceContext> {
         // Early return for empty input
         if trace_data.is_empty() {
