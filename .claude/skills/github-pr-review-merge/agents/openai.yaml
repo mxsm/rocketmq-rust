@@ -1,4 +1,4 @@
 interface:
   display_name: "Review and Merge a GitHub PR"
   short_description: "Review PRs, request changes, and squash-merge when eligible"
-  default_prompt: "Use $github-pr-review-merge to select among competing PRs first, then review the retained PR against its linked issue and the repository rules, and request changes or merge under the CI policy."
+  default_prompt: "Use $github-pr-review-merge to review the requested PRs and report findings. Publish feedback or merge only within the user's explicit authorization."
