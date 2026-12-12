@@ -585,7 +585,7 @@ impl MappedFileMetrics {
     /// A multi-line string with human-readable metrics
     pub fn summary(&self) -> String {
         format!(
-            "MappedFile Metrics:\nWrites: {} ({:.2} writes/sec, {:.2} MB/s)\nReads: {} ({:.1}% zero-copy), \
+            "MappedFile Metrics:\nWrites: {} ({:.2} writes/sec, {:.2} MiB/s)\nReads: {} ({:.1}% zero-copy), \
              selection copy/compare: {}/{} bytes\nFlushes: \
              {} (avg: {:?})\nCache Hit Rate: {:.1}%\nAvg Write Size: {:.1} bytes\nWarm: {} ops, {} bytes, total {} \
              ms, last {} ms\nSwap: {} ops, clean: {} ops\nPhysical owners: {} mappings / {} bytes, {} files; drops: {} \
@@ -714,6 +714,16 @@ mod tests {
         metrics.record_write(3000);
 
         assert_eq!(metrics.avg_write_size(), 2000.0);
+    }
+
+    #[test]
+    fn summary_labels_write_throughput_as_mib_per_sec() {
+        let metrics = MappedFileMetrics::new();
+        metrics.record_write(1024);
+
+        let summary = metrics.summary();
+        assert!(summary.contains("MiB/s"));
+        assert!(!summary.contains("MB/s"));
     }
 
     #[test]
