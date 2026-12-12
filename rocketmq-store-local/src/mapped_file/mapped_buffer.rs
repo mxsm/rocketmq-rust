@@ -121,11 +121,11 @@ impl MappedBuffer {
         })
     }
 
-    /// Creates a child buffer over a checked range relative to this buffer.
+    /// Returns a child buffer that shares this mapping and covers `range`
+    /// relative to the start of this buffer.
     ///
-    /// # Errors
-    ///
-    /// Returns a mapped-file request error for reversed or out-of-range bounds.
+    /// Returns `None` if the range is reversed or extends beyond this buffer.
+    /// An empty range at the end is valid.
     pub fn region(&self, range: Range<usize>) -> Option<Self> {
         self.region_checked(range).ok()
     }
