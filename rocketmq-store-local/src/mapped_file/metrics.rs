@@ -482,11 +482,11 @@ impl MappedFileMetrics {
         }
     }
 
-    /// Calculates write throughput in megabytes per second.
+    /// Calculates write throughput in mebibytes per second (MiB/s).
     ///
     /// # Returns
     ///
-    /// Throughput in MB/s, or 0.0 if no time has elapsed
+    /// Throughput in MiB/s, or `0.0` if no time has elapsed. One MiB is 1,048,576 bytes.
     pub fn write_throughput_mb_per_sec(&self) -> f64 {
         self.write_throughput_bytes_per_sec() / (1024.0 * 1024.0)
     }
