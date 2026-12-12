@@ -30,7 +30,9 @@ requests, validation, RPC orchestration, and structured results stay in
 
 ## Preview
 
-![rocketmq-admin-tui preview](../../../resources/rocketmq-admin-tui.png)
+![Queue lag at 160×48 with broker-b queue 2 selected and 127 messages pending](../../../resources/rocketmq-admin-tui.png)
+
+[Reproduce the three result views and compare their narrow-screen tables](#result-views).
 
 ## Capabilities
 
@@ -84,25 +86,132 @@ cargo run -p rocketmq-admin-tui
 The TUI starts without requiring a NameServer address. Set one from the
 NameServer focus area before executing cluster-backed commands.
 
-Common keys (single letters act outside text fields, where they are typed instead):
+Single-letter shortcuts work in **Commands** and **Result**. Text fields
+accept those letters as input.
 
 | Key | Action |
 |---|---|
 | `Tab` / `Shift+Tab` | Move focus through NameServer, Search, Commands, Parameters, and Result. |
 | `/` or `Ctrl+F` | Search commands. `Ctrl+F` also works while typing in a field. |
 | `n` / `p` / `r` | Jump to the NameServer field, the parameter form, or the result. |
-| Arrows or `j` / `k` | Move through commands, fields, or result rows. `PgUp`, `PgDn`, `Home`, and `End` move further. |
+| `↑` / `↓` | Move through commands, fields or result rows. In **Commands** and **Result**, `k` / `j` also move up / down. |
+| `PgUp` / `PgDn` / `Home` / `End` | Page through commands or results, or jump to the first or last row. |
 | `Left` / `Right` | Fold command groups, switch a choice, or scroll result columns. |
 | `Space` | Switch a boolean or enum parameter. |
 | `Enter` | Open a command, run it from the form, confirm, or show a result row in full. |
-| `Ctrl+R` or `F5` | Run the selected command from anywhere. |
-| `Esc` | Cancel a running command, otherwise step back one level. At the command list a second press quits. |
-| `Ctrl+C` | Cancel a running command, or quit when none is running. |
-| `Ctrl+L` | Clear the current result. |
-| `z` / `w` | Zoom the result pane; wrap or unwrap long lines. |
+| `Ctrl+R` or `F5` | Run the selected command from any pane. |
+| `Esc` | Close an overlay first, then cancel a running command or step back. Press twice in the unfiltered command list to quit. |
+| `Ctrl+C` | Dismiss an overlay first. Otherwise cancel a running command or quit when idle. |
+| `Ctrl+L` | Clear the display. Active monitoring continues until completion or cancellation. |
+| `v` | In **Result**, toggle a supported chart and its original table after a successful run, when the chart fits. |
+| `z` / `w` | Zoom or restore **Result** with `z`. Toggle line wrapping with `w`. |
 | `F1` or `?` | Toggle help. |
 | `F2` / `F3` | Switch mouse capture or animations on and off. |
 | `q` or `Ctrl+Q` | Quit. |
+
+## Result views
+
+The screenshots show a test cluster with one NameServer and three brokers,
+captured in Windows ConPTY with xterm.js, Consolas 18 px, true color and
+`ROCKETMQ_TUI_GRAPHICS=text`. Motion was off (`F3`). Use your own NameServer
+address and a group with recorded offsets in place of `order-service`.
+
+1. Enter the address in **NameServer** and press `Enter`. Press `Ctrl+F`,
+   search for a command ID below and press `Enter` to return to **Commands**.
+2. Select the command and press `Enter` to open **Parameters**. Use `↑` and
+   `↓` to move between fields and `Space` to toggle a switch. Leave unlisted
+   fields at their defaults.
+3. Press `Ctrl+R` or `F5` to run, then `Tab` from the form to focus **Result**.
+   Select a row with `↑`, `↓` or a click. Press `Enter` for details.
+
+| Command | Screenshot parameters | 160×48 | 80×24 |
+|---|---|---|---|
+| `consumer.progress` | **Consumer Group** `order-service`, **Show Client IP** `false`, **Topic** and **Cluster** blank | [Queue bars](../../../resources/rocketmq-admin-tui.png) | [Queue table](../../../resources/admin-tui/queue-narrow.png) |
+| `cluster.list` | **More Stats** `false`, **Cluster** blank | [Broker map](../../../resources/admin-tui/broker-wide.png) | [Instance table](../../../resources/admin-tui/broker-narrow.png) |
+| `consumer.start_monitoring` | **Rounds** `3`, **Round Interval** `970` ms, **Max Events** `128`, **Undone Msgs** and **Running Info** `true` | [Lag history](../../../resources/admin-tui/trends-wide.png) | [Event table](../../../resources/admin-tui/trends-narrow.png) |
+
+### Queue lag
+
+If the query returns queue rows for a consumer group, the chart shows the
+selected topic's queues by broker. Click a bar to select its original row.
+Bar height uses `max(Diff, 0)` and the peak marker covers the visible queues.
+The table keeps signed **Diff**, **Inflight** and both offsets. In the
+example, 18 of 24 rows belong to `OrderCreated`. On `broker-b`, queue `Q02`
+has a lag of `128 − 1 = 127`.
+Clear **Consumer Group** and rerun for the all-groups summary table.
+
+### Broker map
+
+Turn off **More Stats** to map the returned instances by cluster, broker
+and instance ID. Click an ID or TPS meter to highlight the address.
+Both meters scale to the largest inbound or outbound
+rate in the result. An empty meter means zero and `—` means unavailable.
+Press `Enter` for all eight fields, including the full TPS annotations.
+The lines show membership only. Missing runtime data can yield `Active=false`
+or zero TPS, so these values alone cannot establish broker health or replica
+synchronization. Enable **More Stats** and rerun for the daily summary table.
+
+### Live consumer lag
+
+Monitoring discovers groups through `%RETRY%` topics. With **Undone Msgs**
+enabled, **Result** shows a trend when the snapshot contains lag samples and
+the chart fits. During a run, the monitor publishes a snapshot at the end of
+each round or when it reaches the event limit.
+
+Select a group and topic to see its history. The default setting of `1` round
+gives a single point. The horizontal axis counts rounds. **Round Interval**
+is the delay between rounds (default `60000` ms). Missing samples break the
+line and only adjacent measurements yield a change. A missing value (`—`)
+is distinct from a measured zero.
+
+**Running Info** adds client counts and subscription status. In the screenshot
+`order-service` had no online clients. Its running-info query returned `error`
+even though all three rounds recorded 963 pending messages for `OrderCreated`.
+After completion press `v` and open the error row with `Enter`. The event table
+and trend keep separate cursors.
+
+Three independent limits affect what you see.
+
+- **Max Events** defaults to `128` across all rounds, including round boundaries
+  and errors. When full, Core can continue running without sending more events.
+  Live progress counts only confirmed round ends. The final result shows the
+  actual number of completed rounds and says `truncated` only if Core omitted
+  events. Increase the limit or reduce **Rounds** and rerun for more complete data.
+- **Trend history** tracks the first 64 group and topic pairs over the latest
+  60 rounds. The peak covers this window. The event table still contains all
+  events retained by Core. A new run starts with an empty history.
+- **Text progress** can skip lines when the 128-entry UI queue fills. The latest
+  snapshot and final event table arrive separately. After `Ctrl+L` during a run,
+  the next snapshot refreshes the display.
+
+### Table fallback checklist
+
+1. If a chart is hard to read, press `v` in **Result** after success. Press
+   it again to restore the chart. Neither `v` nor `z` reruns the query.
+2. If `v` is missing, check the form and returned rows. Without lag samples
+   (including when **Undone Msgs** is off), monitoring shows text progress
+   followed by the event table.
+3. Check the terminal size. Below 48 columns or 12 rows the TUI asks you
+   to resize. At 48–95 columns it shows one pane at a time. Charts require
+   a split layout (96 columns or more) or zoom, with at least 74×16 cells
+   in **Result** including borders. At 80×24 press `z` to make room for
+   the chart and `v` to compare it with the table. Press `z` again to restore
+   the layout. Enlarge the terminal if the chart still cannot fit.
+
+### Broker icons
+
+The TUI embeds both server icons. Set these environment variables before launch.
+
+| Variable | Effect |
+|---|---|
+| `ROCKETMQ_TUI_GRAPHICS` | `auto` (default) uses environment hints for Windows Terminal or a Sixel-specific `TERM` value. Use `sixel` to request images on a compatible terminal, or `text` to use character icons. |
+| `ROCKETMQ_TUI_CELL_PIXELS` | Optional pixel width and height of a terminal cell, e.g. `10x20`. Set this only if the images do not fit their cells. |
+
+On Windows, automatic selection assumes a direct Windows Terminal session
+with Sixel support when both `WT_SESSION` and `WT_PROFILE_ID` are set and no
+older version is reported. Use `text` on versions before 1.22 or if images
+are missing. Other platforms need a measurable cell size or a pixel override
+to render images. A nonempty `NO_COLOR` disables inline images.
 
 ## Command Coverage
 
@@ -133,10 +242,11 @@ tests. Current coverage:
 
 `RocketmqTuiApp` owns the event loop on the main thread. It ticks 30 times a
 second, reads crossterm events, applies internal actions, and draws the current
-`AppState`. A frame is drawn only when it is due: on every tick during a
-transition, on every other tick while only ambient effects or a running command
-are on screen, and not at all on an idle screen, which therefore writes nothing
-to the terminal.
+`AppState`. With motion enabled, transitions can draw on every tick. Ambient
+effects draw on alternate ticks. Press `F3` to end transitions immediately and
+stop animated indicators. Command progress, elapsed time and selection changes
+remain visible. Once the UI settles and no command is running, the event loop
+stops drawing and writes nothing to the terminal.
 
 Command execution is separated from UI handling:
 
@@ -152,6 +262,11 @@ Command execution is separated from UI handling:
 7. `CommandResultViewModel` converts structured results into TUI-friendly
    tables, JSON, text, key/value rows, or summaries.
 8. Late results from cancelled tasks are ignored by execution ID.
+
+For [live consumer lag](#live-consumer-lag), the command task aggregates typed
+events before queuing text progress. Only `EndRound` confirms a live round.
+On success the TUI rebuilds the trend from the retained events. Cancellation
+discards the temporary history. Message pulls continue to use text progress.
 
 Runtime threads are created with a 16 MiB stack. The admin, client, and transport
 call graph that a command awaits needs about 1.3 MiB in an unoptimized Windows
@@ -225,6 +340,26 @@ For relevant Rust changes, select package-scoped checks from the repository root
 cargo fmt -p rocketmq-admin-tui -- --check
 cargo clippy -p rocketmq-admin-tui --no-deps -- -D warnings
 ```
+
+To measure rendering locally, run the following test on an idle machine.
+It uses a 160×48 in-memory terminal and synthetic results with 48 and 10,000
+rows. Compare repeated runs on the same machine with the same build profile.
+The measurements exclude terminal I/O and require no cluster.
+
+```bash
+cargo test -p rocketmq-admin-tui --bin rocketmq-admin-tui measure_pulse_rendering -- --ignored --nocapture --test-threads=1
+```
+
+### Rollback checklist for maintainers
+
+1. For a single chart regression, revert that command's chart rendering while
+   preserving its original table conversion and execution path.
+2. If monitoring disrupts cancellation or shutdown, disable the trend view
+   first. Then remove snapshot reads and aggregation, restoring text progress
+   and the final event table.
+3. Revert shared changes in reverse dependency order. Rerun the package tests
+   above, including command lifecycle and `no_cli_dependency`. No storage
+   migration is needed.
 
 ## Related Crates
 

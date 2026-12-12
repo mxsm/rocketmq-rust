@@ -17,9 +17,16 @@
 //! A result is measured once when it arrives: column widths, numeric columns, and
 //! line breaks are cached so a frame only touches the rows that are on screen.
 
+mod broker_map;
+mod queue_lag;
+
+pub(crate) use broker_map::BrokerMap;
+pub(crate) use queue_lag::QueueSnapshot;
+
 use crate::text::display_width;
 use crate::text::wrap;
 use crate::view_model::CommandResultViewModel;
+use crate::view_model::TableMetrics;
 
 const MIN_COLUMN_WIDTH: usize = 3;
 const MAX_COLUMN_WIDTH: usize = 48;
@@ -70,6 +77,43 @@ pub struct ColumnWindow {
     pub hidden_right: bool,
 }
 
+/// A chart is bound to the execution that returned its rows, independent of the active form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Chart {
+    pub(crate) execution_id: u64,
+    pub(crate) table_only: bool,
+    pub(crate) data: ChartData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChartData {
+    Queues(QueueSnapshot),
+    Brokers(BrokerMap),
+}
+
+impl Chart {
+    fn prepare(metrics: Option<TableMetrics>, execution: Option<(&str, u64)>, grid: &Grid) -> Option<Box<Self>> {
+        let count = grid.row_count();
+        let (command, execution_id) = execution.filter(|_| count != 0)?;
+        let data = match (metrics?, command) {
+            (TableMetrics::Queues(metrics), "consumer.progress") if metrics.matches_rows(count) => {
+                ChartData::Queues(QueueSnapshot::new(*metrics))
+            }
+            (TableMetrics::Brokers(rows), "cluster.list")
+                if grid.headers.len() == 8 && grid.rows.iter().all(|row| row.len() == 8) =>
+            {
+                ChartData::Brokers(BrokerMap::new(rows, count)?)
+            }
+            _ => return None,
+        };
+        Some(Box::new(Self {
+            execution_id,
+            table_only: false,
+            data,
+        }))
+    }
+}
+
 /// Tabular result with cached column measurements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grid {
@@ -77,6 +121,7 @@ pub struct Grid {
     rows: Vec<Vec<String>>,
     widths: Vec<u16>,
     numeric: Vec<bool>,
+    pub(crate) chart: Option<Box<Chart>>,
 }
 
 impl Grid {
@@ -97,6 +142,7 @@ impl Grid {
         Self {
             headers,
             rows,
+            chart: None,
             widths: widths
                 .into_iter()
                 .map(|width| width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH) as u16)
@@ -240,12 +286,14 @@ pub struct ResultView {
 }
 
 impl ResultView {
-    pub fn new(model: CommandResultViewModel, tone: ResultTone) -> Self {
+    pub fn new(model: CommandResultViewModel, tone: ResultTone, execution: Option<(&str, u64)>) -> Self {
         let title = model.title().to_string();
         let mut wrap = true;
         let body = match model {
             CommandResultViewModel::Table(table) if !table.headers.is_empty() => {
-                ResultBody::Grid(Grid::new(table.headers, table.rows))
+                let mut grid = Grid::new(table.headers, table.rows);
+                grid.chart = Chart::prepare(table.metrics, execution, &grid);
+                ResultBody::Grid(grid)
             }
             CommandResultViewModel::Table(table) => ResultBody::Lines(
                 table
@@ -327,6 +375,21 @@ impl ResultView {
             ResultBody::Grid(grid) => Some(grid),
             ResultBody::Lines(_) => None,
         }
+    }
+
+    pub(crate) fn chart(&self) -> Option<&Chart> {
+        self.grid()?.chart.as_deref()
+    }
+
+    /// The view preference belongs to this result, independent of the selected command.
+    pub(crate) fn toggle_chart(&mut self) -> bool {
+        if let ResultBody::Grid(grid) = &mut self.body {
+            if let Some(snapshot) = &mut grid.chart {
+                snapshot.table_only = !snapshot.table_only;
+                return true;
+            }
+        }
+        false
     }
 
     pub fn top(&self) -> usize {
@@ -471,6 +534,21 @@ impl ResultView {
     }
 
     /// Scrolls grid columns, or pans an unwrapped line document, by `delta` steps.
+    pub fn move_visible_columns(&mut self, delta: isize, chart_available: bool) {
+        if let ResultBody::Grid(grid) = &mut self.body {
+            if let Some(Chart {
+                data: ChartData::Brokers(map),
+                table_only: false,
+                ..
+            }) = grid.chart.as_deref_mut().filter(|_| chart_available)
+            {
+                map.move_columns(delta);
+                return;
+            }
+        }
+        self.move_columns(delta);
+    }
+
     pub fn move_columns(&mut self, delta: isize) {
         match &self.body {
             ResultBody::Grid(grid) => {
@@ -622,6 +700,7 @@ mod tests {
         ResultView::new(
             CommandResultViewModel::Table(TableViewModel {
                 title: "table".to_string(),
+                metrics: None,
                 headers: headers.iter().map(ToString::to_string).collect(),
                 rows: rows
                     .iter()
@@ -629,6 +708,7 @@ mod tests {
                     .collect(),
             }),
             ResultTone::Normal,
+            None,
         )
     }
 
@@ -639,6 +719,7 @@ mod tests {
                 body: body.to_string(),
             },
             ResultTone::Normal,
+            None,
         )
     }
 
@@ -688,6 +769,7 @@ mod tests {
                 body: dump,
             },
             ResultTone::Failure,
+            None,
         );
         assert!(line_kinds(&failure).iter().all(|kind| *kind == LineKind::Plain));
     }
@@ -708,6 +790,7 @@ mod tests {
                 rows: vec![("key".to_string(), "value".to_string())],
             }),
             ResultTone::Normal,
+            None,
         );
         let grid = key_value.grid().unwrap();
         assert_eq!(grid.headers(), ["Key", "Value"]);
@@ -722,6 +805,7 @@ mod tests {
                 errors: vec!["failed".to_string()],
             }),
             ResultTone::Normal,
+            None,
         );
         let ResultBody::Lines(lines) = summary.body() else {
             panic!("an operation summary is a line document");
@@ -818,10 +902,12 @@ mod tests {
         let mut view = ResultView::new(
             CommandResultViewModel::Table(TableViewModel {
                 title: "table".to_string(),
+                metrics: None,
                 headers: vec!["n".to_string()],
                 rows,
             }),
             ResultTone::Normal,
+            None,
         );
 
         view.move_rows(7);
@@ -906,6 +992,7 @@ mod tests {
                 body: "{\n  \"key\": \"a long value that needs panning\"\n}".to_string(),
             },
             ResultTone::Normal,
+            None,
         );
         assert!(!view.wraps());
 

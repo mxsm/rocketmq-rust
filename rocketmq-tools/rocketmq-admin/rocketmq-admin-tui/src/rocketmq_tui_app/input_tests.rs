@@ -29,6 +29,7 @@ use crate::state::Overlay;
 use crate::test_support::find;
 use crate::view_model::TableViewModel;
 
+mod monitoring;
 mod result_viewport;
 mod workflows;
 
@@ -59,7 +60,9 @@ fn select(app: &mut RocketmqTuiApp, command_id: &str) {
 fn draw_sized(app: &mut RocketmqTuiApp, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     app.state.advance_animation();
-    terminal.draw(|frame| app.draw(frame)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
+        .unwrap();
     terminal
 }
 
@@ -94,6 +97,7 @@ fn show_table(app: &mut RocketmqTuiApp, rows: usize, columns: usize) {
     app.state.set_result(
         CommandResultViewModel::Table(TableViewModel {
             title: "Rows".to_string(),
+            metrics: None,
             headers: (0..columns).map(|column| format!("column-{column}")).collect(),
             rows: (0..rows)
                 .map(|row| (0..columns).map(|column| format!("cell-{row}-{column}")).collect())
@@ -718,6 +722,42 @@ fn mouse_capture_and_motion_can_be_switched_off() {
     press(&mut app, KeyCode::F(3));
     assert!(!app.state.motion().enabled());
     assert_eq!(toast(&app), "Animations off");
+}
+
+#[test]
+fn disabling_mouse_capture_discards_pending_clicks_scrolls_and_hover() {
+    let mut app = app();
+    app.state.toggle_motion();
+    show_table(&mut app, 48, 3);
+    let table = draw(&mut app);
+    let (column, row) = locate(&table, "cell-2-0");
+    let background = table.backend().buffer()[(column, row)].bg;
+    let event = |kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    app.handle_event(&event(MouseEventKind::Moved));
+    assert_ne!(draw(&mut app).backend().buffer()[(column, row)].bg, background);
+
+    // The terminal may have sent these events before it received the F2 update.
+    press(&mut app, KeyCode::F(2));
+    app.handle_event(&event(MouseEventKind::Moved));
+    app.handle_event(&event(MouseEventKind::Down(MouseButton::Left)));
+    app.handle_event(&event(MouseEventKind::ScrollDown));
+    assert_eq!(app.state.focus, FocusArea::CommandTree);
+    assert_eq!(app.state.result().unwrap().cursor(), 0);
+    assert_eq!(app.state.result().unwrap().top(), 0);
+    assert_eq!(draw(&mut app).backend().buffer()[(column, row)].bg, background);
+
+    press(&mut app, KeyCode::F(2));
+    app.handle_event(&event(MouseEventKind::Down(MouseButton::Left)));
+    assert_eq!(app.state.result().unwrap().cursor(), 2);
+    app.handle_event(&event(MouseEventKind::ScrollDown));
+    assert_eq!(app.state.result().unwrap().top(), 3);
 }
 
 #[test]

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(admin-tui):** Add English and Chinese instructions for reproducing queue lag, the broker map and monitoring trends, with terminal screenshots at 160×48 and 80×24, table fallbacks and monitoring limits ([#14266](https://github.com/mxsm/rocketmq-rust/issues/14266)).
+- **admin-tui:** Reuse unchanged chart content when focus or elapsed time changes. Press `F3` to stop decorative motion while keeping command progress and elapsed time visible ([#14242](https://github.com/mxsm/rocketmq-rust/issues/14242)).
+- **admin-tui:** Preserve typed monitoring events until the command task formats progress. Live errors identify the round, group, and operation. The final event table retains the error details and escapes terminal controls ([#14235](https://github.com/mxsm/rocketmq-rust/issues/14235)).
+- **admin-tui:** Retain typed queue offsets and signed lag values alongside consumer progress rows, preserving the original table and row details ([#14217](https://github.com/mxsm/rocketmq-rust/issues/14217)).
 - **admin-tui:** Page through tables by the number of visible data rows and keep mouse selection aligned with the displayed rows after resizing or zooming ([#14214](https://github.com/mxsm/rocketmq-rust/issues/14214)).
 - **admin-tui:** Refresh the command workspace with the Pulse theme, fit short forms into two columns when space allows, and keep execution status and risk indicators visible on narrow terminals ([#14212](https://github.com/mxsm/rocketmq-rust/issues/14212)).
 - **docs(namesrv):** Clarify that `KVConfigManager::persist_until` submits a persist command rather than an immutable snapshot: the worker snapshots the table when it processes the batch, admission and waiting can each fail, and a timeout after submission can leave the write outcome unknown ([#14205](https://github.com/mxsm/rocketmq-rust/issues/14205)).
@@ -77,11 +81,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **admin-tui:** Watch consumer lag by group and topic during monitoring. Select a sparkline to inspect the history, peak and change since the previous round. After completion, press `v` to switch to the original events without losing either selection ([#14240](https://github.com/mxsm/rocketmq-rust/issues/14240)).
+- **admin-tui:** Track the latest 60 rounds for up to 64 consumer group and topic pairs per monitoring run. Show confirmed rounds even when the progress queue fills and distinguish a full event limit from a truncated result ([#14237](https://github.com/mxsm/rocketmq-rust/issues/14237)).
+- **admin-tui:** Display stacked server icons in the broker map and compare inbound and outbound TPS with separate rows of filled and outlined squares. Terminals without Sixel support keep character icons ([#14232](https://github.com/mxsm/rocketmq-rust/issues/14232)).
+- **admin-tui:** Map broker instances by cluster and compare inbound and outbound TPS on a shared scale in Cluster List. Select an instance to find its address, press `Enter` for details, or use `v` to see the original table ([#14223](https://github.com/mxsm/rocketmq-rust/issues/14223)).
+- **admin-tui:** Show queue lag by broker in consumer progress results. Select a bar to locate its table row, press `Enter` for details, or use `v` to switch between the chart and the original table ([#14220](https://github.com/mxsm/rocketmq-rust/issues/14220)).
 - **test(admin-tui):** Cover queue selection across scrolling and resizing, broker and monitoring row details, and password masking and cancellation during repeated Run clicks ([#14210](https://github.com/mxsm/rocketmq-rust/issues/14210)).
 - **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
 
 ### Fixed
 
+- **admin-tui:** Ignore pending clicks, scrolling, and pointer movement after `F2` turns off mouse capture so selecting text in the terminal leaves the TUI selection unchanged ([#14261](https://github.com/mxsm/rocketmq-rust/issues/14261)).
 - **fix(protocol):** Rust Brokers now compress registration bodies (`compressedRegister=true`) with zlib, the format Apache RocketMQ uses, so Java NameServers accept them. Rust NameServers accept both zlib and the raw DEFLATE that 1.1.0 and earlier Brokers send ([#13852](https://github.com/mxsm/rocketmq-rust/issues/13852)).
   - Upgrade every Rust NameServer before upgrading Brokers that send compressed registrations. A Rust NameServer at 1.1.0 or earlier rejects the zlib body, so the Broker's registration fails and its routes expire from that NameServer.
 - **docs(namesrv):** Describe the JSON object of string values returned by `NamesrvConfig::get_all_configs_format_string` instead of calling it Java-compatible ([#13939](https://github.com/mxsm/rocketmq-rust/issues/13939)).

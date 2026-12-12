@@ -14,6 +14,10 @@
 
 //! Result pane: tables, documents, the running view, and the getting-started guide.
 
+mod broker_map;
+mod queue_lag;
+pub(super) mod trends;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -28,12 +32,15 @@ use super::widgets;
 use super::Ctx;
 use super::HitTarget;
 use super::ViewCache;
+use crate::result_view::BrokerMap;
+use crate::result_view::ChartData;
 use crate::result_view::Grid;
 use crate::result_view::LineKind;
 use crate::result_view::ResultBody;
 use crate::result_view::ResultTone;
 use crate::result_view::ResultView;
 use crate::result_view::COLUMN_GAP;
+use crate::state::AppState;
 use crate::state::CommandExecutionState;
 use crate::state::ExecutionPhase;
 use crate::state::FocusArea;
@@ -55,7 +62,9 @@ const BAR_MAX_WIDTH: u16 = 44;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ResultLayout {
     area: Rect,
+    trends: Option<trends::Layout>,
     chart: Rect,
+    pub(super) chart_available: bool,
     header: Rect,
     /// The full selectable strip includes the row pointer and trailing padding.
     rows: Rect,
@@ -65,10 +74,46 @@ pub(super) struct ResultLayout {
 }
 
 impl ResultLayout {
-    pub(super) fn new(area: Rect, grid: bool) -> Self {
+    pub(super) fn prepare_trends(&mut self, state: &mut AppState, wide: bool) -> Option<usize> {
+        let total = state.lag_history()?.series().len();
+        let layout = trends::Layout::new(self.area, wide)?;
+        self.chart_available = true;
+        if state.trend.table_only {
+            return None;
+        }
+        let rows = usize::from(layout.rows.height);
+        let cursor = &mut state.trend;
+        cursor.selected = cursor.selected.min(total - 1);
+        cursor.top = widgets::scroll_into_view(cursor.top, cursor.selected, total, rows, 0);
+        self.trends = Some(layout);
+        Some(rows)
+    }
+
+    pub(super) fn for_result(area: Rect, result: Option<&ResultView>, wide: bool) -> Self {
         let inner = widgets::inset(area);
-        // Reserve the chart position without taking any rows from the current view.
-        let chart = Rect { height: 0, ..inner };
+        let chart = result
+            .and_then(ResultView::chart)
+            .filter(|_| wide && inner.width >= 72 && inner.height >= 14);
+        // At the minimum height the chart uses nine rows, leaving the header and four data rows.
+        let height = match chart.filter(|chart| !chart.table_only).map(|chart| &chart.data) {
+            Some(ChartData::Queues(_)) => (inner.height / 2).clamp(9, 14),
+            Some(ChartData::Brokers(_)) => broker_map::height(inner.width, inner.height - 5),
+            None => 0,
+        };
+        Self::split(
+            area,
+            result.and_then(ResultView::grid).is_some(),
+            height,
+            chart.is_some(),
+        )
+    }
+
+    fn split(area: Rect, grid: bool, chart_height: u16, chart_available: bool) -> Self {
+        let inner = widgets::inset(area);
+        let chart = Rect {
+            height: chart_height,
+            ..inner
+        };
         let header = Rect {
             y: chart.bottom(),
             height: u16::from(grid).min(inner.height - chart.height),
@@ -91,7 +136,9 @@ impl ResultLayout {
         };
         Self {
             area,
+            trends: None,
             chart,
+            chart_available,
             header,
             rows,
             body,
@@ -124,12 +171,25 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         }
     }
 
+    if let (Some(layout), Some(history)) = (layout.trends, state.monitoring.as_ref()) {
+        trends::paint(frame, ctx, layout, history, view);
+        return;
+    }
     let mut title = vec![widgets::pane_title(result.map_or("Result", ResultView::title), focused)];
     if state.result_zoom {
         title.push(Span::styled("zoomed ", theme::faint()));
     }
-    let mut block = widgets::pane(border).title_top(Line::from(title));
-    if let Some(status) = status(ctx) {
+    let mut title = Line::from(title);
+    let available = usize::from(layout.area.width).saturating_sub(title.width() + 8);
+    let status = status(ctx, available);
+    if let Some(status) = status.as_ref().filter(|_| state.monitoring.is_some()) {
+        let room = usize::from(layout.area.width).saturating_sub(status.width() + 4);
+        if title.width() > room {
+            title = Line::styled(truncate(" Monitoring ", room).into_owned(), theme::accent());
+        }
+    }
+    let mut block = widgets::pane(border).title_top(title);
+    if let Some(status) = status {
         block = block.title_top(status.right_aligned());
     }
     if let Some(result) = result {
@@ -137,7 +197,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
             let wrap = if result.wraps() { " wrap on " } else { " wrap off " };
             block = block.title_bottom(Line::from(Span::styled(wrap, theme::faint())));
         }
-        if let Some(position) = position(result, layout.body) {
+        if let Some(position) = position(result, layout) {
             block = block.title_bottom(position.right_aligned());
         }
     }
@@ -172,13 +232,13 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 }
 
 /// Builds the outcome marker shown in the top border.
-fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
+fn status(ctx: &Ctx<'_>, available: usize) -> Option<Line<'static>> {
     let state = ctx.state;
     let duration = state.run_duration().map(widgets::format_duration);
     let (glyph, text, color) = match state.execution.phase() {
         ExecutionPhase::Idle | ExecutionPhase::Confirming => return None,
         ExecutionPhase::Running => (
-            theme::spinner(ctx.tick),
+            ctx.running_marker(),
             format!("running {}", duration.unwrap_or_default()),
             theme::CYAN,
         ),
@@ -190,6 +250,23 @@ fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
         ExecutionPhase::Failed => (theme::GLYPH_FAIL, "failed".to_string(), theme::DANGER),
         ExecutionPhase::Cancelled => (theme::GLYPH_STOP, "cancelled".to_string(), theme::WARNING),
     };
+    let text = if let Some(history) = state.monitoring.as_ref().filter(|_| {
+        matches!(
+            state.execution.phase(),
+            ExecutionPhase::Running | ExecutionPhase::Succeeded
+        )
+    }) {
+        let summary = history.status();
+        if display_width(&summary) + display_width(&text) + 3 <= available {
+            format!("{summary} · {text}")
+        } else if display_width(&summary) <= available {
+            summary
+        } else {
+            history.compact_status()
+        }
+    } else {
+        text
+    };
     Some(Line::from(Span::styled(
         format!(" {glyph} {} ", text.trim_end()),
         theme::bold(color),
@@ -197,13 +274,25 @@ fn status(ctx: &Ctx<'_>) -> Option<Line<'static>> {
 }
 
 /// Builds the viewport position shown in the bottom border.
-fn position(result: &ResultView, body: Rect) -> Option<Line<'static>> {
+fn position(result: &ResultView, layout: ResultLayout) -> Option<Line<'static>> {
+    let body = layout.body;
     let total = result.row_count();
     if total == 0 || body.is_empty() {
         return None;
     }
     let text = match result.body() {
         ResultBody::Grid(grid) => {
+            if let Some(map) = visible_map(layout, result) {
+                let columns = if map.first_column == 0 {
+                    String::new()
+                } else {
+                    format!(" · ◂ cols {}-6/6", map.first_column + 1)
+                };
+                return Some(Line::styled(
+                    format!(" row {}/{total}{columns} ", result.cursor() + 1),
+                    theme::faint(),
+                ));
+            }
             let window = grid.column_window(result.column(), body.width);
             let (Some((first, _)), Some((last, _))) = (window.columns.first(), window.columns.last()) else {
                 return None;
@@ -236,6 +325,13 @@ fn revealed_rows(ctx: &Ctx<'_>) -> usize {
         .map_or(usize::MAX, |age| (age as usize + 1) * REVEAL_ROWS_PER_TICK)
 }
 
+fn visible_map(layout: ResultLayout, result: &ResultView) -> Option<&BrokerMap> {
+    match &result.chart()?.data {
+        ChartData::Brokers(map) if !layout.chart.is_empty() => Some(map),
+        _ => None,
+    }
+}
+
 fn paint_grid(
     buffer: &mut Buffer,
     ctx: &Ctx<'_>,
@@ -245,7 +341,25 @@ fn paint_grid(
     view: &mut ViewCache,
 ) {
     let body = layout.body;
-    let window = grid.column_window(result.column(), body.width);
+    let mut brokers = None;
+    if let Some(chart) = result.chart().filter(|_| !layout.chart.is_empty()) {
+        let execution_id = chart.execution_id;
+        let cursor = result.cursor();
+        match &chart.data {
+            ChartData::Queues(snapshot) => {
+                queue_lag::paint(buffer, ctx, layout.chart, snapshot, execution_id, cursor, view)
+            }
+            ChartData::Brokers(map) => {
+                broker_map::paint(buffer, ctx, layout.chart, map, execution_id, cursor, view);
+                brokers = Some((map, execution_id));
+            }
+        }
+    }
+    let (window, gap) = if let Some((map, _)) = brokers {
+        broker_map::columns(map, body.width)
+    } else {
+        (grid.column_window(result.column(), body.width), COLUMN_GAP)
+    };
     effects::fill(buffer, layout.header, theme::SURFACE);
     let mut x = body.x;
     for (column, width) in &window.columns {
@@ -253,12 +367,20 @@ fn paint_grid(
             buffer,
             x,
             layout.header.y,
-            &grid.headers()[*column],
+            match *column {
+                2 if brokers.is_some() => "ID",
+                7 if brokers.is_some() => "State",
+                _ => &grid.headers()[*column],
+            },
             *width,
-            grid.is_numeric(*column),
-            theme::bright(),
+            grid.is_numeric(*column) && !(brokers.is_some() && matches!(*column, 5 | 6)),
+            if brokers.is_some() {
+                theme::accent()
+            } else {
+                theme::bright()
+            },
         );
-        x += width + COLUMN_GAP;
+        x += width + gap;
     }
     if body.is_empty() {
         return;
@@ -300,21 +422,48 @@ fn paint_grid(
         };
         let mut x = body.x;
         for (column, width) in &window.columns {
-            put_cell(
-                buffer,
-                x,
-                row.y,
-                grid.cell(index, *column),
-                *width,
-                grid.is_numeric(*column),
-                style,
-            );
-            x += width + COLUMN_GAP;
+            if let Some((map, execution_id)) = brokers.filter(|_| matches!(*column, 5 | 6)) {
+                let cell = Rect::new(x, row.y, *width, 1);
+                broker_map::paint_rate(buffer, cell, map, index, *column);
+                view.register(
+                    cell,
+                    HitTarget::ChartRow {
+                        execution_id,
+                        row: index,
+                    },
+                );
+            } else if brokers.is_some() && *column == 7 {
+                broker_map::paint_state(buffer, Rect::new(x, row.y, *width, 1), grid.cell(index, *column));
+            } else {
+                put_cell(
+                    buffer,
+                    x,
+                    row.y,
+                    grid.cell(index, *column),
+                    *width,
+                    grid.is_numeric(*column),
+                    style,
+                );
+            }
+            x += width + gap;
         }
     }
 }
 
 fn put_cell(buffer: &mut Buffer, x: u16, y: u16, text: &str, width: u16, align_right: bool, style: Style) {
+    // IDs, addresses and counters commonly fit as one printable byte per cell.
+    // Preserve the grapheme-aware renderer for clipping, controls and Unicode.
+    if text.len() <= usize::from(width) && text.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        let len = text.len() as u16;
+        let indent = if align_right { width - len } else { 0 };
+        for (cell, byte) in effects::row_mut(buffer, x + indent, y, len)
+            .iter_mut()
+            .zip(text.bytes())
+        {
+            cell.set_char(char::from(byte)).set_style(style);
+        }
+        return;
+    }
     let shown = truncate(text, usize::from(width));
     let indent = if align_right {
         width.saturating_sub(display_width(&shown) as u16)
@@ -534,7 +683,7 @@ fn paint_running(buffer: &mut Buffer, ctx: &Ctx<'_>, inner: Rect) {
 
     let lines = [
         Some(Line::from(vec![
-            Span::styled(theme::spinner(ctx.tick), theme::bold(theme::CYAN)),
+            Span::styled(ctx.running_marker(), theme::bold(theme::CYAN)),
             Span::styled("  Running ", theme::muted()),
             Span::styled(truncate(title, width.saturating_sub(12)).into_owned(), theme::bright()),
         ])),
@@ -676,6 +825,31 @@ mod tests {
     }
 
     #[test]
+    fn cell_rendering_matches_ratatui_for_offset_buffers_clipping_and_alignment() {
+        let area = Rect::new(7, 3, 9, 2);
+        for (text, x, width) in [
+            ("", 7, 4),
+            ("10.1", 7, 6),
+            ("ABC", 14, 3),
+            ("address", 7, 4),
+            ("主题A", 8, 4),
+            ("a\tb", 8, 4),
+            ("out", 18, 3),
+        ] {
+            for right in [false, true] {
+                let mut expected = Buffer::empty(area);
+                expected.set_style(area, Style::new().bg(theme::SELECTION));
+                let mut actual = expected.clone();
+                let shown = truncate(text, usize::from(width));
+                let pad = if right { width - display_width(&shown) as u16 } else { 0 };
+                widgets::put(&mut expected, x + pad, area.y, &shown, theme::bright(), width - pad);
+                put_cell(&mut actual, x, area.y, text, width, right, theme::bright());
+                assert_eq!(actual, expected, "{text:?}, right={right}");
+            }
+        }
+    }
+
+    #[test]
     fn json_tokens_cover_the_whole_line_and_distinguish_keys_from_values() {
         let text = r#"  "name": "broker-a", "port": 10911, "master": true, "tag": null"#;
         let line = structured_line(text);
@@ -768,22 +942,22 @@ mod tests {
     #[test]
     fn result_layout_aligns_grid_rows_content_and_scrollbar() {
         let area = Rect::new(10, 5, 40, 12);
-        let grid = ResultLayout::new(area, true);
+        let grid = ResultLayout::split(area, true, 0, false);
         assert_eq!(grid.chart, Rect::new(11, 6, 38, 0));
         assert_eq!(grid.header, Rect::new(11, 6, 38, 1));
         assert_eq!(grid.rows, Rect::new(11, 7, 38, 9));
         assert_eq!(grid.body, Rect::new(12, 7, 36, 9));
         assert_eq!(grid.scrollbar, Rect::new(49, 7, 1, 9));
 
-        let document = ResultLayout::new(area, false);
+        let document = ResultLayout::split(area, false, 0, false);
         assert!(document.header.is_empty());
         assert_eq!(document.body, Rect::new(12, 6, 36, 10));
         assert_eq!(document.scrollbar, Rect::new(49, 6, 1, 10));
         for height in 0..=3 {
-            let short = ResultLayout::new(Rect::new(0, 0, 40, height), true);
+            let short = ResultLayout::split(Rect::new(0, 0, 40, height), true, 0, false);
             assert_eq!(short.body.height, 0);
             assert!(short.scrollbar.is_empty());
         }
-        assert!(ResultLayout::new(Rect::default(), true).body.is_empty());
+        assert!(ResultLayout::split(Rect::default(), true, 0, false).body.is_empty());
     }
 }

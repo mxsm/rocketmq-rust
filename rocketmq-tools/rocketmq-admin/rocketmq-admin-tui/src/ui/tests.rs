@@ -50,6 +50,7 @@ fn settled() -> AppState {
 fn table(rows: usize, columns: usize) -> CommandResultViewModel {
     CommandResultViewModel::Table(TableViewModel {
         title: "Consumer Progress".to_string(),
+        metrics: None,
         headers: (0..columns).map(|column| format!("column-{column}")).collect(),
         rows: (0..rows)
             .map(|row| (0..columns).map(|column| format!("value-{row}-{column}")).collect())
@@ -81,10 +82,15 @@ fn confirming(state: &mut AppState, command_id: &str, expected: &str) {
 }
 
 fn succeeded(state: &mut AppState, result: CommandResultViewModel) {
+    let command_id = state.selected_command().id.to_string();
+    state.execution = CommandExecutionState::Running {
+        execution_id: 7,
+        command_id: command_id.clone(),
+    };
     state.set_result(result, ResultTone::Normal);
     state.execution = CommandExecutionState::Succeeded {
         execution_id: 7,
-        command_id: "topic.list".to_string(),
+        command_id,
     };
 }
 
@@ -151,7 +157,7 @@ fn the_main_screen_shows_every_pane() {
     let screen = screen(terminal.backend().buffer());
 
     for expected in [
-        "RocketMQ Admin",
+        "Rocketmq-rust",
         "NameServer",
         "127.0.0.1:9876",
         "Commands",
@@ -324,6 +330,76 @@ fn rendering_never_panics_at_any_size_in_any_state() {
 }
 
 #[test]
+fn pulse_charts_fall_back_to_the_selected_raw_row_in_both_palettes() {
+    // The sidebar first appears at 96 columns. Zoom isolates the chart's
+    // independent requirement of 72 by 14 inner cells.
+    let normal = [
+        (47, 12, false),
+        (48, 11, false),
+        (48, 12, false),
+        (80, 24, false),
+        (95, 30, false),
+        (96, 30, false),
+        (120, 36, true),
+        (160, 48, true),
+    ];
+    let zoomed = [(73, 19, false), (74, 18, false), (74, 19, true)];
+    for case in crate::test_support::pulse_cases() {
+        let mut state = settled();
+        state.toggle_motion();
+        select(&mut state, case.command);
+        state.set_focus(FocusArea::Result);
+        succeeded(&mut state, case.result);
+        state.result_mut().unwrap().select_row(case.row);
+        for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+            let mut view = ViewCache::new(depth);
+            for (zoom, sizes) in [(false, normal.as_slice()), (true, zoomed.as_slice())] {
+                state.result_zoom = zoom;
+                for &(width, height, fits) in sizes {
+                    let terminal = draw(&mut state, &mut view, width, height);
+                    let buffer = terminal.backend().buffer();
+                    let text = screen(buffer);
+                    let context = format!("{} {width}x{height} {depth:?}\n{text}", case.command);
+                    let visible = case.chart.filter(|_| fits);
+                    assert_eq!(view.chart_available, visible.is_some(), "{context}");
+                    for title in ["Queue lag", "Broker map", "Lag history"] {
+                        assert_eq!(text.contains(title), visible == Some(title), "{context}");
+                    }
+                    assert_eq!(state.result().unwrap().cursor(), case.row, "{context}");
+                    assert!(
+                        view.hits
+                            .iter()
+                            .all(|(area, _)| buffer.area.intersection(*area) == *area),
+                        "{context}"
+                    );
+                    let has_chart_hits = view
+                        .hits
+                        .iter()
+                        .any(|(_, target)| matches!(target, HitTarget::ChartRow { .. } | HitTarget::TrendRow { .. }));
+                    assert_eq!(has_chart_hits, visible.is_some(), "{context}");
+                    if width < 48 || height < 12 {
+                        assert!(text.contains("Terminal too small") && view.hits.is_empty(), "{context}");
+                    } else if !view.trends_visible(&state) {
+                        assert!(
+                            view.hits.iter().any(|(_, hit)| *hit == HitTarget::ResultRow(case.row)),
+                            "{context}"
+                        );
+                    }
+                    if depth == ColorDepth::Indexed {
+                        assert!(
+                            buffer.content.iter().all(|cell| {
+                                !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..))
+                            }),
+                            "{context}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn clickable_regions_are_registered_where_they_are_drawn() {
     let mut state = settled();
     select(&mut state, "topic.update");
@@ -360,6 +436,8 @@ fn an_overlay_covers_every_pane_target() {
     assert!(screen.contains("Keyboard and mouse"), "{screen}");
     assert!(screen.contains("Ctrl+R"), "{screen}");
     assert!(screen.contains("Risk levels"), "{screen}");
+    assert!(screen.contains("toggle chart and table"), "{screen}");
+    assert!(screen.contains("click to select source row"), "{screen}");
     assert_eq!(view.target_at(60, 18), Some(HitTarget::Overlay));
     assert_eq!(view.target_at(1, 4), Some(HitTarget::Backdrop));
     assert_eq!(view.overlay_max_scroll, 0, "the help fits a 36-row terminal");

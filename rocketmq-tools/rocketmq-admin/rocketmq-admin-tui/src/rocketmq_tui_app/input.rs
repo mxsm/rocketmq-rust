@@ -51,7 +51,10 @@ impl RocketmqTuiApp {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key_event(*key),
             Event::Mouse(mouse) => self.handle_mouse_event(*mouse),
             Event::Paste(text) => self.handle_paste(text),
-            Event::Resize(..) => self.view.invalidate_layout(),
+            Event::Resize(..) => {
+                self.view.icons.invalidate();
+                self.view.invalidate_layout();
+            }
             _ => {}
         }
     }
@@ -173,6 +176,7 @@ impl RocketmqTuiApp {
             'g' => self.move_to_edge(false),
             'G' => self.move_to_edge(true),
             'z' => self.toggle_zoom(),
+            'v' if !in_tree && self.view.chart_available => self.toggle_chart(),
             'w' if !in_tree => {
                 if let Some(result) = self.state.result_mut() {
                     result.toggle_wrap();
@@ -262,6 +266,7 @@ impl RocketmqTuiApp {
         }
         if self.state.result_zoom {
             self.state.result_zoom = false;
+            self.view.reflow_result(&mut self.state);
             return;
         }
 
@@ -311,6 +316,7 @@ impl RocketmqTuiApp {
             FocusArea::Namesrv => self.submit_namesrv_input(),
             FocusArea::Search => self.submit_search_input(),
             FocusArea::Args => self.apply_action(Action::ExecuteRequested),
+            FocusArea::Result if self.view.trends_visible(&self.state) => self.state.open_trend(),
             FocusArea::Result => {
                 self.state.open_detail();
             }
@@ -359,6 +365,7 @@ impl RocketmqTuiApp {
                 self.emit_selected_command_action();
             }
             FocusArea::Args => self.state.move_arg_focus(delta),
+            FocusArea::Result if self.view.trends_visible(&self.state) => self.state.move_trend(delta),
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
                     result.move_rows(delta);
@@ -373,9 +380,10 @@ impl RocketmqTuiApp {
             FocusArea::CommandTree if delta.is_negative() => self.state.collapse_focused_tree_category(),
             FocusArea::CommandTree => self.state.expand_focused_tree_category(),
             FocusArea::Args => self.cycle_choice(delta.is_negative()),
+            FocusArea::Result if self.view.trends_visible(&self.state) => {}
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
-                    result.move_columns(delta);
+                    result.move_visible_columns(delta, self.view.chart_available);
                 }
             }
             FocusArea::Namesrv | FocusArea::Search => {}
@@ -390,6 +398,11 @@ impl RocketmqTuiApp {
                 self.emit_selected_command_action();
             }
             FocusArea::Args => self.move_to_edge(pages.is_positive()),
+            FocusArea::Result if self.view.trends_visible(&self.state) => {
+                let delta = pages.saturating_mul(self.view.result_rows as isize);
+                self.state.move_trend(delta);
+                self.state.trend.top = self.state.trend.top.saturating_add_signed(delta);
+            }
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
                     result.move_pages(pages, self.view.result_rows);
@@ -406,6 +419,9 @@ impl RocketmqTuiApp {
                 self.emit_selected_command_action();
             }
             FocusArea::Args => self.state.focus_arg(if end { usize::MAX } else { 0 }),
+            FocusArea::Result if self.view.trends_visible(&self.state) => {
+                self.state.move_trend(if end { isize::MAX } else { isize::MIN });
+            }
             FocusArea::Result => {
                 if let Some(result) = self.state.result_mut() {
                     if end {
@@ -447,6 +463,21 @@ impl RocketmqTuiApp {
         let zoom = !self.state.result_zoom;
         self.state.set_focus(FocusArea::Result);
         self.state.result_zoom = zoom;
+        self.view.reflow_result(&mut self.state);
+    }
+
+    fn toggle_chart(&mut self) {
+        if self.state.lag_history().is_some() && self.state.result().is_some() {
+            self.state.trend.table_only = !self.state.trend.table_only;
+            self.view.reflow_result(&mut self.state);
+            return;
+        }
+        let Some(result) = self.state.result_mut() else {
+            return;
+        };
+        if result.toggle_chart() {
+            self.view.reflow_result(&mut self.state);
+        }
     }
 
     fn toggle_mouse_capture(&mut self) {
@@ -530,6 +561,10 @@ impl RocketmqTuiApp {
     }
 
     pub(super) fn handle_mouse_event(&mut self, mouse: MouseEvent) {
+        // Events already queued by the terminal can arrive after F2.
+        if !self.state.mouse_capture() {
+            return;
+        }
         self.state.touch();
         self.view.set_hover(Some(Position::new(mouse.column, mouse.row)));
         let target = self.view.target_at(mouse.column, mouse.row);
@@ -579,6 +614,22 @@ impl RocketmqTuiApp {
             HitTarget::RunButton => self.click_run(),
             HitTarget::Result => self.state.set_focus(FocusArea::Result),
             HitTarget::ResultRow(row) => self.click_result_row(row),
+            HitTarget::TrendRow { execution_id, row } => {
+                if self.view.trends_visible(&self.state) && self.state.execution.execution_id() == Some(execution_id) {
+                    self.state.trend.selected = row;
+                    self.state.set_focus(FocusArea::Result);
+                }
+            }
+            HitTarget::ChartRow { execution_id, row } => {
+                if let Some(result) = self.state.result_mut().filter(|result| {
+                    result
+                        .chart()
+                        .is_some_and(|chart| chart.execution_id == execution_id && !chart.table_only)
+                }) {
+                    result.select_row(row);
+                    self.state.set_focus(FocusArea::Result);
+                }
+            }
             HitTarget::Overlay | HitTarget::Backdrop => {}
         }
     }
@@ -650,14 +701,22 @@ impl RocketmqTuiApp {
             Some(HitTarget::Command | HitTarget::ArgRow(_) | HitTarget::ArgChoice { .. } | HitTarget::RunButton) => {
                 self.state.move_arg_focus(direction);
             }
-            Some(HitTarget::Result | HitTarget::ResultRow(_)) => {
+            Some(HitTarget::TrendRow { execution_id, .. })
+                if self.state.execution.execution_id() != Some(execution_id) => {}
+            Some(
+                HitTarget::Result | HitTarget::ResultRow(_) | HitTarget::ChartRow { .. } | HitTarget::TrendRow { .. },
+            ) => {
                 let rows = self.view.result_rows;
                 if rows == 0 {
                     return;
                 }
+                if self.view.trends_visible(&self.state) {
+                    self.state.move_trend(direction * WHEEL_ROWS);
+                    return;
+                }
                 if let Some(result) = self.state.result_mut() {
                     if modifiers.contains(KeyModifiers::SHIFT) {
-                        result.move_columns(direction);
+                        result.move_visible_columns(direction, self.view.chart_available);
                     } else {
                         result.scroll_viewport(direction * WHEEL_ROWS, rows);
                     }

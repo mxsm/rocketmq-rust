@@ -15,9 +15,13 @@
 //! End-to-end input sequences against the normal result and confirmation renderers.
 
 use super::*;
+use crate::result_view::ChartData;
 use crate::test_support;
 use crate::test_support::screen;
 use crate::ui::HitTarget;
+
+mod broker_map;
+mod queue_lag;
 
 fn completed(command_id: &str, result: CommandResultViewModel) -> RocketmqTuiApp {
     let mut app = app();
@@ -49,9 +53,86 @@ fn assert_detail(app: &RocketmqTuiApp, expected: &[(&str, &str)]) {
 }
 
 #[test]
+fn pulse_replays_preserve_raw_rows_and_details_across_views_and_input_methods() {
+    for case in test_support::pulse_cases() {
+        let mut app = completed(case.command, case.result.clone());
+        let CommandResultViewModel::Table(raw) = case.result else {
+            panic!("expected a raw result table")
+        };
+        let execution = app.state.execution.clone();
+        draw_sized(&mut app, 160, 48);
+        assert_eq!(app.view.chart_available, case.chart.is_some());
+        // For summaries v must be a no-op. For trends this selects the event
+        // table without disturbing the independent series selection.
+        press(&mut app, KeyCode::Char('v'));
+        let table = draw_sized(&mut app, 160, 48);
+        let cell = locate(&table, case.cell);
+        assert_eq!(app.view.target_at(cell.0, cell.1), Some(HitTarget::ResultRow(case.row)));
+        click(&mut app, cell);
+        let expected: Vec<_> = raw.headers.iter().cloned().zip(raw.rows[case.row].clone()).collect();
+        assert_eq!(app.state.result().unwrap().cursor(), case.row);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.detail().unwrap().fields, expected);
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Home);
+        for _ in 0..case.row {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.state.result().unwrap().cursor(), case.row);
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('z'));
+        app.handle_event(&Event::Resize(74, 19));
+        assert_eq!(app.view.target_at(cell.0, cell.1), None);
+        let zoomed = draw_sized(&mut app, 74, 19);
+        if let Some(chart) = case.chart {
+            locate(&zoomed, chart);
+        }
+        app.handle_event(&Event::Resize(73, 19));
+        draw_sized(&mut app, 73, 19);
+        assert!(!app.view.chart_available);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.detail().unwrap().fields, expected);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.state.result_zoom);
+        press(&mut app, KeyCode::Char('z'));
+        let wide = draw_sized(&mut app, 160, 48);
+        if let Some(chart) = case.chart {
+            locate(&wide, chart);
+        }
+        let grid = app.state.result().unwrap().grid().unwrap();
+        assert_eq!(grid.headers(), raw.headers);
+        assert_eq!(grid.row_count(), raw.rows.len());
+        for (index, row) in raw.rows.iter().enumerate() {
+            for (column, value) in row.iter().enumerate() {
+                assert_eq!(grid.cell(index, column), value);
+            }
+        }
+
+        ctrl(&mut app, 'l');
+        draw_sized(&mut app, 160, 48);
+        click(&mut app, cell);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.overlay(), Overlay::None);
+        assert!(!app.view.chart_available);
+        assert!(app.state.result().is_none());
+        assert_eq!(app.action_queue_snapshot().monitoring_bytes, 0);
+        assert_eq!(app.state.execution, execution);
+        assert!(app.running_task.is_none() && app.command_tasks.is_empty());
+    }
+}
+
+#[test]
 fn queue_selection_survives_scrolling_zoom_resize_and_row_details() {
-    let progress = CommandResultViewModel::consumer_progress("Consumer Progress", &test_support::consumer_progress());
+    let progress = CommandResultViewModel::consumer_progress(
+        "Consumer Progress",
+        Some("Orders".into()),
+        &test_support::consumer_progress(),
+    );
     let mut app = completed("consumer.progress", progress);
+    // Exercise the full-height table even when the terminal could show the chart.
+    draw_sized(&mut app, 160, 40);
+    press(&mut app, KeyCode::Char('v'));
     let wide = draw_sized(&mut app, 160, 40);
     let queue = locate(&wide, "121864");
     click(&mut app, queue);
@@ -97,6 +178,59 @@ fn queue_selection_survives_scrolling_zoom_resize_and_row_details() {
 }
 
 #[test]
+fn consumer_progress_stays_bound_to_the_execution_when_selection_changes() {
+    let mut app = app();
+    select(&mut app, "consumer.progress");
+    app.apply_action(Action::CommandStarted {
+        execution_id: 7,
+        command_id: "consumer.progress".into(),
+    });
+    let progress = CommandResultViewModel::consumer_progress(
+        "Consumer Progress",
+        Some("Orders".into()),
+        &test_support::consumer_progress(),
+    );
+    select(&mut app, "cluster.list");
+    app.apply_action(Action::CommandSucceeded {
+        execution_id: 7,
+        command_id: "consumer.progress".into(),
+        result: progress,
+    });
+    select(&mut app, "consumer.progress");
+    app.state.form.set_value("consumer_group", "Other".into());
+    let grid = app.state.result().unwrap().grid().unwrap();
+    let chart = grid.chart.as_ref().unwrap();
+    assert_eq!(chart.execution_id, 7);
+    let ChartData::Queues(snapshot) = &chart.data else {
+        panic!("expected queue snapshot");
+    };
+    assert_eq!(snapshot.metrics.consumer_group, "Orders");
+    for (index, broker, diff) in [(4, "broker-a", 4), (20, "broker-b", 864), (36, "broker-c", 4)] {
+        let row = &snapshot.metrics.rows[index];
+        assert_eq!(row.row_index, index);
+        assert_eq!(row.topic, "OrderCreated");
+        assert_eq!(row.broker_name, broker);
+        assert_eq!(row.queue_id, 4);
+        assert_eq!(row.diff, diff);
+        assert_eq!(grid.cell(index, 5), diff.to_string());
+    }
+
+    app.apply_action(Action::CommandStarted {
+        execution_id: 8,
+        command_id: "cluster.list".into(),
+    });
+    assert!(app.state.result().is_none());
+    app.apply_action(Action::CommandSucceeded {
+        execution_id: 8,
+        command_id: "cluster.list".into(),
+        result: CommandResultViewModel::cluster_list("Cluster List", &test_support::cluster_list()),
+    });
+    let chart = app.state.result().unwrap().chart().unwrap();
+    assert_eq!(chart.execution_id, 8);
+    assert!(matches!(chart.data, ChartData::Brokers(_)));
+}
+
+#[test]
 fn changing_the_highlighted_command_keeps_the_selected_broker_and_its_raw_columns() {
     let cluster = CommandResultViewModel::cluster_list("Cluster List", &test_support::cluster_list());
     let mut app = completed("cluster.list", cluster);
@@ -125,8 +259,16 @@ fn changing_the_highlighted_command_keeps_the_selected_broker_and_its_raw_column
 
 #[test]
 fn clearing_monitoring_results_removes_the_selected_event_and_its_hit_region() {
-    let monitoring = CommandResultViewModel::consumer_monitoring("Start Monitoring", &test_support::monitoring());
+    let monitoring = CommandResultViewModel::consumer_monitoring(
+        "Start Monitoring",
+        &test_support::monitoring(),
+        test_support::monitoring_options(),
+    );
     let mut app = completed("consumer.start_monitoring", monitoring);
+    let terminal = draw_sized(&mut app, 160, 40);
+    locate(&terminal, "2/2 rounds completed");
+    locate(&terminal, "Lag history");
+    press(&mut app, KeyCode::Char('v'));
     let terminal = draw_sized(&mut app, 160, 40);
     let sample = locate(&terminal, "total=1248");
     click(&mut app, sample);
