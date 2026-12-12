@@ -31,12 +31,15 @@ type TopicGroupKey = CheetahString;
 /// PopInflightMessageCounter tracks in-flight message counts for POP consumption model.
 ///
 /// # Data Structure
-/// - Uses three-layer nested mapping: topic@group -> queueId -> AtomicI64 counter
-/// - Uses DashMap for lock-free concurrency
+///
+/// The outer `DashMap` maps each `topic@group` key to an inner `DashMap`
+/// that stores an `AtomicI64` counter for each queue ID.
 ///
 /// # Thread Safety
-/// - All operations are thread-safe and use atomic operations
-/// - Multiple POP requests/ACKs can be processed concurrently without data races
+///
+/// Access to either map uses shard locks. Each counter increment or decrement
+/// is atomic. Looking up entries, updating a counter, and removing empty queue
+/// or group entries are separate operations.
 #[derive(Clone)]
 pub(crate) struct PopInflightMessageCounter {
     /// Timestamp threshold: messages popped before this time are ignored during decrement
