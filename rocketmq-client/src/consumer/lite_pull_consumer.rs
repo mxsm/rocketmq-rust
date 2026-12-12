@@ -59,15 +59,18 @@ pub trait SubscriptionControl: Send + Sync {
     /// registered with the broker.
     async fn subscribe(&self, topic: &str) -> crate::ClientResult<()>;
 
-    /// Subscribes to the specified topic with a tag-based or SQL-based filter expression.
+    /// Subscribes to the specified topic using a tag expression.
+    ///
+    /// For a SQL92 predicate, pass a selector created with [`MessageSelector::by_sql`]
+    /// to [`Self::subscribe_with_selector`].
     ///
     /// This function does not block the calling thread.
     ///
     /// # Arguments
     ///
     /// * `topic` - The name of the topic to subscribe to.
-    /// * `sub_expression` - A tag expression (e.g. `"TagA || TagB"`) or SQL-92 predicate. Pass
-    ///   `"*"` to receive all messages.
+    /// * `sub_expression` - A tag or a list of tags separated by `||`, such as
+    ///   `TagA || TagB`. An empty string or `*` matches all tags.
     ///
     /// # Errors
     ///

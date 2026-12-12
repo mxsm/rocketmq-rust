@@ -293,7 +293,10 @@ impl DefaultLitePullConsumer {
         <Self as SubscriptionControl>::subscribe(self, topic).await
     }
 
-    /// Subscribes to a topic using a tag or SQL expression.
+    /// Subscribes to a topic using a tag expression.
+    ///
+    /// For a SQL92 predicate, pass a selector created with [`MessageSelector::by_sql`]
+    /// to [`Self::subscribe_with_selector`].
     pub async fn subscribe_with_expression(&self, topic: &str, sub_expression: &str) -> ClientResult<()> {
         <Self as SubscriptionControl>::subscribe_with_expression(self, topic, sub_expression).await
     }
