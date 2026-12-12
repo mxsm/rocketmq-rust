@@ -66,20 +66,18 @@ impl Drop for FileOwnerGaugeGuard {
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use rocketmq_store::MappedFileMetrics;
+/// ```rust
+/// use std::time::Duration;
+/// use rocketmq_store_local::mapped_file::MappedFileMetrics;
 ///
 /// let metrics = MappedFileMetrics::new();
-///
-/// // Record a write operation
 /// metrics.record_write(4096);
-///
-/// // Record a flush operation
 /// metrics.record_flush(Duration::from_micros(250));
 ///
-/// // Get current statistics
-/// println!("Writes/sec: {}", metrics.writes_per_sec());
-/// println!("Avg flush time: {:?}", metrics.avg_flush_duration());
+/// assert_eq!(metrics.total_writes(), 1);
+/// assert_eq!(metrics.total_bytes_written(), 4096);
+/// assert_eq!(metrics.total_flushes(), 1);
+/// assert_eq!(metrics.avg_flush_duration(), Duration::from_micros(250));
 /// ```
 #[derive(Debug)]
 pub struct MappedFileMetrics {
