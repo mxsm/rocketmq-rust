@@ -41,26 +41,12 @@ pub(crate) struct DecodedCommand {
     pub(crate) partial_frame_permit: Option<PartialFramePermit>,
 }
 
-/// Encodes a `RemotingCommand` into a `BytesMut` buffer.
+/// Encodes and decodes length-prefixed RocketMQ remoting command frames.
 ///
-/// This method takes a `RemotingCommand` and a mutable reference to a `BytesMut` buffer as
-/// parameters. It first encodes the header of the `RemotingCommand` and calculates the lengths of
-/// the header and body. It then reserves the necessary space in the `BytesMut` buffer and writes
-/// the total length, serialize type, header, and body to the buffer.
-///
-/// # Arguments
-///
-/// * `item` - A `RemotingCommand` that is to be encoded.
-/// * `dst` - A mutable reference to a `BytesMut` buffer where the encoded command will be written.
-///
-/// # Returns
-///
-/// * `Result<(), Self::Error>` - Returns `Ok(())` if the encoding is successful, otherwise returns
-///   an `Err` with a `RemotingError`.
-///
-/// # Errors
-///
-/// This function will return an error if the encoding process fails.
+/// The configured [`FrameLimits`] apply in both directions. The encoder writes
+/// one command to the destination buffer. The decoder reads one command at a
+/// time and returns `Ok(None)` when a valid frame is incomplete. Both codec
+/// operations report errors through `TransportError`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct RemotingCommandCodec {
     limits: FrameLimits,
