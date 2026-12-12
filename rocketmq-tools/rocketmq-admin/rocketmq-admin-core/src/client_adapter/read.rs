@@ -128,6 +128,10 @@ use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+#[path = "read/doctor.rs"]
+mod doctor;
+pub use doctor::{DoctorReport, DoctorRequest, DoctorStatus};
+
 pub use rocketmq_client_rust::ClientRuntime;
 pub use rocketmq_client_rust::ClientRuntimeConfig;
 pub use rocketmq_client_rust::TelemetryHandle;
@@ -171,6 +175,7 @@ pub struct ReadAdminBuilder {
     client_runtime: Arc<ClientRuntime>,
     config: crate::core::admin::AdminBuilder,
     credentials: Option<AdminCredentials>,
+    require_verified_tls: bool,
     controller_targets: Vec<ControllerObservationTarget>,
 }
 
@@ -180,6 +185,7 @@ impl ReadAdminBuilder {
             client_runtime,
             config: crate::core::admin::AdminBuilder::new(),
             credentials: None,
+            require_verified_tls: false,
             controller_targets: Vec::new(),
         }
     }
@@ -219,6 +225,14 @@ impl ReadAdminBuilder {
         self
     }
 
+    /// Require TLS with server certificate verification and no implicit
+    /// properties file. Startup fails if this build lacks TLS support or
+    /// another builder call disables TLS.
+    pub fn require_verified_tls(mut self) -> Self {
+        self.require_verified_tls = true;
+        self.use_tls(true)
+    }
+
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.config = self.config.clock(clock);
         self
@@ -240,6 +254,9 @@ impl ReadAdminBuilder {
     }
 
     pub async fn build_and_start(self) -> AdminResult<ReadAdminSession> {
+        if self.require_verified_tls && (!cfg!(feature = "tls") || !self.config.configured_use_tls()) {
+            return Err(AdminError::invalid_argument("tls", "verified TLS is required"));
+        }
         let client_runtime = self.client_runtime;
         let config = self.config;
         let credentials = self.credentials;
@@ -272,6 +289,11 @@ impl ReadAdminBuilder {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("sre-read-{now_millis}"));
         let client_config = admin.client_config_mut();
+        if self.require_verified_tls {
+            client_config.tls_config.config_file.clear();
+            client_config.set_tls_test_mode_enable(false);
+            client_config.set_tls_client_auth_server(true);
+        }
         client_config.set_instance_name(instance_name.into());
         client_config.set_vip_channel_enabled(config.configured_vip_channel_enabled());
         if let Some(unit_name) = config.configured_unit_name() {

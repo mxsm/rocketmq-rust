@@ -18,6 +18,7 @@ mod catalog;
 mod cluster;
 mod connection;
 mod consumer;
+mod context;
 mod controller;
 mod export;
 mod ha;
@@ -34,6 +35,7 @@ mod topic;
 pub(crate) use catalog::option_names;
 use clap::Parser;
 use clap::Subcommand;
+pub use context::{ContextArgs, ContextCommands};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_runtime::BlockingLane;
@@ -184,6 +186,13 @@ pub enum Commands {
     #[command(about = "Topic commands")]
     Topic(topic::TopicCommands),
 
+    /// Review an explicitly selected local environment
+    #[command(subcommand)]
+    Context(ContextCommands),
+
+    /// Verify cluster identity and read access without sending probe messages
+    Doctor(ContextArgs),
+
     /// Search local help by command, alias or task in English or Chinese
     Find {
         #[arg(required = true, num_args = 1.., value_name = "TASK")]
@@ -227,6 +236,8 @@ impl CommandExecute for Commands {
             Commands::ReleaseCheckpoint(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Stats(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Topic(value) => value.execute(credentials, client_runtime.clone()).await,
+            Commands::Context(ContextCommands::Show(args)) => run_blocking(&client_runtime, args.show_job()).await,
+            Commands::Doctor(args) => args.run_doctor(client_runtime).await,
             Commands::Find { query } => catalog::find(query),
             Commands::Explain { domain, command, flags } => catalog::explain(domain, command, flags.as_deref()),
             Commands::Show(value) => value.execute(credentials, client_runtime.clone()).await,
@@ -240,6 +251,7 @@ pub(crate) enum Dispatch<'a> {
     Complete,
     Blocking(BlockingJob),
     File(Pin<Box<dyn Future<Output = CanonicalResult<()>> + Send + 'a>>),
+    Doctor(&'a ContextArgs),
     Remote(&'a Commands),
 }
 
@@ -247,6 +259,8 @@ impl Commands {
     // Dispatch from parsed values, never from a command-name prefix or a risk label.
     pub(crate) fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
         match self {
+            Self::Context(ContextCommands::Show(args)) => Ok(Dispatch::Blocking(args.show_job())),
+            Self::Doctor(args) => Ok(Dispatch::Doctor(args)),
             Self::Find { query } => {
                 catalog::find(query)?;
                 Ok(Dispatch::Complete)
