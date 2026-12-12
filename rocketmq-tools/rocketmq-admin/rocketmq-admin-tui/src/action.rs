@@ -115,7 +115,10 @@ mod tests {
         let CommandResultViewModel::Table(table) = &mut result else {
             panic!("expected queue table");
         };
-        let metrics = table.queue_metrics.as_deref_mut().unwrap();
+        let Some(crate::view_model::TableMetrics::Queues(metrics)) = &mut table.metrics else {
+            panic!("expected queue metrics");
+        };
+        let metrics = metrics.as_mut();
         // Spare capacity is retained even when there are no values occupying it.
         metrics.rows.reserve(7);
         metrics.consumer_group.reserve(20);

@@ -38,6 +38,7 @@ pub(super) fn paint(
     ctx: &Ctx<'_>,
     area: Rect,
     snapshot: &QueueSnapshot,
+    execution_id: u64,
     cursor: usize,
     view: &mut ViewCache,
 ) {
@@ -80,8 +81,8 @@ pub(super) fn paint(
         let slot = Rect::new(x(i), plot.y, x(i + 1) - x(i), plot.height);
         let center = slot.x + slot.width / 2;
         let is_selected = index == cursor;
-        let target = HitTarget::QueueBar {
-            execution_id: snapshot.execution_id,
+        let target = HitTarget::ChartRow {
+            execution_id,
             row: index,
         };
         let hit = Rect {

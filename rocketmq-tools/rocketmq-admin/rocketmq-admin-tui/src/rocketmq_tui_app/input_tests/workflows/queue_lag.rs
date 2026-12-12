@@ -187,7 +187,7 @@ fn summaries_and_empty_groups_never_advertise_a_chart() {
         assert!(!text.contains("Queue lag"));
         assert!(!app.view.chart_available);
         press(&mut app, KeyCode::Char('v'));
-        assert!(app.state.result().unwrap().queue_chart().is_none());
+        assert!(app.state.result().unwrap().chart().is_none());
     }
 }
 

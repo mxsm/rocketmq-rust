@@ -59,7 +59,9 @@ fn select(app: &mut RocketmqTuiApp, command_id: &str) {
 fn draw_sized(app: &mut RocketmqTuiApp, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     app.state.advance_animation();
-    terminal.draw(|frame| app.draw(frame)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
+        .unwrap();
     terminal
 }
 
@@ -94,7 +96,7 @@ fn show_table(app: &mut RocketmqTuiApp, rows: usize, columns: usize) {
     app.state.set_result(
         CommandResultViewModel::Table(TableViewModel {
             title: "Rows".to_string(),
-            queue_metrics: None,
+            metrics: None,
             headers: (0..columns).map(|column| format!("column-{column}")).collect(),
             rows: (0..rows)
                 .map(|row| (0..columns).map(|column| format!("cell-{row}-{column}")).collect())
