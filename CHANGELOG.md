@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Document both uses of `DefaultLitePullConsumerBuilder::pull_threshold_for_all`: delaying pulls when total cached messages exceed a positive threshold (disabled when nonpositive) and sizing the bounded consume-request queue at construction ([#14206](https://github.com/mxsm/rocketmq-rust/issues/14206)).
 - **chore(dependencies):** Update `rmcp` from 3.12.1 to 3.13.0 in the `rocketmq-sre` lockfile, keeping the existing `Cargo.toml` requirements and feature flags unchanged ([#14090](https://github.com/mxsm/rocketmq-rust/issues/14090)).
 - **docs(store-local):** Describe `MappedBuffer::region` as returning a child buffer that shares the mapping and covers the supplied range relative to the start of this buffer, with `None` for reversed or out-of-bounds ranges instead of a request error ([#14171](https://github.com/mxsm/rocketmq-rust/issues/14171)).
 - **docs(store-local):** Make the `MappedFileMetrics` Rustdoc example runnable in `rocketmq-store-local` by importing it via `rocketmq_store_local::mapped_file::MappedFileMetrics` and `std::time::Duration`, and asserting the write and flush counters and the 250-microsecond average flush duration ([#14181](https://github.com/mxsm/rocketmq-rust/issues/14181)).
