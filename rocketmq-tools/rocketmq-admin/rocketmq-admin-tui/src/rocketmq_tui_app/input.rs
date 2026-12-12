@@ -173,6 +173,7 @@ impl RocketmqTuiApp {
             'g' => self.move_to_edge(false),
             'G' => self.move_to_edge(true),
             'z' => self.toggle_zoom(),
+            'v' if !in_tree && self.view.chart_available => self.toggle_queue_chart(),
             'w' if !in_tree => {
                 if let Some(result) = self.state.result_mut() {
                     result.toggle_wrap();
@@ -262,6 +263,7 @@ impl RocketmqTuiApp {
         }
         if self.state.result_zoom {
             self.state.result_zoom = false;
+            self.view.reflow_result(&mut self.state);
             return;
         }
 
@@ -447,6 +449,16 @@ impl RocketmqTuiApp {
         let zoom = !self.state.result_zoom;
         self.state.set_focus(FocusArea::Result);
         self.state.result_zoom = zoom;
+        self.view.reflow_result(&mut self.state);
+    }
+
+    fn toggle_queue_chart(&mut self) {
+        let Some(result) = self.state.result_mut() else {
+            return;
+        };
+        if result.toggle_queue_chart() {
+            self.view.reflow_result(&mut self.state);
+        }
     }
 
     fn toggle_mouse_capture(&mut self) {
@@ -579,6 +591,16 @@ impl RocketmqTuiApp {
             HitTarget::RunButton => self.click_run(),
             HitTarget::Result => self.state.set_focus(FocusArea::Result),
             HitTarget::ResultRow(row) => self.click_result_row(row),
+            HitTarget::QueueBar { execution_id, row } => {
+                if let Some(result) = self.state.result_mut().filter(|result| {
+                    result
+                        .queue_chart()
+                        .is_some_and(|chart| chart.execution_id == execution_id && !chart.table_only)
+                }) {
+                    result.select_row(row);
+                    self.state.set_focus(FocusArea::Result);
+                }
+            }
             HitTarget::Overlay | HitTarget::Backdrop => {}
         }
     }
@@ -650,7 +672,7 @@ impl RocketmqTuiApp {
             Some(HitTarget::Command | HitTarget::ArgRow(_) | HitTarget::ArgChoice { .. } | HitTarget::RunButton) => {
                 self.state.move_arg_focus(direction);
             }
-            Some(HitTarget::Result | HitTarget::ResultRow(_)) => {
+            Some(HitTarget::Result | HitTarget::ResultRow(_) | HitTarget::QueueBar { .. }) => {
                 let rows = self.view.result_rows;
                 if rows == 0 {
                     return;

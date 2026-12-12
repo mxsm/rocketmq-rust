@@ -14,6 +14,8 @@
 
 //! Result pane: tables, documents, the running view, and the getting-started guide.
 
+mod queue_lag;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -56,6 +58,7 @@ const BAR_MAX_WIDTH: u16 = 44;
 pub(super) struct ResultLayout {
     area: Rect,
     chart: Rect,
+    pub(super) chart_available: bool,
     header: Rect,
     /// The full selectable strip includes the row pointer and trailing padding.
     rows: Rect,
@@ -65,10 +68,31 @@ pub(super) struct ResultLayout {
 }
 
 impl ResultLayout {
-    pub(super) fn new(area: Rect, grid: bool) -> Self {
+    pub(super) fn for_result(area: Rect, result: Option<&ResultView>, wide: bool) -> Self {
         let inner = widgets::inset(area);
-        // Reserve the chart position without taking any rows from the current view.
-        let chart = Rect { height: 0, ..inner };
+        let chart = result
+            .and_then(ResultView::queue_chart)
+            .filter(|_| wide && inner.width >= 72 && inner.height >= 14);
+        // At the minimum height the chart uses nine rows, leaving the header and four data rows.
+        let height = if chart.is_some_and(|q| !q.table_only) {
+            (inner.height / 2).clamp(9, 14)
+        } else {
+            0
+        };
+        Self::split(
+            area,
+            result.and_then(ResultView::grid).is_some(),
+            height,
+            chart.is_some(),
+        )
+    }
+
+    fn split(area: Rect, grid: bool, chart_height: u16, chart_available: bool) -> Self {
+        let inner = widgets::inset(area);
+        let chart = Rect {
+            height: chart_height,
+            ..inner
+        };
         let header = Rect {
             y: chart.bottom(),
             height: u16::from(grid).min(inner.height - chart.height),
@@ -92,6 +116,7 @@ impl ResultLayout {
         Self {
             area,
             chart,
+            chart_available,
             header,
             rows,
             body,
@@ -245,6 +270,11 @@ fn paint_grid(
     view: &mut ViewCache,
 ) {
     let body = layout.body;
+    if !layout.chart.is_empty() {
+        if let Some(snapshot) = result.queue_chart() {
+            queue_lag::paint(buffer, ctx, layout.chart, snapshot, result.cursor(), view);
+        }
+    }
     let window = grid.column_window(result.column(), body.width);
     effects::fill(buffer, layout.header, theme::SURFACE);
     let mut x = body.x;
@@ -768,22 +798,22 @@ mod tests {
     #[test]
     fn result_layout_aligns_grid_rows_content_and_scrollbar() {
         let area = Rect::new(10, 5, 40, 12);
-        let grid = ResultLayout::new(area, true);
+        let grid = ResultLayout::split(area, true, 0, false);
         assert_eq!(grid.chart, Rect::new(11, 6, 38, 0));
         assert_eq!(grid.header, Rect::new(11, 6, 38, 1));
         assert_eq!(grid.rows, Rect::new(11, 7, 38, 9));
         assert_eq!(grid.body, Rect::new(12, 7, 36, 9));
         assert_eq!(grid.scrollbar, Rect::new(49, 7, 1, 9));
 
-        let document = ResultLayout::new(area, false);
+        let document = ResultLayout::split(area, false, 0, false);
         assert!(document.header.is_empty());
         assert_eq!(document.body, Rect::new(12, 6, 36, 10));
         assert_eq!(document.scrollbar, Rect::new(49, 6, 1, 10));
         for height in 0..=3 {
-            let short = ResultLayout::new(Rect::new(0, 0, 40, height), true);
+            let short = ResultLayout::split(Rect::new(0, 0, 40, height), true, 0, false);
             assert_eq!(short.body.height, 0);
             assert!(short.scrollbar.is_empty());
         }
-        assert!(ResultLayout::new(Rect::default(), true).body.is_empty());
+        assert!(ResultLayout::split(Rect::default(), true, 0, false).body.is_empty());
     }
 }

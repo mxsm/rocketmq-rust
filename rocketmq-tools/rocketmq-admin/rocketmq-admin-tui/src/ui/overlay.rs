@@ -116,6 +116,8 @@ const HELP: [HelpSection; 8] = [
             ("Enter", "show every column of a row"),
             ("← →  h l", "scroll columns or pan"),
             ("w", "wrap long lines"),
+            ("v", "queue lag chart or table"),
+            ("Click bar", "select the source row"),
             ("z", "zoom the result pane"),
         ],
     ),

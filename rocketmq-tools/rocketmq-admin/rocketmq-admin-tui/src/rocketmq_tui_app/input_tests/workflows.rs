@@ -19,6 +19,8 @@ use crate::test_support;
 use crate::test_support::screen;
 use crate::ui::HitTarget;
 
+mod queue_lag;
+
 fn completed(command_id: &str, result: CommandResultViewModel) -> RocketmqTuiApp {
     let mut app = app();
     app.state.toggle_motion();
@@ -56,6 +58,9 @@ fn queue_selection_survives_scrolling_zoom_resize_and_row_details() {
         &test_support::consumer_progress(),
     );
     let mut app = completed("consumer.progress", progress);
+    // Exercise the full-height table even when the terminal could show the chart.
+    draw_sized(&mut app, 160, 40);
+    press(&mut app, KeyCode::Char('v'));
     let wide = draw_sized(&mut app, 160, 40);
     let queue = locate(&wide, "121864");
     click(&mut app, queue);
