@@ -70,19 +70,15 @@ fn pulse_minimum_screen_preserves_nameserver_status_risk_and_action() {
     state.toggle_motion();
     state.set_mouse_capture(false);
     let mut view = ViewCache::default();
-    for (width, height) in [(48, 12), (80, 24), (95, 30), (96, 30), (160, 48)] {
+    for (width, height) in [(48, 12), (79, 24), (80, 24), (95, 30), (96, 30), (160, 48)] {
         let terminal = draw(&mut state, &mut view, width, height);
         let buffer = terminal.backend().buffer();
         let text = screen(buffer);
-        assert_eq!(text.contains("◆ RocketMQ Admin"), width < 80);
-        for part in [
-            "RocketMQ Admin",
-            "NameServer",
-            "127.0.0.1:9876",
-            "ready",
-            "▲ DANGEROUS",
-            "Run…",
-        ] {
+        let mut header = text.lines().next().unwrap().split_whitespace();
+        assert_eq!(header.next() == Some("◆"), width < 80);
+        assert_eq!(header.next(), Some("Rocketmq-rust"));
+        assert_eq!(header.next(), Some("NameServer"));
+        for part in ["127.0.0.1:9876", "ready", "▲ DANGEROUS", "Run…"] {
             assert!(text.contains(part), "missing {part} in\n{text}");
         }
         for (label, target) in [("NameServer", HitTarget::Namesrv), ("Run…", HitTarget::RunButton)] {

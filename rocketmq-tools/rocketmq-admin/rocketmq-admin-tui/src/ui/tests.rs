@@ -157,7 +157,7 @@ fn the_main_screen_shows_every_pane() {
     let screen = screen(terminal.backend().buffer());
 
     for expected in [
-        "RocketMQ Admin",
+        "Rocketmq-rust",
         "NameServer",
         "127.0.0.1:9876",
         "Commands",

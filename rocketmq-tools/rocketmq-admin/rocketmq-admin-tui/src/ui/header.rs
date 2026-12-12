@@ -35,7 +35,7 @@ use crate::state::InputTarget;
 use crate::text::display_width;
 use crate::text::truncate;
 
-const BRAND: &str = "RocketMQ";
+const BRAND: &str = "Rocketmq-rust";
 const NAMESRV_LABEL: &str = "NameServer";
 /// Below this width, the status moves onto the activity rule.
 const WIDE_HEADER: u16 = 80;
@@ -128,7 +128,7 @@ fn paint_brand(buffer: &mut Buffer, ctx: &Ctx<'_>, bar: Rect, wide: bool) -> u16
             limit.saturating_sub(x),
         );
     }
-    widgets::put(buffer, x, bar.y, " Admin", theme::muted(), limit.saturating_sub(x))
+    x
 }
 
 /// Draws the NameServer field and returns its right edge and the text cursor, if it has focus.
