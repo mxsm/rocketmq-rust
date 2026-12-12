@@ -71,14 +71,6 @@
 
 - Prefer testing pure state transitions, filtering, pagination, view-model conversion, and event decisions
   without requiring a GPU, display server, live RocketMQ cluster, fixed port, or external network.
-- During iteration, run the smallest useful command first, such as:
-
-```bash
-cargo check
-cargo test test_name
-cargo test --bin rocketmq-dashboard-gpui test_name
-```
-
 - Select broader tests when shared state or startup/shutdown changes affect multiple behaviors.
 - For visual, focus, input, window, or platform behavior that automated tests cannot prove, perform a manual
   `cargo run` smoke test on a supported graphical environment and report the platform and scenarios checked.
