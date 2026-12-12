@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **chore(dependencies):** Update `rmcp` from 3.12.1 to 3.13.0 in the `rocketmq-sre` lockfile, keeping the existing `Cargo.toml` requirements and feature flags unchanged ([#14090](https://github.com/mxsm/rocketmq-rust/issues/14090)).
+- **docs(store-local):** Document that `MappedBuffer::read_copy` returns an owned `Bytes` copy independent of later writes and returns `None` when `range` is reversed or out of bounds ([#14172](https://github.com/mxsm/rocketmq-rust/issues/14172)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 
 - **docs(runtime):** Document that `metadata_io_error` returns an `Internal` error with the `PersistMetadata` operation and retains the supplied cause, with a runnable example that matches the kind, operation, and original I/O error ([#14158](https://github.com/mxsm/rocketmq-rust/issues/14158)).
