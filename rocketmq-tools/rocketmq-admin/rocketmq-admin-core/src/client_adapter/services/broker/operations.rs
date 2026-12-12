@@ -63,7 +63,9 @@ use super::types::CommitLogReadAheadSection;
 use super::types::ResetMasterFlushOffsetRequest;
 use super::types::SwitchTimerEngineRequest;
 use crate::client_adapter::services::admin::AdminBuilder;
+use crate::client_adapter::services::admin::ServiceAdminSession;
 use crate::client_adapter::services::errors;
+use crate::client_adapter::services::preview::{self, BrokerReads, ConfigPlanMode};
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
@@ -394,25 +396,43 @@ impl BrokerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<CleanExpiredConsumeQueueReport> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await?;
-        let result = Self::clean_expired_consume_queue_with_admin(&admin, &request).await;
+        Self::clean_expired_consume_queue_with_start(&request, || {
+            admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime).build_and_start()
+        })
+        .await
+    }
+
+    async fn clean_expired_consume_queue_with_start<F>(
+        request: &CleanExpiredConsumeQueueRequest,
+        start: impl FnOnce() -> F,
+    ) -> CanonicalResult<CleanExpiredConsumeQueueReport>
+    where
+        F: std::future::Future<Output = CanonicalResult<ServiceAdminSession>>,
+    {
+        // Even starting an admin session can trigger NameServer address discovery.
+        if let (true, Some(addr), None, None) = (
+            request.dry_run(),
+            request.broker_addr(),
+            request.cluster_name(),
+            request.topic(),
+        ) {
+            return Ok(Self::cleanup_report(request, vec![addr.clone()]));
+        }
+
+        let mut admin = start().await?;
+        let result = Self::clean_expired_consume_queue_with_admin(&*admin, request, |target| {
+            admin.clean_expired_consumer_queue(None, target)
+        })
+        .await;
         admin.shutdown().await;
         result
     }
 
-    pub(crate) async fn clean_expired_consume_queue_with_admin(
-        admin: &DefaultMQAdminExt,
+    fn cleanup_report(
         request: &CleanExpiredConsumeQueueRequest,
-    ) -> CanonicalResult<CleanExpiredConsumeQueueReport> {
-        let targets = if request.is_global_mode() {
-            Self::fetch_all_broker_targets(admin).await?
-        } else {
-            Self::resolve_clean_expired_cq_targets(admin, request).await?
-        };
-
-        let mut report = CleanExpiredConsumeQueueReport {
+        targets: Vec<CheetahString>,
+    ) -> CleanExpiredConsumeQueueReport {
+        CleanExpiredConsumeQueueReport {
             scanned_brokers: targets.len(),
             targets,
             target_results: Vec::new(),
@@ -422,7 +442,31 @@ impl BrokerService {
             cleanup_successes: 0,
             cleanup_false_results: 0,
             failures: Vec::new(),
+        }
+    }
+
+    pub(in crate::client_adapter::services) async fn clean_expired_consume_queue_with_admin<F>(
+        admin: &impl BrokerReads,
+        request: &CleanExpiredConsumeQueueRequest,
+        cleanup: impl Fn(Option<CheetahString>) -> F,
+    ) -> CanonicalResult<CleanExpiredConsumeQueueReport>
+    where
+        F: std::future::Future<Output = rocketmq_client_rust::ClientResult<bool>>,
+    {
+        let targets = if request.is_global_mode() {
+            Self::fetch_all_broker_targets(admin, request).await?
+        } else {
+            Self::resolve_clean_expired_cq_targets(admin, request).await?
         };
+
+        if targets.is_empty() && (request.dry_run() || !request.is_global_mode()) {
+            return Err(errors::admin_validation_failed(
+                "cleanExpiredCQTarget",
+                "no broker targets matched the cleanExpiredCQ scope",
+            ));
+        }
+
+        let mut report = Self::cleanup_report(request, targets);
 
         if request.dry_run() {
             return Ok(report);
@@ -430,7 +474,7 @@ impl BrokerService {
 
         if request.is_global_mode() {
             report.cleanup_invocations = 1;
-            match admin.clean_expired_consumer_queue(None, None).await {
+            match cleanup(None).await {
                 Ok(success) => {
                     report.target_results.push(CleanExpiredConsumeQueueTargetResult {
                         broker_addr: CheetahString::from("global"),
@@ -452,16 +496,9 @@ impl BrokerService {
             return Ok(report);
         }
 
-        if report.targets.is_empty() {
-            return Err(errors::admin_validation_failed(
-                "cleanExpiredCQTarget",
-                "no broker targets matched the cleanExpiredCQ scope",
-            ));
-        }
-
         for target in report.targets.clone() {
             report.cleanup_invocations += 1;
-            match admin.clean_expired_consumer_queue(None, Some(target.clone())).await {
+            match cleanup(Some(target.clone())).await {
                 Ok(success) => {
                     report.target_results.push(CleanExpiredConsumeQueueTargetResult {
                         broker_addr: target,
@@ -693,7 +730,8 @@ impl BrokerService {
         request: BrokerConfigUpdateRequest,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
         let mut admin = request.admin_builder().build_and_start().await?;
-        let result = Self::build_broker_config_update_plan_with_admin(&mut admin, &request).await;
+        let result =
+            Self::build_broker_config_update_plan_with_admin(&*admin, &request, ConfigPlanMode::Standard).await;
         admin.shutdown().await;
         result
     }
@@ -703,22 +741,50 @@ impl BrokerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
+        Self::config_plan_in_session(request, credentials, client_runtime, ConfigPlanMode::Standard).await
+    }
+
+    /// Reads every selected Broker's configuration without applying changes.
+    /// Returned values are required for comparison and must be redacted before display.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for incomplete cluster membership, missing snapshots,
+    /// failed reads, or invalid configuration changes.
+    pub async fn preview_broker_config_update_by_request_with_credentials(
+        request: BrokerConfigUpdateRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
+        Self::config_plan_in_session(request, credentials, client_runtime, ConfigPlanMode::Preview).await
+    }
+
+    async fn config_plan_in_session(
+        request: BrokerConfigUpdateRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+        mode: ConfigPlanMode,
+    ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
         let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
             .build_and_start()
             .await?;
-        let result = Self::build_broker_config_update_plan_with_admin(&mut admin, &request).await;
+        let result = Self::build_broker_config_update_plan_with_admin(&*admin, &request, mode).await;
         admin.shutdown().await;
         result
     }
 
-    pub(crate) async fn build_broker_config_update_plan_with_admin(
-        admin: &mut DefaultMQAdminExt,
+    pub(in crate::client_adapter::services) async fn build_broker_config_update_plan_with_admin(
+        admin: &impl BrokerReads,
         request: &BrokerConfigUpdateRequest,
+        mode: ConfigPlanMode,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
-        let targets = Self::resolve_update_targets(admin, request).await?;
+        let targets = Self::resolve_update_targets(admin, request, mode).await?;
         let configs =
             futures::future::try_join_all(targets.iter().map(|target| fetch_broker_config_snapshot(admin, target)))
                 .await?;
+        if mode == ConfigPlanMode::Preview && configs.iter().any(HashMap::is_empty) {
+            return Err(errors::broker_metadata_unavailable("empty broker config snapshot"));
+        }
 
         let plans = targets
             .into_iter()
@@ -734,7 +800,8 @@ impl BrokerService {
     ) -> CanonicalResult<BrokerConfigUpdateApplyResult> {
         let mut admin = request.admin_builder().build_and_start().await?;
         let result = async {
-            let plan = Self::build_broker_config_update_plan_with_admin(&mut admin, &request).await?;
+            let plan =
+                Self::build_broker_config_update_plan_with_admin(&*admin, &request, ConfigPlanMode::Standard).await?;
             Self::apply_broker_config_update_plan_with_admin(&admin, &plan, request.rollback_enabled()).await
         }
         .await;
@@ -752,7 +819,8 @@ impl BrokerService {
             .build_and_start()
             .await?;
         let result = async {
-            let plan = Self::build_broker_config_update_plan_with_admin(&mut admin, &request).await?;
+            let plan =
+                Self::build_broker_config_update_plan_with_admin(&*admin, &request, ConfigPlanMode::Standard).await?;
             Self::apply_broker_config_update_plan_with_admin(&admin, &plan, request.rollback_enabled()).await
         }
         .await;
@@ -855,16 +923,20 @@ impl BrokerService {
     }
 
     async fn resolve_update_targets(
-        admin: &DefaultMQAdminExt,
+        admin: &impl BrokerReads,
         request: &BrokerConfigUpdateRequest,
+        mode: ConfigPlanMode,
     ) -> CanonicalResult<Vec<CheetahString>> {
         match request.target() {
             BrokerTarget::BrokerAddr(addr) => Ok(vec![addr.clone()]),
             BrokerTarget::ClusterName(cluster_name) => {
                 let cluster_info = admin
-                    .examine_broker_cluster_info()
+                    .cluster_info()
                     .await
                     .map_err(|error| errors::broker_operation_failed_by("examine_broker_cluster_info", error))?;
+                if mode == ConfigPlanMode::Preview {
+                    preview::validate_cluster(&cluster_info, Some(cluster_name))?;
+                }
 
                 let mut broker_addrs =
                     BrokerAddressResolver::fetch_master_and_slave_addr_by_cluster_name(&cluster_info, cluster_name)?
@@ -969,12 +1041,12 @@ impl BrokerService {
     }
 
     async fn resolve_clean_expired_cq_targets(
-        admin: &DefaultMQAdminExt,
+        admin: &impl BrokerReads,
         request: &CleanExpiredConsumeQueueRequest,
     ) -> CanonicalResult<Vec<CheetahString>> {
         if let Some(broker_addr) = request.broker_addr() {
             if let Some(topic) = request.topic() {
-                let topic_targets = Self::fetch_topic_broker_targets(admin, topic).await?;
+                let topic_targets = Self::fetch_topic_broker_targets(admin, topic, request).await?;
                 if !topic_targets.iter().any(|target| target == broker_addr) {
                     return Err(errors::broker_not_found(format!("{broker_addr} for topic {topic}")));
                 }
@@ -984,9 +1056,12 @@ impl BrokerService {
 
         let cluster_targets = if let Some(cluster_name) = request.cluster_name() {
             let cluster_info = admin
-                .examine_broker_cluster_info()
+                .cluster_info()
                 .await
                 .map_err(|error| errors::broker_operation_failed_by("examine_broker_cluster_info", error))?;
+            if request.dry_run() {
+                preview::validate_cluster(&cluster_info, Some(cluster_name))?;
+            }
             Some(BrokerAddressResolver::fetch_master_and_slave_addr_by_cluster_name(
                 &cluster_info,
                 cluster_name.as_str(),
@@ -996,7 +1071,7 @@ impl BrokerService {
         };
 
         let topic_targets = if let Some(topic) = request.topic() {
-            Some(Self::fetch_topic_broker_targets(admin, topic).await?)
+            Some(Self::fetch_topic_broker_targets(admin, topic, request).await?)
         } else {
             None
         };
@@ -1015,11 +1090,17 @@ impl BrokerService {
         Ok(targets)
     }
 
-    async fn fetch_all_broker_targets(admin: &DefaultMQAdminExt) -> CanonicalResult<Vec<CheetahString>> {
+    async fn fetch_all_broker_targets(
+        admin: &impl BrokerReads,
+        request: &CleanExpiredConsumeQueueRequest,
+    ) -> CanonicalResult<Vec<CheetahString>> {
         let cluster_info = admin
-            .examine_broker_cluster_info()
+            .cluster_info()
             .await
             .map_err(|error| errors::broker_operation_failed_by("examine_broker_cluster_info", error))?;
+        if request.dry_run() {
+            preview::validate_cluster(&cluster_info, None)?;
+        }
         let mut targets = Vec::new();
         if let Some(broker_addr_table) = cluster_info.broker_addr_table {
             for broker_data in broker_addr_table.values() {
@@ -1032,14 +1113,18 @@ impl BrokerService {
     }
 
     async fn fetch_topic_broker_targets(
-        admin: &DefaultMQAdminExt,
+        admin: &impl BrokerReads,
         topic: &CheetahString,
+        request: &CleanExpiredConsumeQueueRequest,
     ) -> CanonicalResult<Vec<CheetahString>> {
         let route_data = admin
-            .examine_topic_route_info(topic.clone())
+            .topic_route(topic.clone())
             .await
             .map_err(|error| errors::broker_operation_failed_by("examine_topic_route_info", error))?
             .ok_or_else(|| errors::topic_route_not_found(topic.to_string()))?;
+        if request.dry_run() {
+            preview::validate_route(topic, &route_data)?;
+        }
 
         let mut targets = Vec::new();
         for broker_data in route_data.broker_datas {
@@ -1260,11 +1345,11 @@ fn build_broker_consume_stats_result(source: ConsumeStatsList, diff_level: i64) 
 }
 
 async fn fetch_broker_config_snapshot(
-    admin: &DefaultMQAdminExt,
+    admin: &impl BrokerReads,
     broker_addr: &CheetahString,
 ) -> CanonicalResult<HashMap<CheetahString, CheetahString>> {
     admin
-        .get_broker_config(broker_addr.clone())
+        .broker_config(broker_addr.clone())
         .await
         .map_err(|error| errors::broker_operation_failed_by("get_broker_config", error))
 }
@@ -1355,6 +1440,43 @@ fn admin_builder_with_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cleanup_skips_session_start_only_for_address_only_previews() {
+        for (dry_run, topic, expected_starts) in [
+            (true, None, 0),
+            (true, Some("Orders"), 1),
+            (false, None, 1),
+            (false, Some("Orders"), 1),
+        ] {
+            let request = CleanExpiredConsumeQueueRequest::try_new(
+                Some(" broker-a:10911 ".into()),
+                None,
+                topic.map(String::from),
+                dry_run,
+            )
+            .unwrap();
+            let mut starts = 0;
+            let result = BrokerService::clean_expired_consume_queue_with_start(&request, || {
+                starts += 1;
+                std::future::ready(Err(errors::broker_operation_failed(
+                    "start",
+                    "test session unavailable",
+                )))
+            })
+            .await;
+            assert_eq!(starts, expected_starts);
+            if expected_starts == 0 {
+                let report = result.unwrap();
+                assert!(report.dry_run && !report.is_global_mode);
+                assert_eq!(report.targets, [CheetahString::from("broker-a:10911")]);
+                assert_eq!(report.scanned_brokers, 1);
+                assert_eq!(report.cleanup_invocations, 0);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
 
     #[test]
     fn filter_and_sort_properties_applies_key_pattern() {

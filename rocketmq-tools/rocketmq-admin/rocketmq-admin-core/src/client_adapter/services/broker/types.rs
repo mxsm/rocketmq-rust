@@ -1026,6 +1026,17 @@ impl CleanExpiredConsumeQueueRequest {
         topic: Option<String>,
         dry_run: bool,
     ) -> CanonicalResult<Self> {
+        if dry_run
+            && [&broker_addr, &cluster_name, &topic]
+                .into_iter()
+                .flatten()
+                .any(|s| s.trim().is_empty())
+        {
+            return Err(crate::client_adapter::services::errors::admin_validation_failed(
+                "target",
+                "blank cleanup filters would expand the preview scope",
+            ));
+        }
         Ok(Self {
             broker_addr: trim_optional_string(broker_addr)
                 .map(|addr| trim_required_cheetah("brokerAddr", addr))

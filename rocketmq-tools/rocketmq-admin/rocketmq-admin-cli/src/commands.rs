@@ -242,12 +242,12 @@ impl CommandExecute for ClassificationTablePrint {
             Command {
                 category: "Auth",
                 command: "copyAcl",
-                remark: "Copy acl to cluster.",
+                remark: "Create or update ACLs on a destination broker.",
             },
             Command {
                 category: "Auth",
                 command: "copyUser",
-                remark: "Copy user to cluster.",
+                remark: "Create or update users on a destination broker.",
             },
             Command {
                 category: "Auth",
@@ -638,7 +638,7 @@ impl CommandExecute for ClassificationTablePrint {
             Command {
                 category: "Offset",
                 command: "resetOffsetByTime",
-                remark: "Reset consumer group offsets to a specific timestamp (no restart required).",
+                remark: "Reset offsets by time. Only ConsumerNotOnline (206) permits a legacy reset.",
             },
             Command {
                 category: "Offset",

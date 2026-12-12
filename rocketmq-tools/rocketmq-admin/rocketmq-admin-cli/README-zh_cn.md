@@ -71,6 +71,40 @@ target/release/rocketmq-admin-cli
 
 在 Windows 上，Cargo 会添加 `.exe` 后缀。
 
+## 预览会检查什么
+
+| 命令 | 预览参数 | 预览允许的读取 | 跳过的操作 |
+| --- | --- | --- | --- |
+| `topic updateTopicList` | `--dry-run` | 只检查本地 JSON 或 YAML 文件和目标参数，不查询集群。 | 不更新 Topic。 |
+| `broker updateBrokerConfig` | `--dryRun`、`--dry-run` | 指定 `-c` 时先读集群成员，再读每个目标 Broker 的当前配置，包括副本。指定 `-b` 时仅读取该 Broker 的配置。 | 即使指定 `--yes` 也不更新或回滚。CLI 隐藏新旧配置值。 |
+| `broker cleanExpiredCQ` | `--dryRun`、`--dry-run` | 指定 `-c` 或全局范围时读集群成员，指定 `-t` 时读 Topic 路由。单独指定 `-b` 时仅列出给定地址。 | 不执行清理。Topic 仅筛选 Broker，正式清理作用于**每台选中的 Broker 整体**。 |
+| `export exportPopRecord` | `-d`、`--dryRun` | 指定 `-c` 时读集群成员，指定 `-b` 时读取 Broker 配置以解析名称。 | 不导出 POP 记录。 |
+
+`updateTopicList` 的预览和仅指定 `-b` 的 `cleanExpiredCQ` 预览均在本地完成，不启动管理会话。
+其他预览需要远端读取，客户端启动时还可能执行 NameServer 地址发现。
+远端预览遇到必要读取失败、返回的成员信息不完整或没有匹配目标时会以错误退出。
+列出地址不能证明目标可达，也不能证明当前身份有权变更。
+
+## 复制用户、ACL 和重置位点
+
+以下命令会**变更远端状态**。执行前请核对源端、目标端和操作范围。
+
+```bash
+rocketmq-admin-cli auth copyUser -f source.example:10911 -t target.example:10911 -u alice,bob
+rocketmq-admin-cli auth copyAcl -f source.example:10911 -t target.example:10911 -s User:alice,User:bob
+rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 1708330800000 -n namesrv.example:9876
+```
+
+- 省略 `-u` 或 `-s` 会选择源端全部记录。显式传入空白列表会被拒绝。源端查无用户时跳过该用户，源端为空时不写入。
+- 首次写入前先完成整批读取。任何查询失败或身份不明确都会中止本批，写入次数为零。
+  目标用户查询成功且明确无记录时才创建。复制 ACL 需要在源端和目标端都具备列举 ACL 的权限。
+  每个指定的源端主体必须精确匹配唯一记录。目标端列表查询成功后，精确匹配唯一记录时更新，没有精确匹配时创建。
+- 查询被拒或全部写入均被拒时，CLI 以 `77` 退出。写入部分成功时保留逐项结果并以 `70` 退出。
+  已成功的写入不会回滚。请先核对目标端，再单独重试失败项。
+- 仅当 Broker 明确返回 `ConsumerNotOnline`（206）时才回退到旧重置接口，两条路径都使用 `force=false`。
+  即使指定 `now`，也可能保留原有位点。206 只反映一台 Broker 的情况，其他 Broker 可能已执行重置。
+  超时或权限拒绝时命令停止，权限拒绝的退出码为 `77`。重试前请先核对各队列位点。
+
 ## 集群示例
 
 下面的命令需要可访问的 RocketMQ NameServer 以及对应的集群权限。
@@ -89,7 +123,7 @@ rocketmq-admin-cli nameserver deleteKvConfig -s namespace -k key -n 127.0.0.1:98
 
 # Broker commands
 rocketmq-admin-cli broker getBrokerConfig -c DefaultCluster -n 127.0.0.1:9876
-rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH -n 127.0.0.1:9876
+rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH --dry-run
 
 # Container and export commands
 rocketmq-admin-cli container addBroker -c 127.0.0.1:10911 -b ./conf/broker.conf

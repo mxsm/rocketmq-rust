@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use rocketmq_client_rust::ClientError;
+use rocketmq_client_rust::MQClientException;
 use rocketmq_error::fields;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::ErrorContext;
 use rocketmq_error::ViewValueRef;
+use rocketmq_protocol::code::response_code::ResponseCode;
 
 pub(crate) fn cluster_metadata_unavailable(reason: impl Into<String>) -> CanonicalError {
     let _ = reason.into();
@@ -70,6 +73,32 @@ pub(crate) fn broker_response_code(error: &CanonicalError) -> Option<i32> {
             ("broker_code", ViewValueRef::I64(code)) => i32::try_from(code).ok(),
             _ => None,
         })
+}
+
+// The client can store an RPC status either in broker diagnostics or in a typed
+// exception under CORE_ARGUMENT_INVALID. Broker remarks are never a status signal.
+pub(super) fn mutation_response_code(error: &ClientError) -> Option<ResponseCode> {
+    if error.is(&rocketmq_error::AUTH_PERMISSION_DENIED) {
+        return Some(ResponseCode::NoPermission);
+    }
+    error
+        .broker_response_code()
+        .or_else(|| {
+            error
+                .source_ref::<MQClientException>()
+                .map(MQClientException::response_code)
+        })
+        .map(ResponseCode::from)
+}
+
+pub(super) fn mutation_error(operation: &'static str, error: ClientError) -> CanonicalError {
+    if !error.is(&rocketmq_error::AUTH_PERMISSION_DENIED)
+        && mutation_response_code(&error) == Some(ResponseCode::NoPermission)
+    {
+        return CanonicalError::caused_by(&rocketmq_error::AUTH_PERMISSION_DENIED, error)
+            .with_context(ErrorContext::new().with_text(fields::OPERATION, operation));
+    }
+    error.into_error()
 }
 
 pub(crate) fn admin_operation_failed(operation: &'static str, reason: impl Into<String>) -> CanonicalError {
@@ -186,4 +215,34 @@ pub(crate) fn internal(reason: impl Into<String>) -> CanonicalError {
 
 pub(crate) fn internal_by(source: impl std::error::Error + Send + Sync + 'static) -> CanonicalError {
     CanonicalError::caused_by(&rocketmq_error::CORE_INTERNAL_FAILURE, source)
+}
+
+#[cfg(test)]
+pub(super) mod permission_tests {
+    use super::*;
+    use rocketmq_error::{CliErrorView, CliVerbosity};
+    use std::error::Error;
+
+    pub(crate) fn denied_responses() -> [ClientError; 2] {
+        [
+            ClientError::from_error(broker_response_failed("admin", 16)),
+            ClientError::from(MQClientException::new_with_code(16, "secret broker remark with 206")),
+        ]
+    }
+
+    pub(crate) fn assert_denied(error: &CanonicalError) {
+        assert_eq!(error.code(), rocketmq_error::AUTH_PERMISSION_DENIED.code());
+        let source = error.source().unwrap().downcast_ref::<ClientError>().unwrap();
+        assert!(
+            source.broker_response_code() == Some(16)
+                || source
+                    .source_ref::<MQClientException>()
+                    .is_some_and(|cause| cause.response_code() == 16)
+        );
+        for verbosity in [CliVerbosity::Default, CliVerbosity::Verbose] {
+            let output = CliErrorView::from_error(error).output(verbosity);
+            assert_eq!(output.exit_code().as_i32(), 77);
+            assert!(!output.stderr().contains("secret broker remark"));
+        }
+    }
 }

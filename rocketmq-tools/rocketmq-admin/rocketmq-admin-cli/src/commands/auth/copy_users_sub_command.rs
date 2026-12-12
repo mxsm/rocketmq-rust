@@ -42,7 +42,7 @@ pub struct CopyUsersSubCommand {
         short = 'u',
         long = "usernames",
         required = false,
-        help = "the username list of user to copy"
+        help = "Comma-separated usernames. Omit to copy all users"
     )]
     usernames: Option<String>,
 }
@@ -59,15 +59,18 @@ impl CommandExecute for CopyUsersSubCommand {
         let to_broker = request.to_broker().clone();
         let result =
             AuthService::copy_users_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
-        render_copy_users_result(result, from_broker.as_str(), to_broker.as_str());
-        Ok(())
+        render_copy_users_result(result, from_broker.as_str(), to_broker.as_str())
     }
 }
 
-fn render_copy_users_result(result: CopyUsersResult, source_broker: &str, target_broker: &str) {
+pub(super) fn render_copy_users_result(
+    result: CopyUsersResult,
+    source_broker: &str,
+    target_broker: &str,
+) -> CanonicalResult<()> {
     if result.copied_usernames.is_empty() && result.skipped_usernames.is_empty() && result.failures.is_empty() {
         println!("No users found to copy from {}.", source_broker);
-        return;
+        return Ok(());
     }
 
     for username in result.skipped_usernames {
@@ -83,10 +86,5 @@ fn render_copy_users_result(result: CopyUsersResult, source_broker: &str, target
             username, source_broker, target_broker
         );
     }
-    for failure in result.failures {
-        eprintln!(
-            "copy user from {} to {} failed: {}",
-            source_broker, target_broker, failure.error
-        );
-    }
+    super::report_copy_failures("copyUser", &result.failures)
 }
