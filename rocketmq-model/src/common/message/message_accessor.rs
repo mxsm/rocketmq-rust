@@ -241,7 +241,23 @@ impl MessageAccessor {
     ///
     /// # Returns
     ///
-    /// * `Option<String>` - The consume start timestamp value if it exists.
+    /// Returns the stored timestamp as `Option<CheetahString>` without parsing
+    /// the text. Leading zeros are preserved. Returns `None` if the property is absent.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use cheetah_string::CheetahString;
+    /// use rocketmq_model::common::message::message_accessor::MessageAccessor;
+    /// use rocketmq_model::message::Message;
+    ///
+    /// let mut message = Message::default();
+    /// assert!(MessageAccessor::get_consume_start_time_stamp(&message).is_none());
+    ///
+    /// MessageAccessor::set_consume_start_time_stamp(&mut message, "00123".into()).unwrap();
+    /// let value: Option<CheetahString> = MessageAccessor::get_consume_start_time_stamp(&message);
+    /// assert_eq!(value.unwrap().as_str(), "00123");
+    /// ```
     #[inline]
     pub fn get_consume_start_time_stamp(msg: &Message) -> Option<CheetahString> {
         msg.get_property(&CheetahString::from_static_str(
