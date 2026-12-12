@@ -23,6 +23,8 @@ use serde::Serialize;
 
 use super::CommandSpec;
 use crate::admin_facade::TuiAdminFacade;
+use crate::monitoring;
+use crate::monitoring::MonitorOptions;
 use crate::progress::CommandProgress;
 use crate::state::CommandFormState;
 use crate::view_model::CommandResultViewModel;
@@ -42,6 +44,7 @@ pub fn execute_command_with_progress<'a, F>(
     facade: &'a TuiAdminFacade,
     spec: &'a CommandSpec,
     form: &'a CommandFormState,
+    monitoring_updates: Option<monitoring::Publisher>,
     mut progress: F,
 ) -> CommandExecutionFuture<'a>
 where
@@ -717,22 +720,33 @@ where
                 .await?;
             Ok(CommandResultViewModel::consumer_progress(spec.title, group, &result))
         }),
-        "consumer.start_monitoring" => Box::pin(async move {
-            let result = {
-                let max_events = number_usize_arg(form, "max_events")?;
-                let result = facade
-                    .start_monitoring_with_progress(
-                        form.number_u32("round_count")?,
-                        form.number_u64("round_interval_millis")?,
-                        form.bool_value("include_undone_msgs")?,
-                        form.bool_value("include_running_info")?,
-                        max_events,
-                        |sequence, event| progress(CommandProgress::Monitoring { sequence, event }),
-                    )
-                    .await?;
-                CommandResultViewModel::consumer_monitoring(spec.title, &result)
+        monitoring::COMMAND => Box::pin(async move {
+            let options = MonitorOptions {
+                rounds: form.number_u32("round_count")?,
+                lag: form.bool_value("include_undone_msgs")?,
+                running_info: form.bool_value("include_running_info")?,
+                max_events: number_usize_arg(form, "max_events")?,
             };
-            Ok(result)
+            let mut history = monitoring::History::new(options);
+            let result = facade
+                .start_monitoring_with_progress(
+                    options.rounds,
+                    form.number_u64("round_interval_millis")?,
+                    options.lag,
+                    options.running_info,
+                    options.max_events,
+                    |sequence, event| {
+                        if let Some(sender) = &monitoring_updates {
+                            history.observe(sender, sequence, event);
+                        }
+                        progress(CommandProgress::Monitoring { sequence, event });
+                    },
+                )
+                .await?;
+            drop(history);
+            Ok(CommandResultViewModel::consumer_monitoring(
+                spec.title, &result, options,
+            ))
         }),
         "consumer.delete_subscription_group" => Box::pin(async move {
             let result = {

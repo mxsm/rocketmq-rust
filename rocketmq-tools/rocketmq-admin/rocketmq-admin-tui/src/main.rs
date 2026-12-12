@@ -21,6 +21,7 @@ mod admin_facade;
 mod commands;
 mod errors;
 mod event;
+mod monitoring;
 mod motion;
 mod progress;
 mod result_view;

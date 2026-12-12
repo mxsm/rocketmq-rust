@@ -109,6 +109,15 @@ pub(crate) fn cluster_list() -> ClusterListQueryResult {
     }
 }
 
+pub(crate) fn monitoring_options() -> crate::monitoring::MonitorOptions {
+    crate::monitoring::MonitorOptions {
+        rounds: 2,
+        max_events: 128,
+        lag: true,
+        running_info: true,
+    }
+}
+
 pub(crate) fn monitoring() -> MonitoringResult {
     let mut events = Vec::new();
     for (round, total) in [(1, 1344), (2, 1248)] {

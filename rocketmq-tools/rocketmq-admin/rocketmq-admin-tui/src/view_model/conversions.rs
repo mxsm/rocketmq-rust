@@ -72,8 +72,11 @@ use serde::Serialize;
 use super::CommandResultViewModel;
 use super::KeyValueViewModel;
 use super::OperationSummaryViewModel;
+use super::TableMetrics;
 use super::TableViewModel;
 use crate::admin_facade::MessagePullCapture;
+use crate::monitoring::History;
+use crate::monitoring::MonitorOptions;
 
 impl CommandResultViewModel {
     pub fn from_debug(title: impl Into<String>, value: &impl Debug) -> Self {
@@ -489,7 +492,7 @@ impl CommandResultViewModel {
         }
     }
 
-    pub fn consumer_monitoring(title: impl Into<String>, result: &MonitoringResult) -> Self {
+    pub fn consumer_monitoring(title: impl Into<String>, result: &MonitoringResult, options: MonitorOptions) -> Self {
         let mut rows = result.events.iter().map(monitoring_event_row).collect::<Vec<_>>();
         if result.truncated {
             rows.push(vec![
@@ -501,7 +504,17 @@ impl CommandResultViewModel {
                 format!("groups: {}, errors: {}", result.groups_scanned, result.error_count),
             ]);
         }
-        Self::table(title, &["Event", "Round", "Group", "Topic", "Metric", "Detail"], rows)
+        Self::Table(TableViewModel {
+            title: title.into(),
+            headers: ["Event", "Round", "Group", "Topic", "Metric", "Detail"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            rows,
+            metrics: Some(TableMetrics::Monitoring(std::sync::Arc::new(History::from_result(
+                options, result,
+            )))),
+        })
     }
 
     pub fn message_query_by_key(title: impl Into<String>, result: &QueryMessageByKeyResult) -> Self {

@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -23,6 +24,7 @@ use crate::commands::ArgSpec;
 use crate::commands::CommandCategory;
 use crate::commands::CommandSpec;
 use crate::commands::RiskLevel;
+use crate::monitoring;
 use crate::motion::ease_out_cubic;
 use crate::motion::progress;
 use crate::motion::Tracked;
@@ -30,6 +32,7 @@ use crate::motion::FRAMES_PER_SECOND;
 use crate::result_view::ResultTone;
 use crate::result_view::ResultView;
 use crate::view_model::CommandResultViewModel;
+use crate::view_model::TableMetrics;
 use rocketmq_error::Result as CanonicalResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,6 +653,8 @@ pub struct AppState {
     pub execution: CommandExecutionState,
     pub last_error: Option<String>,
     pub progress_message: Option<String>,
+    /// Last published snapshot while running, then Core's reconciled window.
+    pub(crate) monitoring: Option<Arc<monitoring::History>>,
     pub show_help: bool,
     pub confirm_input: String,
     /// Scroll offset of the open overlay.
@@ -698,6 +703,7 @@ impl AppState {
             execution: CommandExecutionState::Idle,
             last_error: None,
             progress_message: None,
+            monitoring: None,
             show_help: false,
             confirm_input: String::new(),
             overlay_scroll: 0,
@@ -978,10 +984,18 @@ impl AppState {
             } => Some((command_id.as_str(), *execution_id)),
             _ => None,
         };
+        self.monitoring = match (&result, execution) {
+            (CommandResultViewModel::Table(table), Some((monitoring::COMMAND, _))) => match &table.metrics {
+                Some(TableMetrics::Monitoring(history)) => Some(Arc::clone(history)),
+                _ => None,
+            },
+            _ => None,
+        };
         self.result = Some(ResultView::new(result, tone, execution));
     }
 
     pub fn clear_result(&mut self) {
+        self.monitoring = None;
         self.detail = None;
         self.result = None;
     }
