@@ -141,11 +141,11 @@ impl MappedFileBuilder {
         self
     }
 
-    /// Sets the file size in megabytes.
+    /// Sets the file size in mebibytes (MiB).
     ///
     /// # Arguments
     ///
-    /// * `mb` - Size of the mapped file in megabytes
+    /// * `mb` - Size in MiB, with 1 MiB equal to 1,048,576 bytes.
     ///
     /// # Returns
     ///
@@ -153,19 +153,21 @@ impl MappedFileBuilder {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let builder = MappedFileBuilder::new("data/file")
-    ///     .size_mb(1024);  // 1 GB
+    /// ```rust
+    /// use rocketmq_store::MappedFileBuilder;
+    ///
+    /// let builder = MappedFileBuilder::new("data/file").size_mb(1024);
+    /// assert_eq!(builder.get_file_size(), Some(1_073_741_824));
     /// ```
     pub fn size_mb(self, mb: u64) -> Self {
         self.size(mb.saturating_mul(1024 * 1024))
     }
 
-    /// Sets the file size in gigabytes.
+    /// Sets the file size in gibibytes (GiB).
     ///
     /// # Arguments
     ///
-    /// * `gb` - Size of the mapped file in gigabytes
+    /// * `gb` - Size in GiB, with 1 GiB equal to 1,073,741,824 bytes.
     ///
     /// # Returns
     ///
@@ -173,9 +175,11 @@ impl MappedFileBuilder {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let builder = MappedFileBuilder::new("data/file")
-    ///     .size_gb(1);  // 1 GB
+    /// ```rust
+    /// use rocketmq_store::MappedFileBuilder;
+    ///
+    /// let builder = MappedFileBuilder::new("data/file").size_gb(1);
+    /// assert_eq!(builder.get_file_size(), Some(1_073_741_824));
     /// ```
     pub fn size_gb(self, gb: u64) -> Self {
         self.size(gb.saturating_mul(1024 * 1024 * 1024))
