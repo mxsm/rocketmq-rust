@@ -1635,8 +1635,8 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "undone-msgs".to_string(),
             round.to_string(),
-            consumer_group.clone(),
-            topic.clone(),
+            sanitize_cell(consumer_group),
+            sanitize_cell(topic),
             format!("total={undone_msgs_total}, single_mq={undone_msgs_single_mq}"),
             undone_msgs_delay_time_millis
                 .map(|delay| format!("delay_ms={delay}"))
@@ -1651,7 +1651,7 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "running-info".to_string(),
             round.to_string(),
-            consumer_group.clone(),
+            sanitize_cell(consumer_group),
             String::new(),
             format!("clients={client_count}"),
             format!(
@@ -1670,9 +1670,9 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "error".to_string(),
             round.to_string(),
-            consumer_group.clone().unwrap_or_default(),
+            sanitize_cell(consumer_group.as_deref().unwrap_or_default()),
             String::new(),
-            operation.clone(),
+            sanitize_cell(operation),
             sanitize_cell(error),
         ],
         MonitoringEvent::EndRound {
@@ -1819,7 +1819,7 @@ fn message_properties_summary(message: &StoredMessage) -> String {
 }
 
 fn sanitize_cell(value: &str) -> String {
-    value.replace('\r', "\\r").replace('\n', "\\n")
+    crate::text::escape_line(value).into_owned()
 }
 
 fn truncate_cell(value: &str, max_chars: usize) -> String {

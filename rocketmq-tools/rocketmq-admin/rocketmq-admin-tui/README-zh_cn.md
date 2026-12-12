@@ -134,6 +134,10 @@ TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命�
 7. `CommandResultViewModel` 将结构化结果转换成适合 TUI 渲染的 table、JSON、text、key/value 或 summary。
 8. 已取消任务的迟到结果会通过 execution ID 被忽略。
 
+执行 `consumer.start_monitoring` 时，命令任务先接收结构化的轮次起止、积压、运行信息和错误事件，再发送进度文字。
+进度队列已满时，界面可以跳过中间提示。最终事件表仍按 **Max Events** 展示 Core 保留的事件。
+运行中的错误提示会标明失败操作及其范围。选中最终事件表里的错误行，按 `Enter` 查看详情。消息拉取继续使用文字进度。
+
 运行时线程以 16 MiB 的栈创建。命令所等待的 admin、client、transport 调用链在未优化的 Windows 构建中大约需要 1.3 MiB 的栈，超过该平台主线程 1 MiB 的栈。让命令不在主线程上运行，它们的栈预算才是运行时的配置项，而不是平台的默认值。
 
 ## 边界约定

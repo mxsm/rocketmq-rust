@@ -42,6 +42,7 @@ use crate::action::Action;
 use crate::admin_facade::TuiAdminFacade;
 use crate::commands::execute_command_with_progress;
 use crate::motion::FRAMES_PER_SECOND;
+use crate::progress::CommandProgress;
 use crate::result_view::ResultTone;
 use crate::state::AppState;
 use crate::state::CommandExecutionState;
@@ -243,11 +244,14 @@ fn try_send_progress(
     sender: &mpsc::Sender<QueuedAction>,
     diagnostics: &ActionQueueDiagnostics,
     execution_id: u64,
-    message: String,
+    progress: CommandProgress<'_>,
 ) {
     match sender.try_reserve() {
         Ok(permit) => {
-            permit.send(diagnostics.enqueue(Action::ProgressUpdated { execution_id, message }));
+            permit.send(diagnostics.enqueue(Action::ProgressUpdated {
+                execution_id,
+                message: progress.into_message(),
+            }));
             diagnostics.accepted.fetch_add(1, Ordering::Relaxed);
         }
         Err(mpsc::error::TrySendError::Full(())) => {
@@ -538,8 +542,8 @@ impl RocketmqTuiApp {
         let progress_tx = self.action_tx.clone();
         let progress_diagnostics = Arc::clone(&self.action_queue_diagnostics);
         let operation = async move {
-            execute_command_with_progress(&facade, &command, &form, move |message| {
-                try_send_progress(&progress_tx, &progress_diagnostics, execution_id, message);
+            execute_command_with_progress(&facade, &command, &form, move |progress| {
+                try_send_progress(&progress_tx, &progress_diagnostics, execution_id, progress);
             })
             .await
         };
@@ -743,7 +747,7 @@ mod tests {
                 &app.action_tx,
                 &app.action_queue_diagnostics,
                 1,
-                format!("progress-{index}"),
+                CommandProgress::Text(format!("progress-{index}")),
             );
         }
 
@@ -755,6 +759,33 @@ mod tests {
         assert_eq!(snapshot.accepted, ACTION_QUEUE_CAPACITY as u64);
         assert_eq!(snapshot.rejected, 0);
         assert_eq!(snapshot.coalesced, (ACTION_QUEUE_CAPACITY * 3) as u64);
+    }
+
+    #[test]
+    fn monitoring_progress_keeps_execution_id_and_coalesces_when_full() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let diagnostics = ActionQueueDiagnostics::default();
+        let sample = crate::test_support::monitoring();
+        let report = |index: usize| {
+            let progress = CommandProgress::Monitoring {
+                sequence: index + 1,
+                event: crate::progress::MonitoringProgress::from(&sample.events[index]),
+            };
+            try_send_progress(&tx, &diagnostics, 42, progress);
+        };
+        report(1);
+        report(2);
+        assert_eq!(diagnostics.coalesced.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            rx.try_recv().unwrap().action,
+            Action::ProgressUpdated {
+                execution_id: 42,
+                message: "monitor event 2: round 1 order-service/OrderCreated lag 1344".into(),
+            }
+        );
+        drop(rx);
+        report(3);
+        assert_eq!(diagnostics.rejected.load(Ordering::Relaxed), 1);
     }
 
     #[test]
