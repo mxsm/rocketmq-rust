@@ -22,6 +22,7 @@ pub struct ProcessQueueInfo {
     pub cached_msg_min_offset: u64,
     pub cached_msg_max_offset: u64,
     pub cached_msg_count: u32,
+    #[serde(alias = "cachedMsgSizeInMiB")]
     pub cached_msg_size_in_mib: u32,
 
     pub transaction_msg_min_offset: u64,
