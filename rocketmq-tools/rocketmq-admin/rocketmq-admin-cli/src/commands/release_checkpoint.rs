@@ -56,6 +56,12 @@ impl CommandExecute for ReleaseCheckpointCommands {
         _credentials: Option<AdminCredentials>,
         _client_runtime: Arc<ClientRuntime>,
     ) -> CanonicalResult<()> {
+        self.run_local().await
+    }
+}
+
+impl ReleaseCheckpointCommands {
+    pub(super) async fn run_local(&self) -> CanonicalResult<()> {
         match self {
             Self::Capabilities(command) => command.execute().await,
             Self::CreateSet(command) => command.execute().await,
@@ -235,6 +241,27 @@ mod tests {
     #[test]
     fn release_checkpoint_cli_exposes_all_four_production_commands() {
         assert!(TestCli::try_parse_from(["test", "capabilities", "--input", "capabilities.json"]).is_ok());
+        assert!(
+            TestCli::try_parse_from([
+                "test",
+                "create-set",
+                "--controller-manifest",
+                "controller.json",
+                "--store-manifest",
+                "store.json",
+                "--release-id",
+                "r1",
+                "--policy-version",
+                "1",
+                "--fencing-token",
+                "42",
+                "--max-store-members",
+                "1",
+                "--output",
+                "set.json",
+            ])
+            .is_ok()
+        );
         assert!(TestCli::try_parse_from(["test", "verify-set", "--manifest", "set.json"]).is_ok());
         assert!(
             TestCli::try_parse_from([

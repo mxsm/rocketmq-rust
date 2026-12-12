@@ -30,6 +30,9 @@ use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
 use crate::commands::Commands;
+use crate::commands::Dispatch;
+
+mod process;
 
 const ACL_ACCESS_KEY_ENV: &str = "ROCKETMQ_ACL_ACCESS_KEY";
 const ACL_SECRET_KEY_ENV: &str = "ROCKETMQ_ACL_SECRET_KEY";
@@ -72,49 +75,46 @@ impl RocketMQCli {
         }
     }
 
-    pub async fn handle(&self, client_runtime: Arc<ClientRuntime>) -> i32 {
+    fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
         if let Some(shell) = &self.completion {
-            let mut cmd = RocketMQCli::command();
+            let mut cmd = Self::command();
             let bin_name = "rocketmq-admin-cli";
-
-            match shell.to_lowercase().as_str() {
-                "bash" => {
-                    generate(Bash, &mut cmd, bin_name, &mut std::io::stdout());
-                }
-                "zsh" => {
-                    generate(Zsh, &mut cmd, bin_name, &mut std::io::stdout());
-                }
-                "fish" => {
-                    generate(Fish, &mut cmd, bin_name, &mut std::io::stdout());
-                }
-                _ => {
-                    return render_cli_error(
-                        &crate::errors::argument_invalid(format!(
-                            "unsupported shell '{shell}', supported shells: bash, zsh, fish"
-                        )),
-                        self.verbosity(),
-                    );
-                }
+            match shell.to_ascii_lowercase().as_str() {
+                "bash" => generate(Bash, &mut cmd, bin_name, &mut std::io::stdout()),
+                "zsh" => generate(Zsh, &mut cmd, bin_name, &mut std::io::stdout()),
+                "fish" => generate(Fish, &mut cmd, bin_name, &mut std::io::stdout()),
+                _ => return Err(crate::errors::argument_invalid("unsupported completion shell")),
             }
-            return 0;
+            return Ok(Dispatch::Complete);
         }
+        self.commands
+            .as_ref()
+            .ok_or_else(|| crate::errors::argument_invalid("missing command"))?
+            .dispatch()
+    }
 
-        if let Some(ref commands) = self.commands {
-            let credentials = match credentials_from_environment() {
-                Ok(credentials) => credentials,
-                Err(error) => return render_cli_error(&error, self.verbosity()),
-            };
-            if let Err(e) = commands.execute(credentials, client_runtime).await {
-                return render_cli_error(&e, self.verbosity());
-            }
-            0
-        } else {
-            render_cli_error(
-                &crate::errors::argument_invalid("command must be specified; use --help for usage information"),
-                self.verbosity(),
-            )
+    /// Runs a parsed invocation using a caller-owned client runtime.
+    pub async fn handle(&self, client_runtime: Arc<ClientRuntime>) -> i32 {
+        let result = match self.dispatch() {
+            Err(error) => Err(error),
+            Ok(Dispatch::Complete) => Ok(()),
+            Ok(Dispatch::Blocking(job)) => crate::commands::run_blocking(&client_runtime, job).await,
+            Ok(Dispatch::File(file)) => file.await,
+            Ok(Dispatch::Remote(commands)) => execute_remote(commands, client_runtime).await,
+        };
+        self.exit_code(result)
+    }
+
+    fn exit_code(&self, result: CanonicalResult<()>) -> i32 {
+        match result {
+            Ok(()) => 0,
+            Err(error) => render_cli_error(&error, self.verbosity()),
         }
     }
+}
+
+async fn execute_remote(commands: &Commands, runtime: Arc<ClientRuntime>) -> CanonicalResult<()> {
+    commands.execute(credentials_from_environment()?, runtime).await
 }
 
 fn credentials_from_environment() -> CanonicalResult<Option<AdminCredentials>> {
@@ -283,6 +283,30 @@ mod tests {
 
         assert!(before.expect("verbose before subcommand").verbose);
         assert!(after.expect("verbose after subcommand").verbose);
+    }
+
+    #[test]
+    fn synchronous_local_paths_finish_before_runtime_validation() {
+        for args in [
+            &["message", "dumpCompactionLog"][..],
+            &["message", "decodeMessageId", "-i", "7F0000010000D8260BF075769D36C348"],
+            &["broker", "cleanExpiredCQ", "--dryRun", "-b", "broker.invalid:10911"],
+        ] {
+            let cli = RocketMQCli::try_parse_from(std::iter::once("cli").chain(args.iter().copied())).unwrap();
+            let invalid = rocketmq_runtime::RuntimeConfig {
+                worker_threads: 0,
+                ..Default::default()
+            };
+            assert_eq!(cli.run(invalid).unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn embedded_handle_runs_local_file_work_on_the_owned_blocking_lane() {
+        let cli = RocketMQCli::try_parse_from(["cli", "message", "dumpCompactionLog"]).unwrap();
+        let runtime = crate::commands::test_client_runtime();
+        assert_eq!(cli.handle(runtime.clone()).await, 0);
+        assert!(runtime.shutdown().await.is_healthy());
     }
 
     #[tokio::test]

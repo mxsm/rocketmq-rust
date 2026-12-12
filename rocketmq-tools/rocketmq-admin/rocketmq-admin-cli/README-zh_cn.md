@@ -16,11 +16,15 @@ RocketMQ admin 命令面、shell completion 生成、确认提示、进度显示
 
 ![rocketmq-admin-cli architecture](../../../resources/admin-cli-architecture.svg)
 
-CLI 层刻意保持轻量：
+CLI 将本地分派和远端执行分开处理。
 
-- **入口**：`main.rs` 启动独立的 Tokio runtime 线程，并设置 admin request 使用的 remoting version。
-- **根解析器**：`RocketMQCli` 负责 `clap` 解析、shell completion 生成，以及 `-bn` 到 `--brokerName` 等 Java-compatible 参数归一化。
-- **命令域**：`commands.rs` 暴露 admin domains 和共享的 `CommandExecute` trait。当前测试断言 96 个 Java-registered commands 可以在预期 Rust domain 下访问。
+- `main.rs` 处理发布版本参数，在使用 16 MiB 栈的独立线程上解析一次命令行。
+  `RocketMQCli` 保留 Java 兼容写法，包括 `-bn`、`-pdf` 和以空格分隔的布尔值。
+- `show`、帮助、用法错误和 Bash、Zsh、Fish 补全在创建运行时前处理完毕。
+  远端命令先初始化远程通信默认值，启动运行时和客户端，校验 ACL 环境变量后再执行。退出时先关闭客户端，再关闭运行时。
+- 私有命令目录从 Clap 提取规范名称、别名、选项和互斥约束，按完整命令路径记录已核查的副作用。
+  17 个命令域共 102 个命令，涵盖 94 个活跃 Java 操作和 8 个 Rust 扩展。别名、自动生成的帮助、独立的 `show`
+  和两个已排除的 BrokerContainer 操作不计入域命令。
 - **命令适配器**：各 subcommand 将 CLI 参数转换为 `rocketmq-admin-core` request DTO，调用 core service，并渲染结构化结果。
 - **Core services**：`rocketmq-admin-core` 持有 CLI 和 TUI 复用的 admin request model、service、routing 和 RPC-facing 行为。
 - **终端 UX**：formatter、彩色状态输出、确认提示、进度条和 completion script 保留在该 crate 中。
@@ -125,8 +129,7 @@ rocketmq-admin-cli nameserver deleteKvConfig -s namespace -k key -n 127.0.0.1:98
 rocketmq-admin-cli broker getBrokerConfig -c DefaultCluster -n 127.0.0.1:9876
 rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH --dry-run
 
-# Container and export commands
-rocketmq-admin-cli container addBroker -c 127.0.0.1:10911 -b ./conf/broker.conf
+# Export commands
 rocketmq-admin-cli export exportMetrics -c DefaultCluster -f /tmp/rocketmq/export -n 127.0.0.1:9876
 rocketmq-admin-cli export rocksDBConfigToJson -p /tmp/rocketmq/config -t topics -j true
 ```
@@ -154,7 +157,6 @@ rocketmq-admin-cli topic topicList
 | `cluster` | Cluster listing 和 cluster-wide send latency diagnostics。 |
 | `connection` | Consumer 和 producer connection inspection。 |
 | `consumer` | Subscription group、consumer progress、running info、consume mode 和 monitoring 操作。 |
-| `container` | Broker container add 和 remove 操作。 |
 | `controller` | Controller config、metadata、master election 和 broker metadata cleanup。 |
 | `export` | Config、metadata、metrics、POP record 和 RocksDB metadata export。 |
 | `ha` | HA runtime status 和 sync-state-set inspection。 |
@@ -164,10 +166,23 @@ rocketmq-admin-cli topic topicList
 | `offset` | Clone、reset、skip 和 inspect consumer offsets。 |
 | `producer` | Producer connection 和 status inspection。 |
 | `queue` | ConsumeQueue query 和 RocksDB ConsumeQueue write-progress checks。 |
+| `release-checkpoint` | 使用本地文件校验能力响应、创建和验证检查点集合、核对恢复证明。 |
 | `stats` | Topic 和 consumer TPS statistics。 |
 | `topic` | Topic create、update、delete、query、permission、static-topic、route 和 allocation 操作。 |
 
-使用 `rocketmq-admin-cli show` 可以打印完整分类命令表。
+运行 `rocketmq-admin-cli show` 可查看规范路径、可能的副作用和目标选择约束。
+例如，`cluster clusterRT` 会发送消息，`message queryMsgByUniqueKey` 根据参数可能将正文写入本地文件或触发直接消费。
+使用 `rocketmq-admin-cli <域> <命令> --help` 查看可用参数。
+
+## 本地命令
+
+下列路径跳过 ACL 凭据和远程通信默认值，即使 `rocketmq.serialize.type` 无效也可以执行。文件操作仍需要相应的本地权限。
+
+- `message decodeMessageId`、`message dumpCompactionLog` 和 `export exportMetadataInRocksDB`。
+- 指定本地配置路径和类型的 `export rocksDBConfigToJson`。同时指定 NameServer 或 Broker 地址时优先使用 RPC 模式。
+- 仅指定地址且没有 Topic 筛选的 `broker cleanExpiredCQ -b <地址> --dry-run`。
+- 全部四个 `release-checkpoint` 命令和 `topic updateTopicList --dry-run`。这些命令使用现有运行时处理异步文件读写，
+  不启动客户端。`create-set` 新建输出文件，拒绝覆盖已有文件。
 
 ## 输出与交互
 
@@ -190,7 +205,7 @@ rocketmq-admin-cli topic topicList
 3. 在 `rocketmq-admin-cli/src/commands/<domain>/` 添加 CLI argument parsing。
 4. 将 CLI args 转换为 core request DTO。
 5. 调用 core service，并渲染 structured result。
-6. 为 core request/service behavior 添加测试。
+6. 在 `src/commands/catalog.rs` 核查完整命令路径的副作用，并为 core 请求和服务行为添加测试。
 7. 为 CLI help output、parsing、alias 或 command smoke behavior 添加测试。
 
 如果 admin RPC orchestration 可以被 TUI 或未来 adapter 复用，不要把它直接放进 CLI command file。
@@ -199,14 +214,17 @@ rocketmq-admin-cli topic topicList
 
 ```text
 rocketmq-admin-cli/
-  src/main.rs             runtime setup 和 CLI entry point
+  src/main.rs             进程入口、发布版本和参数解析
   src/rocketmq_cli.rs     root parser、completion generation、Java-compatible args
-  src/commands.rs         command domain enum、CommandExecute、show table
+  src/commands.rs         命令域、CommandExecute 和命令分派
+  src/commands/catalog.rs Clap 目录和逐项核查的副作用
+  src/rocketmq_cli/process.rs 运行时和客户端生命周期
   src/commands/           domain subcommands 和 CLI-to-core adapters
   src/formatters/         table、JSON 和 YAML output formatters
   src/ui/                 output、prompt、progress 和 style helpers
   src/validators.rs       CLI validation helpers
   tests/cli_help.rs       help、completion、alias 和 parser smoke tests
+  tests/local_dispatch.rs 本地执行与远端配置边界
   tests/java_parity_inventory.rs  Java command inventory reachability tests
 ```
 

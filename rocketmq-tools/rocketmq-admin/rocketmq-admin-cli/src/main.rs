@@ -16,18 +16,12 @@
 
 use rocketmq_admin_cli::rocketmq_cli::RocketMQCli;
 use rocketmq_admin_cli::rocketmq_cli::render_cli_error;
-use rocketmq_admin_core::client_adapter::ClientRuntime;
-use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
-use rocketmq_admin_core::client_adapter::TelemetryHandle;
 use rocketmq_error::CliVerbosity;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::ErrorContext;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_error::fields;
-use rocketmq_model::common::mq_version::CURRENT_VERSION;
-use rocketmq_protocol::protocol::remoting_command_facade::initialize_remoting_defaults;
 use rocketmq_runtime::RuntimeConfig;
-use rocketmq_runtime::RuntimeOwner;
 
 const CLI_RUNTIME_STACK_SIZE: usize = 16 * 1024 * 1024;
 
@@ -103,51 +97,6 @@ fn verbosity_requested() -> CliVerbosity {
 }
 
 fn run_cli_main_thread(verbosity: CliVerbosity) -> CanonicalResult<i32> {
-    initialize_remoting_defaults(CURRENT_VERSION as i32).map_err(|error| {
-        CanonicalError::caused_by(&rocketmq_error::CORE_CONFIGURATION_PARSE_FAILED, error).with_context(
-            ErrorContext::new()
-                .with_text(fields::KEY, "remoting.command.defaults")
-                .with_secret_presence(fields::REASON_PRESENT),
-        )
-    })?;
-
-    let owner = RuntimeOwner::plan(admin_cli_runtime_config())
-        .expect("admin CLI runtime profile is internally valid")
-        .build()
-        .map_err(|source| internal_error("build_admin_cli_runtime", source))?;
-    let client_runtime = ClientRuntime::try_new(
-        owner.root_context().component("rocketmq-admin-client"),
-        ClientRuntimeConfig::default(),
-        TelemetryHandle::noop(),
-    )
-    .map_err(|error| error.into_error())?;
-    let exit_code = owner.block_on(async_main(client_runtime.clone(), verbosity));
-    let client_report = owner.block_on(client_runtime.shutdown());
-    if !client_report.is_healthy() {
-        tracing::warn!(
-            report = %client_report.to_json(),
-            "rocketmq-admin client runtime shutdown report is unhealthy"
-        );
-    }
-    let report = owner
-        .shutdown_runtime_blocking()
-        .map_err(|source| internal_error("shutdown_admin_cli_runtime", source))?;
-    if !report.is_healthy() {
-        tracing::warn!(
-            report = %report.to_json(),
-            "rocketmq-admin-cli runtime shutdown report is unhealthy"
-        );
-    }
-    Ok(exit_code)
-}
-
-fn admin_cli_runtime_config() -> RuntimeConfig {
-    let mut config = RuntimeConfig::server_default("rocketmq-admin-cli");
-    config.thread_stack_size = Some(CLI_RUNTIME_STACK_SIZE);
-    config
-}
-
-async fn async_main(client_runtime: std::sync::Arc<ClientRuntime>, verbosity: CliVerbosity) -> i32 {
     let cli = match RocketMQCli::try_parse_from_java_compatible_args() {
         Ok(cli) => cli,
         Err(error)
@@ -159,17 +108,23 @@ async fn async_main(client_runtime: std::sync::Arc<ClientRuntime>, verbosity: Cl
             ) =>
         {
             print!("{error}");
-            return 0;
+            return Ok(0);
         }
         Err(_) => {
-            return render_cli_error(
+            return Ok(render_cli_error(
                 &CanonicalError::new(&rocketmq_error::CORE_ARGUMENT_INVALID)
                     .with_context(ErrorContext::new().with_secret_presence(fields::MESSAGE_PRESENT)),
                 verbosity,
-            );
+            ));
         }
     };
-    cli.handle(client_runtime).await
+    cli.run(admin_cli_runtime_config())
+}
+
+fn admin_cli_runtime_config() -> RuntimeConfig {
+    let mut config = RuntimeConfig::server_default("rocketmq-admin-cli");
+    config.thread_stack_size = Some(CLI_RUNTIME_STACK_SIZE);
+    config
 }
 
 fn internal_error(operation: &'static str, source: impl std::error::Error + Send + Sync + 'static) -> CanonicalError {

@@ -77,6 +77,19 @@ const DATA_READ_AHEAD_ENABLE_KEY: &str = "dataReadAheadEnable";
 const DEFAULT_READ_AHEAD_SIZE_KEY: &str = "dataReadAheadSize";
 const KNOWN_READ_AHEAD_SIZE_KEYS: [&str; 3] = [DEFAULT_READ_AHEAD_SIZE_KEY, "commitLogReadAheadSize", "readAheadSize"];
 
+impl CleanExpiredConsumeQueueRequest {
+    /// Lists the supplied broker without checking reachability or starting a session.
+    /// Returns `None` for live operations and any scope requiring remote metadata.
+    pub fn local_preview(&self) -> Option<CleanExpiredConsumeQueueReport> {
+        match (self.dry_run(), self.broker_addr(), self.cluster_name(), self.topic()) {
+            (true, Some(addr), None, None) if !addr.trim().is_empty() => {
+                Some(BrokerService::cleanup_report(self, vec![addr.clone()]))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl BrokerService {
     pub async fn query_broker_config_by_request(
         request: BrokerConfigQueryRequest,
@@ -410,13 +423,8 @@ impl BrokerService {
         F: std::future::Future<Output = CanonicalResult<ServiceAdminSession>>,
     {
         // Even starting an admin session can trigger NameServer address discovery.
-        if let (true, Some(addr), None, None) = (
-            request.dry_run(),
-            request.broker_addr(),
-            request.cluster_name(),
-            request.topic(),
-        ) {
-            return Ok(Self::cleanup_report(request, vec![addr.clone()]));
+        if let Some(report) = request.local_preview() {
+            return Ok(report);
         }
 
         let mut admin = start().await?;
