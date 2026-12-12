@@ -17,13 +17,16 @@
 //! A result is measured once when it arrives: column widths, numeric columns, and
 //! line breaks are cached so a frame only touches the rows that are on screen.
 
+mod broker_map;
 mod queue_lag;
 
+pub(crate) use broker_map::BrokerMap;
 pub(crate) use queue_lag::QueueSnapshot;
 
 use crate::text::display_width;
 use crate::text::wrap;
 use crate::view_model::CommandResultViewModel;
+use crate::view_model::TableMetrics;
 
 const MIN_COLUMN_WIDTH: usize = 3;
 const MAX_COLUMN_WIDTH: usize = 48;
@@ -74,6 +77,43 @@ pub struct ColumnWindow {
     pub hidden_right: bool,
 }
 
+/// A chart is bound to the execution that returned its rows, independent of the active form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Chart {
+    pub(crate) execution_id: u64,
+    pub(crate) table_only: bool,
+    pub(crate) data: ChartData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChartData {
+    Queues(QueueSnapshot),
+    Brokers(BrokerMap),
+}
+
+impl Chart {
+    fn prepare(metrics: Option<TableMetrics>, execution: Option<(&str, u64)>, grid: &Grid) -> Option<Box<Self>> {
+        let count = grid.row_count();
+        let (command, execution_id) = execution.filter(|_| count != 0)?;
+        let data = match (metrics?, command) {
+            (TableMetrics::Queues(metrics), "consumer.progress") if metrics.matches_rows(count) => {
+                ChartData::Queues(QueueSnapshot::new(*metrics))
+            }
+            (TableMetrics::Brokers(rows), "cluster.list")
+                if grid.headers.len() == 8 && grid.rows.iter().all(|row| row.len() == 8) =>
+            {
+                ChartData::Brokers(BrokerMap::new(rows, count)?)
+            }
+            _ => return None,
+        };
+        Some(Box::new(Self {
+            execution_id,
+            table_only: false,
+            data,
+        }))
+    }
+}
+
 /// Tabular result with cached column measurements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grid {
@@ -81,7 +121,7 @@ pub struct Grid {
     rows: Vec<Vec<String>>,
     widths: Vec<u16>,
     numeric: Vec<bool>,
-    pub(crate) queue_snapshot: Option<Box<QueueSnapshot>>,
+    pub(crate) chart: Option<Box<Chart>>,
 }
 
 impl Grid {
@@ -102,7 +142,7 @@ impl Grid {
         Self {
             headers,
             rows,
-            queue_snapshot: None,
+            chart: None,
             widths: widths
                 .into_iter()
                 .map(|width| width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH) as u16)
@@ -246,17 +286,13 @@ pub struct ResultView {
 }
 
 impl ResultView {
-    pub fn new(model: CommandResultViewModel, tone: ResultTone, consumer_execution: Option<u64>) -> Self {
+    pub fn new(model: CommandResultViewModel, tone: ResultTone, execution: Option<(&str, u64)>) -> Self {
         let title = model.title().to_string();
         let mut wrap = true;
         let body = match model {
             CommandResultViewModel::Table(table) if !table.headers.is_empty() => {
                 let mut grid = Grid::new(table.headers, table.rows);
-                grid.queue_snapshot = table
-                    .queue_metrics
-                    .zip(consumer_execution)
-                    .filter(|(metrics, _)| metrics.matches_rows(grid.row_count()))
-                    .map(|(metrics, execution_id)| Box::new(QueueSnapshot::new(execution_id, *metrics)));
+                grid.chart = Chart::prepare(table.metrics, execution, &grid);
                 ResultBody::Grid(grid)
             }
             CommandResultViewModel::Table(table) => ResultBody::Lines(
@@ -341,21 +377,14 @@ impl ResultView {
         }
     }
 
-    pub(crate) fn queue_chart(&self) -> Option<&QueueSnapshot> {
-        self.grid()?
-            .queue_snapshot
-            .as_deref()
-            .filter(|snapshot| !snapshot.metrics.rows.is_empty())
+    pub(crate) fn chart(&self) -> Option<&Chart> {
+        self.grid()?.chart.as_deref()
     }
 
     /// The view preference belongs to this result, independent of the selected command.
-    pub(crate) fn toggle_queue_chart(&mut self) -> bool {
+    pub(crate) fn toggle_chart(&mut self) -> bool {
         if let ResultBody::Grid(grid) = &mut self.body {
-            if let Some(snapshot) = grid
-                .queue_snapshot
-                .as_mut()
-                .filter(|snapshot| !snapshot.metrics.rows.is_empty())
-            {
+            if let Some(snapshot) = &mut grid.chart {
                 snapshot.table_only = !snapshot.table_only;
                 return true;
             }
@@ -656,7 +685,7 @@ mod tests {
         ResultView::new(
             CommandResultViewModel::Table(TableViewModel {
                 title: "table".to_string(),
-                queue_metrics: None,
+                metrics: None,
                 headers: headers.iter().map(ToString::to_string).collect(),
                 rows: rows
                     .iter()
@@ -858,7 +887,7 @@ mod tests {
         let mut view = ResultView::new(
             CommandResultViewModel::Table(TableViewModel {
                 title: "table".to_string(),
-                queue_metrics: None,
+                metrics: None,
                 headers: vec!["n".to_string()],
                 rows,
             }),

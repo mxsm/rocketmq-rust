@@ -116,7 +116,7 @@ impl TableViewModel {
             title,
             headers: headers.into_iter().map(str::to_owned).collect(),
             rows,
-            queue_metrics,
+            metrics: queue_metrics.map(super::TableMetrics::Queues),
         }
     }
 }

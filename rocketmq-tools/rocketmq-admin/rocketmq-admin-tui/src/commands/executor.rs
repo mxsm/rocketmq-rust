@@ -837,7 +837,7 @@ where
                     .await?;
                 CommandResultViewModel::Table(crate::view_model::TableViewModel {
                     title: spec.title.to_string(),
-                    queue_metrics: None,
+                    metrics: None,
                     headers: vec![
                         "Client ID".to_string(),
                         "Broker Name".to_string(),
