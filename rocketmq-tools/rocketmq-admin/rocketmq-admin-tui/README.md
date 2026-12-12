@@ -179,6 +179,23 @@ Command execution is separated from UI handling:
    tables, JSON, text, key/value rows, or summaries.
 8. Late results from cancelled tasks are ignored by execution ID.
 
+For `consumer.start_monitoring`, the command task receives typed round boundaries,
+lag samples, running information and errors before it queues a progress line.
+When the queue is full, the UI can skip an intermediate line. The final table
+still uses the events retained by Core under **Max Events**. Live errors identify
+the failed operation and its scope. Open the final error row with `Enter` to
+read the details. Message pulls continue to use text progress.
+
+Each monitoring run tracks the first 64 consumer group and topic pairs for up
+to 60 rounds. Missing samples stay distinct from measured zeroes. Press
+`Ctrl+L` to clear the display while collection continues. The next snapshot
+refreshes the display. Starting a new run resets the history.
+
+During a run, only a received `EndRound` confirms a completed round. When
+**Max Events** is full, Core can keep running without sending more events.
+The final result reports the number of rounds Core completed and indicates
+truncation only if Core actually omitted events.
+
 Runtime threads are created with a 16 MiB stack. The admin, client, and transport
 call graph that a command awaits needs about 1.3 MiB in an unoptimized Windows
 build, which is more than the 1 MiB main-thread stack of that platform. Keeping

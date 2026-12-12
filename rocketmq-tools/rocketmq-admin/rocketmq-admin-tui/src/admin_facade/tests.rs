@@ -14,6 +14,7 @@
 
 use super::test_client_runtime;
 use super::TuiAdminFacade;
+use crate::progress::CommandProgress;
 use rocketmq_admin_core::client_adapter::services::consumer::MonitoringEvent;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 
@@ -389,7 +390,7 @@ fn facade_exposes_operational_service_futures_without_cli_types() {
         false,
         Some("DefaultCluster".to_string()),
     ));
-    std::mem::drop(facade.start_monitoring_with_progress(1, 1_000, true, true, 16, |_| {}));
+    std::mem::drop(facade.start_monitoring_with_progress(1, 1_000, true, true, 16, |_, _| {}));
     std::mem::drop(facade.clone_group_offset("SourceGroup", "DestGroup", "TopicA", false));
     std::mem::drop(facade.query_consumer_status("GroupA", "TopicA", Some("client-a".to_string())));
     std::mem::drop(facade.skip_accumulated_message("GroupA", "TopicA", Some("DefaultCluster".to_string()), Some(true)));
@@ -854,22 +855,50 @@ fn message_pull_capture_still_propagates_failures_that_are_not_truncation() {
 }
 
 #[test]
-fn phase_five_monitoring_progress_messages_include_event_context() {
-    let message = super::operations::monitoring_progress_message(
-        2,
-        &MonitoringEvent::UndoneMsgs {
-            round: 1,
-            consumer_group: "GroupA".to_string(),
-            topic: "TopicA".to_string(),
-            undone_msgs_total: 42,
-            undone_msgs_single_mq: 40,
-            undone_msgs_delay_time_millis: None,
+fn message_pull_progress_escapes_terminal_controls_without_changing_unicode() {
+    let message = super::operations::message_pull_progress_message(
+        8,
+        &MessagePullEvent::PullError {
+            error: "重试\r\n\t\u{1b}[2J\u{9b}m\u{2028}next\u{2029}".to_string(),
         },
     );
+    assert_eq!(
+        message,
+        r"message pull event 8: pull error: 重试\r\n\t\u{1b}[2J\u{9b}m\u{2028}next\u{2029}"
+    );
+}
 
-    assert!(message.contains("2"));
-    assert!(message.contains("GroupA/TopicA"));
-    assert!(message.contains("42"));
+#[test]
+fn phase_five_monitoring_progress_messages_include_event_context() {
+    for round in 1..=2 {
+        let mut messages = Vec::new();
+        {
+            let mut sink = super::operations::monitoring_sink(|sequence, event| {
+                messages.push(CommandProgress::Monitoring { sequence, event }.into_message());
+            });
+            sink(&MonitoringEvent::BeginRound {
+                round,
+                timestamp_millis: 1234,
+            })
+            .unwrap();
+            sink(&MonitoringEvent::UndoneMsgs {
+                round,
+                consumer_group: "GroupA".to_string(),
+                topic: "TopicA".to_string(),
+                undone_msgs_total: 42,
+                undone_msgs_single_mq: 40,
+                undone_msgs_delay_time_millis: None,
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            messages,
+            [
+                format!("monitor event 1: begin round {round}"),
+                format!("monitor event 2: round {round} GroupA/TopicA lag 42")
+            ]
+        );
+    }
 }
 
 #[test]

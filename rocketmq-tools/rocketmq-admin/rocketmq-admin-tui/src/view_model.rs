@@ -24,12 +24,14 @@ pub struct TableViewModel {
 pub(crate) enum TableMetrics {
     Queues(Box<QueueMetrics>),
     Brokers(Vec<BrokerMetric>),
+    Monitoring(std::sync::Arc<crate::monitoring::History>),
 }
 
 impl TableMetrics {
     fn retained_bytes(&self) -> usize {
         match self {
             Self::Queues(metrics) => metrics.retained_bytes(),
+            Self::Monitoring(history) => history.retained_bytes(),
             Self::Brokers(rows) => rows.iter().fold(
                 rows.capacity().saturating_mul(size_of::<BrokerMetric>()),
                 |total, row| {
