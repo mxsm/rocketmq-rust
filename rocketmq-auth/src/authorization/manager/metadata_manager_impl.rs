@@ -373,36 +373,34 @@ impl AuthorizationMetadataManagerImpl {
         self.delete_acl_with_filter(subject, None, None).await
     }
 
-    /// Delete an ACL or specific policy entries.
+    /// Delete an ACL or a specific policy entry.
     ///
-    /// This method provides fine-grained deletion:
-    /// - If `resource` is specified: deletes specific policy entry for that resource
-    /// - If only `policy_type` is specified: deletes entire policy of that type
-    /// - If neither specified: deletes entire ACL
+    /// The operation is selected by `resource`:
+    /// - If `resource` is `None`: deletes the subject's entire ACL. `policy_type` is ignored, even if supplied.
+    /// - If `resource` is `Some`: removes the matching entry from the selected policy. If no policies remain
+    ///   afterwards, the entire ACL is deleted; otherwise the remaining ACL is updated.
     ///
     /// # Arguments
     ///
     /// * `subject` - The subject whose ACL to modify
-    /// * `policy_type` - Optional policy type filter (defaults to CUSTOM)
-    /// * `resource` - Optional resource to delete from the policy
+    /// * `policy_type` - Ignored when `resource` is `None`; otherwise selects the policy to modify (defaults to
+    ///   `PolicyType::Custom`)
+    /// * `resource` - Optional resource whose entry is removed from the selected policy
     ///
     /// # Errors
     ///
     /// - `AuthFailureKind::NotFound` if subject doesn't exist
-    /// - `AuthFailureKind::InvalidInput` if ACL doesn't exist
+    /// - `AuthFailureKind::InvalidInput` if ACL doesn't exist, even when deleting the entire ACL
     /// - `AuthFailureKind::Unavailable` if
     ///   storage operation fails
     ///
     /// # Examples
     ///
     /// ```rust,ignore
-    /// // Delete entire ACL
+    /// // Delete the entire ACL
     /// manager.delete_acl_with_filter(&user, None, None).await?;
     ///
-    /// // Delete a specific policy type
-    /// manager.delete_acl_with_filter(&user, Some(PolicyType::Custom), None).await?;
-    ///
-    /// // Delete specific resource from policy
+    /// // Alternatively, delete a specific resource from the custom policy
     /// let resource = Resource::of_topic("test-topic");
     /// manager.delete_acl_with_filter(&user, Some(PolicyType::Custom), Some(&resource)).await?;
     /// ```
