@@ -26,63 +26,24 @@ pub fn is_lite_topic_queue(lmq_name: &str) -> bool {
     !lmq_name.is_empty() && lmq_name.starts_with(LITE_TOPIC_PREFIX)
 }
 
+fn split_lite_topic(lmq_name: &str) -> Option<(&str, &str)> {
+    let (parent, lite) = lmq_name.strip_prefix(LITE_TOPIC_PREFIX)?.split_once(SEPARATOR)?;
+    if parent.is_empty() || lite.is_empty() || lite.contains(SEPARATOR) {
+        return None;
+    }
+    Some((parent, lite))
+}
+
 pub fn get_parent_topic(lmq_name: &str) -> Option<String> {
-    if !is_lite_topic_queue(lmq_name) {
-        return None;
-    }
-
-    let remaining = &lmq_name[LITE_TOPIC_PREFIX.len()..];
-    let index = remaining.find(SEPARATOR)?;
-
-    if index == 0 || index == remaining.len() - 1 {
-        return None;
-    }
-
-    // Check that there's only one separator after the prefix
-    if remaining[index + 1..].contains(SEPARATOR) {
-        return None;
-    }
-
-    Some(remaining[..index].to_string())
+    split_lite_topic(lmq_name).map(|(parent, _)| parent.to_owned())
 }
 
 pub fn get_lite_topic(lmq_name: &str) -> Option<String> {
-    if !is_lite_topic_queue(lmq_name) {
-        return None;
-    }
-
-    let remaining = &lmq_name[LITE_TOPIC_PREFIX.len()..];
-    let index = remaining.find(SEPARATOR)?;
-
-    if index == 0 || index == remaining.len() - 1 {
-        return None;
-    }
-
-    // Check that there's only one separator after the prefix
-    if remaining[index + 1..].contains(SEPARATOR) {
-        return None;
-    }
-
-    Some(remaining[index + 1..].to_string())
+    split_lite_topic(lmq_name).map(|(_, lite)| lite.to_owned())
 }
 
 pub fn get_parent_and_lite_topic(lmq_name: &str) -> Option<(String, String)> {
-    if !lmq_name.starts_with(LITE_TOPIC_PREFIX) {
-        return None;
-    }
-
-    let remaining = &lmq_name[LITE_TOPIC_PREFIX.len()..];
-    let parts: Vec<&str> = remaining.split(SEPARATOR).collect();
-
-    if parts.len() != 2 {
-        return None;
-    }
-
-    if parts[0].is_empty() || parts[1].is_empty() {
-        return None;
-    }
-
-    Some((parts[0].to_string(), parts[1].to_string()))
+    split_lite_topic(lmq_name).map(|(parent, lite)| (parent.to_owned(), lite.to_owned()))
 }
 
 pub fn belongs_to(lmq_name: &str, parent_topic: &str) -> bool {
@@ -166,8 +127,15 @@ mod tests {
 
     #[test]
     fn test_get_parent_and_lite_topic_invalid() {
-        let pair = get_parent_and_lite_topic("not_a_lite_topic");
-        assert!(pair.is_none());
+        for name in [
+            "not_a_lite_topic",
+            "%LMQ%$parent",
+            "%LMQ%$$child",
+            "%LMQ%$parent$",
+            "%LMQ%$p$c$extra",
+        ] {
+            assert!(get_parent_and_lite_topic(name).is_none(), "{name}");
+        }
     }
 
     #[test]
