@@ -23,9 +23,12 @@ use rocketmq_admin_core::client_adapter::services::consumer::MonitoringResult;
 use crate::progress::MonitoringProgress;
 
 mod live;
+mod trend;
 
 pub(crate) use live::Publisher;
 pub(crate) use live::Reader;
+pub(crate) use trend::Samples;
+pub(crate) use trend::TrendCursor;
 
 pub(crate) const COMMAND: &str = "consumer.start_monitoring";
 const SERIES_LIMIT: usize = 64;
@@ -34,6 +37,7 @@ const WINDOW: u32 = 60;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MonitorOptions {
     pub(crate) rounds: u32,
+    pub(crate) interval_millis: u64,
     pub(crate) max_events: usize,
     pub(crate) lag: bool,
     pub(crate) running_info: bool,
@@ -47,7 +51,7 @@ enum Phase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reading<T> {
+pub(crate) enum Reading<T> {
     Value(T),
     Disabled,
     Missing,
@@ -56,27 +60,27 @@ enum Reading<T> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Lag {
-    total: i64,
-    single: i64,
-    delay_millis: Option<i64>,
+pub(crate) struct Lag {
+    pub(crate) total: i64,
+    pub(crate) single: i64,
+    pub(crate) delay_millis: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Clients {
-    count: usize,
-    consistent: Option<bool>,
+pub(crate) struct Clients {
+    pub(crate) count: usize,
+    pub(crate) consistent: Option<bool>,
 }
 
 /// Indices are permanent for this execution, even after a series goes quiet.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Series {
-    group: Arc<str>,
-    topic: Arc<str>,
-    lag: Reading<Lag>,
-    clients: Reading<Clients>,
-    peak: Option<i64>,
-    delta: Option<i128>,
+pub(crate) struct Series {
+    pub(crate) group: Arc<str>,
+    pub(crate) topic: Arc<str>,
+    pub(crate) lag: Reading<Lag>,
+    pub(crate) clients: Reading<Clients>,
+    pub(crate) peak: Option<i64>,
+    pub(crate) delta: Option<i128>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

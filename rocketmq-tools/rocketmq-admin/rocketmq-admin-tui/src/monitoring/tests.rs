@@ -18,6 +18,7 @@ use crate::test_support;
 fn options() -> MonitorOptions {
     MonitorOptions {
         rounds: 90,
+        interval_millis: 5000,
         max_events: 1024,
         lag: true,
         running_info: true,
