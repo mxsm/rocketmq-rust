@@ -23,6 +23,7 @@ use serde::Serialize;
 
 use super::CommandSpec;
 use crate::admin_facade::TuiAdminFacade;
+use crate::progress::CommandProgress;
 use crate::state::CommandFormState;
 use crate::view_model::CommandResultViewModel;
 
@@ -44,7 +45,7 @@ pub fn execute_command_with_progress<'a, F>(
     mut progress: F,
 ) -> CommandExecutionFuture<'a>
 where
-    F: FnMut(String) + Send + 'a,
+    F: FnMut(CommandProgress<'_>) + Send + 'a,
 {
     match spec.id {
         "topic.list" => Box::pin(async move {
@@ -726,7 +727,7 @@ where
                         form.bool_value("include_undone_msgs")?,
                         form.bool_value("include_running_info")?,
                         max_events,
-                        &mut progress,
+                        |sequence, event| progress(CommandProgress::Monitoring { sequence, event }),
                     )
                     .await?;
                 CommandResultViewModel::consumer_monitoring(spec.title, &result)
@@ -1224,7 +1225,7 @@ where
                         optional_u64_arg(form, "end_timestamp")?,
                         form.optional_string("lmq_parent_topic"),
                         number_usize_arg(form, "max_events")?,
-                        &mut progress,
+                        |message| progress(CommandProgress::Text(message)),
                     )
                     .await?;
                 CommandResultViewModel::message_pull_events(spec.title, &result)
@@ -1244,7 +1245,7 @@ where
                         form.bool_value("print_messages")?,
                         form.bool_value("calculate_by_tag")?,
                         number_usize_arg(form, "max_events")?,
-                        &mut progress,
+                        |message| progress(CommandProgress::Text(message)),
                     )
                     .await?;
                 CommandResultViewModel::message_pull_events(spec.title, &result)
@@ -1264,7 +1265,7 @@ where
                         form.optional_i64("end_timestamp")?,
                         form.number_i64("message_number")?,
                         number_usize_arg(form, "max_events")?,
-                        &mut progress,
+                        |message| progress(CommandProgress::Text(message)),
                     )
                     .await?;
                 CommandResultViewModel::message_pull_events(spec.title, &result)

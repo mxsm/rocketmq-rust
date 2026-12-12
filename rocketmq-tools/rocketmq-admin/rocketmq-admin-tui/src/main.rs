@@ -22,6 +22,7 @@ mod commands;
 mod errors;
 mod event;
 mod motion;
+mod progress;
 mod result_view;
 mod rocketmq_tui_app;
 mod state;

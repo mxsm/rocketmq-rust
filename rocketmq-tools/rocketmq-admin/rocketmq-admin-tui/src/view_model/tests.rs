@@ -1296,13 +1296,13 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
                     consumer_group: "GroupA".to_string(),
                     client_count: 1,
                     subscription_consistent: Some(true),
-                    process_queue_analysis: vec!["queue stalled\nretry pending".to_string()],
+                    process_queue_analysis: vec!["queue stalled\nretry pending\u{1b}[2J".to_string()],
                 },
                 MonitoringEvent::Error {
                     round: 1,
-                    consumer_group: Some("GroupA".to_string()),
-                    operation: "consumerRunningInfo".to_string(),
-                    error: "broker failed\r\nretry later".to_string(),
+                    consumer_group: Some("GroupA\t".to_string()),
+                    operation: "consumerRunningInfo\u{2028}".to_string(),
+                    error: "broker failed\r\nretry later\u{9b}m".to_string(),
                 },
             ],
             rounds_completed: 1,
@@ -1318,7 +1318,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
         .rows
         .iter()
         .flatten()
-        .all(|cell| !cell.contains('\r') && !cell.contains('\n')));
+        .all(|cell| !cell.contains(char::is_control) && !cell.contains('\u{2028}')));
     assert!(monitoring.rows.iter().flatten().any(|cell| cell.contains("\\n")));
     assert!(monitoring.rows.iter().flatten().any(|cell| cell.contains("\\r\\n")));
 
@@ -1326,7 +1326,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
         "Print Messages",
         &MessagePullCapture {
             events: vec![MessagePullEvent::PullError {
-                error: "pull failed\nretry later".to_string(),
+                error: "pull failed\nretry later\u{1b}[K".to_string(),
             }],
             event_limit: 1,
             truncated: false,
@@ -1339,7 +1339,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
         .rows
         .iter()
         .flatten()
-        .all(|cell| !cell.contains('\r') && !cell.contains('\n')));
+        .all(|cell| !cell.contains(char::is_control)));
     assert!(messages.rows.iter().flatten().any(|cell| cell.contains("\\n")));
 }
 

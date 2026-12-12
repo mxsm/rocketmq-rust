@@ -146,7 +146,12 @@ fn quitting_awaits_cancelled_command_cleanup_even_with_a_full_action_queue() {
         let mut app = RocketmqTuiApp::new(parent.clone());
         let (client_runtime, _peer) = start_blocked_query(&mut app, 1).await;
         for _ in 0..ACTION_QUEUE_CAPACITY {
-            try_send_progress(&app.action_tx, &app.action_queue_diagnostics, 1, "waiting".to_string());
+            try_send_progress(
+                &app.action_tx,
+                &app.action_queue_diagnostics,
+                1,
+                CommandProgress::Text("waiting".to_string()),
+            );
         }
         assert_eq!(app.action_queue_snapshot().queued, ACTION_QUEUE_CAPACITY);
 
