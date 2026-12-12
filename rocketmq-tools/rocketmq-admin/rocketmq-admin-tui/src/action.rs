@@ -86,3 +86,47 @@ impl Action {
         std::mem::size_of::<Self>().saturating_add(dynamic)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rocketmq_admin_core::client_adapter::services::consumer::ConsumerProgressResult;
+
+    use super::*;
+    use crate::test_support;
+
+    #[test]
+    fn consumer_progress_action_counts_the_queue_data_beyond_the_table_text() {
+        let mut input = test_support::consumer_progress();
+        let ConsumerProgressResult::Group(group) = &mut input else {
+            panic!("expected queue rows");
+        };
+        group.show_client_ip = true;
+        group.rows[0].client_ip = Some("192.0.2.1".into());
+        let action_bytes = |result| {
+            Action::CommandSucceeded {
+                execution_id: 3,
+                command_id: "consumer.progress".into(),
+                result,
+            }
+            .retained_bytes()
+        };
+        let plain = action_bytes(CommandResultViewModel::consumer_progress("Progress", None, &input));
+        let mut result = CommandResultViewModel::consumer_progress("Progress", Some("Orders".into()), &input);
+        let CommandResultViewModel::Table(table) = &mut result else {
+            panic!("expected queue table");
+        };
+        let metrics = table.queue_metrics.as_deref_mut().unwrap();
+        // Spare capacity is retained even when there are no values occupying it.
+        metrics.rows.reserve(7);
+        metrics.consumer_group.reserve(20);
+        metrics.rows[0].topic.reserve(30);
+        let mut expected = size_of_val(metrics)
+            + metrics.consumer_group.capacity()
+            + metrics.rows.capacity() * size_of_val(&metrics.rows[0]);
+        for row in &metrics.rows {
+            expected +=
+                row.topic.capacity() + row.broker_name.capacity() + row.client_ip.as_ref().map_or(0, String::capacity);
+        }
+        assert_eq!(action_bytes(result) - plain, expected);
+    }
+}

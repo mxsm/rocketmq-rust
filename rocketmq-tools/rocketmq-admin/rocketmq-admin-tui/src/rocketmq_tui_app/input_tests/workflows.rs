@@ -50,7 +50,11 @@ fn assert_detail(app: &RocketmqTuiApp, expected: &[(&str, &str)]) {
 
 #[test]
 fn queue_selection_survives_scrolling_zoom_resize_and_row_details() {
-    let progress = CommandResultViewModel::consumer_progress("Consumer Progress", &test_support::consumer_progress());
+    let progress = CommandResultViewModel::consumer_progress(
+        "Consumer Progress",
+        Some("Orders".into()),
+        &test_support::consumer_progress(),
+    );
     let mut app = completed("consumer.progress", progress);
     let wide = draw_sized(&mut app, 160, 40);
     let queue = locate(&wide, "121864");
@@ -94,6 +98,54 @@ fn queue_selection_survives_scrolling_zoom_resize_and_row_details() {
     assert_eq!(app.state.result().unwrap().cursor(), 20);
     click(&mut app, locate(&restored, "121864"));
     assert_detail(&app, &expected);
+}
+
+#[test]
+fn consumer_progress_stays_bound_to_the_execution_when_selection_changes() {
+    let mut app = app();
+    select(&mut app, "consumer.progress");
+    app.apply_action(Action::CommandStarted {
+        execution_id: 7,
+        command_id: "consumer.progress".into(),
+    });
+    let progress = CommandResultViewModel::consumer_progress(
+        "Consumer Progress",
+        Some("Orders".into()),
+        &test_support::consumer_progress(),
+    );
+    select(&mut app, "cluster.list");
+    app.apply_action(Action::CommandSucceeded {
+        execution_id: 7,
+        command_id: "consumer.progress".into(),
+        result: progress,
+    });
+    select(&mut app, "consumer.progress");
+    app.state.form.set_value("consumer_group", "Other".into());
+    let grid = app.state.result().unwrap().grid().unwrap();
+    let snapshot = grid.queue_snapshot.as_ref().unwrap();
+    assert_eq!(snapshot.execution_id, 7);
+    assert_eq!(snapshot.metrics.consumer_group, "Orders");
+    for (index, broker, diff) in [(4, "broker-a", 4), (20, "broker-b", 864), (36, "broker-c", 4)] {
+        let row = &snapshot.metrics.rows[index];
+        assert_eq!(row.row_index, index);
+        assert_eq!(row.topic, "OrderCreated");
+        assert_eq!(row.broker_name, broker);
+        assert_eq!(row.queue_id, 4);
+        assert_eq!(row.diff, diff);
+        assert_eq!(grid.cell(index, 5), diff.to_string());
+    }
+
+    app.apply_action(Action::CommandStarted {
+        execution_id: 8,
+        command_id: "cluster.list".into(),
+    });
+    assert!(app.state.result().is_none());
+    app.apply_action(Action::CommandSucceeded {
+        execution_id: 8,
+        command_id: "cluster.list".into(),
+        result: CommandResultViewModel::cluster_list("Cluster List", &test_support::cluster_list()),
+    });
+    assert!(app.state.result().unwrap().grid().unwrap().queue_snapshot.is_none());
 }
 
 #[test]

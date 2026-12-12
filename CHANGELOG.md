@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **admin-tui:** Retain typed queue offsets and signed lag values alongside consumer progress rows, preserving the original table and row details ([#14217](https://github.com/mxsm/rocketmq-rust/issues/14217)).
 - **admin-tui:** Page through tables by the number of visible data rows and keep mouse selection aligned with the displayed rows after resizing or zooming ([#14214](https://github.com/mxsm/rocketmq-rust/issues/14214)).
 - **admin-tui:** Refresh the command workspace with the Pulse theme, fit short forms into two columns when space allows, and keep execution status and risk indicators visible on narrow terminals ([#14212](https://github.com/mxsm/rocketmq-rust/issues/14212)).
 - **chore(dependencies):** Update `rmcp` from 3.12.1 to 3.13.0 in the `rocketmq-sre` lockfile, keeping the existing `Cargo.toml` requirements and feature flags unchanged ([#14090](https://github.com/mxsm/rocketmq-rust/issues/14090)).

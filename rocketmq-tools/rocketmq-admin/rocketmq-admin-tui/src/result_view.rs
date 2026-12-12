@@ -20,6 +20,7 @@
 use crate::text::display_width;
 use crate::text::wrap;
 use crate::view_model::CommandResultViewModel;
+use crate::view_model::QueueMetrics;
 
 const MIN_COLUMN_WIDTH: usize = 3;
 const MAX_COLUMN_WIDTH: usize = 48;
@@ -70,6 +71,13 @@ pub struct ColumnWindow {
     pub hidden_right: bool,
 }
 
+/// Queue IDs are local to a topic and broker. Keep the source execution with the whole set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QueueSnapshot {
+    pub(crate) execution_id: u64,
+    pub(crate) metrics: Box<QueueMetrics>,
+}
+
 /// Tabular result with cached column measurements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grid {
@@ -77,6 +85,7 @@ pub struct Grid {
     rows: Vec<Vec<String>>,
     widths: Vec<u16>,
     numeric: Vec<bool>,
+    pub(crate) queue_snapshot: Option<QueueSnapshot>,
 }
 
 impl Grid {
@@ -97,6 +106,7 @@ impl Grid {
         Self {
             headers,
             rows,
+            queue_snapshot: None,
             widths: widths
                 .into_iter()
                 .map(|width| width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH) as u16)
@@ -240,12 +250,18 @@ pub struct ResultView {
 }
 
 impl ResultView {
-    pub fn new(model: CommandResultViewModel, tone: ResultTone) -> Self {
+    pub fn new(model: CommandResultViewModel, tone: ResultTone, consumer_execution: Option<u64>) -> Self {
         let title = model.title().to_string();
         let mut wrap = true;
         let body = match model {
             CommandResultViewModel::Table(table) if !table.headers.is_empty() => {
-                ResultBody::Grid(Grid::new(table.headers, table.rows))
+                let mut grid = Grid::new(table.headers, table.rows);
+                grid.queue_snapshot = table
+                    .queue_metrics
+                    .zip(consumer_execution)
+                    .filter(|(metrics, _)| metrics.matches_rows(grid.row_count()))
+                    .map(|(metrics, execution_id)| QueueSnapshot { execution_id, metrics });
+                ResultBody::Grid(grid)
             }
             CommandResultViewModel::Table(table) => ResultBody::Lines(
                 table
@@ -622,6 +638,7 @@ mod tests {
         ResultView::new(
             CommandResultViewModel::Table(TableViewModel {
                 title: "table".to_string(),
+                queue_metrics: None,
                 headers: headers.iter().map(ToString::to_string).collect(),
                 rows: rows
                     .iter()
@@ -629,6 +646,7 @@ mod tests {
                     .collect(),
             }),
             ResultTone::Normal,
+            None,
         )
     }
 
@@ -639,6 +657,7 @@ mod tests {
                 body: body.to_string(),
             },
             ResultTone::Normal,
+            None,
         )
     }
 
@@ -688,6 +707,7 @@ mod tests {
                 body: dump,
             },
             ResultTone::Failure,
+            None,
         );
         assert!(line_kinds(&failure).iter().all(|kind| *kind == LineKind::Plain));
     }
@@ -708,6 +728,7 @@ mod tests {
                 rows: vec![("key".to_string(), "value".to_string())],
             }),
             ResultTone::Normal,
+            None,
         );
         let grid = key_value.grid().unwrap();
         assert_eq!(grid.headers(), ["Key", "Value"]);
@@ -722,6 +743,7 @@ mod tests {
                 errors: vec!["failed".to_string()],
             }),
             ResultTone::Normal,
+            None,
         );
         let ResultBody::Lines(lines) = summary.body() else {
             panic!("an operation summary is a line document");
@@ -818,10 +840,12 @@ mod tests {
         let mut view = ResultView::new(
             CommandResultViewModel::Table(TableViewModel {
                 title: "table".to_string(),
+                queue_metrics: None,
                 headers: vec!["n".to_string()],
                 rows,
             }),
             ResultTone::Normal,
+            None,
         );
 
         view.move_rows(7);
@@ -906,6 +930,7 @@ mod tests {
                 body: "{\n  \"key\": \"a long value that needs panning\"\n}".to_string(),
             },
             ResultTone::Normal,
+            None,
         );
         assert!(!view.wraps());
 

@@ -17,6 +17,7 @@ pub struct TableViewModel {
     pub title: String,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    pub(crate) queue_metrics: Option<Box<QueueMetrics>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,14 +58,15 @@ impl CommandResultViewModel {
     pub(crate) fn retained_bytes(&self) -> usize {
         match self {
             Self::Table(table) => {
-                table.title.len()
+                let text = table.title.len()
                     + table.headers.iter().map(String::len).sum::<usize>()
                     + table
                         .rows
                         .iter()
                         .flat_map(|row| row.iter())
                         .map(String::len)
-                        .sum::<usize>()
+                        .sum::<usize>();
+                text.saturating_add(table.queue_metrics.as_deref().map_or(0, QueueMetrics::retained_bytes))
             }
             Self::KeyValue(values) => {
                 values.title.len()
@@ -84,7 +86,10 @@ impl CommandResultViewModel {
     }
 }
 
+mod consumer_progress;
 mod conversions;
+
+pub(crate) use consumer_progress::QueueMetrics;
 
 #[cfg(test)]
 mod tests;
