@@ -43,6 +43,9 @@ use crate::core::query::AdminSourceFailure;
 use crate::core::AdminError;
 use crate::core::AdminResult;
 
+#[path = "consumer_observation/sample.rs"]
+pub(crate) mod sample;
+
 type BrokerTarget = (String, CheetahString);
 const MAX_CONSUMER_PROGRESS_SOURCE_ROWS: usize = 50_000;
 const MAX_CONSUMER_PROGRESS_QUERY_ROWS: usize = 50_000;

@@ -1985,12 +1985,23 @@ impl MQClientAPIImpl {
         request_header: rocketmq_protocol::protocol::header::get_consume_stats_request_header::GetConsumeStatsRequestHeader,
         timeout_millis: u64,
     ) -> ClientResult<rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats> {
+        let body = self.consume_stats_body(addr, request_header, timeout_millis).await?;
+        rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats::decode(body.as_ref())
+            .map_err(ClientError::from)
+    }
+
+    pub(crate) async fn consume_stats_body(
+        &self,
+        addr: &CheetahString,
+        request_header: rocketmq_protocol::protocol::header::get_consume_stats_request_header::GetConsumeStatsRequestHeader,
+        timeout_millis: u64,
+    ) -> ClientResult<bytes::Bytes> {
         let request = self.create_request_command(RequestCode::GetConsumeStats, request_header);
         let outcome = self
             .remoting_client
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
-        let response = match outcome {
+        let mut response = match outcome {
             Ok(OutboundRequestResult::Response(response)) => response,
             Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
@@ -2004,9 +2015,8 @@ impl MQClientAPIImpl {
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
-            if let Some(body) = response.get_body() {
-                return rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats::decode(body.as_ref())
-                    .map_err(ClientError::from);
+            if let Some(body) = response.take_body() {
+                return Ok(body);
             }
         }
         Err(client_broker_err!(

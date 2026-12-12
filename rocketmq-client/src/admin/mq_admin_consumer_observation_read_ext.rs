@@ -16,9 +16,12 @@
 
 use crate::ClientError;
 use cheetah_string::CheetahString;
+use rocketmq_model::message::MessageQueue;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
+use rocketmq_protocol::protocol::header::get_consume_stats_request_header::GetConsumeStatsRequestHeader;
+use rocketmq_protocol::protocol::header::query_consumer_offset_request_header::QueryConsumerOffsetRequestHeader;
 
 use super::default_mq_admin_ext::DefaultMQAdminExt;
 use super::mq_admin_read_ext::MQAdminReadExt;
@@ -108,6 +111,123 @@ impl MQAdminConsumerObservationReadExt for DefaultMQAdminExt {
     }
 }
 
+// Additive methods leave the existing observation trait and its implementors unchanged.
+impl DefaultMQAdminExt {
+    /// Uncached 106 against one configured NameServer. The body is limited to 1 MiB.
+    ///
+    /// # Errors
+    /// Fails on invalid input, unavailable session or transport failure.
+    pub async fn cluster_observation_at(
+        &self,
+        endpoint: CheetahString,
+    ) -> crate::ClientResult<super::NameserverReadReply> {
+        self.inner()
+            .mq_client_api()?
+            .cluster_observation_at(endpoint, self.inner().remoting_timeout_millis()?)
+            .await
+    }
+
+    /// Strict single-topic 208 on a pinned master, without route lookup or fallback.
+    /// A response over 16 MiB or the remaining row budget returns `Ok(None)`.
+    ///
+    /// # Errors
+    /// Fails on invalid input, VIP mode, a missing session, an RPC error or malformed data.
+    pub async fn queue_stats_at(
+        &self,
+        endpoint: &str,
+        group: &str,
+        topic: &str,
+        remaining: &mut usize,
+    ) -> crate::ClientResult<Option<ConsumeStats>> {
+        self.check_sample_target(endpoint, topic)?;
+        if group.trim().is_empty() {
+            return Err(ClientError::response_process_failed("queue_stats_at", "required group"));
+        }
+        let header = GetConsumeStatsRequestHeader {
+            consumer_group: group.into(),
+            topic: topic.into(),
+            topic_list: None,
+            topic_request_header: None,
+        };
+        let body = self
+            .inner()
+            .mq_client_api()?
+            .consume_stats_body(&endpoint.into(), header, self.inner().remoting_timeout_millis()?)
+            .await?;
+        if body.len() > 16 * 1024 * 1024 {
+            return Ok(None);
+        }
+        ConsumeStats::decode_strict_limited(&body, remaining).map_err(ClientError::from)
+    }
+
+    /// Query 14 without the automatic initial zero. Only code 22 means absent.
+    ///
+    /// # Errors
+    /// Fails on invalid input, VIP mode, a missing session or any other failed RPC.
+    pub async fn queue_commit_at(
+        &self,
+        endpoint: &str,
+        group: &str,
+        queue: &MessageQueue,
+    ) -> crate::ClientResult<Option<i64>> {
+        self.check_sample_target(endpoint, queue.topic_str())?;
+        if group.trim().is_empty() || queue.queue_id() < 0 {
+            return Err(ClientError::response_process_failed(
+                "queue_commit_at",
+                "invalid group or queue",
+            ));
+        }
+        match self
+            .inner()
+            .mq_client_api()?
+            .query_consumer_offset(
+                endpoint,
+                commit_header(group, queue),
+                self.inner().remoting_timeout_millis()?,
+            )
+            .await
+        {
+            Ok(offset) => Ok(Some(offset)),
+            Err(error) if broker_response_is(&error, ResponseCode::QueryNotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Read the queue maximum (30) directly from the same master.
+    ///
+    /// # Errors
+    /// Fails on invalid input, VIP mode, a missing session or an RPC failure.
+    pub async fn queue_maximum_at(&self, endpoint: &str, queue: &MessageQueue) -> crate::ClientResult<i64> {
+        self.check_sample_target(endpoint, queue.topic_str())?;
+        if queue.queue_id() < 0 {
+            return Err(ClientError::response_process_failed(
+                "queue_maximum_at",
+                "invalid queue",
+            ));
+        }
+        self.inner()
+            .mq_client_api()?
+            .get_max_offset(endpoint, queue, self.inner().remoting_timeout_millis()?)
+            .await
+    }
+
+    fn check_sample_target(&self, endpoint: &str, topic: &str) -> crate::ClientResult<()> {
+        if self.client_config().is_vip_channel_enabled() || endpoint.trim().is_empty() || topic.trim().is_empty() {
+            return Err(ClientError::response_process_failed(
+                "queue_sample",
+                "an exact target is required",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn commit_header(group: &str, queue: &MessageQueue) -> QueryConsumerOffsetRequestHeader {
+    let mut header = QueryConsumerOffsetRequestHeader::new(group, queue.topic().clone(), queue.queue_id());
+    header.set_zero_if_not_found = Some(false);
+    header
+}
+
 fn broker_response_is(error: &ClientError, expected: ResponseCode) -> bool {
     error.broker_response_code() == Some(expected.to_i32())
 }
@@ -115,6 +235,25 @@ fn broker_response_is(error: &ClientError, expected: ResponseCode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_commit_wire_header_explicitly_disables_synthetic_zero() {
+        use rocketmq_protocol::code::request_code::RequestCode;
+        use rocketmq_protocol::protocol::{EncodedFrame, RemotingCommand};
+
+        let queue = MessageQueue::from_parts("Orders", "broker-a", 7);
+        let command =
+            RemotingCommand::create_request_command(RequestCode::QueryConsumerOffset, commit_header("group", &queue));
+        let mut wire = bytes::BytesMut::from(EncodedFrame::from_command(command).unwrap().into_bytes().as_ref());
+        let decoded = RemotingCommand::decode_with_max_frame_bytes(&mut wire, 4096)
+            .unwrap()
+            .unwrap();
+        assert_eq!(decoded.code(), 14);
+        assert_eq!(decoded.ext_field("setZeroIfNotFound").unwrap(), "false");
+        assert_eq!(decoded.ext_field("topic").unwrap(), "Orders");
+        assert_eq!(decoded.ext_field("consumerGroup").unwrap(), "group");
+        assert_eq!(decoded.ext_field("queueId").unwrap(), "7");
+    }
 
     #[test]
     fn only_exact_broker_response_codes_are_closed_states() {

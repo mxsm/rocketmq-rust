@@ -29,6 +29,28 @@ CLI / TUI / MCP / Dashboard / Example
 SDK 集成由特性控制；完整 `client-adapter` 提供 CLI/TUI 使用的会话和服务，
 较窄的读取与变更适配器提供各自的能力边界。
 
+## 单次有界队列采样
+
+启用 `read-client-adapter` 后，使用 `core::consumer_observation` 中校验过的
+`QueueSampleRequest` 和上下文的 `DoctorRequest` 主节点配置，调用
+`ReadAdminSession::sample_queues(&pins, &request, cancelled)`。传入取消信号或
+`std::future::pending()`，完成后由调用方关闭会话。原有消费进度接口保持不变。
+
+会话先读取集群信息（106），再分别读取消费组重试路由和业务 Topic 路由（105）。
+只有两条路由与受信配置一致的 ID 为 0 的主节点才会收到带 Topic 的 208 请求。
+采样拒绝 VIP 地址改写、身份冲突和静态映射。预期队列数按业务路由的读队列数确定，
+包含未出现在重试路由中的 Broker。
+
+单次最多 64 个主节点、50,000 行统计解码、10,000 行保留结果和 128 次零值复核，
+总限时 8 秒，单次读取限时 2 秒。提交位点为 0 时，用带 `setZeroIfNotFound=false`
+的 14 请求复核，仅响应码 22 表示未提交。最大位点为 0 时用 30 复核。复核缺失或
+位点已变时，积压保留未知。普通 208 的拉取位点不足以证明在途量。
+
+结合 `state`、分阶段的 `reads_at`、来源及队列覆盖和 `truncated` 判断结果。
+空响应、来源失败和实测零分别记录。仅保留前 16 条失败明细，`failure_count` 独立累计。
+墙钟记录采样开始时间，单调时钟记录耗时及各来源间的时间偏差。路由标识仅在同一进程、
+相同查询范围内比较。结果不含端点或远端错误原文。
+
 ## Features
 
 | Feature | 默认开启 | 作用 |

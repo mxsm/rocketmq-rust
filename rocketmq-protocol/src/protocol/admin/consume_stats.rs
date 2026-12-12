@@ -46,31 +46,81 @@ fn deserialize_strict_offset_table<'de, D>(deserializer: D) -> Result<HashMap<Me
 where
     D: Deserializer<'de>,
 {
-    struct StrictOffsetTableVisitor;
+    let mut unlimited = usize::MAX;
+    deserializer.deserialize_map(StrictRows {
+        remaining: &mut unlimited,
+        exhausted: &mut false,
+    })
+}
 
-    impl<'de> Visitor<'de> for StrictOffsetTableVisitor {
-        type Value = HashMap<MessageQueue, OffsetWrapper>;
+struct StrictRows<'a> {
+    remaining: &'a mut usize,
+    exhausted: &'a mut bool,
+}
 
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("an offset table with unique MessageQueue keys")
-        }
+impl<'de> serde::de::DeserializeSeed<'de> for StrictRows<'_> {
+    type Value = HashMap<MessageQueue, OffsetWrapper>;
 
-        fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-        where
-            A: MapAccess<'de>,
-        {
-            let mut offsets = HashMap::with_capacity(access.size_hint().unwrap_or_default());
-            while let Some((encoded_queue, offset)) = access.next_entry::<String, OffsetWrapper>()? {
-                let queue = serde_json::from_str::<MessageQueue>(&encoded_queue).map_err(A::Error::custom)?;
-                if offsets.insert(queue, offset).is_some() {
-                    return Err(A::Error::custom("duplicate MessageQueue key in offset table"));
-                }
-            }
-            Ok(offsets)
-        }
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for StrictRows<'_> {
+    type Value = HashMap<MessageQueue, OffsetWrapper>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an offset table with unique MessageQueue keys")
     }
 
-    deserializer.deserialize_map(StrictOffsetTableVisitor)
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+        // Never reserve space from an untrusted size hint.
+        let mut offsets = HashMap::new();
+        while let Some(encoded) = access.next_key::<String>()? {
+            if *self.remaining == 0 {
+                *self.exhausted = true;
+                return Err(A::Error::custom("consume stats row budget exceeded"));
+            }
+            *self.remaining -= 1;
+            let queue = serde_json::from_str::<MessageQueue>(&encoded).map_err(A::Error::custom)?;
+            if offsets.insert(queue, access.next_value()?).is_some() {
+                return Err(A::Error::custom("duplicate MessageQueue key in offset table"));
+            }
+        }
+        Ok(offsets)
+    }
+}
+
+struct LimitedStats<'a>(StrictRows<'a>);
+
+impl<'de> Visitor<'de> for LimitedStats<'_> {
+    type Value = ConsumeStats;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a bounded consume stats object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+        let mut rows = Some(self.0);
+        let (mut offsets, mut tps) = (None, None);
+        while let Some(key) = access.next_key::<String>()? {
+            match key.as_str() {
+                "offsetTable" => {
+                    let seed = rows.take().ok_or_else(|| A::Error::duplicate_field("offsetTable"))?;
+                    offsets = Some(access.next_value_seed(seed)?);
+                }
+                "consumeTps" if tps.is_some() => return Err(A::Error::duplicate_field("consumeTps")),
+                "consumeTps" => tps = Some(access.next_value()?),
+                _ => {
+                    access.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(ConsumeStats {
+            offset_table: offsets.ok_or_else(|| A::Error::missing_field("offsetTable"))?,
+            consume_tps: tps.ok_or_else(|| A::Error::missing_field("consumeTps"))?,
+        })
+    }
 }
 
 impl ConsumeStats {
@@ -142,6 +192,34 @@ impl ConsumeStats {
             offset_table: strict.offset_table,
             consume_tps: strict.consume_tps,
         })
+    }
+
+    /// Decodes strict Java or JSON stats against a shared row budget. Charges
+    /// rows before decoding their values, even when a later field is invalid.
+    /// Returns `Ok(None)` on the first excess row, discarding the entire table.
+    /// Callers must bound wire bytes before normalizing Java object keys.
+    ///
+    /// # Errors
+    /// Returns a decoding error for malformed or duplicate data encountered
+    /// before the row limit.
+    pub fn decode_strict_limited(body: &[u8], remaining: &mut usize) -> rocketmq_error::Result<Option<Self>> {
+        let raw = std::str::from_utf8(body)
+            .map_err(|source| crate::error::serialization_source("deserialize", "JSON", source))?;
+        let normalized = normalize_nonstandard_offset_table_keys(raw);
+        let mut decoder = serde_json::Deserializer::from_str(&normalized);
+        let mut exhausted = false;
+        let result = decoder
+            .deserialize_map(LimitedStats(StrictRows {
+                remaining,
+                exhausted: &mut exhausted,
+            }))
+            .and_then(|stats| decoder.end().map(|()| stats));
+        if exhausted {
+            return Ok(None);
+        }
+        result
+            .map(Some)
+            .map_err(|source| crate::error::serialization_source("deserialize", "JSON", source))
     }
 
     pub fn encode_java_compatible(&self) -> rocketmq_error::Result<Vec<u8>> {
@@ -505,6 +583,29 @@ mod tests {
     }
 
     #[test]
+    fn strict_budget_charges_rows_even_when_a_table_is_rejected() {
+        let mut stats = ConsumeStats::new();
+        stats
+            .offset_table
+            .insert(create_mq("Orders", 0), OffsetWrapper::default());
+        let body = stats.encode_java_compatible().unwrap();
+        let mut left = 1;
+        let decoded = ConsumeStats::decode_strict_limited(&body, &mut left).unwrap().unwrap();
+        assert_eq!(decoded.offset_table.len(), 1);
+        assert_eq!(left, 0);
+        assert!(ConsumeStats::decode_strict_limited(&body, &mut left).unwrap().is_none());
+        assert!(ConsumeStats::decode_strict_limited(b"{}", &mut left).is_err());
+
+        stats
+            .offset_table
+            .insert(create_mq("Orders", 1), OffsetWrapper::default());
+        let mut left = 1;
+        let body = serde_json::to_vec(&stats).unwrap();
+        assert!(ConsumeStats::decode_strict_limited(&body, &mut left).unwrap().is_none());
+        assert_eq!(left, 0);
+    }
+
+    #[test]
     fn strict_decode_rejects_duplicate_logical_queue_keys() {
         let queue = serde_json::to_string(&create_mq("TopicTest", 1)).expect("queue key");
         let encoded_key = serde_json::to_string(&queue).expect("encoded key");
@@ -512,6 +613,9 @@ mod tests {
         let body = format!(r#"{{"offsetTable":{{{encoded_key}:{offset},{encoded_key}:{offset}}},"consumeTps":1.5}}"#);
 
         assert!(ConsumeStats::decode_strict(body.as_bytes()).is_err());
+        let mut left = 2;
+        assert!(ConsumeStats::decode_strict_limited(body.as_bytes(), &mut left).is_err());
+        assert_eq!(left, 0);
     }
 
     #[test]

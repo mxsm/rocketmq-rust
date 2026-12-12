@@ -32,6 +32,34 @@ without the optional Client/Transport adapter dependencies. SDK integration is f
 The full `client-adapter` provides the session/services used by CLI and TUI; narrower read and
 mutation adapters expose their own capability boundaries.
 
+## One bounded queue sample
+
+With `read-client-adapter`, pass a validated `QueueSampleRequest` from
+`core::consumer_observation` and the context's `DoctorRequest` pins to
+`ReadAdminSession::sample_queues(&pins, &request, cancelled)`. Supply a cancellation
+future or `std::future::pending()`. The caller still shuts down the session.
+The existing progress API remains unchanged.
+
+The session checks the selected cluster once (106), then reads the group retry
+route and the business topic route separately (105). Only matching pinned
+ID-zero masters in both routes receive a topic-specific 208. VIP rewriting,
+ambiguous identities and static mappings are rejected. Expected queues come
+from the business read counts, including brokers absent from the retry route.
+
+A sample allows 64 masters, 50,000 decoded statistics rows, 10,000 retained
+rows and 128 extra zero checks within eight seconds (two seconds per read).
+A zero commit needs a 14 reply with `setZeroIfNotFound=false`. Only code 22
+means uncommitted. A zero maximum needs a matching 30 reply. Unverified and
+changed values have unknown lag. Ordinary 208 pull offsets cannot prove
+in-flight counts.
+
+Use `state`, per-stage `reads_at`, source and queue coverage, and `truncated`
+together. Empty replies, failures and verified zero are distinct. The first
+16 failure details do not limit `failure_count`. The wall timestamp records
+sample start. Monotonic elapsed times include per-source skew. Compare route
+IDs only within the same process and selection. Reports omit endpoints and
+remote error text.
+
 ## Features
 
 | Feature | Default | Purpose |
