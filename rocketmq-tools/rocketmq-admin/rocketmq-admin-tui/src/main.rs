@@ -26,6 +26,8 @@ mod result_view;
 mod rocketmq_tui_app;
 mod state;
 mod terminal;
+#[cfg(test)]
+mod test_support;
 mod text;
 mod text_input;
 mod ui;

@@ -1,0 +1,202 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! End-to-end input sequences against the normal result and confirmation renderers.
+
+use super::*;
+use crate::test_support;
+use crate::test_support::screen;
+use crate::ui::HitTarget;
+
+fn completed(command_id: &str, result: CommandResultViewModel) -> RocketmqTuiApp {
+    let mut app = app();
+    app.state.toggle_motion();
+    select(&mut app, command_id);
+    let execution_id = app.state.next_execution_id();
+    app.apply_action(Action::CommandStarted {
+        execution_id,
+        command_id: command_id.into(),
+    });
+    app.apply_action(Action::CommandSucceeded {
+        execution_id,
+        command_id: command_id.into(),
+        result,
+    });
+    press(&mut app, KeyCode::Char('r'));
+    app
+}
+
+fn assert_detail(app: &RocketmqTuiApp, expected: &[(&str, &str)]) {
+    assert_eq!(app.state.focus, FocusArea::Result);
+    assert_eq!(app.state.overlay(), Overlay::Detail);
+    let fields = &app.state.detail().unwrap().fields;
+    let actual: Vec<_> = fields
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn queue_selection_survives_scrolling_zoom_resize_and_row_details() {
+    let progress = CommandResultViewModel::consumer_progress("Consumer Progress", &test_support::consumer_progress());
+    let mut app = completed("consumer.progress", progress);
+    let wide = draw_sized(&mut app, 160, 40);
+    let queue = locate(&wide, "121864");
+    click(&mut app, queue);
+    assert_eq!(app.state.result().unwrap().cursor(), 20);
+    mouse(&mut app, MouseEventKind::ScrollDown, queue, KeyModifiers::NONE);
+    let scrolled = draw_sized(&mut app, 160, 40);
+    assert!(app.state.result().unwrap().top() > 0);
+    assert!(locate(&scrolled, "121864").1 < queue.1);
+    assert_eq!(app.state.result().unwrap().cursor(), 20);
+
+    press(&mut app, KeyCode::Char('z'));
+    draw_sized(&mut app, 160, 40);
+    press(&mut app, KeyCode::Right);
+    let narrow = draw_sized(&mut app, 72, 16);
+    let (x, y) = locate(&narrow, "121864");
+    assert!(app.state.result_zoom);
+    assert_eq!(app.view.target_at(x, y), Some(HitTarget::ResultRow(20)));
+    assert_eq!(app.state.result().unwrap().column(), 1);
+    assert!(!screen(narrow.backend().buffer()).contains("OrderCreated"));
+
+    press(&mut app, KeyCode::Enter);
+    let expected = [
+        ("Topic", "OrderCreated"),
+        ("Broker", "broker-b"),
+        ("Queue ID", "4"),
+        ("Broker Offset", "121864"),
+        ("Consumer Offset", "121000"),
+        ("Diff", "864"),
+        ("Inflight", "16"),
+        ("Last Timestamp", "1700000000000"),
+    ];
+    assert_detail(&app, &expected);
+    let detail = draw_sized(&mut app, 72, 16);
+    assert!(screen(detail.backend().buffer()).contains("OrderCreated"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.state.result_zoom, "closing the detail leaves the result zoomed");
+    press(&mut app, KeyCode::Char('z'));
+    let restored = draw_sized(&mut app, 160, 40);
+    assert!(!app.state.result_zoom);
+    assert_eq!(app.state.result().unwrap().cursor(), 20);
+    click(&mut app, locate(&restored, "121864"));
+    assert_detail(&app, &expected);
+}
+
+#[test]
+fn changing_the_highlighted_command_keeps_the_selected_broker_and_its_raw_columns() {
+    let cluster = CommandResultViewModel::cluster_list("Cluster List", &test_support::cluster_list());
+    let mut app = completed("cluster.list", cluster);
+    let terminal = draw(&mut app);
+    click(&mut app, locate(&terminal, "192.0.2.20:10911"));
+    press(&mut app, KeyCode::Char('c'));
+    select(&mut app, "consumer.progress");
+    press(&mut app, KeyCode::Char('r'));
+    draw_sized(&mut app, 64, 24);
+    press(&mut app, KeyCode::Enter);
+
+    assert_detail(
+        &app,
+        &[
+            ("Cluster", "DefaultCluster"),
+            ("Broker", "broker-b"),
+            ("Broker ID", "0"),
+            ("Address", "192.0.2.20:10911"),
+            ("Version", "5.0.0"),
+            ("In TPS", "14860.00(0,0ms)"),
+            ("Out TPS", "13120.00(0,0ms|0,0ms)"),
+            ("Active", "true"),
+        ],
+    );
+}
+
+#[test]
+fn clearing_monitoring_results_removes_the_selected_event_and_its_hit_region() {
+    let monitoring = CommandResultViewModel::consumer_monitoring("Start Monitoring", &test_support::monitoring());
+    let mut app = completed("consumer.start_monitoring", monitoring);
+    let terminal = draw_sized(&mut app, 160, 40);
+    let sample = locate(&terminal, "total=1248");
+    click(&mut app, sample);
+    press(&mut app, KeyCode::Enter);
+    assert_detail(
+        &app,
+        &[
+            ("Event", "undone-msgs"),
+            ("Round", "2"),
+            ("Group", "order-service"),
+            ("Topic", "OrderCreated"),
+            ("Metric", "total=1248, single_mq=144"),
+            ("Detail", "delay_ms=not-sampled"),
+        ],
+    );
+
+    press(&mut app, KeyCode::Esc);
+    ctrl(&mut app, 'l');
+    let cleared = draw_sized(&mut app, 160, 40);
+    assert!(!screen(cleared.backend().buffer()).contains("total=1248"));
+    assert_eq!(app.view.target_at(sample.0, sample.1), Some(HitTarget::Result));
+    click(&mut app, sample);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.state.result().is_none());
+    assert_eq!(app.state.overlay(), Overlay::None);
+}
+
+#[test]
+fn repeated_run_clicks_cannot_submit_or_replace_a_pending_confirmation() {
+    let mut app = app();
+    app.state.toggle_motion();
+    select(&mut app, "auth.user.create");
+    app.state.form.set_value("username", "example-user".into());
+    let terminal = draw(&mut app);
+    click(&mut app, locate(&terminal, "Password"));
+    let password = "synthetic-marker";
+    type_text(&mut app, password);
+    assert!(app.state.form.raw_value("password") == Some(password));
+    let form = draw(&mut app);
+    assert!(!screen(form.backend().buffer()).contains(password));
+    let run = locate(&form, "Run");
+    assert_eq!(app.view.target_at(run.0, run.1), Some(HitTarget::RunButton));
+    click(&mut app, run);
+    let pending = app.state.execution.clone();
+    assert!(matches!(&pending, CommandExecutionState::Confirming { expected, .. } if expected == "confirm"));
+    type_text(&mut app, "confirm");
+
+    // A second click can arrive before the next frame replaces the Run hit region.
+    click(&mut app, run);
+    assert_eq!(app.state.execution, pending);
+    assert_eq!(app.state.confirm_input, "confirm");
+    let dialog = draw(&mut app);
+    let text = screen(dialog.backend().buffer());
+    assert!(text.contains("Confirm command"));
+    assert!(!text.contains(password));
+    assert_eq!(app.view.target_at(run.0, run.1), Some(HitTarget::Backdrop));
+    click(&mut app, run);
+    assert_eq!(app.state.execution, pending);
+    assert_eq!(app.state.confirm_input, "confirm");
+    assert_eq!(app.state.active_input(), Some(InputTarget::Confirm));
+
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.state.execution, CommandExecutionState::Cancelled { .. }));
+    assert_eq!(app.state.execution.execution_id(), pending.execution_id());
+    assert!(app.state.confirm_input.is_empty());
+    assert_eq!(app.state.overlay(), Overlay::None);
+    assert_eq!(app.state.focus, FocusArea::Args);
+    assert!(app.state.run_duration().is_none());
+    assert!(app.running_task.is_none());
+    assert!(app.command_tasks.is_empty());
+    let restored = draw(&mut app);
+    assert!(!screen(restored.backend().buffer()).contains(password));
+}
