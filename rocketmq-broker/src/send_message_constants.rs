@@ -136,8 +136,7 @@ fn topic_delivery<'a>(
 
 /// Message-related limit constants
 ///
-/// These constants define the maximum sizes for various message components.
-/// Used for validation before message persistence.
+/// Header parsing and storage encoding apply separate property length checks.
 pub mod message_limits {
     /// Maximum topic name length (127 bytes)
     pub const MAX_TOPIC_LENGTH: usize = i8::MAX as usize;
@@ -145,7 +144,11 @@ pub mod message_limits {
     /// Maximum message body size (4MB)
     pub const MAX_MESSAGE_BODY_SIZE: usize = 4 * 1024 * 1024;
 
-    /// Maximum properties size (32KB)
+    /// A 32 KiB (32,768-byte) reference value for message properties.
+    ///
+    /// The send header parser accepts up to 65,535 bytes of property text.
+    /// The single-message storage encoder allows up to 32,767 encoded bytes,
+    /// including any required separator and reserved CRC bytes.
     pub const MAX_PROPERTIES_SIZE: usize = 32 * 1024;
 
     /// Maximum batch size
