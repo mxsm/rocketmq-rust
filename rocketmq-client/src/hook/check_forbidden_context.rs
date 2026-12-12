@@ -29,14 +29,17 @@ use crate::producer::send_result::SendResult;
 ///
 /// # Examples
 ///
-/// ```ignore
-/// use rocketmq_client::CheckForbiddenContext;
-/// use cheetah_string::CheetahString;
+/// ```rust
+/// use rocketmq_client_rust::CheckForbiddenContext;
 ///
-/// let mut context = CheckForbiddenContext::default();
-/// context.group = Some(CheetahString::from("test_group"));
-/// context.broker_addr = Some(CheetahString::from("127.0.0.1:10911"));
-/// context.unit_mode = false;
+/// let context = CheckForbiddenContext::new()
+///     .with_group("test_group")
+///     .with_broker_addr("127.0.0.1:10911")
+///     .with_unit_mode(false);
+///
+/// assert_eq!(context.group.unwrap().as_str(), "test_group");
+/// assert_eq!(context.broker_addr.unwrap().as_str(), "127.0.0.1:10911");
+/// assert!(!context.unit_mode);
 /// ```
 #[derive(Default)]
 pub struct CheckForbiddenContext<'a> {
