@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **docs(store-local):** Document that `MappedBuffer::read_copy` returns an owned `Bytes` copy independent of later writes and returns `None` when `range` is reversed or out of bounds ([#14172](https://github.com/mxsm/rocketmq-rust/issues/14172)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
+- **docs(protocol):** Correct the error type returned by `Compressor::compress` from `std::io::Error` to `rocketmq_error::Error` ([#14179](https://github.com/mxsm/rocketmq-rust/issues/14179)).
 
 - **docs(runtime):** Document that `metadata_io_error` returns an `Internal` error with the `PersistMetadata` operation and retains the supplied cause, with a runnable example that matches the kind, operation, and original I/O error ([#14158](https://github.com/mxsm/rocketmq-rust/issues/14158)).
 - **docs(client):** Clarify which malformed publish trace fields cause the decoder to skip a record: empty records and unknown trace tags are skipped, a `Pub` record is skipped if its timestamp, body length, or cost cannot be parsed, and an invalid or unknown message-type ordinal leaves the bean's `msg_type` unset while the publish record is still returned; add a runnable doctest contrasting the two cases ([#14155](https://github.com/mxsm/rocketmq-rust/issues/14155)).

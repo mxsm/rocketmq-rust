@@ -15,7 +15,7 @@
 use bytes::Bytes;
 
 pub trait Compressor {
-    /// Compress message by different compressor.
+    /// Compresses `src` and returns the encoded bytes.
     ///
     /// # Arguments
     ///
@@ -23,9 +23,9 @@ pub trait Compressor {
     /// * `level` - Requested compression level. The built-in LZ4, Zlib, and Zstd
     ///   compressors ignore this argument and use their own encoder settings.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// Compressed byte data or an `std::io::Error`.
+    /// Returns a [`rocketmq_error::Error`] if the encoder cannot compress `src`.
     fn compress(&self, src: &[u8], level: i32) -> rocketmq_error::Result<Bytes>;
 
     /// Decompresses `src` and returns the decoded bytes.
