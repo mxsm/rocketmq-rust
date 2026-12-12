@@ -561,6 +561,10 @@ impl RocketmqTuiApp {
     }
 
     pub(super) fn handle_mouse_event(&mut self, mouse: MouseEvent) {
+        // Events already queued by the terminal can arrive after F2.
+        if !self.state.mouse_capture() {
+            return;
+        }
         self.state.touch();
         self.view.set_hover(Some(Position::new(mouse.column, mouse.row)));
         let target = self.view.target_at(mouse.column, mouse.row);
