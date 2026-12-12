@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 
 - **docs(broker):** Clarify that the default `ConfigManager::persist_map` ignores the supplied map and delegates to `ConfigManager::persist` ([#14135](https://github.com/mxsm/rocketmq-rust/issues/14135)).
 - **docs(store-local):** Clarify that `ColdDataCheckService::is_data_in_page_cache` returns `true` without probing the page cache and link to the keyed observed-residency lookup ([#14127](https://github.com/mxsm/rocketmq-rust/issues/14127)).
