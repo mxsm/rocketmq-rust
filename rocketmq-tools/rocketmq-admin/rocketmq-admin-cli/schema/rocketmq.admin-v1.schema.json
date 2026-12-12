@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RocketMQ Admin task result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures", "exitCode"],
+  "properties": {
+    "schema": { "const": "rocketmq.admin/v1" },
+    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag"] },
+    "status": { "type": "string" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "$ref": "#/$defs/name" },
+        "context": { "$ref": "#/$defs/name" },
+        "group": { "$ref": "#/$defs/name" },
+        "topic": { "$ref": "#/$defs/name" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expectedSources", "observedSources", "truncated"],
+      "properties": {
+        "expectedSources": { "$ref": "#/$defs/bounded" },
+        "observedSources": { "$ref": "#/$defs/bounded" },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "data": { "type": ["object", "null"] },
+    "warnings": { "type": "array", "items": { "type": "string", "pattern": "^[a-z_]+$" } },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "stage", "retryable"],
+        "properties": {
+          "target": { "$ref": "#/$defs/name" },
+          "stage": { "type": "string", "pattern": "^[a-z_]+$" },
+          "retryable": { "type": "boolean" }
+        }
+      }
+    },
+    "exitCode": { "type": "integer" }
+  },
+  "oneOf": [
+    { "properties": { "status": { "enum": ["local", "complete"] }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
+    { "properties": { "status": { "const": "invalid" }, "exitCode": { "const": 64 } } },
+    { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
+    { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
+    { "properties": { "status": { "const": "timeout" }, "exitCode": { "const": 75 } } },
+    { "properties": { "status": { "const": "denied" }, "exitCode": { "const": 77 } } },
+    { "properties": { "status": { "const": "cancelled" }, "exitCode": { "const": 130 } } }
+  ],
+  "allOf": [
+    {
+      "if": { "properties": { "operation": { "const": "find" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/search" } } }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "explain" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/inspection" } } }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "context.show" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/context", "unevaluatedProperties": false } } }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "doctor" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/doctor" } } }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "diagnose.lag" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/lagSample" } } }
+    }
+  ],
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9._%-]+$", "maxLength": 127 },
+    "bounded": { "type": ["integer", "null"], "minimum": 0, "maximum": 65535 },
+    "decimal": {
+      "description": "Canonical decimal from 0 to 18446744073709551615. Null means unknown.",
+      "$comment": "For 20 digits, each branch fixes a prefix of u64::MAX then lowers the next digit. The last branch includes the maximum. Reject non-digits separately because some engines match $ before a final newline.",
+      "type": ["string", "null"],
+      "not": { "type": "string", "pattern": "[^0-9]" },
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-5])$"
+    },
+    "labels": { "type": "array", "items": { "type": "string" } },
+    "search": {
+      "additionalProperties": false,
+      "required": ["catalogSize", "matchCount", "matches"],
+      "properties": {
+        "catalogSize": { "type": "integer", "minimum": 0 },
+        "matchCount": { "type": "integer", "minimum": 0 },
+        "matches": {
+          "type": "array", "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command", "purpose", "risk", "scope", "matchedBy"],
+            "properties": {
+              "command": { "$ref": "#/$defs/name" },
+              "purpose": { "type": "string" },
+              "risk": { "type": "string" },
+              "scope": { "type": "string" },
+              "matchedBy": { "enum": ["name", "alias", "task", "description"] }
+            }
+          }
+        }
+      }
+    },
+    "inspection": {
+      "additionalProperties": false,
+      "required": ["selectedFlags", "effects", "rules", "notes"],
+      "properties": {
+        "selectedFlags": { "$ref": "#/$defs/labels" },
+        "rules": { "$ref": "#/$defs/labels" },
+        "notes": { "$ref": "#/$defs/labels" },
+        "effects": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["selected", "risk", "behavior"],
+            "properties": {
+              "options": { "type": "string" },
+              "selected": { "type": "boolean" },
+              "risk": { "type": "string" },
+              "behavior": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "context": {
+      "required": ["source", "expectedCluster", "routeTopic", "expectedMasters", "tls", "environmentReferencesConfigured", "requestLimit"],
+      "properties": {
+        "source": { "enum": ["profile", "explicit"] },
+        "expectedCluster": { "$ref": "#/$defs/name" },
+        "routeTopic": { "$ref": "#/$defs/name" },
+        "expectedMasters": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/name" } },
+        "tls": { "enum": ["disabled", "required"] },
+        "environmentReferencesConfigured": { "type": "boolean" },
+        "requestLimit": { "type": "integer", "minimum": 3, "maximum": 66 }
+      }
+    },
+    "check": {
+      "enum": ["not_checked", "interrupted", "passed", "cluster_mismatch", "master_missing", "unexpected_master", "duplicate",
+        "invalid_evidence", "route_missing", "route_mismatch", "denied", "timeout", "deadline_skipped", "unavailable", "budget_exhausted"]
+    },
+    "doctor": {
+      "$ref": "#/$defs/context",
+      "unevaluatedProperties": false,
+      "required": ["setup", "identity", "route", "masters", "attempted", "succeeded", "deadlineMs", "probeMessagesSent", "writeAccess"],
+      "properties": {
+        "setup": { "enum": ["anonymous", "references_resolved", "missing_credential", "tls_unavailable", "session_failed", "runtime_failed", "cancelled"] },
+        "identity": { "$ref": "#/$defs/check" },
+        "route": { "$ref": "#/$defs/check" },
+        "masters": { "type": "object", "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "$ref": "#/$defs/check" } },
+        "attempted": { "$ref": "#/$defs/bounded" },
+        "succeeded": { "$ref": "#/$defs/bounded" },
+        "deadlineMs": { "$ref": "#/$defs/bounded" },
+        "probeMessagesSent": { "const": "0" },
+        "writeAccess": { "const": "not_tested" }
+      }
+    },
+    "lagSample": {
+      "description": "Design sample for scene 10. No diagnose command is registered in this release.",
+      "additionalProperties": false,
+      "required": ["observedLag", "totalLag", "ratePerSecond"],
+      "properties": {
+        "observedLag": { "$ref": "#/$defs/decimal" },
+        "totalLag": { "$ref": "#/$defs/decimal" },
+        "ratePerSecond": { "type": ["number", "null"] }
+      }
+    }
+  }
+}

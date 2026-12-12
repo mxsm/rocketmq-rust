@@ -16,6 +16,7 @@
 //! introduce a new broker target or establish permission to write.
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use rocketmq_client_rust::{ClientError, MQAdminReadExt, MQClientException};
@@ -105,6 +106,8 @@ impl DoctorRequest {
 #[serde(rename_all = "snake_case")]
 pub enum DoctorStatus {
     NotChecked,
+    /// The read started but had no result when cancellation was observed.
+    Interrupted,
     Passed,
     ClusterMismatch,
     MasterMissing,
@@ -183,6 +186,24 @@ impl ReadAdminSession {
     /// A closed session or a different NameServer selection is rejected before
     /// dispatch. RPC and evidence failures are reported as typed check outcomes.
     pub async fn doctor(&mut self, request: &DoctorRequest) -> AdminResult<DoctorReport> {
+        let result = self.doctor_until(request, std::future::pending()).await?;
+        let (ControlFlow::Continue(report) | ControlFlow::Break(report)) = result;
+        Ok(report)
+    }
+
+    /// Perform the same passive checks as [`Self::doctor`], retaining evidence
+    /// when interrupted. [`ControlFlow::Continue`] carries a finished report,
+    /// [`ControlFlow::Break`] a cancelled one. The pending read is dropped before
+    /// returning. Its attempt counts, but no result is attributed to it.
+    /// Always shut down the session after either outcome.
+    ///
+    /// # Errors
+    /// Rejects closed sessions and mismatched NameServer selections before dispatch.
+    pub async fn doctor_until(
+        &mut self,
+        request: &DoctorRequest,
+        cancelled: impl Future<Output = ()>,
+    ) -> AdminResult<ControlFlow<DoctorReport, DoctorReport>> {
         self.ensure_open()?;
         if self.nameserver_endpoints.len() != 1 || self.nameserver_endpoints[0].as_str() != request.nameserver() {
             return Err(AdminError::invalid_argument(
@@ -190,7 +211,7 @@ impl ReadAdminSession {
                 "session endpoint does not match context",
             ));
         }
-        Ok(check(self, request, Instant::now() + DEADLINE).await)
+        Ok(check(self, request, Instant::now() + DEADLINE, cancelled).await)
     }
 }
 
@@ -234,19 +255,42 @@ fn failure(error: ClientError) -> DoctorStatus {
     }
 }
 
-async fn check(source: &mut impl PassiveReads, request: &DoctorRequest, deadline: Instant) -> DoctorReport {
+async fn check(
+    source: &mut impl PassiveReads,
+    request: &DoctorRequest,
+    deadline: Instant,
+    cancelled: impl Future<Output = ()>,
+) -> ControlFlow<DoctorReport, DoctorReport> {
+    // Own the report outside the cancellable future. Completed steps survive
+    // a dropped read, while a cancellation before dispatch leaves all unstarted.
     let mut report = DoctorReport::new(request);
+    tokio::select! {
+        biased;
+        _ = cancelled => ControlFlow::Break(report),
+        _ = collect(source, request, deadline, &mut report) => ControlFlow::Continue(report),
+    }
+}
+
+async fn collect(
+    source: &mut impl PassiveReads,
+    request: &DoctorRequest,
+    deadline: Instant,
+    report: &mut DoctorReport,
+) {
+    // Each in-flight marker is replaced synchronously when its read returns.
+    report.identity = DoctorStatus::Interrupted;
     let discovery = report.read(deadline, source.discovery()).await;
     report.identity = match discovery.and_then(|info| verify_identity(request, info, &mut report.masters)) {
         Ok(()) => DoctorStatus::Passed,
         Err(status) => status,
     };
     if report.identity != DoctorStatus::Passed {
-        return report;
+        return;
     }
 
     // TopicNotExist is returned as Ok(None) by the SDK. It is not a
     // successful RPC, unlike a decoded route with mismatched membership.
+    report.route = DoctorStatus::Interrupted;
     let route = report
         .read(deadline, async {
             source.route(&request.topic).await?.ok_or(DoctorStatus::RouteMissing)
@@ -257,17 +301,17 @@ async fn check(source: &mut impl PassiveReads, request: &DoctorRequest, deadline
         Err(status) => status,
     };
     if report.route != DoctorStatus::Passed {
-        return report;
+        return;
     }
 
     for (name, address) in &request.masters {
+        report.masters.insert(name.clone(), DoctorStatus::Interrupted);
         let status = match report.read(deadline, source.runtime(address)).await {
             Ok(stats) => verify_runtime(&stats),
             Err(status) => status,
         };
         report.masters.insert(name.clone(), status);
     }
-    report
 }
 
 fn verify_runtime(stats: &KVTable) -> DoctorStatus {

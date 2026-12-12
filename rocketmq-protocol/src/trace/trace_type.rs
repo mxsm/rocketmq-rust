@@ -35,17 +35,21 @@ impl TraceType {
             _ => None,
         }
     }
-}
 
-impl Display for TraceType {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+    pub(super) fn wire_name(self) -> &'static str {
+        match self {
             Self::Pub => "Pub",
             Self::SubBefore => "SubBefore",
             Self::SubAfter => "SubAfter",
             Self::EndTransaction => "EndTransaction",
             Self::Recall => "Recall",
-        })
+        }
+    }
+}
+
+impl Display for TraceType {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.wire_name())
     }
 }
 

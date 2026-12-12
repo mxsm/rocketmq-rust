@@ -44,16 +44,15 @@ use super::MappedFileFailure;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use rocketmq_store::MappedBuffer;
+/// ```rust
+/// use memmap2::MmapMut;
+/// use rocketmq_store_local::mapped_file::MappedBuffer;
 ///
-/// let buffer = MappedBuffer::from_mmap(mmap, 0, 1024)?;
+/// let mapping = MmapMut::map_anon(1024).unwrap();
+/// let buffer = MappedBuffer::from_mmap(mapping, 0, 1024).unwrap();
+/// assert!(buffer.write(0, b"Hello, World!"));
 ///
-/// // Write data
-/// buffer.write(0, b"Hello, World!")?;
-///
-/// // Owning copied read
-/// let data = buffer.read_copy(0..13)?;
+/// let data = buffer.read_copy(0..13).unwrap();
 /// assert_eq!(&data[..], b"Hello, World!");
 /// ```
 #[derive(Debug, Clone)]

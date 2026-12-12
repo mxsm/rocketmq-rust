@@ -155,6 +155,10 @@ impl Entry {
     }
 
     fn rules(&self) -> String {
+        self.constraints().join("\n")
+    }
+
+    fn constraints(&self) -> Vec<String> {
         let groups = self.groups.iter().map(|group| {
             let kind = match (group.required, group.multiple) {
                 (true, false) => "exactly one",
@@ -174,7 +178,7 @@ impl Entry {
             .conflicts
             .iter()
             .map(|(left, right)| format!("{} conflicts with {}", self.option_name(left), self.option_name(right)));
-        groups.chain(conflicts).collect::<Vec<_>>().join("\n")
+        groups.chain(conflicts).collect()
     }
 }
 

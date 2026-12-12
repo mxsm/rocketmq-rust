@@ -1190,9 +1190,15 @@ impl AllocateMappedFileService {
     /// * `file_size` - Size of each file
     ///
     /// # Returns
-    /// * `Ok(Some(MappedFile))` - Successfully allocated file
-    /// * `Ok(None)` - Cannot allocate (pool exhausted, exception, etc.)
-    /// * `Err(...)` - Error occurred
+    ///
+    /// Returns `Ok(Some(file))` with an `Arc<DefaultMappedFile>` for `next_file_path`.
+    /// The method waits only for this request, so it can succeed even if the service
+    /// skips pre-allocation of the following file.
+    ///
+    /// Returns `Ok(None)` for a non-positive file size, rejection of the primary request,
+    /// a service exception, a timeout, or completion without a file.
+    /// This method currently never returns `Err`. [`Self::submit_request`] converts
+    /// `Ok(None)` into a `StoreError`.
     pub async fn put_request_and_return_mapped_file(
         &self,
         next_file_path: String,
