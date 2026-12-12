@@ -411,8 +411,9 @@ impl IndexServiceAdapter {
     /// Query offset with index type support (matches Java overload)
     ///
     /// # Arguments
-    /// * `index_type` - Optional index type (e.g., MessageConst::INDEX_TAG_TYPE or
-    ///   MessageConst::INDEX_UNIQUE_TYPE). If None or empty, uses default format: topic#key.
+    /// * `index_type` - `Some("T")` ([`MessageConst::INDEX_TAG_TYPE`]) looks up a tag as `topic#T#key` and
+    ///   `Some("U")` ([`MessageConst::INDEX_UNIQUE_TYPE`]) looks up a unique key as `topic#U#key`. Any other value,
+    ///   including `None` and `Some("")`, looks up the ordinary `topic#key`.
     pub fn query_offset_with_type(
         &self,
         topic: &str,
@@ -929,6 +930,33 @@ mod tests {
             Some(MessageConst::INDEX_TAG_TYPE),
         );
         assert_eq!(tag_result.get_phy_offsets(), &[1000]);
+    }
+
+    #[test]
+    fn query_offset_with_unknown_index_type_falls_back_to_ordinary_key() {
+        let temp_dir = tempdir().unwrap();
+        let index_service = new_index_service_for_test(&temp_dir, "store_checkpoint_test_unknown_index_type");
+
+        index_service.build_index(&DispatchRequest {
+            topic: CheetahString::from_slice("TestTopic"),
+            commit_log_offset: 1000,
+            msg_size: 100,
+            store_timestamp: 1000000000000,
+            keys: CheetahString::from_slice("key1"),
+            ..DispatchRequest::default()
+        });
+
+        let query = |index_type| {
+            index_service
+                .query_offset_with_type("TestTopic", "key1", 10, 0, i64::MAX, index_type)
+                .get_phy_offsets()
+                .clone()
+        };
+        assert_eq!(query(None), vec![1000]);
+        assert_eq!(query(Some("X")), vec![1000]);
+        assert_eq!(query(Some("")), vec![1000]);
+        assert!(query(Some(MessageConst::INDEX_TAG_TYPE)).is_empty());
+        assert!(query(Some(MessageConst::INDEX_UNIQUE_TYPE)).is_empty());
     }
 
     #[test]
