@@ -50,6 +50,7 @@ fn settled() -> AppState {
 fn table(rows: usize, columns: usize) -> CommandResultViewModel {
     CommandResultViewModel::Table(TableViewModel {
         title: "Consumer Progress".to_string(),
+        queue_metrics: None,
         headers: (0..columns).map(|column| format!("column-{column}")).collect(),
         rows: (0..rows)
             .map(|row| (0..columns).map(|column| format!("value-{row}-{column}")).collect())

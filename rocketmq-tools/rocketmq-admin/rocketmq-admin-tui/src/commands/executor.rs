@@ -704,18 +704,17 @@ where
             Ok(result)
         }),
         "consumer.progress" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_consumer_progress(
-                        form.optional_string("consumer_group"),
-                        form.optional_string("topic_name"),
-                        form.bool_value("show_client_ip")?,
-                        form.optional_string("cluster"),
-                    )
-                    .await?;
-                CommandResultViewModel::consumer_progress(spec.title, &result)
-            };
-            Ok(result)
+            // The group is part of the request, but the response only carries queue rows.
+            let group = form.optional_string("consumer_group");
+            let result = facade
+                .query_consumer_progress(
+                    group.clone(),
+                    form.optional_string("topic_name"),
+                    form.bool_value("show_client_ip")?,
+                    form.optional_string("cluster"),
+                )
+                .await?;
+            Ok(CommandResultViewModel::consumer_progress(spec.title, group, &result))
         }),
         "consumer.start_monitoring" => Box::pin(async move {
             let result = {
@@ -838,6 +837,7 @@ where
                     .await?;
                 CommandResultViewModel::Table(crate::view_model::TableViewModel {
                     title: spec.title.to_string(),
+                    queue_metrics: None,
                     headers: vec![
                         "Client ID".to_string(),
                         "Broker Name".to_string(),

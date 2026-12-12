@@ -94,6 +94,7 @@ fn show_table(app: &mut RocketmqTuiApp, rows: usize, columns: usize) {
     app.state.set_result(
         CommandResultViewModel::Table(TableViewModel {
             title: "Rows".to_string(),
+            queue_metrics: None,
             headers: (0..columns).map(|column| format!("column-{column}")).collect(),
             rows: (0..rows)
                 .map(|row| (0..columns).map(|column| format!("cell-{row}-{column}")).collect())

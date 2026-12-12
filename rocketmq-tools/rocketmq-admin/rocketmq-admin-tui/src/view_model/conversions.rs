@@ -479,57 +479,14 @@ impl CommandResultViewModel {
         )
     }
 
-    pub fn consumer_progress(title: impl Into<String>, result: &ConsumerProgressResult) -> Self {
+    pub fn consumer_progress(
+        title: impl Into<String>,
+        consumer_group: Option<String>,
+        result: &ConsumerProgressResult,
+    ) -> Self {
         match result {
             ConsumerProgressResult::Group(progress) => {
-                let headers = if progress.show_client_ip {
-                    vec![
-                        "Topic",
-                        "Broker",
-                        "Queue ID",
-                        "Broker Offset",
-                        "Consumer Offset",
-                        "Client IP",
-                        "Diff",
-                        "Inflight",
-                        "Last Timestamp",
-                    ]
-                } else {
-                    vec![
-                        "Topic",
-                        "Broker",
-                        "Queue ID",
-                        "Broker Offset",
-                        "Consumer Offset",
-                        "Diff",
-                        "Inflight",
-                        "Last Timestamp",
-                    ]
-                };
-                let rows = progress
-                    .rows
-                    .iter()
-                    .map(|row| {
-                        let mut cells = vec![
-                            row.topic.to_string(),
-                            row.broker_name.to_string(),
-                            row.queue_id.to_string(),
-                            row.broker_offset.to_string(),
-                            row.consumer_offset.to_string(),
-                        ];
-                        if progress.show_client_ip {
-                            cells.push(optional_text(&row.client_ip));
-                        }
-                        cells.extend([
-                            row.diff.to_string(),
-                            row.inflight.to_string(),
-                            row.last_timestamp.to_string(),
-                        ]);
-                        cells
-                    })
-                    .collect();
-
-                Self::table(title, &headers, rows)
+                Self::Table(TableViewModel::consumer_group(title.into(), consumer_group, progress))
             }
             ConsumerProgressResult::All(groups) => Self::table(
                 title,
@@ -1537,6 +1494,7 @@ impl CommandResultViewModel {
             title: title.into(),
             headers: headers.iter().map(|header| (*header).to_string()).collect(),
             rows,
+            queue_metrics: None,
         })
     }
 

@@ -970,7 +970,15 @@ impl AppState {
     /// Replaces the displayed result with a freshly prepared one.
     pub fn set_result(&mut self, result: CommandResultViewModel, tone: ResultTone) {
         self.detail = None;
-        self.result = Some(ResultView::new(result, tone));
+        // A different command can be highlighted by the time the worker completes.
+        let consumer_execution = match &self.execution {
+            CommandExecutionState::Running {
+                execution_id,
+                command_id,
+            } if command_id == "consumer.progress" => Some(*execution_id),
+            _ => None,
+        };
+        self.result = Some(ResultView::new(result, tone, consumer_execution));
     }
 
     pub fn clear_result(&mut self) {

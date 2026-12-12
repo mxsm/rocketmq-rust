@@ -159,6 +159,7 @@ impl TextBody for CommandResultViewModel {
 fn result_view_models_render_text_bodies() {
     let table = CommandResultViewModel::Table(TableViewModel {
         title: "table".to_string(),
+        queue_metrics: None,
         headers: vec!["a".to_string(), "b".to_string()],
         rows: vec![vec!["1".to_string(), "2".to_string()]],
     });
@@ -328,6 +329,7 @@ fn phase_two_cluster_and_diagnostics_results_render_as_tables() {
 fn phase_two_consumer_and_message_results_render_as_tables() {
     let progress = CommandResultViewModel::consumer_progress(
         "Consumer Progress",
+        Some("GroupA".into()),
         &ConsumerProgressResult::Group(ConsumerGroupProgressResult {
             rows: vec![ConsumerProgressRow {
                 topic: "TopicA".into(),
