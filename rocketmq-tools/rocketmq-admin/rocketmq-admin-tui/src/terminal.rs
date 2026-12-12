@@ -20,6 +20,7 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use crate::ui::ViewCache;
 use crossterm::event::DisableMouseCapture;
 use crossterm::event::EnableMouseCapture;
 use crossterm::execute;
@@ -30,6 +31,9 @@ use crossterm::terminal::EndSynchronizedUpdate;
 use crossterm::terminal::EnterAlternateScreen;
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
+
+mod sixel;
+pub(crate) use sixel::BrokerIcons;
 
 /// Set by the panic hook after it restored the terminal underneath a live application.
 static DISTURBED: AtomicBool = AtomicBool::new(false);
@@ -73,9 +77,14 @@ pub(crate) fn leave() -> io::Result<()> {
 ///
 /// Returns the I/O error raised while writing the frame. The update is closed even
 /// then, so a failed frame cannot leave the terminal frozen.
-pub(crate) fn draw(terminal: &mut DefaultTerminal, render: impl FnOnce(&mut Frame)) -> io::Result<()> {
+pub(crate) fn draw(
+    terminal: &mut DefaultTerminal,
+    view: &mut ViewCache,
+    render: impl FnOnce(&mut Frame, &mut ViewCache),
+) -> io::Result<()> {
     queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-    let drawn = terminal.draw(render).map(|_| ());
+    let drawn = terminal.draw(|frame| render(frame, view)).map(|_| ());
+    let drawn = drawn.and_then(|()| view.icons.flush(terminal.backend_mut()));
     let closed = execute!(terminal.backend_mut(), EndSynchronizedUpdate);
     drawn.and(closed)
 }

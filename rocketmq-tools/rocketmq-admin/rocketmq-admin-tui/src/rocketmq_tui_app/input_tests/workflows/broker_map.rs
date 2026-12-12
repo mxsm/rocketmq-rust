@@ -38,12 +38,21 @@ fn instance_click_selects_the_original_row_and_preserves_raw_details() {
         "broker-b",
         "#0",
         "#1",
-        "14860",
-        "13120",
+        "14,860",
+        "13,120",
     ] {
         assert!(text.contains(label), "missing {label}");
     }
-    let bar = locate(&wide, "██");
+    let header = text.lines().find(|line| line.contains("In TPS")).unwrap();
+    for label in ["Broker", "ID", "Address", "In TPS", "Out TPS", "State"] {
+        assert!(header.contains(label));
+    }
+    assert!(!header.contains("Cluster") && !header.contains("Version"));
+    assert!(text.contains('□') && !text.contains("cols 2-8/8"));
+    let bar = locate(&wide, "■■");
+    let buffer = wide.backend().buffer();
+    assert_ne!(buffer[bar].fg, buffer[(bar.0 + 1, bar.1)].fg);
+    assert!(text.contains("─┬─"));
     click(&mut app, bar);
     click(&mut app, bar);
     assert_eq!(app.state.overlay(), Overlay::None);
@@ -68,8 +77,8 @@ fn instance_click_selects_the_original_row_and_preserves_raw_details() {
     let text = screen(selected.backend().buffer());
     assert!(text.lines().any(|line| line.contains("▸")
         && line.contains("192.0.2.20:10911")
-        && line.contains("14860")
-        && line.contains("13120")));
+        && line.contains("14,860")
+        && line.contains("13,120")));
     press(&mut app, KeyCode::Enter);
     let fields = &app.state.detail().unwrap().fields;
     assert_eq!(fields[3].1, "192.0.2.20:10911");
@@ -86,6 +95,7 @@ fn the_same_broker_and_id_in_another_cluster_have_distinct_targets() {
     let mut app = cluster_app(&data);
     let first = draw_sized(&mut app, 160, 48);
     assert!(!screen(first.backend().buffer()).contains("#1"));
+    assert!(screen(first.backend().buffer()).contains("All clusters below"));
     let first_node = locate(&first, "#0");
     assert!(matches!(
         app.view.target_at(first_node.0, first_node.1),
@@ -109,14 +119,14 @@ fn the_same_broker_and_id_in_another_cluster_have_distinct_targets() {
 fn resizing_drops_icons_then_the_map_and_keeps_the_raw_row() {
     let mut app = cluster_app(&test_support::cluster_list());
     let wide = draw_sized(&mut app, 160, 48);
-    assert!(screen(wide.backend().buffer()).contains("▪ ━━"));
+    assert_eq!(screen(wide.backend().buffer()).matches("▪ ━━").count(), 6);
     click(&mut app, locate(&wide, "192.0.2.20:10911"));
     press(&mut app, KeyCode::Char('z'));
     let compact = draw_sized(&mut app, 74, 19);
     let text = screen(compact.backend().buffer());
     assert!(!text.contains("▪ ━━"));
     assert!(text.contains("Broker map") && text.contains("▸ #0"));
-    assert!(text.contains("14860") && text.contains("13120"));
+    assert!(text.contains("14,860") && text.contains("13,120"));
     assert_eq!(app.view.result_rows, 4);
     for (width, height) in [(73, 19), (74, 18), (47, 12)] {
         let frame = draw_sized(&mut app, width, height);
@@ -153,9 +163,9 @@ fn rates_share_a_scale_and_missing_values_do_not_imply_an_outage() {
     let chart = draw_sized(&mut app, 160, 48);
     let text = screen(chart.backend().buffer());
     let row = |address: &str| text.lines().find(|line| line.contains(address)).unwrap();
-    let full = row("192.0.2.20:10911").matches('█').count();
+    let full = row("192.0.2.20:10911").matches('■').count();
     assert!(full > 2 && row("192.0.2.20:10911").contains(" 0 "));
-    assert_eq!(row("192.0.2.10:10911").matches('█').count(), full + full / 2);
+    assert_eq!(row("192.0.2.10:10911").matches('■').count(), full + full.div_ceil(2));
     let missing = row("192.0.2.21:10911");
     assert_eq!(missing.matches('—').count(), 2);
     assert!(missing.contains("false") && !text.to_lowercase().contains("offline"));
@@ -216,4 +226,94 @@ fn large_maps_follow_the_selected_broker_and_instance_windows() {
         app.view.target_at(node.0, node.1),
         Some(HitTarget::ChartRow { row: 9999, .. })
     ));
+}
+
+#[test]
+fn sixel_images_follow_the_visible_map_without_replaying_on_every_frame() {
+    let mut app = cluster_app(&test_support::cluster_list());
+    app.view.icons = crate::terminal::BrokerIcons::for_test();
+    let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
+    let mut render = |app: &mut RocketmqTuiApp, width, height| {
+        terminal.backend_mut().resize(width, height);
+        let frame = terminal
+            .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
+            .unwrap();
+        assert!(!screen(frame.buffer).contains('\x1b'));
+        let mut output = Vec::new();
+        app.view.icons.flush(&mut output).unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    let images = render(&mut app, 160, 48);
+    assert_eq!(images.matches("\x1bP0;0;0q").count(), 2);
+    assert!(images.starts_with("\x1b7") && images.ends_with("\x1b8"));
+    assert!(render(&mut app, 160, 48).is_empty());
+    app.handle_event(&Event::Resize(80, 24));
+    app.handle_event(&Event::Resize(160, 48));
+    assert_eq!(render(&mut app, 160, 48), images);
+    press(&mut app, KeyCode::Down);
+    let changed = render(&mut app, 160, 48);
+    assert_eq!(changed.matches("\x1bP0;0;0q").count(), 2);
+    assert_ne!(changed, images);
+    press(&mut app, KeyCode::Down);
+    assert!(render(&mut app, 160, 48).is_empty(), "same broker");
+    for (open, close) in [
+        (KeyCode::Enter, KeyCode::Esc),
+        (KeyCode::F(1), KeyCode::Esc),
+        (KeyCode::Char('v'), KeyCode::Char('v')),
+    ] {
+        press(&mut app, open);
+        assert!(render(&mut app, 160, 48).is_empty());
+        press(&mut app, close);
+        assert_eq!(render(&mut app, 160, 48), changed);
+    }
+    press(&mut app, KeyCode::Char('z'));
+    assert!(!render(&mut app, 160, 48).is_empty());
+    assert!(render(&mut app, 80, 24).is_empty());
+    assert!(!render(&mut app, 160, 48).is_empty());
+    ctrl(&mut app, 'l');
+    assert!(render(&mut app, 160, 48).is_empty());
+}
+
+#[test]
+fn grouped_rates_and_horizontal_navigation_preserve_the_raw_eight_columns() {
+    let mut data = test_support::cluster_list();
+    data.base_rows[1].in_tps = "1234.56(0,0ms)".into();
+    data.base_rows[1].out_tps = "12.34".into();
+    let mut app = cluster_app(&data);
+    let frame = draw_sized(&mut app, 160, 48);
+    let text = screen(frame.backend().buffer());
+    assert!(text.contains("1,234.56") && text.contains("12.34"));
+    press(&mut app, KeyCode::Char('v'));
+    for _ in 0..7 {
+        press(&mut app, KeyCode::Right);
+    }
+    let raw = draw_sized(&mut app, 160, 48);
+    assert!(screen(raw.backend().buffer()).contains("cols 8-8/8"));
+    press(&mut app, KeyCode::Char('v'));
+    let map = draw_sized(&mut app, 160, 48);
+    assert!(screen(map.backend().buffer()).contains("1,234.56"));
+    press(&mut app, KeyCode::Right);
+    let panned = draw_sized(&mut app, 160, 48);
+    assert!(screen(panned.backend().buffer()).contains("cols 2-6/6"));
+    press(&mut app, KeyCode::Char('v'));
+    assert_eq!(app.state.result().unwrap().column(), 7);
+}
+
+#[test]
+fn variation_selectors_cannot_push_a_label_past_its_slot() {
+    let mut data = test_support::cluster_list();
+    for (index, row) in data.base_rows.iter_mut().enumerate() {
+        row.cluster_name = "#\u{fe0f}".repeat(40);
+        row.broker_name = format!("{}-{index}", "#\u{fe0f}".repeat(40));
+    }
+    let mut app = cluster_app(&data);
+    press(&mut app, KeyCode::Char('z'));
+    for (width, height) in [(74, 19), (96, 28), (160, 48)] {
+        let frame = draw_sized(&mut app, width, height);
+        let node = locate(&frame, "▸ #0");
+        assert!(matches!(
+            app.view.target_at(node.0, node.1),
+            Some(HitTarget::ChartRow { row: 0, .. })
+        ));
+    }
 }

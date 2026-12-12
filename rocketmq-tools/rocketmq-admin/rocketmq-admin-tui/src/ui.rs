@@ -97,6 +97,7 @@ pub(crate) enum HitTarget {
 /// input can be resolved against the layout that is actually on screen.
 #[derive(Debug, Default)]
 pub(crate) struct ViewCache {
+    pub(crate) icons: crate::terminal::BrokerIcons,
     color_depth: ColorDepth,
     terminal_area: Option<Rect>,
     hits: Vec<(Rect, HitTarget)>,
@@ -325,6 +326,7 @@ impl<'a> Ctx<'a> {
 pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCache) {
     let area = frame.area();
     view.invalidate_layout();
+    view.icons.begin_frame(area);
     frame
         .buffer_mut()
         .set_style(area, Style::new().fg(theme::TEXT).bg(theme::BACKGROUND));

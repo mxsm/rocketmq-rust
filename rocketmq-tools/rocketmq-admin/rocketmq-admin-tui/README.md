@@ -104,6 +104,32 @@ Common keys (single letters act outside text fields, where they are typed instea
 | `F2` / `F3` | Switch mouse capture or animations on and off. |
 | `q` or `Ctrl+Q` | Quit. |
 
+### Broker map
+
+Run `cluster.list` with **More Stats** set to `false`. In the result pane, select
+an instance ID or a TPS meter to highlight its address. Violet marks the
+selected broker. Each square represents the same fraction of the largest
+inbound or outbound rate in this result. An empty meter means zero and a dash
+means the rate is unavailable. The connectors show membership only.
+
+Press `Enter` for all eight original fields, including the full TPS annotations.
+Press `v` to switch between the map and the original table. If space is tight,
+press `z` to zoom. The daily summary stays in table form.
+
+The TUI embeds both server icons. Set these environment variables before launch.
+
+| Variable | Effect |
+|---|---|
+| `ROCKETMQ_TUI_GRAPHICS` | `auto` (default) uses environment hints for Windows Terminal or a Sixel-specific `TERM` value. Use `sixel` to request images on a compatible terminal, or `text` to use character icons. |
+| `ROCKETMQ_TUI_CELL_PIXELS` | Optional pixel width and height of a terminal cell, e.g. `10x20`. Set this only if the images do not fit their cells. |
+
+On Windows, automatic selection assumes a direct Windows Terminal session
+with Sixel support when both `WT_SESSION` and `WT_PROFILE_ID` are set and no
+older version is reported. Use `text` on versions before 1.22 or if images
+are missing. Other platforms need a measurable cell size or a pixel override
+to render images. A nonempty `NO_COLOR` disables inline images. The map falls
+back to the original table when space is tight.
+
 ## Command Coverage
 
 The command catalog is generated in `src/commands/catalog.rs` and protected by

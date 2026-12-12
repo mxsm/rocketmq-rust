@@ -23,6 +23,8 @@ use crate::view_model::Rate;
 pub(crate) struct BrokerMap {
     pub(crate) rows: Vec<BrokerMetric>,
     pub(crate) maximum: Option<Rate>,
+    /// The six-column projection and the raw table pan independently.
+    pub(crate) first_column: usize,
     clusters: Vec<Cluster>,
     positions: Vec<Position>,
 }
@@ -49,6 +51,15 @@ pub(crate) struct Position {
 }
 
 impl BrokerMap {
+    pub(crate) const COLUMNS: [usize; 6] = [1, 2, 3, 5, 6, 7];
+
+    pub(crate) fn move_columns(&mut self, delta: isize) {
+        self.first_column = self
+            .first_column
+            .saturating_add_signed(delta)
+            .min(Self::COLUMNS.len() - 1);
+    }
+
     pub(super) fn new(rows: Vec<BrokerMetric>, count: usize) -> Option<Self> {
         if rows.len() != count {
             return None;
@@ -98,6 +109,7 @@ impl BrokerMap {
         Some(Self {
             rows,
             maximum,
+            first_column: 0,
             clusters,
             positions,
         })
