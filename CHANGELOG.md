@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store-local):** Clarify how `MemoryLockManager` handles budget exhaustion and locker errors in strict and warn-only modes ([#14277](https://github.com/mxsm/rocketmq-rust/issues/14277)).
 - **docs(admin-tui):** Add English and Chinese instructions for reproducing queue lag, the broker map and monitoring trends, with terminal screenshots at 160×48 and 80×24, table fallbacks and monitoring limits ([#14266](https://github.com/mxsm/rocketmq-rust/issues/14266)).
 - **admin-tui:** Reuse unchanged chart content when focus or elapsed time changes. Press `F3` to stop decorative motion while keeping command progress and elapsed time visible ([#14242](https://github.com/mxsm/rocketmq-rust/issues/14242)).
 - **admin-tui:** Preserve typed monitoring events until the command task formats progress. Live errors identify the round, group, and operation. The final event table retains the error details and escapes terminal controls ([#14235](https://github.com/mxsm/rocketmq-rust/issues/14235)).

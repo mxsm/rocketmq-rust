@@ -268,7 +268,9 @@ impl MemoryLockManager {
     ///
     /// # Errors
     ///
-    /// Returns the injected lock error when strict locking is enabled or budget reservation fails.
+    /// In strict mode, an exhausted budget returns `STORAGE_CAPACITY_EXHAUSTED`
+    /// before the locker runs. If the locker runs and fails, its error propagates.
+    /// In warn-only mode, either failure logs a warning and returns `Ok(())`.
     pub(crate) fn lock_buffer_with<F>(&self, memory: &[u8], mut locker: F) -> StoreResult<()>
     where
         F: FnMut(&[u8]) -> StoreResult<()>,
@@ -350,6 +352,7 @@ impl MemoryLockManager {
     }
 
     /// Runs a categorized lock through an injected compatibility callback.
+    /// A successful region lock returns `Ok(Some(handle))`.
     ///
     /// During the storage-boundary migration, this hidden compatibility seam remains public for
     /// Store production adapters that implement `DefaultMappedFile` range locking and the
@@ -357,7 +360,9 @@ impl MemoryLockManager {
     ///
     /// # Errors
     ///
-    /// Returns the injected lock error when strict locking is enabled or budget reservation fails.
+    /// In strict mode, an exhausted budget returns `STORAGE_CAPACITY_EXHAUSTED`
+    /// before the locker runs. If the locker runs and fails, its error propagates.
+    /// In warn-only mode, either failure logs a warning and returns `Ok(None)`.
     #[doc(hidden)]
     pub fn lock_region_with<R, F>(
         &self,
