@@ -29,6 +29,7 @@ use crate::state::Overlay;
 use crate::test_support::find;
 use crate::view_model::TableViewModel;
 
+mod result_viewport;
 mod workflows;
 
 fn app() -> RocketmqTuiApp {

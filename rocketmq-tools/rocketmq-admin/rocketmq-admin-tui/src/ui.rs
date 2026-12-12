@@ -98,6 +98,7 @@ pub(crate) struct ViewCache {
     tree_top: usize,
     args_top: usize,
     pub(crate) tree_rows: usize,
+    /// Data row capacity of the last visible result, excluding borders and the grid header.
     pub(crate) result_rows: usize,
     /// Largest scroll offset the open overlay can use.
     pub(crate) overlay_max_scroll: usize,
@@ -125,6 +126,12 @@ impl ViewCache {
     /// Records where the mouse pointer is, or that keyboard input took over.
     pub(crate) fn set_hover(&mut self, position: Option<Position>) {
         self.hover = position;
+    }
+
+    /// A resize can be followed by input before the next frame is drawn.
+    pub(crate) fn invalidate_layout(&mut self) {
+        self.hits.clear();
+        self.result_rows = 0;
     }
 
     fn register(&mut self, area: Rect, target: HitTarget) {
@@ -282,7 +289,7 @@ impl<'a> Ctx<'a> {
 /// Paints one frame and records what was drawn where.
 pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCache) {
     let area = frame.area();
-    view.hits.clear();
+    view.invalidate_layout();
     frame
         .buffer_mut()
         .set_style(area, Style::new().fg(theme::TEXT).bg(theme::BACKGROUND));
@@ -294,16 +301,16 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     }
 
     let frames = frames(area, state);
-    if let Some(result_area) = frames.result {
-        let body = result::body_area(
-            result_area,
-            state.result().is_some_and(|result| result.grid().is_some()),
-        );
-        view.result_rows = usize::from(body.height);
-        if let Some(result) = state.result_mut() {
-            result.sync(body.width, usize::from(body.height));
+    let result_layout = frames.result.map(|area| {
+        let running = state.execution.phase() == ExecutionPhase::Running;
+        let result = state.result_mut().filter(|_| !running);
+        let layout = result::ResultLayout::new(area, result.as_ref().is_some_and(|r| r.grid().is_some()));
+        if let Some(result) = result {
+            view.result_rows = usize::from(layout.body.height);
+            result.sync(layout.body.width, view.result_rows);
         }
-    }
+        layout
+    });
 
     let ctx = Ctx::new(state, view.hover);
     header::paint(frame, &ctx, frames.header, view);
@@ -313,8 +320,8 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     if let Some(command) = frames.command {
         workspace::paint(frame, &ctx, command, view);
     }
-    if let Some(result) = frames.result {
-        result::paint(frame, &ctx, result, view);
+    if let Some(layout) = result_layout {
+        result::paint(frame, &ctx, layout, view);
     }
     footer::paint(frame, &ctx, frames.footer);
 

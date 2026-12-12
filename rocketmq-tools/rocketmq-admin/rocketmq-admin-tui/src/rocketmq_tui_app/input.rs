@@ -51,6 +51,7 @@ impl RocketmqTuiApp {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key_event(*key),
             Event::Mouse(mouse) => self.handle_mouse_event(*mouse),
             Event::Paste(text) => self.handle_paste(text),
+            Event::Resize(..) => self.view.invalidate_layout(),
             _ => {}
         }
     }
@@ -390,9 +391,8 @@ impl RocketmqTuiApp {
             }
             FocusArea::Args => self.move_to_edge(pages.is_positive()),
             FocusArea::Result => {
-                let page = self.view.result_rows.saturating_sub(1).max(1) as isize;
                 if let Some(result) = self.state.result_mut() {
-                    result.move_rows(pages.saturating_mul(page));
+                    result.move_pages(pages, self.view.result_rows);
                 }
             }
             FocusArea::Namesrv => {}
@@ -652,6 +652,9 @@ impl RocketmqTuiApp {
             }
             Some(HitTarget::Result | HitTarget::ResultRow(_)) => {
                 let rows = self.view.result_rows;
+                if rows == 0 {
+                    return;
+                }
                 if let Some(result) = self.state.result_mut() {
                     if modifiers.contains(KeyModifiers::SHIFT) {
                         result.move_columns(direction);

@@ -395,22 +395,14 @@ impl ResultView {
         }
 
         let total = self.row_count();
-        let max_top = total.saturating_sub(rows.max(1));
         match &self.body {
             ResultBody::Grid(grid) => {
                 self.cursor = self.cursor.min(total.saturating_sub(1));
-                if rows > 0 {
-                    if self.cursor < self.top {
-                        self.top = self.cursor;
-                    } else if self.cursor >= self.top.saturating_add(rows) {
-                        self.top = self.cursor + 1 - rows;
-                    }
-                }
-                self.top = self.top.min(max_top);
+                self.top = self.grid_top(rows);
                 self.column = self.column.min(grid.headers.len().saturating_sub(1));
             }
             ResultBody::Lines(_) => {
-                self.top = self.top.min(max_top);
+                self.top = self.top.min(total.saturating_sub(rows.max(1)));
                 self.column = if self.wrap {
                     0
                 } else {
@@ -420,12 +412,39 @@ impl ResultView {
         }
     }
 
+    /// Keeps the cursor visible and fills the last page when possible.
+    fn grid_top(&self, rows: usize) -> usize {
+        let top = if rows == 0 {
+            self.top
+        } else {
+            self.top.clamp(self.cursor.saturating_sub(rows - 1), self.cursor)
+        };
+        top.min(self.row_count().saturating_sub(rows.max(1)))
+    }
+
     /// Moves the grid selection, or scrolls a line document, by `delta` rows.
     pub fn move_rows(&mut self, delta: isize) {
         let last = self.row_count().saturating_sub(1);
         match self.body {
             ResultBody::Grid(_) => self.cursor = offset(self.cursor, delta).min(last),
             ResultBody::Lines(_) => self.top = offset(self.top, delta).min(last),
+        }
+    }
+
+    /// Page a grid together with its selection. Documents keep one line of context.
+    pub(crate) fn move_pages(&mut self, pages: isize, rows: usize) {
+        if rows == 0 {
+            return;
+        }
+        match self.body {
+            ResultBody::Grid(_) => {
+                // Other keys may have moved the cursor since the last frame.
+                self.top = self.grid_top(rows);
+                let delta = pages.saturating_mul(rows as isize);
+                self.move_rows(delta);
+                self.scroll_viewport(delta, rows);
+            }
+            ResultBody::Lines(_) => self.move_rows(pages.saturating_mul((rows - 1).max(1) as isize)),
         }
     }
 
