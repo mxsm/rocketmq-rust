@@ -1,0 +1,48 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "doctor",
+  "status": "partial",
+  "scope": {
+    "context": "east-test"
+  },
+  "coverage": {
+    "expectedSources": 2,
+    "observedSources": 1,
+    "truncated": false
+  },
+  "data": {
+    "source": "profile",
+    "expectedCluster": "EastTestCluster",
+    "routeTopic": "Orders",
+    "expectedMasters": [
+      "broker-a",
+      "broker-b"
+    ],
+    "tls": "disabled",
+    "environmentReferencesConfigured": false,
+    "requestLimit": 4,
+    "setup": "anonymous",
+    "identity": "passed",
+    "route": "passed",
+    "masters": {
+      "broker-a": "passed",
+      "broker-b": "master_missing"
+    },
+    "attempted": 4,
+    "succeeded": 4,
+    "deadlineMs": 8000,
+    "probeMessagesSent": "0",
+    "writeAccess": "not_tested"
+  },
+  "warnings": [
+    "master_missing"
+  ],
+  "failures": [
+    {
+      "target": "broker-b",
+      "stage": "runtime",
+      "retryable": false
+    }
+  ],
+  "exitCode": 70
+}

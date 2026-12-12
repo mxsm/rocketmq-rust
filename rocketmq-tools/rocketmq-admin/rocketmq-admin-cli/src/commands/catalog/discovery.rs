@@ -19,8 +19,8 @@ use rocketmq_error::Result as CanonicalResult;
 
 use super::Entry;
 use super::entries;
+use crate::commands::task::{Data, Effect, Inspection, Operation, Report, Search, Status, Suggestion};
 use crate::errors::argument_invalid;
-use crate::rocketmq_cli::write_local_output;
 
 // Task order starts with a narrow inspection where possible. Only paths that
 // still exist in Clap can become results, and even an exact match only shows help.
@@ -142,23 +142,9 @@ impl Entry {
             _ => (&self.remark, self.effect.summary),
         }
     }
-
-    fn display_name(&self) -> String {
-        self.path.replace('.', " ")
-    }
-
-    fn help_path(&self) -> String {
-        format!("Help  rocketmq-admin-cli {} --help", self.display_name())
-    }
 }
 
-fn write_lines(lines: &[String]) -> CanonicalResult<()> {
-    let mut text = lines.join("\n");
-    text.push('\n');
-    write_local_output(text.as_bytes())
-}
-
-pub(in crate::commands) fn find(words: &[String]) -> CanonicalResult<()> {
+pub(in crate::commands) fn find(words: &[String]) -> CanonicalResult<Report> {
     let query = words.join(" ").trim().to_ascii_lowercase().replace('.', " ");
     if query.trim().is_empty() {
         return Err(argument_invalid("empty search"));
@@ -169,40 +155,38 @@ pub(in crate::commands) fn find(words: &[String]) -> CanonicalResult<()> {
         .filter_map(|entry| entry.rank(&query).map(|rank| (rank, &entry.path, entry)))
         .collect::<Vec<_>>();
     matches.sort_unstable_by_key(|&(rank, path, _)| (rank, path));
-    let count = matches.len();
-    let noun = if count == 1 { "match" } else { "matches" };
-    let mut lines = vec![format!(
-        "Local catalog | {count} {noun} across {} commands | No network access",
-        entries.len()
-    )];
-    if count == 0 {
-        lines.push("Try a command name or task. Use rocketmq-admin-cli show for all commands.".to_owned());
-        return write_lines(&lines);
-    }
-    if count > 3 {
-        lines.push("Showing the first 3 results.".to_owned());
-    }
-    lines.push(format!("{:<36} {:<26} Effect", "Command", "Use it to"));
-    for (_, _, entry) in matches.iter().take(3) {
-        let (purpose, scope) = entry.purpose_and_scope();
-        lines.push(format!(
-            "{:<36} {:<26} {:<6} {scope}",
-            entry.display_name(),
-            purpose,
-            entry.effect.risk
-        ));
-    }
-    if let Some((_, _, first)) = matches.first() {
-        lines.push(first.help_path());
-    }
-    if matches
+    let search = Search {
+        catalog_size: entries.len(),
+        match_count: matches.len(),
+        matches: matches
+            .into_iter()
+            .take(3)
+            .map(|((kind, _), _, entry)| {
+                let (purpose, scope) = entry.purpose_and_scope();
+                Suggestion {
+                    command: entry.path.clone(),
+                    risk: entry.effect.risk,
+                    purpose: purpose.to_owned(),
+                    scope: scope.to_owned(),
+                    matched_by: match kind {
+                        0 => "name",
+                        1 => "alias",
+                        2 => "task",
+                        _ => "description",
+                    },
+                }
+            })
+            .collect(),
+    };
+    let scan = search
+        .matches
         .iter()
-        .take(3)
-        .any(|(_, _, entry)| entry.path == "consumer.consumerProgress")
-    {
-        lines.push("For consumerProgress, a blank or omitted -g can scan groups.".to_owned());
+        .any(|item| item.command == "consumer.consumerProgress");
+    let mut report = Report::new(Operation::Find, Status::Local, Data::Find(search));
+    if scan {
+        report.warnings.push("blank_group_can_scan");
     }
-    write_lines(&lines)
+    Ok(report)
 }
 
 impl Entry {
@@ -241,7 +225,7 @@ impl Entry {
     }
 }
 
-pub(in crate::commands) fn explain(domain: &str, command: &str, flags: Option<&str>) -> CanonicalResult<()> {
+pub(in crate::commands) fn explain(domain: &str, command: &str, flags: Option<&str>) -> CanonicalResult<Report> {
     let entry = entries()?
         .into_iter()
         .find(|entry| {
@@ -253,121 +237,164 @@ pub(in crate::commands) fn explain(domain: &str, command: &str, flags: Option<&s
     let ids = entry.selected_ids(flags)?;
     let has = |id: &str| ids.contains(id);
     let dry_run = has("dry_run");
-    let mut lines = vec![
-        "Local inspection | Option names only | No requests sent".to_owned(),
-        entry.display_name(),
-    ];
-    let default_effect = format!("{}  {}", entry.effect.risk, entry.effect.summary);
-    let effect = match entry.path.as_str() {
-        _ if has("help") => "LOCAL  Display help only.",
-        "message.queryMsgByUniqueKey" => {
-            unique_key_matrix(&mut lines, has("consumer_group"), has("client_id"));
-            return write_lines(&lines);
-        }
-        "message.queryMsgById" => "READ  Prints message bodies by default. --printBody depends on its boolean value.",
-        "message.queryMsgByOffset" => "READ  Results can print message bodies.",
-        "message.consumeMessage" => "PULL  Results can print message bodies.",
-        "message.printMsg" => "PULL  Prints message bodies by default. --printBody depends on its boolean value.",
-        "message.printMsgByQueue" => "PULL  Enabling both -p and -d can print message bodies. Both default to false.",
-        "consumer.consumer" | "consumer.consumerStatus" if has("client_id") => {
-            "READ  -i prints running information to the terminal. A blank -i can query all clients in the group."
-        }
-        "consumer.consumer" | "consumer.consumerStatus" => {
-            "LOCAL FILE  Read running information and write per-client files. -i prints to the terminal."
-        }
-        "consumer.consumerProgress" if has("consumer_group") => {
-            "READ  One group with -g and a nonblank name. A blank -g can scan groups."
-        }
-        "consumer.consumerProgress" => "SCAN  Without -g the command can scan groups. -t, -s and -c require -g.",
-        "topic.updateOrderConf" => {
-            "READ / WRITE  With -m, get reads the order configuration while put and delete change it."
-        }
-        "topic.updateTopicList" if dry_run => "LOCAL  Validate the batch file. Cluster not checked.",
-        "topic.updateTopicList" => "WRITE  Update topics from a file. --dry-run validates locally.",
-        "broker.updateBrokerConfig" if dry_run => "READ  Read broker settings. No updates, even with --yes.",
-        "broker.updateBrokerConfig" => "WRITE  Change broker settings. --dryRun reads settings without updating them.",
-        "broker.cleanExpiredCQ" if dry_run && has("broker_addr") && !has("topic") => {
-            "LOCAL  Preview one broker address without checking it. No cleanup."
-        }
-        "broker.cleanExpiredCQ" if dry_run => {
-            "READ  Resolve brokers using cluster or route metadata. No cleanup. -t only filters brokers."
-        }
-        "broker.cleanExpiredCQ" => {
-            "WRITE  Broker-wide cleanup. -t only filters brokers. --dryRun previews targets without cleanup."
-        }
-        "export.exportPopRecord" if dry_run => "READ  Read cluster membership or broker configuration. No POP export.",
-        "export.exportPopRecord" => "EXPORT  Ask brokers to export POP records. -d previews targets without export.",
-        "broker.setCommitLogReadAheadMode" => {
-            let update = ["enable", "disable", "commit_log_read_ahead_mode", "read_ahead_size"]
-                .iter()
-                .any(|id| has(id));
-            if update && has("show_only") {
-                return Err(argument_invalid("showOnly conflicts with updates"));
-            }
-            if update {
-                "WRITE  Change broker read-ahead settings."
-            } else {
-                "READ  Inspect settings. A mode or size update changes broker configuration."
-            }
-        }
-        "export.rocksDBConfigToJson" if has("nameserver_addr") || has("broker_addr") => {
-            let remote = "EXPORT  Nonblank -n (requires -c) or -b selects broker export.";
-            if has("config_path") {
-                lines.push(remote.to_owned());
-                if has("export_file") {
-                    "LOCAL FILE  If all remote addresses are blank, -p and -t can read local RocksDB.\n\
-                     A nonblank -e can overwrite a JSON file."
-                } else {
-                    "LOCAL  If all remote addresses are blank, -p and -t can read local RocksDB."
-                }
-            } else {
-                remote
-            }
-        }
-        "export.rocksDBConfigToJson" if has("config_path") && has("export_file") => {
-            "LOCAL FILE  Read local RocksDB with -p and -t. A nonblank -e can overwrite a JSON file."
-        }
-        "export.rocksDBConfigToJson" if has("config_path") => {
-            "LOCAL  Read local RocksDB with -p and -t. Adding -e can overwrite a JSON file."
-        }
-        "export.rocksDBConfigToJson" => {
-            "EXPORT  -n with -c or -b requests broker export. Otherwise -p and -t read locally and -e can overwrite a file."
-        }
-        _ => &default_effect,
+    let mut inspection = Inspection {
+        selected_flags: ids.iter().map(|id| entry.option_name(id).to_owned()).collect(),
+        effects: Vec::new(),
+        notes: Vec::new(),
+        rules: entry.constraints(),
     };
-    lines.push(effect.to_owned());
-    let rules = entry.rules();
-    if !rules.is_empty() {
-        lines.push(rules);
+    let mut warnings = Vec::new();
+    if entry.path == "message.queryMsgByUniqueKey" && !has("help") {
+        let group = has("consumer_group");
+        let client = has("client_id");
+        inspection.effects = unique_key_matrix(group, client);
+        inspection.notes = vec![
+            "Direct delivery requires both values to be nonblank.",
+            "Blank values can fall back to a query and leave a temporary body file.",
+        ];
+        if group && client {
+            warnings.push("direct_consumption_possible");
+        }
+        warnings.push("temporary_body_file_possible");
+    } else {
+        let effect = match entry.path.as_str() {
+            _ if has("help") => Effect::new("LOCAL", "Display help only."),
+            "message.queryMsgById" => Effect::new(
+                "READ",
+                "Prints message bodies by default. --printBody depends on its boolean value.",
+            ),
+            "message.queryMsgByOffset" => Effect::new("READ", "Results can print message bodies."),
+            "message.consumeMessage" => Effect::new("PULL", "Results can print message bodies."),
+            "message.printMsg" => Effect::new(
+                "PULL",
+                "Prints message bodies by default. --printBody depends on its boolean value.",
+            ),
+            "message.printMsgByQueue" => Effect::new(
+                "PULL",
+                "Enabling both -p and -d can print message bodies. Both default to false.",
+            ),
+            "consumer.consumer" | "consumer.consumerStatus" if has("client_id") => Effect::new(
+                "READ",
+                "-i prints running information to the terminal. A blank -i can query all clients in the group.",
+            ),
+            "consumer.consumer" | "consumer.consumerStatus" => Effect::new(
+                "LOCAL FILE",
+                "Read running information and write per-client files. -i prints to the terminal.",
+            ),
+            "consumer.consumerProgress" if has("consumer_group") => Effect::new(
+                "READ",
+                "One group with -g and a nonblank name. A blank -g can scan groups.",
+            ),
+            "consumer.consumerProgress" => Effect::new(
+                "SCAN",
+                "Without -g the command can scan groups. -t, -s and -c require -g.",
+            ),
+            "topic.updateOrderConf" => Effect::new(
+                "READ / WRITE",
+                "With -m, get reads the order configuration while put and delete change it.",
+            ),
+            "topic.updateTopicList" if dry_run => Effect::new("LOCAL", "Validate the batch file. Cluster not checked."),
+            "topic.updateTopicList" => Effect::new("WRITE", "Update topics from a file. --dry-run validates locally."),
+            "broker.updateBrokerConfig" if dry_run => {
+                Effect::new("READ", "Read broker settings. No updates, even with --yes.")
+            }
+            "broker.updateBrokerConfig" => Effect::new(
+                "WRITE",
+                "Change broker settings. --dryRun reads settings without updating them.",
+            ),
+            "broker.cleanExpiredCQ" if dry_run && has("broker_addr") && !has("topic") => {
+                Effect::new("LOCAL", "Preview one broker address without checking it. No cleanup.")
+            }
+            "broker.cleanExpiredCQ" if dry_run => Effect::new(
+                "READ",
+                "Resolve brokers using cluster or route metadata. No cleanup. -t only filters brokers.",
+            ),
+            "broker.cleanExpiredCQ" => Effect::new(
+                "WRITE",
+                "Broker-wide cleanup. -t only filters brokers. --dryRun previews targets without cleanup.",
+            ),
+            "export.exportPopRecord" if dry_run => Effect::new(
+                "READ",
+                "Read cluster membership or broker configuration. No POP export.",
+            ),
+            "export.exportPopRecord" => Effect::new(
+                "EXPORT",
+                "Ask brokers to export POP records. -d previews targets without export.",
+            ),
+            "broker.setCommitLogReadAheadMode" => {
+                let update = ["enable", "disable", "commit_log_read_ahead_mode", "read_ahead_size"]
+                    .iter()
+                    .any(|id| has(id));
+                if update && has("show_only") {
+                    return Err(argument_invalid("showOnly conflicts with updates"));
+                }
+                if update {
+                    Effect::new("WRITE", "Change broker read-ahead settings.")
+                } else {
+                    Effect::new(
+                        "READ",
+                        "Inspect settings. A mode or size update changes broker configuration.",
+                    )
+                }
+            }
+            "export.rocksDBConfigToJson" if has("nameserver_addr") || has("broker_addr") => {
+                let remote = Effect::new("EXPORT", "Nonblank -n (requires -c) or -b selects broker export.");
+                if has("config_path") {
+                    inspection.effects.push(remote);
+                    if has("export_file") {
+                        Effect::new(
+                            "LOCAL FILE",
+                            "If all remote addresses are blank, -p and -t can read local RocksDB. A nonblank -e can overwrite a JSON file.",
+                        )
+                    } else {
+                        Effect::new(
+                            "LOCAL",
+                            "If all remote addresses are blank, -p and -t can read local RocksDB.",
+                        )
+                    }
+                } else {
+                    remote
+                }
+            }
+            "export.rocksDBConfigToJson" if has("config_path") && has("export_file") => Effect::new(
+                "LOCAL FILE",
+                "Read local RocksDB with -p and -t. A nonblank -e can overwrite a JSON file.",
+            ),
+            "export.rocksDBConfigToJson" if has("config_path") => Effect::new(
+                "LOCAL",
+                "Read local RocksDB with -p and -t. Adding -e can overwrite a JSON file.",
+            ),
+            "export.rocksDBConfigToJson" => Effect::new(
+                "EXPORT",
+                "-n with -c or -b requests broker export. Otherwise -p and -t read locally and -e can overwrite a file.",
+            ),
+            _ => Effect::new(entry.effect.risk, entry.effect.summary),
+        };
+        inspection.effects.push(effect);
     }
-    lines.push(entry.help_path());
-    write_lines(&lines)
+    let mut report = Report::new(Operation::Explain, Status::Local, Data::Explain(inspection));
+    report.scope.command = Some(entry.path);
+    report.warnings = warnings;
+    Ok(report)
 }
 
-fn unique_key_matrix(lines: &mut Vec<String>, group: bool, client: bool) {
-    let selected = match (group, client) {
-        (false, false) => "Neither flag",
-        (true, false) => "-g only",
-        (false, true) => "-d only",
-        (true, true) => "-g and -d",
-    };
-    if group && client {
-        lines.push("[Caution] These options can trigger direct consumption.".to_owned());
-    }
-    lines.push(format!("  {:<14} {:<17} Behavior", "Options", "Effect"));
-    for options in ["Neither flag", "-g only", "-d only", "-g and -d"] {
-        let marker = if options == selected { '>' } else { ' ' };
-        let (effect, behavior) = if options == "-g and -d" {
-            ("DIRECT DELIVERY", "A push consumer may process the message.")
+fn unique_key_matrix(group: bool, client: bool) -> Vec<Effect> {
+    [
+        ("Neither flag", false, false),
+        ("-g only", true, false),
+        ("-d only", false, true),
+        ("-g and -d", true, true),
+    ]
+    .into_iter()
+    .map(|(options, g, d)| {
+        let mut effect = if g && d {
+            Effect::new("DIRECT DELIVERY", "A push consumer may process the message.")
         } else {
-            ("LOCAL FILE", "A result can save its message body to a temporary file.")
+            Effect::new("LOCAL FILE", "May save a body to a temporary file.")
         };
-        lines.push(format!("{marker} {options:<14} {effect:<17} {behavior}"));
-    }
-    lines.push(
-        "The arrow marks the selected option names. Direct delivery requires both values to be nonblank.".to_owned(),
-    );
-    lines.push(
-        "Blank values can fall back to the query path and leave a body file in the temporary directory.".to_owned(),
-    );
+        effect.options = Some(options);
+        effect.selected = (g, d) == (group, client);
+        effect
+    })
+    .collect()
 }

@@ -237,15 +237,16 @@ impl KVConfigManager {
         result
     }
 
-    /// Persists the current key-value configurations to a file.
+    /// Requests persistence of the key-value table and waits for durable completion.
     ///
-    /// This method submits an immutable snapshot to the owned metadata actor
-    /// and waits for durable completion.
+    /// The worker takes a snapshot when it processes the command. The saved table
+    /// can include other mutations processed in the same batch.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(())` if persistence succeeds
-    /// - `Err(SharedError)` if serialization or file write fails
+    /// Returns an error if the service cannot accept the command, the worker
+    /// stops, serialization or persistence fails, or the deadline expires.
+    /// A timeout after submission can leave the write outcome unknown to the caller.
     pub async fn persist_until(&self, deadline: MetadataDeadline) -> NameServerResult<()> {
         self.mutation_service()?
             .submit(KvMutation::Persist, deadline)?

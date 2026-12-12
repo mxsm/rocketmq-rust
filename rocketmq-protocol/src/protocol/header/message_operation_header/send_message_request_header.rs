@@ -170,12 +170,11 @@ impl TopicRequestHeaderTrait for SendMessageRequestHeader {
     }
 }
 
-/// Parses the request header from a `RemotingCommand` based on the `RequestCode`.
+/// Decodes the send request header into the V1 representation.
 ///
-/// This function attempts to decode the command custom header from the provided `RemotingCommand`.
-/// If the `RequestCode` is `SendMessageV2` or `SendBatchMessage`, it tries to decode the header
-/// as `SendMessageRequestHeaderV2`. If successful, it converts the `V2` header to a `V1` header.
-/// Otherwise, it decodes the header directly as `SendMessageRequestHeader`.
+/// For `SendMessageV2` and `SendBatchMessage`, this function first tries V2.
+/// It converts a decoded V2 header to V1. If the V2 attempt fails, it tries
+/// V1 on the same request. Other request codes go directly to V1.
 ///
 /// # Arguments
 ///
@@ -183,11 +182,33 @@ impl TopicRequestHeaderTrait for SendMessageRequestHeader {
 /// * `request_code` - The `RequestCode` that indicates which version of the request header to
 ///   expect.
 ///
-/// # Returns
+/// # Errors
 ///
-/// * `Ok(SendMessageRequestHeader)` if the header is successfully parsed and converted (if
-///   necessary).
-/// * `Err(crate::Error)` if there is an error in decoding the header.
+/// Returns the V1 decoder's [`rocketmq_error::Error`] if V1 decoding is
+/// attempted and fails.
+///
+/// # Examples
+///
+/// ```rust
+/// use rocketmq_protocol::{CommandCustomHeader, RemotingCommand, RequestCode};
+/// use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::{
+///     parse_request_header, SendMessageRequestHeader,
+/// };
+///
+/// let header = SendMessageRequestHeader {
+///     producer_group: "producer".into(),
+///     topic: "orders".into(),
+///     default_topic: "TBW102".into(),
+///     default_topic_queue_nums: 4,
+///     queue_id: 2,
+///     ..Default::default()
+/// };
+/// let request = RemotingCommand::create_remoting_command(RequestCode::SendMessageV2)
+///     .set_ext_fields(header.to_map().unwrap());
+/// let parsed = parse_request_header(&request, RequestCode::SendMessageV2).unwrap();
+/// assert_eq!(parsed.topic.as_str(), "orders");
+/// assert_eq!(parsed.queue_id, 2);
+/// ```
 #[inline]
 pub fn parse_request_header(
     request: &RemotingCommand,

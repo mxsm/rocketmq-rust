@@ -1,0 +1,301 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The wire model admits only reviewed, owned results. Neither configuration
+//! input, command-line strings nor error objects are part of the envelope.
+use std::collections::BTreeMap;
+
+use rocketmq_admin_core::read_client_adapter::DoctorStatus;
+use rocketmq_error::{CliExitCode, Error};
+use serde::Serialize;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Operation {
+    Find,
+    Explain,
+    #[serde(rename = "context.show")]
+    ContextShow,
+    Doctor,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Status {
+    Local,
+    Complete,
+    Partial,
+    Invalid,
+    NotFound,
+    Failed,
+    Timeout,
+    Denied,
+    Cancelled,
+}
+
+impl Status {
+    pub(crate) fn exit(self) -> i32 {
+        match self {
+            Self::Local | Self::Complete => 0,
+            Self::Invalid => CliExitCode::USAGE.as_i32(),
+            Self::NotFound => CliExitCode::NOT_FOUND.as_i32(),
+            Self::Partial | Self::Failed => CliExitCode::SOFTWARE.as_i32(),
+            Self::Timeout => CliExitCode::TEMPORARY_FAILURE.as_i32(),
+            Self::Denied => CliExitCode::PERMISSION.as_i32(),
+            Self::Cancelled => 130,
+        }
+    }
+
+    // The legacy CommandExecute trait still returns Result<()>. Only task
+    // entry points project cancellation to the shell's interrupt code.
+    pub(crate) fn error(self) -> Option<Error> {
+        Some(Error::new(match self {
+            Self::Local | Self::Complete => return None,
+            Self::Invalid => &rocketmq_error::CORE_ARGUMENT_INVALID,
+            Self::NotFound => &rocketmq_error::ROUTE_TOPIC_NOT_FOUND,
+            Self::Partial | Self::Failed | Self::Cancelled => &rocketmq_error::CORE_SERVICE_FAILED,
+            Self::Timeout => &rocketmq_error::CORE_OPERATION_TIMED_OUT,
+            Self::Denied => &rocketmq_error::AUTH_PERMISSION_DENIED,
+        }))
+    }
+}
+
+#[derive(Serialize, Default)]
+pub(crate) struct Scope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Coverage {
+    pub expected_sources: Option<usize>,
+    pub observed_sources: Option<usize>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Failure {
+    pub target: String,
+    pub stage: &'static str,
+    pub retryable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Report {
+    schema: &'static str,
+    operation: Operation,
+    pub status: Status,
+    pub scope: Scope,
+    pub coverage: Coverage,
+    pub data: Data,
+    pub warnings: Vec<&'static str>,
+    pub failures: Vec<Failure>,
+    #[serde(skip)]
+    pub hint: Option<&'static str>,
+}
+
+impl Report {
+    pub fn new(operation: Operation, status: Status, data: Data) -> Self {
+        Self {
+            schema: "rocketmq.admin/v1",
+            operation,
+            status,
+            scope: Scope::default(),
+            coverage: Coverage::default(),
+            data,
+            warnings: Vec::new(),
+            failures: Vec::new(),
+            hint: None,
+        }
+    }
+
+    pub fn failure(operation: Operation, status: Status, stage: &'static str) -> Self {
+        let mut report = Self::new(operation, status, Data::Empty);
+        report.record("task", stage, false);
+        report
+    }
+
+    pub fn record(&mut self, target: &str, stage: &'static str, retryable: bool) {
+        self.failures.push(Failure {
+            target: target.into(),
+            stage,
+            retryable,
+        });
+    }
+
+    pub fn shutdown_failed(&mut self) {
+        self.record("runtime", "shutdown", false);
+        self.warnings.push("shutdown_failed");
+        if self.status == Status::Complete {
+            self.status = Status::Failed;
+        }
+    }
+
+    pub(super) fn json(&self) -> rocketmq_error::Result<Vec<u8>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Document<'a> {
+            #[serde(flatten)]
+            report: &'a Report,
+            exit_code: i32,
+        }
+        let mut bytes = serde_json::to_vec(&Document {
+            report: self,
+            exit_code: self.status.exit(),
+        })
+        .map_err(|error| crate::errors::serialization_failed_by("json", error))?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Data {
+    Find(Search),
+    Explain(Inspection),
+    Context(ContextReport),
+    Doctor(Box<DoctorOutput>),
+    Empty,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Search {
+    pub catalog_size: usize,
+    pub match_count: usize,
+    pub matches: Vec<Suggestion>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Suggestion {
+    pub command: String,
+    pub purpose: String,
+    pub risk: &'static str,
+    pub scope: String,
+    pub matched_by: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Inspection {
+    pub selected_flags: Vec<String>,
+    pub effects: Vec<Effect>,
+    pub notes: Vec<&'static str>,
+    pub rules: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Effect {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<&'static str>,
+    pub selected: bool,
+    pub risk: &'static str,
+    pub behavior: &'static str,
+}
+
+impl Effect {
+    pub fn new(risk: &'static str, behavior: &'static str) -> Self {
+        Self {
+            options: None,
+            selected: true,
+            risk,
+            behavior,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ContextReport {
+    pub source: &'static str,
+    pub expected_cluster: String,
+    pub route_topic: String,
+    pub expected_masters: Vec<String>,
+    pub tls: &'static str,
+    pub environment_references_configured: bool,
+    pub request_limit: usize,
+    #[serde(skip)]
+    pub display_source: &'static str,
+    #[serde(skip)]
+    pub nameserver: String,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Setup {
+    Anonymous,
+    ReferencesResolved,
+    MissingCredential,
+    TlsUnavailable,
+    SessionFailed,
+    RuntimeFailed,
+    Cancelled,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DoctorOutput {
+    #[serde(flatten)]
+    pub context: ContextReport,
+    pub setup: Setup,
+    pub identity: DoctorStatus,
+    pub route: DoctorStatus,
+    pub masters: BTreeMap<String, DoctorStatus>,
+    pub attempted: Option<usize>,
+    pub succeeded: Option<usize>,
+    pub deadline_ms: Option<u64>,
+    pub probe_messages_sent: DecimalCount,
+    pub write_access: &'static str,
+}
+
+/// Cumulative values must survive JavaScript's 53-bit integer precision.
+pub(crate) struct DecimalCount(pub u64);
+
+impl Serialize for DecimalCount {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn cumulative_counts_preserve_zero_large_values_and_unknown() {
+        let counts = [Some(DecimalCount(0)), Some(DecimalCount(u64::MAX)), None];
+        let value = serde_json::to_value(counts).unwrap();
+        assert_eq!(value, serde_json::json!(["0", "18446744073709551615", null]));
+    }
+
+    #[test]
+    fn failed_shutdown_retains_evidence_and_cannot_report_success() {
+        let mut report = Report::new(Operation::Doctor, Status::Complete, Data::Empty);
+        report.coverage.expected_sources = Some(2);
+        report.coverage.observed_sources = Some(2);
+        report.shutdown_failed();
+        let value: Value = serde_json::from_slice(&report.json().unwrap()).unwrap();
+        assert_eq!(value["status"], "failed");
+        assert_eq!(value["exitCode"], 70);
+        assert_eq!(value["failures"][0]["stage"], "shutdown");
+        assert_eq!(value["coverage"]["observedSources"], 2);
+    }
+}

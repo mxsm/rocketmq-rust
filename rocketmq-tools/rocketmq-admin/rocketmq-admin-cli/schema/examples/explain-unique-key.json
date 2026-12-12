@@ -1,0 +1,56 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "explain",
+  "status": "local",
+  "scope": {
+    "command": "message.queryMsgByUniqueKey"
+  },
+  "coverage": {
+    "expectedSources": null,
+    "observedSources": null,
+    "truncated": false
+  },
+  "data": {
+    "selectedFlags": [
+      "-d",
+      "-g"
+    ],
+    "effects": [
+      {
+        "options": "Neither flag",
+        "selected": false,
+        "risk": "LOCAL FILE",
+        "behavior": "May save a body to a temporary file."
+      },
+      {
+        "options": "-g only",
+        "selected": false,
+        "risk": "LOCAL FILE",
+        "behavior": "May save a body to a temporary file."
+      },
+      {
+        "options": "-d only",
+        "selected": false,
+        "risk": "LOCAL FILE",
+        "behavior": "May save a body to a temporary file."
+      },
+      {
+        "options": "-g and -d",
+        "selected": true,
+        "risk": "DIRECT DELIVERY",
+        "behavior": "A push consumer may process the message."
+      }
+    ],
+    "notes": [
+      "Direct delivery requires both values to be nonblank.",
+      "Blank values can fall back to a query and leave a temporary body file."
+    ],
+    "rules": []
+  },
+  "warnings": [
+    "direct_consumption_possible",
+    "temporary_body_file_possible"
+  ],
+  "failures": [],
+  "exitCode": 0
+}

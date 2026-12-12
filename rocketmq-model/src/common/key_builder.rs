@@ -53,13 +53,9 @@ impl KeyBuilder {
     }
 
     pub fn parse_normal_topic(topic: &str, cid: &str) -> String {
-        if topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
-            if topic.starts_with(&format!("{RETRY_GROUP_TOPIC_PREFIX}{cid}{POP_RETRY_SEPARATOR_V2}")) {
-                return topic[RETRY_GROUP_TOPIC_PREFIX.len() + cid.len() + 1..].to_string();
-            }
-            return topic[RETRY_GROUP_TOPIC_PREFIX.len() + cid.len() + 1..].to_string();
-        }
-        topic.to_string()
+        Self::parse_pop_retry_topic(topic, cid)
+            .map_or(topic, |(_, normal_topic)| normal_topic)
+            .to_owned()
     }
 
     fn split_pop_retry_topic_v2(retry_topic: &str) -> Option<(&str, &str)> {
@@ -116,6 +112,24 @@ impl KeyBuilder {
 #[cfg(test)]
 mod tests {
     use super::KeyBuilder;
+
+    #[test]
+    fn parse_normal_topic_only_strips_pop_retries_for_the_requested_group() {
+        for topic in ["%RETRY%workers_orders", "%RETRY%workers+orders"] {
+            assert_eq!(KeyBuilder::parse_normal_topic(topic, "workers"), "orders");
+        }
+
+        for topic in [
+            "orders",
+            "%RETRY%workers",
+            "%RETRY%another+orders",
+            "%RETRY%workersXorders",
+            "%RETRY%workers_",
+            "%RETRY%workers+",
+        ] {
+            assert_eq!(KeyBuilder::parse_normal_topic(topic, "workers"), topic);
+        }
+    }
 
     #[test]
     fn pop_retry_v2_builder_round_trips() {

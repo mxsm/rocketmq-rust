@@ -79,6 +79,11 @@ impl RocketMQCli {
 
     fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
         if let Some(shell) = &self.completion {
+            // A task owns stdout once parsed. Reject mixed requests without
+            // loading a context, opening a client or printing a shell script.
+            if let Some(task) = self.commands.as_ref().and_then(Commands::task) {
+                return Ok(Dispatch::Task(task.conflicting_options()));
+            }
             generate_completion(shell)?;
             return Ok(Dispatch::Complete);
         }
@@ -95,7 +100,10 @@ impl RocketMQCli {
             Ok(Dispatch::Complete) => Ok(()),
             Ok(Dispatch::Blocking(job)) => crate::commands::run_blocking(&client_runtime, job).await,
             Ok(Dispatch::File(file)) => file.await,
-            Ok(Dispatch::Doctor(args)) => args.run_doctor(client_runtime).await,
+            Ok(Dispatch::Task(task)) => {
+                let options = task.options;
+                return task.embedded(client_runtime).await.finish(options, self.verbosity());
+            }
             Ok(Dispatch::Remote(commands)) => execute_remote(commands, client_runtime).await,
         };
         self.exit_code(result)
@@ -198,7 +206,7 @@ fn non_blank(value: String) -> Option<String> {
 /// Writes the single canonical CLI projection and returns its process exit code.
 pub fn render_cli_error(error: &CanonicalError, verbosity: CliVerbosity) -> i32 {
     let output = CliErrorView::from_error(error).output(verbosity);
-    eprintln!("{}", output.stderr());
+    let _ = writeln!(std::io::stderr().lock(), "{}", output.stderr());
     output.exit_code().as_i32()
 }
 
@@ -334,6 +342,32 @@ mod tests {
             };
             assert_eq!(cli.run(invalid).unwrap(), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn task_results_use_embedded_runtime_without_taking_ownership() {
+        let runtime = crate::commands::test_client_runtime();
+        for (args, code) in [
+            (&["cli", "find", "lag", "--output=json"][..], 0),
+            (&["cli", "explain", "topic", "unknown", "--output=json"], 64),
+            (
+                &[
+                    "cli",
+                    "context",
+                    "show",
+                    "--context",
+                    "missing",
+                    "--context-file",
+                    "relative",
+                    "--output=json",
+                ],
+                64,
+            ),
+        ] {
+            let cli = RocketMQCli::try_parse_from(args).unwrap();
+            assert_eq!(cli.handle(runtime.clone()).await, code);
+        }
+        assert!(runtime.shutdown().await.is_healthy());
     }
 
     #[tokio::test]
