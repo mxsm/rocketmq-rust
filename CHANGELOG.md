@@ -8,8 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 
 - **docs(client):** Clarify which malformed publish trace fields cause the decoder to skip a record: empty records and unknown trace tags are skipped, a `Pub` record is skipped if its timestamp, body length, or cost cannot be parsed, and an invalid or unknown message-type ordinal leaves the bean's `msg_type` unset while the publish record is still returned; add a runnable doctest contrasting the two cases ([#14155](https://github.com/mxsm/rocketmq-rust/issues/14155)).
+- **docs(namesrv):** Clarify that `BrokerAddrTable::update_broker_address` returns `true` whenever the broker name exists, including when the ID is new or already maps to the supplied address, and add a runnable doctest ([#14156](https://github.com/mxsm/rocketmq-rust/issues/14156)).
+- **docs(store-local):** Clarify that `MappedFileMetrics::write_throughput_mb_per_sec` reports mebibytes per second (MiB/s), with one MiB equal to 1,048,576 bytes, and returns `0.0` when no time has elapsed; label the throughput in `MappedFileMetrics::summary` and the related docs as MiB/s instead of MB/s ([#14159](https://github.com/mxsm/rocketmq-rust/issues/14159)).
 - **docs(broker):** Clarify that the default `ConfigManager::persist_map` ignores the supplied map and delegates to `ConfigManager::persist` ([#14135](https://github.com/mxsm/rocketmq-rust/issues/14135)).
 - **docs(store-local):** Clarify that `ColdDataCheckService::is_data_in_page_cache` returns `true` without probing the page cache and link to the keyed observed-residency lookup ([#14127](https://github.com/mxsm/rocketmq-rust/issues/14127)).
 - **docs(filter):** Correct the `BloomFilter::calc_bit_positions` formula: `i` runs from `1` through `k`, `h1 + i * h2` uses wrapping 32-bit arithmetic with `h1` as the low and `h2` as the high half of the 64-bit hash, and a negative result is bitwise complemented before taking it modulo `m`; add a runnable doctest ([#14128](https://github.com/mxsm/rocketmq-rust/issues/14128)).
@@ -31,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(client):** Correct the `TraceDispatcher::append` Rustdoc: it accepts `TraceContext` for producer and consumer traces, can queue before the worker starts, and rejects other context types or a full or closed queue ([#14007](https://github.com/mxsm/rocketmq-rust/issues/14007)).
 - **docs(store-local):** Describe `FlushStrategy::Periodic` as a stored configuration value rather than a scheduled flush with a data-loss window; the mapped-file flush path uses the caller's page threshold, the builder accepts only `Async`, and CommitLog scheduling reads `MessageStoreConfig` ([#14039](https://github.com/mxsm/rocketmq-rust/issues/14039)).
 - **docs(store):** Clarify that `MappedFileBuilder::file_from_offset` checks the expected offset against the numeric file name before opening or creating the file ([#14108](https://github.com/mxsm/rocketmq-rust/issues/14108)).
+- **docs(controller):** Distinguish Clap exits from parse_command_line errors in the Controller ([#14154](https://github.com/mxsm/rocketmq-rust/pull/14154)).
+
 - **docs(observability):** Clarify that the stats item update timestamp starts at creation time ([#14008](https://github.com/mxsm/rocketmq-rust/issues/14008)).
 
 - **docs(sre):** Clarify that the `run_scenario` probe timeout excludes driver cleanup, which is awaited afterward, including after a timeout ([#13982](https://github.com/mxsm/rocketmq-rust/issues/13982)).
