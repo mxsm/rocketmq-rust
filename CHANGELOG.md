@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **docs(store-local):** Describe `MappedBuffer::region` as returning a child buffer that shares the mapping and covers the supplied range relative to the start of this buffer, with `None` for reversed or out-of-bounds ranges instead of a request error ([#14171](https://github.com/mxsm/rocketmq-rust/issues/14171)).
 - **docs(store-local):** Document that `MappedBuffer::read_copy` returns an owned `Bytes` copy independent of later writes and returns `None` when `range` is reversed or out of bounds ([#14172](https://github.com/mxsm/rocketmq-rust/issues/14172)).
+- **deps:** Update `@radix-ui/react-tooltip` from 1.4.1 to 1.4.4 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14091](https://github.com/mxsm/rocketmq-rust/issues/14091)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 - **deps:** Update `@radix-ui/react-tooltip` from 1.4.1 to 1.4.4 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14091](https://github.com/mxsm/rocketmq-rust/issues/14091)).
 
