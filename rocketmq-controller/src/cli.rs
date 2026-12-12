@@ -253,6 +253,9 @@ impl ControllerCli {
 /// High-level helper function that combines parsing, validation, and config loading.
 /// This is the recommended entry point for applications.
 ///
+/// If argument parsing fails (for example, an unknown flag or `--help`/`--version`),
+/// `clap` prints a diagnostic and exits the process directly rather than returning an `Err`.
+///
 /// # Returns
 ///
 /// Tuple of (CLI arguments, loaded configuration)
@@ -260,7 +263,6 @@ impl ControllerCli {
 /// # Errors
 ///
 /// Returns error if:
-/// - Argument parsing fails (handled by clap, exits process)
 /// - Validation fails
 /// - Configuration loading fails
 ///
