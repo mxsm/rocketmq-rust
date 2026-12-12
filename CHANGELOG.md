@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(store-local):** Make the `MappedFileMetrics` Rustdoc example runnable in `rocketmq-store-local` by importing it via `rocketmq_store_local::mapped_file::MappedFileMetrics` and `std::time::Duration`, and asserting the write and flush counters and the 250-microsecond average flush duration ([#14181](https://github.com/mxsm/rocketmq-rust/issues/14181)).
 - **docs(store-local):** Document that `MappedBuffer::read_copy` returns an owned `Bytes` copy independent of later writes and returns `None` when `range` is reversed or out of bounds ([#14172](https://github.com/mxsm/rocketmq-rust/issues/14172)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
+- **docs(protocol):** Correct the error type returned by `Compressor::compress` from `std::io::Error` to `rocketmq_error::Error` ([#14179](https://github.com/mxsm/rocketmq-rust/issues/14179)).
 - **deps:** Update `@radix-ui/react-tooltip` from 1.4.1 to 1.4.4 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14091](https://github.com/mxsm/rocketmq-rust/issues/14091)).
 
 - **docs(runtime):** Document that `metadata_io_error` returns an `Internal` error with the `PersistMetadata` operation and retains the supplied cause, with a runnable example that matches the kind, operation, and original I/O error ([#14158](https://github.com/mxsm/rocketmq-rust/issues/14158)).
