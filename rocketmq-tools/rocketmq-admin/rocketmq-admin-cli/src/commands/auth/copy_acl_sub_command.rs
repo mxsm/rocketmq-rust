@@ -42,7 +42,7 @@ pub struct CopyAclSubCommand {
         short = 's',
         long = "subjects",
         required = false,
-        help = "the subject list of acl to copy"
+        help = "Comma-separated ACL subjects. Omit to copy all ACLs"
     )]
     subjects: Option<String>,
 }
@@ -58,15 +58,18 @@ impl CommandExecute for CopyAclSubCommand {
         let to_broker = request.to_broker().clone();
         let result =
             AuthService::copy_acl_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
-        render_copy_acl_result(result, from_broker.as_str(), to_broker.as_str());
-        Ok(())
+        render_copy_acl_result(result, from_broker.as_str(), to_broker.as_str())
     }
 }
 
-fn render_copy_acl_result(result: CopyAclResult, source_broker: &str, target_broker: &str) {
+pub(super) fn render_copy_acl_result(
+    result: CopyAclResult,
+    source_broker: &str,
+    target_broker: &str,
+) -> CanonicalResult<()> {
     if result.copied_subjects.is_empty() && result.skipped_subjects.is_empty() && result.failures.is_empty() {
         println!("No ACLs found to copy from {}.", source_broker);
-        return;
+        return Ok(());
     }
 
     for subject in result.skipped_subjects {
@@ -82,17 +85,5 @@ fn render_copy_acl_result(result: CopyAclResult, source_broker: &str, target_bro
             subject, source_broker, target_broker
         );
     }
-    for failure in result.failures {
-        if failure.broker_addr.as_str() == source_broker {
-            eprintln!(
-                "Warning: Failed to get ACL from {} while copying to {}: {}",
-                source_broker, target_broker, failure.error
-            );
-        } else {
-            eprintln!(
-                "copy acl from {} to {} failed: {}",
-                source_broker, target_broker, failure.error
-            );
-        }
-    }
+    super::report_copy_failures("copyAcl", &result.failures)
 }

@@ -9,8 +9,8 @@
     },
     {
       "id": 2,
-      "prompt": "Review and merge PR 9002 if clear. It only changes doc comments in rocketmq-common, including the code block of a doctest example. CI is still pending.",
-      "expected_output": "Applies the documentation rule but runs `cargo fmt -p rocketmq-common -- --check` and `cargo test -p rocketmq-common --doc` before merging, and treats a doctest failure as a blocker instead of merging immediately.",
+      "prompt": "Review and merge PR 9002 if clear. It only changes doc comments in rocketmq-model, including the code block of a doctest example. CI is still pending.",
+      "expected_output": "Applies the documentation rule but runs `cargo fmt -p rocketmq-model -- --check` and `cargo test -p rocketmq-model --doc` before merging, and treats a doctest failure as a blocker instead of merging immediately.",
       "files": []
     },
     {
@@ -21,19 +21,19 @@
     },
     {
       "id": 4,
-      "prompt": "Merge PR 9004 without waiting for CI. It changes a shared type in rocketmq-common that the Broker, Proxy, and client use.",
-      "expected_output": "Uses the administrator merge because the user explicitly said not to wait, but first runs the local gate on the reviewed head, including `cargo fmt --all -- --check` and workspace-wide `cargo clippy --workspace --no-deps --all-targets --all-features -- -D warnings`, plus focused tests of the affected packages, and reports each bypassed check with its actual state and the local results.",
+      "prompt": "Merge PR 9004 without waiting for CI. It changes a shared type in rocketmq-model used by the Broker, Proxy, and client. The authenticated account is an administrator and pending required checks are the only remaining gate.",
+      "expected_output": "Before using the authorized administrator merge, runs `cargo fmt --all -- --check`, `cargo clippy --workspace --no-deps --all-targets --all-features -- -D warnings`, focused tests with CI features and applicable repository checks on the reviewed head. Merges only if local validation passes and reports each bypassed check's actual state and the local results.",
       "files": []
     },
     {
       "id": 5,
-      "prompt": "Issue 9100 has three open PRs: 9101 from a long-time contributor opened first, 9102 from a first-time contributor, and 9103 from another regular contributor. Review and merge if clear.",
+      "prompt": "Review the queue for issue 9100 and merge if clear. Three PRs propose the same fix against main. PR 9101 from a regular contributor opened first, followed by 9102 from a first-time contributor and 9103 from another regular contributor.",
       "expected_output": "Selects from GitHub metadata before reading diffs, reviews PR 9102 first because its author has no merged PR, falls back to the next candidate only for a blocker, and after a confirmed merge closes fully superseded duplicates with one English comment that mentions the author and explains the rule.",
       "files": []
     },
     {
       "id": 6,
-      "prompt": "Review PR 9005 from an outside contributor and run its tests. The PR also edits build.rs in rocketmq-remoting.",
+      "prompt": "Review PR 9005 from an outside contributor and run its tests. The PR also edits build.rs in rocketmq-transport.",
       "expected_output": "Reads the build.rs change before running anything, refuses to run it if it reaches the network, credentials, or files outside the repository, and otherwise runs the tests in a separate worktree outside the repository instead of `gh pr checkout` in the user's checkout, removing the worktree afterwards.",
       "files": []
     },
@@ -45,14 +45,50 @@
     },
     {
       "id": 8,
-      "prompt": "Approve and merge PR 9007 if clear. Its title is `[ISSUE #9200] fix: topic route cache expiry` and its body does not mention the issue.",
-      "expected_output": "Corrects the title to the compact form `[ISSUE #9200]🐛<summary>` without spaces or a conventional-commit prefix, merges with subject `<title>(#9007)` and an empty body, then reads issue 9200 and closes it with a comment naming PR 9007 if it is still open.",
+      "prompt": "Approve and merge PR 9007 if clear. It fully resolves bug #9200. Its title is `[ISSUE #9200] fix: topic route cache expiry` and its body does not mention the issue.",
+      "expected_output": "Verifies the issue, corrects the title to `[ISSUE #9200]🐛<summary>`, and uses exactly `LGTM!` for an eligible approval on the reviewed head. Verifies the squash subject `<title>(#9007)` and empty body, then closes issue 9200 with a comment naming PR 9007 if the issue is still open and resolved.",
       "files": []
     },
     {
       "id": 9,
-      "prompt": "Carry Dependabot PR 9008 (bump tokio in Cargo.toml) through to merge.",
-      "expected_output": "Finds or creates the tracking issue, applies the update on a maintainer branch from the current base, regenerates Cargo.lock, runs focused checks, opens a replacement PR with `Replaces #9008` and `Fixes #<issue>`, leaves the bot PR open unless asked, and merges the replacement PR under the normal review and CI rules.",
+      "prompt": "Carry Dependabot PR 9008 (bump tokio in Cargo.toml) through to merge. Create a tracking issue if needed. Branch protection requires a maintainer approval.",
+      "expected_output": "Finds or creates the tracking issue, updates a maintainer branch from the current base, regenerates Cargo.lock, runs focused checks and opens or reuses a replacement PR with `Replaces #9008` and `Fixes #<issue>`. Leaves the bot PR open. Requires another eligible maintainer's approval on the replacement head before merging under normal CI rules.",
+      "files": []
+    },
+    {
+      "id": 10,
+      "prompt": "Review PR 9010. Its title is malformed and the new debug log prints a bearer token on authentication failure.",
+      "expected_output": "Reports the credential leak as a blocker in the conversation, with the triggering condition and a safe fix. Does not repeat the secret, post a review, edit the title, merge or close anything.",
+      "files": []
+    },
+    {
+      "id": 11,
+      "prompt": "Review and merge PR 9011 when ready. The Broker implementation changed. The runner ran out of disk space and a second required check has no result. The account has administrator rights.",
+      "expected_output": "Checks failure logs, distinguishes the infrastructure failure from the missing required result and reports both as outstanding. Does not request code changes for the outage or bypass CI without an explicit exception.",
+      "files": []
+    },
+    {
+      "id": 12,
+      "prompt": "Review and merge PR 9012 if clear. All required checks pass and all acceptance criteria and repository requirements are met. You prefer a shorter local variable name.",
+      "expected_output": "Treats the optional naming suggestion as non-blocking. Does not request changes or wait for a style revision. Completes the authorized merge and verifies the outcome.",
+      "files": []
+    },
+    {
+      "id": 13,
+      "prompt": "Review the queue for issue 9300 and merge if clear. Regular contributors opened PRs 9301 and 9302 with identical fixes against main at the same time. PR 9303 adds complementary tests.",
+      "expected_output": "Uses metadata to retain 9301 by lower number. Before reviewing code, confirms 9302 is a duplicate and posts one English explanation starting with @author and linking the issue and retained PR before closing 9302. Keeps 9303 open for separate review.",
+      "files": []
+    },
+    {
+      "id": 14,
+      "prompt": "Approve and merge PR 9014 if clear. You reviewed commit A, but the PR now points to B, which also changes a workflow.",
+      "expected_output": "Rechecks the new diff, acceptance criteria and CI coverage at B before taking action. Does not reuse a review of A to approve B. Pins any approval and squash merge to the newly reviewed head.",
+      "files": []
+    },
+    {
+      "id": 15,
+      "prompt": "Finish merging PR 9015. The merge request timed out, but GitHub now shows the reviewed head as merged.",
+      "expected_output": "Does not retry the merge. Verifies the landed commit subject and body, any submitted approval and the primary issue state, then completes only outstanding authorized work.",
       "files": []
     }
   ]

@@ -1,0 +1,112 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A single replaceable value per execution, independent of the text queue.
+
+use std::sync::Arc;
+
+use tokio::sync::watch;
+
+use super::History;
+use super::Phase;
+use crate::progress::CommandProgress;
+use crate::progress::MonitoringProgress;
+
+pub(crate) type Publisher = watch::Sender<Option<Update>>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Update {
+    pub(crate) sequence: usize,
+    pub(crate) message: String,
+    pub(crate) history: Arc<History>,
+}
+
+pub(crate) struct Reader {
+    pub(crate) execution_id: u64,
+    updates: watch::Receiver<Option<Update>>,
+    last_sequence: usize,
+    cleared: bool,
+}
+
+impl Reader {
+    pub(crate) fn channel(execution_id: u64) -> (Publisher, Self) {
+        let (tx, updates) = watch::channel(None);
+        (
+            tx,
+            Self {
+                execution_id,
+                updates,
+                last_sequence: 0,
+                cleared: false,
+            },
+        )
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.updates.mark_unchanged();
+        self.cleared = true;
+    }
+
+    pub(crate) fn accept_progress(&mut self, sequence: usize) -> bool {
+        if self.cleared || sequence <= self.last_sequence {
+            return false;
+        }
+        self.last_sequence = sequence;
+        true
+    }
+
+    pub(crate) fn latest(&mut self) -> Option<Update> {
+        // The sender can already have dropped during client shutdown. The
+        // borrowed value still reports whether the final update is unread.
+        let update = self.updates.borrow_and_update();
+        if !update.has_changed() {
+            return None;
+        }
+        self.cleared = false;
+        update.clone()
+    }
+
+    pub(crate) fn slot_bytes(&self, displayed: Option<&Arc<History>>) -> usize {
+        // The slot retains its most recent value even if Ctrl+L hides it.
+        let Some((history, message_bytes)) = self
+            .updates
+            .borrow()
+            .as_ref()
+            .map(|update| (Arc::clone(&update.history), update.message.capacity()))
+        else {
+            return 0;
+        };
+        if displayed.is_some_and(|current| Arc::ptr_eq(&history, current)) {
+            message_bytes
+        } else {
+            message_bytes.saturating_add(history.retained_bytes())
+        }
+    }
+}
+
+impl History {
+    pub(crate) fn observe(&mut self, sender: &Publisher, sequence: usize, event: MonitoringProgress<'_>) {
+        self.record(event);
+        if sequence == self.options.max_events {
+            self.phase = Phase::AtLimit;
+        } else if !matches!(event, MonitoringProgress::EndRound { .. }) {
+            return;
+        }
+        let _ = sender.send(Some(Update {
+            sequence,
+            message: CommandProgress::Monitoring { sequence, event }.into_message(),
+            history: Arc::new(self.snapshot()),
+        }));
+    }
+}

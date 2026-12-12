@@ -49,7 +49,7 @@ pub struct ExportPopRecordSubCommand {
         long = "dryRun",
         required = false,
         default_value = "false",
-        help = "no actual changes will be made"
+        help = "Read cluster membership or a single broker's name from its config. No POP records are exported"
     )]
     dry_run: bool,
 }
@@ -60,9 +60,26 @@ impl ExportPopRecordSubCommand {
             .map(|request| request.with_optional_namesrv_addr(self.common_args.namesrv_addr.clone()))
     }
 
-    fn print_result(result: &ExportPopRecordResult) {
+    fn print_result(&self, result: &ExportPopRecordResult) -> CanonicalResult<()> {
+        if self.dry_run
+            && (result.targets.is_empty()
+                || result.targets.iter().any(|target| {
+                    !target.dry_run
+                        || target.exported
+                        || target.error.is_some()
+                        || target.broker_addr.trim().is_empty()
+                        || target.broker_name.trim().is_empty()
+                }))
+        {
+            return Err(crate::errors::broker_response_failed("EXPORT_POP_RECORDS", -1));
+        }
         for target in &result.targets {
-            if let Some(error) = &target.error {
+            if target.dry_run {
+                println!(
+                    "Preview only. POP export target {} at {}",
+                    target.broker_name, target.broker_addr
+                );
+            } else if let Some(error) = &target.error {
                 eprintln!(
                     "Export broker records error, brokerName={}, brokerAddr={}, dryRun={}\n{}",
                     target.broker_name, target.broker_addr, target.dry_run, error
@@ -74,6 +91,7 @@ impl ExportPopRecordSubCommand {
                 );
             }
         }
+        Ok(())
     }
 }
 
@@ -83,14 +101,10 @@ impl CommandExecute for ExportPopRecordSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        let result = ExportService::export_pop_records_by_request_with_credentials(
-            self.request()?,
-            credentials,
-            client_runtime.clone(),
-        )
-        .await?;
-        Self::print_result(&result);
-        Ok(())
+        let result =
+            ExportService::export_pop_records_by_request_with_credentials(self.request()?, credentials, client_runtime)
+                .await?;
+        self.print_result(&result)
     }
 }
 
@@ -98,6 +112,7 @@ impl CommandExecute for ExportPopRecordSubCommand {
 mod tests {
     use super::*;
     use rocketmq_admin_core::client_adapter::services::export_data::ExportPopRecordTarget;
+    use rocketmq_admin_core::client_adapter::services::export_data::ExportPopRecordTargetResult;
 
     #[test]
     fn export_pop_record_sub_command_builds_broker_request() {
@@ -132,5 +147,38 @@ mod tests {
             &ExportPopRecordTarget::Cluster("DefaultCluster".into())
         );
         assert!(!request.dry_run());
+    }
+
+    #[test]
+    fn preview_flags_reach_the_pop_export_request_for_both_targets() {
+        for flag in ["-d", "--dryRun"] {
+            for target in [["-c", "East"], ["-b", "broker-a:10911"]] {
+                let cmd =
+                    ExportPopRecordSubCommand::try_parse_from(["exportPopRecord", target[0], target[1], flag]).unwrap();
+                assert!(cmd.request().unwrap().dry_run());
+            }
+        }
+    }
+
+    #[test]
+    fn preview_refuses_empty_or_partial_pop_results_before_rendering() {
+        let command = ExportPopRecordSubCommand::try_parse_from(["exportPopRecord", "-c", "East", "-d"]).unwrap();
+        let mut result = ExportPopRecordResult { targets: Vec::new() };
+        assert!(command.print_result(&result).is_err());
+        let first = ExportPopRecordTargetResult {
+            broker_name: "broker-a".into(),
+            broker_addr: "a:10911".into(),
+            dry_run: true,
+            exported: false,
+            error: None,
+        };
+        result.targets.push(first.clone());
+        result.targets.push(ExportPopRecordTargetResult {
+            broker_name: "broker-b".into(),
+            broker_addr: "b:10911".into(),
+            error: Some("error-marker".into()),
+            ..first
+        });
+        assert!(command.print_result(&result).is_err());
     }
 }

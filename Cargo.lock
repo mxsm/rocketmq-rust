@@ -4321,12 +4321,15 @@ dependencies = [
  "rocketmq-model",
  "rocketmq-protocol",
  "rocketmq-runtime",
+ "rustix",
  "serde",
  "serde_json",
  "serde_yaml",
  "tabled",
  "tokio",
+ "toml",
  "tracing",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

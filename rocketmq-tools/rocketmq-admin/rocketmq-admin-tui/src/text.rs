@@ -20,6 +20,24 @@ use ratatui::text::Span;
 
 pub(crate) const ELLIPSIS: char = '…';
 
+/// Keep broker-supplied text on one terminal row without interpreting control sequences.
+pub(crate) fn escape_line(text: &str) -> Cow<'_, str> {
+    let needs_escape = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let Some(first) = text.find(needs_escape) else {
+        return Cow::Borrowed(text);
+    };
+    let mut escaped = String::with_capacity(text.len());
+    escaped.push_str(&text[..first]);
+    for c in text[first..].chars() {
+        if needs_escape(c) {
+            escaped.extend(c.escape_default());
+        } else {
+            escaped.push(c);
+        }
+    }
+    Cow::Owned(escaped)
+}
+
 /// Returns the number of terminal cells occupied by `character`.
 pub(crate) fn char_width(character: char) -> usize {
     if character.is_ascii() {

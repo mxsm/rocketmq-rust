@@ -102,9 +102,7 @@ impl CommandExecute for RocksDBConfigToJsonSubCommand {
     ) -> CanonicalResult<()> {
         match self.mode()? {
             RocksDBConfigToJsonMode::Local { request, export_file } => {
-                println!("Use [local mode] load rocksdb to print or export file");
-                let result = ExportService::export_metadata_in_rocksdb_by_request(&request)?;
-                Self::handle_local_result(&result, export_file.as_deref())
+                crate::commands::run_blocking(&client_runtime, Self::file_job(request, export_file)).await
             }
             RocksDBConfigToJsonMode::Rpc(request) => {
                 println!("Use [rpc mode] call broker(s) to export to json file");
@@ -122,6 +120,21 @@ impl CommandExecute for RocksDBConfigToJsonSubCommand {
 }
 
 impl RocksDBConfigToJsonSubCommand {
+    pub(in crate::commands) fn local_job(&self) -> CanonicalResult<Option<crate::commands::BlockingJob>> {
+        match self.mode()? {
+            RocksDBConfigToJsonMode::Local { request, export_file } => Ok(Some(Self::file_job(request, export_file))),
+            RocksDBConfigToJsonMode::Rpc(_) => Ok(None),
+        }
+    }
+
+    fn file_job(request: ExportMetadataInRocksDbRequest, export_file: Option<String>) -> crate::commands::BlockingJob {
+        Box::new(move || {
+            println!("Use [local mode] load rocksdb to print or export file");
+            let result = ExportService::export_metadata_in_rocksdb_by_request(&request)?;
+            Self::handle_local_result(&result, export_file.as_deref())
+        })
+    }
+
     fn mode(&self) -> CanonicalResult<RocksDBConfigToJsonMode> {
         if let Some(nameserver_addr) = trim_optional(&self.nameserver_addr) {
             let cluster = trim_optional(&self.cluster)

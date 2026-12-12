@@ -27,6 +27,9 @@ readme                 = "README.md"
 description            = "Command-line interface for managing RocketMQ-Rust and Apache RocketMQ clusters"
 rust-version.workspace = true
 
+[features]
+tls = ["rocketmq-admin-core/tls"]
+
 [dependencies]
 rocketmq-admin-core = { workspace = true, features = [
   "client-adapter",
@@ -54,6 +57,20 @@ serde_yaml = "0.9"
 tabled = { version = "0.22.0", features = ["derive"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
+toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+  "Win32_System_SystemServices",
+] }
 
 [[bin]]
 name = "rocketmq-admin-cli"

@@ -62,6 +62,12 @@ impl DecodeMessageIdSubCommand {
             }
         }
     }
+
+    pub(in crate::commands) fn run_local(&self) -> CanonicalResult<()> {
+        let result = MessageService::decode_message_ids(&self.request()?);
+        Self::print_result(&result);
+        Ok(())
+    }
 }
 
 impl CommandExecute for DecodeMessageIdSubCommand {
@@ -70,9 +76,7 @@ impl CommandExecute for DecodeMessageIdSubCommand {
         _credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         _client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        let result = MessageService::decode_message_ids(&self.request()?);
-        Self::print_result(&result);
-        Ok(())
+        self.run_local()
     }
 }
 

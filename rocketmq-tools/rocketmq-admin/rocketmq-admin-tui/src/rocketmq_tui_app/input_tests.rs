@@ -26,7 +26,12 @@ use super::*;
 use crate::admin_facade::test_client_runtime;
 use crate::state::InputTarget;
 use crate::state::Overlay;
+use crate::test_support::find;
 use crate::view_model::TableViewModel;
+
+mod monitoring;
+mod result_viewport;
+mod workflows;
 
 fn app() -> RocketmqTuiApp {
     RocketmqTuiApp::new(test_client_runtime())
@@ -55,7 +60,9 @@ fn select(app: &mut RocketmqTuiApp, command_id: &str) {
 fn draw_sized(app: &mut RocketmqTuiApp, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     app.state.advance_animation();
-    terminal.draw(|frame| app.draw(frame)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
+        .unwrap();
     terminal
 }
 
@@ -65,17 +72,7 @@ fn draw(app: &mut RocketmqTuiApp) -> Terminal<TestBackend> {
 
 /// Returns the cell at which `needle` starts on the drawn screen.
 fn locate(terminal: &Terminal<TestBackend>, needle: &str) -> (u16, u16) {
-    let buffer = terminal.backend().buffer();
-    (0..buffer.area.height)
-        .find_map(|y| {
-            let row = (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<Vec<_>>();
-            (0..row.len())
-                .find(|x| row[*x..].concat().starts_with(needle))
-                .map(|x| (x as u16, y))
-        })
-        .unwrap_or_else(|| panic!("{needle:?} is not on screen"))
+    find(terminal.backend().buffer(), needle).unwrap_or_else(|| panic!("{needle:?} is not on screen"))
 }
 
 fn mouse(app: &mut RocketmqTuiApp, kind: MouseEventKind, (column, row): (u16, u16), modifiers: KeyModifiers) {
@@ -100,6 +97,7 @@ fn show_table(app: &mut RocketmqTuiApp, rows: usize, columns: usize) {
     app.state.set_result(
         CommandResultViewModel::Table(TableViewModel {
             title: "Rows".to_string(),
+            metrics: None,
             headers: (0..columns).map(|column| format!("column-{column}")).collect(),
             rows: (0..rows)
                 .map(|row| (0..columns).map(|column| format!("cell-{row}-{column}")).collect())
@@ -471,6 +469,52 @@ fn clicking_a_parameter_focuses_it_and_clicking_a_choice_picks_it() {
 }
 
 #[test]
+fn pulse_form_reflows_without_changing_values_cursor_or_keyboard_order() {
+    let mut app = app();
+    select(&mut app, "consumer.progress");
+    app.state.set_focus(FocusArea::Args);
+    type_text(&mut app, "order-service");
+    press(&mut app, KeyCode::Down);
+    type_text(&mut app, "OrderCreated");
+    press(&mut app, KeyCode::Left);
+
+    for (width, columns) in [(120, 2), (64, 1), (160, 2)] {
+        let mut terminal = draw_sized(&mut app, width, 30);
+        let (left, top) = locate(&terminal, "order-service");
+        let (x, y) = locate(&terminal, "OrderCreated");
+        if columns == 2 {
+            assert_eq!(y, top);
+            assert!(x > left);
+        } else {
+            assert_eq!(y, top + 1);
+            assert_eq!(x, left);
+        }
+        terminal.backend_mut().assert_cursor_position((x + 11, y));
+        assert_eq!(app.state.form.focused_arg(), 1);
+        assert_eq!(app.state.input_cursor(InputTarget::Arg(1)), 11);
+        assert_eq!(locate(&terminal, "Show Client IP").1, top + 2 / columns);
+    }
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.state.form.focused_arg(), 2);
+    let terminal = draw(&mut app);
+    click(&mut app, locate(&terminal, " true "));
+    assert_eq!(app.state.form.raw_value("show_client_ip"), Some("true"));
+    click(&mut app, locate(&terminal, "Cluster"));
+    assert_eq!(app.state.form.focused_arg(), 3);
+    // Only one physical row fits. Scroll to the last field in both layouts.
+    type_text(&mut app, "TestCluster");
+    for width in [120, 64, 120] {
+        let terminal = draw_sized(&mut app, width, 12);
+        let (x, y) = locate(&terminal, "TestCluster");
+        assert_eq!(app.view.target_at(x, y), Some(crate::ui::HitTarget::ArgRow(3)));
+        assert_eq!(app.state.form.focused_arg(), 3);
+    }
+    let terminal = draw_sized(&mut app, 64, 30);
+    click(&mut app, locate(&terminal, "OrderCreated"));
+    assert_eq!(app.state.form.focused_arg(), 1);
+}
+
+#[test]
 fn the_run_button_asks_for_confirmation_before_a_mutating_command() {
     let mut app = app();
     select(&mut app, "auth.user.update");
@@ -678,6 +722,42 @@ fn mouse_capture_and_motion_can_be_switched_off() {
     press(&mut app, KeyCode::F(3));
     assert!(!app.state.motion().enabled());
     assert_eq!(toast(&app), "Animations off");
+}
+
+#[test]
+fn disabling_mouse_capture_discards_pending_clicks_scrolls_and_hover() {
+    let mut app = app();
+    app.state.toggle_motion();
+    show_table(&mut app, 48, 3);
+    let table = draw(&mut app);
+    let (column, row) = locate(&table, "cell-2-0");
+    let background = table.backend().buffer()[(column, row)].bg;
+    let event = |kind| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    app.handle_event(&event(MouseEventKind::Moved));
+    assert_ne!(draw(&mut app).backend().buffer()[(column, row)].bg, background);
+
+    // The terminal may have sent these events before it received the F2 update.
+    press(&mut app, KeyCode::F(2));
+    app.handle_event(&event(MouseEventKind::Moved));
+    app.handle_event(&event(MouseEventKind::Down(MouseButton::Left)));
+    app.handle_event(&event(MouseEventKind::ScrollDown));
+    assert_eq!(app.state.focus, FocusArea::CommandTree);
+    assert_eq!(app.state.result().unwrap().cursor(), 0);
+    assert_eq!(app.state.result().unwrap().top(), 0);
+    assert_eq!(draw(&mut app).backend().buffer()[(column, row)].bg, background);
+
+    press(&mut app, KeyCode::F(2));
+    app.handle_event(&event(MouseEventKind::Down(MouseButton::Left)));
+    assert_eq!(app.state.result().unwrap().cursor(), 2);
+    app.handle_event(&event(MouseEventKind::ScrollDown));
+    assert_eq!(app.state.result().unwrap().top(), 3);
 }
 
 #[test]

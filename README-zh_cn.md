@@ -278,8 +278,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | [rocketmq-dashboard-common](./rocketmq-dashboard/rocketmq-dashboard-common) | Dashboard 共享的模型与服务。 |
 
 <p align="center">
-  <img src="resources/rocketmq-admin-tui.png" alt="rocketmq-admin-tui 展示消费进度" width="85%"/>
+  <img src="resources/rocketmq-admin-tui.png" alt="160×48 终端中的队列积压视图，柱图和表格同时选中 broker-b 的 2 号队列" width="85%"/>
 </p>
+
+[TUI 使用指南](./rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/README-zh_cn.md#结果视图)介绍如何在 160×48 和 80×24 终端中复现队列积压、Broker 归属和监控趋势视图。
 
 ### 独立项目
 

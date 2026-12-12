@@ -42,6 +42,7 @@ ERROR_CODES = {
     "timeout": "core.operation.timed_out",
     "permission": "auth.permission.denied",
 }
+COPY_READ_ERRORS = {"auth.copyUser": "timeout", "auth.copyAcl": "permission"}
 ERROR_CYCLES = {
     "read-only-query": ("not-found", "timeout", "permission", "invalid-input"),
     "remote-state-mutation": ("permission", "partial-failure", "invalid-input", "timeout", "not-found"),
@@ -96,9 +97,18 @@ def generate_goldens(matrix: dict[str, Any]) -> dict[str, Any]:
         effect = operation.get("expected_side_effects", {}).get("class")
         if effect not in ERROR_CYCLES:
             raise GoldenInputError(f"unsupported side-effect class for {operation.get('operation_id')}: {effect!r}")
-        error_cycle = ERROR_CYCLES[effect]
-        error_kind = error_cycle[error_indexes[effect] % len(error_cycle)]
-        error_indexes[effect] += 1
+        command = operation["cli_command_id"]
+        is_copy = command in COPY_READ_ERRORS
+        if is_copy:
+            if effect != "remote-state-mutation":
+                raise GoldenInputError(f"{command} must be a remote-state-mutation")
+            error_kind = COPY_READ_ERRORS[command]
+            # Reserve the former query slot to keep unrelated commands' error fixtures stable.
+            error_indexes["read-only-query"] += 1
+        else:
+            error_cycle = ERROR_CYCLES[effect]
+            error_kind = error_cycle[error_indexes[effect] % len(error_cycle)]
+            error_indexes[effect] += 1
         state_before, state_after, idempotent = SUCCESS_STATES[effect]
         test_id = operation["test_id"]
         partial_failure = error_kind == "partial-failure"
@@ -115,7 +125,9 @@ def generate_goldens(matrix: dict[str, Any]) -> dict[str, Any]:
                 "idempotent": idempotent,
                 "partial_failure": False,
                 "retry_boundary": "none",
-                "result_shape": "ordered-nonempty" if effect == "read-only-query" else "not-applicable",
+                "result_shape": "copied-items" if is_copy else (
+                    "ordered-nonempty" if effect == "read-only-query" else "not-applicable"
+                ),
             },
             {
                 "scenario_id": f"{test_id}-{error_kind}",
@@ -128,11 +140,11 @@ def generate_goldens(matrix: dict[str, Any]) -> dict[str, Any]:
                 "state_after": "partially-applied" if partial_failure else state_before,
                 "idempotent": False,
                 "partial_failure": partial_failure,
-                "retry_boundary": "bounded" if error_kind == "timeout" else "none",
+                "retry_boundary": "bounded" if error_kind == "timeout" and not is_copy else "none",
                 "result_shape": "not-applicable",
             },
         ]
-        if effect == "read-only-query":
+        if effect == "read-only-query" or is_copy:
             scenarios.extend(
                 [
                     {
@@ -157,11 +169,11 @@ def generate_goldens(matrix: dict[str, Any]) -> dict[str, Any]:
                         "expected_error_code": ERROR_CODES["partial-failure"],
                         "expected_exit_code": ERROR_EXIT_CODES["partial-failure"],
                         "state_before": state_before,
-                        "state_after": state_before,
+                        "state_after": "partially-applied" if is_copy else state_before,
                         "idempotent": False,
                         "partial_failure": True,
                         "retry_boundary": "none",
-                        "result_shape": "ordered-partial",
+                        "result_shape": "partial-write-report" if is_copy else "ordered-partial",
                     },
                 ]
             )

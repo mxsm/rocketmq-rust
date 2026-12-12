@@ -31,15 +31,16 @@ use crate::base::access_channel::AccessChannel;
 ///
 /// # Examples
 ///
-/// ```ignore
-/// use rocketmq_client::ConsumeMessageContext;
-/// use cheetah_string::CheetahString;
+/// ```rust
+/// use rocketmq_client_rust::ConsumeMessageContext;
 ///
-/// let context = ConsumeMessageContext::new(
-///     CheetahString::from("test_group"),
-///     &messages
-/// ).with_success(true)
-///   .with_status("CONSUME_SUCCESS");
+/// let context = ConsumeMessageContext::new("test_group".into(), &[])
+///     .with_success(true)
+///     .with_status("CONSUME_SUCCESS");
+///
+/// assert_eq!(context.message_count(), 0);
+/// assert!(context.success);
+/// assert_eq!(context.status, "CONSUME_SUCCESS");
 /// ```
 #[derive(Default)]
 pub struct ConsumeMessageContext<'a> {

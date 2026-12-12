@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use clap::CommandFactory;
+use clap::Parser;
 use rocketmq_admin_cli::rocketmq_cli::RocketMQCli;
 use rocketmq_error::CliErrorView;
 use rocketmq_error::CliVerbosity;
@@ -171,4 +172,60 @@ fn golden_error_classes_use_the_real_cli_exit_and_error_code_mappings() {
             "timeout".to_string(),
         ]),
     );
+}
+
+#[test]
+fn copy_and_reset_examples_parse_and_help_describes_the_mutations() {
+    for (command, flag, selection) in [
+        ("copyUser", "-u", "alice,bob"),
+        ("copyAcl", "-s", "User:alice,User:bob"),
+    ] {
+        RocketMQCli::try_parse_from([
+            "rocketmq-admin-cli",
+            "auth",
+            command,
+            "-f",
+            "source.example:10911",
+            "-t",
+            "target.example:10911",
+            flag,
+            selection,
+        ])
+        .unwrap();
+        let mut catalog = RocketMQCli::command();
+        let help = catalog
+            .find_subcommand_mut("auth")
+            .unwrap()
+            .find_subcommand_mut(command)
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("Create or update"));
+    }
+    RocketMQCli::try_parse_from([
+        "rocketmq-admin-cli",
+        "offset",
+        "resetOffsetByTime",
+        "-g",
+        "orderGroup",
+        "-t",
+        "orderTopic",
+        "-s",
+        "1708330800000",
+        "-n",
+        "namesrv.example:9876",
+    ])
+    .unwrap();
+    let mut catalog = RocketMQCli::command();
+    let help = catalog
+        .find_subcommand_mut("offset")
+        .unwrap()
+        .find_subcommand_mut("resetOffsetByTime")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    assert!(help.contains("ConsumerNotOnline (206)"));
+    assert!(!help.contains("consumer group is offline"));
+    assert!(help.contains("may retain existing offsets"));
+    assert!(!help.to_lowercase().contains("skip all"));
 }

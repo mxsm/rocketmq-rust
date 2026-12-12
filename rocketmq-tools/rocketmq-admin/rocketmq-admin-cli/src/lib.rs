@@ -17,6 +17,7 @@
 pub mod commands;
 pub(crate) mod errors;
 pub mod formatters;
+mod private_file;
 pub mod rocketmq_cli;
 pub mod ui;
 pub mod validators;

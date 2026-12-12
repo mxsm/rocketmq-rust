@@ -291,6 +291,7 @@ def _admin_side_effect(command: str) -> dict[str, str]:
             "add",
             "clean",
             "clone",
+            "copy",
             "create",
             "delete",
             "elect",

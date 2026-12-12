@@ -13,16 +13,19 @@
 // limitations under the License.
 
 use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
 use ratatui::Terminal;
 
 use super::*;
 use crate::result_view::ResultTone;
 use crate::state::CommandExecutionState;
 use crate::state::ToastLevel;
+use crate::test_support::find;
+use crate::test_support::screen;
 use crate::view_model::CommandResultViewModel;
 use crate::view_model::OperationSummaryViewModel;
 use crate::view_model::TableViewModel;
+
+mod pulse;
 
 fn draw(state: &mut AppState, view: &mut ViewCache, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -44,30 +47,10 @@ fn settled() -> AppState {
     state
 }
 
-fn symbols(buffer: &Buffer, y: u16) -> Vec<&str> {
-    (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect()
-}
-
-fn screen(buffer: &Buffer) -> String {
-    (0..buffer.area.height)
-        .map(|y| symbols(buffer, y).concat())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Returns the cell at which `needle` starts.
-fn find(buffer: &Buffer, needle: &str) -> Option<(u16, u16)> {
-    (0..buffer.area.height).find_map(|y| {
-        let row = symbols(buffer, y);
-        (0..row.len())
-            .find(|x| row[*x..].concat().starts_with(needle))
-            .map(|x| (x as u16, y))
-    })
-}
-
 fn table(rows: usize, columns: usize) -> CommandResultViewModel {
     CommandResultViewModel::Table(TableViewModel {
         title: "Consumer Progress".to_string(),
+        metrics: None,
         headers: (0..columns).map(|column| format!("column-{column}")).collect(),
         rows: (0..rows)
             .map(|row| (0..columns).map(|column| format!("value-{row}-{column}")).collect())
@@ -99,10 +82,15 @@ fn confirming(state: &mut AppState, command_id: &str, expected: &str) {
 }
 
 fn succeeded(state: &mut AppState, result: CommandResultViewModel) {
+    let command_id = state.selected_command().id.to_string();
+    state.execution = CommandExecutionState::Running {
+        execution_id: 7,
+        command_id: command_id.clone(),
+    };
     state.set_result(result, ResultTone::Normal);
     state.execution = CommandExecutionState::Succeeded {
         execution_id: 7,
-        command_id: "topic.list".to_string(),
+        command_id,
     };
 }
 
@@ -111,7 +99,7 @@ fn layout_splits_wide_terminals_and_stacks_narrow_ones() {
     let mut state = AppState::new(None);
 
     let wide = frames(Rect::new(0, 0, 120, 40), &state);
-    let (sidebar, command, result) = (wide.sidebar.unwrap(), wide.command.unwrap(), wide.result.unwrap());
+    let (sidebar, command, result) = (wide.sidebar.unwrap(), wide.command.unwrap().area, wide.result.unwrap());
     assert_eq!(wide.header, Rect::new(0, 0, 120, 2));
     assert_eq!(wide.footer, Rect::new(0, 39, 120, 1));
     assert_eq!(sidebar, Rect::new(0, 2, 36, 37));
@@ -127,7 +115,7 @@ fn layout_splits_wide_terminals_and_stacks_narrow_ones() {
     state.focus = FocusArea::Args;
     let narrow = frames(Rect::new(0, 0, 80, 24), &state);
     assert_eq!(narrow.sidebar, None);
-    assert_eq!(narrow.command.unwrap().width, 80);
+    assert_eq!(narrow.command.unwrap().area.width, 80);
     assert!(narrow.result.is_some());
 
     state.result_zoom = true;
@@ -169,7 +157,7 @@ fn the_main_screen_shows_every_pane() {
     let screen = screen(terminal.backend().buffer());
 
     for expected in [
-        "RocketMQ Admin",
+        "Rocketmq-rust",
         "NameServer",
         "127.0.0.1:9876",
         "Commands",
@@ -342,6 +330,76 @@ fn rendering_never_panics_at_any_size_in_any_state() {
 }
 
 #[test]
+fn pulse_charts_fall_back_to_the_selected_raw_row_in_both_palettes() {
+    // The sidebar first appears at 96 columns. Zoom isolates the chart's
+    // independent requirement of 72 by 14 inner cells.
+    let normal = [
+        (47, 12, false),
+        (48, 11, false),
+        (48, 12, false),
+        (80, 24, false),
+        (95, 30, false),
+        (96, 30, false),
+        (120, 36, true),
+        (160, 48, true),
+    ];
+    let zoomed = [(73, 19, false), (74, 18, false), (74, 19, true)];
+    for case in crate::test_support::pulse_cases() {
+        let mut state = settled();
+        state.toggle_motion();
+        select(&mut state, case.command);
+        state.set_focus(FocusArea::Result);
+        succeeded(&mut state, case.result);
+        state.result_mut().unwrap().select_row(case.row);
+        for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+            let mut view = ViewCache::new(depth);
+            for (zoom, sizes) in [(false, normal.as_slice()), (true, zoomed.as_slice())] {
+                state.result_zoom = zoom;
+                for &(width, height, fits) in sizes {
+                    let terminal = draw(&mut state, &mut view, width, height);
+                    let buffer = terminal.backend().buffer();
+                    let text = screen(buffer);
+                    let context = format!("{} {width}x{height} {depth:?}\n{text}", case.command);
+                    let visible = case.chart.filter(|_| fits);
+                    assert_eq!(view.chart_available, visible.is_some(), "{context}");
+                    for title in ["Queue lag", "Broker map", "Lag history"] {
+                        assert_eq!(text.contains(title), visible == Some(title), "{context}");
+                    }
+                    assert_eq!(state.result().unwrap().cursor(), case.row, "{context}");
+                    assert!(
+                        view.hits
+                            .iter()
+                            .all(|(area, _)| buffer.area.intersection(*area) == *area),
+                        "{context}"
+                    );
+                    let has_chart_hits = view
+                        .hits
+                        .iter()
+                        .any(|(_, target)| matches!(target, HitTarget::ChartRow { .. } | HitTarget::TrendRow { .. }));
+                    assert_eq!(has_chart_hits, visible.is_some(), "{context}");
+                    if width < 48 || height < 12 {
+                        assert!(text.contains("Terminal too small") && view.hits.is_empty(), "{context}");
+                    } else if !view.trends_visible(&state) {
+                        assert!(
+                            view.hits.iter().any(|(_, hit)| *hit == HitTarget::ResultRow(case.row)),
+                            "{context}"
+                        );
+                    }
+                    if depth == ColorDepth::Indexed {
+                        assert!(
+                            buffer.content.iter().all(|cell| {
+                                !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..))
+                            }),
+                            "{context}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn clickable_regions_are_registered_where_they_are_drawn() {
     let mut state = settled();
     select(&mut state, "topic.update");
@@ -378,6 +436,8 @@ fn an_overlay_covers_every_pane_target() {
     assert!(screen.contains("Keyboard and mouse"), "{screen}");
     assert!(screen.contains("Ctrl+R"), "{screen}");
     assert!(screen.contains("Risk levels"), "{screen}");
+    assert!(screen.contains("toggle chart and table"), "{screen}");
+    assert!(screen.contains("click to select source row"), "{screen}");
     assert_eq!(view.target_at(60, 18), Some(HitTarget::Overlay));
     assert_eq!(view.target_at(1, 4), Some(HitTarget::Backdrop));
     assert_eq!(view.overlay_max_scroll, 0, "the help fits a 36-row terminal");
@@ -438,24 +498,36 @@ fn the_text_cursor_follows_the_focused_input() {
 fn secrets_are_masked_in_the_form_and_in_the_confirmation() {
     let mut state = settled();
     select(&mut state, "auth.user.create");
+    let password = "hunter2-secret";
+    let mask = theme::GLYPH_MASK.repeat(password.chars().count());
     state.form.set_value("username", "alice".to_string());
-    state.form.set_value("password", "hunter2-secret".to_string());
+    state.form.set_value("password", password.to_string());
     state.focus = FocusArea::Args;
     state.focus_arg(3);
 
     let form = draw(&mut state, &mut ViewCache::default(), 120, 36);
     let form = screen(form.backend().buffer());
-    assert!(form.contains("alice"), "{form}");
-    assert!(!form.contains("hunter2"), "{form}");
-    assert!(form.contains(&theme::GLYPH_MASK.repeat(14)), "{form}");
+    assert!(!form.contains("hunter2"));
+    assert!(form.contains("alice"));
+    assert!(form.contains(&mask));
 
     confirming(&mut state, "auth.user.create", "confirm");
     settle(&mut state);
-    let dialog = draw(&mut state, &mut ViewCache::default(), 120, 36);
-    let dialog = screen(dialog.backend().buffer());
-    assert!(dialog.contains("Confirm command"), "{dialog}");
-    assert!(dialog.contains("MUTATING"), "{dialog}");
-    assert!(!dialog.contains("hunter2"), "{dialog}");
+    let mut view = ViewCache::default();
+    let terminal = draw(&mut state, &mut view, 120, 36);
+    let buffer = terminal.backend().buffer();
+    let dialog = screen(buffer);
+    assert!(!dialog.contains("hunter2"));
+    assert!(dialog.contains("Confirm command"));
+    assert!(dialog.contains("MUTATING"));
+    // The dimmed form can still show a mask behind the confirmation.
+    assert!((0..buffer.area.height).any(|y| {
+        let row: String = (0..buffer.area.width)
+            .filter(|&x| view.target_at(x, y) == Some(HitTarget::Overlay))
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        row.contains("Password") && row.contains(&mask)
+    }));
 }
 
 #[test]
@@ -606,7 +678,7 @@ fn focus_lights_the_border_of_the_focused_pane_only() {
 
     // The sidebar starts at column 0 and the command pane at column 36, both on row 2.
     assert_eq!(buffer[(0, 2)].symbol(), "╭");
-    assert_eq!(buffer[(0, 2)].fg, theme::PRIMARY);
+    assert_eq!(buffer[(0, 2)].fg, theme::CYAN);
     assert_eq!(buffer[(36, 2)].symbol(), "╭");
     assert_eq!(buffer[(36, 2)].fg, theme::BORDER);
 }

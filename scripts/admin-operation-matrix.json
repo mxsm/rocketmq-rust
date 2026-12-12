@@ -3784,8 +3784,8 @@
         "CopyUsersResult"
       ],
       "expected_side_effects": {
-        "class": "read-only-query",
-        "description": "Reads administrative state without intentionally mutating remote RocketMQ resources."
+        "class": "remote-state-mutation",
+        "description": "Mutates only the command-selected RocketMQ resource and reports partial remote failures."
       },
       "error_mapping": {
         "success": "CLI exit 0",
@@ -4066,8 +4066,8 @@
         "CopyAclResult"
       ],
       "expected_side_effects": {
-        "class": "read-only-query",
-        "description": "Reads administrative state without intentionally mutating remote RocketMQ resources."
+        "class": "remote-state-mutation",
+        "description": "Mutates only the command-selected RocketMQ resource and reports partial remote failures."
       },
       "error_mapping": {
         "success": "CLI exit 0",

@@ -218,6 +218,8 @@ use serde::Serialize;
 
 use super::MessagePullCapture;
 use super::TuiAdminFacade;
+use crate::progress::MonitoringProgress;
+use crate::text::escape_line;
 
 impl TuiAdminFacade {
     pub fn auth_get_user_request(
@@ -2295,10 +2297,10 @@ impl TuiAdminFacade {
         include_undone_msgs: bool,
         include_running_info: bool,
         max_events: usize,
-        mut progress: F,
+        progress: F,
     ) -> CanonicalResult<MonitoringResult>
     where
-        F: FnMut(String),
+        F: FnMut(usize, MonitoringProgress<'_>),
     {
         let request = self.start_monitoring_request(
             round_count,
@@ -2307,16 +2309,11 @@ impl TuiAdminFacade {
             include_running_info,
             Some(max_events),
         )?;
-        let mut event_count = 0usize;
         ConsumerService::start_monitoring_with_event_sink_by_request_with_credentials(
             request,
             None,
             self.client_runtime(),
-            |event| {
-                event_count += 1;
-                progress(monitoring_progress_message(event_count, event));
-                Ok(())
-            },
+            monitoring_sink(progress),
         )
         .await
     }
@@ -2997,45 +2994,16 @@ impl TuiAdminFacade {
     }
 }
 
-pub(super) fn monitoring_progress_message(event_count: usize, event: &MonitoringEvent) -> String {
-    let detail = match event {
-        MonitoringEvent::BeginRound { round, .. } => format!("begin round {round}"),
-        MonitoringEvent::UndoneMsgs {
-            round,
-            consumer_group,
-            topic,
-            undone_msgs_total,
-            ..
-        } => format!("round {round} {consumer_group}/{topic} lag {undone_msgs_total}"),
-        MonitoringEvent::ConsumerRunningInfo {
-            round,
-            consumer_group,
-            client_count,
-            subscription_consistent,
-            ..
-        } => format!(
-            "round {round} {consumer_group} running clients {client_count}, subscription consistent: {}",
-            subscription_consistent
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
-        ),
-        MonitoringEvent::Error {
-            round,
-            consumer_group,
-            operation,
-            error,
-        } => format!(
-            "round {round} {} {operation} failed: {error}",
-            consumer_group.as_deref().unwrap_or("cluster")
-        ),
-        MonitoringEvent::EndRound {
-            round,
-            elapsed_millis,
-            groups_scanned,
-            ..
-        } => format!("end round {round}, scanned {groups_scanned} groups in {elapsed_millis} ms"),
-    };
-    format!("monitor event {event_count}: {detail}")
+/// Count only events delivered by Core, independently for each command.
+pub(super) fn monitoring_sink(
+    mut progress: impl FnMut(usize, MonitoringProgress<'_>),
+) -> impl FnMut(&MonitoringEvent) -> CanonicalResult<()> {
+    let mut sequence = 0;
+    move |event| {
+        sequence += 1;
+        progress(sequence, MonitoringProgress::from(event));
+        Ok(())
+    }
 }
 
 /// Internal marker used only to abort an in-flight pull once the event limit is reached.
@@ -3081,7 +3049,7 @@ pub(super) fn message_pull_progress_message(event_count: usize, event: &MessageP
         MessagePullEvent::Separator => "separator".to_string(),
         MessagePullEvent::TagCounts(tag_counts) => format!("{} tag count rows", tag_counts.len()),
     };
-    format!("message pull event {event_count}: {detail}")
+    format!("message pull event {event_count}: {}", escape_line(&detail))
 }
 
 /// Records one pull event, flagging `truncated` and aborting the pull once `event_limit` is reached.

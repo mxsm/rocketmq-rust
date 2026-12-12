@@ -84,8 +84,11 @@ pub(super) fn pane(border: Color) -> Block<'static> {
 }
 
 pub(super) fn pane_title(title: &str, focused: bool) -> Span<'static> {
-    let style = if focused { theme::bright() } else { theme::muted() };
-    Span::styled(format!(" {title} "), style)
+    if focused {
+        Span::styled(format!(" {} {title} ", theme::GLYPH_POINTER), theme::bold(theme::CYAN))
+    } else {
+        Span::styled(format!(" {title} "), theme::accent())
+    }
 }
 
 /// Returns a key rendered as a raised cap.

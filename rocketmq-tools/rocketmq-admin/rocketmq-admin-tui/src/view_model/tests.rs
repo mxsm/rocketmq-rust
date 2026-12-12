@@ -159,6 +159,7 @@ impl TextBody for CommandResultViewModel {
 fn result_view_models_render_text_bodies() {
     let table = CommandResultViewModel::Table(TableViewModel {
         title: "table".to_string(),
+        metrics: None,
         headers: vec!["a".to_string(), "b".to_string()],
         rows: vec![vec!["1".to_string(), "2".to_string()]],
     });
@@ -328,6 +329,7 @@ fn phase_two_cluster_and_diagnostics_results_render_as_tables() {
 fn phase_two_consumer_and_message_results_render_as_tables() {
     let progress = CommandResultViewModel::consumer_progress(
         "Consumer Progress",
+        Some("GroupA".into()),
         &ConsumerProgressResult::Group(ConsumerGroupProgressResult {
             rows: vec![ConsumerProgressRow {
                 topic: "TopicA".into(),
@@ -1271,6 +1273,7 @@ fn phase_five_monitoring_events_render_as_table() {
             error_count: 0,
             truncated: true,
         },
+        crate::test_support::monitoring_options(),
     );
 
     assert_table(
@@ -1294,13 +1297,13 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
                     consumer_group: "GroupA".to_string(),
                     client_count: 1,
                     subscription_consistent: Some(true),
-                    process_queue_analysis: vec!["queue stalled\nretry pending".to_string()],
+                    process_queue_analysis: vec!["queue stalled\nretry pending\u{1b}[2J".to_string()],
                 },
                 MonitoringEvent::Error {
                     round: 1,
-                    consumer_group: Some("GroupA".to_string()),
-                    operation: "consumerRunningInfo".to_string(),
-                    error: "broker failed\r\nretry later".to_string(),
+                    consumer_group: Some("GroupA\t".to_string()),
+                    operation: "consumerRunningInfo\u{2028}".to_string(),
+                    error: "broker failed\r\nretry later\u{9b}m".to_string(),
                 },
             ],
             rounds_completed: 1,
@@ -1308,6 +1311,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
             error_count: 1,
             truncated: false,
         },
+        crate::test_support::monitoring_options(),
     );
     let CommandResultViewModel::Table(monitoring) = monitoring else {
         panic!("monitoring result must be a table");
@@ -1316,7 +1320,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
         .rows
         .iter()
         .flatten()
-        .all(|cell| !cell.contains('\r') && !cell.contains('\n')));
+        .all(|cell| !cell.contains(char::is_control) && !cell.contains('\u{2028}')));
     assert!(monitoring.rows.iter().flatten().any(|cell| cell.contains("\\n")));
     assert!(monitoring.rows.iter().flatten().any(|cell| cell.contains("\\r\\n")));
 
@@ -1324,7 +1328,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
         "Print Messages",
         &MessagePullCapture {
             events: vec![MessagePullEvent::PullError {
-                error: "pull failed\nretry later".to_string(),
+                error: "pull failed\nretry later\u{1b}[K".to_string(),
             }],
             event_limit: 1,
             truncated: false,
@@ -1337,7 +1341,7 @@ fn broker_multiline_errors_are_escaped_in_monitoring_and_message_rows() {
         .rows
         .iter()
         .flatten()
-        .all(|cell| !cell.contains('\r') && !cell.contains('\n')));
+        .all(|cell| !cell.contains(char::is_control)));
     assert!(messages.rows.iter().flatten().any(|cell| cell.contains("\\n")));
 }
 

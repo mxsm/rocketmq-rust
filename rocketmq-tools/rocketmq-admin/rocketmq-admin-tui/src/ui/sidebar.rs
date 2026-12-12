@@ -83,7 +83,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
         ctx.tree.len(),
         usize::from(list.height),
         view.tree_top,
-        if focused { theme::PRIMARY } else { theme::FAINT },
+        if focused { theme::CYAN } else { theme::FAINT },
     );
 
     if let Some(cursor) = cursor {
@@ -102,7 +102,11 @@ fn paint_search(buffer: &mut Buffer, ctx: &Ctx<'_>, row: Rect, view: &mut ViewCa
     effects::fill(buffer, row, background);
     view.register(row, HitTarget::Search);
 
-    let icon = if focused { theme::accent() } else { theme::faint() };
+    let icon = if focused {
+        theme::bold(theme::CYAN)
+    } else {
+        theme::muted()
+    };
     widgets::put(buffer, row.x + 1, row.y, "/", icon, row.width.saturating_sub(1));
 
     let text_x = row.x + 3;
@@ -171,19 +175,26 @@ fn paint_tree(buffer: &mut Buffer, ctx: &Ctx<'_>, list: Rect, view: &mut ViewCac
         }
         match *item {
             CommandTreeItem::Category(category) => paint_category(buffer, ctx, row, category, on_cursor),
-            CommandTreeItem::Command(index) => paint_command(buffer, ctx, row, index, on_cursor),
+            CommandTreeItem::Command(index) => {
+                let branch = match ctx.tree.get(position + 1) {
+                    Some(CommandTreeItem::Command(_)) => "├─",
+                    Some(CommandTreeItem::Category(_)) | None => "└─",
+                };
+                widgets::put(buffer, row.x + 1, row.y, branch, theme::faint(), 2);
+                paint_command(buffer, ctx, row, index, on_cursor);
+            }
         }
     }
 }
 
 fn row_background(ctx: &Ctx<'_>, item: CommandTreeItem, on_cursor: bool, row: Rect) -> Color {
     let state = ctx.state;
+    // Moving to a category does not change which command Ctrl+R will run.
+    if item == CommandTreeItem::Command(state.selected_command_index()) {
+        return theme::SELECTION;
+    }
     if on_cursor {
-        return match state.focus {
-            FocusArea::CommandTree => theme::SELECTION,
-            FocusArea::Search => theme::SURFACE_RAISED,
-            FocusArea::Namesrv | FocusArea::Args | FocusArea::Result => theme::SURFACE,
-        };
+        return theme::SURFACE_RAISED;
     }
 
     // The row the cursor just left fades out instead of snapping back.
@@ -225,6 +236,9 @@ fn paint_category(buffer: &mut Buffer, ctx: &Ctx<'_>, row: Rect, category: Comma
     let count = ctx.category_sizes.get(&category).copied().unwrap_or(0).to_string();
     let count_width = display_width(&count) as u16;
     let count_x = row.right().saturating_sub(count_width + 1);
+    if on_cursor {
+        widgets::put(buffer, row.x, row.y, "→", theme::bold(theme::CYAN), 1);
+    }
     widgets::put(buffer, row.x + 1, row.y, marker, theme::muted(), 1);
     widgets::put(
         buffer,
@@ -234,7 +248,7 @@ fn paint_category(buffer: &mut Buffer, ctx: &Ctx<'_>, row: Rect, category: Comma
         name_style,
         count_x.saturating_sub(row.x + 4),
     );
-    widgets::put(buffer, count_x, row.y, &count, theme::faint(), count_width);
+    widgets::put(buffer, count_x, row.y, &count, theme::muted(), count_width);
 }
 
 fn paint_command(buffer: &mut Buffer, ctx: &Ctx<'_>, row: Rect, index: usize, on_cursor: bool) {
@@ -242,7 +256,14 @@ fn paint_command(buffer: &mut Buffer, ctx: &Ctx<'_>, row: Rect, index: usize, on
     let command = &state.commands()[index];
     let selected = index == state.selected_command_index();
     if selected {
-        widgets::put(buffer, row.x, row.y, theme::GLYPH_SELECTED, theme::accent(), 1);
+        widgets::put(
+            buffer,
+            row.x,
+            row.y,
+            theme::GLYPH_SELECTED,
+            theme::bold(theme::SELECTION_EDGE),
+            1,
+        );
     }
     widgets::put(
         buffer,
@@ -253,10 +274,8 @@ fn paint_command(buffer: &mut Buffer, ctx: &Ctx<'_>, row: Rect, index: usize, on
         1,
     );
 
-    let base = if on_cursor {
+    let base = if on_cursor || selected {
         theme::bright()
-    } else if selected {
-        theme::accent()
     } else {
         theme::text()
     };

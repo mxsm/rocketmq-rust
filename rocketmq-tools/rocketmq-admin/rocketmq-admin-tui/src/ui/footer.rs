@@ -22,6 +22,7 @@ use ratatui::Frame;
 use super::theme;
 use super::widgets;
 use super::Ctx;
+use crate::result_view::ChartData;
 use crate::state::AppState;
 use crate::state::ExecutionPhase;
 use crate::state::FocusArea;
@@ -30,7 +31,7 @@ use crate::text::display_width;
 
 type Hint = (&'static str, &'static str);
 
-pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect) {
+pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, chart_available: bool) {
     if area.is_empty() {
         return;
     }
@@ -48,7 +49,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect) {
     x = x.saturating_add(1);
 
     // Help is always reachable, so its hint is pinned to the right edge.
-    let pinned = Line::from(vec![widgets::keycap("F1"), Span::styled(" help ", theme::muted())]);
+    let pinned = Line::from(vec![widgets::keycap("F1"), Span::styled(" Help ", theme::text())]);
     let pinned_width = pinned.width() as u16;
     let limit = area.right().saturating_sub(pinned_width + 1);
     if limit > x {
@@ -56,16 +57,43 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect) {
     }
 
     // Hints are listed by importance; whatever does not fit is dropped from the end.
-    for (key, action) in hints(state) {
-        let width = (display_width(key) + display_width(action) + 5) as u16;
+    let mut keys = hints(state);
+    if chart_available && state.focus == FocusArea::Result && state.overlay() == Overlay::None {
+        if state.lag_history().is_some() {
+            if state.trend.table_only {
+                keys.insert(1, ("v", "trends"));
+            } else {
+                keys.clear();
+                if state.execution.phase() == ExecutionPhase::Running {
+                    keys.push(("Esc", "cancel run"));
+                } else {
+                    keys.push(("v", "events"));
+                }
+                keys.extend([
+                    ("↑↓", "row"),
+                    ("Enter", "details"),
+                    ("z", if state.result_zoom { "restore" } else { "zoom" }),
+                ]);
+            }
+        } else if let Some(snapshot) = state.result().and_then(|result| result.chart()) {
+            let label = match snapshot.data {
+                ChartData::Queues(_) => "queue lag",
+                ChartData::Brokers(_) => "broker map",
+            };
+            keys.insert(1, ("v", if snapshot.table_only { label } else { "table" }));
+        }
+    }
+    for (key, action) in keys {
+        let gap = if area.width >= super::SPLIT_MIN_WIDTH { 2 } else { 1 };
+        let width = (display_width(key) + display_width(action) + 3) as u16;
         if x.saturating_add(width) > limit {
             break;
         }
         let hint = Line::from(vec![
             widgets::keycap(key),
-            Span::styled(format!(" {action}"), theme::muted()),
+            Span::styled(format!(" {action}"), theme::text()),
         ]);
-        x = widgets::put_line(buffer, x, area.y, &hint, width).saturating_add(2);
+        x = widgets::put_line(buffer, x, area.y, &hint, width).saturating_add(gap);
     }
 }
 
@@ -113,6 +141,7 @@ pub(super) fn hints(state: &AppState) -> Vec<Hint> {
             ("←→", "columns"),
             ("Enter", "details"),
             ("z", "zoom"),
+            ("/", "search"),
             ("Esc", "back"),
         ],
         FocusArea::Result => &[
@@ -120,6 +149,7 @@ pub(super) fn hints(state: &AppState) -> Vec<Hint> {
             ("←→", "pan"),
             ("w", "wrap"),
             ("z", "zoom"),
+            ("/", "search"),
             ("Esc", "back"),
         ],
     };

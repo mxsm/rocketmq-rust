@@ -52,6 +52,7 @@ REQUIRED_ACTIVE_FIELDS = (
     "status",
     "status_reason",
 )
+COPY_READ_ERRORS = {"auth.copyUser": "timeout", "auth.copyAcl": "permission"}
 GOLDEN_EXIT_CODES = {
     "invalid-input": 64,
     "not-found": 66,
@@ -230,6 +231,8 @@ def validate_matrix(
 
         cli_id = operation.get("cli_command_id")
         if isinstance(cli_id, str) and cli_id:
+            if cli_id in COPY_READ_ERRORS and operation.get("expected_side_effects", {}).get("class") != "remote-state-mutation":
+                _finding(findings, "copy-side-effect-invalid", f"{path}.expected_side_effects", cli_id)
             if cli_id in cli_ids:
                 _finding(findings, "cli-command-duplicate", f"{path}.cli_command_id", cli_id)
             cli_ids.add(cli_id)
@@ -312,7 +315,10 @@ def validate_goldens(goldens: dict[str, Any], matrix: dict[str, Any]) -> list[Gu
             )
 
         scenarios = golden.get("scenarios")
-        expected_cases = {"success", "error", "empty", "partial-failure"} if effect == "read-only-query" else {"success", "error"}
+        command = operation.get("cli_command_id")
+        is_copy = command in COPY_READ_ERRORS
+        has_batch_cases = effect == "read-only-query" or is_copy
+        expected_cases = {"success", "error", "empty", "partial-failure"} if has_batch_cases else {"success", "error"}
         if not isinstance(scenarios, list) or len(scenarios) != len(expected_cases) or any(not isinstance(item, dict) for item in scenarios):
             _finding(findings, "golden-scenarios-invalid", f"{path}.scenarios", repr(scenarios))
             continue
@@ -345,9 +351,11 @@ def validate_goldens(goldens: dict[str, Any], matrix: dict[str, Any]) -> list[Gu
                     "idempotent": idempotent,
                     "partial_failure": False,
                     "retry_boundary": "none",
-                    "result_shape": "ordered-nonempty" if effect == "read-only-query" else "not-applicable",
+                    "result_shape": "copied-items" if is_copy else (
+                        "ordered-nonempty" if effect == "read-only-query" else "not-applicable"
+                    ),
                 }
-            elif case == "empty" and effect == "read-only-query":
+            elif case == "empty" and has_batch_cases:
                 before = GOLDEN_SUCCESS_STATES[effect][0]
                 expected = {
                     "outcome": "success",
@@ -361,7 +369,7 @@ def validate_goldens(goldens: dict[str, Any], matrix: dict[str, Any]) -> list[Gu
                     "retry_boundary": "none",
                     "result_shape": "empty",
                 }
-            elif case == "partial-failure" and effect == "read-only-query":
+            elif case == "partial-failure" and has_batch_cases:
                 error_kind = "partial-failure"
                 error_kinds.add(error_kind)
                 before = GOLDEN_SUCCESS_STATES[effect][0]
@@ -371,14 +379,14 @@ def validate_goldens(goldens: dict[str, Any], matrix: dict[str, Any]) -> list[Gu
                     "expected_error_code": GOLDEN_ERROR_CODES[error_kind],
                     "expected_exit_code": GOLDEN_EXIT_CODES[error_kind],
                     "state_before": before,
-                    "state_after": before,
+                    "state_after": "partially-applied" if is_copy else before,
                     "idempotent": False,
                     "partial_failure": True,
                     "retry_boundary": "none",
-                    "result_shape": "ordered-partial",
+                    "result_shape": "partial-write-report" if is_copy else "ordered-partial",
                 }
             elif case == "error":
-                error_kind = scenario.get("error_kind")
+                error_kind = COPY_READ_ERRORS[command] if is_copy else scenario.get("error_kind")
                 if error_kind not in GOLDEN_EXIT_CODES:
                     _finding(findings, "golden-error-kind-invalid", f"{scenario_path}.error_kind", repr(error_kind))
                     continue
@@ -394,7 +402,7 @@ def validate_goldens(goldens: dict[str, Any], matrix: dict[str, Any]) -> list[Gu
                     "state_after": "partially-applied" if partial_failure else before,
                     "idempotent": False,
                     "partial_failure": partial_failure,
-                    "retry_boundary": "bounded" if error_kind == "timeout" else "none",
+                    "retry_boundary": "bounded" if error_kind == "timeout" and not is_copy else "none",
                     "result_shape": "not-applicable",
                 }
             else:

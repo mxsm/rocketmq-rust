@@ -5006,13 +5006,8 @@
         "enforcement": "Remoting ACL or target-service authorization",
         "permission": "command-specific resource permission"
       },
-      "side_effect_class": "read-only-query",
-      "read_contract": {
-        "ordering": "stable",
-        "pagination": "not-applicable",
-        "empty_result": "typed-empty",
-        "partial_target_failure": "preserve-successes-and-warnings-when-multi-target"
-      },
+      "side_effect_class": "remote-state-mutation",
+      "read_contract": null,
       "scenarios": [
         {
           "scenario_id": "G05-CopyUsersSubCommand-success",
@@ -5022,19 +5017,19 @@
           "expected_error_code": null,
           "expected_exit_code": 0,
           "state_before": "baseline",
-          "state_after": "baseline",
+          "state_after": "desired",
           "idempotent": true,
           "partial_failure": false,
           "retry_boundary": "none",
-          "result_shape": "ordered-nonempty"
+          "result_shape": "copied-items"
         },
         {
-          "scenario_id": "G05-CopyUsersSubCommand-invalid-input",
+          "scenario_id": "G05-CopyUsersSubCommand-timeout",
           "case": "error",
           "outcome": "error",
-          "error_kind": "invalid-input",
-          "expected_error_code": "core.argument.invalid",
-          "expected_exit_code": 64,
+          "error_kind": "timeout",
+          "expected_error_code": "core.operation.timed_out",
+          "expected_exit_code": 75,
           "state_before": "baseline",
           "state_after": "baseline",
           "idempotent": false,
@@ -5064,11 +5059,11 @@
           "expected_error_code": "broker.operation.failed",
           "expected_exit_code": 70,
           "state_before": "baseline",
-          "state_after": "baseline",
+          "state_after": "partially-applied",
           "idempotent": false,
           "partial_failure": true,
           "retry_boundary": "none",
-          "result_shape": "ordered-partial"
+          "result_shape": "partial-write-report"
         }
       ]
     },
@@ -5399,13 +5394,8 @@
         "enforcement": "Remoting ACL or target-service authorization",
         "permission": "command-specific resource permission"
       },
-      "side_effect_class": "read-only-query",
-      "read_contract": {
-        "ordering": "stable",
-        "pagination": "not-applicable",
-        "empty_result": "typed-empty",
-        "partial_target_failure": "preserve-successes-and-warnings-when-multi-target"
-      },
+      "side_effect_class": "remote-state-mutation",
+      "read_contract": null,
       "scenarios": [
         {
           "scenario_id": "G05-CopyAclsSubCommand-success",
@@ -5415,11 +5405,11 @@
           "expected_error_code": null,
           "expected_exit_code": 0,
           "state_before": "baseline",
-          "state_after": "baseline",
+          "state_after": "desired",
           "idempotent": true,
           "partial_failure": false,
           "retry_boundary": "none",
-          "result_shape": "ordered-nonempty"
+          "result_shape": "copied-items"
         },
         {
           "scenario_id": "G05-CopyAclsSubCommand-permission",
@@ -5457,11 +5447,11 @@
           "expected_error_code": "broker.operation.failed",
           "expected_exit_code": 70,
           "state_before": "baseline",
-          "state_after": "baseline",
+          "state_after": "partially-applied",
           "idempotent": false,
           "partial_failure": true,
           "retry_boundary": "none",
-          "result_shape": "ordered-partial"
+          "result_shape": "partial-write-report"
         }
       ]
     },

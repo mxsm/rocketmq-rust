@@ -114,6 +114,15 @@ class Java55InventoryTests(unittest.TestCase):
 
         walk(self.inventory)
 
+    def test_auth_copies_are_remote_mutations_in_the_generated_matrix(self) -> None:
+        generator = load_generator()
+        matrix = json.loads((ROOT / "scripts" / "admin-operation-matrix.json").read_text(encoding="utf-8"))
+        for command in ("copyUser", "copyAcl"):
+            effect = generator._admin_side_effect(command)
+            self.assertEqual("remote-state-mutation", effect["class"])
+            operation = next(item for item in matrix["operations"] if item["java_command"] == command)
+            self.assertEqual(effect, operation["expected_side_effects"])
+
     def test_generator_validation_accepts_the_checked_fixture(self) -> None:
         generator = load_generator()
         self.assertEqual([], generator.validate_inventory(self.inventory))

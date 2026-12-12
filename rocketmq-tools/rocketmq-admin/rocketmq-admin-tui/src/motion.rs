@@ -19,9 +19,21 @@
 //! determined by the application state and rendering stays reproducible in tests.
 
 use std::f32::consts::TAU;
+use std::time::Duration;
 
 /// Frames rendered per second. One animation tick elapses per frame.
 pub(crate) const FRAMES_PER_SECOND: u64 = 30;
+
+/// With motion off only the elapsed label changes. It shows milliseconds
+/// initially, tenths after one second and whole seconds after one minute.
+pub(crate) fn clock_due(tick: u64, elapsed: Duration) -> bool {
+    let ticks = match elapsed.as_secs() {
+        0 => 2,
+        1..60 => FRAMES_PER_SECOND / 10,
+        _ => FRAMES_PER_SECOND,
+    };
+    tick.is_multiple_of(ticks)
+}
 
 /// A value paired with the tick of its most recent change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +105,16 @@ pub(crate) fn wave(now: u64, period: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_frames_follow_elapsed_label_precision() {
+        for (seconds, expected) in [(0, 15), (1, 10), (59, 10), (60, 1), (3600, 1)] {
+            let frames = (1..=FRAMES_PER_SECOND)
+                .filter(|&tick| clock_due(tick, Duration::from_secs(seconds)))
+                .count();
+            assert_eq!(frames, expected);
+        }
+    }
 
     #[test]
     fn tracked_value_records_the_previous_value_and_change_tick() {

@@ -45,6 +45,7 @@ use std::path::PathBuf;
 
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::errors;
+use crate::client_adapter::services::preview::{self, BrokerReads};
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
@@ -1149,24 +1150,34 @@ impl ExportService {
             .build_and_start()
             .await
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::export_pop_records_with_admin(&admin, &request).await;
+        let result = Self::export_pop_records_with_admin(&*admin, &request, |addr, timeout| {
+            admin.export_pop_records(addr, timeout)
+        })
+        .await;
         admin.shutdown().await;
         result
     }
 
-    pub(crate) async fn export_pop_records_with_admin(
-        admin: &DefaultMQAdminExt,
+    pub(super) async fn export_pop_records_with_admin<F>(
+        admin: &impl BrokerReads,
         request: &ExportPopRecordRequest,
-    ) -> CanonicalResult<ExportPopRecordResult> {
+        export: impl Fn(CheetahString, u64) -> F,
+    ) -> CanonicalResult<ExportPopRecordResult>
+    where
+        F: std::future::Future<Output = rocketmq_client_rust::ClientResult<()>>,
+    {
         let targets = match request.target() {
             ExportPopRecordTarget::Broker(broker_addr) => {
-                vec![Self::resolve_export_pop_record_broker_target(admin, broker_addr).await]
+                vec![Self::resolve_export_pop_record_broker_target(admin, broker_addr, request).await?]
             }
             ExportPopRecordTarget::Cluster(cluster_name) => {
                 let cluster_info = admin
-                    .examine_broker_cluster_info()
+                    .cluster_info()
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+                if request.dry_run() {
+                    preview::validate_cluster(&cluster_info, Some(cluster_name))?;
+                }
                 resolve_export_pop_record_targets_from_cluster_info(&cluster_info, cluster_name.as_str())
             }
         };
@@ -1176,12 +1187,11 @@ impl ExportService {
             let (exported, error) = if request.dry_run() {
                 (false, None)
             } else {
-                match admin
-                    .export_pop_records(
-                        CheetahString::from(target.broker_addr.as_str()),
-                        request.timeout_millis(),
-                    )
-                    .await
+                match export(
+                    CheetahString::from(target.broker_addr.as_str()),
+                    request.timeout_millis(),
+                )
+                .await
                 {
                     Ok(()) => (true, None),
                     Err(error) => (
@@ -1252,24 +1262,30 @@ impl ExportService {
     }
 
     async fn resolve_export_pop_record_broker_target(
-        admin: &DefaultMQAdminExt,
+        admin: &impl BrokerReads,
         broker_addr: &CheetahString,
-    ) -> ExportPopRecordBrokerTarget {
-        let broker_name = admin
-            .get_broker_config(broker_addr.clone())
-            .await
-            .ok()
-            .and_then(|properties| {
-                properties
-                    .get(&CheetahString::from_static_str("brokerName"))
-                    .map(ToString::to_string)
-            })
-            .unwrap_or_default();
+        request: &ExportPopRecordRequest,
+    ) -> CanonicalResult<ExportPopRecordBrokerTarget> {
+        let config = admin.broker_config(broker_addr.clone()).await;
+        // Live export historically uses the address even if the display name is unavailable.
+        let broker_name = if request.dry_run() {
+            let config = config.map_err(crate::IntoCanonicalError::into_canonical_error)?;
+            config
+                .get("brokerName")
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| errors::broker_metadata_unavailable("missing brokerName"))?
+                .to_string()
+        } else {
+            config
+                .ok()
+                .and_then(|properties| properties.get("brokerName").map(ToString::to_string))
+                .unwrap_or_default()
+        };
 
-        ExportPopRecordBrokerTarget {
+        Ok(ExportPopRecordBrokerTarget {
             broker_name,
             broker_addr: broker_addr.to_string(),
-        }
+        })
     }
 
     async fn resolve_export_rocksdb_rpc_broker_target(

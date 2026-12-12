@@ -99,16 +99,21 @@ impl ExportMetadataInRocksDBSubCommand {
         }
         Ok(())
     }
+
+    pub(in crate::commands) fn run_local(&self) -> CanonicalResult<()> {
+        let result = ExportService::export_metadata_in_rocksdb_by_request(&self.request())?;
+        Self::print_result(&result)
+    }
 }
 
 impl CommandExecute for ExportMetadataInRocksDBSubCommand {
     async fn execute(
         &self,
         _credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
-        _client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
+        client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        let result = ExportService::export_metadata_in_rocksdb_by_request(&self.request())?;
-        Self::print_result(&result)
+        let command = self.clone();
+        crate::commands::run_blocking(&client_runtime, Box::new(move || command.run_local())).await
     }
 }
 

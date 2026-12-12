@@ -468,7 +468,8 @@ type ChannelMessage = (
 /// ## Threading Model
 ///
 /// - **Send Task**: Dedicated task (`handle_send`) pulls from queue and writes to connection
-/// - **Response Tracking**: Shared map accessed by send task (insert) and receive task (remove)
+/// - **Response tracking** starts when `send_wait_response` registers the
+///   pending request before writing directly or enqueueing the command.
 ///
 /// ## Lifecycle
 ///
@@ -501,9 +502,10 @@ pub struct ChannelInner {
     /// - **Key**: Request opaque ID (unique per request)
     /// - **Value**: owned pending completion and its resource reservation
     ///
-    /// Shared between:
-    /// - Send task: Inserts entries when request is sent
-    /// - Receive task: Removes and completes entries when response arrives
+    /// The caller registers a pending request for the connection owner and
+    /// opaque ID before sending. For queued writes, `handle_send` receives
+    /// the reservation and can complete it on a send error. The response
+    /// path uses the owner and opaque ID to complete a matching request.
     pub(crate) response_table: PendingRequestTable,
 
     /// Correlation generation owned by this physical connection.

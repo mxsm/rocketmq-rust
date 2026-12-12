@@ -20,6 +20,7 @@
 //! only run for the few frames of a transition.
 
 use ratatui::buffer::Buffer;
+use ratatui::buffer::Cell;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -44,19 +45,29 @@ pub(super) fn dim(buffer: &mut Buffer, area: Rect, amount: f32) {
 
 fn recolor(buffer: &mut Buffer, area: Rect, mut map: impl FnMut(Color) -> Color) {
     let area = area.intersection(buffer.area);
-    for position in area.positions() {
-        if let Some(cell) = buffer.cell_mut(position) {
+    for y in area.y..area.bottom() {
+        for cell in row_mut(buffer, area.x, y, area.width) {
             cell.fg = map(cell.fg);
             cell.bg = map(cell.bg);
         }
     }
 }
 
+/// Clip and locate a horizontal run once, including buffers with a nonzero origin.
+pub(super) fn row_mut(buffer: &mut Buffer, x: u16, y: u16, width: u16) -> &mut [Cell] {
+    if !buffer.area.contains(Position::new(x, y)) {
+        return &mut [];
+    }
+    let start = buffer.index_of(x, y);
+    let len = usize::from(width.min(buffer.area.right() - x));
+    &mut buffer.content[start..start + len]
+}
+
 /// Paints the background of one row segment, keeping the symbols and foreground.
 pub(super) fn fill(buffer: &mut Buffer, area: Rect, background: Color) {
     let area = area.intersection(buffer.area);
-    for position in area.positions() {
-        if let Some(cell) = buffer.cell_mut(position) {
+    for y in area.y..area.bottom() {
+        for cell in row_mut(buffer, area.x, y, area.width) {
             cell.bg = background;
         }
     }
@@ -182,6 +193,19 @@ mod tests {
         dim(&mut buffer, Rect::new(2, 0, 2, 2), 1.0);
         assert_eq!(buffer[(3, 1)].fg, theme::BACKGROUND);
         assert_eq!(buffer[(0, 1)].fg, theme::BRIGHT);
+    }
+
+    #[test]
+    fn effects_clip_rows_to_a_nonzero_buffer_origin() {
+        let area = Rect::new(8, 4, 5, 2);
+        let mut buffer = Buffer::empty(area);
+        fill(&mut buffer, Rect::new(5, 3, 5, 2), theme::SURFACE);
+        fill(&mut buffer, Rect::new(12, 5, 5, 2), theme::CYAN);
+        assert_eq!(buffer[(8, 4)].bg, theme::SURFACE);
+        assert_eq!(buffer[(10, 4)].bg, Color::Reset);
+        assert_eq!(buffer[(8, 5)].bg, Color::Reset);
+        assert_eq!(buffer[(12, 5)].bg, theme::CYAN);
+        assert!(row_mut(&mut buffer, 7, 4, 6).is_empty());
     }
 
     #[test]

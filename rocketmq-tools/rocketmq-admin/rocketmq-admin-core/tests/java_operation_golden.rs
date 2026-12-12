@@ -184,7 +184,11 @@ fn active_operations_have_complete_success_and_error_contracts() {
         } else {
             assert!(operation.read_contract.is_none());
         }
-        let expected_cases = if operation.side_effect_class == "read-only-query" {
+        let is_copy = matches!(operation.cli_command_id.as_str(), "auth.copyUser" | "auth.copyAcl");
+        if is_copy {
+            assert_eq!(operation.side_effect_class, "remote-state-mutation");
+        }
+        let expected_cases = if operation.side_effect_class == "read-only-query" || is_copy {
             BTreeSet::from(["empty", "error", "partial-failure", "success"])
         } else {
             BTreeSet::from(["error", "success"])
@@ -213,9 +217,18 @@ fn active_operations_have_complete_success_and_error_contracts() {
             assert!(matches!(scenario.retry_boundary.as_str(), "none" | "bounded"));
             assert_eq!(
                 scenario.retry_boundary == "bounded",
-                scenario.error_kind.as_deref() == Some("timeout")
+                scenario.error_kind.as_deref() == Some("timeout") && !is_copy
             );
             match scenario.case.as_str() {
+                "success" if is_copy => {
+                    assert_eq!(scenario.result_shape, "copied-items");
+                    assert_eq!(scenario.state_after, "desired");
+                }
+                "partial-failure" if is_copy => {
+                    assert_eq!(scenario.result_shape, "partial-write-report");
+                    assert_eq!(scenario.state_after, "partially-applied");
+                    assert!(scenario.partial_failure);
+                }
                 "success" if operation.side_effect_class == "read-only-query" => {
                     assert_eq!(scenario.result_shape, "ordered-nonempty");
                 }
@@ -242,6 +255,10 @@ fn fake_backend_preserves_state_idempotency_and_partial_failure_contracts() {
             let result = backend.execute(&operation, scenario);
             let first = backend.state(&operation.operation_id);
 
+            if matches!(operation.cli_command_id.as_str(), "auth.copyUser" | "auth.copyAcl") {
+                let expected_writes = u64::from(matches!(scenario.case.as_str(), "success" | "partial-failure"));
+                assert_eq!(first.1, expected_writes, "{}", scenario.scenario_id);
+            }
             if scenario.outcome == "success" {
                 assert!(result.is_ok(), "{} should succeed", scenario.scenario_id);
                 assert_eq!(first.0, scenario.state_after);

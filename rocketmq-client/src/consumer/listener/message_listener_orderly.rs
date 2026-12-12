@@ -91,12 +91,16 @@ pub trait MessageListenerOrderly: Send + Sync {
     ///
     /// # Returns
     ///
-    /// * `Ok(ConsumeOrderlyStatus::Success)` - Messages processed successfully, commit offset
-    /// * `Ok(ConsumeOrderlyStatus::SuspendCurrentQueueAMoment)` - Suspend consumption temporarily,
-    ///   retry later
-    /// * `Ok(ConsumeOrderlyStatus::Rollback)` - Rollback transaction
-    /// * `Ok(ConsumeOrderlyStatus::Commit)` - Commit transaction explicitly
-    /// * `Err(error)` - Processing failed with an error
+    /// For normal orderly consumption, `Ok(status)` controls the current batch.
+    ///
+    /// * With auto-commit enabled (the default), `Success` commits the batch.
+    ///   Explicit `Commit` and `Rollback` both log a warning and also commit it.
+    /// * With auto-commit disabled, `Success` continues without committing.
+    ///   `Commit` commits the batch. `Rollback` restores the messages to the
+    ///   process queue and schedules another consume attempt.
+    /// * `SuspendCurrentQueueAMoment` requests a pause and a retry, subject
+    ///   to the retry policy.
+    /// * `Err(error)` reports a listener failure.
     ///
     /// # Notes
     ///

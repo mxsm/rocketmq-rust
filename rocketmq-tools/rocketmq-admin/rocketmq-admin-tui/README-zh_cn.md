@@ -24,7 +24,9 @@ TUI 负责交互、状态、布局和渲染。核心管理请求、校验、RPC 
 
 ## 预览
 
-![rocketmq-admin-tui preview](../../../resources/rocketmq-admin-tui.png)
+![160×48 终端中的队列积压视图，选中的 broker-b 2 号队列积压 127 条消息](../../../resources/rocketmq-admin-tui.png)
+
+[复现三种结果视图，对照窄屏下的原始表格](#结果视图)。
 
 ## 核心能力
 
@@ -54,25 +56,103 @@ cargo run -p rocketmq-admin-tui
 
 TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命令前，可在 NameServer 焦点区域设置地址。
 
-常用按键（单字母按键只在文本框之外生效，在文本框内它们会被当作输入）：
+单字母快捷键在 **Commands** 和 **Result** 中生效，在文本框中按字母键会输入对应字符。
 
 | 按键 | 行为 |
 |---|---|
 | `Tab` / `Shift+Tab` | 在 NameServer、Search、Commands、Parameters、Result 之间移动焦点。 |
 | `/` 或 `Ctrl+F` | 搜索命令。`Ctrl+F` 在文本框内输入时同样可用。 |
 | `n` / `p` / `r` | 跳到 NameServer 输入框、参数表单或结果。 |
-| 方向键或 `j` / `k` | 移动命令、字段或结果行。`PgUp`、`PgDn`、`Home`、`End` 移动得更远。 |
+| `↑` / `↓` | 在命令、字段或结果行之间移动。在 **Commands** 和 **Result** 中也可用 `k` / `j` 上下移动。 |
+| `PgUp` / `PgDn` / `Home` / `End` | 在命令或结果中翻页，或跳到首行、末行。 |
 | `Left` / `Right` | 折叠命令组、切换选项或横向滚动结果列。 |
 | `Space` | 切换 boolean 或 enum 参数。 |
 | `Enter` | 打开命令、在表单中执行、确认，或完整查看一行结果。 |
-| `Ctrl+R` 或 `F5` | 在任意位置执行当前命令。 |
-| `Esc` | 取消运行中的命令，否则返回上一层。在命令列表中再按一次退出。 |
-| `Ctrl+C` | 取消运行中的命令；没有命令在运行时退出。 |
-| `Ctrl+L` | 清空当前结果。 |
-| `z` / `w` | 放大结果面板；切换长行的折行。 |
+| `Ctrl+R` 或 `F5` | 在任意面板执行当前命令。 |
+| `Esc` | 优先关闭弹层。无弹层时取消运行中的命令或返回上一层。在未筛选的命令列表中连按两次退出。 |
+| `Ctrl+C` | 优先关闭弹层。无弹层时取消运行中的命令，空闲时退出。 |
+| `Ctrl+L` | 清空当前显示。运行中的监控会继续采集，直到完成或取消。 |
+| `v` | 命令执行成功且空间足够时，在 **Result** 中切换支持的图表与原表。 |
+| `z` / `w` | 按 `z` 放大或还原 **Result**，按 `w` 切换长行折行。 |
 | `F1` 或 `?` | 打开或关闭帮助。 |
 | `F2` / `F3` | 开关鼠标捕获或动效。 |
 | `q` 或 `Ctrl+Q` | 退出。 |
+
+## 结果视图
+
+截图来自一个包含 1 个 NameServer、3 个 Broker 的测试集群。实测环境为 Windows ConPTY 和 xterm.js，
+使用 Consolas 18 px、真彩色和字符图标（`ROCKETMQ_TUI_GRAPHICS=text`），已按 `F3` 关闭动效。
+复现时请使用自己的 NameServer 地址，并将 `order-service` 换成已有消费位点的消费组。
+
+1. 在 **NameServer** 中输入地址并按 `Enter`。按 `Ctrl+F` 搜索下表中的命令 ID，再按 `Enter` 回到 **Commands**。
+2. 选中命令，按 `Enter` 打开 **Parameters**。用 `↑` 和 `↓` 切换字段，按 `Space` 切换开关。表中未列出的字段保留默认值。
+3. 按 `Ctrl+R` 或 `F5` 执行，从表单按 `Tab` 聚焦 **Result**。用 `↑`、`↓` 或鼠标点击选行，按 `Enter` 查看详情。
+
+| 命令 | 截图参数 | 160×48 | 80×24 |
+|---|---|---|---|
+| `consumer.progress` | **Consumer Group** 填 `order-service`，**Show Client IP** 设为 `false`，**Topic** 和 **Cluster** 留空 | [队列柱图](../../../resources/rocketmq-admin-tui.png) | [队列表格](../../../resources/admin-tui/queue-narrow.png) |
+| `cluster.list` | **More Stats** 设为 `false`，**Cluster** 留空 | [Broker 归属图](../../../resources/admin-tui/broker-wide.png) | [实例表格](../../../resources/admin-tui/broker-narrow.png) |
+| `consumer.start_monitoring` | **Rounds** 设为 `3`，**Round Interval** 设为 `970` 毫秒，**Max Events** 设为 `128`，**Undone Msgs** 和 **Running Info** 均为 `true` | [积压趋势](../../../resources/admin-tui/trends-wide.png) | [事件表格](../../../resources/admin-tui/trends-narrow.png) |
+
+### 队列积压
+
+指定消费组且查询返回队列明细时，柱图按 Broker 展示选中行所属 Topic 的队列。点击柱子可选中对应的原始行。
+柱高取 `max(Diff, 0)`，峰值标记只比较当前可见的队列。原表保留带符号的 **Diff**、**Inflight** 和两个位点。
+示例的 24 行中有 18 行属于 `OrderCreated`，其中 `broker-b` 的 `Q02` 积压 `128 − 1 = 127` 条消息。
+清空 **Consumer Group** 后重新执行，即可查看所有消费组的汇总表。
+
+### Broker 归属图
+
+关闭 **More Stats** 且查询返回实例时，图中按集群、Broker 和实例 ID 展示归属关系。
+点击实例 ID 或 TPS 方格条即可选中对应的地址。收发两列共用本次查询的最大速率作为满格值。
+全空表示速率为零，`—` 表示缺测。按 `Enter` 查看全部八个字段，包括 TPS 的完整附注。
+连线只表示归属关系。运行信息缺失也可能导致 `Active=false` 或 TPS 为零，
+仅凭这些值无法判断 Broker 健康状况或主从同步状态。打开 **More Stats** 后重新执行，即可查看每日汇总表。
+
+### 实时消费积压
+
+监控通过 `%RETRY%` 主题发现消费组。启用 **Undone Msgs** 且快照包含积压样本时，空间足够的结果区会显示趋势图。
+运行中，监控任务在每轮结束或达到事件上限时发布快照。
+
+选中消费组和 Topic 所在行即可查看历史数据。**Rounds** 默认为 `1`，单个样本只画一个点。
+横轴按轮次排列，**Round Interval** 是两轮之间的等待时间，默认为 `60000` 毫秒。
+缺测处断开，只有相邻两轮都有实测值时才计算变化量。`—` 表示缺测，`0` 表示实测值为零。
+
+打开 **Running Info** 可查看客户端数和订阅一致性。截图中 `order-service` 没有在线客户端，
+运行信息查询返回 `error`，但三轮都测得 `OrderCreated` 积压 963 条消息。
+执行完成后按 `v` 切换到事件表，选中错误行后按 `Enter` 查看详情。事件表和趋势图各自保留光标。
+
+以下三种限制相互独立。
+
+- **Max Events** 默认保留 `128` 个事件，所有轮次共享，轮次起止和错误也计入总数。达到上限后，
+  Core 仍可继续执行，但不再发送新事件。运行中只显示已确认结束的轮数。最终结果显示实际完成轮数，
+  只有确实省略了事件才会标注 `truncated`。可提高上限或减少 **Rounds** 后重新执行。
+- **趋势历史**按首次出现顺序保留前 64 个消费组与 Topic 组合的最近 60 轮数据，峰值也在此窗口内计算。
+  事件表仍包含 Core 保留的全部事件。每次执行都会重新开始记录。
+- **文字进度**使用容量为 128 的界面队列。队列满时可能跳过中间提示，最新快照和最终事件表各自单独传递。
+  运行中按 `Ctrl+L` 清屏后，下一份快照会恢复显示。
+
+### 原表回退清单
+
+1. 图形难以辨认时，在命令成功后聚焦 **Result**，按 `v` 返回原表，再按一次恢复图形。`v` 和 `z` 都不会重新查询。
+2. 如果没有 `v` 提示，先检查表单和查询结果。未收到积压样本时（包括关闭 **Undone Msgs** 的情况），
+   监控会先显示文字进度，完成后显示事件表。
+3. 检查终端尺寸。低于 48 列或 12 行时，界面会提示调整大小。48–95 列时一次只显示一个面板。
+   图形需要双栏布局（至少 96 列）或放大后的 **Result**，结果区连同边框至少为 74×16。
+   在 80×24 终端中先按 `z` 放大结果区，再按 `v` 对照图表与原表。再按一次 `z` 还原布局。空间仍不足时请扩大终端窗口。
+
+### Broker 图标
+
+两种颜色的服务器图标已内嵌。可在启动前设置以下环境变量。
+
+| 环境变量 | 作用 |
+|---|---|
+| `ROCKETMQ_TUI_GRAPHICS` | 默认值 `auto` 根据 Windows Terminal 的环境标记或明确指示 Sixel 的 `TERM` 值选择图标。在兼容的终端中可用 `sixel` 请求显示图片，或用 `text` 使用字符图标。 |
+| `ROCKETMQ_TUI_CELL_PIXELS` | 可选，按宽×高指定终端单元格的像素尺寸，例如 `10x20`。仅在图标与字符网格错位时设置。 |
+
+直接使用 Windows Terminal 时，如果设置了 `WT_SESSION` 和 `WT_PROFILE_ID`，且环境未指示旧版本，
+自动模式会尝试显示图片。使用 1.22 之前的版本或看不到图标时，请改用 `text`。
+其他平台需能测出单元格尺寸，或手动指定像素尺寸。`NO_COLOR` 非空时不显示图片。
 
 ## 命令覆盖
 
@@ -100,7 +180,9 @@ TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命�
 
 ## 运行模型
 
-`RocketmqTuiApp` 在主线程上持有事件循环。它每秒 tick 30 次，读取 crossterm 事件，应用内部 action，并绘制当前 `AppState`。只有到期的帧才会被绘制：过渡动画期间每个 tick 都绘制；只有环境动效或运行中的命令时隔一个 tick 绘制一次；空闲的界面完全不绘制，因此不会向终端写入任何内容。
+`RocketmqTuiApp` 在主线程上持有事件循环。它每秒 tick 30 次，读取 crossterm 事件，应用内部 action，并绘制当前 `AppState`。
+开启动效时，过渡动画可以在每个 tick 绘制，环境动效每两个 tick 绘制一次。按 `F3` 会立即结束过渡动画并停止指示符旋转。
+命令进度、耗时和选中项仍会更新。没有命令运行且界面稳定后，事件循环停止绘制，不再向终端写入内容。
 
 命令执行与 UI 处理解耦：
 
@@ -112,6 +194,10 @@ TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命�
 6. core service 执行管理操作。
 7. `CommandResultViewModel` 将结构化结果转换成适合 TUI 渲染的 table、JSON、text、key/value 或 summary。
 8. 已取消任务的迟到结果会通过 execution ID 被忽略。
+
+[实时消费积压](#实时消费积压)的命令任务先聚合结构化事件，再将进度文字放入队列。
+运行中只有收到 `EndRound` 才会确认该轮完成。执行成功后，TUI 用保留的事件重建趋势图。
+取消时会丢弃临时历史数据。消息拉取继续使用文字进度。
 
 运行时线程以 16 MiB 的栈创建。命令所等待的 admin、client、transport 调用链在未优化的 Windows 构建中大约需要 1.3 MiB 的栈，超过该平台主线程 1 MiB 的栈。让命令不在主线程上运行，它们的栈预算才是运行时的配置项，而不是平台的默认值。
 
@@ -177,6 +263,19 @@ cargo test -p rocketmq-admin-tui
 cargo fmt -p rocketmq-admin-tui -- --check
 cargo clippy -p rocketmq-admin-tui --no-deps -- -D warnings
 ```
+
+在机器空闲时运行以下测试可测量绘制开销。测试使用 160×48 的内存终端和 48 行、10,000 行两组模拟数据，无需集群。
+计时不包含真实终端的输入输出。对比时请在同一台机器上使用相同的构建配置，多次运行后比较结果。
+
+```bash
+cargo test -p rocketmq-admin-tui --bin rocketmq-admin-tui measure_pulse_rendering -- --ignored --nocapture --test-threads=1
+```
+
+### 维护者回退清单
+
+1. 单个图表出现回归时，先撤回对应命令的图形渲染，保留原表转换和命令执行流程。
+2. 如果监控影响取消或退出，先关闭趋势视图，再移除快照读取和聚合，恢复文字进度和最终事件表。
+3. 按依赖逆序撤回共享改动。重新运行上面的包级测试，覆盖命令生命周期和 `no_cli_dependency` 边界测试。无需迁移存储数据。
 
 ## 相关 Crates
 

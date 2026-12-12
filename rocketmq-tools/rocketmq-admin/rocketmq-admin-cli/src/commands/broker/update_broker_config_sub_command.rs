@@ -74,7 +74,7 @@ pub struct UpdateBrokerConfigSubCommand {
         long = "dryRun",
         visible_alias = "dry-run",
         action = ArgAction::SetTrue,
-        help = "Preview validated changes without applying updates"
+        help = "Read broker configurations and show changed keys with values redacted. Never apply updates"
     )]
     dry_run: bool,
 
@@ -86,11 +86,11 @@ pub struct UpdateBrokerConfigSubCommand {
     no_rollback: bool,
 
     #[arg(
-    short = 'y',
-    long = "yes",
-    action = ArgAction::SetTrue,
-    help = "Skip confirmation prompt and apply changes immediately"
-)]
+        short = 'y',
+        long = "yes",
+        action = ArgAction::SetTrue,
+        help = "Skip confirmation for live updates only. Dry runs never write"
+    )]
     yes: bool,
 }
 
@@ -124,23 +124,23 @@ impl UpdateBrokerConfigSubCommand {
 
         Ok(entries)
     }
-}
 
-impl CommandExecute for UpdateBrokerConfigSubCommand {
-    async fn execute(
+    async fn execute_with<P, A>(
         &self,
-        credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
-        client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
-    ) -> CanonicalResult<()> {
+        read_plan: impl FnOnce(BrokerConfigUpdateRequest) -> P,
+        apply: impl FnOnce(BrokerConfigUpdateRequest, BrokerConfigUpdatePlanResult) -> A,
+    ) -> CanonicalResult<()>
+    where
+        P: Future<Output = CanonicalResult<BrokerConfigUpdatePlanResult>>,
+        A: Future<Output = CanonicalResult<BrokerConfigUpdateApplyResult>>,
+    {
         let request = self.request()?;
-        let plan = BrokerService::build_broker_config_update_plan_by_request_with_credentials(
-            request.clone(),
-            credentials.clone(),
-            client_runtime.clone(),
-        )
-        .await?;
+        let plan = read_plan(request.clone()).await?;
+        if self.dry_run && plan.plans.is_empty() {
+            return Err(crate::errors::broker_response_failed("GET_BROKER_CONFIG", -1));
+        }
 
-        print_update_plan(&plan);
+        print!("{}", format_update_plan(&plan));
         if self.dry_run {
             println!("Dry-run mode enabled, no broker config has been changed.");
             return Ok(());
@@ -151,15 +151,50 @@ impl CommandExecute for UpdateBrokerConfigSubCommand {
             return Ok(());
         }
 
-        let apply_result = BrokerService::apply_broker_config_update_plan_by_request_with_credentials(
-            &request,
-            &plan,
-            credentials,
-            client_runtime.clone(),
-        )
-        .await?;
-        print_apply_result(&apply_result, plan.changed_broker_count());
+        let changed = plan.changed_broker_count();
+        let apply_result = apply(request, plan).await?;
+        print_apply_result(&apply_result, changed);
         Ok(())
+    }
+}
+
+impl CommandExecute for UpdateBrokerConfigSubCommand {
+    async fn execute(
+        &self,
+        credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
+    ) -> CanonicalResult<()> {
+        let read_credentials = credentials.clone();
+        let read_runtime = client_runtime.clone();
+        self.execute_with(
+            |request| async move {
+                if self.dry_run {
+                    BrokerService::preview_broker_config_update_by_request_with_credentials(
+                        request,
+                        read_credentials,
+                        read_runtime,
+                    )
+                    .await
+                } else {
+                    BrokerService::build_broker_config_update_plan_by_request_with_credentials(
+                        request,
+                        read_credentials,
+                        read_runtime,
+                    )
+                    .await
+                }
+            },
+            |request, plan| async move {
+                BrokerService::apply_broker_config_update_plan_by_request_with_credentials(
+                    &request,
+                    &plan,
+                    credentials,
+                    client_runtime,
+                )
+                .await
+            },
+        )
+        .await
     }
 }
 
@@ -195,25 +230,26 @@ fn parse_property_entry(property: &str) -> CanonicalResult<(String, String)> {
     Ok((key.trim().to_string(), value.trim().to_string()))
 }
 
-fn print_update_plan(result: &BrokerConfigUpdatePlanResult) {
-    println!("Planned broker configuration changes:");
+fn format_update_plan(result: &BrokerConfigUpdatePlanResult) -> String {
+    let mut output = String::from("Planned broker configuration changes:\n");
     for plan in &result.plans {
-        println!("============{}============", plan.broker_addr);
+        output.push_str(&format!("============{}============\n", plan.broker_addr));
         if plan.changes.is_empty() {
-            println!("(no effective changes)\n");
+            output.push_str("(no effective changes)\n\n");
             continue;
         }
 
         for change in &plan.changes {
-            let old_value = change
-                .old_value
-                .as_ref()
-                .map(|value| value.as_str())
-                .unwrap_or("<missing>");
-            println!("{:<50} {} -> {}", change.key, old_value, change.new_value);
+            let previous = if change.old_value.is_some() {
+                "<redacted>"
+            } else {
+                "<missing>"
+            };
+            output.push_str(&format!("{:<50} {} -> <redacted>\n", change.key, previous));
         }
-        println!();
+        output.push('\n');
     }
+    output
 }
 
 fn print_apply_result(result: &BrokerConfigUpdateApplyResult, updated_broker_count: usize) {
@@ -263,6 +299,94 @@ fn prompt_confirmation() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::ready;
+
+    fn marked_plan() -> BrokerConfigUpdatePlanResult {
+        serde_json::from_value(serde_json::json!({
+            "plans": [{
+                "broker_addr": "broker-a:10911",
+                "changes": [
+                    {"key":"testKey","old_value":"old-marker","new_value":"new-marker"},
+                    {"key":"addedKey","old_value":null,"new_value":"added-marker"}
+                ]
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn preview_hides_old_and_new_config_values_without_modifying_the_plan() {
+        let plan = marked_plan();
+        let text = format_update_plan(&plan);
+        assert!(text.contains("testKey") && text.contains("addedKey"));
+        assert!(text.contains("<redacted> -> <redacted>"));
+        assert!(text.contains("<missing> -> <redacted>"));
+        assert!(!text.contains("marker"));
+        assert_eq!(plan.plans[0].update_properties()["testKey"].as_str(), "new-marker");
+        assert_eq!(plan.plans[0].rollback_properties()["testKey"].as_str(), "old-marker");
+    }
+
+    async fn run_update(
+        flags: &[&str],
+        plan: CanonicalResult<BrokerConfigUpdatePlanResult>,
+    ) -> (CanonicalResult<()>, usize) {
+        let command = UpdateBrokerConfigSubCommand::try_parse_from(
+            [
+                "updateBrokerConfig",
+                "-b",
+                "broker-a:10911",
+                "-p",
+                "testKey=new-marker",
+                "-p",
+                "addedKey=added-marker",
+            ]
+            .into_iter()
+            .chain(flags.iter().copied()),
+        )
+        .unwrap();
+        let mut reads = 0;
+        let mut writes = 0;
+        let result = command
+            .execute_with(
+                |request| {
+                    reads += 1;
+                    assert_eq!(request.update_entries()["testKey"].as_str(), "new-marker");
+                    ready(plan)
+                },
+                |_, plan| {
+                    writes += 1;
+                    assert_eq!(plan, marked_plan());
+                    ready(Ok(BrokerConfigUpdateApplyResult {
+                        applied_updates: Vec::new(),
+                        skipped_brokers: Vec::new(),
+                    }))
+                },
+            )
+            .await;
+        assert_eq!(reads, 1);
+        (result, writes)
+    }
+
+    #[tokio::test]
+    async fn preview_never_applies_config_even_with_yes_or_failed_reads() {
+        for flag in ["--dryRun", "--dry-run"] {
+            let flags = [flag, "--yes"];
+            let (result, writes) = run_update(&flags, Ok(marked_plan())).await;
+            result.unwrap();
+            assert_eq!(writes, 0);
+            for failed in [
+                Ok(BrokerConfigUpdatePlanResult { plans: Vec::new() }),
+                Err(crate::errors::broker_response_failed("GET_BROKER_CONFIG", -1)),
+            ] {
+                let (result, writes) = run_update(&flags, failed).await;
+                assert!(result.is_err());
+                assert_eq!(writes, 0);
+            }
+        }
+        let (result, writes) = run_update(&["--yes"], Ok(marked_plan())).await;
+        result.unwrap();
+        assert_eq!(writes, 1);
+    }
 
     #[test]
     fn test_parse_single_key_value() {

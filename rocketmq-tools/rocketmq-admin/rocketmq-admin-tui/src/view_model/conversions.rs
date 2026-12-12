@@ -72,8 +72,11 @@ use serde::Serialize;
 use super::CommandResultViewModel;
 use super::KeyValueViewModel;
 use super::OperationSummaryViewModel;
+use super::TableMetrics;
 use super::TableViewModel;
 use crate::admin_facade::MessagePullCapture;
+use crate::monitoring::History;
+use crate::monitoring::MonitorOptions;
 
 impl CommandResultViewModel {
     pub fn from_debug(title: impl Into<String>, value: &impl Debug) -> Self {
@@ -313,35 +316,7 @@ impl CommandResultViewModel {
 
     pub fn cluster_list(title: impl Into<String>, result: &ClusterListQueryResult) -> Self {
         match &result.mode {
-            ClusterListMode::Base => Self::table(
-                title,
-                &[
-                    "Cluster",
-                    "Broker",
-                    "Broker ID",
-                    "Address",
-                    "Version",
-                    "In TPS",
-                    "Out TPS",
-                    "Active",
-                ],
-                result
-                    .base_rows
-                    .iter()
-                    .map(|row| {
-                        vec![
-                            row.cluster_name.clone(),
-                            row.broker_name.clone(),
-                            row.broker_id.to_string(),
-                            row.broker_addr.to_string(),
-                            row.version.clone(),
-                            row.in_tps.clone(),
-                            row.out_tps.clone(),
-                            row.broker_active.to_string(),
-                        ]
-                    })
-                    .collect(),
-            ),
+            ClusterListMode::Base => Self::Table(TableViewModel::cluster_base(title.into(), &result.base_rows)),
             ClusterListMode::MoreStats => Self::table(
                 title,
                 &[
@@ -479,57 +454,14 @@ impl CommandResultViewModel {
         )
     }
 
-    pub fn consumer_progress(title: impl Into<String>, result: &ConsumerProgressResult) -> Self {
+    pub fn consumer_progress(
+        title: impl Into<String>,
+        consumer_group: Option<String>,
+        result: &ConsumerProgressResult,
+    ) -> Self {
         match result {
             ConsumerProgressResult::Group(progress) => {
-                let headers = if progress.show_client_ip {
-                    vec![
-                        "Topic",
-                        "Broker",
-                        "Queue ID",
-                        "Broker Offset",
-                        "Consumer Offset",
-                        "Client IP",
-                        "Diff",
-                        "Inflight",
-                        "Last Timestamp",
-                    ]
-                } else {
-                    vec![
-                        "Topic",
-                        "Broker",
-                        "Queue ID",
-                        "Broker Offset",
-                        "Consumer Offset",
-                        "Diff",
-                        "Inflight",
-                        "Last Timestamp",
-                    ]
-                };
-                let rows = progress
-                    .rows
-                    .iter()
-                    .map(|row| {
-                        let mut cells = vec![
-                            row.topic.to_string(),
-                            row.broker_name.to_string(),
-                            row.queue_id.to_string(),
-                            row.broker_offset.to_string(),
-                            row.consumer_offset.to_string(),
-                        ];
-                        if progress.show_client_ip {
-                            cells.push(optional_text(&row.client_ip));
-                        }
-                        cells.extend([
-                            row.diff.to_string(),
-                            row.inflight.to_string(),
-                            row.last_timestamp.to_string(),
-                        ]);
-                        cells
-                    })
-                    .collect();
-
-                Self::table(title, &headers, rows)
+                Self::Table(TableViewModel::consumer_group(title.into(), consumer_group, progress))
             }
             ConsumerProgressResult::All(groups) => Self::table(
                 title,
@@ -560,7 +492,7 @@ impl CommandResultViewModel {
         }
     }
 
-    pub fn consumer_monitoring(title: impl Into<String>, result: &MonitoringResult) -> Self {
+    pub fn consumer_monitoring(title: impl Into<String>, result: &MonitoringResult, options: MonitorOptions) -> Self {
         let mut rows = result.events.iter().map(monitoring_event_row).collect::<Vec<_>>();
         if result.truncated {
             rows.push(vec![
@@ -572,7 +504,17 @@ impl CommandResultViewModel {
                 format!("groups: {}, errors: {}", result.groups_scanned, result.error_count),
             ]);
         }
-        Self::table(title, &["Event", "Round", "Group", "Topic", "Metric", "Detail"], rows)
+        Self::Table(TableViewModel {
+            title: title.into(),
+            headers: ["Event", "Round", "Group", "Topic", "Metric", "Detail"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            rows,
+            metrics: Some(TableMetrics::Monitoring(std::sync::Arc::new(History::from_result(
+                options, result,
+            )))),
+        })
     }
 
     pub fn message_query_by_key(title: impl Into<String>, result: &QueryMessageByKeyResult) -> Self {
@@ -1537,6 +1479,7 @@ impl CommandResultViewModel {
             title: title.into(),
             headers: headers.iter().map(|header| (*header).to_string()).collect(),
             rows,
+            metrics: None,
         })
     }
 
@@ -1705,8 +1648,8 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "undone-msgs".to_string(),
             round.to_string(),
-            consumer_group.clone(),
-            topic.clone(),
+            sanitize_cell(consumer_group),
+            sanitize_cell(topic),
             format!("total={undone_msgs_total}, single_mq={undone_msgs_single_mq}"),
             undone_msgs_delay_time_millis
                 .map(|delay| format!("delay_ms={delay}"))
@@ -1721,7 +1664,7 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "running-info".to_string(),
             round.to_string(),
-            consumer_group.clone(),
+            sanitize_cell(consumer_group),
             String::new(),
             format!("clients={client_count}"),
             format!(
@@ -1740,9 +1683,9 @@ fn monitoring_event_row(event: &MonitoringEvent) -> Vec<String> {
         } => vec![
             "error".to_string(),
             round.to_string(),
-            consumer_group.clone().unwrap_or_default(),
+            sanitize_cell(consumer_group.as_deref().unwrap_or_default()),
             String::new(),
-            operation.clone(),
+            sanitize_cell(operation),
             sanitize_cell(error),
         ],
         MonitoringEvent::EndRound {
@@ -1889,7 +1832,7 @@ fn message_properties_summary(message: &StoredMessage) -> String {
 }
 
 fn sanitize_cell(value: &str) -> String {
-    value.replace('\r', "\\r").replace('\n', "\\n")
+    crate::text::escape_line(value).into_owned()
 }
 
 fn truncate_cell(value: &str, max_chars: usize) -> String {

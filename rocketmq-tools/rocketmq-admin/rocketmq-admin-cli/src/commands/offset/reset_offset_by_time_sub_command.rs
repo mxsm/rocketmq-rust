@@ -134,7 +134,7 @@ impl ResetOffsetByTimeSubCommand {
 
                 for (mq, new_offset) in &entries {
                     println!(
-                        "Broker: {:<35} Queue: {:<6} New Offset: {}",
+                        "Broker: {:<35} Queue: {:<6} Reported Offset: {}",
                         mq.broker_name(),
                         mq.queue_id(),
                         new_offset
@@ -145,18 +145,15 @@ impl ResetOffsetByTimeSubCommand {
                 println!("{}", "-".repeat(50));
                 println!("Reset Summary:");
                 println!("  Total Queues: {}", entries.len());
-                println!(
-                    "  All offsets reset to timestamp: {}",
-                    format_timestamp(request.timestamp())
-                );
+                println!("  Requested timestamp: {}", format_timestamp(request.timestamp()));
                 println!();
-                println!("Note: Consumers will automatically resume from new offsets (no restart required)");
+                println!("Note: With force=false, queues may retain their previous offsets.");
             }
             ResetOffsetByTimeResult::Legacy {
                 rollback_stats,
                 current_error,
             } => {
-                eprintln!("New reset method failed ({current_error}). Trying legacy method.");
+                eprintln!("A broker returned ConsumerNotOnline (206) during reset ({current_error}).");
                 Self::print_legacy_result(request, rollback_stats);
             }
         }
@@ -164,7 +161,7 @@ impl ResetOffsetByTimeSubCommand {
 
     fn print_legacy_result(request: &ResetOffsetByTimeRequest, rollback_stats: Vec<RollbackStats>) {
         println!();
-        println!("Consumer group is offline - using legacy reset method");
+        println!("Legacy reset results. Verify queue offsets across all brokers.");
         println!();
         println!("Reset consumer offset by specified:");
         println!("  consumerGroup[{}]", request.group());

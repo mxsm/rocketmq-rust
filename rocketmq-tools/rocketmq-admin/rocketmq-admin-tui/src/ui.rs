@@ -80,6 +80,15 @@ pub(crate) enum HitTarget {
     Result,
     /// Absolute row of a tabular result.
     ResultRow(usize),
+    TrendRow {
+        execution_id: u64,
+        row: usize,
+    },
+    /// Chart elements select a row but never open it, even on repeated clicks.
+    ChartRow {
+        execution_id: u64,
+        row: usize,
+    },
     /// Inside an open overlay.
     Overlay,
     /// Outside an open overlay.
@@ -92,13 +101,18 @@ pub(crate) enum HitTarget {
 /// input can be resolved against the layout that is actually on screen.
 #[derive(Debug, Default)]
 pub(crate) struct ViewCache {
+    pub(crate) icons: crate::terminal::BrokerIcons,
+    trends: result::trends::Cache,
     color_depth: ColorDepth,
+    terminal_area: Option<Rect>,
     hits: Vec<(Rect, HitTarget)>,
     hover: Option<Position>,
     tree_top: usize,
     args_top: usize,
     pub(crate) tree_rows: usize,
+    /// Data rows available below the optional chart and table header.
     pub(crate) result_rows: usize,
+    pub(crate) chart_available: bool,
     /// Largest scroll offset the open overlay can use.
     pub(crate) overlay_max_scroll: usize,
     pub(crate) overlay_rows: usize,
@@ -127,6 +141,49 @@ impl ViewCache {
         self.hover = position;
     }
 
+    /// A resize can be followed by input before the next frame is drawn.
+    pub(crate) fn invalidate_layout(&mut self) {
+        self.hits.clear();
+        self.terminal_area = None;
+        self.result_rows = 0;
+        self.chart_available = false;
+    }
+
+    /// Discard mouse coordinates on a mode change, but keep paging accurate if
+    /// another key arrives before the next draw. A resize invalidates the area too.
+    pub(crate) fn reflow_result(&mut self, state: &mut AppState) {
+        self.hits.clear();
+        if let Some(area) = self.terminal_area {
+            let panes = frames(area, state);
+            self.layout_result(state, &panes);
+        }
+    }
+
+    fn layout_result(&mut self, state: &mut AppState, panes: &Frames) -> Option<result::ResultLayout> {
+        self.result_rows = 0;
+        self.chart_available = false;
+        let area = panes.result?;
+        let running = state.execution.phase() == ExecutionPhase::Running;
+        let wide = panes.sidebar.is_some() || state.result_zoom;
+        let result = state.result().filter(|_| !running);
+        let mut layout = result::ResultLayout::for_result(area, result, wide);
+        if let Some(rows) = layout.prepare_trends(state, wide) {
+            self.chart_available = true;
+            self.result_rows = rows;
+            return Some(layout);
+        }
+        self.chart_available = layout.chart_available;
+        if let Some(result) = state.result_mut().filter(|_| !running) {
+            self.result_rows = usize::from(layout.body.height);
+            result.sync(layout.body.width, self.result_rows);
+        }
+        Some(layout)
+    }
+
+    pub(crate) fn trends_visible(&self, state: &AppState) -> bool {
+        self.chart_available && !state.trend.table_only && state.lag_history().is_some()
+    }
+
     fn register(&mut self, area: Rect, target: HitTarget) {
         if !area.is_empty() {
             self.hits.push((area, target));
@@ -139,7 +196,7 @@ impl ViewCache {
 struct Frames {
     header: Rect,
     sidebar: Option<Rect>,
-    command: Option<Rect>,
+    command: Option<workspace::CommandPane>,
     result: Option<Rect>,
     footer: Rect,
 }
@@ -189,12 +246,12 @@ fn frames(area: Rect, state: &AppState) -> Frames {
 
     let (command, result) = match main {
         Some(main) => {
-            let height = command_height(main.height, state.selected_command().args.len());
+            let pane = workspace::CommandPane::layout(main, &state.selected_command().args);
             (
-                Some(Rect { height, ..main }),
+                Some(pane),
                 Some(Rect {
-                    y: main.y + height,
-                    height: main.height - height,
+                    y: pane.area.bottom(),
+                    height: main.height - pane.area.height,
                     ..main
                 }),
             )
@@ -212,9 +269,9 @@ fn frames(area: Rect, state: &AppState) -> Frames {
 }
 
 /// Sizes the command pane to its form, leaving the result pane a usable minimum.
-fn command_height(available: u16, args: usize) -> u16 {
+fn command_height(available: u16, field_rows: usize) -> u16 {
     // Two border rows, the description, and the action row surround the fields.
-    let wanted = u16::try_from(args.max(1)).unwrap_or(u16::MAX).saturating_add(4);
+    let wanted = u16::try_from(field_rows.max(1)).unwrap_or(u16::MAX).saturating_add(4);
     let limit = available.saturating_sub(RESULT_MIN_HEIGHT).max(COMMAND_MIN_HEIGHT);
     wanted.min(limit).min(available)
 }
@@ -251,6 +308,14 @@ impl<'a> Ctx<'a> {
         self.hover.is_some_and(|position| area.contains(position))
     }
 
+    fn running_marker(&self) -> &'static str {
+        if self.state.motion().enabled() {
+            theme::spinner(self.tick)
+        } else {
+            theme::GLYPH_DOT
+        }
+    }
+
     /// Returns the border color of `pane`, easing between the idle and focused colors.
     fn pane_border(&self, pane: Pane) -> Color {
         let motion = self.state.motion();
@@ -263,9 +328,9 @@ impl<'a> Ctx<'a> {
             1.0
         };
         if pane == focused {
-            theme::mix(theme::BORDER, theme::PRIMARY, amount)
+            theme::mix(theme::BORDER, theme::CYAN, amount)
         } else if pane == tracked.previous() && tracked.current() == focused {
-            theme::mix(theme::PRIMARY, theme::BORDER, amount)
+            theme::mix(theme::CYAN, theme::BORDER, amount)
         } else {
             theme::BORDER
         }
@@ -282,27 +347,24 @@ impl<'a> Ctx<'a> {
 /// Paints one frame and records what was drawn where.
 pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCache) {
     let area = frame.area();
-    view.hits.clear();
+    view.invalidate_layout();
+    view.icons.begin_frame(area);
     frame
         .buffer_mut()
         .set_style(area, Style::new().fg(theme::TEXT).bg(theme::BACKGROUND));
 
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        view.trends = Default::default();
         overlay::paint_too_small(frame, area);
         finish(frame, view);
         return;
     }
 
+    view.terminal_area = Some(area);
     let frames = frames(area, state);
-    if let Some(result_area) = frames.result {
-        let body = result::body_area(
-            result_area,
-            state.result().is_some_and(|result| result.grid().is_some()),
-        );
-        view.result_rows = usize::from(body.height);
-        if let Some(result) = state.result_mut() {
-            result.sync(body.width, usize::from(body.height));
-        }
+    let result_layout = view.layout_result(state, &frames);
+    if !view.trends_visible(state) {
+        view.trends = Default::default();
     }
 
     let ctx = Ctx::new(state, view.hover);
@@ -313,10 +375,10 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     if let Some(command) = frames.command {
         workspace::paint(frame, &ctx, command, view);
     }
-    if let Some(result) = frames.result {
-        result::paint(frame, &ctx, result, view);
+    if let Some(layout) = result_layout {
+        result::paint(frame, &ctx, layout, view);
     }
-    footer::paint(frame, &ctx, frames.footer);
+    footer::paint(frame, &ctx, frames.footer, view.chart_available);
 
     paint_comet(frame, &ctx, &frames);
     paint_intro(frame, &ctx, &frames);
@@ -344,7 +406,7 @@ fn paint_comet(frame: &mut Frame, ctx: &Ctx<'_>, frames: &Frames) {
     let area = match state.focus.pane() {
         Pane::Header => None,
         Pane::Sidebar => frames.sidebar,
-        Pane::Command => frames.command,
+        Pane::Command => frames.command.map(|pane| pane.area),
         Pane::Result => frames.result,
     };
     if let Some(area) = area {
@@ -362,7 +424,7 @@ fn paint_intro(frame: &mut Frame, ctx: &Ctx<'_>, frames: &Frames) {
     let stages = [
         Some(frames.header),
         frames.sidebar,
-        frames.command,
+        frames.command.map(|pane| pane.area),
         frames.result,
         Some(frames.footer),
     ];
