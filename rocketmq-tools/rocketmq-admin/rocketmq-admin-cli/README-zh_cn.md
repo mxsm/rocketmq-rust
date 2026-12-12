@@ -71,6 +71,20 @@ target/release/rocketmq-admin-cli
 
 在 Windows 上，Cargo 会添加 `.exe` 后缀。
 
+## 预览会检查什么
+
+| 命令 | 预览参数 | 预览允许的读取 | 跳过的操作 |
+| --- | --- | --- | --- |
+| `topic updateTopicList` | `--dry-run` | 只检查本地 JSON 或 YAML 文件和目标参数，不查询集群。 | 不更新 Topic。 |
+| `broker updateBrokerConfig` | `--dryRun`、`--dry-run` | 指定 `-c` 时先读集群成员，再读每个目标 Broker 的当前配置，包括副本。指定 `-b` 时仅读取该 Broker 的配置。 | 即使指定 `--yes` 也不更新或回滚。CLI 隐藏新旧配置值。 |
+| `broker cleanExpiredCQ` | `--dryRun`、`--dry-run` | 指定 `-c` 或全局范围时读集群成员，指定 `-t` 时读 Topic 路由。单独指定 `-b` 时仅列出给定地址。 | 不执行清理。Topic 仅筛选 Broker，正式清理作用于**每台选中的 Broker 整体**。 |
+| `export exportPopRecord` | `-d`、`--dryRun` | 指定 `-c` 时读集群成员，指定 `-b` 时读取 Broker 配置以解析名称。 | 不导出 POP 记录。 |
+
+`updateTopicList` 的预览和仅指定 `-b` 的 `cleanExpiredCQ` 预览均在本地完成，不启动管理会话。
+其他预览需要远端读取，客户端启动时还可能执行 NameServer 地址发现。
+远端预览遇到必要读取失败、返回的成员信息不完整或没有匹配目标时会以错误退出。
+列出地址不能证明目标可达，也不能证明当前身份有权变更。
+
 ## 集群示例
 
 下面的命令需要可访问的 RocketMQ NameServer 以及对应的集群权限。
@@ -89,7 +103,7 @@ rocketmq-admin-cli nameserver deleteKvConfig -s namespace -k key -n 127.0.0.1:98
 
 # Broker commands
 rocketmq-admin-cli broker getBrokerConfig -c DefaultCluster -n 127.0.0.1:9876
-rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH -n 127.0.0.1:9876
+rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH --dry-run
 
 # Container and export commands
 rocketmq-admin-cli container addBroker -c 127.0.0.1:10911 -b ./conf/broker.conf

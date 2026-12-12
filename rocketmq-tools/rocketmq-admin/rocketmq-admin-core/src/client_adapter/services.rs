@@ -39,6 +39,7 @@ pub mod message;
 pub(crate) mod mq_admin_utils;
 pub mod namesrv;
 pub mod offset;
+mod preview;
 pub mod producer;
 pub mod queue;
 pub mod resolver;

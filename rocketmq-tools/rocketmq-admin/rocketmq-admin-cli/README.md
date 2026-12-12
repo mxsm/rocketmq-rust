@@ -90,6 +90,20 @@ target/release/rocketmq-admin-cli
 
 On Windows, Cargo adds the `.exe` suffix.
 
+## What a dry run checks
+
+| Command | Preview flags | Reads allowed during preview | Skipped action |
+| --- | --- | --- | --- |
+| `topic updateTopicList` | `--dry-run` | Only the local JSON or YAML file and target arguments. No cluster lookup. | No topic updates. |
+| `broker updateBrokerConfig` | `--dryRun`, `--dry-run` | Cluster membership for `-c`, then current config on each selected broker, including replicas. With `-b`, only that broker's config. | No updates or rollback, even with `--yes`. The CLI hides both old and new values. |
+| `broker cleanExpiredCQ` | `--dryRun`, `--dry-run` | Cluster membership for `-c` or global scope, topic route for `-t`. A lone `-b` just lists the supplied address. | No cleanup. The topic filters brokers. A live cleanup affects the **entire selected broker**. |
+| `export exportPopRecord` | `-d`, `--dryRun` | Cluster membership for `-c`, or the broker configuration for `-b` to resolve its name. | No POP export. |
+
+The `updateTopicList` preview always runs locally. A `cleanExpiredCQ` preview with only `-b` also skips admin session startup.
+For remote previews, the client may also discover NameServer addresses during startup.
+Remote previews exit with an error when a required read fails, the reported membership is incomplete, or no targets match.
+A listed address alone does not establish reachability or permission to make changes.
+
 ## Cluster Examples
 
 The commands below require a reachable RocketMQ NameServer and the relevant
@@ -109,7 +123,7 @@ rocketmq-admin-cli nameserver deleteKvConfig -s namespace -k key -n 127.0.0.1:98
 
 # Broker commands
 rocketmq-admin-cli broker getBrokerConfig -c DefaultCluster -n 127.0.0.1:9876
-rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH -n 127.0.0.1:9876
+rocketmq-admin-cli broker updateBrokerConfig -c DefaultCluster -k flushDiskType -v ASYNC_FLUSH --dry-run
 
 # Container and export commands
 rocketmq-admin-cli container addBroker -c 127.0.0.1:10911 -b ./conf/broker.conf
