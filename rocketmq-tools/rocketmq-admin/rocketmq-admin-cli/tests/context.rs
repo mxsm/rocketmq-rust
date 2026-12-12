@@ -265,3 +265,73 @@ fn reject_symbolic_link_to_a_private_configuration() {
     fs::remove_file(link).unwrap();
     assert!(verify(output, 64).is_empty());
 }
+
+fn machine(output: Output, code: i32) -> serde_json::Value {
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let text = verify(output, code);
+    for forbidden in ["127.0.0.1", "example.test", "contexts.toml", ".config", "\u{1b}"] {
+        assert!(!text.contains(forbidden));
+    }
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["exitCode"], code);
+    assert_eq!(value["schema"], "rocketmq.admin/v1");
+    value
+}
+
+#[test]
+fn json_context_and_preflight_failures_do_not_expose_input() {
+    let file = Fixture::new(&(example() + REFERENCES));
+    let local = machine(
+        file.show()
+            .arg("--context-file")
+            .arg(&file.file)
+            .arg("--output=json")
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(local["operation"], "context.show");
+    assert_eq!(local["scope"]["context"], "east-test");
+    assert_eq!(local["data"]["source"], "explicit");
+    assert_eq!(local["data"]["environmentReferencesConfigured"], true);
+    assert!(local["coverage"]["observedSources"].is_null());
+    let args = ["doctor", "--context", "east-test", "--output=json", "--verbose"];
+    let missing = machine(file.command(&args).output().unwrap(), 64);
+    assert_eq!(missing["failures"][0]["stage"], "credentials");
+    assert_eq!(missing["data"]["attempted"], 0);
+    let runtime = machine(
+        file.command(&args)
+            .env("rocketmq.serialize.type", "broken-remote")
+            .output()
+            .unwrap(),
+        64,
+    );
+    assert_eq!(runtime["failures"][0]["stage"], "remoting");
+    fs::write(&file.file, "secret-marker = \"secret-marker\"").unwrap();
+    for mut command in [file.show(), file.command(&args[..3])] {
+        let invalid = machine(command.arg("--output=json").output().unwrap(), 64);
+        assert_eq!(invalid["failures"][0]["stage"], "context");
+        assert!(invalid["data"].is_null());
+        assert!(invalid["coverage"]["expectedSources"].is_null());
+    }
+}
+
+#[test]
+fn why_explains_skipped_reads_and_write_access_on_a_narrow_terminal() {
+    let file = Fixture::new(&(example() + REFERENCES));
+    let show = verify(file.show().env("COLUMNS", "48").arg("--why").output().unwrap(), 0);
+    assert!(show.contains("Why") && show.contains("skipped"));
+    let doctor = verify(
+        file.command(&["doctor", "--context", "east-test", "--why"])
+            .env("COLUMNS", "48")
+            .output()
+            .unwrap(),
+        64,
+    );
+    assert!(doctor.contains("Skipped") && doctor.contains("Write access") && doctor.contains("NOT TESTED"));
+    assert!(
+        show.lines()
+            .chain(doctor.lines())
+            .all(|line| line.chars().count() <= 48)
+    );
+}

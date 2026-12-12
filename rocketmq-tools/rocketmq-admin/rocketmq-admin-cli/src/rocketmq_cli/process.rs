@@ -18,6 +18,7 @@ use std::sync::Arc;
 use super::RocketMQCli;
 use super::execute_remote;
 use crate::commands::Dispatch;
+use crate::commands::task::{Prepared, Setup, Status};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_admin_core::client_adapter::TelemetryHandle;
@@ -34,9 +35,9 @@ impl RocketMQCli {
     /// Async file operations need the runtime owner but no remoting client.
     ///
     /// # Errors
-    /// Returns failures from initial dispatch (including local validation), remoting
-    /// configuration, or runtime setup and shutdown. Errors from dispatched jobs
-    /// are rendered and returned as CLI exit codes.
+    /// Legacy commands can return dispatch, remoting or runtime setup and shutdown
+    /// errors. Task commands include these failures in the rendered result and
+    /// return the corresponding exit code after teardown.
     ///
     /// # Panics
     /// Calling from inside another async runtime can panic. Use [`Self::handle`] there.
@@ -44,23 +45,59 @@ impl RocketMQCli {
         let result = match self.dispatch()? {
             Dispatch::Complete => return Ok(0),
             Dispatch::Blocking(job) => job(),
-            Dispatch::File(file) => with_owner(config, |owner| owner.block_on(file))?,
-            Dispatch::Doctor(args) => {
-                let selected = args.load()?;
-                with_client(config, |runtime| selected.doctor(runtime))?
+            Dispatch::File(file) => with_owner(config, |owner| owner.block_on(file))?.legacy()?,
+            Dispatch::Task(task) => {
+                let options = task.options;
+                let report = match task.prepare() {
+                    Prepared::Ready(report) => *report,
+                    Prepared::Doctor(selected) => {
+                        match with_client(config, |runtime| selected.doctor(runtime, interrupt())) {
+                            Ok(mut run) => {
+                                if !run.shutdown.unwrap_or(false) {
+                                    run.value.shutdown_failed();
+                                }
+                                run.value
+                            }
+                            Err(error) if error.code() == rocketmq_error::CORE_CONFIGURATION_PARSE_FAILED.code() => {
+                                selected.preflight(Setup::RuntimeFailed, Status::Invalid, "remoting")
+                            }
+                            Err(_) => selected.preflight(Setup::RuntimeFailed, Status::Failed, "runtime"),
+                        }
+                    }
+                };
+                return Ok(report.finish(options, self.verbosity()));
             }
-            Dispatch::Remote(commands) => with_client(config, |runtime| execute_remote(commands, runtime))?,
+            Dispatch::Remote(commands) => with_client(config, |runtime| execute_remote(commands, runtime))?.legacy()?,
         };
         Ok(self.exit_code(result))
     }
 }
 
-fn with_client<F>(
-    config: RuntimeConfig,
-    execute: impl FnOnce(Arc<ClientRuntime>) -> F,
-) -> CanonicalResult<CanonicalResult<()>>
+// Register the interrupt listener only for an owned remote task. The embedded
+// handle instead observes cancellation from its caller's task group.
+async fn interrupt() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+// Preserve the observation through teardown. Legacy commands propagate owner
+// errors as before, while tasks can report a shutdown failure in the same object.
+struct Run<T> {
+    value: T,
+    shutdown: CanonicalResult<bool>,
+}
+
+impl<T> Run<T> {
+    fn legacy(self) -> CanonicalResult<T> {
+        self.shutdown?;
+        Ok(self.value)
+    }
+}
+
+fn with_client<F, T>(config: RuntimeConfig, execute: impl FnOnce(Arc<ClientRuntime>) -> F) -> CanonicalResult<Run<T>>
 where
-    F: Future<Output = CanonicalResult<()>>,
+    F: Future<Output = T>,
 {
     initialize_remoting_defaults(CURRENT_VERSION as i32).map_err(|error| {
         CanonicalError::caused_by(&rocketmq_error::CORE_CONFIGURATION_PARSE_FAILED, error).with_context(
@@ -69,7 +106,7 @@ where
                 .with_secret_presence(fields::REASON_PRESENT),
         )
     })?;
-    with_owner(config, |owner| {
+    let run = with_owner(config, |owner| -> CanonicalResult<_> {
         let client_runtime = ClientRuntime::try_new(
             owner.root_context().component("rocketmq-admin-client"),
             ClientRuntimeConfig::default(),
@@ -81,21 +118,29 @@ where
         if !client_report.is_healthy() {
             tracing::warn!(report = %client_report.to_json(), "rocketmq-admin client runtime shutdown report is unhealthy");
         }
-        result
+        Ok((result, client_report.is_healthy()))
+    })?;
+    let (value, client_healthy) = run.value?;
+    Ok(Run {
+        value,
+        shutdown: run.shutdown.map(|owner_healthy| owner_healthy && client_healthy),
     })
 }
 
-fn with_owner<T>(config: RuntimeConfig, execute: impl FnOnce(&RuntimeOwner) -> T) -> CanonicalResult<T> {
+fn with_owner<T>(config: RuntimeConfig, execute: impl FnOnce(&RuntimeOwner) -> T) -> CanonicalResult<Run<T>> {
     let owner = RuntimeOwner::plan(config)
         .map_err(|source| crate::errors::internal_failed_by("plan_admin_cli_runtime", source))?
         .build()
         .map_err(|source| crate::errors::internal_failed_by("build_admin_cli_runtime", source))?;
-    let result = execute(&owner);
-    let report = owner
+    let value = execute(&owner);
+    let shutdown = owner
         .shutdown_runtime_blocking()
-        .map_err(|source| crate::errors::internal_failed_by("shutdown_admin_cli_runtime", source))?;
-    if !report.is_healthy() {
-        tracing::warn!(report = %report.to_json(), "rocketmq-admin-cli runtime shutdown report is unhealthy");
-    }
-    Ok(result)
+        .map_err(|source| crate::errors::internal_failed_by("shutdown_admin_cli_runtime", source))
+        .map(|report| {
+            if !report.is_healthy() {
+                tracing::warn!(report = %report.to_json(), "rocketmq-admin-cli runtime shutdown report is unhealthy");
+            }
+            report.is_healthy()
+        });
+    Ok(Run { value, shutdown })
 }

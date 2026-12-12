@@ -182,6 +182,53 @@ rocketmq-admin-cli doctor --context east-test
 检查只依据本次会话中 SDK 解码后的响应，不验证原始报文，不发送探测消息，也不测试写权限。
 匹配结果不能授权后续操作。身份或覆盖范围核对不完整时，请停止变更。
 
+## 终端和脚本的任务报告
+
+`find`、`explain`、`context show` 和 `doctor` 支持 `--output table`（默认）、`--output json`
+及 `--why`。这些选项仅适用于各自的任务。原有域命令和 `show` 保留各自的输出与退出行为。
+
+```bash
+rocketmq-admin-cli find lag --why
+rocketmq-admin-cli explain message queryMsgByUniqueKey --flags=-g,-d --output json
+rocketmq-admin-cli context show --context east-test --output json
+rocketmq-admin-cli doctor --context east-test --output json
+```
+
+英文表格在不足 80 列时逐项排列。加上 `--why` 可查看匹配依据、所选选项和跳过的检查。
+JSON 始终包含结构化证据，内容不随终端宽度或 `--why` 变化。命令结束后立即用 Bash 的 `$?`
+或 PowerShell 的 `$LASTEXITCODE` 保存退出码。
+
+参数解析成功后，JSON 模式向 stdout 写一个[带版本的对象](schema/rocketmq.admin-v1.schema.json)，
+即使配置有误、检查失败或关闭异常。语法错误或使用 NDJSON 等不支持的格式时返回 64，stdout 为空，
+stderr 仅给出脱敏诊断。输出管道断开时返回 70，不重试。JSON 缺失或不完整时应视为交付失败。
+
+| 状态 | 退出码 | 含义 |
+| --- | ---: | --- |
+| `local` / `complete` | 0 | 本地检查完成或所有必需的读取均已核实 |
+| `invalid` | 64 | 任务输入、上下文、必需凭据或配置无效 |
+| `not_found` | 66 | NameServer 明确报告所查 Topic 不存在 |
+| `partial` / `failed` | 70 | 证据不完整、身份不符、初始化失败或关闭异常 |
+| `timeout` | 75 | 整次检查超时，未核实任何主节点 |
+| `denied` | 77 | 必需的读取被拒绝，即使其他读取成功 |
+| `cancelled` | 130 | 运行中的检查被中断 |
+
+请单独运行 `--generate-completion`。与已解析的任务混用时，CLI 按所选格式返回 `invalid`（64），跳过任务执行。
+
+`doctor` 中断时保留已收到的响应和已核实的主节点。`interrupted` 表示读取已发起，计入尝试次数但尚无结果。
+`not_checked` 表示尚未发起读取。发现阶段缺少主节点归入 `identity`，运行时检查发现从节点归入 `runtime`。
+Rust 调用方穷举匹配 `DoctorStatus` 时需处理 `DoctorStatus::Interrupted`。
+
+[部分成功的 doctor 示例](schema/examples/doctor-partial.json)中，四次请求都收到响应，但两个主节点中仅一个通过核实。
+脚本应检查 `coverage`、`warnings` 和每个失败目标、失败阶段及能否重试。未知计数为 `null`，实测零保留零值。
+有界计数使用整数，64 位位点与累计计数使用十进制字符串，速率为有限数值或 `null`。
+[只展示前三项](schema/examples/find-lag.json)不代表采集截断。[副作用示例](schema/examples/explain-unique-key.json)
+使用规范名称。[场景 10 的积压样本](schema/examples/diagnose-lag-partial.json)仅说明未来操作的输出契约，
+当前版本没有注册 `diagnose` 命令。
+
+JSON 不包含原始地址、路径、凭据值和环境变量名。报告仍展示逻辑环境、集群、Topic 与 Broker 名，分享前请检查这些名称。
+Rust 调用方直接构造 `Commands::Find` 或 `Commands::Explain` 时需从 `rocketmq_admin_cli::commands` 引入
+`TaskOutput`，补充 `output: TaskOutput::default()`。匹配枚举时也可用 `..` 忽略该字段。
+
 ## 预览会检查什么
 
 | 命令 | 预览参数 | 预览允许的读取 | 跳过的操作 |
