@@ -76,7 +76,7 @@ pub fn string_to_file(str_content: &str, file_name: impl AsRef<Path>) -> Runtime
 /// Wraps `error` as an internal metadata persistence failure.
 ///
 /// The returned error has kind [`RuntimeErrorKind::Internal`](crate::RuntimeErrorKind::Internal)
-/// and operation [`RuntimeOperation::PersistMetadata`](crate::RuntimeOperation::PersistMetadata).
+/// and operation [`RuntimeOperation::PersistMetadata`].
 /// The supplied error is retained as its source.
 ///
 /// # Examples
