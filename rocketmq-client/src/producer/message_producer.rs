@@ -213,9 +213,10 @@ pub(crate) trait MessageProducer {
     ///
     /// # Returns
     ///
-    /// * `crate::ClientResult<SendResult>` - A result containing an optional send result
-    ///   or an error. Returns `Some(SendResult)` for synchronous sends, or `None` when the result
-    ///   is delivered asynchronously via a callback.
+    /// Returns `crate::ClientResult<Option<SendResult>>`. A successful call
+    /// returns `Ok(Some(result))` when a send result is available or `Ok(None)`
+    /// when it is absent. `Err` reports a send failure. For callback delivery,
+    /// use `send_to_queue_with_callback`.
     async fn send_to_queue<M>(&self, msg: M, mq: MessageQueue) -> crate::ClientResult<Option<SendResult>>
     where
         M: Into<Outgoing> + Send + Sync;
