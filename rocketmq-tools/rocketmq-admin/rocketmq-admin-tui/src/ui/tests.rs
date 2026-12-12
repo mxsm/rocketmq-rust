@@ -50,7 +50,7 @@ fn settled() -> AppState {
 fn table(rows: usize, columns: usize) -> CommandResultViewModel {
     CommandResultViewModel::Table(TableViewModel {
         title: "Consumer Progress".to_string(),
-        queue_metrics: None,
+        metrics: None,
         headers: (0..columns).map(|column| format!("column-{column}")).collect(),
         rows: (0..rows)
             .map(|row| (0..columns).map(|column| format!("value-{row}-{column}")).collect())
@@ -361,6 +361,8 @@ fn an_overlay_covers_every_pane_target() {
     assert!(screen.contains("Keyboard and mouse"), "{screen}");
     assert!(screen.contains("Ctrl+R"), "{screen}");
     assert!(screen.contains("Risk levels"), "{screen}");
+    assert!(screen.contains("toggle chart and table"), "{screen}");
+    assert!(screen.contains("click to select source row"), "{screen}");
     assert_eq!(view.target_at(60, 18), Some(HitTarget::Overlay));
     assert_eq!(view.target_at(1, 4), Some(HitTarget::Backdrop));
     assert_eq!(view.overlay_max_scroll, 0, "the help fits a 36-row terminal");

@@ -313,35 +313,7 @@ impl CommandResultViewModel {
 
     pub fn cluster_list(title: impl Into<String>, result: &ClusterListQueryResult) -> Self {
         match &result.mode {
-            ClusterListMode::Base => Self::table(
-                title,
-                &[
-                    "Cluster",
-                    "Broker",
-                    "Broker ID",
-                    "Address",
-                    "Version",
-                    "In TPS",
-                    "Out TPS",
-                    "Active",
-                ],
-                result
-                    .base_rows
-                    .iter()
-                    .map(|row| {
-                        vec![
-                            row.cluster_name.clone(),
-                            row.broker_name.clone(),
-                            row.broker_id.to_string(),
-                            row.broker_addr.to_string(),
-                            row.version.clone(),
-                            row.in_tps.clone(),
-                            row.out_tps.clone(),
-                            row.broker_active.to_string(),
-                        ]
-                    })
-                    .collect(),
-            ),
+            ClusterListMode::Base => Self::Table(TableViewModel::cluster_base(title.into(), &result.base_rows)),
             ClusterListMode::MoreStats => Self::table(
                 title,
                 &[
@@ -1494,7 +1466,7 @@ impl CommandResultViewModel {
             title: title.into(),
             headers: headers.iter().map(|header| (*header).to_string()).collect(),
             rows,
-            queue_metrics: None,
+            metrics: None,
         })
     }
 

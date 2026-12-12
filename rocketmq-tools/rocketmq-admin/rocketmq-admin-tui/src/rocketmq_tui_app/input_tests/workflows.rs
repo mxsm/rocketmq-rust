@@ -15,10 +15,12 @@
 //! End-to-end input sequences against the normal result and confirmation renderers.
 
 use super::*;
+use crate::result_view::ChartData;
 use crate::test_support;
 use crate::test_support::screen;
 use crate::ui::HitTarget;
 
+mod broker_map;
 mod queue_lag;
 
 fn completed(command_id: &str, result: CommandResultViewModel) -> RocketmqTuiApp {
@@ -127,8 +129,11 @@ fn consumer_progress_stays_bound_to_the_execution_when_selection_changes() {
     select(&mut app, "consumer.progress");
     app.state.form.set_value("consumer_group", "Other".into());
     let grid = app.state.result().unwrap().grid().unwrap();
-    let snapshot = grid.queue_snapshot.as_ref().unwrap();
-    assert_eq!(snapshot.execution_id, 7);
+    let chart = grid.chart.as_ref().unwrap();
+    assert_eq!(chart.execution_id, 7);
+    let ChartData::Queues(snapshot) = &chart.data else {
+        panic!("expected queue snapshot");
+    };
     assert_eq!(snapshot.metrics.consumer_group, "Orders");
     for (index, broker, diff) in [(4, "broker-a", 4), (20, "broker-b", 864), (36, "broker-c", 4)] {
         let row = &snapshot.metrics.rows[index];
@@ -150,7 +155,9 @@ fn consumer_progress_stays_bound_to_the_execution_when_selection_changes() {
         command_id: "cluster.list".into(),
         result: CommandResultViewModel::cluster_list("Cluster List", &test_support::cluster_list()),
     });
-    assert!(app.state.result().unwrap().grid().unwrap().queue_snapshot.is_none());
+    let chart = app.state.result().unwrap().chart().unwrap();
+    assert_eq!(chart.execution_id, 8);
+    assert!(matches!(chart.data, ChartData::Brokers(_)));
 }
 
 #[test]

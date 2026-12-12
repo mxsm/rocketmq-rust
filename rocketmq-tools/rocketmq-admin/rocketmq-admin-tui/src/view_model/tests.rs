@@ -159,7 +159,7 @@ impl TextBody for CommandResultViewModel {
 fn result_view_models_render_text_bodies() {
     let table = CommandResultViewModel::Table(TableViewModel {
         title: "table".to_string(),
-        queue_metrics: None,
+        metrics: None,
         headers: vec!["a".to_string(), "b".to_string()],
         rows: vec![vec!["1".to_string(), "2".to_string()]],
     });

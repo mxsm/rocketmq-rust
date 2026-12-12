@@ -80,8 +80,8 @@ pub(crate) enum HitTarget {
     Result,
     /// Absolute row of a tabular result.
     ResultRow(usize),
-    /// Bars select a row but never open it, even on repeated clicks.
-    QueueBar {
+    /// Chart elements select a row but never open it, even on repeated clicks.
+    ChartRow {
         execution_id: u64,
         row: usize,
     },

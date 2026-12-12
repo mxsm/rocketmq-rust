@@ -22,16 +22,14 @@ use crate::view_model::QueueMetrics;
 /// of this execution, even if the active command or its form has since changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QueueSnapshot {
-    pub(crate) execution_id: u64,
     pub(crate) metrics: QueueMetrics,
-    pub(crate) table_only: bool,
     topics: Vec<Vec<usize>>,
     /// Original row -> (topic index, position within that topic).
     positions: Vec<(usize, usize)>,
 }
 
 impl QueueSnapshot {
-    pub(super) fn new(execution_id: u64, metrics: QueueMetrics) -> Self {
+    pub(super) fn new(metrics: QueueMetrics) -> Self {
         let mut ids = HashMap::new();
         let mut topics: Vec<Vec<usize>> = Vec::new();
         for row in &metrics.rows {
@@ -52,9 +50,7 @@ impl QueueSnapshot {
         }
 
         Self {
-            execution_id,
             metrics,
-            table_only: false,
             topics,
             positions,
         }

@@ -17,7 +17,29 @@ pub struct TableViewModel {
     pub title: String,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
-    pub(crate) queue_metrics: Option<Box<QueueMetrics>>,
+    pub(crate) metrics: Option<TableMetrics>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TableMetrics {
+    Queues(Box<QueueMetrics>),
+    Brokers(Vec<BrokerMetric>),
+}
+
+impl TableMetrics {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Queues(metrics) => metrics.retained_bytes(),
+            Self::Brokers(rows) => rows.iter().fold(
+                rows.capacity().saturating_mul(size_of::<BrokerMetric>()),
+                |total, row| {
+                    total
+                        .saturating_add(row.cluster.capacity())
+                        .saturating_add(row.broker.capacity())
+                },
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +88,7 @@ impl CommandResultViewModel {
                         .flat_map(|row| row.iter())
                         .map(String::len)
                         .sum::<usize>();
-                text.saturating_add(table.queue_metrics.as_deref().map_or(0, QueueMetrics::retained_bytes))
+                text.saturating_add(table.metrics.as_ref().map_or(0, TableMetrics::retained_bytes))
             }
             Self::KeyValue(values) => {
                 values.title.len()
@@ -86,9 +108,12 @@ impl CommandResultViewModel {
     }
 }
 
+mod cluster_list;
 mod consumer_progress;
 mod conversions;
 
+pub(crate) use cluster_list::BrokerMetric;
+pub(crate) use cluster_list::Rate;
 pub(crate) use consumer_progress::QueueMetrics;
 
 #[cfg(test)]

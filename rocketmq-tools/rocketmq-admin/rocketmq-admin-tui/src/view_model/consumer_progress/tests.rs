@@ -90,7 +90,9 @@ fn signed_queue_values_and_details_survive_the_optional_ip_column() {
         }
         assert_eq!(table.headers, headers);
         assert_eq!(table.rows[0], first);
-        let metrics = table.queue_metrics.unwrap();
+        let Some(crate::view_model::TableMetrics::Queues(metrics)) = table.metrics else {
+            panic!("expected queue metrics");
+        };
         assert_eq!(metrics.rows.len(), 2);
         let row = &metrics.rows[0];
         assert_eq!(row.topic, "订单");
@@ -133,11 +135,11 @@ fn summary_and_unidentified_groups_keep_only_the_original_table() {
         summary.rows[0],
         ["Orders", "5", "2", "ConsumePassively", "Clustering", "7.5", "-1"]
     );
-    assert!(summary.queue_metrics.is_none());
+    assert!(summary.metrics.is_none());
     for missing in [None, Some("  ")] {
         let raw = table(missing, &group(false));
         assert_eq!(raw.rows.len(), 2);
-        assert!(raw.queue_metrics.is_none());
+        assert!(raw.metrics.is_none());
     }
 }
 
@@ -151,7 +153,7 @@ fn empty_progress_preserves_the_headers_without_inventing_queues() {
     let table = table(Some("Orders"), &result);
     assert_eq!(table.headers.len(), 8);
     assert!(table.rows.is_empty());
-    assert!(table.queue_metrics.unwrap().rows.is_empty());
+    assert!(matches!(table.metrics, Some(crate::view_model::TableMetrics::Queues(data)) if data.rows.is_empty()));
 }
 
 #[test]
@@ -163,14 +165,17 @@ fn inconsistent_queue_rows_fall_back_to_the_complete_original_grid() {
     };
     for indices in [&[0][..], &[0, 1, 2], &[1, 0], &[0, 0]] {
         let mut table = table(Some("Orders"), &group(false));
-        let rows = &mut table.queue_metrics.as_mut().unwrap().rows;
+        let Some(crate::view_model::TableMetrics::Queues(data)) = &mut table.metrics else {
+            panic!("expected queue metrics");
+        };
+        let rows = &mut data.rows;
         rows.resize(indices.len(), rows[0].clone());
         for (row, index) in rows.iter_mut().zip(indices) {
             row.row_index = *index;
         }
         state.set_result(CommandResultViewModel::Table(table), ResultTone::Normal);
         let grid = state.result().unwrap().grid().unwrap();
-        assert!(grid.queue_snapshot.is_none(), "{indices:?}");
+        assert!(grid.chart.is_none(), "{indices:?}");
         assert_eq!(grid.row_count(), 2);
         assert_eq!(grid.cell(0, 0), "订单");
         assert_eq!(grid.cell(1, 0), "Refund");
@@ -195,7 +200,7 @@ fn only_the_running_consumer_progress_execution_can_attach_metrics() {
         let result = CommandResultViewModel::Table(table(Some("Orders"), &group(false)));
         state.set_result(result, ResultTone::Normal);
         let grid = state.result().unwrap().grid().unwrap();
-        assert!(grid.queue_snapshot.is_none());
+        assert!(grid.chart.is_none());
         assert_eq!(grid.row_count(), 2);
     }
 }
