@@ -464,6 +464,52 @@ fn clicking_a_parameter_focuses_it_and_clicking_a_choice_picks_it() {
 }
 
 #[test]
+fn pulse_form_reflows_without_changing_values_cursor_or_keyboard_order() {
+    let mut app = app();
+    select(&mut app, "consumer.progress");
+    app.state.set_focus(FocusArea::Args);
+    type_text(&mut app, "order-service");
+    press(&mut app, KeyCode::Down);
+    type_text(&mut app, "OrderCreated");
+    press(&mut app, KeyCode::Left);
+
+    for (width, columns) in [(120, 2), (64, 1), (160, 2)] {
+        let mut terminal = draw_sized(&mut app, width, 30);
+        let (left, top) = locate(&terminal, "order-service");
+        let (x, y) = locate(&terminal, "OrderCreated");
+        if columns == 2 {
+            assert_eq!(y, top);
+            assert!(x > left);
+        } else {
+            assert_eq!(y, top + 1);
+            assert_eq!(x, left);
+        }
+        terminal.backend_mut().assert_cursor_position((x + 11, y));
+        assert_eq!(app.state.form.focused_arg(), 1);
+        assert_eq!(app.state.input_cursor(InputTarget::Arg(1)), 11);
+        assert_eq!(locate(&terminal, "Show Client IP").1, top + 2 / columns);
+    }
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.state.form.focused_arg(), 2);
+    let terminal = draw(&mut app);
+    click(&mut app, locate(&terminal, " true "));
+    assert_eq!(app.state.form.raw_value("show_client_ip"), Some("true"));
+    click(&mut app, locate(&terminal, "Cluster"));
+    assert_eq!(app.state.form.focused_arg(), 3);
+    // Only one physical row fits. Scroll to the last field in both layouts.
+    type_text(&mut app, "TestCluster");
+    for width in [120, 64, 120] {
+        let terminal = draw_sized(&mut app, width, 12);
+        let (x, y) = locate(&terminal, "TestCluster");
+        assert_eq!(app.view.target_at(x, y), Some(crate::ui::HitTarget::ArgRow(3)));
+        assert_eq!(app.state.form.focused_arg(), 3);
+    }
+    let terminal = draw_sized(&mut app, 64, 30);
+    click(&mut app, locate(&terminal, "OrderCreated"));
+    assert_eq!(app.state.form.focused_arg(), 1);
+}
+
+#[test]
 fn the_run_button_asks_for_confirmation_before_a_mutating_command() {
     let mut app = app();
     select(&mut app, "auth.user.update");
