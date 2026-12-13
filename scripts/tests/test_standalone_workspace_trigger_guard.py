@@ -14,10 +14,16 @@
 
 from __future__ import annotations
 
+import io
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -171,6 +177,97 @@ on:
             {"rocketmq-auth", "rocketmq-client"},
             missing["pull_request"],
         )
+
+
+class AdminLockTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repository = Path(temporary.name).resolve() / "admin 锁 files"
+        self.roots = {
+            self.repository / relative
+            for relative in (
+                "rocketmq-ai/rocketmq-mcp",
+                "rocketmq-ai/rocketmq-mcp-control",
+                "rocketmq-ai/rocketmq-mcp-query",
+                "rocketmq-ai/rocketmq-sre",
+                "rocketmq-dashboard/rocketmq-dashboard-gpui",
+                "rocketmq-dashboard/rocketmq-dashboard-tauri/src-tauri",
+                "rocketmq-dashboard/rocketmq-dashboard-web/backend",
+                "rocketmq-example",
+            )
+        }
+        for root in self.roots:
+            root.mkdir(parents=True)
+            (root / "Cargo.toml").touch()
+            (root / "Cargo.lock").write_bytes(b"locked")
+        self.args = ["--repo-root", str(self.repository)]
+
+    def test_full_locked_metadata_for_each_independent_root(self) -> None:
+        cargo = str(self.repository / "tool chain" / "cargo")
+        for offline in ([], ["--offline"]):
+            visited = []
+
+            def metadata(command, *, cwd, **kwargs):
+                visited.append(cwd)
+                self.assertEqual(
+                    [
+                        cargo, "metadata", "--manifest-path", str(cwd / "Cargo.toml"),
+                        "--locked", "--format-version", "1", *offline,
+                    ],
+                    command,
+                )
+                self.assertEqual(kwargs["encoding"], "utf-8")
+                data = {"workspace_root": str(cwd), "resolve": {"nodes": [{}]}}
+                return subprocess.CompletedProcess(command, 0, json.dumps(data), "")
+
+            output = io.StringIO()
+            with (
+                self.subTest(offline=offline),
+                mock.patch.dict(os.environ, CARGO=cargo),
+                mock.patch.object(guard.subprocess, "run", side_effect=metadata),
+                redirect_stdout(output),
+            ):
+                self.assertEqual(0, guard.main([*self.args, "--admin-locks", *offline]))
+                self.assertCountEqual(self.roots, visited)
+                self.assertIn("workspaces=8", output.getvalue())
+
+    def test_all_failures_keep_the_project_and_cargo_reason(self) -> None:
+        (self.repository / "rocketmq-example/Cargo.toml").unlink()
+
+        def metadata(command, *, cwd, **kwargs):
+            if cwd.name == "rocketmq-mcp-query":
+                raise FileNotFoundError("cargo unavailable")
+            if cwd.name == "rocketmq-sre":
+                return subprocess.CompletedProcess(command, 101, "", "stale lock")
+            actual = self.repository if cwd.name == "backend" else cwd
+            graph = None if cwd.name == "src-tauri" else {"nodes": [{}]}
+            data = {"workspace_root": str(actual), "resolve": graph}
+            return subprocess.CompletedProcess(command, 0, json.dumps(data), "")
+
+        output = io.StringIO()
+        with mock.patch.object(guard.subprocess, "run", side_effect=metadata), redirect_stdout(output):
+            self.assertEqual(1, guard.main([*self.args, "--admin-locks"]))
+        text = output.getvalue()
+        self.assertIn("workspace=rocketmq-example", text)
+        self.assertIn("workspace=rocketmq-dashboard-web-backend", text)
+        self.assertRegex(text, r"workspace=rocketmq-sre .*stale lock")
+        self.assertRegex(text, r"workspace=rocketmq-mcp-query .*cargo unavailable")
+        self.assertIn("workspace=rocketmq-dashboard-tauri", text)
+        self.assertIn("failures=5", text)
+        for root in self.roots:
+            self.assertEqual(b"locked", (root / "Cargo.lock").read_bytes())
+
+    def test_offline_alone_never_falls_back_to_online_checks(self) -> None:
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            guard.parse_args(["--offline"])
+        self.assertEqual(2, caught.exception.code)
+
+    def test_default_mode_keeps_the_four_workflow_checks(self) -> None:
+        self.assertEqual(len(guard.WORKSPACES), 4)
+        with mock.patch.object(guard, "run_guard", return_value=1) as run:
+            self.assertEqual(1, guard.main(self.args))
+        run.assert_called_once_with(self.repository)
 
 
 if __name__ == "__main__":

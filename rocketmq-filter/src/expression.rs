@@ -191,8 +191,10 @@ pub trait Expression: Send + Sync + fmt::Display {
     ///
     /// # Errors
     ///
-    /// Returns an error if a required variable is missing from the context, if type
-    /// constraints are violated, or if an invalid operation is attempted.
+    /// Errors depend on the expression implementation. A missing property
+    /// can be a valid result. For example, a SQL expression consisting of a
+    /// missing property returns `Ok(Value::Null)`, while `PropertyEqualsExpression`
+    /// returns `Ok(Value::Boolean(false))` for a missing property.
     ///
     /// # Examples
     ///

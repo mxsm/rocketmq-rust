@@ -2130,7 +2130,7 @@ impl MQClientAPIImpl {
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
-                return decode_admin_json(body.as_ref());
+                return TopicConfigAndQueueMapping::decode(body.as_ref()).map_err(ClientError::from);
             }
         }
         Err(mq_client_err!(
