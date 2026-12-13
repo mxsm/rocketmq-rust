@@ -36,8 +36,9 @@ impl FilterAPI {
             return Ok(subscription_data);
         }
 
-        let tags: Vec<&str> = sub_string.split_str("||").collect();
-        if tags.is_empty() {
+        // Java's String.split drops trailing empty fields before trimming the remaining tags.
+        let mut tags = sub_string.split_str("||").filter(|tag| !tag.is_empty()).peekable();
+        if tags.peek().is_none() {
             return Err("subString split error".to_string());
         }
 
@@ -110,6 +111,20 @@ mod tests {
         for tag in ["tag1", "tag2"] {
             assert!(subscription_data.code_set.contains(&JavaStringHasher::hash_str(tag)));
         }
+    }
+
+    #[test]
+    fn tag_subscriptions_reject_only_separators_before_trimming() {
+        let topic = "orders".into();
+        for expression in ["||", "||||"] {
+            let error = FilterAPI::build(&topic, &expression.into(), Some(ExpressionType::TAG.into())).unwrap_err();
+            assert_eq!(error, "subString split error");
+        }
+
+        let mixed = FilterAPI::build_subscription_data(&topic, &"||blue||||green||".into()).unwrap();
+        assert_eq!(mixed.tags_set, ["blue".into(), "green".into()].into());
+        let blank = FilterAPI::build_subscription_data(&topic, &"|| ||".into()).unwrap();
+        assert!(blank.tags_set.is_empty());
     }
 
     #[test]
