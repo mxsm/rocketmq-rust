@@ -19,6 +19,7 @@ use cheetah_string::CheetahString;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
 use crate::protocol::static_topic::topic_config_and_queue_mapping::TopicConfigAndQueueMapping;
 
 pub const TYPE_CREATE_OR_UPDATE: &str = "CREATE_OR_UPDATE";
@@ -31,6 +32,7 @@ pub const SUFFIX_AFTER: &str = ".after";
 #[serde(rename_all = "camelCase")]
 pub struct TopicRemappingDetailWrapper {
     topic: CheetahString,
+    #[serde(alias = "type")]
     method: CheetahString,
     epoch: u64,
     broker_config_map: HashMap<CheetahString, TopicConfigAndQueueMapping>,
@@ -39,6 +41,15 @@ pub struct TopicRemappingDetailWrapper {
 }
 
 impl TopicRemappingDetailWrapper {
+    /// Decodes a static topic mapping file, including unquoted Java queue IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the file does not contain a valid mapping wrapper.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
+    }
+
     pub fn empty() -> Self {
         Self {
             topic: CheetahString::new(),
@@ -124,6 +135,18 @@ impl TopicRemappingDetailWrapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_java_type_and_keeps_serializing_method() {
+        let json = r#"{"topic":"orders","type":"CREATE_OR_UPDATE","epoch":77,
+            "brokerConfigMap":{},"brokerToMapIn":[],"brokerToMapOut":[]}"#;
+        let wrapper: TopicRemappingDetailWrapper = serde_json::from_str(json).unwrap();
+        assert_eq!(wrapper.method(), TYPE_CREATE_OR_UPDATE);
+
+        let encoded = serde_json::to_value(wrapper).unwrap();
+        assert_eq!(encoded["method"], TYPE_CREATE_OR_UPDATE);
+        assert!(encoded.get("type").is_none());
+    }
 
     #[test]
     fn topic_remapping_detail_wrapper_empty() {

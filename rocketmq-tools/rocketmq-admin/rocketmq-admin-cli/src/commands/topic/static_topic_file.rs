@@ -28,7 +28,7 @@ use rocketmq_runtime::common::file_utils::string_to_file;
 pub fn read_mapping(path: impl AsRef<Path>) -> Option<TopicRemappingDetailWrapper> {
     file_to_string(path)
         .ok()
-        .and_then(|contents| serde_json::from_str(&contents).ok())
+        .and_then(|contents| TopicRemappingDetailWrapper::decode(contents.as_bytes()).ok())
 }
 
 pub fn write_mapping(wrapper: &TopicRemappingDetailWrapper, after: bool) -> CanonicalResult<CheetahString> {
@@ -81,6 +81,35 @@ mod tests {
         let decoded = read_mapping(before.as_str()).unwrap();
         assert_eq!(decoded.topic(), "TopicA");
         assert_eq!(decoded.get_epoch(), 42);
+    }
+
+    #[test]
+    fn reads_java_mapping_with_unquoted_queue_ids() {
+        let path = std::env::temp_dir().join(format!("rocketmq-admin-java-mapping-{}.before", std::process::id()));
+        let json = r#"{
+            "topic":"orders","type":"REMAPPING","epoch":77,
+            "brokerToMapIn":["broker-0"],"brokerToMapOut":["broker-z"],
+            "brokerConfigMap":{"broker-0":{
+                "topicName":"orders","readQueueNums":16,"writeQueueNums":16,"perm":6,
+                "topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,"attributes":{},
+                "mappingDetail":{
+                    "bname":"broker-0","currIdMap":{},"dirty":false,"epoch":77,"scope":"__global__",
+                    "topic":"orders","totalQueues":12,
+                    "hostedQueues":{3:[{"bname":"broker-0","endOffset":-1,"gen":0,"logicOffset":0,
+                        "queueId":1,"startOffset":0,"timeOfEnd":-1,"timeOfStart":-1}]}
+                }
+            }}
+        }"#;
+        std::fs::write(&path, json).unwrap();
+        let mapping = read_mapping(&path);
+        std::fs::remove_file(path).unwrap();
+
+        let wrapper = mapping.unwrap();
+        assert_eq!(wrapper.method(), topic_remapping_detail_wrapper::TYPE_REMAPPING);
+        let detail = wrapper.broker_config_map()["broker-0"]
+            .get_topic_queue_mapping_detail()
+            .unwrap();
+        assert_eq!(detail.hosted_queues.as_ref().unwrap()[&3][0].queue_id, 1);
     }
 
     #[test]
