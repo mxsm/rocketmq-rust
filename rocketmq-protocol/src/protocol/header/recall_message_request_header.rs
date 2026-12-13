@@ -21,9 +21,8 @@ use crate::rpc::topic_request_header::TopicRequestHeader;
 
 /// Request header for recalling (withdrawing) a message.
 ///
-/// This header is used with `RequestCode::RECALL_MESSAGE` to recall a previously
-/// sent message from the broker. The recall operation requires the producer group,
-/// topic, and a recall handle that identifies the message to be recalled.
+/// Used with `RequestCode::RecallMessage` to recall a previously sent message.
+/// The header requires `topic` and `recallHandle`. `producerGroup` is optional.
 #[derive(Clone, Debug, Serialize, Deserialize, Default, RequestHeaderCodec)]
 #[header(
     type_id = "rocketmq_protocol::protocol::header::recall_message_request_header::RecallMessageRequestHeader",
@@ -34,8 +33,7 @@ pub struct RecallMessageRequestHeader {
     /// Producer group name (optional).
     ///
     /// The name of the producer group that originally sent the message.
-    /// This may be omitted in some scenarios where the recall handle
-    /// alone is sufficient to identify the message.
+    /// If omitted, the header still requires both `topic` and `recallHandle`.
     pub producer_group: Option<CheetahString>,
 
     /// Topic name (required).
