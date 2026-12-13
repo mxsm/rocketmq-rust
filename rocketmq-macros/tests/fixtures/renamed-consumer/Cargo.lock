@@ -752,6 +752,7 @@ dependencies = [
 name = "rocketmq-protocol"
 version = "1.2.0"
 dependencies = [
+ "base64",
  "bitvec",
  "bytemuck",
  "byteorder",
