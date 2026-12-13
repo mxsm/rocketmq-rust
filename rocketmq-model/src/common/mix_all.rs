@@ -166,17 +166,27 @@ pub fn string_to_properties(input: &str) -> Option<HashMap<CheetahString, Cheeta
             continue;
         }
 
-        let separator_index = match (line.find('='), line.find(':')) {
-            (Some(equals), Some(colon)) => Some(equals.min(colon)),
-            (Some(equals), None) => Some(equals),
-            (None, Some(colon)) => Some(colon),
-            (None, None) => None,
-        };
+        // java.util.Properties takes the first unescaped `=`, `:` or any
+        // whitespace as the separator (#14432): `listenPort 19876` is a key and
+        // a value, and `bindAddress 2001:db8::1` splits at the space, not
+        // inside the address.
+        let separator_index = line
+            .char_indices()
+            .find(|&(_, c)| matches!(c, '=' | ':') || c.is_whitespace())
+            .map(|(index, _)| index);
 
         let (key, value) = match separator_index {
             Some(separator_index) => {
-                let (key, value) = line.split_at(separator_index);
-                (key.trim(), value[1..].trim())
+                let (key, rest) = line.split_at(separator_index);
+                // As java.util.Properties reads it: skip the whitespace, then
+                // one `=` or `:`, then the whitespace again, so `key2 = value2`
+                // and `key==value` both keep their meaning.
+                let rest = rest.trim_start();
+                let rest = match rest.chars().next() {
+                    Some('=' | ':') => &rest[1..],
+                    _ => rest,
+                };
+                (key.trim(), rest.trim())
             }
             None => (line.trim(), ""),
         };
@@ -329,6 +339,32 @@ mod tests {
         );
 
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_string_to_properties_accepts_whitespace_separator() {
+        // #14432: java.util.Properties takes the first `=`, `:` or whitespace
+        // as the separator, so `listenPort 19876` is one key and one value,
+        // not a key that spans the line.
+        let input = r#"
+             listenPort 19876
+             bindAddress 2001:db8::1
+             enabled
+         "#;
+
+        let result = string_to_properties(input).expect("Parsing should succeed");
+        assert_eq!(
+            result.get(&CheetahString::from("listenPort")),
+            Some(&CheetahString::from("19876"))
+        );
+        assert_eq!(
+            result.get(&CheetahString::from("bindAddress")),
+            Some(&CheetahString::from("2001:db8::1"))
+        );
+        assert_eq!(
+            result.get(&CheetahString::from("enabled")),
+            Some(&CheetahString::new())
+        );
     }
 
     #[test]
