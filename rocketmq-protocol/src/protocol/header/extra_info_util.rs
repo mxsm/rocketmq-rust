@@ -438,9 +438,9 @@ impl ExtraInfoUtil {
 
         string_builder.push_str(Self::get_retry_from_topic(topic));
         string_builder.push_str(KEY_SEPARATOR);
-        string_builder.push_str(&Self::get_queue_offset_key_value_key(queue_id, queue_offset));
+        Self::append_queue_offset_key(string_builder, queue_id, queue_offset);
         string_builder.push_str(KEY_SEPARATOR);
-        string_builder.push_str(&order_count.to_string());
+        string_builder.push_str(itoa::Buffer::new().format(order_count));
     }
 
     /// Build message offset info
@@ -575,7 +575,9 @@ impl ExtraInfoUtil {
 
     /// Get queue offset key value key
     pub fn get_queue_offset_key_value_key(queue_id: i64, queue_offset: i64) -> String {
-        format!("{}{}{}{}", QUEUE_OFFSET, queue_id, "%", queue_offset)
+        let mut key = String::with_capacity(48);
+        Self::append_queue_offset_key(&mut key, queue_id, queue_offset);
+        key
     }
 
     /// Get queue offset map key
@@ -591,10 +593,14 @@ impl ExtraInfoUtil {
         map_key.clear();
         map_key.push_str(Self::get_retry_from_topic(topic));
         map_key.push('@');
-        map_key.push_str(QUEUE_OFFSET);
-        map_key.push_str(itoa::Buffer::new().format(queue_id));
-        map_key.push('%');
-        map_key.push_str(itoa::Buffer::new().format(queue_offset));
+        Self::append_queue_offset_key(map_key, queue_id, queue_offset);
+    }
+
+    fn append_queue_offset_key(output: &mut String, queue_id: i64, queue_offset: i64) {
+        output.push_str(QUEUE_OFFSET);
+        output.push_str(itoa::Buffer::new().format(queue_id));
+        output.push('%');
+        output.push_str(itoa::Buffer::new().format(queue_offset));
     }
 
     /// Check if the extra info represents an order
