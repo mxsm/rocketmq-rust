@@ -2102,7 +2102,9 @@ impl RouteInfoManager {
     /// 1. Setup unregister request with broker info
     /// 2. Submit to batch unregistration service
     ///
-    /// The batch service will process the request asynchronously.
+    /// The batch service normally queues the request or coalesces a duplicate.
+    /// If the queue is full or closed, the caller applies the request synchronously
+    /// when the NameServer runtime is available. Otherwise the submission returns `false`.
     fn on_channel_destroy_by_addr_info(&self, broker_addr_info: Arc<BrokerAddrInfo>) {
         if let Some(live_info) = self.broker_live_table.get(&broker_addr_info) {
             self.on_channel_destroy_by_addr_info_and_live(broker_addr_info, live_info);
