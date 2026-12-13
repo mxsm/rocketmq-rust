@@ -13,13 +13,12 @@
 // limitations under the License.
 
 //! Small local artifacts whose integrity determines where credentials can go.
-#[cfg(not(windows))]
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 /// Validate and read the same handle. The metadata length is only an early
 /// rejection: the read itself remains capped even if the file grows.
@@ -27,7 +26,10 @@ pub(crate) fn read(path: &Path, limit: usize) -> io::Result<String> {
     if !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let file = open_private(path)?;
+    read_limited(open_private(path)?, limit)
+}
+
+pub(crate) fn read_limited(file: File, limit: usize) -> io::Result<String> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit as u64 {
         return Err(io::ErrorKind::InvalidData.into());

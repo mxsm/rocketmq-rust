@@ -168,6 +168,14 @@ impl ContextSelection {
 }
 
 impl Selected {
+    pub(super) fn references_env(&self, name: &str) -> bool {
+        self.credentials.as_ref().is_some_and(|creds| {
+            creds.access_key_env == name
+                || creds.secret_key_env == name
+                || creds.security_token_env.as_deref() == Some(name)
+        })
+    }
+
     fn context(&self) -> ContextReport {
         ContextReport {
             source: if self.explicit { "explicit" } else { "profile" },

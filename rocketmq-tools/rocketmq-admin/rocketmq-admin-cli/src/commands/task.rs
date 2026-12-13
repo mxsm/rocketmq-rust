@@ -21,6 +21,7 @@ use clap::{Args, ValueEnum};
 use rocketmq_admin_core::read_client_adapter::ClientRuntime;
 use rocketmq_error::{CliVerbosity, Result};
 
+use super::SnapshotCommands;
 use super::context::Selected;
 use super::diagnose::{DiagnoseCommands, LagArgs, LagTask};
 use super::watch::{WatchCommands, WatchLagArgs, WatchTask};
@@ -62,6 +63,7 @@ enum Input {
     Context(ContextArgs),
     Lag(LagArgs),
     Watch(WatchLagArgs),
+    Snapshot(SnapshotCommands),
 }
 
 pub(crate) enum Prepared {
@@ -76,7 +78,11 @@ pub(crate) enum RemoteTask {
 }
 
 impl RemoteTask {
-    pub async fn run(&self, runtime: Arc<ClientRuntime>, cancel: impl std::future::Future<Output = ()>) -> Report {
+    pub async fn run(
+        &self,
+        runtime: Arc<ClientRuntime>,
+        cancel: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Report {
         match self {
             Self::Doctor(selected) => selected.doctor(runtime, cancel).await,
             Self::Lag(task) => task.run(runtime, cancel).await,
@@ -129,6 +135,14 @@ impl Commands {
                 operation: Operation::Doctor,
                 input: Input::Context(args.clone()),
             },
+            Self::Snapshot(args) => {
+                let (operation, options) = args.options();
+                Task {
+                    operation,
+                    options,
+                    input: Input::Snapshot(args.clone()),
+                }
+            }
             Self::Diagnose(DiagnoseCommands::Lag(args)) => Task {
                 options: args.context.output,
                 operation: Operation::DiagnoseLag,
@@ -153,6 +167,7 @@ impl Task {
     pub fn prepare(self) -> Prepared {
         let selected = match self.input {
             Input::Ready(report) => return Prepared::Ready(report),
+            Input::Snapshot(args) => return Prepared::Ready(Box::new(args.run())),
             Input::Context(ref args) => args.selection.load(),
             Input::Lag(ref args) => args.context.selection.load(),
             Input::Watch(ref args) => args.context.load(),
@@ -160,13 +175,19 @@ impl Task {
         let report = match selected {
             Ok(selected) => {
                 let remote = match self.input {
-                    Input::Lag(lag) => LagTask::prepare(selected, lag).map(RemoteTask::Lag),
+                    Input::Lag(lag) => match LagTask::prepare(selected, lag) {
+                        Ok(task) => Some(RemoteTask::Lag(task)),
+                        Err((status, stage)) => {
+                            return Prepared::Ready(Box::new(Report::failure(self.operation, status, stage)));
+                        }
+                    },
                     Input::Watch(args) => WatchTask::prepare(selected, args).map(RemoteTask::Watch),
                     Input::Context(_) if matches!(self.operation, Operation::Doctor) => {
                         Some(RemoteTask::Doctor(selected))
                     }
                     Input::Context(_) => return Prepared::Ready(Box::new(selected.show())),
                     Input::Ready(report) => return Prepared::Ready(report),
+                    Input::Snapshot(args) => return Prepared::Ready(Box::new(args.run())),
                 };
                 if let Some(task) = remote {
                     return Prepared::Remote(Box::new(task));
@@ -187,7 +208,7 @@ impl Task {
         let operation = self.operation;
         let prepared = match self.input {
             Input::Ready(report) => return *report,
-            Input::Context(_) | Input::Lag(_) | Input::Watch(_) => {
+            Input::Context(_) | Input::Lag(_) | Input::Watch(_) | Input::Snapshot(_) => {
                 runtime
                     .service_context()
                     .storage_io()
@@ -199,7 +220,7 @@ impl Task {
             Ok(Prepared::Ready(report)) => *report,
             Ok(Prepared::Remote(task)) => {
                 let cancel = runtime.service_context().task_group().cancellation_token();
-                task.run(runtime, cancel.cancelled()).await
+                task.run(runtime, cancel.cancelled_owned()).await
             }
             Err(_) => Report::failure(operation, Status::Failed, "runtime"),
         }
@@ -233,18 +254,20 @@ impl Report {
     // The process caller has already left its runtime before finish(). An
     // embedded watch still needs the host's blocking lane for its final write.
     pub(super) async fn write_embedded(self, runtime: &ClientRuntime, options: TaskOutput) -> Result<Status> {
-        let status = self.status;
         if matches!(self.operation, Operation::WatchLag) {
             runtime
                 .service_context()
                 .storage_io()
-                .spawn_io("admin-watch-terminal", move || self.write(options))
+                .spawn_io("admin-task-terminal", move || {
+                    self.write(options)?;
+                    Ok(self.status)
+                })
                 .await
-                .map_err(crate::runtime_error)??;
+                .map_err(crate::runtime_error)?
         } else {
             self.write(options)?;
+            Ok(self.status)
         }
-        Ok(status)
     }
 
     pub(crate) async fn finish_embedded(
@@ -259,7 +282,7 @@ impl Report {
         match runtime
             .service_context()
             .storage_io()
-            .spawn_io("admin-watch-terminal", move || self.finish(options, verbosity))
+            .spawn_io("admin-task-terminal", move || self.finish(options, verbosity))
             .await
         {
             Ok(exit) => exit,
@@ -267,7 +290,7 @@ impl Report {
         }
     }
 
-    pub fn finish(&self, options: TaskOutput, verbosity: CliVerbosity) -> i32 {
+    pub fn finish(self, options: TaskOutput, verbosity: CliVerbosity) -> i32 {
         if let Err(error) = self.write(options) {
             return render_cli_error(&error, verbosity);
         }

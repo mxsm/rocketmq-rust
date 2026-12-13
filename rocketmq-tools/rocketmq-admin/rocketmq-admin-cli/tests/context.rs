@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod lag;
 #[path = "context/loopback.rs"]
 mod loopback;
+#[path = "context/snapshot.rs"]
+mod snapshot;
 #[path = "context/watch.rs"]
 mod watch;
 

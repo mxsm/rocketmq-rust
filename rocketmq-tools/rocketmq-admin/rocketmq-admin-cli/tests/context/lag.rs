@@ -98,7 +98,7 @@ fn local_options_and_setup_are_fail_closed() {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Case {
+pub(super) enum Case {
     Complete,
     Flat,
     ManyFailures,
@@ -219,6 +219,10 @@ async fn run(case: Case, width: Option<u16>) -> Output {
 }
 
 async fn invoke(case: Case, width: Option<u16>, why: bool) -> Output {
+    with_save(case, width, why, None).await
+}
+
+pub(super) async fn with_save(case: Case, width: Option<u16>, why: bool, save: Option<&std::path::Path>) -> Output {
     let ns = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -266,6 +270,12 @@ async fn invoke(case: Case, width: Option<u16>, why: bool) -> Output {
         .env("DOCTOR_TEST_ACCESS", "access-secret-marker")
         .env("DOCTOR_TEST_SECRET", "acl-secret-marker")
         .env("DOCTOR_TEST_TOKEN", "token-secret-marker");
+    if let Some(path) = save {
+        command
+            .arg("--save")
+            .arg(path)
+            .env("ROCKETMQ_ADMIN_SNAPSHOT_KEY", "45".repeat(32));
+    }
     if why {
         command.arg("--why");
     }

@@ -14,6 +14,8 @@
 
 //! Bind both routes to the same selected-cluster, ID-zero discovery snapshot.
 
+use hmac::{digest::KeyInit, Hmac, Mac};
+use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::OnceLock;
@@ -103,4 +105,90 @@ pub(super) fn identity(pins: &DoctorRequest, retry: &Route, business: &Route) ->
     static HASH: OnceLock<RandomState> = OnceLock::new();
     let shape = (pins.nameserver(), pins.cluster(), pins.pins(), retry, business);
     QueueRouteId(HASH.get_or_init(RandomState::new).hash_one(shape))
+}
+
+/// Keyed, domain-separated redaction for one handoff. The mapping key must
+/// be independent of client credentials and shared only by trusted writers.
+pub struct SnapshotMapping(Hmac<Sha256>);
+
+/// Identity domains are disjoint even if their original names coincide.
+pub enum SnapshotField {
+    Cluster,
+    Group,
+    Topic,
+    Broker,
+}
+
+impl SnapshotMapping {
+    /// Initialize from 32 random bytes. No raw key is included in the handoff.
+    ///
+    /// # Errors
+    /// Returns an invalid argument if the MAC cannot accept the supplied key.
+    pub fn try_new(key: &[u8; 32]) -> crate::core::AdminResult<Self> {
+        Hmac::<Sha256>::new_from_slice(key)
+            .map(Self)
+            .map_err(|_| crate::core::AdminError::invalid_argument("mapping", "invalid snapshot key"))
+    }
+
+    fn tag(&self, domain: &str) -> Hmac<Sha256> {
+        let mut mac = self.0.clone();
+        mac.update(b"rocketmq.admin.snapshot/v1/");
+        mac.update(domain.as_bytes());
+        mac.update(&[0]);
+        mac
+    }
+
+    fn finish(label: &str, mac: Hmac<Sha256>) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut tag = format!("{label}-");
+        for byte in mac.finalize().into_bytes() {
+            tag.push(char::from(HEX[(byte >> 4) as usize]));
+            tag.push(char::from(HEX[(byte & 15) as usize]));
+        }
+        tag
+    }
+
+    /// A stable label, not a proof of snapshot authenticity.
+    pub fn mapping_id(&self) -> String {
+        Self::finish("map", self.tag("map"))
+    }
+
+    pub fn pseudonym(&self, field: SnapshotField, name: &str) -> String {
+        let domain = match field {
+            SnapshotField::Cluster => "cluster",
+            SnapshotField::Group => "group",
+            SnapshotField::Topic => "topic",
+            SnapshotField::Broker => "brk",
+        };
+        let mut mac = self.tag(domain);
+        mac.update(name.as_bytes());
+        Self::finish(domain, mac)
+    }
+
+    pub(super) fn route(&self, pins: &DoctorRequest, retry: &Route, business: &Route) -> String {
+        fn text(mac: &mut Hmac<Sha256>, value: &str) {
+            mac.update(&(value.len() as u64).to_be_bytes());
+            mac.update(value.as_bytes());
+        }
+        let mut mac = self.tag("verified-route");
+        text(&mut mac, pins.cluster());
+        text(&mut mac, pins.nameserver());
+        mac.update(&(pins.pins().len() as u64).to_be_bytes());
+        for (name, endpoint) in pins.pins() {
+            text(&mut mac, name);
+            text(&mut mac, endpoint);
+        }
+        // Both route maps are sorted and have explicit lengths. Only
+        // verified ID-zero endpoints in the selected cluster are eligible.
+        for layout in [retry, business] {
+            mac.update(&(layout.len() as u64).to_be_bytes());
+            for (name, q) in layout {
+                text(&mut mac, name);
+                for value in [q.read, q.write, q.permissions, q.flags] {
+                    mac.update(&value.to_be_bytes());
+                }
+            }
+        }
+        Self::finish("route", mac)
+    }
 }

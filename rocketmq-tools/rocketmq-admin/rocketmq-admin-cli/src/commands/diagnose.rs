@@ -31,9 +31,11 @@ use rocketmq_admin_core::read_client_adapter::{ClientRuntime, ReadAdminSession};
 use tokio::time::{Instant, sleep_until};
 
 use super::context::{ContextArgs, Selected};
+use super::snapshot::{Pending, Save};
 use super::task::{Operation, Report, Status};
 pub(crate) use output::LagOutput;
-pub(super) use output::{decimal, record_round};
+pub(super) use output::{Row, decimal, lag_report, record_round};
+use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub enum DiagnoseCommands {
@@ -58,6 +60,9 @@ pub struct LagArgs {
     /// Minimum start-to-start interval, in whole seconds (1s to 60s).
     #[arg(long, default_value = "10s", value_parser = parse_interval)]
     interval: Duration,
+    /// Save one redacted, private snapshot without overwriting PATH. Requires a dedicated mapping key.
+    #[arg(long, value_name = "PATH")]
+    save: Option<PathBuf>,
 }
 
 pub(super) fn parse_interval(value: &str) -> Result<Duration, &'static str> {
@@ -74,6 +79,7 @@ pub(crate) struct LagTask {
     selected: Selected,
     request: QueueSampleRequest,
     interval: Duration,
+    save: Option<Box<Save>>,
 }
 
 #[derive(Clone, Copy)]
@@ -100,23 +106,32 @@ impl Stop {
 }
 
 impl LagTask {
-    pub(super) fn prepare(selected: Selected, args: LagArgs) -> Option<Self> {
+    pub(super) fn prepare(selected: Selected, args: LagArgs) -> Result<Self, (Status, &'static str)> {
         let request = QueueSampleRequest::try_new(
             selected.request.cluster(),
             &args.group,
             &args.topic,
             MAX_CONSUMER_PROGRESS_ROWS,
         )
-        .ok()?;
-        Some(Self {
+        .map_err(|_| (Status::Invalid, "options"))?;
+        if args.save.is_some() && selected.references_env(super::snapshot::KEY_ENV) {
+            return Err((Status::Invalid, "snapshot_key"));
+        }
+        let save = args.save.as_deref().map(Save::prepare).transpose()?.map(Box::new);
+        Ok(Self {
             selected,
             request,
+            save,
             interval: args.interval,
         })
     }
 
-    pub(super) async fn run(&self, runtime: Arc<ClientRuntime>, cancel: impl Future<Output = ()>) -> Report {
-        // One signal registration spans startup, both bounded reads and the wait.
+    pub(super) async fn run(
+        &self,
+        runtime: Arc<ClientRuntime>,
+        cancel: impl Future<Output = ()> + Send + 'static,
+    ) -> Report {
+        // One signal registration spans startup, both bounded reads, the wait and publication.
         // A shared future caches the winner even when the sampler consumes it.
         let deadline = Instant::now() + self.interval + Duration::from_secs(16);
         let stop = wait_for_stop(cancel, deadline).shared();
@@ -124,7 +139,7 @@ impl LagTask {
             return reason.report();
         }
 
-        let mut open = std::pin::pin!(self.selected.open(runtime));
+        let mut open = std::pin::pin!(self.selected.open(runtime.clone()));
         let opened = tokio::select! {
             biased;
             reason = stop.clone() => {
@@ -141,35 +156,57 @@ impl LagTask {
             Ok(opened) => opened,
             Err((_, status, stage)) => return Report::failure(Operation::DiagnoseLag, status, stage),
         };
-        let mut report = self.observe(&mut session, stop.clone()).await;
+        let (mut report, pending) = self.observe(&mut session, stop.clone()).await;
         session.shutdown().await;
-        if !matches!(report.status, Status::Cancelled | Status::Timeout)
-            && let Some(reason) = stop.clone().now_or_never()
-        {
+        // An RPC timeout can still yield a useful handoff. Only the command
+        // stop signal revokes publication while the session drains.
+        if let Some(reason) = stop.clone().now_or_never() {
             report.status = reason.status();
             report.output_closed = matches!(reason, Stop::Closed);
+        } else if let Some(pending) = pending {
+            pending
+                .publish(&mut report, runtime.service_context().storage_io(), stop, deadline)
+                .await;
         }
         report
     }
 
-    async fn observe(&self, session: &mut ReadAdminSession, stop: Shared<impl Future<Output = Stop>>) -> Report {
+    async fn observe(
+        &self,
+        session: &mut ReadAdminSession,
+        stop: Shared<impl Future<Output = Stop>>,
+    ) -> (Report, Option<Box<Pending>>) {
         if let Some(reason) = stop.clone().now_or_never() {
-            return reason.report();
+            return (reason.report(), None);
         }
         let mut first = None;
         loop {
-            let Ok(sample) = session
-                .sample_queues(&self.selected.request, &self.request, stop.clone().map(drop))
-                .await
-            else {
-                return Report::failure(Operation::DiagnoseLag, Status::Failed, "session");
+            let cancelled = stop.clone().map(drop);
+            let result = if let Some(save) = &self.save {
+                session
+                    .sample_queues_for_snapshot(&self.selected.request, &self.request, &save.mapping, cancelled)
+                    .await
+            } else {
+                session
+                    .sample_queues(&self.selected.request, &self.request, cancelled)
+                    .await
+                    .map(|sample| (sample, None))
+            };
+            let Ok((sample, route)) = result else {
+                return (Report::failure(Operation::DiagnoseLag, Status::Failed, "session"), None);
             };
             let stopped = stop.clone().now_or_never();
             let terminal = stopped.map(Stop::status).or_else(|| terminal_status(&sample));
             if terminal.is_some() || first.is_some() {
-                let mut report = self.report(first.as_ref(), &sample, terminal);
+                let mut report = self.report(first.as_ref().map(|(s, _)| s), &sample, terminal);
+                let pending = match (&self.save, first, stopped) {
+                    (Some(save), Some((previous, first_route)), None) => {
+                        save.stage(&previous, &sample, [first_route, route])
+                    }
+                    _ => None,
+                };
                 report.output_closed = matches!(stopped, Some(Stop::Closed));
-                return report;
+                return (report, pending);
             }
             let due = Instant::from_std(sample.started_at) + self.interval;
             let stopped = tokio::select! {
@@ -180,9 +217,9 @@ impl LagTask {
             if let Some(reason) = stopped {
                 let mut report = self.report(None, &sample, Some(reason.status()));
                 report.output_closed = matches!(reason, Stop::Closed);
-                return report;
+                return (report, None);
             }
-            first = Some(sample);
+            first = Some((sample, route));
         }
     }
 }
@@ -211,6 +248,10 @@ pub(super) async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: In
             return reason;
         }
     }
+}
+
+pub(super) fn output_closed() -> bool {
+    pipe::is_closed()
 }
 
 pub(super) fn terminal_status(sample: &QueueSample) -> Option<Status> {

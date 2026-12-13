@@ -677,3 +677,15 @@ fn invalid_offset_requires_retained_evidence_for_the_exact_broker_and_queue() {
         .reasons
         .contains(&LagBlocker::InvalidOffset));
 }
+
+#[test]
+fn offline_snapshot_alignment_never_infers_a_monotonic_clock() {
+    let (first, mut latest) = pair();
+    latest.started_at = first.started_at;
+    let result = align_queue_snapshots(&first, &latest);
+    assert!(result.allows_deltas() && result.interval.is_none() && result.trend.is_none());
+    assert!(result.rows.values().all(|r| r.trend.is_none()));
+    assert_eq!(result.latest.total_lag, Some(900));
+    latest.queues[9].commit = CommitEvidence::Recorded(3100);
+    assert!(!align_queue_snapshots(&first, &latest).allows_deltas());
+}

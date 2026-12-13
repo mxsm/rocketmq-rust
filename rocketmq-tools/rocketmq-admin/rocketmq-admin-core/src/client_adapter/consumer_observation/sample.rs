@@ -30,6 +30,7 @@ use rocketmq_model::message::MessageQueue;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use tokio::time::{timeout_at, Instant};
 
+pub use self::routing::{SnapshotField, SnapshotMapping};
 use self::source::{Read, Source};
 use super::MAX_CONSUMER_PROGRESS_QUERY_ROWS;
 use crate::core::consumer_observation::*;
@@ -51,6 +52,22 @@ pub(crate) async fn run(
     let mut collector = Collector::new(request, observed_at_millis, cancelled.as_mut(), Instant::now);
     collector.collect(source, pins, request).await;
     collector.finish()
+}
+
+pub(crate) async fn snapshot(
+    source: &impl Source,
+    pins: &DoctorRequest,
+    request: &QueueSampleRequest,
+    observed_at_millis: u64,
+    mapping: &SnapshotMapping,
+    cancelled: impl Future<Output = ()>,
+) -> (QueueSample, Option<String>) {
+    let mut cancelled = std::pin::pin!(cancelled);
+    let mut collector = Collector::new(request, observed_at_millis, cancelled.as_mut(), Instant::now);
+    collector.mapping = Some(mapping);
+    collector.collect(source, pins, request).await;
+    let fingerprint = collector.fingerprint.take();
+    (collector.finish(), fingerprint)
 }
 
 pub(crate) async fn watch(
@@ -86,6 +103,8 @@ struct Collector<'a, F, Now> {
     cancelled: Pin<&'a mut F>,
     deadline: Instant,
     policy: ReadPolicy,
+    mapping: Option<&'a SnapshotMapping>,
+    fingerprint: Option<String>,
     stopped: bool,
 }
 
@@ -114,6 +133,8 @@ impl<'a, F: Future<Output = ()>, Now: Fn() -> Instant> Collector<'a, F, Now> {
             cancelled,
             deadline: started + DEADLINE,
             policy: ReadPolicy::Immediate,
+            mapping: None,
+            fingerprint: None,
             stopped: false,
         }
     }
@@ -238,6 +259,7 @@ impl<'a, F: Future<Output = ()>, Now: Fn() -> Instant> Collector<'a, F, Now> {
         }
         let Some(retry) = retry else { return };
         self.sample.route = Some(routing::identity(pins, &retry, &business));
+        self.fingerprint = self.mapping.map(|map| map.route(pins, &retry, &business));
         let mut remaining = MAX_CONSUMER_PROGRESS_QUERY_ROWS;
         for (name, endpoint) in pins.pins() {
             if self.stopped {

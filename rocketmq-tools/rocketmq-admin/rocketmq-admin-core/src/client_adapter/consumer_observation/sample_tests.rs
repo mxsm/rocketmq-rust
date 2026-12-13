@@ -606,3 +606,34 @@ async fn watch_does_not_dispatch_a_second_source_after_denial_or_identity_mismat
         assert_eq!(*mock.calls.borrow(), [106, 105, 105, 208]);
     }
 }
+
+#[tokio::test]
+async fn snapshot_fingerprints_bind_verified_targets_layout_and_mapping_without_extra_reads() {
+    async fn tag(source: Mock, key: u8) -> String {
+        let request = QueueSampleRequest::try_new("east", "billing", "Orders", 10000).unwrap();
+        let mapping = SnapshotMapping::try_new(&[key; 32]).unwrap();
+        let (sample, tag) = snapshot(&source, &source.pins, &request, 0, &mapping, std::future::pending()).await;
+        assert_eq!(sample.state, SampleState::Complete);
+        assert_eq!(*source.calls.borrow(), [106, 105, 105, 208, 208]);
+        tag.unwrap()
+    }
+    let expected = tag(Mock::new(2, 1), 7).await;
+    let mut reversed = Mock::new(2, 1);
+    reversed.topic.broker_datas.reverse();
+    reversed.retry.queue_datas.reverse();
+    assert_eq!(expected, tag(reversed, 7).await);
+    assert_ne!(expected, tag(Mock::on_port(2, 1, 10912), 7).await);
+    assert_ne!(expected, tag(Mock::new(2, 2), 7).await);
+    assert_ne!(expected, tag(Mock::new(2, 1), 8).await);
+    let mut bad = Mock::new(2, 1);
+    bad.topic.queue_datas.clear();
+    let request = QueueSampleRequest::try_new("east", "billing", "Orders", 10000).unwrap();
+    let mapping = SnapshotMapping::try_new(&[7; 32]).unwrap();
+    assert_ne!(
+        mapping.pseudonym(SnapshotField::Topic, "same"),
+        mapping.pseudonym(SnapshotField::Group, "same")
+    );
+    let (_, tag) = snapshot(&bad, &bad.pins, &request, 0, &mapping, std::future::pending()).await;
+    assert!(tag.is_none());
+    assert_eq!(*bad.calls.borrow(), [106, 105, 105]);
+}

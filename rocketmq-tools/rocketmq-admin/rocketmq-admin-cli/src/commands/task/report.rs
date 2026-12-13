@@ -31,6 +31,10 @@ pub(crate) enum Operation {
     Doctor,
     #[serde(rename = "diagnose.lag")]
     DiagnoseLag,
+    #[serde(rename = "snapshot.diff")]
+    SnapshotDiff,
+    #[serde(rename = "snapshot.replay")]
+    SnapshotReplay,
     #[serde(rename = "watch.lag")]
     WatchLag,
 }
@@ -79,6 +83,8 @@ impl Status {
 
 #[derive(Serialize, Default)]
 pub(crate) struct Scope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,7 +161,7 @@ impl Report {
         });
     }
 
-    pub fn shutdown_failed(&mut self) {
+    pub(crate) fn record_lag_error(&mut self, target: &str, stage: &'static str) {
         if matches!(self.operation, Operation::DiagnoseLag | Operation::WatchLag)
             && self.failures.len() >= MAX_ADMIN_SOURCE_FAILURES
         {
@@ -164,7 +170,11 @@ impl Report {
                 self.warnings.push("failure_details_truncated");
             }
         }
-        self.record("runtime", "shutdown", false);
+        self.record(target, stage, false);
+    }
+
+    pub fn shutdown_failed(&mut self) {
+        self.record_lag_error("runtime", "shutdown");
         self.warnings.push("shutdown_failed");
         if matches!(self.status, Status::Complete | Status::SnapshotOnly) {
             self.status = Status::Failed;

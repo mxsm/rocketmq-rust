@@ -19,6 +19,7 @@ use rocketmq_admin_core::read_client_adapter::DoctorStatus;
 use super::report::*;
 
 mod lag;
+mod snapshot;
 mod watch;
 
 pub(super) fn render(report: &Report, why: bool) -> String {
@@ -40,10 +41,17 @@ pub(super) fn render(report: &Report, why: bool) -> String {
         Data::Explain(inspection) => table.explain(report.scope.command.as_deref().unwrap_or_default(), inspection),
         Data::Context(config) => table.context(context, config),
         Data::Doctor(output) => table.doctor(context, report, output),
-        Data::Lag(output) => table.lag(report, output),
+        Data::Lag(output) if output.window_ids.is_some() => table.snapshot(report, output),
+        Data::Lag(output) => {
+            table.lag(report, output);
+            if let Some(id) = &output.saved_window_id {
+                table.row("Saved snapshot", id);
+            }
+        }
         Data::Watch(output) => table.watch(report, output),
         Data::Empty => {}
     }
+    table.snapshot_problem(report);
     table.text
 }
 

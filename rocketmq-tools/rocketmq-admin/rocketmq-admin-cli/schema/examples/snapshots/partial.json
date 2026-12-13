@@ -1,0 +1,234 @@
+{
+  "schema": "rocketmq.admin.snapshot/v1",
+  "kind": "lag",
+  "rules": "queue-lag/v1",
+  "mappingId": "map-0000000000000000000000000000000000000000000000000000000000000000",
+  "scope": {
+    "cluster": "cluster-1111111111111111111111111111111111111111111111111111111111111111",
+    "group": "group-2222222222222222222222222222222222222222222222222222222222222222",
+    "topic": "topic-3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "windowId": "sample-04",
+  "samples": [
+    {
+      "observedAtMs": "1797120010000",
+      "startNs": "0",
+      "elapsedNs": "40000000",
+      "sourceSkewNs": "2000000",
+      "routeId": "route-8888888888888888888888888888888888888888888888888888888888888888",
+      "reads": {
+        "identity": {
+          "attempted": 1,
+          "succeeded": 1
+        },
+        "retryRoute": {
+          "attempted": 1,
+          "succeeded": 1
+        },
+        "topicRoute": {
+          "attempted": 1,
+          "succeeded": 1
+        },
+        "statistics": {
+          "attempted": 2,
+          "succeeded": 2
+        },
+        "commit": {
+          "attempted": 0,
+          "succeeded": 0
+        },
+        "maximum": {
+          "attempted": 0,
+          "succeeded": 0
+        }
+      },
+      "brokers": [
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected": 5,
+          "observed": 5,
+          "source": "observed",
+          "elapsedNs": "25000000"
+        },
+        {
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expected": 5,
+          "observed": 5,
+          "source": "observed",
+          "elapsedNs": "27000000"
+        }
+      ],
+      "queues": [
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 0,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 1,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 2,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 3,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 4,
+          "brokerOffset": "12000",
+          "commit": "11100",
+          "inflight": null
+        },
+        {
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "queueId": 0,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "queueId": 1,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "queueId": 2,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "queueId": 3,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "queueId": 4,
+          "brokerOffset": "3300",
+          "commit": "3200",
+          "inflight": null
+        }
+      ],
+      "truncated": false,
+      "failureCount": 0,
+      "failures": []
+    },
+    {
+      "observedAtMs": "1797120020000",
+      "startNs": "10000000000",
+      "elapsedNs": "2040000000",
+      "sourceSkewNs": "0",
+      "routeId": "route-8888888888888888888888888888888888888888888888888888888888888888",
+      "reads": {
+        "identity": {
+          "attempted": 1,
+          "succeeded": 1
+        },
+        "retryRoute": {
+          "attempted": 1,
+          "succeeded": 1
+        },
+        "topicRoute": {
+          "attempted": 1,
+          "succeeded": 1
+        },
+        "statistics": {
+          "attempted": 2,
+          "succeeded": 1
+        },
+        "commit": {
+          "attempted": 0,
+          "succeeded": 0
+        },
+        "maximum": {
+          "attempted": 0,
+          "succeeded": 0
+        }
+      },
+      "brokers": [
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected": 5,
+          "observed": 5,
+          "source": "observed",
+          "elapsedNs": "25000000"
+        },
+        {
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expected": 5,
+          "observed": 0,
+          "source": "failed",
+          "elapsedNs": null
+        }
+      ],
+      "queues": [
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 0,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 1,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 2,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 3,
+          "brokerOffset": "42",
+          "commit": "42",
+          "inflight": null
+        },
+        {
+          "broker": "brk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "queueId": 4,
+          "brokerOffset": "12100",
+          "commit": "11800",
+          "inflight": null
+        }
+      ],
+      "truncated": false,
+      "failureCount": 1,
+      "failures": [
+        {
+          "stage": "statistics",
+          "broker": "brk-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "queueId": null,
+          "kind": "timeout"
+        }
+      ]
+    }
+  ]
+}
