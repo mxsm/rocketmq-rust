@@ -730,21 +730,20 @@ impl<'a> Lexer<'a> {
         }
 
         let ident = &self.input[start..self.cursor];
-        let upper = ident.to_ascii_uppercase();
-        match upper.as_str() {
-            "AND" => Token::And,
-            "OR" => Token::Or,
-            "NOT" => Token::Not,
-            "IS" => Token::Is,
-            "IN" => Token::In,
-            "BETWEEN" => Token::Between,
-            "CONTAINS" => Token::Contains,
-            "STARTSWITH" => Token::StartsWith,
-            "ENDSWITH" => Token::EndsWith,
-            "TRUE" => Token::Boolean(true),
-            "FALSE" => Token::Boolean(false),
-            "NULL" => Token::Null,
-            "NOW" => Token::Now,
+        match ident {
+            word if word.eq_ignore_ascii_case("AND") => Token::And,
+            word if word.eq_ignore_ascii_case("OR") => Token::Or,
+            word if word.eq_ignore_ascii_case("NOT") => Token::Not,
+            word if word.eq_ignore_ascii_case("IS") => Token::Is,
+            word if word.eq_ignore_ascii_case("IN") => Token::In,
+            word if word.eq_ignore_ascii_case("BETWEEN") => Token::Between,
+            word if word.eq_ignore_ascii_case("CONTAINS") => Token::Contains,
+            word if word.eq_ignore_ascii_case("STARTSWITH") => Token::StartsWith,
+            word if word.eq_ignore_ascii_case("ENDSWITH") => Token::EndsWith,
+            word if word.eq_ignore_ascii_case("TRUE") => Token::Boolean(true),
+            word if word.eq_ignore_ascii_case("FALSE") => Token::Boolean(false),
+            word if word.eq_ignore_ascii_case("NULL") => Token::Null,
+            word if word.eq_ignore_ascii_case("NOW") => Token::Now,
             _ => Token::Ident(CheetahString::from_slice(ident)),
         }
     }
