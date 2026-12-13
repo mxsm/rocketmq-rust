@@ -22,6 +22,7 @@ use rocketmq_admin_core::read_client_adapter::ClientRuntime;
 use rocketmq_error::{CliVerbosity, Result};
 
 use super::context::Selected;
+use super::diagnose::{DiagnoseCommands, LagArgs, LagTask};
 use super::{Commands, ContextArgs, ContextCommands, catalog};
 use crate::rocketmq_cli::{render_cli_error, write_local_output};
 
@@ -29,7 +30,7 @@ mod report;
 mod table;
 pub(crate) use report::*;
 
-/// Presentation options for the four task commands only.
+/// Presentation options for task commands only.
 #[derive(Args, Default, Clone, Copy)]
 pub struct TaskOutput {
     /// Render an English table or a single rocketmq.admin/v1 object.
@@ -56,11 +57,33 @@ pub(crate) struct Task {
 enum Input {
     Ready(Box<Report>),
     Context(ContextArgs),
+    Lag(LagArgs),
 }
 
 pub(crate) enum Prepared {
     Ready(Box<Report>),
-    Doctor(Box<Selected>),
+    Remote(Box<RemoteTask>),
+}
+
+pub(crate) enum RemoteTask {
+    Doctor(Selected),
+    Lag(LagTask),
+}
+
+impl RemoteTask {
+    pub async fn run(&self, runtime: Arc<ClientRuntime>, cancel: impl std::future::Future<Output = ()>) -> Report {
+        match self {
+            Self::Doctor(selected) => selected.doctor(runtime, cancel).await,
+            Self::Lag(task) => task.run(runtime, cancel).await,
+        }
+    }
+
+    pub fn runtime_failed(&self, status: Status, stage: &'static str) -> Report {
+        match self {
+            Self::Doctor(selected) => selected.preflight(Setup::RuntimeFailed, status, stage),
+            Self::Lag(_) => Report::failure(Operation::DiagnoseLag, status, stage),
+        }
+    }
 }
 
 impl Commands {
@@ -99,6 +122,11 @@ impl Commands {
                 operation: Operation::Doctor,
                 input: Input::Context(args.clone()),
             },
+            Self::Diagnose(DiagnoseCommands::Lag(args)) => Task {
+                options: args.context.output,
+                operation: Operation::DiagnoseLag,
+                input: Input::Lag(args.clone()),
+            },
             _ => return None,
         })
     }
@@ -111,13 +139,24 @@ impl Task {
     }
 
     pub fn prepare(self) -> Prepared {
-        let args = match self.input {
+        let (args, lag) = match self.input {
             Input::Ready(result) => return Prepared::Ready(result),
-            Input::Context(args) => args,
+            Input::Context(args) => (args, None),
+            Input::Lag(args) => (args.context.clone(), Some(args)),
         };
         let report = match args.load() {
-            Ok(selected) if matches!(self.operation, Operation::Doctor) => return Prepared::Doctor(Box::new(selected)),
-            Ok(selected) => selected.show(),
+            Ok(selected) => {
+                if let Some(lag) = lag {
+                    match LagTask::prepare(selected, lag) {
+                        Some(task) => return Prepared::Remote(Box::new(RemoteTask::Lag(task))),
+                        None => Report::failure(self.operation, Status::Invalid, "options"),
+                    }
+                } else if matches!(self.operation, Operation::Doctor) {
+                    return Prepared::Remote(Box::new(RemoteTask::Doctor(selected)));
+                } else {
+                    selected.show()
+                }
+            }
             Err(hint) => {
                 let mut invalid = Report::failure(self.operation, Status::Invalid, "context");
                 invalid.hint = Some(hint);
@@ -132,7 +171,7 @@ impl Task {
         let operation = self.operation;
         let prepared = match self.input {
             Input::Ready(report) => return *report,
-            Input::Context(_) => {
+            Input::Context(_) | Input::Lag(_) => {
                 runtime
                     .service_context()
                     .storage_io()
@@ -142,9 +181,9 @@ impl Task {
         };
         match prepared {
             Ok(Prepared::Ready(report)) => *report,
-            Ok(Prepared::Doctor(selected)) => {
+            Ok(Prepared::Remote(task)) => {
                 let cancel = runtime.service_context().task_group().cancellation_token();
-                selected.doctor(runtime, cancel.cancelled()).await
+                task.run(runtime, cancel.cancelled()).await
             }
             Err(_) => Report::failure(operation, Status::Failed, "runtime"),
         }
@@ -153,6 +192,12 @@ impl Task {
 
 impl Report {
     pub(super) fn write(&self, options: TaskOutput) -> Result<()> {
+        if self.output_closed {
+            return Err(crate::errors::io_failed_by(
+                "write_admin_cli_output",
+                std::io::Error::from(std::io::ErrorKind::BrokenPipe),
+            ));
+        }
         match options.output {
             Format::Json => write_local_output(&self.json()?),
             Format::Table => {

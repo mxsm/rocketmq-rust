@@ -97,10 +97,10 @@ impl References {
 }
 
 pub(crate) struct Selected {
-    name: String,
+    pub(super) name: String,
     source: &'static str,
     explicit: bool,
-    request: DoctorRequest,
+    pub(super) request: DoctorRequest,
     tls: TlsPolicy,
     credentials: Option<References>,
 }

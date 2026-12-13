@@ -353,6 +353,23 @@ mod tests {
             (
                 &[
                     "cli",
+                    "diagnose",
+                    "lag",
+                    "--context",
+                    "east-test",
+                    "--group",
+                    "orders",
+                    "--topic",
+                    "Orders",
+                    "--context-file",
+                    "relative",
+                    "--output=json",
+                ],
+                64,
+            ),
+            (
+                &[
+                    "cli",
                     "context",
                     "show",
                     "--context",

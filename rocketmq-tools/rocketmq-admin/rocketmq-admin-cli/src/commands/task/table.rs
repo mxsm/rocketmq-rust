@@ -18,6 +18,8 @@ use rocketmq_admin_core::read_client_adapter::DoctorStatus;
 
 use super::report::*;
 
+mod lag;
+
 pub(super) fn render(report: &Report, why: bool) -> String {
     let width = std::env::var("COLUMNS")
         .ok()
@@ -37,6 +39,7 @@ pub(super) fn render(report: &Report, why: bool) -> String {
         Data::Explain(inspection) => table.explain(report.scope.command.as_deref().unwrap_or_default(), inspection),
         Data::Context(config) => table.context(context, config),
         Data::Doctor(output) => table.doctor(context, report, output),
+        Data::Lag(output) => table.lag(report, output),
         Data::Empty => {}
     }
     table.text
