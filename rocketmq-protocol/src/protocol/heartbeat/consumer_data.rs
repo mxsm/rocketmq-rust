@@ -41,9 +41,15 @@ impl Hash for ConsumerData {
         self.consume_type.hash(state);
         self.message_model.hash(state);
         self.consume_from_where.hash(state);
-        let mut subscriptions = self.subscription_data_set.iter().collect::<Vec<_>>();
-        subscriptions.sort_unstable();
-        subscriptions.hash(state);
+        let mut subscriptions = self.subscription_data_set.iter();
+        if subscriptions.len() <= 1 {
+            // Hash a slice in both paths to preserve the length prefix.
+            subscriptions.next().as_slice().hash(state);
+        } else {
+            let mut ordered = subscriptions.collect::<Vec<_>>();
+            ordered.sort_unstable();
+            ordered.hash(state);
+        }
         self.unit_mode.hash(state);
     }
 }
