@@ -49,8 +49,16 @@ pub enum OffsetCommands {
         about = "Reset consumer group offsets to a specific timestamp.",
         long_about = r#"Reset consumer group offsets to a specific timestamp.
 
+A missing topic exits 66. Both paths check all broker names and queue owners.
+Each broker needs a unique ID-zero master address that no replica claims.
+An empty or inconsistent route exits 70 before dispatch. A successful
+broker may report zero queues.
+
 Only a broker response of ConsumerNotOnline (206) triggers a legacy reset.
-This response describes one broker. Other brokers may already have applied
+The fallback refreshes the route and also requires a positive read queue
+count for each broker.
+
+The 206 response describes one broker. Other brokers may already have applied
 the reset. A legacy reset requires a consumer restart. Both paths use force=false
 and may retain existing offsets, even with "now". After a timeout or denial,
 verify queue offsets before retrying.

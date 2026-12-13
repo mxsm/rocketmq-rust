@@ -92,7 +92,7 @@ fn normalize_java_endpoint(value: &str) -> &str {
         .unwrap_or(value)
 }
 
-fn normalize_authority(value: &str) -> ClientResult<String> {
+pub(crate) fn normalize_authority(value: &str) -> ClientResult<String> {
     if value.contains("//") || value.contains(['/', '?', '#', '@']) || value.chars().any(char::is_whitespace) {
         return Err(invalid_namesrv_addr(
             value,

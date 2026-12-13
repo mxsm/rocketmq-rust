@@ -153,7 +153,7 @@ impl ResetOffsetByTimeSubCommand {
                 rollback_stats,
                 current_error,
             } => {
-                eprintln!("A broker returned ConsumerNotOnline (206) during reset ({current_error}).");
+                eprintln!("A broker returned {current_error} during reset.");
                 Self::print_legacy_result(request, rollback_stats);
             }
         }

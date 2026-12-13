@@ -300,9 +300,19 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
 - A denied lookup or denial of every attempted write returns exit code `77`. Partial writes return `70`
   with individual results. Successful writes are not rolled back. Check the destination before retrying
   only failed items.
-- Only a broker response of `ConsumerNotOnline` (206) triggers the legacy reset. Both paths use `force=false`.
-  The requested timestamp, including `now`, can leave existing offsets unchanged. The 206 response describes
-  one broker. Others may already have applied the reset. A timeout or permission denial stops the command.
+- For `resetOffsetByTime`, a NameServer report that the topic does not exist returns `66`.
+  Before either reset path contacts a broker, the route must pair each nonblank broker name with
+  exactly one queue configuration. Every broker needs a distinct ID-zero master address that no replica
+  claims. An empty or inconsistent route returns `70`. Neither failure prints a success summary.
+  A successful broker reset can report zero queues. The original SDK method
+  `MQAdminMutationExt::reset_consumer_offset` retains its existing target selection and empty-result behavior.
+- Only a broker response of `ConsumerNotOnline` (206) triggers the legacy reset. The fallback refreshes
+  the route and uses only the new route's ID-zero masters. A missing topic still returns `66`. The fallback
+  also requires a positive read queue count per broker or exits `70` before any legacy broker request.
+  The standalone `resetOffsetByTimeOld` command is unchanged.
+  Both paths use `force=false`. The requested timestamp, including `now`, can leave existing offsets
+  unchanged. The 206 response describes one broker. Others may already have applied the reset.
+  A timeout or permission denial stops the command.
   Permission denial returns `77`. Verify queue offsets before retrying.
 
 ## Cluster Examples

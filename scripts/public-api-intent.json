@@ -2065,6 +2065,15 @@
         },
         {
           "category": "stable",
+          "declaration": "pub use crate::admin::ConsumerOffsetResetError",
+          "identity": "rocketmq-client/src/public_api.rs:pub use crate::admin::ConsumerOffsetResetError",
+          "owner": "client",
+          "path": "rocketmq-client/src/public_api.rs",
+          "rationale": "Distinguish target resolution from broker replies so only a broker can authorize an offline reset fallback.",
+          "removal_condition": "retain while the checked consumer offset reset is supported"
+        },
+        {
+          "category": "stable",
           "declaration": "pub use crate::admin::ConsumerOffsetTargetReport",
           "identity": "rocketmq-client/src/public_api.rs:pub use crate::admin::ConsumerOffsetTargetReport",
           "owner": "client",
@@ -2343,7 +2352,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 260
+      "maximum_exports": 261
     },
     "rocketmq-model": {
       "entries": [

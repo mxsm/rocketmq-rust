@@ -102,6 +102,8 @@ pub use mq_admin_mutation_ext::ConsumerOffsetCasResult;
 #[cfg(feature = "admin-mutation")]
 pub use mq_admin_mutation_ext::ConsumerOffsetMutationReport;
 #[cfg(feature = "admin-mutation")]
+pub use mq_admin_mutation_ext::ConsumerOffsetResetError;
+#[cfg(feature = "admin-mutation")]
 pub use mq_admin_mutation_ext::ConsumerOffsetTargetReport;
 #[cfg(feature = "admin-mutation")]
 pub use mq_admin_mutation_ext::MQAdminMutationExt;

@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::errors;
 use rocketmq_client_rust::ClientError;
+use rocketmq_client_rust::ConsumerOffsetResetError;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
 
@@ -511,8 +512,7 @@ impl OffsetService {
     ) -> CanonicalResult<ResetOffsetByTimeResult> {
         Self::reset_with(
             |force| {
-                admin.reset_offset_by_timestamp(
-                    None,
+                admin.reset_consumer_offset_checked(
                     request.topic().clone(),
                     request.group().clone(),
                     request.timestamp(),
@@ -520,10 +520,9 @@ impl OffsetService {
                 )
             },
             |force| {
-                admin.reset_offset_by_timestamp_old(
-                    None,
-                    request.group().clone(),
+                admin.reset_consumer_offset_legacy_checked(
                     request.topic().clone(),
+                    request.group().clone(),
                     request.timestamp(),
                     force,
                 )
@@ -537,26 +536,39 @@ impl OffsetService {
         legacy: impl FnOnce(bool) -> Legacy,
     ) -> CanonicalResult<ResetOffsetByTimeResult>
     where
-        Current: std::future::Future<Output = rocketmq_client_rust::ClientResult<HashMap<MessageQueue, u64>>>,
-        Legacy: std::future::Future<Output = rocketmq_client_rust::ClientResult<Vec<RollbackStats>>>,
+        Current: std::future::Future<Output = Result<HashMap<MessageQueue, u64>, ConsumerOffsetResetError>>,
+        Legacy: std::future::Future<Output = Result<Vec<RollbackStats>, ConsumerOffsetResetError>>,
     {
         match current(false).await {
             Ok(offset_table) => Ok(ResetOffsetByTimeResult::Current(offset_table)),
-            Err(err) => {
-                if errors::mutation_response_code(&err) != Some(ResponseCode::ConsumerNotOnline) {
-                    return Err(errors::mutation_error("resetOffsetByTime", err));
-                }
-                let current_error = crate::client_adapter::services::stable_error_message(&err);
+            Err(ConsumerOffsetResetError::Broker(err))
+                if errors::mutation_response_code(&err) == Some(ResponseCode::ConsumerNotOnline) =>
+            {
                 let rollback_stats = legacy(false).await.map_err(|legacy| {
-                    let legacy = errors::mutation_error("resetOffsetByTimeOld", legacy);
+                    let legacy = Self::reset_error("resetOffsetByTimeOld", legacy);
                     let context = legacy.context().clone();
                     rocketmq_error::Error::caused_by(legacy.descriptor(), ResetFailures { current: err, legacy })
                         .with_context(context)
                 })?;
                 Ok(ResetOffsetByTimeResult::Legacy {
                     rollback_stats,
-                    current_error,
+                    current_error: "ConsumerNotOnline (206)".to_owned(),
                 })
+            }
+            Err(error) => Err(Self::reset_error("resetOffsetByTime", error)),
+        }
+    }
+
+    fn reset_error(operation: &'static str, error: ConsumerOffsetResetError) -> rocketmq_error::Error {
+        match error {
+            // A NameServer cannot confirm consumer liveness on either lookup.
+            ConsumerOffsetResetError::Resolution(err)
+                if errors::mutation_response_code(&err) == Some(ResponseCode::ConsumerNotOnline) =>
+            {
+                rocketmq_error::Error::caused_by(&rocketmq_error::ROUTE_TOPIC_INCONSISTENT, err)
+            }
+            ConsumerOffsetResetError::Resolution(err) | ConsumerOffsetResetError::Broker(err) => {
+                errors::mutation_error(operation, err)
             }
         }
     }
@@ -625,7 +637,7 @@ mod tests {
                 |force| {
                     assert!(!force);
                     current_calls.set(current_calls.get() + 1);
-                    ready(Err(error.clone()))
+                    ready(Err(ConsumerOffsetResetError::Broker(error.clone())))
                 },
                 |_| {
                     legacy_calls.set(legacy_calls.get() + 1);
@@ -639,11 +651,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn route_failures_never_authorize_broker_fallback() {
+        use std::error::Error;
+
+        for lookup in [
+            ClientError::from_error(errors::broker_response_failed("route", 206)),
+            ClientError::from(MQClientException::new_with_code(206, "sensitive route remark")),
+            ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::CORE_OPERATION_TIMED_OUT)),
+        ] {
+            let timed_out = lookup.is(&rocketmq_error::CORE_OPERATION_TIMED_OUT);
+            let error = OffsetService::reset_with(
+                |_| ready(Err(ConsumerOffsetResetError::Resolution(lookup))),
+                |_| -> std::future::Ready<Result<Vec<RollbackStats>, ConsumerOffsetResetError>> {
+                    panic!("route failure triggered a legacy reset")
+                },
+            )
+            .await
+            .unwrap_err();
+            if timed_out {
+                assert_eq!(error.code(), rocketmq_error::CORE_OPERATION_TIMED_OUT.code());
+            } else {
+                assert_eq!(error.code(), rocketmq_error::ROUTE_TOPIC_INCONSISTENT.code());
+                let cause = error.source().unwrap().downcast_ref::<ClientError>().unwrap();
+                assert_eq!(
+                    errors::mutation_response_code(cause),
+                    Some(ResponseCode::ConsumerNotOnline)
+                );
+                assert!(!error.to_string().contains("sensitive route remark"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn reset_rpc_denials_preserve_the_error_and_never_fall_back() {
         for denied in errors::permission_tests::denied_responses() {
             let calls = Cell::new(0);
             let error = OffsetService::reset_with(
-                |_| ready(Err(denied)),
+                |_| ready(Err(ConsumerOffsetResetError::Broker(denied))),
                 |_| {
                     calls.set(calls.get() + 1);
                     ready(Ok(Vec::new()))
@@ -663,12 +707,11 @@ mod tests {
             ClientError::from(MQClientException::new_with_code(206, "sensitive broker remark")),
         ] {
             let calls = Cell::new(0);
-            let expected = crate::client_adapter::services::stable_error_message(&error);
             let result = OffsetService::reset_with(
                 |force| {
                     assert!(!force);
                     calls.set(calls.get() + 1);
-                    ready(Err(error))
+                    ready(Err(ConsumerOffsetResetError::Broker(error)))
                 },
                 |force| {
                     assert!(!force);
@@ -682,7 +725,7 @@ mod tests {
             let ResetOffsetByTimeResult::Legacy { current_error, .. } = result else {
                 panic!("expected fallback")
             };
-            assert_eq!(current_error, expected);
+            assert_eq!(current_error, "ConsumerNotOnline (206)");
             assert!(!current_error.contains("sensitive broker remark"));
             assert_eq!(calls.get(), 2);
         }
@@ -691,7 +734,7 @@ mod tests {
                 assert!(!force);
                 ready(Ok(HashMap::new()))
             },
-            |_| -> std::future::Ready<rocketmq_client_rust::ClientResult<Vec<RollbackStats>>> {
+            |_| -> std::future::Ready<Result<Vec<RollbackStats>, ConsumerOffsetResetError>> {
                 panic!("unexpected fallback")
             },
         )
@@ -705,9 +748,12 @@ mod tests {
         use std::error::Error;
         let current = ClientError::from(MQClientException::new_with_code(206, "sensitive broker remark"));
         let legacy = ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED));
-        let error = OffsetService::reset_with(|_| ready(Err(current)), |_| ready(Err(legacy)))
-            .await
-            .unwrap_err();
+        let error = OffsetService::reset_with(
+            |_| ready(Err(ConsumerOffsetResetError::Broker(current))),
+            |_| ready(Err(ConsumerOffsetResetError::Resolution(legacy))),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code(), rocketmq_error::AUTH_PERMISSION_DENIED.code());
         let failures = error.source().unwrap().downcast_ref::<ResetFailures>().unwrap();
         assert_eq!(
@@ -727,9 +773,12 @@ mod tests {
         use std::error::Error;
         for denied in errors::permission_tests::denied_responses() {
             let current = ClientError::from_error(errors::broker_response_failed("reset", 206));
-            let error = OffsetService::reset_with(|_| ready(Err(current)), |_| ready(Err(denied)))
-                .await
-                .unwrap_err();
+            let error = OffsetService::reset_with(
+                |_| ready(Err(ConsumerOffsetResetError::Broker(current))),
+                |_| ready(Err(ConsumerOffsetResetError::Broker(denied))),
+            )
+            .await
+            .unwrap_err();
             let failures = error.source().unwrap().downcast_ref::<ResetFailures>().unwrap();
             assert_eq!(failures.current.broker_response_code(), Some(206));
             errors::permission_tests::assert_denied(&failures.legacy);
