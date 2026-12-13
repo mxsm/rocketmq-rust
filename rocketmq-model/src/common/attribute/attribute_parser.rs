@@ -54,15 +54,26 @@ impl AttributeParser {
             return String::new();
         }
 
-        let mut kvs: Vec<String> = Vec::new();
+        let mut capacity = (attributes.len() - 1) * ATTR_ARRAY_SEPARATOR_COMMA.len();
         for (key, value) in attributes {
-            if value.is_empty() {
-                kvs.push(key.clone());
-            } else {
-                kvs.push(format!("{key}{ATTR_KEY_VALUE_EQUAL_SIGN}{value}"));
+            capacity += key.len();
+            if !value.is_empty() {
+                capacity += ATTR_KEY_VALUE_EQUAL_SIGN.len() + value.len();
             }
         }
-        kvs.join(ATTR_ARRAY_SEPARATOR_COMMA)
+
+        let mut encoded = String::with_capacity(capacity);
+        for (index, (key, value)) in attributes.iter().enumerate() {
+            if index != 0 {
+                encoded.push_str(ATTR_ARRAY_SEPARATOR_COMMA);
+            }
+            encoded.push_str(key);
+            if !value.is_empty() {
+                encoded.push_str(ATTR_KEY_VALUE_EQUAL_SIGN);
+                encoded.push_str(value);
+            }
+        }
+        encoded
     }
 }
 
