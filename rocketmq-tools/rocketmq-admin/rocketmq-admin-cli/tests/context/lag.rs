@@ -133,6 +133,20 @@ pub(super) async fn serve_with_limit(
     limit: usize,
     mut reply: impl FnMut(&RemotingCommand, usize) -> Option<(i32, Value)>,
 ) {
+    serve_frames(listener, requests, limit, |request, n| {
+        reply(request, n).map(|(code, body)| {
+            RemotingCommand::create_response_command_with_code(code).set_body(serde_json::to_vec(&body).unwrap())
+        })
+    })
+    .await;
+}
+
+pub(super) async fn serve_frames(
+    listener: &TcpListener,
+    requests: &mut Vec<i32>,
+    limit: usize,
+    mut reply: impl FnMut(&RemotingCommand, usize) -> Option<RemotingCommand>,
+) {
     // SDK startup may establish an idle channel before the RPC channel.
     let responder = &RefCell::new(|request: &RemotingCommand| {
         requests.push(request.code());
@@ -165,14 +179,13 @@ pub(super) async fn serve_with_limit(
                 }
                 while let Some(request) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
                     let result = responder.borrow_mut()(&request);
-                    let Some((code, body)) = result else {
+                    let Some(response) = result else {
                         std::future::pending::<()>().await;
                         return;
                     };
-                    let response = RemotingCommand::create_response_command_with_code(code)
+                    let response = response
                         .set_opaque(request.opaque())
-                        .set_remark("backend-secret-marker")
-                        .set_body(serde_json::to_vec(&body).unwrap());
+                        .set_remark("backend-secret-marker");
                     let frame = EncodedFrame::from_command(response).unwrap();
                     stream.write_all(&frame.into_bytes()).await.unwrap();
                 }

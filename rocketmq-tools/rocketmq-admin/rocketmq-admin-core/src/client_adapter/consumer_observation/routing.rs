@@ -29,16 +29,16 @@ use crate::core::consumer_observation::{QueueRouteId, SampleFailureKind as Failu
 use crate::read_client_adapter::DoctorRequest;
 
 #[derive(Hash)]
-pub(super) struct Queues {
+pub(crate) struct Queues {
     pub read: u32,
     write: u32,
     permissions: u32,
     flags: u32,
 }
 
-pub(super) type Route = BTreeMap<String, Queues>;
+pub(crate) type Route = BTreeMap<String, Queues>;
 
-pub(super) fn verify(pins: &DoctorRequest, cluster: &ClusterInfo, route: TopicRouteData) -> Read<Route> {
+pub(crate) fn verify(pins: &DoctorRequest, cluster: &ClusterInfo, route: TopicRouteData) -> Read<Route> {
     if route.topic_queue_mapping_by_broker.is_some_and(|m| !m.is_empty()) {
         return Err(Failure::StaticTopic);
     }

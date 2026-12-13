@@ -211,7 +211,7 @@ impl DefaultMQAdminExt {
             .await
     }
 
-    fn check_sample_target(&self, endpoint: &str, topic: &str) -> crate::ClientResult<()> {
+    pub(super) fn check_sample_target(&self, endpoint: &str, topic: &str) -> crate::ClientResult<()> {
         if self.client_config().is_vip_channel_enabled() || endpoint.trim().is_empty() || topic.trim().is_empty() {
             return Err(ClientError::response_process_failed(
                 "queue_sample",

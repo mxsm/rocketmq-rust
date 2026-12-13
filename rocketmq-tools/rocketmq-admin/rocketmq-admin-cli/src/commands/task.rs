@@ -24,6 +24,7 @@ use rocketmq_error::{CliVerbosity, Result};
 use super::SnapshotCommands;
 use super::context::Selected;
 use super::diagnose::{DiagnoseCommands, LagArgs, LagTask};
+use super::inspect::{InspectArgs, InspectCommands, InspectTask};
 use super::watch::{WatchCommands, WatchLagArgs, WatchTask};
 use super::{Commands, ContextArgs, ContextCommands, catalog};
 use crate::rocketmq_cli::{render_cli_error, write_local_output};
@@ -31,6 +32,7 @@ use crate::rocketmq_cli::{render_cli_error, write_local_output};
 mod report;
 mod table;
 pub(crate) use report::*;
+pub(super) use table::picker;
 
 /// Presentation options for task commands only.
 #[derive(Args, Default, Clone, Copy)]
@@ -62,6 +64,7 @@ enum Input {
     Ready(Box<Report>),
     Context(ContextArgs),
     Lag(LagArgs),
+    Inspect(InspectArgs),
     Watch(WatchLagArgs),
     Snapshot(SnapshotCommands),
 }
@@ -74,6 +77,7 @@ pub(crate) enum Prepared {
 pub(crate) enum RemoteTask {
     Doctor(Selected),
     Lag(LagTask),
+    Inspect(InspectTask),
     Watch(Arc<WatchTask>),
 }
 
@@ -85,6 +89,7 @@ impl RemoteTask {
     ) -> Report {
         match self {
             Self::Doctor(selected) => selected.doctor(runtime, cancel).await,
+            Self::Inspect(task) => task.run(runtime, cancel).await,
             Self::Lag(task) => task.run(runtime, cancel).await,
             Self::Watch(task) => task.run(runtime, cancel).await,
         }
@@ -93,6 +98,7 @@ impl RemoteTask {
     pub fn runtime_failed(&self, status: Status, stage: &'static str) -> Report {
         match self {
             Self::Doctor(selected) => selected.preflight(Setup::RuntimeFailed, status, stage),
+            Self::Inspect(_) => Report::failure(Operation::InspectMessage, status, stage),
             Self::Lag(_) => Report::failure(Operation::DiagnoseLag, status, stage),
             Self::Watch(_) => Report::failure(Operation::WatchLag, status, stage),
         }
@@ -143,6 +149,11 @@ impl Commands {
                     input: Input::Snapshot(args.clone()),
                 }
             }
+            Self::Inspect(InspectCommands::Message(args)) => Task {
+                options: args.context.output,
+                operation: Operation::InspectMessage,
+                input: Input::Inspect(args.clone()),
+            },
             Self::Diagnose(DiagnoseCommands::Lag(args)) => Task {
                 options: args.context.output,
                 operation: Operation::DiagnoseLag,
@@ -169,6 +180,7 @@ impl Task {
             Input::Ready(report) => return Prepared::Ready(report),
             Input::Snapshot(args) => return Prepared::Ready(Box::new(args.run())),
             Input::Context(ref args) => args.selection.load(),
+            Input::Inspect(ref args) => args.context.selection.load(),
             Input::Lag(ref args) => args.context.selection.load(),
             Input::Watch(ref args) => args.context.load(),
         };
@@ -181,6 +193,7 @@ impl Task {
                             return Prepared::Ready(Box::new(Report::failure(self.operation, status, stage)));
                         }
                     },
+                    Input::Inspect(args) => InspectTask::prepare(selected, args).map(RemoteTask::Inspect),
                     Input::Watch(args) => WatchTask::prepare(selected, args).map(RemoteTask::Watch),
                     Input::Context(_) if matches!(self.operation, Operation::Doctor) => {
                         Some(RemoteTask::Doctor(selected))
@@ -208,7 +221,7 @@ impl Task {
         let operation = self.operation;
         let prepared = match self.input {
             Input::Ready(report) => return *report,
-            Input::Context(_) | Input::Lag(_) | Input::Watch(_) | Input::Snapshot(_) => {
+            Input::Context(_) | Input::Inspect(_) | Input::Lag(_) | Input::Watch(_) | Input::Snapshot(_) => {
                 runtime
                     .service_context()
                     .storage_io()
@@ -254,7 +267,7 @@ impl Report {
     // The process caller has already left its runtime before finish(). An
     // embedded watch still needs the host's blocking lane for its final write.
     pub(super) async fn write_embedded(self, runtime: &ClientRuntime, options: TaskOutput) -> Result<Status> {
-        if matches!(self.operation, Operation::WatchLag) {
+        if matches!(self.operation, Operation::WatchLag | Operation::InspectMessage) {
             runtime
                 .service_context()
                 .storage_io()
@@ -276,7 +289,7 @@ impl Report {
         options: TaskOutput,
         verbosity: CliVerbosity,
     ) -> i32 {
-        if !matches!(self.operation, Operation::WatchLag) {
+        if !matches!(self.operation, Operation::WatchLag | Operation::InspectMessage) {
             return self.finish(options, verbosity);
         }
         match runtime

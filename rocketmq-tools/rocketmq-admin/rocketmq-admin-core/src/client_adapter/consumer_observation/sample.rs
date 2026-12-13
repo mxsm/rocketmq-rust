@@ -16,9 +16,9 @@
 //! independent business route supplies the expected queue set.
 
 #[path = "routing.rs"]
-mod routing;
+pub(crate) mod routing;
 #[path = "source.rs"]
-mod source;
+pub(crate) mod source;
 
 use std::collections::BTreeMap;
 use std::future::Future;

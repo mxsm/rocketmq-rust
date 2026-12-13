@@ -309,9 +309,74 @@ python3 -B tests/test_validate_watch.py
 观察范围变化或计数不一致都会被拒绝。最多 61 条记录，单行最多 64 KiB，整个流最多 512 KiB。
 校验器退出码 70 表示事件流无法证明完整趋势。脚本不验证生产端身份。
 
+## 检查一条已存储的消息
+
+指定一个上下文和一个业务 Topic。命令只读，不保存正文、不修改位点，也不要求消费者处理消息。
+
+```bash
+rocketmq-admin-cli inspect message --context east-test --topic OrderCreated --key ORDER_DEMO --group order-service --since 30m
+rocketmq-admin-cli inspect message --context east-test --topic OrderCreated --unique-id PRODUCER_ID --group order-service --output json
+rocketmq-admin-cli inspect message --context east-test --topic OrderCreated --physical-id 7F00000100002A9F000000000000002A --why
+```
+
+三种标识只选一种。请替换示例值，注意 Shell 历史和进程列表可能保留命令参数。
+
+| 参数 | 核验方式 |
+| --- | --- |
+| `--key` | 使用 K 索引，精确匹配以空格分隔的一个 KEYS 词项。十六进制形状的 Key 仍按 Key 查询 |
+| `--unique-id` | 使用 U 索引，精确匹配生产者的 UNIQ_KEY |
+| `--physical-id` | ID 解出的地址必须是上下文固定且已通过路由核验的 ID 0 主节点。示例编码的是 127.0.0.1 的 10911 端口。实际存储的 Topic 和物理 ID 必须一致 |
+
+`--since` 默认 30m，支持从 1s 到 24h 的整秒、整分钟或整小时。窗口截至此次查找开始时。
+索引时间精度为秒，客户端将查询下界提前 999 毫秒，再对每条返回记录按实际存储时间核对到毫秒。
+发现阶段核对集群、Topic 和固定主节点。每条候选记录的存储 IP 和端口必须与响应请求的固定主节点一致。
+如果 DNS 别名或 NAT 映射使地址无法核实，该来源视为未核实，CLI 不会连接返回记录中的地址。
+覆盖率统计业务消息查询来源。
+每次读取上限 2 秒，命令总时限 60 秒，包含建立会话和等待选择的时间。
+
+### 从本次列表中选择
+
+[候选列表](schema/examples/inspect-message-list.json)按 UTC 存储时间倒序排列。
+仅表格模式且标准输入、标准输出都连接终端时出现编号选择提示。
+
+```text
+1  msg-01  2026-12-12T10:24:58.000Z  broker-a / Q04  offset 11963
+2  msg-02  2026-12-12T10:21:17.000Z  broker-b / Q04  offset 3201
+Select a message [1-2] >
+```
+
+输入一个编号后按回车，EOF 或 Ctrl+C 可取消。存在多条候选时，JSON 或重定向运行只返回列表，
+不读取输入，也不补查进度和 Trace。只有查找覆盖完整且未截断的单条候选才会自动选中。
+脚本可用已知的精确标识重新查找。编号和掩码仅对当前列表有效。下表链接分别演示重新查到唯一一条记录的 JSON。
+
+| 选择 | 队列证据 | 含义 |
+| --- | --- | --- |
+| [1，broker-a](schema/examples/inspect-message-a.json) | 11,963 减 11,800 相差 163 个位点 | 已提交位点尚未到达该记录，消息可能正在处理中 |
+| [2，broker-b](schema/examples/inspect-message-b.json) | 3,240 大于 3,201 | 进度已越过该记录，仍需在应用侧核实业务结果 |
+
+提交值等于消息位点时差距为零且 `passed=false`，越过后 `gap=null`。未提交时进度未知。
+省略 `--group` 会跳过位点和订阅读取。订阅反映所选 Broker 当前看到的情况。
+没有在线消费者的组仍可能有已提交位点。
+
+Trace 依据所选生产者 ID 查询 `RMQ_SYS_TRACE_TOPIC`，消费事件须满足 ID、消费组和时间范围。
+任一 Broker 上同一生产者 ID 的发布事件指向其他 Topic 或物理 ID 时，消费事件归属存疑。
+Trace 页读取失败后无法确定该页已使用的记录额度，CLI 将停止后续 Trace 请求。
+记录过期、未启用 Trace 或采样缺失都可能导致无法核实。
+Trace 主题不存在或消费者离线时仍可能获得完整的存储证据，业务结果始终未知。
+
+协议可能传输消息字节。CLI 跳过业务正文解码和解压，使用掩码标识，不输出地址、Key 或任意属性。
+单页达到 32 条索引项、候选达到 32 条或 Trace 达到 128 条时保守标记截断。
+存储层先限制索引条数，再按物理位点去重。重复 Key，以及普通 Key、生产者 ID 与标签之间的哈希碰撞，
+都可能让一条记录占满一页。查询业务消息和 Trace 时，CLI 按存储层归一化的 32 位 Java 哈希估算可能命中的索引条数，
+仅将精确匹配的记录纳入候选或 Trace 证据。即使没有精确匹配的记录，也可能标记截断。
+
+传输层的 16 MiB 限制针对包含头部在内的整个响应帧。超限帧可能在检查前被丢弃，
+表现为来源超时且 `lookupTruncated=false`。客户端还将 Trace 单页限制为 1 MiB，并跳过压缩的 Trace 数据。
+请结合状态、来源覆盖率、失败明细和 `lookupTruncated`、`traceTruncated` 判断证据是否完整。
+
 ## 终端和脚本的任务报告
 
-`find`、`explain`、`context show`、`doctor`、`diagnose lag`、`snapshot diff`、`snapshot replay` 和 `watch lag` 支持 `--output table`（默认）、`--output json`
+`find`、`explain`、`context show`、`doctor`、`diagnose lag`、`snapshot diff`、`snapshot replay`、`watch lag` 和 `inspect message` 支持 `--output table`（默认）、`--output json`
 及 `--why`。这些选项仅适用于各自的任务。原有域命令和 `show` 保留各自的输出与退出行为。
 
 ```bash
@@ -334,7 +399,7 @@ stderr 仅给出脱敏诊断。输出管道断开时返回 70，不重试。JSON
 | `local` / `complete` | 0 | 本地检查完成或所有必需的读取均已核实 |
 | `snapshot_only` | 0 | 各轮快照都已测得，无法可靠比较 |
 | `invalid` | 64 | 任务输入、上下文、必需凭据或配置无效 |
-| `not_found` | 66 | NameServer 明确报告所查 Topic 不存在 |
+| `not_found` | 66 | 明确查无所选 Topic，或所有查询的索引均返回 QueryNotFound |
 | `partial` / `failed` | 70 | 证据不完整、身份不符、初始化失败或关闭异常 |
 | `timeout` | 75 | 检查或采样到期，未取得足够响应 |
 | `denied` | 77 | 必需的读取被拒绝，即使其他读取成功 |
