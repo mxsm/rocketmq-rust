@@ -12,9 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use bitvec::prelude::BitVec;
 use bitvec::prelude::Lsb0;
 use cheetah_string::CheetahString;
+use serde::de::value::SeqAccessDeserializer;
+use serde::de::Error;
+use serde::de::SeqAccess;
+use serde::de::Visitor;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
@@ -68,9 +74,46 @@ impl<'de> Deserialize<'de> for SerializableBitVec {
     where
         D: Deserializer<'de>,
     {
-        let bytes: Vec<u8> = Vec::deserialize(deserializer)?;
-        let inner: &[u64] = bytemuck::cast_slice(bytes.as_slice());
-        Ok(SerializableBitVec(BitVec::<u64, Lsb0>::from_slice(inner)))
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_any(BitmapVisitor)
+        } else {
+            deserializer.deserialize_seq(BitmapVisitor)
+        }
+    }
+}
+
+struct BitmapVisitor;
+
+impl<'de> Visitor<'de> for BitmapVisitor {
+    type Value = SerializableBitVec;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a Base64 batch ACK bitmap or a byte array")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+        // Java encodes BitSet.toByteArray() in little-endian order, omitting trailing zero bytes.
+        let bytes = STANDARD.decode(value).map_err(E::custom)?;
+        let words = bytes
+            .chunks(8)
+            .map(|chunk| {
+                let mut word = [0; 8];
+                word[..chunk.len()].copy_from_slice(chunk);
+                u64::from_le_bytes(word)
+            })
+            .collect();
+        Ok(SerializableBitVec(BitVec::from_vec(words)))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        // The Rust serializer writes complete native-endian words.
+        let bytes = Vec::<u8>::deserialize(SeqAccessDeserializer::new(seq))?;
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        if !tail.is_empty() {
+            return Err(A::Error::custom("incomplete batch ACK bitmap word"));
+        }
+        let words = chunks.iter().copied().map(u64::from_ne_bytes).collect();
+        Ok(SerializableBitVec(BitVec::from_vec(words)))
     }
 }
 
@@ -79,6 +122,29 @@ mod tests {
     use cheetah_string::CheetahString;
 
     use super::*;
+
+    #[test]
+    fn decode_java_batch_ack_bitmap_across_words() {
+        use crate::protocol::body::batch_ack_message_request_body::BatchAckMessageRequestBody;
+        use crate::protocol::RemotingDeserializable;
+
+        let body = br#"{"acks":[{"b":"IgEAAAAAAAAB","c":"workers","it":15000,"pt":1000,
+            "q":1,"r":"0","rq":0,"so":100,"t":"orders"}],"brokerName":"broker-a"}"#;
+        let decoded = BatchAckMessageRequestBody::decode(body).unwrap();
+        let ack = &decoded.acks[0];
+        let offsets: Vec<_> = ack.bit_set.0.iter_ones().map(|i| ack.start_offset + i as i64).collect();
+        assert_eq!(offsets, [101, 105, 108, 164]);
+    }
+
+    #[test]
+    fn decode_padded_and_empty_batch_ack_bitmaps() {
+        let short: SerializableBitVec = serde_json::from_str(r#""hQ==""#).unwrap();
+        assert_eq!(short.0.iter_ones().collect::<Vec<_>>(), [0, 2, 7]);
+        let empty: SerializableBitVec = serde_json::from_str(r#""""#).unwrap();
+        assert!(empty.0.is_empty());
+        assert!(serde_json::from_str::<SerializableBitVec>(r#""!""#).is_err());
+        assert!(serde_json::from_str::<SerializableBitVec>("[1]").is_err());
+    }
 
     #[test]
     fn serde_round_trip_preserves_the_batch_ack() {
