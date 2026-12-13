@@ -50,7 +50,8 @@ use crate::RemotingAuthContext;
 /// - Integration with external policy engines (e.g., Open Policy Agent)
 ///
 /// # Design Considerations
-/// - **Async-first**: All methods are async to support asynchronous implementations
+/// - Only `authorize` is asynchronous. Both initialization methods and
+///   both context builders return `AuthServiceResult` synchronously.
 /// - **Context-based**: Authorization decisions are made based on `DefaultAuthorizationContext`
 /// - **Extensible**: Implementations can maintain internal state via `initialize`
 /// - **Error handling**: All failures are expressed through `AuthServiceError`
