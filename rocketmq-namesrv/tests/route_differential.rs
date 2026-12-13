@@ -895,7 +895,7 @@ impl DiffRunner {
             Action::Register(registration) => {
                 let client = self.broker_client(side, &registration.broker_addr).await?;
                 let response = invoke(&client, &self.sides[side].addr, registration.request()).await?;
-                Ok(Some(register_outcome(&response)))
+                Ok(Some(summarize_register_broker_response(&response)))
             }
             Action::Unregister {
                 cluster,
@@ -1204,7 +1204,7 @@ async fn start_and_wait_until_ready(client: &Arc<Client>, addr: &CheetahString) 
 
 /// The code plus the fields a Broker reads from a RegisterBroker response. The body (order
 /// topic configs) is left out: an external server keeps the namespace across runs.
-fn register_outcome(response: &RemotingCommand) -> Value {
+fn summarize_register_broker_response(response: &RemotingCommand) -> Value {
     let field = |name: &str| {
         response
             .ext_fields()
