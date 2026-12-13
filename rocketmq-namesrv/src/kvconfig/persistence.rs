@@ -999,7 +999,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn observation_timeout_after_a_durable_commit_still_requires_reconciliation() {
+    async fn observation_timeout_before_durable_commit_requires_reconciliation() {
         let table = Arc::new(ConfigTable::new());
         let file_system = Arc::new(GatedFileSystem::default());
         let _release_on_failure = ReleaseGateOnDrop(file_system.clone());
