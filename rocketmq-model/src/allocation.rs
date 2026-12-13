@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
+use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -400,15 +401,20 @@ impl AllocateMessageQueueStrategy for AllocateMessageQueueConsistentHash {
         } else {
             ConsistentHashRouter::try_new(nodes, self.virtual_node_count)?
         };
-        Ok(mq_all
-            .iter()
-            .filter(|queue| {
-                router
-                    .route_node_ref(&queue.to_string())
-                    .is_some_and(|node| node.client_id == *current_cid)
-            })
-            .cloned()
-            .collect())
+        let mut allocated = Vec::new();
+        let mut key = String::new();
+        for queue in mq_all {
+            key.clear();
+            write!(&mut key, "{queue}")
+                .map_err(|source| crate::error::serialization_source("encode", "MessageQueue", source))?;
+            if router
+                .route_node_ref(&key)
+                .is_some_and(|node| node.client_id == *current_cid)
+            {
+                allocated.push(queue.clone());
+            }
+        }
+        Ok(allocated)
     }
 
     fn get_name(&self) -> &'static str {
