@@ -68,7 +68,7 @@ const MAX_RECOVERY_INTENTS: u32 = 1_000;
 
 /// Bounded result returned by the internal Executor API.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct ExecuteOutcome {
+pub struct ExecutionSummary {
     pub execution_id: ExecutionId,
     pub state: ExecutionState,
     pub replayed: bool,
@@ -236,7 +236,10 @@ impl ChangeExecutor {
     ///
     /// Expected refusals are returned as a closed rejection. Operational
     /// dependency failures remain opaque errors.
-    pub async fn execute(&self, request: &ExecutionRequest) -> Result<ExecutorDecision<ExecuteOutcome>, ExecutorError> {
+    pub async fn execute(
+        &self,
+        request: &ExecutionRequest,
+    ) -> Result<ExecutorDecision<ExecutionSummary>, ExecutorError> {
         self.metrics.execution_total.fetch_add(1, Ordering::Relaxed);
         self.metrics.active_executions.fetch_add(1, Ordering::Relaxed);
         let _active = ActiveExecution(Arc::clone(&self.metrics));
@@ -260,7 +263,10 @@ impl ChangeExecutor {
     /// Returns a closed rejection when the execution is not recoverable or an
     /// effect is not proven absent. Durable and dependency failures remain
     /// opaque errors.
-    pub async fn recover_execution(&self, id: ExecutionId) -> Result<ExecutorDecision<ExecuteOutcome>, ExecutorError> {
+    pub async fn recover_execution(
+        &self,
+        id: ExecutionId,
+    ) -> Result<ExecutorDecision<ExecutionSummary>, ExecutorError> {
         self.metrics.execution_total.fetch_add(1, Ordering::Relaxed);
         self.metrics.replay_total.fetch_add(1, Ordering::Relaxed);
         self.metrics.active_executions.fetch_add(1, Ordering::Relaxed);
@@ -307,14 +313,14 @@ impl ChangeExecutor {
         Ok(summary)
     }
 
-    async fn recover_execution_inner(&self, id: ExecutionId) -> Result<ExecuteOutcome, ExecutorRequestFailure> {
+    async fn recover_execution_inner(&self, id: ExecutionId) -> Result<ExecutionSummary, ExecutorRequestFailure> {
         let request = self.journal.execution_request(id).await?;
         let state = self.journal.execution_state(id).await?;
         if matches!(
             state,
             ExecutionState::Succeeded | ExecutionState::RolledBack | ExecutionState::Escalated
         ) {
-            return Ok(ExecuteOutcome {
+            return Ok(ExecutionSummary {
                 execution_id: id,
                 state,
                 replayed: true,
@@ -399,7 +405,7 @@ impl ChangeExecutor {
         .await?;
         let locks = self.safety.unreleased_for_execution(id).await?;
         self.release_locks(&locks, id, "recovery_confirmed_rolled_back").await;
-        Ok(ExecuteOutcome {
+        Ok(ExecutionSummary {
             execution_id: id,
             state: ExecutionState::RolledBack,
             replayed: true,
@@ -407,7 +413,7 @@ impl ChangeExecutor {
         })
     }
 
-    async fn execute_inner(&self, request: &ExecutionRequest) -> Result<ExecuteOutcome, ExecutorRequestFailure> {
+    async fn execute_inner(&self, request: &ExecutionRequest) -> Result<ExecutionSummary, ExecutorRequestFailure> {
         self.read_owned(self.authority.verify_execution(&VerifyExecutionRequest {
             schema_version: LEASE_AUTHORITY_SCHEMA_VERSION.to_owned(),
             execution: request.clone(),
@@ -437,7 +443,7 @@ impl ChangeExecutor {
                 state,
                 ExecutionState::Succeeded | ExecutionState::RolledBack | ExecutionState::Escalated
             ) {
-                return Ok(ExecuteOutcome {
+                return Ok(ExecutionSummary {
                     execution_id: creation.id,
                     state,
                     replayed: true,
@@ -448,7 +454,7 @@ impl ChangeExecutor {
             self.ensure_active_lease(request, force_takeover).await?;
             let recovered = self.journal.execution_state(creation.id).await?;
             if !matches!(recovered, ExecutionState::Pending) {
-                return Ok(ExecuteOutcome {
+                return Ok(ExecutionSummary {
                     execution_id: creation.id,
                     state: recovered,
                     replayed: true,
@@ -516,7 +522,7 @@ impl ChangeExecutor {
                 .await;
         }
         let state = execution_result?;
-        Ok(ExecuteOutcome {
+        Ok(ExecutionSummary {
             execution_id: request.id,
             state,
             replayed: false,

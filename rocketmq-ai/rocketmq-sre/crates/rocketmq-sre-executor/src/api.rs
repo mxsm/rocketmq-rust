@@ -335,7 +335,7 @@ async fn execute(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<ExecutionRequest>,
-) -> Result<Json<crate::ExecuteOutcome>, ExecutorApiFailure> {
+) -> Result<Json<crate::ExecutionSummary>, ExecutorApiFailure> {
     authorize(&state, &headers)?;
     let result = if let Some(owner) = state.executor.operation_owner().cloned() {
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -375,7 +375,7 @@ async fn recover_execution(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> Result<Json<crate::ExecuteOutcome>, ExecutorApiFailure> {
+) -> Result<Json<crate::ExecutionSummary>, ExecutorApiFailure> {
     authorize(&state, &headers)?;
     let id = parse_execution_id(&id)?;
     let result = if let Some(owner) = state.executor.operation_owner().cloned() {
