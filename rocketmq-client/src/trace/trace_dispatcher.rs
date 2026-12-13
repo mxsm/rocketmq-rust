@@ -161,16 +161,26 @@ pub trait TraceDispatcher: Any {
 ///
 /// # Examples
 ///
-/// ```ignore
+/// ```no_run
 /// use std::sync::Arc;
-/// use crate::trace::trace_dispatcher::{TraceDispatcher, ArcTraceDispatcher};
-/// use crate::trace::async_trace_dispatcher::AsyncTraceDispatcher;
+/// use rocketmq_client_rust::{
+///     ArcTraceDispatcher, AsyncTraceDispatcher, ClientRuntime, TraceDispatcherOperation,
+/// };
 ///
-/// // Create a dispatcher
-/// let dispatcher = AsyncTraceDispatcher::new("ProducerGroup", Type::Produce, "TraceTopic", None);
-/// let arc_dispatcher: ArcTraceDispatcher = Arc::new(dispatcher);
+/// fn share(runtime: Arc<ClientRuntime>) -> ArcTraceDispatcher {
+///     // Create a dispatcher
+///     let dispatcher = AsyncTraceDispatcher::new(
+///         runtime,
+///         "ProducerGroup",
+///         TraceDispatcherOperation::Produce,
+///         20,
+///         "TraceTopic",
+///         None,
+///     );
+///     let shared: ArcTraceDispatcher = Arc::new(dispatcher);
 ///
-/// // Share across threads
-/// let dispatcher_clone = arc_dispatcher.clone();
+///     // Share across threads
+///     Arc::clone(&shared)
+/// }
 /// ```
 pub type ArcTraceDispatcher = Arc<dyn TraceDispatcher + Send + Sync>;
