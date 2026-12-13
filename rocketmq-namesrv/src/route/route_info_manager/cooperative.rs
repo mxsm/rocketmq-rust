@@ -227,7 +227,7 @@ impl RouteInfoManager {
             } else {
                 None
             };
-            let outcome = {
+            let apply_result = {
                 let route_mutation = self.route_mutations.begin_mutation();
                 self.apply_broker_registration(
                     &route_mutation,
@@ -238,7 +238,7 @@ impl RouteInfoManager {
                 )?
             };
             drop(registration);
-            match outcome {
+            match apply_result {
                 BrokerRegistrationApplyResult::Refused(result) => Ok(result),
                 BrokerRegistrationApplyResult::Applied(mut applied) => {
                     self.publish_route_snapshots_in_chunks(
