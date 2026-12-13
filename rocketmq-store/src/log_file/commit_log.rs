@@ -17,12 +17,14 @@ mod append_sequencer;
 pub(crate) use append_sequencer::record_put_message_stats;
 mod context;
 mod handles;
+mod message_reader;
 
 pub(crate) use context::CommitLogStoreContext;
 pub(crate) use handles::CommitLogCleanupHandle;
 pub(crate) use handles::CommitLogInternalMessageWriteHandle;
 pub(crate) use handles::CommitLogReadHandle;
 pub(crate) use handles::CommitLogReplicaHandle;
+pub(crate) use message_reader::CommitLogMessageReader;
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -1037,33 +1039,16 @@ impl CommitLog {
     }
 
     pub fn get_message(&self, offset: i64, size: i32) -> Option<SelectMappedBufferResult> {
-        self.get_message_with(offset, size, ResidencyCheck::Probe)
+        self.message_reader(ResidencyCheck::Probe).get_message(offset, size)
     }
 
-    pub(crate) fn get_message_with(
-        &self,
-        offset: i64,
-        size: i32,
-        residency: ResidencyCheck,
-    ) -> Option<SelectMappedBufferResult> {
-        let mapped_file_size = self.message_store_config.mapped_file_size_commit_log;
-        let mapped_file = self.mapped_file_queue.find_mapped_file_by_offset(offset, offset == 0);
-        match mapped_file {
-            None => None,
-            Some(mmap_file) => {
-                let pos = offset % mapped_file_size as i64;
-                // CommitLog segments are append-only, so reads borrow committed bytes of the active
-                // segment instead of copying them under its writer lock.
-                let mut select_mapped_buffer_result = mmap_file
-                    .try_select_committed_range(pos as i32, size, residency)
-                    .ok()
-                    .flatten();
-                if let Some(ref mut result) = select_mapped_buffer_result {
-                    result.try_attach_mapped_file(mmap_file);
-                }
-                select_mapped_buffer_result
-            }
-        }
+    /// Returns a reader for the messages of one pull.
+    pub(crate) fn message_reader(&self, residency: ResidencyCheck) -> CommitLogMessageReader<'_> {
+        CommitLogMessageReader::new(
+            &self.mapped_file_queue,
+            self.message_store_config.mapped_file_size_commit_log,
+            residency,
+        )
     }
 
     pub fn set_confirm_offset(&mut self, phy_offset: i64) {
