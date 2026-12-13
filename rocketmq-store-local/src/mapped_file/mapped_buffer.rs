@@ -149,9 +149,11 @@ impl MappedBuffer {
 
     /// Runs a read operation against a checked range while keeping the lock guard private.
     ///
-    /// # Errors
+    /// # Returns
     ///
-    /// Returns a mapped-file request error for reversed or out-of-range bounds.
+    /// Returns `Some(result)` with the callback's return value for a valid range.
+    /// Returns `None` without calling the callback if the start exceeds the end
+    /// or the end exceeds this buffer's length.
     pub fn with_read_range<T>(&self, range: Range<usize>, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
         self.with_read_range_checked(range, read).ok()
     }
@@ -176,9 +178,11 @@ impl MappedBuffer {
 
     /// Runs a mutation against a checked range while keeping the lock guard private.
     ///
-    /// # Errors
+    /// # Returns
     ///
-    /// Returns a mapped-file request error for reversed or out-of-range bounds.
+    /// Returns `Some(result)` with the callback's return value for a valid range.
+    /// Returns `None` without calling the callback if the start exceeds the end
+    /// or the end exceeds this buffer's length.
     pub fn with_write_range<T>(&self, range: Range<usize>, write: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
         self.with_write_range_checked(range, write).ok()
     }
