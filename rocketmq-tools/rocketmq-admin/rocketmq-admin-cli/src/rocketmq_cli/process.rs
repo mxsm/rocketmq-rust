@@ -18,7 +18,7 @@ use std::sync::Arc;
 use super::RocketMQCli;
 use super::execute_remote;
 use crate::commands::Dispatch;
-use crate::commands::task::{Prepared, Setup, Status};
+use crate::commands::task::{Prepared, Status};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_admin_core::client_adapter::TelemetryHandle;
@@ -50,20 +50,18 @@ impl RocketMQCli {
                 let options = task.options;
                 let report = match task.prepare() {
                     Prepared::Ready(report) => *report,
-                    Prepared::Doctor(selected) => {
-                        match with_client(config, |runtime| selected.doctor(runtime, interrupt())) {
-                            Ok(mut run) => {
-                                if !run.shutdown.unwrap_or(false) {
-                                    run.value.shutdown_failed();
-                                }
-                                run.value
+                    Prepared::Remote(remote) => match with_client(config, |runtime| remote.run(runtime, interrupt())) {
+                        Ok(mut run) => {
+                            if !run.shutdown.unwrap_or(false) {
+                                run.value.shutdown_failed();
                             }
-                            Err(error) if error.code() == rocketmq_error::CORE_CONFIGURATION_PARSE_FAILED.code() => {
-                                selected.preflight(Setup::RuntimeFailed, Status::Invalid, "remoting")
-                            }
-                            Err(_) => selected.preflight(Setup::RuntimeFailed, Status::Failed, "runtime"),
+                            run.value
                         }
-                    }
+                        Err(error) if error.code() == rocketmq_error::CORE_CONFIGURATION_PARSE_FAILED.code() => {
+                            remote.runtime_failed(Status::Invalid, "remoting")
+                        }
+                        Err(_) => remote.runtime_failed(Status::Failed, "runtime"),
+                    },
                 };
                 return Ok(report.finish(options, self.verbosity()));
             }

@@ -47,7 +47,8 @@ pub struct FrameLayout {
 pub struct ReadPolicy {
     pub read_body: bool,
     pub decompress_body: bool,
-    /// Checks the stored CRC against nonempty wire bytes before any decompression.
+    /// Checks the CRC of a nonempty wire body before decompression when
+    /// `read_body` is enabled. Skipped and empty bodies bypass this check.
     pub check_crc: bool,
 }
 

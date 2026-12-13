@@ -22,6 +22,8 @@ use rocketmq_admin_core::read_client_adapter::ClientRuntime;
 use rocketmq_error::{CliVerbosity, Result};
 
 use super::context::Selected;
+use super::diagnose::{DiagnoseCommands, LagArgs, LagTask};
+use super::watch::{WatchCommands, WatchLagArgs, WatchTask};
 use super::{Commands, ContextArgs, ContextCommands, catalog};
 use crate::rocketmq_cli::{render_cli_error, write_local_output};
 
@@ -29,22 +31,24 @@ mod report;
 mod table;
 pub(crate) use report::*;
 
-/// Presentation options for the four task commands only.
+/// Presentation options for task commands only.
 #[derive(Args, Default, Clone, Copy)]
 pub struct TaskOutput {
     /// Render an English table or a single rocketmq.admin/v1 object.
     #[arg(long, value_enum, default_value = "table")]
-    output: Format,
+    pub(super) output: Format,
     /// Explain the evidence and skipped checks in table mode.
     #[arg(long)]
-    why: bool,
+    pub(super) why: bool,
 }
 
 #[derive(ValueEnum, Default, Clone, Copy, PartialEq)]
-enum Format {
+pub(super) enum Format {
     #[default]
     Table,
     Json,
+    #[value(skip)]
+    Ndjson,
 }
 
 pub(crate) struct Task {
@@ -56,11 +60,37 @@ pub(crate) struct Task {
 enum Input {
     Ready(Box<Report>),
     Context(ContextArgs),
+    Lag(LagArgs),
+    Watch(WatchLagArgs),
 }
 
 pub(crate) enum Prepared {
     Ready(Box<Report>),
-    Doctor(Box<Selected>),
+    Remote(Box<RemoteTask>),
+}
+
+pub(crate) enum RemoteTask {
+    Doctor(Selected),
+    Lag(LagTask),
+    Watch(Arc<WatchTask>),
+}
+
+impl RemoteTask {
+    pub async fn run(&self, runtime: Arc<ClientRuntime>, cancel: impl std::future::Future<Output = ()>) -> Report {
+        match self {
+            Self::Doctor(selected) => selected.doctor(runtime, cancel).await,
+            Self::Lag(task) => task.run(runtime, cancel).await,
+            Self::Watch(task) => task.run(runtime, cancel).await,
+        }
+    }
+
+    pub fn runtime_failed(&self, status: Status, stage: &'static str) -> Report {
+        match self {
+            Self::Doctor(selected) => selected.preflight(Setup::RuntimeFailed, status, stage),
+            Self::Lag(_) => Report::failure(Operation::DiagnoseLag, status, stage),
+            Self::Watch(_) => Report::failure(Operation::WatchLag, status, stage),
+        }
+    }
 }
 
 impl Commands {
@@ -99,6 +129,16 @@ impl Commands {
                 operation: Operation::Doctor,
                 input: Input::Context(args.clone()),
             },
+            Self::Diagnose(DiagnoseCommands::Lag(args)) => Task {
+                options: args.context.output,
+                operation: Operation::DiagnoseLag,
+                input: Input::Lag(args.clone()),
+            },
+            Self::Watch(WatchCommands::Lag(args)) => Task {
+                options: args.options(),
+                operation: Operation::WatchLag,
+                input: Input::Watch(args.clone()),
+            },
             _ => return None,
         })
     }
@@ -111,13 +151,28 @@ impl Task {
     }
 
     pub fn prepare(self) -> Prepared {
-        let args = match self.input {
-            Input::Ready(result) => return Prepared::Ready(result),
-            Input::Context(args) => args,
+        let selected = match self.input {
+            Input::Ready(report) => return Prepared::Ready(report),
+            Input::Context(ref args) => args.selection.load(),
+            Input::Lag(ref args) => args.context.selection.load(),
+            Input::Watch(ref args) => args.context.load(),
         };
-        let report = match args.load() {
-            Ok(selected) if matches!(self.operation, Operation::Doctor) => return Prepared::Doctor(Box::new(selected)),
-            Ok(selected) => selected.show(),
+        let report = match selected {
+            Ok(selected) => {
+                let remote = match self.input {
+                    Input::Lag(lag) => LagTask::prepare(selected, lag).map(RemoteTask::Lag),
+                    Input::Watch(args) => WatchTask::prepare(selected, args).map(RemoteTask::Watch),
+                    Input::Context(_) if matches!(self.operation, Operation::Doctor) => {
+                        Some(RemoteTask::Doctor(selected))
+                    }
+                    Input::Context(_) => return Prepared::Ready(Box::new(selected.show())),
+                    Input::Ready(report) => return Prepared::Ready(report),
+                };
+                if let Some(task) = remote {
+                    return Prepared::Remote(Box::new(task));
+                }
+                Report::failure(self.operation, Status::Invalid, "options")
+            }
             Err(hint) => {
                 let mut invalid = Report::failure(self.operation, Status::Invalid, "context");
                 invalid.hint = Some(hint);
@@ -132,7 +187,7 @@ impl Task {
         let operation = self.operation;
         let prepared = match self.input {
             Input::Ready(report) => return *report,
-            Input::Context(_) => {
+            Input::Context(_) | Input::Lag(_) | Input::Watch(_) => {
                 runtime
                     .service_context()
                     .storage_io()
@@ -142,9 +197,9 @@ impl Task {
         };
         match prepared {
             Ok(Prepared::Ready(report)) => *report,
-            Ok(Prepared::Doctor(selected)) => {
+            Ok(Prepared::Remote(task)) => {
                 let cancel = runtime.service_context().task_group().cancellation_token();
-                selected.doctor(runtime, cancel.cancelled()).await
+                task.run(runtime, cancel.cancelled()).await
             }
             Err(_) => Report::failure(operation, Status::Failed, "runtime"),
         }
@@ -153,8 +208,15 @@ impl Task {
 
 impl Report {
     pub(super) fn write(&self, options: TaskOutput) -> Result<()> {
+        if self.output_closed {
+            return Err(crate::errors::io_failed_by(
+                "write_admin_cli_output",
+                std::io::Error::from(std::io::ErrorKind::BrokenPipe),
+            ));
+        }
         match options.output {
             Format::Json => write_local_output(&self.json()?),
+            Format::Ndjson => write_local_output(&self.summary_json()?),
             Format::Table => {
                 if let Some(hint) = self.hint {
                     let _ = writeln!(std::io::stderr().lock(), "Context configuration. {hint}");
@@ -165,6 +227,43 @@ impl Report {
                 }
                 Ok(())
             }
+        }
+    }
+
+    // The process caller has already left its runtime before finish(). An
+    // embedded watch still needs the host's blocking lane for its final write.
+    pub(super) async fn write_embedded(self, runtime: &ClientRuntime, options: TaskOutput) -> Result<Status> {
+        let status = self.status;
+        if matches!(self.operation, Operation::WatchLag) {
+            runtime
+                .service_context()
+                .storage_io()
+                .spawn_io("admin-watch-terminal", move || self.write(options))
+                .await
+                .map_err(crate::runtime_error)??;
+        } else {
+            self.write(options)?;
+        }
+        Ok(status)
+    }
+
+    pub(crate) async fn finish_embedded(
+        self,
+        runtime: &ClientRuntime,
+        options: TaskOutput,
+        verbosity: CliVerbosity,
+    ) -> i32 {
+        if !matches!(self.operation, Operation::WatchLag) {
+            return self.finish(options, verbosity);
+        }
+        match runtime
+            .service_context()
+            .storage_io()
+            .spawn_io("admin-watch-terminal", move || self.finish(options, verbosity))
+            .await
+        {
+            Ok(exit) => exit,
+            Err(error) => render_cli_error(&crate::runtime_error(error), verbosity),
         }
     }
 

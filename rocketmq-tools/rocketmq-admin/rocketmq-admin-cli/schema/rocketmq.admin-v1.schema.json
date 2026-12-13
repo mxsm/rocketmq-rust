@@ -3,10 +3,10 @@
   "title": "RocketMQ Admin task result v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures", "exitCode"],
+  "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures"],
   "properties": {
     "schema": { "const": "rocketmq.admin/v1" },
-    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag"] },
+    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag", "watch.lag"] },
     "status": { "type": "string" },
     "scope": {
       "type": "object",
@@ -43,10 +43,15 @@
         }
       }
     },
-    "exitCode": { "type": "integer" }
+    "exitCode": { "type": "integer" },
+    "event": { "enum": ["round", "summary"] },
+    "seq": { "type": "integer", "minimum": 1, "maximum": 61 },
+    "round": { "type": "integer", "minimum": 0, "maximum": 60 }
   },
   "oneOf": [
     { "properties": { "status": { "enum": ["local", "complete"] }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
+    { "required": ["event"], "properties": { "event": { "const": "round" }, "status": { "const": "missing" } } },
+    { "properties": { "operation": { "enum": ["diagnose.lag", "watch.lag"] }, "status": { "const": "snapshot_only" }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
     { "properties": { "status": { "const": "invalid" }, "exitCode": { "const": 64 } } },
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
@@ -55,6 +60,33 @@
     { "properties": { "status": { "const": "cancelled" }, "exitCode": { "const": 130 } } }
   ],
   "allOf": [
+    {
+      "if": { "anyOf": [{ "required": ["event"] }, { "required": ["seq"] }, { "required": ["round"] }] },
+      "then": { "required": ["event", "seq", "round"], "properties": { "operation": { "const": "watch.lag" } } }
+    },
+    {
+      "if": { "required": ["event"], "properties": { "event": { "const": "round" } } },
+      "then": {
+        "not": { "required": ["exitCode"] },
+        "properties": {
+          "seq": { "maximum": 60 }, "round": { "minimum": 1 },
+          "status": { "$ref": "#/$defs/roundStatus" }, "data": { "$ref": "#/$defs/watchPoint" }
+        }
+      },
+      "else": { "required": ["exitCode"] }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "watch.lag" } } },
+      "then": {
+        "properties": { "failures": { "maxItems": 16 }, "status": { "not": { "const": "local" } } },
+        "if": { "properties": { "data": { "type": "object" } } },
+        "then": { "properties": { "scope": { "required": ["context", "group", "topic"], "maxProperties": 3 } } }
+      }
+    },
+    {
+      "if": { "required": ["exitCode"], "properties": { "operation": { "const": "watch.lag" }, "data": { "type": "object" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/watch" } } }
+    },
     {
       "if": { "properties": { "operation": { "const": "find" } } },
       "then": { "properties": { "data": { "$ref": "#/$defs/search" } } }
@@ -73,7 +105,7 @@
     },
     {
       "if": { "properties": { "operation": { "const": "diagnose.lag" } } },
-      "then": { "properties": { "data": { "$ref": "#/$defs/lagSample" } } }
+      "then": { "properties": { "data": { "$ref": "#/$defs/lagSample" }, "failures": { "maxItems": 16 } } }
     }
   ],
   "$defs": {
@@ -165,14 +197,146 @@
         "writeAccess": { "const": "not_tested" }
       }
     },
+    "aggregate": {
+      "description": "Canonical unsigned 128-bit decimal for sums of queue values. Null means unknown.",
+      "$comment": "As for decimal, each longest-prefix branch lowers one digit of u128::MAX.",
+      "type": ["string", "null"],
+      "not": { "type": "string", "pattern": "[^0-9]" },
+      "pattern": "^(0|[1-9][0-9]{0,37}|[1-2][0-9]{38}|3[0-3][0-9]{37}|340[0-1][0-9]{35}|3402[0-7][0-9]{34}|34028[0-1][0-9]{33}|340282[0-2][0-9]{32}|3402823[0-5][0-9]{31}|34028236[0-5][0-9]{30}|340282366[0-8][0-9]{29}|3402823669[0-1][0-9]{28}|340282366920[0-8][0-9]{26}|3402823669209[0-2][0-9]{25}|34028236692093[0-7][0-9]{24}|340282366920938[0-3][0-9]{23}|3402823669209384[0-5][0-9]{22}|34028236692093846[0-2][0-9]{21}|340282366920938463[0-3][0-9]{20}|3402823669209384634[0-5][0-9]{19}|34028236692093846346[0-2][0-9]{18}|340282366920938463463[0-2][0-9]{17}|3402823669209384634633[0-6][0-9]{16}|34028236692093846346337[0-3][0-9]{15}|340282366920938463463374[0-5][0-9]{14}|34028236692093846346337460[0-6][0-9]{12}|340282366920938463463374607[0-3][0-9]{11}|3402823669209384634633746074[0-2][0-9]{10}|340282366920938463463374607430[0-9]{9}|340282366920938463463374607431[0-6][0-9]{8}|3402823669209384634633746074317[0-5][0-9]{7}|34028236692093846346337460743176[0-7][0-9]{6}|340282366920938463463374607431768[0-1][0-9]{5}|34028236692093846346337460743176820[0-9]{4}|340282366920938463463374607431768210[0-9]{3}|340282366920938463463374607431768211[0-3][0-9]{2}|3402823669209384634633746074317682114[0-4][0-9]{1}|34028236692093846346337460743176821145[0-4]|340282366920938463463374607431768211455)$"
+    },
+    "lagDelta": {
+      "description": "Signed decimal change across at most 10,000 unsigned 64-bit positions.",
+      "type": ["string", "null"],
+      "not": { "type": "string", "pattern": "[^0-9-]" },
+      "pattern": "^(0|-?[1-9][0-9]{0,23})$"
+    },
+    "lagRound": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expectedSources", "observedSources", "expectedQueues", "observedQueues", "attempted", "succeeded", "sampleAttempts", "sampleSuccesses", "elapsedMs", "sourceSkewMs", "failureCount", "truncated"],
+      "properties": {
+        "expectedSources": { "$ref": "#/$defs/bounded" },
+        "observedSources": { "$ref": "#/$defs/bounded" },
+        "expectedQueues": { "$ref": "#/$defs/decimal" },
+        "observedQueues": { "$ref": "#/$defs/bounded" },
+        "attempted": { "$ref": "#/$defs/bounded" },
+        "succeeded": { "$ref": "#/$defs/bounded" },
+        "sampleAttempts": { "$ref": "#/$defs/bounded" },
+        "sampleSuccesses": { "$ref": "#/$defs/bounded" },
+        "elapsedMs": { "type": "integer", "minimum": 0 },
+        "sourceSkewMs": { "type": ["integer", "null"], "minimum": 0 },
+        "failureCount": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "lagRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["broker", "queueId", "rank", "share", "firstLag", "lag", "firstBrokerOffset", "brokerOffset", "firstCommit", "commit", "inflight", "brokerDelta", "commitDelta", "lagDelta", "ratePerSecond", "reason"],
+      "properties": {
+        "broker": { "$ref": "#/$defs/name" },
+        "queueId": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "rank": { "type": ["integer", "null"], "minimum": 1, "maximum": 3 },
+        "share": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "firstLag": { "$ref": "#/$defs/decimal" },
+        "lag": { "$ref": "#/$defs/decimal" },
+        "firstBrokerOffset": { "$ref": "#/$defs/decimal" },
+        "brokerOffset": { "$ref": "#/$defs/decimal" },
+        "firstCommit": { "$ref": "#/$defs/decimal" },
+        "commit": { "$ref": "#/$defs/decimal" },
+        "inflight": { "$ref": "#/$defs/decimal" },
+        "brokerDelta": { "$ref": "#/$defs/lagDelta" },
+        "commitDelta": { "$ref": "#/$defs/lagDelta" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "ratePerSecond": { "type": ["number", "null"] },
+        "reason": { "enum": [null, "missing", "commit_rewind", "broker_rewind", "uncommitted", "invalid_offset", "unknown_offset"] }
+      }
+    },
+    "roundStatus": { "enum": ["complete", "missing", "partial", "failed", "denied", "not_found", "timeout", "cancelled"] },
+    "watchTrend": { "enum": [null, "rising", "recovering", "steady", "mixed"] },
+    "watchPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scheduledMs", "startedMs", "observedAtMs", "elapsedMs", "sourceSkewMs", "attempted", "succeeded", "expectedQueues", "observedQueues", "failureCount", "observedLag", "totalLag", "lagDelta", "gap"],
+      "properties": {
+        "scheduledMs": { "type": "integer", "minimum": 0, "maximum": 592000 },
+        "startedMs": { "type": ["integer", "null"], "minimum": 0 },
+        "observedAtMs": { "$ref": "#/$defs/decimal" },
+        "elapsedMs": { "type": ["integer", "null"], "minimum": 0 },
+        "sourceSkewMs": { "type": ["integer", "null"], "minimum": 0 },
+        "attempted": { "type": "integer", "minimum": 0, "maximum": 195 },
+        "succeeded": { "type": "integer", "minimum": 0, "maximum": 195 },
+        "expectedQueues": { "$ref": "#/$defs/decimal" },
+        "observedQueues": { "$ref": "#/$defs/bounded" },
+        "failureCount": { "type": "integer", "minimum": 0 },
+        "observedLag": { "$ref": "#/$defs/aggregate" },
+        "totalLag": { "$ref": "#/$defs/aggregate" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "gap": { "enum": [null, "missed_slot", "missing_baseline", "incomplete", "route_changed", "offset_rewind", "invalid_timing"] }
+      }
+    },
+    "watchSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["round", "status", "coverage", "data"],
+      "properties": {
+        "round": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "status": { "$ref": "#/$defs/roundStatus" },
+        "coverage": { "$ref": "#/properties/coverage" },
+        "data": { "$ref": "#/$defs/watchPoint" }
+      }
+    },
+    "watchRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["broker", "queueId", "firstLag", "lag", "lagDelta", "trend", "grewEveryInterval", "values"],
+      "properties": {
+        "broker": { "$ref": "#/$defs/name" },
+        "queueId": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "firstLag": { "$ref": "#/$defs/decimal" },
+        "lag": { "$ref": "#/$defs/decimal" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "trend": { "$ref": "#/$defs/watchTrend" },
+        "grewEveryInterval": { "type": "boolean" },
+        "values": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "$ref": "#/$defs/decimal" } }
+      }
+    },
+    "watch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rounds", "intervalSeconds", "recordedRounds", "completeRounds", "missingRounds", "windowMs", "firstTotalLag", "totalLag", "lagDelta", "trend", "rows", "samples"],
+      "properties": {
+        "rounds": { "type": "integer", "minimum": 2, "maximum": 60 },
+        "intervalSeconds": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "recordedRounds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "completeRounds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "missingRounds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "windowMs": { "type": ["integer", "null"], "minimum": 0 },
+        "firstTotalLag": { "$ref": "#/$defs/aggregate" },
+        "totalLag": { "$ref": "#/$defs/aggregate" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "trend": { "$ref": "#/$defs/watchTrend" },
+        "rows": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/watchRow" } },
+        "samples": { "type": "array", "maxItems": 60, "items": { "$ref": "#/$defs/watchSample" } }
+      }
+    },
     "lagSample": {
-      "description": "Design sample for scene 10. No diagnose command is registered in this release.",
+      "description": "Latest observed subtotal, verified group total and start-to-start rate. Optional fields supply bounded evidence for the two snapshots.",
       "additionalProperties": false,
       "required": ["observedLag", "totalLag", "ratePerSecond"],
       "properties": {
-        "observedLag": { "$ref": "#/$defs/decimal" },
-        "totalLag": { "$ref": "#/$defs/decimal" },
-        "ratePerSecond": { "type": ["number", "null"] }
+        "observedLag": { "$ref": "#/$defs/aggregate" },
+        "totalLag": { "$ref": "#/$defs/aggregate" },
+        "ratePerSecond": { "type": ["number", "null"] },
+        "firstTotalLag": { "$ref": "#/$defs/aggregate" },
+        "firstObservedLag": { "$ref": "#/$defs/aggregate" },
+        "totalInflight": { "$ref": "#/$defs/aggregate" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "changeRatio": { "type": ["number", "null"] },
+        "intervalSeconds": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "samples": { "type": "array", "minItems": 1, "maxItems": 2, "items": { "$ref": "#/$defs/lagRound" } },
+        "rows": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/lagRow" } },
+        "omittedRows": { "$ref": "#/$defs/bounded" }
       }
     }
   }

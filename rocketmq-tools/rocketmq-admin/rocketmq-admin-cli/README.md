@@ -70,6 +70,9 @@ cargo run -p rocketmq-admin-cli -- topic --help
 cargo run -p rocketmq-admin-cli -- show
 ```
 
+Configure a private context for a [two-sample diagnosis](#diagnose-lag-with-two-samples) or a
+[fixed observation window](#watch-lag-over-a-fixed-window).
+
 Generate shell completion:
 
 ```bash
@@ -213,9 +216,109 @@ These checks use decoded SDK replies from this session. They do not validate raw
 send probe messages or test write access. A match cannot authorize a later operation.
 Stop before making changes if identity or coverage is incomplete.
 
+## Diagnose lag with two samples
+
+After configuring the private context above, pick one consumer group and one business topic.
+These examples run unchanged in Bash and PowerShell.
+
+```sh
+rocketmq-admin-cli diagnose lag --context east-test --group order-service --topic OrderCreated --samples 2 --interval 10s --why
+rocketmq-admin-cli diagnose lag --context east-test --group order-service --topic OrderCreated --output json
+```
+
+Use `--context-file` for an alternate absolute path. Both reads use the same session, credential
+references, TLS policy and pinned masters as a context check. The requested business topic replaces
+the doctor route topic for this run. No doctor probes, messages, file writes or offset changes occur.
+
+Only two samples are supported. The default interval is 10s and accepts whole seconds from 1s to
+60s. The second sample waits for both the interval from the first start and the end of that sample.
+Rates use the measured monotonic interval. Each round allows 8s, each RPC 2s and the whole observation
+the interval plus 16s. Ctrl+C or a detected closed output pipe stops further sampling. Shutdown
+still waits for owned resources. Each round verifies discovery and two routes, then queries at most
+64 pinned masters and verifies ambiguous zeros with up to 128 extra reads. It retains at most
+10,000 queue rows. The report includes at most 16 failure details, with per-round counts. The warning `failure_details_truncated` signals omitted failures
+independently of row truncation. When the first round omits details, sampling stops to avoid
+repeating a potentially denied read. Only an explicit denial produces exit 77.
+
+| Reading | Interpretation |
+| --- | --- |
+| [Complete](schema/examples/diagnose-lag-complete.json) | Group lag fell from 1,000 to 900 in 10s. Broker B queue 4 grew from 100 to 600 (+50/s). The broker advanced 540 offsets and the consumer committed 40. This queue holds 66.7% of current lag. |
+| [Partial](schema/examples/diagnose-lag-partial.json) | Broker B timed out. The latest subtotal is 300 on A. Its measured queue rate is still useful. The group total, rate, ranking and shares are unknown. |
+| [Snapshot only](schema/examples/diagnose-lag-snapshot.json) | B's commit fell from 3,200 to 3,100. Latest lag is 740 there and 1,040 overall. Check for resets or route changes and start a new comparison. |
+
+Lag is the broker offset minus the committed offset. Missing or unverified values stay unknown.
+In-flight offsets need independent evidence. A copied pull offset cannot establish zero in flight.
+`rows` shows up to three queues. Only positive growth in a complete comparison receives a rank.
+`omittedRows` counts display omissions. `coverage.truncated` indicates a collection limit.
+`missing_queues` means a broker reply omitted expected queues. `uncommitted` means a returned
+queue has no recorded commit. Warnings summarize both rounds and do not map to failures by index.
+Offsets, signed deltas and totals (up to u128) are decimal strings. Rates use offsets per second,
+and `share` and `changeRatio` are fractions. The observations alone cannot identify a cause.
+
+## Watch lag over a fixed window
+
+Use the same private context, group and business topic as the two-sample diagnosis.
+Both Bash and PowerShell accept these commands.
+
+```sh
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --rounds 6 --interval 10s --why
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output json
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output ndjson
+```
+
+The defaults are six rounds and 10s. Choose 2–60 rounds and 1–60 whole seconds. The last
+scheduled start plus 8s must fit within 600s. Six 10s rounds start at offsets 0, 10, 20, 30,
+40 and 50 seconds. There is no final interval wait. All rounds share one read-only session,
+the same identity checks and the per-round request and queue limits above.
+
+Each start uses a monotonic baseline. A slot occupied by a previous read or output is marked
+`missing` with zero attempts. No catch-up requests run. A temporary read failure can be followed
+by another scheduled round. An identity mismatch, explicit denial, missing business topic or
+overflow of the round's failure details stops further reads. Ctrl+C stops dispatch and lets the
+current read finish within its original timeout and the watch deadline. Closed output stops
+dispatch, returns 70 and is never retried. A slow receiver can delay delivery and cause missed
+slots. Read stdout continuously.
+
+In the [six-round example](schema/examples/watch-lag-complete.json), queue 4 on A drops from
+900 to 120. Queue 4 on B grows from 100 to 820 across all five intervals. The group total
+falls from 1,000 to 900 and then rises to 940. Its trend is mixed. Each chart row uses its
+own scale. Compare absolute numbers across rows. The report shows up to three queues by
+absolute net change, with peak lag as a tie-breaker. It tracks up to 10,000 queue histories
+across the window. A queue first seen later keeps its earlier values unknown. A missed or
+incomplete round, route change or backward offset suppresses the window trend. Use `--why`
+to see gaps. Full snapshots with an unsafe comparison return `snapshot_only`. A partial
+observation returns 70. Check the status even when the shell reports success.
+
+### Validate a watch stream
+
+Only `watch lag` accepts `--output ndjson`. Each flushed `round` record in the
+[example stream](schema/examples/watch-lag.ndjson) has a one-based `seq` and `round`.
+`data.scheduledMs` and `startedMs` are relative to the first start. `observedAtMs` is a
+wall-clock timestamp in epoch milliseconds, encoded as a decimal string. `lagDelta` compares
+adjacent rounds only. A missing value is `null`. The last record is the sole `summary`, written
+after cleanup with the next sequence number, the recorded round count and `exitCode`.
+Its payload matches the single JSON report. Top-level source counts describe the last slot.
+Truncation covers the entire window. Each entry in `data.samples` preserves one slot's status,
+coverage and data. A failed setup can produce a summary with zero rounds.
+
+Run the [standard-library checker](examples/validate_watch.py) from the CLI crate directory
+with Python 3.9 or later. In Bash, enable `set -o pipefail` to check the producer as well.
+In PowerShell, use `python` if that is your Python 3 launcher.
+
+```sh
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output ndjson | python3 -B examples/validate_watch.py
+python3 -B tests/test_validate_watch.py
+```
+
+The checker accepts only a complete, internally consistent stream ending at EOF. It rejects
+partial, cancelled and snapshot-only observations, missing or duplicate summaries, reordered
+records, scope changes and inconsistent counts. Limits are 61 records, 64 KiB per line and
+512 KiB total. Exit 70 means the stream cannot establish a complete trend. The check does
+not authenticate the producer.
+
 ## Task reports for terminals and scripts
 
-`find`, `explain`, `context show` and `doctor` accept `--output table` (default), `--output json`
+`find`, `explain`, `context show`, `doctor`, `diagnose lag` and `watch lag` accept `--output table` (default), `--output json`
 and `--why`. These options are scoped to each task. Existing domain commands and `show` keep their
 own output and exit behavior.
 
@@ -232,16 +335,17 @@ or `--why`. Save the native exit status immediately with `$?` in Bash or `$LASTE
 
 After successful parsing, JSON mode writes one [versioned document](schema/rocketmq.admin-v1.schema.json)
 to stdout even when configuration, checks or teardown fail. Invalid syntax or unsupported formats
-such as NDJSON exit with 64, leave stdout empty and send a sanitized diagnostic to stderr.
+such as NDJSON outside `watch lag` exit with 64, leave stdout empty and send a sanitized diagnostic to stderr.
 A broken output pipe returns 70 without retry. Treat missing or incomplete JSON as a delivery failure.
 
 | Status | Exit | Meaning |
 | --- | ---: | --- |
 | `local` / `complete` | 0 | Local inspection or all required reads verified |
+| `snapshot_only` | 0 | Snapshots are known but comparison is unsafe |
 | `invalid` | 64 | Invalid task input, context, required credentials or configuration |
 | `not_found` | 66 | NameServer explicitly reported the requested topic missing |
 | `partial` / `failed` | 70 | Incomplete evidence, identity mismatch, setup or teardown failure |
-| `timeout` | 75 | The check timed out without verifying a master |
+| `timeout` | 75 | The check or sampling deadline expired without sufficient replies |
 | `denied` | 77 | A required read was denied, even if another succeeded |
 | `cancelled` | 130 | The running check was interrupted |
 
@@ -259,8 +363,7 @@ stage and retryability. An unknown count is `null`. A measured zero is retained.
 are integers, 64-bit offsets and cumulative counts use decimal strings, and rates are finite numbers
 or `null`. Showing the [top three matches](schema/examples/find-lag.json) does not truncate collection.
 The [effects example](schema/examples/explain-unique-key.json) uses canonical names. The
-[scene 10 lag sample](schema/examples/diagnose-lag-partial.json) illustrates the contract for
-a future operation. This release does not register a `diagnose` command.
+[scene 10 lag sample](schema/examples/diagnose-lag-partial.json) shows the minimal partial result.
 
 JSON excludes raw addresses, paths, credential values and variable names. Logical context,
 cluster, topic and broker names remain visible. Review these names before sharing a report.

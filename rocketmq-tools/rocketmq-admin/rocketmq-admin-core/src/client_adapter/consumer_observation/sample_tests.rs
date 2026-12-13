@@ -547,3 +547,62 @@ async fn shared_topic_replica_in_another_cluster_is_never_a_target() {
     assert_eq!(report.failures[0].kind, Failure::Mismatch);
     assert_eq!(*mock.calls.borrow(), [106, 105, 105]);
 }
+
+#[tokio::test]
+async fn watch_drains_the_admitted_read_and_stops_before_another() {
+    let request = QueueSampleRequest::try_new("east", "billing", "Orders", 10_000).unwrap();
+    let signal = Notify::new();
+    let mut cancelled = std::pin::pin!(signal.notified());
+    let mut collector = Collector::new(&request, 0, cancelled.as_mut(), Instant::now);
+    collector.policy = ReadPolicy::Watch;
+    let result = collector
+        .read(Stage::Identity, async {
+            signal.notify_one();
+            tokio::task::yield_now().await;
+            Ok(42)
+        })
+        .await;
+    assert_eq!(result, Ok(42));
+    assert_eq!(
+        collector.read(Stage::RetryRoute, async { Ok(17) }).await,
+        Err(Failure::Cancelled)
+    );
+    let sample = collector.finish();
+    assert_eq!(sample.state, SampleState::Cancelled);
+    assert_eq!(
+        sample.total_reads(),
+        SampleReads {
+            attempted: 1,
+            succeeded: 1
+        }
+    );
+}
+
+#[tokio::test]
+async fn watch_global_deadline_blocks_even_the_first_rpc() {
+    let mock = Mock::new(1, 1);
+    let request = QueueSampleRequest::try_new("east", "billing", "Orders", 10_000).unwrap();
+    let report = watch(&mock, &mock.pins, &request, 1234, std::time::Instant::now(), pending()).await;
+    assert!(mock.calls.borrow().is_empty());
+    assert_eq!(report.failures[0].kind, Failure::Timeout);
+}
+
+#[tokio::test]
+async fn watch_does_not_dispatch_a_second_source_after_denial_or_identity_mismatch() {
+    for kind in [Failure::Denied, Failure::Mismatch] {
+        let mock = Mock::new(2, 1);
+        mock.set(0, Err(kind));
+        let request = QueueSampleRequest::try_new("east", "billing", "Orders", 10_000).unwrap();
+        let report = watch(
+            &mock,
+            &mock.pins,
+            &request,
+            1234,
+            std::time::Instant::now() + DEADLINE,
+            pending(),
+        )
+        .await;
+        assert_eq!(report.failures[0].kind, kind);
+        assert_eq!(*mock.calls.borrow(), [106, 105, 105, 208]);
+    }
+}

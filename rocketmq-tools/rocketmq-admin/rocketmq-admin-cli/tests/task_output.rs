@@ -245,6 +245,13 @@ fn schema_and_scene_ten_keep_unknown_distinct_from_measured_zero() {
     for invalid in ["1\n", "1\r\n", "1\u{2028}", "1\u{2029}"] {
         assert!(non_digit.is_match(invalid));
     }
+    let aggregate = regex::Regex::new(schema["$defs"]["aggregate"]["pattern"].as_str().unwrap()).unwrap();
+    for number in [0, u128::from(u64::MAX) + 1, u128::MAX - 1, u128::MAX] {
+        assert!(aggregate.is_match(&number.to_string()));
+    }
+    for invalid in ["00", "-1", "340282366920938463463374607431768211456", "1e100"] {
+        assert!(!aggregate.is_match(invalid), "{invalid}");
+    }
     let output = invoke(&["diagnose", "lag", "--output=json"], "80");
     assert!(output.stdout.is_empty());
     assert_eq!(output.status.code(), Some(64));
@@ -257,6 +264,16 @@ fn mixed_completion_never_writes_a_script_for_a_task() {
         &["explain", "message", "queryMsgById"],
         &["context", "show", "--context", "east-test"],
         &["doctor", "--context", "east-test"],
+        &[
+            "diagnose",
+            "lag",
+            "--context",
+            "east-test",
+            "--topic",
+            "OrderCreated",
+            "--group",
+            "order-service",
+        ],
     ] {
         let args = [&["--generate-completion", "bash"], task, &["--output=json"]].concat();
         let output = invoke(&args, "80");

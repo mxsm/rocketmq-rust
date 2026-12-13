@@ -1,0 +1,68 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "diagnose.lag",
+  "status": "complete",
+  "scope": {
+    "context": "east-test",
+    "group": "order-service",
+    "topic": "OrderCreated"
+  },
+  "coverage": {
+    "expectedSources": 2,
+    "observedSources": 2,
+    "truncated": false
+  },
+  "data": {
+    "observedLag": "900",
+    "totalLag": "900",
+    "ratePerSecond": -10,
+    "firstTotalLag": "1000",
+    "firstObservedLag": "1000",
+    "totalInflight": null,
+    "lagDelta": "-100",
+    "changeRatio": -0.1,
+    "intervalSeconds": 10,
+    "rows": [
+      {
+        "broker": "broker-b",
+        "queueId": 4,
+        "rank": 1,
+        "share": 0.6666666666666666,
+        "firstLag": "100",
+        "lag": "600",
+        "firstBrokerOffset": "3300",
+        "brokerOffset": "3840",
+        "firstCommit": "3200",
+        "commit": "3240",
+        "inflight": null,
+        "brokerDelta": "540",
+        "commitDelta": "40",
+        "lagDelta": "500",
+        "ratePerSecond": 50,
+        "reason": null
+      },
+      {
+        "broker": "broker-a",
+        "queueId": 4,
+        "rank": null,
+        "share": 0.3333333333333333,
+        "firstLag": "900",
+        "lag": "300",
+        "firstBrokerOffset": "12000",
+        "brokerOffset": "12100",
+        "firstCommit": "11100",
+        "commit": "11800",
+        "inflight": null,
+        "brokerDelta": "100",
+        "commitDelta": "700",
+        "lagDelta": "-600",
+        "ratePerSecond": -60,
+        "reason": null
+      }
+    ],
+    "omittedRows": 8
+  },
+  "warnings": [],
+  "failures": [],
+  "exitCode": 0
+}

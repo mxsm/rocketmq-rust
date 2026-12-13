@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-fn sample(started_at: Instant, latest: bool) -> QueueSample {
+pub(super) fn sample(started_at: Instant, latest: bool) -> QueueSample {
     let mut queues = Vec::new();
     let mut brokers = BTreeMap::new();
     for name in ["broker-a", "broker-b"] {
