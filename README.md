@@ -272,18 +272,11 @@ The root Cargo workspace contains 29 crates. Publishable members use the shared 
 | Crate | Responsibility |
 |-------|----------------|
 | [rocketmq-admin-cli](./rocketmq-tools/rocketmq-admin/rocketmq-admin-cli) | Command-line administration with a Java `mqadmin`-compatible command surface. |
-| [rocketmq-admin-tui](./rocketmq-tools/rocketmq-admin/rocketmq-admin-tui) | Interactive terminal UI for the same administration commands. |
+| [rocketmq-admin-tui](./rocketmq-tools/rocketmq-admin/rocketmq-admin-tui) | Interactive terminal UI for the same administration commands. [Spot consumer lag](https://youtu.be/OJax25Xc2SA) |
 | [rocketmq-admin-core](./rocketmq-tools/rocketmq-admin/rocketmq-admin-core) | Presentation-independent admin services shared by the CLI, TUI, dashboards and MCP. |
 | [rocketmq-store-inspect](./rocketmq-tools/rocketmq-store-inspect) | Offline CommitLog inspection, downgrade preflight and multipath consolidation. Binary: `rocketmq-cli-rust`. |
 | [rocketmq-dashboard-common](./rocketmq-dashboard/rocketmq-dashboard-common) | Shared dashboard models and services. |
 | [rocketmq-dashboard-storage](./rocketmq-dashboard/rocketmq-dashboard-storage) | Native dashboard persistence with file storage and optional SQLite, MySQL and PostgreSQL drivers. |
-
-<p align="center">
-  <a href="https://youtu.be/OJax25Xc2SA">
-    <img src="https://i.ytimg.com/vi/OJax25Xc2SA/maxresdefault.jpg" alt="RocketMQ-Rust Admin TUI video cover" width="85%"/><br/>
-    <strong>▶ Watch on YouTube · Spot RocketMQ-Rust consumer lag in 60 seconds</strong>
-  </a>
-</p>
 
 <details>
 <summary>View the queue lag screenshot (160×48)</summary>
