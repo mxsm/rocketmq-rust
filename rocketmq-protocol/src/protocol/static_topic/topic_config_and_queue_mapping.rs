@@ -16,6 +16,7 @@ use rocketmq_model::topic::TopicConfig;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
 use crate::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMappingDetail;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -28,6 +29,15 @@ pub struct TopicConfigAndQueueMapping {
 }
 
 impl TopicConfigAndQueueMapping {
+    /// Decodes a single topic configuration, including Java mappings with unquoted queue IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the response is not a valid topic configuration.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
+    }
+
     pub fn new(topic_config: TopicConfig, topic_queue_mapping_detail: Option<TopicQueueMappingDetail>) -> Self {
         Self {
             topic_config,
@@ -48,6 +58,23 @@ impl TopicConfigAndQueueMapping {
 mod tests {
     use super::*;
     use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
+
+    #[test]
+    fn decode_java_get_topic_config_with_unquoted_hosted_queue_ids() {
+        let body = br#"{
+            "topicName":"orders","readQueueNums":16,"writeQueueNums":16,"perm":6,
+            "topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,"attributes":{},
+            "mappingDetail":{"topic":"orders","bname":"broker-a","totalQueues":4,"epoch":7,
+                "dirty":false,"currIdMap":{},"hostedQueues":{3:[{"gen":0,"queueId":1,"bname":"broker-a",
+                "logicOffset":0,"startOffset":0,"endOffset":-1,"timeOfStart":-1,"timeOfEnd":-1}]}}
+        }"#;
+
+        let response = TopicConfigAndQueueMapping::decode(body).unwrap();
+        assert_eq!(response.topic_config.topic_name.as_deref(), Some("orders"));
+        let detail = response.topic_queue_mapping_detail.unwrap();
+        let items = TopicQueueMappingDetail::get_mapping_info(&detail, 3).unwrap();
+        assert_eq!(items[0].queue_id, 1);
+    }
 
     #[test]
     fn topic_config_and_queue_mapping_default() {
