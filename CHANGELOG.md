@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(striped_counter):** Explain how threads share cells in `StripedCounter` ([#14361](https://github.com/mxsm/rocketmq-rust/issues/14361)).
 - **docs(transport):** Make the `TransportClient` example a `no_run` doctest against the public API: build the client with `DefaultRequestProcessor` and a caller-provided service context, and separate construction (`SharedError`) from sending (`TransportError`) ([#14363](https://github.com/mxsm/rocketmq-rust/issues/14363)).
 - **docs(filter):** Make the `MessageEvaluationContext::put` and `remove` examples runnable and show how to compare the returned values without cloning them ([#14329](https://github.com/mxsm/rocketmq-rust/issues/14329)).
 - **docs(store-local):** Clarify that `HAConnectionStateNotificationRequest::is_completed` returns `false` if the mutex is busy and that `true` does not guarantee notification delivery ([#14278](https://github.com/mxsm/rocketmq-rust/issues/14278)).
