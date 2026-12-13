@@ -35,7 +35,7 @@ use crate::state::InputTarget;
 use crate::text::display_width;
 use crate::text::truncate;
 
-const BRAND: &str = "Rocketmq-rust";
+const BRAND: &str = "RocketMQ-Rust";
 const NAMESRV_LABEL: &str = "NameServer";
 /// Below this width, the status moves onto the activity rule.
 const WIDE_HEADER: u16 = 80;

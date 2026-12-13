@@ -30,7 +30,7 @@ requests, validation, RPC orchestration, and structured results stay in
 
 ## Preview
 
-![Queue lag at 160×48 with broker-b queue 2 selected and 127 messages pending](../../../resources/rocketmq-admin-tui.png)
+![Queue lag at 160×48 with broker-b queue 2 selected and 127 messages pending](../../../resources/admin-tui/consumer-progress-160x48.png)
 
 [Reproduce the three result views and compare their narrow-screen tables](#result-views).
 
@@ -126,9 +126,9 @@ address and a group with recorded offsets in place of `order-service`.
 
 | Command | Screenshot parameters | 160×48 | 80×24 |
 |---|---|---|---|
-| `consumer.progress` | **Consumer Group** `order-service`, **Show Client IP** `false`, **Topic** and **Cluster** blank | [Queue bars](../../../resources/rocketmq-admin-tui.png) | [Queue table](../../../resources/admin-tui/queue-narrow.png) |
-| `cluster.list` | **More Stats** `false`, **Cluster** blank | [Broker map](../../../resources/admin-tui/broker-wide.png) | [Instance table](../../../resources/admin-tui/broker-narrow.png) |
-| `consumer.start_monitoring` | **Rounds** `3`, **Round Interval** `970` ms, **Max Events** `128`, **Undone Msgs** and **Running Info** `true` | [Lag history](../../../resources/admin-tui/trends-wide.png) | [Event table](../../../resources/admin-tui/trends-narrow.png) |
+| `consumer.progress` | **Consumer Group** `order-service`, **Show Client IP** `false`, **Topic** and **Cluster** blank | [Queue bars](../../../resources/admin-tui/consumer-progress-160x48.png) | [Queue table](../../../resources/admin-tui/consumer-progress-80x24.png) |
+| `cluster.list` | **More Stats** `false`, **Cluster** blank | [Broker map](../../../resources/admin-tui/cluster-list-160x48.png) | [Instance table](../../../resources/admin-tui/cluster-list-80x24.png) |
+| `consumer.start_monitoring` | **Rounds** `3`, **Round Interval** `970` ms, **Max Events** `128`, **Undone Msgs** and **Running Info** `true` | [Lag history](../../../resources/admin-tui/consumer-monitoring-160x48.png) | [Event table](../../../resources/admin-tui/consumer-monitoring-80x24.png) |
 
 ### Queue lag
 
