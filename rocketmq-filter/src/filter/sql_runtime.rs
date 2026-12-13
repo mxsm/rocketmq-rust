@@ -652,7 +652,9 @@ impl<'a> Lexer<'a> {
         let start = self.cursor;
         if self.bytes[self.cursor] == b'-' {
             self.cursor += 1;
+            self.skip_whitespace_and_comments()?;
         }
+        let magnitude_start = self.cursor;
         if !matches!(self.bytes[self.cursor..], [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..]) {
             return Err(compile_error::lex_error(
                 FilterCompileErrorKind::UnexpectedToken,
@@ -690,7 +692,14 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        let token = &self.input[start..self.cursor];
+        // Keep parsing the signed literal as a whole so i64::MIN stays representable.
+        let signed;
+        let token = if magnitude_start > start + 1 {
+            signed = format!("-{}", &self.input[magnitude_start..self.cursor]);
+            signed.as_str()
+        } else {
+            &self.input[start..self.cursor]
+        };
         if is_double {
             let value = token
                 .parse::<f64>()
@@ -1699,6 +1708,29 @@ mod tests {
             );
         }
         for selector in ["amount > +", "amount + 2 = 4"] {
+            assert!(compile_expression(selector).is_err(), "{selector}");
+        }
+    }
+
+    #[test]
+    fn unary_minus_allows_whitespace_and_comments_before_numbers() {
+        for (selector, expected) in [
+            ("temperature <= - 2", true),
+            ("temperature > - 2", false),
+            ("temperature BETWEEN - 4 AND - 1", true),
+            ("temperature = - /* bound */ 3L", true),
+            ("temperature = - -- bound\n3", true),
+            ("temperature < - .5", true),
+            ("temperature > - 1e1", true),
+        ] {
+            let value = evaluate(selector, &[("temperature", "-3")]).unwrap();
+            assert_eq!(value, Value::Boolean(expected), "{selector}");
+        }
+        for selector in [
+            "temperature > -",
+            "temperature > - /* missing */",
+            "temperature - 2 = 1",
+        ] {
             assert!(compile_expression(selector).is_err(), "{selector}");
         }
     }
