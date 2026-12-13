@@ -237,6 +237,8 @@ use rocketmq_store_api::TimerEngineEpoch;
 #[cfg(feature = "tieredstore")]
 use rocketmq_tieredstore::TieredLocalResidency;
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod bench_support;
 mod composition;
 mod dispatch;
 mod health;

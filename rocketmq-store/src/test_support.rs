@@ -93,6 +93,11 @@ pub use fault_injection::*;
 mod multipath_commit_log;
 pub use multipath_commit_log::*;
 
+pub use crate::message_store::local_file_message_store::bench_support::{
+    consume_queue_dispatcher, index_dispatcher, BenchLocalStore, DispatchRequestSource, PutTopicStatsRecorder,
+    QueueOffsetResolver,
+};
+
 /// Mapped-file queue surface exposed only to lifecycle integration tests.
 #[doc(hidden)]
 pub use crate::consume_queue::mapped_file_queue::MappedFileQueue as MappedFileQueueTestHarness;

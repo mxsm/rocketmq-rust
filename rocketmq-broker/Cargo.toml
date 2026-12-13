@@ -169,6 +169,11 @@ name    = "broker_receive_properties"
 harness = false
 
 [[bench]]
+name    = "broker_send_enrich"
+harness = false
+required-features = ["test-support"]
+
+[[bench]]
 name    = "topic_config_lookup_benchmark"
 harness = false
 
