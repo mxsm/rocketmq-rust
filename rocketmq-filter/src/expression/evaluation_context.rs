@@ -207,13 +207,13 @@ impl MessageEvaluationContext {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```rust
+    /// use rocketmq_filter::expression::MessageEvaluationContext;
+    ///
     /// let mut context = MessageEvaluationContext::new();
     /// context.put("property1", "value1");
-    /// context.put("property2", "value2");
-    ///
     /// let old_value = context.put("property1", "new_value");
-    /// assert_eq!(old_value.map(|s| s.as_str()), Some("value1"));
+    /// assert_eq!(old_value.as_ref().map(|s| s.as_str()), Some("value1"));
     /// ```
     #[inline]
     pub fn put(&mut self, key: impl Into<CheetahString>, value: impl Into<CheetahString>) -> Option<CheetahString> {
@@ -232,11 +232,13 @@ impl MessageEvaluationContext {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```rust
+    /// use rocketmq_filter::expression::{EvaluationContext, MessageEvaluationContext};
+    ///
     /// let mut context = MessageEvaluationContext::new();
     /// context.put("key", "value");
     /// let removed = context.remove("key");
-    /// assert_eq!(removed.map(|s| s.as_str()), Some("value"));
+    /// assert_eq!(removed.as_ref().map(|s| s.as_str()), Some("value"));
     /// assert!(context.get("key").is_none());
     /// ```
     #[inline]
