@@ -82,7 +82,7 @@ impl GetConsumerStatusBody {
             Ok(decoded) => Some(decoded),
             Err(_) => {
                 let raw = std::str::from_utf8(body).ok()?;
-                let normalized = normalize_queue_table_keys(raw, "messageQueueTable", Some("consumerTable"));
+                let normalized = normalize_queue_table_keys(raw, &["messageQueueTable"], Some("consumerTable"));
                 if normalized == raw {
                     return None;
                 }

@@ -23,7 +23,7 @@ use serde::Serialize;
 use serde_json_any_key::*;
 
 use crate::protocol::admin::consume_stats::append_message_queue_object_key;
-use crate::protocol::admin::consume_stats::normalize_nonstandard_offset_table_keys;
+use crate::protocol::admin::consume_stats::normalize_queue_table_keys;
 use crate::protocol::body::consume_status::ConsumeStatus;
 use crate::protocol::body::pop_process_queue_info::PopProcessQueueInfo;
 use crate::protocol::body::process_queue_info::ProcessQueueInfo;
@@ -134,7 +134,7 @@ impl ConsumerRunningInfo {
                 let Ok(raw_body) = std::str::from_utf8(body) else {
                     return Err(error);
                 };
-                let normalized = normalize_consumer_running_info_message_queue_keys(raw_body);
+                let normalized = normalize_queue_table_keys(raw_body, &["mqTable", "mqPopTable"], None);
                 if normalized == raw_body {
                     return Err(error);
                 }
@@ -212,25 +212,6 @@ fn append_pop_process_queue_map(
         );
     }
     Ok(())
-}
-
-fn normalize_consumer_running_info_message_queue_keys(input: &str) -> String {
-    normalize_field_with_message_queue_keys(&normalize_field_with_message_queue_keys(input, "mqTable"), "mqPopTable")
-}
-
-fn normalize_field_with_message_queue_keys(input: &str, field: &str) -> String {
-    let marker = format!("\"{field}\"");
-    if !input.contains(&marker) {
-        return input.to_string();
-    }
-
-    let offset_marker = "\"offsetTable\"";
-    let rewritten = input.replacen(&marker, offset_marker, 1);
-    let normalized = normalize_nonstandard_offset_table_keys(&rewritten);
-    if normalized == rewritten {
-        return input.to_string();
-    }
-    normalized.replacen(offset_marker, &marker, 1)
 }
 
 impl Display for ConsumerRunningInfo {
@@ -540,6 +521,32 @@ mod tests {
         assert!(display.contains("clientId"));
         assert!(display.contains("#User Consume Info#"));
         assert!(display.contains("userKey: userValue"));
+    }
+
+    #[test]
+    fn queue_table_names_in_subscriptions_do_not_hide_offsets() {
+        for topic in ["mqTable", "mqPopTable", "offsetTable"] {
+            let mut info = ConsumerRunningInfo::new();
+            info.subscription_set.insert(SubscriptionData {
+                topic: topic.into(),
+                ..Default::default()
+            });
+            let queue = MessageQueue::from_parts(topic, "broker", 1);
+            info.mq_table.insert(
+                queue.clone(),
+                ProcessQueueInfo {
+                    commit_offset: 123,
+                    ..Default::default()
+                },
+            );
+            info.mq_pop_table
+                .insert(queue.clone(), PopProcessQueueInfo::new(3, false, 11));
+
+            let decoded = ConsumerRunningInfo::decode(&info.encode_java_compatible().unwrap()).unwrap();
+            assert_eq!(decoded.subscription_set, info.subscription_set);
+            assert_eq!(decoded.mq_table[&queue].commit_offset, 123);
+            assert_eq!(decoded.mq_pop_table[&queue].wait_ack_count(), 3);
+        }
     }
 
     #[test]

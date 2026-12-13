@@ -258,7 +258,7 @@ impl ConsumeStats {
 }
 
 pub(crate) fn normalize_nonstandard_offset_table_keys(input: &str) -> String {
-    normalize_queue_table_keys(input, "offsetTable", None)
+    normalize_queue_table_keys(input, &["offsetTable"], None)
 }
 
 enum MapKeys {
@@ -266,8 +266,8 @@ enum MapKeys {
     Clients,
 }
 
-/// Quote Fastjson queue keys in a direct table and, optionally, in each client's offset table.
-pub(crate) fn normalize_queue_table_keys(input: &str, queue_table: &str, client_table: Option<&str>) -> String {
+/// Quote Fastjson queue keys in the named tables and, optionally, in each client's offset table.
+pub(crate) fn normalize_queue_table_keys(input: &str, queue_tables: &[&str], client_table: Option<&str>) -> String {
     let chars = input.chars().collect::<Vec<_>>();
     let mut output = String::with_capacity(input.len());
     let mut index = 0;
@@ -286,7 +286,7 @@ pub(crate) fn normalize_queue_table_keys(input: &str, queue_table: &str, client_
         let key = chars[index + 1..string_end].iter().collect::<String>();
         index = string_end + 1;
 
-        let keys = if key == queue_table {
+        let keys = if queue_tables.contains(&key.as_str()) {
             MapKeys::Queues
         } else if Some(key.as_str()) == client_table {
             MapKeys::Clients
