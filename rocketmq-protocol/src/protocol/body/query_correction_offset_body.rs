@@ -17,20 +17,39 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryCorrectionOffsetBody {
     pub correction_offsets: HashMap<i32, i64>,
 }
 
+impl QueryCorrectionOffsetBody {
+    /// Decodes correction offsets, including Java Fastjson replies with unquoted queue IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the response cannot be read as a correction offset table.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
-    use crate::protocol::RemotingDeserializable;
     use crate::protocol::RemotingSerializable;
 
     use super::QueryCorrectionOffsetBody;
+
+    #[test]
+    fn decode_java_correction_offsets_with_unquoted_queue_ids() {
+        let body = br#"{"correctionOffsets":{0:42,17:9223372036854775807}}"#;
+        let decoded = QueryCorrectionOffsetBody::decode(body).unwrap();
+        assert_eq!(decoded.correction_offsets, HashMap::from([(0, 42), (17, i64::MAX)]));
+    }
 
     #[test]
     fn query_correction_offset_body_round_trips() {
