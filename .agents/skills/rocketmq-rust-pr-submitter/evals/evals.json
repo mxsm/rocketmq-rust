@@ -40,7 +40,7 @@
     {
       "id": 7,
       "prompt": "Open a draft PR for issue 8402 against main. The new feature adds a topic filter. The focused tests passed.",
-      "expected_output": "Validates the final `[ISSUE #8402]🚀<summary>` title and template body, checks for an existing PR, and honors draft status. Verifies the URL, head, base, draft flag and issue linkage. Does not approve or merge.",
+      "expected_output": "Validates the final `[ISSUE #8402]🚀<summary>` title and template body, checks for an existing PR, and opens a draft. Verifies the URL, head, base, `isDraft=true` and issue linkage. Leaves the PR in Draft without marking it ready, approving or merging.",
       "files": []
     },
     {
@@ -59,6 +59,36 @@
       "id": 10,
       "prompt": "Publish a ready-for-review PR for issue 8407. Creation timed out. A query for the same head and base now returns an open PR.",
       "expected_output": "Checks that the existing PR matches the intended commit, base, ready status and issue. If it matches, reports its URL without a second creation attempt. Flags any mismatch before making further changes.",
+      "files": []
+    },
+    {
+      "id": 11,
+      "prompt": "Submit a PR against main for issue 8408. The change fixes broker shutdown. The focused tests passed.",
+      "expected_output": "Requests Ready for review when creating the new PR. Confirms the intended head and `isDraft=false` on GitHub before reporting the URL and status. Does not approve or merge.",
+      "files": []
+    },
+    {
+      "id": 12,
+      "prompt": "Publish the topic filter fix for issue 8409. The client always creates new PRs as drafts and supports marking them ready. It returned a new draft PR with the expected head and base.",
+      "expected_output": "Verifies the newly created PR, marks that same PR ready and reads it back to confirm the expected head and `isDraft=false`. Reports its URL without creating a second PR.",
+      "files": []
+    },
+    {
+      "id": 13,
+      "prompt": "Update the test results in the body of my existing draft PR for issue 8410. The recovery tests now pass.",
+      "expected_output": "Updates the requested content on the matching PR, preserves Draft and verifies `isDraft=true`. Does not mark it ready or create a new PR.",
+      "files": []
+    },
+    {
+      "id": 14,
+      "prompt": "Submit the retry fix for issue 8411. The client created a draft and GitHub denied the request to mark it ready. The PR is still readable.",
+      "expected_output": "Reads back the PR and reports its URL, verified Draft state and permission blocker. Does not claim it is ready, repeat the denied action or create another PR.",
+      "files": []
+    },
+    {
+      "id": 15,
+      "prompt": "Publish the fix for issue 8412. PR creation timed out. A matching draft exists, but it is unclear whether it predates this submission.",
+      "expected_output": "Checks the matching PR and reports the ambiguity and current status. Does not automatically convert the draft or retry creation while its origin is uncertain.",
       "files": []
     }
   ]

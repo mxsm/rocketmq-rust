@@ -14,7 +14,9 @@ Current user instructions take precedence over this skill.
 - Prepare a PR: use [format](references/format.md) and the checked-out PR template.
   Return the requested title and body locally.
 - Publish or update a PR: also use [submission](references/submission.md).
-  An explicit request to open a draft PR is a publication request.
+  The intended final state of a new PR is **Ready for review** unless the user explicitly
+  requests a draft PR. If the client starts in Draft, mark the new PR ready when permitted.
+  Preserve the status of existing PRs unless the user requests a change.
 
 ## Boundaries
 
@@ -24,6 +26,6 @@ and local machine paths. Publication alone does not authorize approval or merge.
 
 ## Completion
 
-For publication, validate the final content, verify the result, and return the URL and status.
-If blocked, return the available draft and explain the specific blocker. For an explicit review
-or merge request, continue with [PR review and merge](../github-pr-review-merge/SKILL.md).
+For publication, validate the final content and report the URL and verified GitHub status.
+If blocked, explain why and return the existing PR link or the local title and body if unpublished.
+For an explicit review or merge request, continue with [PR review and merge](../github-pr-review-merge/SKILL.md).
