@@ -496,8 +496,6 @@ pub struct DashboardConsumerUpsertRequest {
     pub consume_timeout_minute: i32,
 }
 
-const DEFAULT_HEARTBEAT_SYNCER_CONSUMER_GROUP: &str = "CID_DefaultHeartBeatSyncerTopic";
-
 /// Validated create-or-update request for a complete multi-broker workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumerBatchUpsertRequest {
@@ -860,9 +858,7 @@ fn validate_batch_consumer_limits(request: &DashboardConsumerUpsertRequest) -> A
 /// Mutation callers must apply this classifier before opening an admin session.
 /// Admin request constructors apply it again as defense in depth.
 pub fn is_protected_consumer_group(group: &str) -> bool {
-    rocketmq_model::common::mix_all::is_sys_consumer_group_for_no_cold_read_limit(group)
-        || group == DEFAULT_HEARTBEAT_SYNCER_CONSUMER_GROUP
-        || group.starts_with("%SYS%")
+    rocketmq_protocol::protocol::subscription::subscription_group_config::is_protected_consumer_group(group)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -601,30 +601,7 @@ impl MQClientAPIImpl {
         timeout_millis: u64,
     ) -> crate::ClientResult<i64> {
         let request = self.create_request_command(RequestCode::QueryConsumerOffset, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr).as_ref()),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "query_consumer_offset",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "query_consumer_offset",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self.consumer_offset_reply(addr, request, timeout_millis).await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 let response_header = response.decode_command_custom_header::<QueryConsumerOffsetResponseHeader>()?;
@@ -650,6 +627,52 @@ impl MQClientAPIImpl {
             response.remark().map_or("".to_string(), |s| s.to_string()),
             addr
         ))
+    }
+
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn offset_plan_reply(
+        &self,
+        addr: &str,
+        header: QueryConsumerOffsetRequestHeader,
+        timeout_millis: u64,
+    ) -> crate::ClientResult<RemotingCommand> {
+        use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OFFSET_PLAN_PROBE;
+        let mut request = self.create_request_command(RequestCode::QueryConsumerOffset, header);
+        request.add_ext_field(OFFSET_PLAN_PROBE, "v1");
+        self.consumer_offset_reply(addr, request, timeout_millis).await
+    }
+
+    async fn consumer_offset_reply(
+        &self,
+        addr: &str,
+        request: RemotingCommand,
+        timeout_millis: u64,
+    ) -> crate::ClientResult<RemotingCommand> {
+        let outcome = self
+            .remoting_client
+            .invoke_request(
+                Some(mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr).as_ref()),
+                request,
+                timeout_millis,
+            )
+            .await;
+        let response = match outcome {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
+                return Err(consumer_request_error(
+                    "query_consumer_offset",
+                    RetryInput::Rejected(rejection),
+                ));
+            }
+            Ok(OutboundRequestResult::Contract(contract)) => {
+                return Err(consumer_request_error(
+                    "query_consumer_offset",
+                    RetryInput::Contract(contract),
+                ));
+            }
+            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
+        };
+        Ok(response)
     }
 
     pub async fn query_consumer_offset_with_future(

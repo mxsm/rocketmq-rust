@@ -21,6 +21,8 @@ mod consumer;
 mod context;
 mod controller;
 mod diagnose;
+mod plan;
+pub use plan::{PlanCommands, PlanOffsetArgs};
 mod inspect;
 pub use inspect::{InspectArgs, InspectCommands};
 mod snapshot;
@@ -203,6 +205,10 @@ pub enum Commands {
     /// Verify cluster identity and read access without sending probe messages
     Doctor(ContextArgs),
 
+    /// Preview a supervised change without performing any remote writes
+    #[command(subcommand)]
+    Plan(PlanCommands),
+
     /// Inspect stored message metadata without saving payloads or triggering delivery
     #[command(subcommand)]
     Inspect(InspectCommands),
@@ -268,6 +274,7 @@ impl CommandExecute for Commands {
             Commands::Topic(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Context(_)
             | Commands::Doctor(_)
+            | Commands::Plan(_)
             | Commands::Inspect(_)
             | Commands::Diagnose(_)
             | Commands::Snapshot(_)

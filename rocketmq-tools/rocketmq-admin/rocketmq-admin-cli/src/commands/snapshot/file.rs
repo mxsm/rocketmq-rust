@@ -20,7 +20,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 pub(super) const LIMIT: usize = 8 * 1024 * 1024;
-pub(super) struct Destination {
+pub(in crate::commands) struct Destination {
     dir: platform::Directory,
     name: OsString,
 }
@@ -39,13 +39,13 @@ impl Destination {
         Ok(Self { dir, name: name.into() })
     }
 
-    pub(super) fn prepare(path: &Path) -> io::Result<Self> {
+    pub(in crate::commands) fn prepare(path: &Path) -> io::Result<Self> {
         let location = Self::locate(path)?;
         location.dir.require_absent(&location.name)?;
         Ok(location)
     }
 
-    pub(super) fn save(&self, bytes: &[u8], stopped: impl FnOnce() -> bool) -> io::Result<()> {
+    pub(in crate::commands) fn save(&self, bytes: &[u8], stopped: impl FnOnce() -> bool) -> io::Result<()> {
         if bytes.len() > LIMIT {
             return Err(invalid());
         }

@@ -128,6 +128,9 @@ use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+#[path = "read/offset_plan.rs"]
+pub mod offset_plan;
+
 #[path = "read/inspect.rs"]
 pub mod inspect;
 

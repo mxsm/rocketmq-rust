@@ -26,6 +26,63 @@ pub struct QueryConsumerOffsetResponseHeader {
     pub offset: Option<i64>,
 }
 
+/// Optional request 14 extension. A normal response, including an echoed
+/// probe, is never evidence of support for a conditional reset.
+pub const OFFSET_PLAN_PROBE: &str = "offsetPlanProbe";
+pub const OFFSET_PLAN_PROOF: &str = "offsetPlanProof";
+
+/// Exact query result. An offset alone is an observation, never proof of
+/// the conditional update baseline on older Brokers.
+pub struct OffsetPlanObservation {
+    pub offset: Option<i64>,
+    pub proof: Option<OffsetPlanProof>,
+}
+
+/// Version 1 evidence for one local, readable queue. The accompanying
+/// standard offset, when present, is the actual conditional table entry.
+/// This is a read observation, not an authorization or a write capability.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OffsetPlanProof {
+    pub version: String,
+    pub cluster: String,
+    pub broker: String,
+    pub broker_id: u64,
+    pub role: String,
+    pub instance: String,
+    pub group: String,
+    pub topic: String,
+    pub queue_id: i32,
+    pub read_queues: u32,
+    pub source: String,
+    pub pending: bool,
+    pub conditional: Option<String>,
+    pub minimum: Option<i64>,
+    pub maximum: Option<i64>,
+    /// Store time in milliseconds at the retained minimum, when observable.
+    /// A rewind to that boundary requires proof on both sides of the search.
+    pub minimum_timestamp: Option<i64>,
+}
+
+impl OffsetPlanProof {
+    /// Restrict the extended query to business topics and unprotected groups,
+    /// including when the Broker runs without authorization.
+    pub fn valid_target(topic: &str, group: &str) -> bool {
+        use rocketmq_model::common::topic::TopicValidator;
+
+        use crate::protocol::namespace_util::NamespaceUtil;
+        use crate::protocol::subscription::subscription_group_config::is_protected_consumer_group;
+        use crate::protocol::subscription::subscription_group_config::validate_subscription_group_name;
+
+        TopicValidator::validate_topic(topic).valid()
+            && !TopicValidator::is_system_topic(topic)
+            && !NamespaceUtil::is_retry_topic(topic)
+            && !NamespaceUtil::is_dlq_topic(topic)
+            && validate_subscription_group_name(group).is_ok()
+            && !is_protected_consumer_group(group)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

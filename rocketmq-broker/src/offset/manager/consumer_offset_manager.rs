@@ -31,6 +31,7 @@ use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
+use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OffsetPlanProof;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::file_utils;
@@ -119,6 +120,8 @@ pub(crate) struct ConsumerLagTarget {
 }
 
 pub(crate) struct ConsumerOffsetManager<MS: BrokerReadStore> {
+    // Ephemeral generation of the live conditional table, including RocksDB-backed managers.
+    offset_plan_instance: u128,
     broker_config: Arc<BrokerConfig>,
     message_store_config: Arc<MessageStoreConfig>,
     consumer_offset_wrapper: ConsumerOffsetWrapper,
@@ -214,6 +217,86 @@ where
         self.manager.query_offset(group, topic, queue_id)
     }
 
+    pub(crate) fn offset_plan_probe(
+        &self,
+        group: &CheetahString,
+        topic: &CheetahString,
+        queue_id: i32,
+        read_queues: u32,
+    ) -> (Option<i64>, OffsetPlanProof) {
+        use rocketmq_model::common::broker::broker_role::BrokerRole;
+
+        let manager = &self.manager;
+        let table = &manager.consumer_offset_wrapper;
+        let (committed, pending) = {
+            // Same key, table and serialization boundary as reset_offset_if_current.
+            // query_offset may return the temporary reset instead.
+            let _transition = table.data_version_transition.lock();
+            let mut scratch = [0; OFFSET_KEY_BUFFER_LEN];
+            let key = topic_group_lookup_key(topic, group, &mut scratch);
+            let offset = table
+                .offset_table
+                .read()
+                .get(key.as_ref())
+                .and_then(|queues| queues.get(&queue_id))
+                .copied();
+            let pending = table
+                .reset_offset_table
+                .read()
+                .get(key.as_ref())
+                .is_some_and(|queues| queues.contains_key(&queue_id));
+            (offset, pending)
+        };
+        // Never hold data_version_transition across store I/O. Query 29 may
+        // return the minimum when the timestamp cannot be read. Only fetch
+        // this extra fact for queues that could rewind to that boundary.
+        let (minimum, maximum, minimum_timestamp) = manager
+            .message_store
+            .provider()
+            .and_then(|local| {
+                local
+                    .try_with_message_store(|store| {
+                        let min = store.get_min_offset_in_queue(topic, queue_id);
+                        let max = store.get_max_offset_in_queue(topic, queue_id);
+                        let time =
+                            (!pending && min >= 0 && committed.is_some_and(|offset| min < offset && offset <= max))
+                                .then(|| store.get_message_store_timestamp(topic, queue_id, min))
+                                .filter(|millis| *millis >= 0);
+                        (Some(min), Some(max), time)
+                    })
+                    .ok()
+            })
+            .unwrap_or_default();
+        let broker = &manager.broker_config;
+        let identity = &broker.broker_identity;
+        let store = &manager.message_store_config;
+        let fixed_master = identity.broker_id == 0
+            && matches!(store.broker_role, BrokerRole::AsyncMaster | BrokerRole::SyncMaster)
+            && !broker.enable_controller_mode
+            && !broker.enable_slave_acting_master
+            && !store.enable_controller_mode
+            && !store.enable_dledger_commit_log;
+        let proof = OffsetPlanProof {
+            version: "v1".into(),
+            cluster: identity.broker_cluster_name.to_string(),
+            broker: identity.broker_name.to_string(),
+            broker_id: identity.broker_id,
+            role: store.broker_role.get_broker_role().into(),
+            instance: format!("{:032x}", manager.offset_plan_instance),
+            group: group.to_string(),
+            topic: topic.to_string(),
+            queue_id,
+            read_queues,
+            source: "offset_table".into(),
+            pending,
+            conditional: fixed_master.then(|| "338-v1".into()),
+            minimum,
+            maximum,
+            minimum_timestamp,
+        };
+        (committed, proof)
+    }
+
     pub(crate) fn reset_offset_if_current(
         &self,
         group: &CheetahString,
@@ -270,6 +353,7 @@ where
 
     pub fn new(broker_config: Arc<BrokerConfig>, message_store_config: Arc<MessageStoreConfig>) -> Self {
         ConsumerOffsetManager {
+            offset_plan_instance: rand::random(),
             broker_config,
             message_store_config,
             consumer_offset_wrapper: ConsumerOffsetWrapper {
@@ -1278,6 +1362,37 @@ mod tests {
             Arc::new(BrokerConfig::default()),
             Arc::new(MessageStoreConfig::default()),
         )
+    }
+
+    #[test]
+    fn offset_plan_generation_is_local_and_only_a_fixed_master_can_attest() {
+        use rocketmq_model::common::broker::broker_role::BrokerRole;
+        let probe = |manager| {
+            let manager: Arc<ConsumerOffsetManager<LocalFileMessageStore>> = Arc::new(manager);
+            let reader = manager.request_capability();
+            let (offset, proof) = reader.offset_plan_probe(&"group".into(), &"topic".into(), 0, 1);
+            assert!(offset.is_none() && proof.minimum.is_none() && proof.maximum.is_none());
+            proof
+        };
+        let first = probe(new_manager());
+        assert_ne!(first.instance, probe(new_manager()).instance);
+        assert_eq!(first.conditional.as_deref(), Some("338-v1"));
+        for configure in [
+            (|broker: &mut BrokerConfig, _: &mut MessageStoreConfig| broker.broker_identity.broker_id = 1)
+                as fn(&mut BrokerConfig, &mut MessageStoreConfig),
+            |_, store| store.broker_role = BrokerRole::Slave,
+            |broker, _| broker.enable_controller_mode = true,
+            |broker, _| broker.enable_slave_acting_master = true,
+            |_, store| store.enable_controller_mode = true,
+            |_, store| store.enable_dledger_commit_log = true,
+        ] {
+            let mut broker = BrokerConfig::default();
+            let mut store = MessageStoreConfig::default();
+            configure(&mut broker, &mut store);
+            assert!(probe(ConsumerOffsetManager::new(Arc::new(broker), Arc::new(store)))
+                .conditional
+                .is_none());
+        }
     }
 
     #[test]

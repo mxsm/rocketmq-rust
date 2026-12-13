@@ -23,6 +23,8 @@ mod inspect;
 mod lag;
 #[path = "context/loopback.rs"]
 mod loopback;
+#[path = "context/plan.rs"]
+mod plan;
 #[path = "context/snapshot.rs"]
 mod snapshot;
 #[path = "context/watch.rs"]
