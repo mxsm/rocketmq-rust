@@ -71,7 +71,9 @@ const fn language_name(language: LanguageCode) -> &'static str {
 }
 
 impl RemotingCommand {
-    /// Optimized JSON encoding with pre-calculated capacity and zero-copy optimizations
+    /// Writes the frame prefix and JSON header into `dst`. The direct path
+    /// reserves 1 KiB up front and lets the buffer grow as needed. The fallback
+    /// path reserves eight prefix bytes plus an estimate of the header size.
     #[inline]
     pub(super) fn fast_encode_json(&mut self, dst: &mut BytesMut, body_length: usize) -> rocketmq_error::Result<()> {
         let direct_extra_fields = self
