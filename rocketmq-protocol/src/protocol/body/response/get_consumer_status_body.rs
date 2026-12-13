@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json_any_key::*;
 
 use crate::protocol::admin::consume_stats::append_message_queue_object_key;
-use crate::protocol::admin::consume_stats::normalize_nonstandard_offset_table_keys;
+use crate::protocol::admin::consume_stats::normalize_queue_table_keys;
 use crate::protocol::RemotingDeserializable;
 
 /// Response body for get consumer status operation.
@@ -34,7 +34,7 @@ pub struct GetConsumerStatusBody {
     pub message_queue_table: HashMap<MessageQueue, i64>,
 
     /// Maps client ID to their MessageQueue offset table (used for aggregated response)
-    #[serde(default)]
+    #[serde(default, with = "consumer_table")]
     pub consumer_table: HashMap<CheetahString, HashMap<MessageQueue, i64>>,
 }
 
@@ -82,7 +82,7 @@ impl GetConsumerStatusBody {
             Ok(decoded) => Some(decoded),
             Err(_) => {
                 let raw = std::str::from_utf8(body).ok()?;
-                let normalized = normalize_nonstandard_message_queue_table_keys(raw);
+                let normalized = normalize_queue_table_keys(raw, "messageQueueTable", Some("consumerTable"));
                 if normalized == raw {
                     return None;
                 }
@@ -104,19 +104,49 @@ fn append_offset_map(output: &mut String, offsets: &HashMap<MessageQueue, i64>) 
     Ok(())
 }
 
-fn normalize_nonstandard_message_queue_table_keys(input: &str) -> String {
-    let marker = "\"messageQueueTable\"";
-    if !input.contains(marker) {
-        return input.to_string();
+// Only the inner maps use JSON-encoded queue keys. Client IDs are ordinary strings.
+mod consumer_table {
+    use super::*;
+
+    type Offsets = HashMap<MessageQueue, i64>;
+    type Clients = HashMap<CheetahString, Offsets>;
+
+    pub(super) fn serialize<S: serde::Serializer>(clients: &Clients, serializer: S) -> Result<S::Ok, S::Error> {
+        struct QueueOffsets<'a>(&'a Offsets);
+
+        impl Serialize for QueueOffsets<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                any_key_map::serialize(self.0, serializer)
+            }
+        }
+
+        serializer.collect_map(clients.iter().map(|(id, table)| (id, QueueOffsets(table))))
     }
 
-    let offset_marker = "\"offsetTable\"";
-    let rewritten = input.replacen(marker, offset_marker, 1);
-    let normalized = normalize_nonstandard_offset_table_keys(&rewritten);
-    if normalized == rewritten {
-        return input.to_string();
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Clients, D::Error> {
+        #[derive(Deserialize)]
+        struct QueueOffsets(#[serde(with = "any_key_map")] Offsets);
+
+        struct ClientTables;
+
+        impl<'de> serde::de::Visitor<'de> for ClientTables {
+            type Value = Clients;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("client IDs mapped to queue offsets")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Clients, A::Error> {
+                let mut clients = Clients::new();
+                while let Some((id, QueueOffsets(offsets))) = map.next_entry()? {
+                    clients.insert(id, offsets);
+                }
+                Ok(clients)
+            }
+        }
+
+        deserializer.deserialize_map(ClientTables)
     }
-    normalized.replacen(offset_marker, marker, 1)
 }
 
 #[cfg(test)]
@@ -147,6 +177,52 @@ mod tests {
         assert!(json.contains("consumerTable"));
         let deserialized: GetConsumerStatusBody = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.message_queue_table.get(&mq), Some(&123));
+    }
+
+    #[test]
+    fn decode_aggregated_java_offsets_by_client() {
+        let body = br#"{
+            "consumerTable":{
+                "client-a":{{"brokerName":"broker","queueId":0,"topic":"orders"}:123,
+                            {"brokerName":"broker","queueId":1,"topic":"orders"}:456},
+                "client-b":{{"brokerName":"broker","queueId":1,"topic":"orders"}:789},
+                "idle":{}
+            },
+            "messageQueueTable":{}
+        }"#;
+        let decoded = GetConsumerStatusBody::decode(body).unwrap();
+        let first = MessageQueue::from_parts("orders", "broker", 0);
+        let second = MessageQueue::from_parts("orders", "broker", 1);
+        assert_eq!(decoded.consumer_table["client-a"][&first], 123);
+        assert_eq!(decoded.consumer_table["client-a"][&second], 456);
+        assert_eq!(decoded.consumer_table["client-b"][&second], 789);
+        assert!(decoded.consumer_table["idle"].is_empty());
+    }
+
+    #[test]
+    fn both_queue_tables_round_trip_with_escaped_names() {
+        let queue = MessageQueue::from_parts(r#"a"}b"#, r#"broker\a"#, 1);
+        let mut body = GetConsumerStatusBody::new();
+        body.message_queue_table.insert(queue.clone(), 42);
+        body.consumer_table
+            .insert(r#"client"{}"#.into(), HashMap::from([(queue, 123)]));
+
+        for bytes in [body.encode(), serde_json::to_vec(&body).unwrap()] {
+            let decoded = GetConsumerStatusBody::decode(&bytes).unwrap();
+            assert_eq!(decoded.message_queue_table, body.message_queue_table);
+            assert_eq!(decoded.consumer_table, body.consumer_table);
+        }
+    }
+
+    #[test]
+    fn reject_invalid_aggregated_offsets() {
+        for body in [
+            r#"{"consumerTable":{"client":{{"topic":"t","brokerName":"b","queueId":0}:"bad"}}}"#,
+            r#"{"consumerTable":{"client":{{"topic":"unfinished"#,
+            r#"{"consumerTable":{{"topic":"t","brokerName":"b","queueId":0}:{}}}"#,
+        ] {
+            assert!(GetConsumerStatusBody::decode(body.as_bytes()).is_none());
+        }
     }
 
     #[test]

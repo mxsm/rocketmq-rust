@@ -258,6 +258,16 @@ impl ConsumeStats {
 }
 
 pub(crate) fn normalize_nonstandard_offset_table_keys(input: &str) -> String {
+    normalize_queue_table_keys(input, "offsetTable", None)
+}
+
+enum MapKeys {
+    Queues,
+    Clients,
+}
+
+/// Quote Fastjson queue keys in a direct table and, optionally, in each client's offset table.
+pub(crate) fn normalize_queue_table_keys(input: &str, queue_table: &str, client_table: Option<&str>) -> String {
     let chars = input.chars().collect::<Vec<_>>();
     let mut output = String::with_capacity(input.len());
     let mut index = 0;
@@ -276,9 +286,13 @@ pub(crate) fn normalize_nonstandard_offset_table_keys(input: &str) -> String {
         let key = chars[index + 1..string_end].iter().collect::<String>();
         index = string_end + 1;
 
-        if key != "offsetTable" {
+        let keys = if key == queue_table {
+            MapKeys::Queues
+        } else if Some(key.as_str()) == client_table {
+            MapKeys::Clients
+        } else {
             continue;
-        }
+        };
 
         while index < chars.len() && chars[index].is_whitespace() {
             output.push(chars[index]);
@@ -300,7 +314,7 @@ pub(crate) fn normalize_nonstandard_offset_table_keys(input: &str) -> String {
 
         output.push('{');
         index += 1;
-        let Some((normalized_map, next_index)) = normalize_object_key_map_body(&chars, index) else {
+        let Some((normalized_map, next_index)) = normalize_object_key_map_body(&chars, index, keys) else {
             return input.to_owned();
         };
         output.push_str(&normalized_map);
@@ -327,7 +341,7 @@ pub(crate) fn append_message_queue_object_key(output: &mut String, queue: &Messa
     Ok(())
 }
 
-fn normalize_object_key_map_body(chars: &[char], mut index: usize) -> Option<(String, usize)> {
+fn normalize_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys) -> Option<(String, usize)> {
     let mut output = String::new();
     let mut expecting_key = true;
     let mut nested_value_depth = 0usize;
@@ -341,6 +355,7 @@ fn normalize_object_key_map_body(chars: &[char], mut index: usize) -> Option<(St
                     output.push('}');
                     return Some((output, index + 1));
                 }
+                '{' if matches!(keys, MapKeys::Clients) => return None,
                 '{' => {
                     let object_end = consume_balanced_object_end(chars, index)?;
                     let raw_key = chars[index..=object_end].iter().collect::<String>();
@@ -367,6 +382,12 @@ fn normalize_object_key_map_body(chars: &[char], mut index: usize) -> Option<(St
                 let string_end = consume_string_end(chars, index)?;
                 output.extend(chars[index..=string_end].iter());
                 index = string_end + 1;
+            }
+            '{' if matches!(keys, MapKeys::Clients) && nested_value_depth == 0 => {
+                let (offsets, next) = normalize_object_key_map_body(chars, index + 1, MapKeys::Queues)?;
+                output.push('{');
+                output.push_str(&offsets);
+                index = next;
             }
             '{' | '[' => {
                 nested_value_depth += 1;
