@@ -160,9 +160,18 @@ pub trait Controller: Send + Sync {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let mut controller = RaftController::new(config).await?;
-    /// controller.startup().await?;
+    /// ```no_run
+    /// use rocketmq_controller::{Controller, ControllerConfigReader, ControllerResult, RaftController};
+    /// use rocketmq_runtime::ChildServiceContext;
+    ///
+    /// async fn run(
+    ///     config: ControllerConfigReader,
+    ///     service: ChildServiceContext,
+    /// ) -> ControllerResult<()> {
+    ///     let mut controller = RaftController::new_open_raft(config, service);
+    ///     controller.startup().await?;
+    ///     controller.shutdown().await
+    /// }
     /// ```
     async fn startup(&mut self) -> ControllerResult<()>;
 

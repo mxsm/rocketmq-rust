@@ -58,12 +58,12 @@ fn thread_slot() -> usize {
 #[derive(Default)]
 struct PaddedCounter(AtomicU64);
 
-/// A wrapping `u64` sum split into per-thread cells under contention.
+/// A wrapping `u64` sum spreads contended writes across padded cells.
 ///
-/// This follows Java's `LongAdder`, which RocketMQ's Java `StatsItem` uses: an uncontended
-/// writer adds to one base word with a single compare-and-swap. The first failed swap allocates
-/// padded cells, and from then on each thread adds to its own cell. Counters that are never
-/// written concurrently therefore keep the size of a single word plus one pointer.
+/// Initially, writers update the base word without allocating cells.
+/// A failed compare-and-swap triggers initialization of a bounded array of
+/// cells. Once initialized, writers use their thread slots to select cells.
+/// Multiple threads can select the same cell.
 ///
 /// [`Self::sum`] is not an atomic snapshot: additions that race with it may or may not be
 /// included, which is the same guarantee the previous pair of relaxed atomics gave.

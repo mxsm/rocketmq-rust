@@ -30,6 +30,21 @@ belong here. Keep one-time migration edits and ad hoc report converters out of t
 Before removing a script, check imports, callers, workflow routes, fixture generators, and documentation;
 the absence of a CI invocation alone does not make a manual tool obsolete.
 
+## Standalone Admin lockfiles
+
+Before committing shared Admin dependency or feature changes, run this explicit check
+from the repository root.
+
+```bash
+python -B scripts/standalone_workspace_trigger_guard.py --admin-locks
+```
+
+Add `--offline` when dependencies are cached. The check runs full `cargo metadata --locked`
+for MCP, MCP Query, MCP Control, SRE, Dashboard GPUI, the Tauri and Web backends, and Example.
+It preserves each project's default features, reports all failures and leaves lockfiles
+unchanged. MCP Control keeps its mutation adapter disabled by default. Without `--admin-locks`,
+the script continues to check workflow path filters.
+
 ## Cargo version upgrades
 
 1. Choose the next version based on public API compatibility. Update
