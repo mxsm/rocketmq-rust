@@ -34,17 +34,19 @@ use crate::AuthServiceResult;
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use rocketmq_auth::AuthenticationEvaluator;
-/// use rocketmq_auth::StatelessAuthenticationStrategy;
-/// use rocketmq_auth::AuthConfig;
+/// ```rust,no_run
+/// use rocketmq_auth::{
+///     AuthenticationEvaluator, AuthenticationStrategy, AuthServiceResult, DefaultAuthenticationContext,
+/// };
 ///
-/// let config = AuthConfig::default();
-/// let strategy = StatelessAuthenticationStrategy::new(config, None);
-/// let evaluator = AuthenticationEvaluator::new(strategy);
-///
-/// // Evaluate authentication
-/// evaluator.evaluate(&context)?;
+/// async fn check<S: AuthenticationStrategy>(
+///     strategy: S,
+///     context: &DefaultAuthenticationContext,
+/// ) -> AuthServiceResult<()> {
+///     let evaluator = AuthenticationEvaluator::new(strategy);
+///     evaluator.evaluate(context).await?;
+///     Ok(())
+/// }
 /// ```
 pub struct AuthenticationEvaluator<S>
 where
@@ -91,9 +93,18 @@ where
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let context = DefaultAuthenticationContext::new();
-    /// evaluator.evaluate(&context)?;
+    /// ```rust,no_run
+    /// use rocketmq_auth::{
+    ///     AuthenticationEvaluator, AuthenticationStrategy, AuthServiceResult, DefaultAuthenticationContext,
+    /// };
+    ///
+    /// async fn check<S: AuthenticationStrategy>(
+    ///     evaluator: &AuthenticationEvaluator<S>,
+    ///     context: &DefaultAuthenticationContext,
+    /// ) -> AuthServiceResult<()> {
+    ///     evaluator.evaluate(context).await?;
+    ///     Ok(())
+    /// }
     /// ```
     pub async fn evaluate(&self, context: &dyn AuthenticationContext) -> AuthServiceResult<()> {
         self.authentication_strategy.authenticate(context).await
