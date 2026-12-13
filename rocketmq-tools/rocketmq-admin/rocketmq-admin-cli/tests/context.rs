@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "context/lag.rs"]
+mod lag;
 #[path = "context/loopback.rs"]
 mod loopback;
 

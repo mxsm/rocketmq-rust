@@ -70,6 +70,8 @@ cargo run -p rocketmq-admin-cli -- topic --help
 cargo run -p rocketmq-admin-cli -- show
 ```
 
+For a read-only [lag diagnosis](#diagnose-lag-with-two-samples), configure a private context first.
+
 Generate shell completion:
 
 ```bash
@@ -213,9 +215,48 @@ These checks use decoded SDK replies from this session. They do not validate raw
 send probe messages or test write access. A match cannot authorize a later operation.
 Stop before making changes if identity or coverage is incomplete.
 
+## Diagnose lag with two samples
+
+After configuring the private context above, pick one consumer group and one business topic.
+These examples run unchanged in Bash and PowerShell.
+
+```sh
+rocketmq-admin-cli diagnose lag --context east-test --group order-service --topic OrderCreated --samples 2 --interval 10s --why
+rocketmq-admin-cli diagnose lag --context east-test --group order-service --topic OrderCreated --output json
+```
+
+Use `--context-file` for an alternate absolute path. Both reads use the same session, credential
+references, TLS policy and pinned masters as a context check. The requested business topic replaces
+the doctor route topic for this run. No doctor probes, messages, file writes or offset changes occur.
+
+Only two samples are supported. The default interval is 10s and accepts whole seconds from 1s to
+60s. The second sample waits for both the interval from the first start and the end of that sample.
+Rates use the measured monotonic interval. Each round allows 8s, each RPC 2s and the whole observation
+the interval plus 16s. Ctrl+C or a detected closed output pipe stops further sampling. Shutdown
+still waits for owned resources. Each round verifies discovery and two routes, then queries at most
+64 pinned masters and verifies ambiguous zeros with up to 128 extra reads. It retains at most
+10,000 queue rows. The report includes at most 16 failure details, with per-round counts. The warning `failure_details_truncated` signals omitted failures
+independently of row truncation. When the first round omits details, sampling stops to avoid
+repeating a potentially denied read. Only an explicit denial produces exit 77.
+
+| Reading | Interpretation |
+| --- | --- |
+| [Complete](schema/examples/diagnose-lag-complete.json) | Group lag fell from 1,000 to 900 in 10s. Broker B queue 4 grew from 100 to 600 (+50/s). The broker advanced 540 offsets and the consumer committed 40. This queue holds 66.7% of current lag. |
+| [Partial](schema/examples/diagnose-lag-partial.json) | Broker B timed out. The latest subtotal is 300 on A. Its measured queue rate is still useful. The group total, rate, ranking and shares are unknown. |
+| [Snapshot only](schema/examples/diagnose-lag-snapshot.json) | B's commit fell from 3,200 to 3,100. Latest lag is 740 there and 1,040 overall. Check for resets or route changes and start a new comparison. |
+
+Lag is the broker offset minus the committed offset. Missing or unverified values stay unknown.
+In-flight offsets need independent evidence. A copied pull offset cannot establish zero in flight.
+`rows` shows up to three queues. Only positive growth in a complete comparison receives a rank.
+`omittedRows` counts display omissions. `coverage.truncated` indicates a collection limit.
+`missing_queues` means a broker reply omitted expected queues. `uncommitted` means a returned
+queue has no recorded commit. Warnings summarize both rounds and do not map to failures by index.
+Offsets, signed deltas and totals (up to u128) are decimal strings. Rates use offsets per second,
+and `share` and `changeRatio` are fractions. The observations alone cannot identify a cause.
+
 ## Task reports for terminals and scripts
 
-`find`, `explain`, `context show` and `doctor` accept `--output table` (default), `--output json`
+`find`, `explain`, `context show`, `doctor` and `diagnose lag` accept `--output table` (default), `--output json`
 and `--why`. These options are scoped to each task. Existing domain commands and `show` keep their
 own output and exit behavior.
 
@@ -238,10 +279,11 @@ A broken output pipe returns 70 without retry. Treat missing or incomplete JSON 
 | Status | Exit | Meaning |
 | --- | ---: | --- |
 | `local` / `complete` | 0 | Local inspection or all required reads verified |
+| `snapshot_only` | 0 | Both totals are known but comparison is unsafe |
 | `invalid` | 64 | Invalid task input, context, required credentials or configuration |
 | `not_found` | 66 | NameServer explicitly reported the requested topic missing |
 | `partial` / `failed` | 70 | Incomplete evidence, identity mismatch, setup or teardown failure |
-| `timeout` | 75 | The check timed out without verifying a master |
+| `timeout` | 75 | The check or sampling deadline expired without sufficient replies |
 | `denied` | 77 | A required read was denied, even if another succeeded |
 | `cancelled` | 130 | The running check was interrupted |
 
@@ -259,8 +301,7 @@ stage and retryability. An unknown count is `null`. A measured zero is retained.
 are integers, 64-bit offsets and cumulative counts use decimal strings, and rates are finite numbers
 or `null`. Showing the [top three matches](schema/examples/find-lag.json) does not truncate collection.
 The [effects example](schema/examples/explain-unique-key.json) uses canonical names. The
-[scene 10 lag sample](schema/examples/diagnose-lag-partial.json) illustrates the contract for
-a future operation. This release does not register a `diagnose` command.
+[scene 10 lag sample](schema/examples/diagnose-lag-partial.json) shows the minimal partial result.
 
 JSON excludes raw addresses, paths, credential values and variable names. Logical context,
 cluster, topic and broker names remain visible. Review these names before sharing a report.

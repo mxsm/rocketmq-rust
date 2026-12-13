@@ -20,6 +20,7 @@ mod connection;
 mod consumer;
 mod context;
 mod controller;
+mod diagnose;
 mod export;
 mod ha;
 mod lite;
@@ -38,6 +39,7 @@ pub(crate) use catalog::option_names;
 use clap::Parser;
 use clap::Subcommand;
 pub use context::{ContextArgs, ContextCommands};
+pub use diagnose::{DiagnoseCommands, LagArgs};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_runtime::BlockingLane;
@@ -195,6 +197,10 @@ pub enum Commands {
     /// Verify cluster identity and read access without sending probe messages
     Doctor(ContextArgs),
 
+    /// Diagnose a problem using bounded, read-only observations
+    #[command(subcommand)]
+    Diagnose(DiagnoseCommands),
+
     /// Search local help by command, alias or task in English or Chinese
     Find {
         #[arg(required = true, num_args = 1.., value_name = "TASK")]
@@ -242,7 +248,11 @@ impl CommandExecute for Commands {
             Commands::ReleaseCheckpoint(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Stats(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Topic(value) => value.execute(credentials, client_runtime.clone()).await,
-            Commands::Context(_) | Commands::Doctor(_) | Commands::Find { .. } | Commands::Explain { .. } => {
+            Commands::Context(_)
+            | Commands::Doctor(_)
+            | Commands::Diagnose(_)
+            | Commands::Find { .. }
+            | Commands::Explain { .. } => {
                 let task = self
                     .task()
                     .ok_or_else(|| crate::errors::configuration_missing("admin task"))?;

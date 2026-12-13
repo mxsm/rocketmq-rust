@@ -18,7 +18,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rocketmq_admin_core::core::security::AdminCredentials;
-use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorReport, DoctorStatus, ReadAdminBuilder};
+use rocketmq_admin_core::read_client_adapter::{
+    ClientRuntime, DoctorReport, DoctorStatus, ReadAdminBuilder, ReadAdminSession,
+};
 
 use super::{References, Selected, TlsPolicy};
 use crate::commands::task::{Data, DecimalCount, DoctorOutput, Operation, Report, Setup, Status};
@@ -37,9 +39,12 @@ impl References {
 }
 
 impl Selected {
-    pub(crate) async fn doctor(&self, runtime: Arc<ClientRuntime>, cancelled: impl Future<Output = ()>) -> Report {
+    pub(in crate::commands) async fn open(
+        &self,
+        runtime: Arc<ClientRuntime>,
+    ) -> Result<(ReadAdminSession, Setup), (Setup, Status, &'static str)> {
         if self.tls == TlsPolicy::Required && !cfg!(feature = "tls") {
-            return self.preflight(Setup::TlsUnavailable, Status::Invalid, "tls");
+            return Err((Setup::TlsUnavailable, Status::Invalid, "tls"));
         }
         // A unique instance prevents the SDK pool from sharing an authenticated
         // connection with a different context in an embedded process.
@@ -56,15 +61,24 @@ impl Selected {
         };
         let setup = if let Some(references) = &self.credentials {
             let Some(credentials) = references.resolve() else {
-                return self.preflight(Setup::MissingCredential, Status::Invalid, "credentials");
+                return Err((Setup::MissingCredential, Status::Invalid, "credentials"));
             };
             builder = builder.credentials(credentials);
             Setup::ReferencesResolved
         } else {
             Setup::Anonymous
         };
-        let Ok(mut session) = builder.build_and_start().await else {
-            return self.preflight(Setup::SessionFailed, Status::Failed, "session");
+        builder
+            .build_and_start()
+            .await
+            .map(|session| (session, setup))
+            .map_err(|_| (Setup::SessionFailed, Status::Failed, "session"))
+    }
+
+    pub(crate) async fn doctor(&self, runtime: Arc<ClientRuntime>, cancelled: impl Future<Output = ()>) -> Report {
+        let (mut session, setup) = match self.open(runtime).await {
+            Ok(opened) => opened,
+            Err((setup, status, stage)) => return self.preflight(setup, status, stage),
         };
         let result = session.doctor_until(&self.request, cancelled).await;
         session.shutdown().await;

@@ -16,6 +16,7 @@
 //! input, command-line strings nor error objects are part of the envelope.
 use std::collections::BTreeMap;
 
+use rocketmq_admin_core::core::query::MAX_ADMIN_SOURCE_FAILURES;
 use rocketmq_admin_core::read_client_adapter::DoctorStatus;
 use rocketmq_error::{CliExitCode, Error};
 use serde::Serialize;
@@ -28,6 +29,8 @@ pub(crate) enum Operation {
     #[serde(rename = "context.show")]
     ContextShow,
     Doctor,
+    #[serde(rename = "diagnose.lag")]
+    DiagnoseLag,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -35,6 +38,7 @@ pub(crate) enum Operation {
 pub(crate) enum Status {
     Local,
     Complete,
+    SnapshotOnly,
     Partial,
     Invalid,
     NotFound,
@@ -47,7 +51,7 @@ pub(crate) enum Status {
 impl Status {
     pub(crate) fn exit(self) -> i32 {
         match self {
-            Self::Local | Self::Complete => 0,
+            Self::Local | Self::Complete | Self::SnapshotOnly => 0,
             Self::Invalid => CliExitCode::USAGE.as_i32(),
             Self::NotFound => CliExitCode::NOT_FOUND.as_i32(),
             Self::Partial | Self::Failed => CliExitCode::SOFTWARE.as_i32(),
@@ -61,7 +65,7 @@ impl Status {
     // entry points project cancellation to the shell's interrupt code.
     pub(crate) fn error(self) -> Option<Error> {
         Some(Error::new(match self {
-            Self::Local | Self::Complete => return None,
+            Self::Local | Self::Complete | Self::SnapshotOnly => return None,
             Self::Invalid => &rocketmq_error::CORE_ARGUMENT_INVALID,
             Self::NotFound => &rocketmq_error::ROUTE_TOPIC_NOT_FOUND,
             Self::Partial | Self::Failed | Self::Cancelled => &rocketmq_error::CORE_SERVICE_FAILED,
@@ -77,6 +81,10 @@ pub(crate) struct Scope {
     pub context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -92,6 +100,9 @@ pub(crate) struct Failure {
     pub target: String,
     pub stage: &'static str,
     pub retryable: bool,
+    // Warnings summarize both rounds and are not indexed by failure.
+    #[serde(skip)]
+    pub display_reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -105,6 +116,8 @@ pub(crate) struct Report {
     pub data: Data,
     pub warnings: Vec<&'static str>,
     pub failures: Vec<Failure>,
+    #[serde(skip)]
+    pub output_closed: bool,
     #[serde(skip)]
     pub hint: Option<&'static str>,
 }
@@ -121,6 +134,7 @@ impl Report {
             warnings: Vec::new(),
             failures: Vec::new(),
             hint: None,
+            output_closed: false,
         }
     }
 
@@ -135,13 +149,20 @@ impl Report {
             target: target.into(),
             stage,
             retryable,
+            display_reason: None,
         });
     }
 
     pub fn shutdown_failed(&mut self) {
+        if matches!(self.operation, Operation::DiagnoseLag) && self.failures.len() >= MAX_ADMIN_SOURCE_FAILURES {
+            self.failures.truncate(MAX_ADMIN_SOURCE_FAILURES - 1);
+            if !self.warnings.contains(&"failure_details_truncated") {
+                self.warnings.push("failure_details_truncated");
+            }
+        }
         self.record("runtime", "shutdown", false);
         self.warnings.push("shutdown_failed");
-        if self.status == Status::Complete {
+        if matches!(self.status, Status::Complete | Status::SnapshotOnly) {
             self.status = Status::Failed;
         }
     }
@@ -171,6 +192,7 @@ pub(crate) enum Data {
     Explain(Inspection),
     Context(ContextReport),
     Doctor(Box<DoctorOutput>),
+    Lag(Box<crate::commands::diagnose::LagOutput>),
     Empty,
 }
 
@@ -284,6 +306,31 @@ mod tests {
         let counts = [Some(DecimalCount(0)), Some(DecimalCount(u64::MAX)), None];
         let value = serde_json::to_value(counts).unwrap();
         assert_eq!(value, serde_json::json!(["0", "18446744073709551615", null]));
+    }
+
+    #[test]
+    fn shutdown_marks_only_displaced_lag_failure_details() {
+        for (count, already_truncated, expected) in [(15, false, 0), (16, false, 1), (16, true, 1)] {
+            let mut report = Report::new(Operation::DiagnoseLag, Status::Partial, Data::Empty);
+            for _ in 0..count {
+                report.record("broker-a", "sample", true);
+            }
+            if already_truncated {
+                report.warnings.push("failure_details_truncated");
+            }
+            report.shutdown_failed();
+            assert_eq!(report.failures.len(), 16);
+            assert_eq!(report.failures.last().unwrap().stage, "shutdown");
+            assert_eq!(
+                report
+                    .warnings
+                    .iter()
+                    .filter(|&&w| w == "failure_details_truncated")
+                    .count(),
+                expected
+            );
+            assert!(!report.coverage.truncated);
+        }
     }
 
     #[test]
