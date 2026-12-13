@@ -127,11 +127,24 @@ pub struct QueueLagComparison {
 /// service is consulted here. Local trends may survive missing data, but
 /// identity changes and rewinds invalidate every change in the window.
 pub fn compare_queue_samples(first: &QueueSample, latest: &QueueSample) -> QueueLagComparison {
+    align(first, latest, true)
+}
+
+/// Aligns two independently collected snapshots. All scope, coverage and
+/// rewind checks apply, but no shared clock, interval or rate is assumed.
+/// Inspect [QueueLagComparison::allows_deltas] before subtracting positions.
+pub fn align_queue_snapshots(first: &QueueSample, latest: &QueueSample) -> QueueLagComparison {
+    align(first, latest, false)
+}
+
+fn align(first: &QueueSample, latest: &QueueSample, shared_clock: bool) -> QueueLagComparison {
     let mut rows = BTreeMap::new();
     let baseline = summarize(first, &mut rows, |row| &mut row.first);
     let current = summarize(latest, &mut rows, |row| &mut row.latest);
     let mut reasons: BTreeSet<_> = baseline.reasons.union(&current.reasons).copied().collect();
-    let interval = comparison_interval(first, latest, &mut reasons);
+    let interval = shared_clock
+        .then(|| comparison_interval(first, latest, &mut reasons))
+        .flatten();
     let a = &first.selection;
     let b = &latest.selection;
     if (a.cluster(), a.consumer_group(), a.topic()) != (b.cluster(), b.consumer_group(), b.topic()) {
@@ -238,6 +251,12 @@ impl LagTrend {
 }
 
 impl QueueLagComparison {
+    /// True when individual fully measured pairs support signed changes.
+    /// Group changes additionally require two independently verified totals.
+    pub fn allows_deltas(&self) -> bool {
+        self.reasons.iter().all(LagBlocker::allows_local_trend)
+    }
+
     fn calculate_trends(&mut self, interval: Duration) {
         let mut broker_delta = 0;
         let mut commit_delta = 0;

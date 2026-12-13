@@ -36,7 +36,7 @@ struct Descriptor(PSECURITY_DESCRIPTOR);
 
 impl Drop for Descriptor {
     fn drop(&mut self) {
-        // SAFETY: GetSecurityInfo transfers this single allocation to its caller.
+        // SAFETY: The security APIs transfer one LocalAlloc allocation to their caller.
         unsafe {
             LocalFree(self.0);
         }
@@ -56,6 +56,11 @@ pub(super) fn open_private(path: &Path) -> io::Result<File> {
     {
         return Err(denied());
     }
+    let file = open_disk(path)?;
+    verify_private(file)
+}
+
+pub(crate) fn open_disk(path: &Path) -> io::Result<File> {
     let file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -67,6 +72,10 @@ pub(super) fn open_private(path: &Path) -> io::Result<File> {
     {
         return Err(denied());
     }
+    Ok(file)
+}
+
+fn verify_private(file: File) -> io::Result<File> {
     let mut owner = null_mut();
     let mut acl = null_mut();
     let mut descriptor = null_mut();
@@ -139,10 +148,15 @@ pub(super) fn open_private(path: &Path) -> io::Result<File> {
 /// # Safety
 /// owner must point to a validated SID that stays alive throughout this call.
 unsafe fn current_owner(owner: PSID) -> bool {
+    // SAFETY: owner is validated by the caller, sid is live inside the closure.
+    with_user_sid(|sid| Ok(unsafe { EqualSid(owner, sid) } != 0)).unwrap_or(false)
+}
+
+fn with_user_sid<T>(f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
     let mut token = null_mut();
     // SAFETY: token is writable. The current process pseudo-handle is always live.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return false;
+        return Err(denied());
     }
     // SAFETY: successful OpenProcessToken transferred ownership of this handle.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
@@ -157,15 +171,93 @@ unsafe fn current_owner(owner: PSID) -> bool {
     };
     let mut size = 0;
     // SAFETY: buffer is aligned for TOKEN_USER with room for a complete SID.
-    // Both SIDs are borrowed only for the comparison before the buffer moves.
-    unsafe {
+    // The returned SID points inside this buffer, which stays in place until f returns.
+    if unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
             TokenUser,
             (&raw mut buffer).cast(),
             size_of::<UserBuffer>() as u32,
             &mut size,
-        ) != 0
-            && EqualSid(owner, buffer.user.User.Sid) != 0
+        )
+    } == 0
+    {
+        return Err(denied());
     }
+    f(buffer.user.User.Sid)
+}
+
+/// Create with a protected DACL from the first open, even in a shared temp folder.
+pub(crate) fn create_private(path: &Path) -> io::Result<File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+
+    let sid = with_user_sid(|sid| {
+        let mut output = null_mut();
+        // SAFETY: sid is borrowed from the process token, output is writable.
+        if unsafe { ConvertSidToStringSidW(sid, &mut output) } == 0 || output.is_null() {
+            return Err(denied());
+        }
+        let _sid = Descriptor(output.cast());
+        let mut length = 0;
+        // SAFETY: output remains allocated until _sid is dropped. Its terminator is in bounds.
+        while unsafe { *output.add(length) } != 0 {
+            length += 1;
+        }
+        // SAFETY: the loop established that the first length code units are readable.
+        String::from_utf16(unsafe { std::slice::from_raw_parts(output, length) }).map_err(|_| denied())
+    })?;
+    let policy: Vec<u16> = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)(A;;FA;;;BA)")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut descriptor = null_mut();
+    // SAFETY: policy is NUL terminated and the descriptor output is writable.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            policy.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    } == 0
+        || descriptor.is_null()
+    {
+        return Err(denied());
+    }
+    let descriptor = Descriptor(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if name.contains(&0) {
+        return Err(denied());
+    }
+    name.push(0);
+    // SAFETY: the absolute local path is NUL terminated. Both security structures
+    // remain alive through the synchronous, exclusive creation call.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateFileW returned a new, exclusively owned disk handle.
+    Ok(unsafe { File::from_raw_handle(handle) })
 }

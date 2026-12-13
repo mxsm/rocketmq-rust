@@ -255,6 +255,64 @@ queue has no recorded commit. Warnings summarize both rounds and do not map to f
 Offsets, signed deltas and totals (up to u128) are decimal strings. Rates use offsets per second,
 and `share` and `changeRatio` are fractions. The observations alone cannot identify a cause.
 
+## Share a redacted lag diagnosis
+
+Run from the CLI crate directory. The [before](schema/examples/snapshots/before.json) and
+[after](schema/examples/snapshots/after.json) examples work without a context, credentials,
+a mapping key or network access. Both commands accept `--output json` and `--why`.
+
+```sh
+rocketmq-admin-cli snapshot diff ./schema/examples/snapshots/before.json ./schema/examples/snapshots/after.json
+rocketmq-admin-cli snapshot replay ./schema/examples/snapshots/partial.json --why
+```
+
+The diff matches queues by masked cluster, group, topic, broker and queue ID. It compares
+the latest observation of each window. In the examples, `sample-01` and `sample-02` are
+10 seconds apart. Queue 4 on A recovers by 600, queue 4 on B grows by 500 and total lag
+falls from 1,000 to 900. Check `data.utcDeltaMs` for the UTC difference. Cross-file rates
+and `intervalSeconds` are null because the two producers need not share a monotonic clock.
+The [incompatible example](schema/examples/snapshots/incompatible.json) paired with
+`before.json` returns 64. Different mappings, scopes, target fingerprints, layouts or
+non-increasing UTC order cannot support a diff.
+
+Replay recalculates both observations using the recorded start difference. The
+[partial window](schema/examples/snapshots/partial.json) returns 70. Broker B timed out,
+so observed lag is 300 and the group total remains unknown. A backward offset suppresses
+all changes and rates. Read `warnings` and `failures` before acting on a result.
+
+### Save and hand off a window
+
+1. Have a secret manager supply `ROCKETMQ_ADMIN_SNAPSHOT_KEY` to the writer process.
+   Use 32 independent random bytes encoded as 64 hex digits. Never reuse an ACL credential.
+   Writers need the same mapping key for compatible handoffs. Readers need only the files.
+2. Choose a new filename in a trusted local directory on a filesystem supporting hard links.
+   With the private context configured, run the command below. No file is created by default.
+3. Check the exit status and `data.savedWindowId`. A partial diagnosis can still save both
+   observations. Share only the snapshot through a trusted channel. The live report includes
+   original scope names. Keep the key and live report out of the handoff.
+
+```sh
+rocketmq-admin-cli diagnose lag --context east-test --group order-service --topic OrderCreated --save "./case 01.json" --output json
+rocketmq-admin-cli snapshot replay "./case 01.json" --why
+```
+
+The writer syncs a private file in the destination directory and publishes it without replacing
+existing entries. Unix uses owner-only permissions. Windows uses a protected DACL for the user,
+SYSTEM and administrators. Cancellation, detected disconnects, a missing second round or a
+window without a measured lag prevent publication. Invalid mapping keys fail before any RPC.
+File errors return 70. Both readers reject symbolic links, Windows reparse points, devices,
+malformed or oversized input. Hard links to regular files are allowed. Redacted examples
+can be read with normal repository permissions.
+
+The `rocketmq.admin.snapshot/v1` JSON file uses `kind=lag` and `rules=queue-lag/v1`. The limit
+is 8 MiB, two rounds, 64 sources, 10,000 retained rows and 16 failure details per round.
+HMAC-SHA256 labels separate identity domains and bind the verified master endpoints and
+routing layout. The file excludes original names, addresses, credentials, message keys,
+bodies and arbitrary properties. Queue numbers, times and offsets remain visible and can
+reveal traffic patterns. Restrict access and retain only as long as needed. Pseudonyms allow
+correlation within a mapping. They do not authenticate the file. Snapshots cannot serve as
+reviews, receipts or authorization for a change.
+
 ## Watch lag over a fixed window
 
 Use the same private context, group and business topic as the two-sample diagnosis.
@@ -318,7 +376,7 @@ not authenticate the producer.
 
 ## Task reports for terminals and scripts
 
-`find`, `explain`, `context show`, `doctor`, `diagnose lag` and `watch lag` accept `--output table` (default), `--output json`
+`find`, `explain`, `context show`, `doctor`, `diagnose lag`, `snapshot diff`, `snapshot replay` and `watch lag` accept `--output table` (default), `--output json`
 and `--why`. These options are scoped to each task. Existing domain commands and `show` keep their
 own output and exit behavior.
 

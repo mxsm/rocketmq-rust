@@ -182,6 +182,17 @@ pub enum SampleState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueRouteId(pub(crate) u64);
 
+impl QueueRouteId {
+    /// Instantiates a local equality marker for an offline, validated fingerprint.
+    /// Never mix it with a live sample. Compare full fingerprints before diffing.
+    pub fn from_snapshot(fingerprint: &str) -> Self {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::OnceLock;
+        static HASH: OnceLock<RandomState> = OnceLock::new();
+        Self(HASH.get_or_init(RandomState::new).hash_one(fingerprint))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct QueueSample {
     pub selection: QueueSampleRequest,

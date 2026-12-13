@@ -40,6 +40,8 @@ rocketmq-model      = { workspace = true }
 rocketmq-protocol   = { workspace = true }
 rocketmq-runtime    = { workspace = true }
 
+uuid = { workspace = true }
+zeroize = { workspace = true }
 bytes = { workspace = true }
 cheetah-string = { workspace = true }
 chrono = "0.4"

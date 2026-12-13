@@ -39,6 +39,8 @@ tls                     = ["dep:rocketmq-transport", "rocketmq-transport/tls"]
 read-client-adapter     = [
   "dep:rocketmq-client-rust",
   "rocketmq-client-rust/admin-read",
+  "dep:hmac",
+  "dep:sha2",
   "dep:rocketmq-observability",
   "dep:rocketmq-runtime",
   "dep:rocketmq-transport",
@@ -59,6 +61,8 @@ client-adapter = [
 rocksdb-export = ["dep:rocksdb"]
 
 [dependencies]
+hmac = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
 rocketmq-model        = { workspace = true }
 rocketmq-error        = { workspace = true }
 rocketmq-protocol     = { workspace = true }

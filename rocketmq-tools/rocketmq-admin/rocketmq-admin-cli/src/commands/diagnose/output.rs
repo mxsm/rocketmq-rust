@@ -58,6 +58,14 @@ pub(crate) struct LagOutput {
     pub samples: Vec<Round>,
     pub rows: Vec<Row>,
     pub omitted_rows: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_window_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_basis: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utc_delta_ms: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -138,7 +146,7 @@ fn commit(point: QueuePoint) -> Option<u64> {
 }
 
 impl Row {
-    fn new(key: &QueueKey, row: &QueueLagRow, rank: Option<usize>) -> Self {
+    pub(in crate::commands) fn new(key: &QueueKey, row: &QueueLagRow, rank: Option<usize>) -> Self {
         Self {
             broker: key.broker_name.clone(),
             queue_id: key.queue_id,
@@ -203,7 +211,7 @@ impl LagOutput {
         }
     }
 
-    fn compare(comparison: &QueueLagComparison) -> Self {
+    pub(in crate::commands) fn compare(comparison: &QueueLagComparison) -> Self {
         // Only strictly positive growth in the complete ranking is a hot queue.
         // The remaining slots give context, including a reset or a missing peer.
         let mut rows = Vec::new();
@@ -246,6 +254,7 @@ impl LagOutput {
             omitted_rows: comparison.rows.len() - rows.len(),
             rows,
             samples: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -253,7 +262,7 @@ impl LagOutput {
 impl LagTask {
     pub(super) fn report(&self, first: Option<&QueueSample>, latest: &QueueSample, terminal: Option<Status>) -> Report {
         let comparison = first.map(|sample| compare_queue_samples(sample, latest));
-        let mut data = comparison
+        let data = comparison
             .as_ref()
             .map_or_else(|| LagOutput::single(latest), LagOutput::compare);
         let status = terminal.unwrap_or_else(|| {
@@ -265,33 +274,45 @@ impl LagTask {
                 Status::Partial
             }
         });
-        let samples = first.into_iter().chain(std::iter::once(latest));
-        data.samples = samples.clone().map(Round::from).collect();
-        let mut report = Report::new(Operation::DiagnoseLag, status, Data::Lag(Box::new(data)));
+        let mut report = lag_report(Operation::DiagnoseLag, status, data, first, latest, comparison.as_ref());
         report.scope.context = Some(self.selected.name.clone());
-        report.scope.group = Some(self.request.consumer_group().into());
-        report.scope.topic = Some(self.request.topic().into());
-        report.coverage.expected_sources = latest.expected_sources();
-        report.coverage.observed_sources = latest.expected_sources().map(|_| latest.observed_sources());
-        for sample in samples {
-            record_round(&mut report, sample);
-        }
-        if let Some(comparison) = comparison {
-            for (reason, warning) in [
-                (LagBlocker::BrokerRewind, "broker_rewind"),
-                (LagBlocker::CommitRewind, "commit_rewind"),
-                (LagBlocker::RouteChanged, "route_changed"),
-                (LagBlocker::QueueLayoutChanged, "queue_layout_changed"),
-                (LagBlocker::InvalidInterval, "invalid_interval"),
-                (LagBlocker::OverlappingSamples, "overlapping_samples"),
-            ] {
-                if comparison.reasons.contains(&reason) {
-                    report.warnings.push(warning);
-                }
-            }
-        }
         report
     }
+}
+
+pub(in crate::commands) fn lag_report(
+    operation: Operation,
+    status: Status,
+    mut data: LagOutput,
+    first: Option<&QueueSample>,
+    latest: &QueueSample,
+    comparison: Option<&QueueLagComparison>,
+) -> Report {
+    let samples = first.into_iter().chain(std::iter::once(latest));
+    data.samples = samples.clone().map(Round::from).collect();
+    let mut report = Report::new(operation, status, Data::Lag(Box::new(data)));
+    report.scope.group = Some(latest.selection.consumer_group().into());
+    report.scope.topic = Some(latest.selection.topic().into());
+    report.coverage.expected_sources = latest.expected_sources();
+    report.coverage.observed_sources = latest.expected_sources().map(|_| latest.observed_sources());
+    for sample in samples {
+        record_round(&mut report, sample);
+    }
+    if let Some(comparison) = comparison {
+        for (reason, warning) in [
+            (LagBlocker::BrokerRewind, "broker_rewind"),
+            (LagBlocker::CommitRewind, "commit_rewind"),
+            (LagBlocker::RouteChanged, "route_changed"),
+            (LagBlocker::QueueLayoutChanged, "queue_layout_changed"),
+            (LagBlocker::InvalidInterval, "invalid_interval"),
+            (LagBlocker::OverlappingSamples, "overlapping_samples"),
+        ] {
+            if comparison.reasons.contains(&reason) {
+                report.warnings.push(warning);
+            }
+        }
+    }
+    report
 }
 
 pub(in crate::commands) fn record_round(report: &mut Report, sample: &QueueSample) {

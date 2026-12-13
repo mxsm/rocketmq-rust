@@ -130,6 +130,7 @@ use crate::core::AdminResult;
 
 #[path = "read/doctor.rs"]
 mod doctor;
+pub use crate::consumer_observation::sample::{SnapshotField, SnapshotMapping};
 pub use doctor::{DoctorReport, DoctorRequest, DoctorStatus};
 
 pub use rocketmq_client_rust::ClientRuntime;
@@ -547,6 +548,31 @@ impl ReadAdminSession {
             crate::consumer_observation::sample::run(&self.inner, pins, request, self.clock.now_millis(), cancelled)
                 .await,
         )
+    }
+
+    /// Reads one sample and, only after both routes are verified, returns
+    /// a keyed layout fingerprint for offline handoff. The raw sample stays
+    /// process-local and must be redacted by the caller before serialization.
+    ///
+    /// # Errors
+    /// Rejects a closed session, VIP rewriting, or mismatched target pins.
+    pub async fn sample_queues_for_snapshot(
+        &mut self,
+        pins: &DoctorRequest,
+        request: &crate::core::consumer_observation::QueueSampleRequest,
+        mapping: &SnapshotMapping,
+        cancelled: impl std::future::Future<Output = ()>,
+    ) -> AdminResult<(crate::core::consumer_observation::QueueSample, Option<String>)> {
+        self.check_queue_targets(pins, request)?;
+        Ok(crate::consumer_observation::sample::snapshot(
+            &self.inner,
+            pins,
+            request,
+            self.clock.now_millis(),
+            mapping,
+            cancelled,
+        )
+        .await)
     }
 
     /// Reads one watch slot on this session. Checks cancellation before

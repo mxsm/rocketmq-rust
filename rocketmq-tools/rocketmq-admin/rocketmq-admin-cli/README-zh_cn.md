@@ -217,6 +217,51 @@ rocketmq-admin-cli diagnose lag --context east-test --group order-service --topi
 警告汇总两轮情况，不能按数组下标与失败项配对。位点、有符号变化量和合计（最大 u128）使用十进制字符串。
 速率按每秒位点数表示，`share` 和 `changeRatio` 为比例。仅凭两次采样无法判定原因。
 
+## 交接脱敏后的积压诊断
+
+在 CLI crate 目录下运行。下列[前一窗口](schema/examples/snapshots/before.json)和
+[后一窗口](schema/examples/snapshots/after.json)示例可在没有上下文、凭据、映射密钥和网络的环境中读取。
+两个离线命令都支持 `--output json` 和 `--why`。
+
+```sh
+rocketmq-admin-cli snapshot diff ./schema/examples/snapshots/before.json ./schema/examples/snapshots/after.json
+rocketmq-admin-cli snapshot replay ./schema/examples/snapshots/partial.json --why
+```
+
+比较时，CLI 根据脱敏后的集群、消费组、主题、Broker 和队列编号对齐两个窗口的末轮观测。
+示例中 `sample-01` 和 `sample-02` 相隔 10 秒，A 的 4 号队列减少 600，B 的 4 号队列增加 500，
+总积压从 1,000 降至 900。`data.utcDeltaMs` 是 UTC 时间差。跨文件观测可能来自不同单调时钟，
+因此速率及 `intervalSeconds` 保留为 null。将[不兼容示例](schema/examples/snapshots/incompatible.json)
+与 `before.json` 比较会返回 64。映射、范围、目标指纹或布局不符，或 UTC 时间未递增时，均拒绝比较。
+
+重放按同一窗口记录的单调起点差重新计算。[部分缺测的窗口](schema/examples/snapshots/partial.json)返回 70。
+B 超时，只观测到 A 的 300，全组总量未知。位点回退会隐藏所有变化量及速率。使用前先核对 `warnings` 和 `failures`。
+
+### 保存和交接窗口
+
+1. 通过密钥管理器向写入进程提供 `ROCKETMQ_ADMIN_SNAPSHOT_KEY`。使用独立生成的 32 字节随机数，
+   编码为 64 个十六进制字符。切勿复用 ACL 凭据。需要比较的文件应使用同一映射密钥，接收方只需要快照文件。
+2. 在支持硬链接的可信本地目录选一个新文件名，配置好私有上下文后执行下列命令。默认不创建任何文件。
+3. 核对退出码和 `data.savedWindowId`。部分缺测时也可能保存两轮证据。通过可信渠道仅发送快照文件。
+   保留映射密钥和包含原始业务标识的在线报告，不要一同发送。
+
+```sh
+rocketmq-admin-cli diagnose lag --context east-test --group order-service --topic OrderCreated --save "./case 01.json" --output json
+rocketmq-admin-cli snapshot replay "./case 01.json" --why
+```
+
+写入器同步同目录的私有临时文件后发布，不覆盖已有条目。Unix 仅允许所有者访问。
+Windows 使用受保护的 DACL，仅允许当前用户、SYSTEM 和管理员访问。取消、检测到断管、缺少第二轮或
+两轮都没有可用积压读数时不发布。映射密钥无效会在发起 RPC 前报错。文件读写失败返回 70。
+离线读取拒绝符号链接、Windows 重解析点、设备、格式错误或超限的输入，允许读取指向普通文件的硬链接。
+仓库内已脱敏的样本允许按普通文件权限读取。
+
+`rocketmq.admin.snapshot/v1` JSON 文件使用 `kind=lag` 和 `rules=queue-lag/v1`，上限 8 MiB，
+包含两轮证据，每轮最多 64 个来源、10,000 行及 16 条失败明细。HMAC-SHA256 为各类标识分别生成伪名，
+将已核验的主节点地址和路由布局绑定到指纹。文件排除原始名称、地址、凭据、消息 Key、正文和任意属性。
+队列编号、时刻与位点仍可能揭示流量规律，应限制访问并按需保留。同一映射内的伪名可关联，
+不能证明文件来源或内容真实性。快照不能作为变更审阅文件、回执或写入授权。
+
 ## 在固定窗口内观察积压
 
 沿用两次采样诊断的私有上下文、消费组和业务 Topic。以下命令适用于 Bash 和 PowerShell。
@@ -266,7 +311,7 @@ python3 -B tests/test_validate_watch.py
 
 ## 终端和脚本的任务报告
 
-`find`、`explain`、`context show`、`doctor`、`diagnose lag` 和 `watch lag` 支持 `--output table`（默认）、`--output json`
+`find`、`explain`、`context show`、`doctor`、`diagnose lag`、`snapshot diff`、`snapshot replay` 和 `watch lag` 支持 `--output table`（默认）、`--output json`
 及 `--why`。这些选项仅适用于各自的任务。原有域命令和 `show` 保留各自的输出与退出行为。
 
 ```bash

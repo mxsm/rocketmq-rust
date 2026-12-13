@@ -21,6 +21,8 @@ mod consumer;
 mod context;
 mod controller;
 mod diagnose;
+mod snapshot;
+pub use snapshot::SnapshotCommands;
 mod export;
 mod ha;
 mod lite;
@@ -203,6 +205,10 @@ pub enum Commands {
     #[command(subcommand)]
     Diagnose(DiagnoseCommands),
 
+    /// Compare or replay redacted evidence offline. Never applies a change.
+    #[command(subcommand)]
+    Snapshot(SnapshotCommands),
+
     /// Watch a read-only observation over a fixed number of rounds
     #[command(subcommand)]
     Watch(WatchCommands),
@@ -257,6 +263,7 @@ impl CommandExecute for Commands {
             Commands::Context(_)
             | Commands::Doctor(_)
             | Commands::Diagnose(_)
+            | Commands::Snapshot(_)
             | Commands::Watch(_)
             | Commands::Find { .. }
             | Commands::Explain { .. } => {

@@ -6,12 +6,13 @@
   "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures"],
   "properties": {
     "schema": { "const": "rocketmq.admin/v1" },
-    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag", "watch.lag"] },
+    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] },
     "status": { "type": "string" },
     "scope": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "cluster": { "type": "string", "pattern": "^cluster-[0-9a-f]{64}$" },
         "command": { "$ref": "#/$defs/name" },
         "context": { "$ref": "#/$defs/name" },
         "group": { "$ref": "#/$defs/name" },
@@ -51,7 +52,7 @@
   "oneOf": [
     { "properties": { "status": { "enum": ["local", "complete"] }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
     { "required": ["event"], "properties": { "event": { "const": "round" }, "status": { "const": "missing" } } },
-    { "properties": { "operation": { "enum": ["diagnose.lag", "watch.lag"] }, "status": { "const": "snapshot_only" }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
+    { "properties": { "operation": { "enum": ["diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] }, "status": { "const": "snapshot_only" }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
     { "properties": { "status": { "const": "invalid" }, "exitCode": { "const": 64 } } },
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
@@ -104,7 +105,24 @@
       "then": { "properties": { "data": { "$ref": "#/$defs/doctor" } } }
     },
     {
-      "if": { "properties": { "operation": { "const": "diagnose.lag" } } },
+      "if": { "properties": { "operation": { "enum": ["snapshot.diff", "snapshot.replay"] }, "data": { "type": "object" } } },
+      "then": {
+        "properties": {
+          "scope": { "required": ["cluster", "group", "topic"], "maxProperties": 3 },
+          "data": { "required": ["windowIds", "timeBasis", "utcDeltaMs"], "not": { "required": ["savedWindowId"] } }
+        },
+        "if": { "properties": { "operation": { "const": "snapshot.diff" } } },
+        "then": { "properties": { "data": { "properties": {
+          "windowIds": { "minItems": 2 }, "timeBasis": { "const": "utc" },
+          "intervalSeconds": { "type": "null" }, "ratePerSecond": { "type": "null" },
+          "rows": { "items": { "properties": { "ratePerSecond": { "type": "null" } } } }
+        } } } },
+        "else": { "properties": { "data": { "properties": { "windowIds": { "maxItems": 1 }, "timeBasis": { "const": "monotonic" } } } } }
+      },
+      "else": { "properties": { "scope": { "not": { "required": ["cluster"] } } } }
+    },
+    {
+      "if": { "properties": { "operation": { "enum": ["diagnose.lag", "snapshot.diff", "snapshot.replay"] } } },
       "then": { "properties": { "data": { "$ref": "#/$defs/lagSample" }, "failures": { "maxItems": 16 } } }
     }
   ],
@@ -336,7 +354,12 @@
         "intervalSeconds": { "type": ["number", "null"], "exclusiveMinimum": 0 },
         "samples": { "type": "array", "minItems": 1, "maxItems": 2, "items": { "$ref": "#/$defs/lagRound" } },
         "rows": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/lagRow" } },
-        "omittedRows": { "$ref": "#/$defs/bounded" }
+        "omittedRows": { "$ref": "#/$defs/bounded" },
+        "savedWindowId": { "type": "string", "pattern": "^window-[0-9a-f]{32}$" },
+        "windowIds": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^(window-[0-9a-f]{32}|sample-[0-9]{2})$" } },
+        "timeBasis": { "enum": ["utc", "monotonic"] },
+        "utcDeltaMs": { "type": "string", "pattern": "^(0|-?[1-9][0-9]{0,19})$" }
       }
     }
   }
