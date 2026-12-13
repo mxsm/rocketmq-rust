@@ -60,6 +60,24 @@ sample start. Monotonic elapsed times include per-source skew. Compare route
 IDs only within the same process and selection. Reports omit endpoints and
 remote error text.
 
+## Comparing queue samples
+
+Call `core::consumer_observation::compare_queue_samples(&first, &latest)` without
+enabling a client feature. The function matches cluster, group, topic, broker
+and queue ID. A different row limit alone does not change identity. It compares
+process-local route IDs and uses the measured monotonic time between starts.
+
+`observed_lag` sums usable retained rows. `total_lag` requires a complete,
+consistent sample. In-flight offsets are counted separately. With a missing
+broker or truncated input, individual measured pairs may still have rates.
+Group trends, growth ranking and current shares require both complete samples.
+Ranking uses descending lag change with queue identity as the tie breaker.
+Shares and relative changes are fractions and remain absent for a zero denominator.
+
+Check `reasons` on the comparison, snapshots and rows. A route change, overlapping
+samples or a backward broker or commit position blocks all changes in this
+window. A valid snapshot remains available. Start a new baseline before comparing again.
+
 ## Features
 
 | Feature | Default | Purpose |

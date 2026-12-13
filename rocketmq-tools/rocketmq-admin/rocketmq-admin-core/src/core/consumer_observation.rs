@@ -23,7 +23,12 @@ use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+mod queue_lag;
+#[cfg(test)]
+mod queue_lag_tests;
 mod queue_sample;
+
+pub use queue_lag::*;
 pub use queue_sample::*;
 
 pub const MAX_CONSUMER_OBSERVATION_TARGETS: usize = 64;
