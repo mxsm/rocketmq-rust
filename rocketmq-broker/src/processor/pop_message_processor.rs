@@ -1210,14 +1210,7 @@ impl QueueLockManager {
 
     #[inline]
     pub fn build_lock_key(topic: &CheetahString, consumer_group: &CheetahString, queue_id: i32) -> String {
-        format!(
-            "{}{}{}{}{}",
-            topic,
-            PopAckConstants::SPLIT,
-            consumer_group,
-            PopAckConstants::SPLIT,
-            queue_id
-        )
+        KeyBuilder::build_polling_key(topic, consumer_group, queue_id)
     }
 
     pub async fn try_lock(&self, topic: &CheetahString, consumer_group: &CheetahString, queue_id: i32) -> bool {
