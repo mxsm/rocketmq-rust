@@ -822,7 +822,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_commit_outcome_blocks_further_kv_mutations() {
+    async fn parent_directory_sync_failure_blocks_new_kv_mutations() {
         let table = Arc::new(ConfigTable::new());
         let file_system = Arc::new(RecordingFileSystem::default());
         file_system.fail.store(true, Ordering::Release);
