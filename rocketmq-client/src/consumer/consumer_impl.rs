@@ -35,6 +35,8 @@ pub(crate) mod pull_api_wrapper;
 pub mod pull_message_service;
 pub mod pull_request;
 pub(crate) mod pull_request_ext;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod push_consume_bench_support;
 pub(crate) mod re_balance;
 
 pub(crate) static PULL_MAX_IDLE_TIME: LazyLock<u64> = LazyLock::new(|| {

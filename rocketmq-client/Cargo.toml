@@ -139,6 +139,16 @@ name    = "client_runtime_spawn_benchmark"
 harness = false
 
 [[bench]]
+name    = "client_async_send_path"
+harness = false
+required-features = ["test-support"]
+
+[[bench]]
+name    = "client_push_consume_path"
+harness = false
+required-features = ["test-support"]
+
+[[bench]]
 name    = "request_future_holder_lifecycle_bench"
 harness = false
 required-features = ["test-support"]
