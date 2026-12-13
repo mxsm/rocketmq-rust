@@ -1990,6 +1990,9 @@ impl RouteInfoManager {
     ///
     /// Returns the number of candidates before generation checks and
     /// asynchronous cleanup. A stale generation can be skipped.
+    ///
+    /// The batch unregistration service processes expired broker requests
+    /// together and coalesces route cleanup and snapshot publication.
     pub fn scan_not_active_broker(&self) -> usize {
         let scan_started = std::time::Instant::now();
         debug!("start scanNotActiveBroker");
