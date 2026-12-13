@@ -27,13 +27,21 @@ failures before publishing. If validation or publication is unavailable, return 
 ## Publish and confirm
 
 Confirm the pushed head matches the intended commit. Use the available GitHub integration or CLI.
-For new PRs follow the requested draft or ready status and applicable client instructions.
-The project default is ready for review when neither specifies a status. For updates, preserve
-draft status unless a change was requested.
 
-After a timeout or ambiguous response, query the same head and base before retrying. If a matching
-PR already contains the intended changes, return it. Resolve discrepancies before another write.
+1. For an explicit draft request, create the PR with `draft=true` or `gh pr create --draft`
+   and keep it in Draft. Otherwise create it ready for review (`draft=false` or omit `--draft`)
+   when allowed. If the client requires starting in Draft, follow that creation step.
+2. Read the PR back from GitHub. Verify the URL, source owner and branch, head SHA, base, title,
+   body and issue linkage. Distinguish a closing reference in the body from GitHub's actual
+   closing links. Resolve any mismatch before changing status.
+3. If the client opened this new PR as a draft without an explicit draft request, mark it
+   ready when permitted using the GitHub integration or `gh pr ready <url>`.
+   Preserve a pre-existing PR's status unless the user explicitly requests a change.
+4. Confirm the final state on GitHub with `gh pr view <url> --json isDraft,headRefOid` or the
+   equivalent API. Verify the intended head and `isDraft=false` for Ready or `isDraft=true`
+   for Draft. If conversion fails, report the URL, observed state and blocker. If the state
+   cannot be verified, say so.
 
-Verify the URL, source owner and branch, head SHA, base, draft state, title, body, and issue linkage.
-Distinguish a closing reference in the body from GitHub's actual closing links. Report the URL and
-any discrepancy without claiming unverified results.
+After a timeout or ambiguous response, look up the same head and base before retrying. Reuse
+the matching PR and verify its state. Never create a duplicate or change an existing draft
+based on an uncertain creation result.
