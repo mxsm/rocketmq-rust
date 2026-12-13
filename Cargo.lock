@@ -2691,9 +2691,9 @@ dependencies = [
 
 [[package]]
 name = "lz4rip"
-version = "0.12.11"
+version = "0.12.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5171a47617c570b915a34594a8a5a9d5a22728b9736bf26b17c3856cdf43502"
+checksum = "dbf31f03029a4a8b2dcf8839c57a193b5a2ebed6ddc4abceae80e906df300775"
 dependencies = [
  "lz4rip-core",
  "lz4rip-decode",
@@ -2703,24 +2703,24 @@ dependencies = [
 
 [[package]]
 name = "lz4rip-core"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bdf793dbc6411593ff9ee1213413edcbf6c7e838eb56b3410645c248ed7f15b"
+checksum = "c906b1ea9131b65d6f8140041729fd62cd6603fdac6ee72a3f57ff605afb28fc"
 
 [[package]]
 name = "lz4rip-decode"
-version = "0.11.5"
+version = "0.11.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37ef7230f21f333e1e2818aa3839b84582ad2a79473d18e5c9b2148e84e937f9"
+checksum = "a80f3ca1fa2716bd8f8c329d8f4fae6d841a27af7424dd6d149a02c50d0c2f44"
 dependencies = [
  "lz4rip-core",
 ]
 
 [[package]]
 name = "lz4rip-encode"
-version = "0.10.20"
+version = "0.10.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71f71e99a1578e7d8a2688b9bc67b039c5a74947eaeca04621b4232b3dd75094"
+checksum = "2f9a418bf983a938378a3dada865206497596a18c2c63b99666d60f84eed2b45"
 dependencies = [
  "lz4rip-core",
 ]
