@@ -228,10 +228,9 @@ impl MappedFileBuilder {
         self
     }
 
-    /// Disables metrics collection.
-    ///
-    /// By default, metrics are enabled. Disabling them reduces overhead
-    /// (approximately 1-2 ns per operation) at the cost of observability.
+    /// Records a request to disable metrics. Metrics are enabled by default.
+    /// The current builder rejects this option during `build()` and returns
+    /// a configuration error before opening or creating the file.
     ///
     /// # Returns
     ///
@@ -240,8 +239,13 @@ impl MappedFileBuilder {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// let builder = MappedFileBuilder::new("data/file")
-    ///     .disable_metrics();
+    /// // Supplying a valid size reaches the metrics check; `build()` returns
+    /// // `STORAGE_REQUEST_INVALID` without opening or creating `path`.
+    /// let result = MappedFileBuilder::new(path)
+    ///     .size(4096)
+    ///     .disable_metrics()
+    ///     .build();
+    /// assert!(result.is_err());
     /// ```
     pub fn disable_metrics(mut self) -> Self {
         self.enable_metrics = false;
