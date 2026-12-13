@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verify standalone Cargo workspace consumers are covered by CI path filters."""
+"""Check standalone CI path filters or explicitly verify Admin consumer lockfiles."""
 
 from __future__ import annotations
 
@@ -65,6 +65,16 @@ WORKSPACES = (
         workflow=".github/workflows/rocketmq-mcp-ci.yaml",
     ),
 )
+
+
+# This opt-in inventory is independent of the default workflow checks.
+ADMIN_LOCK_MANIFESTS = {
+    **{workspace.name: workspace.manifest for workspace in WORKSPACES},
+    "rocketmq-dashboard-gpui": "rocketmq-dashboard/rocketmq-dashboard-gpui/Cargo.toml",
+    "rocketmq-dashboard-tauri": "rocketmq-dashboard/rocketmq-dashboard-tauri/src-tauri/Cargo.toml",
+    "rocketmq-dashboard-web-backend": "rocketmq-dashboard/rocketmq-dashboard-web/backend/Cargo.toml",
+    "rocketmq-example": "rocketmq-example/Cargo.toml",
+}
 
 
 class GuardConfigurationError(RuntimeError):
@@ -228,7 +238,9 @@ def missing_workflow_triggers(
     }
 
 
-def _load_metadata(repository_root: Path, manifest: Path) -> dict[str, Any]:
+def _load_metadata(
+    repository_root: Path, manifest: Path, *, offline: bool = False
+) -> dict[str, Any]:
     cargo = os.environ.get("CARGO", "cargo")
     result = subprocess.run(
         [
@@ -239,10 +251,11 @@ def _load_metadata(repository_root: Path, manifest: Path) -> dict[str, Any]:
             "--locked",
             "--format-version",
             "1",
+            *(["--offline"] if offline else []),
         ],
         cwd=repository_root,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     if result.returncode != 0:
@@ -261,6 +274,30 @@ def _load_metadata(repository_root: Path, manifest: Path) -> dict[str, Any]:
             f"cargo metadata returned a non-object for {manifest}"
         )
     return metadata
+
+
+def check_admin_locks(repository_root: Path, *, offline: bool) -> int:
+    """Resolve each standalone lockfile with Cargo's default feature selection."""
+    repository = repository_root.resolve()
+    failures = 0
+    for name, relative in ADMIN_LOCK_MANIFESTS.items():
+        manifest = repository / relative
+        try:
+            if not manifest.is_file():
+                raise GuardConfigurationError(f"missing manifest {relative}")
+            metadata = _load_metadata(manifest.parent, manifest, offline=offline)
+            root = metadata.get("workspace_root")
+            if not isinstance(root, str) or Path(root).resolve() != manifest.parent:
+                raise GuardConfigurationError(f"unexpected workspace root for {relative}")
+            if not isinstance(metadata.get("resolve"), dict):
+                raise GuardConfigurationError(f"missing dependency graph for {relative}")
+        except (GuardConfigurationError, OSError, UnicodeError) as error:
+            failures += 1
+            print(f"ADMIN_LOCK_FAILED workspace={name} detail={error}")
+
+    result = "FAILED" if failures else "OK"
+    print(f"ADMIN_LOCKS_{result} workspaces={len(ADMIN_LOCK_MANIFESTS)} failures={failures}")
+    return 1 if failures else 0
 
 
 def run_guard(repository_root: Path) -> int:
@@ -332,11 +369,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=Path(__file__).resolve().parents[1],
         help="Repository root (defaults to the parent of scripts/).",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--admin-locks",
+        action="store_true",
+        help="Check standalone Admin consumer lockfiles instead of workflow filters.",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Use only cached Cargo dependencies with --admin-locks.",
+    )
+    args = parser.parse_args(argv)
+    if args.offline and not args.admin_locks:
+        parser.error("--offline requires --admin-locks")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.admin_locks:
+        return check_admin_locks(args.repo_root, offline=args.offline)
     return run_guard(args.repo_root)
 
 
