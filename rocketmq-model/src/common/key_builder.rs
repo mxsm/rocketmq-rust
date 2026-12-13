@@ -34,22 +34,29 @@ impl KeyBuilder {
     }
 
     pub fn build_pop_retry_topic_for_version(topic: &str, cid: &str, version: PopRetryTopicVersion) -> String {
-        match version {
-            PopRetryTopicVersion::V1 => Self::build_pop_retry_topic_v1(topic, cid),
-            PopRetryTopicVersion::V2 => Self::build_pop_retry_topic_v2(topic, cid),
-        }
+        let separator = match version {
+            PopRetryTopicVersion::V1 => POP_RETRY_SEPARATOR_V1,
+            PopRetryTopicVersion::V2 => POP_RETRY_SEPARATOR_V2,
+        };
+        let mut retry_topic =
+            String::with_capacity(RETRY_GROUP_TOPIC_PREFIX.len() + cid.len() + separator.len_utf8() + topic.len());
+        retry_topic.push_str(RETRY_GROUP_TOPIC_PREFIX);
+        retry_topic.push_str(cid);
+        retry_topic.push(separator);
+        retry_topic.push_str(topic);
+        retry_topic
     }
 
     pub fn build_pop_retry_topic_default(topic: &str, cid: &str) -> String {
-        format!("{RETRY_GROUP_TOPIC_PREFIX}{cid}{POP_RETRY_SEPARATOR_V1}{topic}")
+        Self::build_pop_retry_topic_v1(topic, cid)
     }
 
     pub fn build_pop_retry_topic_v2(topic: &str, cid: &str) -> String {
-        format!("{RETRY_GROUP_TOPIC_PREFIX}{cid}{POP_RETRY_SEPARATOR_V2}{topic}")
+        Self::build_pop_retry_topic_for_version(topic, cid, PopRetryTopicVersion::V2)
     }
 
     pub fn build_pop_retry_topic_v1(topic: &str, cid: &str) -> String {
-        format!("{RETRY_GROUP_TOPIC_PREFIX}{cid}{POP_RETRY_SEPARATOR_V1}{topic}")
+        Self::build_pop_retry_topic_for_version(topic, cid, PopRetryTopicVersion::V1)
     }
 
     pub fn parse_normal_topic(topic: &str, cid: &str) -> String {
