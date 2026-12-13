@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **docs(protocol):** Correct the request code and clarify which fields are required in `RecallMessageRequestHeader` ([#14396](https://github.com/mxsm/rocketmq-rust/issues/14396)).
 - **docs(store-local):** Document the `Option` returned by `MappedBuffer::with_read_range` and `MappedBuffer::with_write_range`: a valid range yields `Some(result)` with the callback's return value, while a reversed or out-of-range range yields `None` without calling the callback ([#14360](https://github.com/mxsm/rocketmq-rust/issues/14360)).
+- **docs(model):** Clarify the error conditions and delivery time boundaries of `normalize_timer_request` ([#14398](https://github.com/mxsm/rocketmq-rust/issues/14398)).
 - **docs(striped_counter):** Explain how threads share cells in `StripedCounter` ([#14361](https://github.com/mxsm/rocketmq-rust/issues/14361)).
 - **docs(transport):** Make the `TransportClient` example a `no_run` doctest against the public API: build the client with `DefaultRequestProcessor` and a caller-provided service context, and separate construction (`SharedError`) from sending (`TransportError`) ([#14363](https://github.com/mxsm/rocketmq-rust/issues/14363)).
 - **docs(filter):** Make the `MessageEvaluationContext::put` and `remove` examples runnable and show how to compare the returned values without cloning them ([#14329](https://github.com/mxsm/rocketmq-rust/issues/14329)).
