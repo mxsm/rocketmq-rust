@@ -71,10 +71,10 @@ pub struct BatchAckBuildResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct CheckpointKey {
-    consumer_group: String,
-    topic: String,
-    retry: String,
+struct CheckpointKey<'a> {
+    consumer_group: &'a str,
+    topic: &'a str,
+    retry: &'a str,
     start_offset: i64,
     queue_id: i32,
     revive_queue_id: i32,
@@ -96,7 +96,7 @@ pub fn build_batch_ack_requests_with_limits(
     limits: BatchAckBuildLimits,
 ) -> BatchAckBuildResult {
     let mut result = BatchAckBuildResult::default();
-    let mut brokers: BTreeMap<String, BTreeMap<CheckpointKey, PendingAck>> = BTreeMap::new();
+    let mut brokers: BTreeMap<&str, BTreeMap<CheckpointKey<'_>, PendingAck>> = BTreeMap::new();
 
     for (position, input) in inputs.iter().enumerate() {
         if position >= limits.max_entries {
@@ -113,9 +113,9 @@ pub fn build_batch_ack_requests_with_limits(
         match parse_input(*input, limits.max_offset_span) {
             Ok((extra, bit_index)) => {
                 let key = CheckpointKey {
-                    consumer_group: input.consumer_group.to_owned(),
-                    topic: input.topic.to_owned(),
-                    retry: extra.retry.to_owned(),
+                    consumer_group: input.consumer_group,
+                    topic: input.topic,
+                    retry: extra.retry,
                     start_offset: extra.ck_queue_offset,
                     queue_id: extra.queue_id,
                     revive_queue_id: extra.revive_queue_id,
@@ -123,7 +123,7 @@ pub fn build_batch_ack_requests_with_limits(
                     invisible_time: extra.invisible_time,
                 };
                 let pending = brokers
-                    .entry(extra.broker_name.to_owned())
+                    .entry(extra.broker_name)
                     .or_default()
                     .entry(key)
                     .or_insert_with(|| PendingAck {
@@ -162,7 +162,7 @@ pub fn build_batch_ack_requests_with_limits(
                 acks.push(pending.ack);
                 entry_indexes.extend(pending.entry_indexes);
             }
-            let broker_name = CheetahString::from_string(broker_name);
+            let broker_name = CheetahString::from(broker_name);
             BatchAckBrokerRequest {
                 body: BatchAckMessageRequestBody {
                     broker_name: broker_name.clone(),
