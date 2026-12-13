@@ -150,21 +150,23 @@ fn rpc_request_response(
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use crate::rpc::rpc_client_impl::RpcClientImpl;
+/// ```no_run
+/// use rocketmq_protocol::protocol::header::get_min_offset_request_header::GetMinOffsetRequestHeader;
+/// use rocketmq_transport::api::{RpcClient, RpcClientImpl, RpcRequest};
 ///
-/// let client = RpcClientImpl::new(client_metadata, remoting_client);
-///
-/// // Synchronous invocation
-/// let response = client.invoke(request, 3000).await?;
-///
-/// // Callback-based invocation (non-blocking)
-/// client.invoke_with_callback(request, 3000, |result| {
-///     match result {
-///         Ok(response) => println!("Success: {:?}", response),
-///         Err(err) => eprintln!("Failed: {}", err),
-///     }
-/// });
+/// async fn example(
+///     client: &RpcClientImpl,
+///     first: RpcRequest<GetMinOffsetRequestHeader>,
+///     second: RpcRequest<GetMinOffsetRequestHeader>,
+/// ) -> Result<(), rocketmq_error::SharedError> {
+///     let _response = client.invoke(first, 3000).await?;
+///     let _task_id = client.invoke_with_callback(second, 3000, |result| {
+///         if let Err(error) = result {
+///             eprintln!("RPC failed: {error}");
+///         }
+///     });
+///     Ok(())
+/// }
 /// ```
 #[derive(Clone)]
 pub struct RpcClientImpl {
@@ -462,7 +464,7 @@ impl RpcClientImpl {
 }
 
 impl RpcClient for RpcClientImpl {
-    /// Invokes RPC request synchronously
+    /// Awaits the RPC response in the calling task.
     ///
     /// # Flow
     ///
