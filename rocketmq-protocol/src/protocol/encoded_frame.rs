@@ -52,9 +52,11 @@ impl EncodedFrame {
     ///
     /// # Errors
     ///
-    /// Returns a serialization error when the command header cannot be encoded, the header exceeds
-    /// RocketMQ's 24-bit header-length field, or the complete frame exceeds its signed 32-bit
-    /// length field.
+    /// Returns a serialization error when the command header cannot be encoded.
+    /// The serialized header length must fit in 24 bits. The announced length
+    /// must fit in an `i32`. It counts the four-byte type and header-length
+    /// word, the serialized header and the body. It excludes the leading
+    /// four-byte length field, which `encoded_len()` includes.
     pub fn from_command(mut command: RemotingCommand) -> Result<Self> {
         let body = command.take_body().unwrap_or_default();
         let (prefix, header) = encode_header_segments(&mut command, body.len())?;
@@ -103,8 +105,11 @@ impl EncodedFrameHead {
     ///
     /// # Errors
     ///
-    /// Returns an error when the command already has an in-memory body, header serialization
-    /// fails, or the complete frame exceeds RocketMQ's signed 32-bit wire-length limit.
+    /// Returns an error when the command already has an in-memory body or header
+    /// serialization fails. The serialized header length must fit in 24 bits. The
+    /// announced length must fit in an `i32`. It counts the four-byte type and
+    /// header-length word, the serialized header and the body. It excludes the
+    /// leading four-byte length field, which `encoded_len()` includes.
     pub fn from_command_and_body_len(mut command: RemotingCommand, body_len: usize) -> Result<Self> {
         if command.body().is_some() {
             return Err(crate::error::serialization_encode_failed(
