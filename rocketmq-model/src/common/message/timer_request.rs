@@ -106,8 +106,10 @@ pub struct NormalizedTimerRequest {
 ///
 /// # Errors
 ///
-/// Returns a structured error for malformed input, unsupported precision, arithmetic overflow,
-/// past delivery times, and requests beyond the configured horizon.
+/// Returns an error if no timer property is present, the selected value cannot
+/// be parsed as a `u64`, arithmetic overflows, the requested delivery time is
+/// at or before `now_ms`, or the delay exceeds the configured maximum.
+/// `TimerPolicySnapshot::try_new` validates precision when creating the policy.
 pub fn normalize_timer_request(
     properties: &HashMap<CheetahString, CheetahString>,
     now_ms: u64,
