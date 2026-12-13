@@ -164,7 +164,8 @@ impl TopicQueueMappingInfoTable {
         })
     }
 
-    /// Check if topic has any mapping info
+    /// Returns `true` if the topic key exists, even if it has no broker mappings.
+    /// Removing the last broker leaves the key in place until cleanup or removal.
     ///
     /// # Arguments
     /// * `topic` - Topic name
@@ -188,7 +189,7 @@ impl TopicQueueMappingInfoTable {
         self.inner.is_empty()
     }
 
-    /// Get the number of topics with mapping info
+    /// Counts topic keys, including topics with no remaining broker mappings.
     pub fn len(&self) -> usize {
         self.inner.len()
     }
@@ -198,7 +199,7 @@ impl TopicQueueMappingInfoTable {
         self.inner.clear();
     }
 
-    /// Get all topics with mapping info
+    /// Returns all topic keys, including topics with no remaining broker mappings.
     ///
     /// # Returns
     /// Vector of topic names
