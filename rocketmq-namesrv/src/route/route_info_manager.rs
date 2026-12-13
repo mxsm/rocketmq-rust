@@ -2683,7 +2683,7 @@ mod tests {
         manager.delete_topic(deleted.clone(), Some(cluster_name.clone()));
         assert!(!manager.topic_queue_table.contains_queue(&deleted, &broker_name));
 
-        let outcome = {
+        let apply_result = {
             let route_mutation = manager.route_mutations.begin_mutation();
             manager
                 .apply_broker_registration(
@@ -2695,7 +2695,7 @@ mod tests {
                 )
                 .expect("unchanged registration should apply")
         };
-        let BrokerRegistrationApplyResult::Applied(applied) = outcome else {
+        let BrokerRegistrationApplyResult::Applied(applied) = apply_result else {
             panic!("an unchanged registration is not refused");
         };
         assert!(
