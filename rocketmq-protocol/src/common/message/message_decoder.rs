@@ -126,8 +126,9 @@ fn batch_record_len(body_len: usize, property_len: i16) -> rocketmq_error::Resul
 ///
 /// # Errors
 ///
-/// Returns an error before modifying the buffer if the message properties are invalid,
-/// their length exceeds 32,767 bytes, or the record size does not fit the wire header.
+/// Returns an error before modifying the buffer if the encoded properties
+/// exceed 32,767 bytes or the complete batch record length does not fit
+/// in an `i32`. This function does not validate individual property entries.
 pub fn encode_message_into(message: &Message, bytes: &mut BytesMut) -> rocketmq_error::Result<()> {
     let (properties, property_len) = frame_properties(message)?;
     let body = message.body_slice();
