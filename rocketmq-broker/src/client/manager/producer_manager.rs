@@ -591,10 +591,10 @@ impl ProducerManager {
         has_groups
     }
 
-    /// Removes producers that have not sent a heartbeat within the timeout period.
-    ///
-    /// This method should be invoked periodically by a background task. Producers inactive
-    /// for more than 120 seconds are removed and their sessions are closed.
+    /// Removes producer registrations whose last heartbeat is more than
+    /// 120 seconds old. When a session loses its last producer group, the
+    /// scan returns a retirement handle if the transport and session registry
+    /// are available. The caller retires the session to close the transport.
     pub(crate) fn scan_inactive_sessions(&self) -> Vec<ClientSessionRetirement> {
         let current_time = current_millis();
         let mut close_handles = Vec::new();
