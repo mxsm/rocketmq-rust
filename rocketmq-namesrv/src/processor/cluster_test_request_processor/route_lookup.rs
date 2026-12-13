@@ -527,7 +527,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn absent_endpoint_discovery_is_a_normal_unavailable_outcome() {
+    async fn empty_endpoint_list_resolves_to_unavailable() {
         let resolution = resolve_socket_addresses(" ; ", RequestDeadline::from_timeout_millis(25))
             .await
             .expect("an absent endpoint list is not a DNS failure");
