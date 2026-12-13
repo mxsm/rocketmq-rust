@@ -343,17 +343,21 @@ impl TopicConfig {
     }
 
     pub fn encode(&self) -> String {
-        let mut parts = vec![
-            self.topic_name.clone().unwrap_or_default().to_string(),
-            self.read_queue_nums.to_string(),
-            self.write_queue_nums.to_string(),
-            self.perm.to_string(),
-            self.topic_filter_type.to_string(),
-        ];
+        let mut encoded = [
+            self.topic_name.as_deref().unwrap_or_default(),
+            itoa::Buffer::new().format(self.read_queue_nums),
+            itoa::Buffer::new().format(self.write_queue_nums),
+            itoa::Buffer::new().format(self.perm),
+            self.topic_filter_type.as_str(),
+        ]
+        .join(Self::SEPARATOR);
         if !self.attributes.is_empty() {
-            parts.push(serde_json::to_string(&self.attributes).unwrap_or_default());
+            let attributes = serde_json::to_string(&self.attributes).unwrap_or_default();
+            encoded.reserve(Self::SEPARATOR.len() + attributes.len());
+            encoded.push_str(Self::SEPARATOR);
+            encoded.push_str(&attributes);
         }
-        parts.join(Self::SEPARATOR)
+        encoded
     }
 
     pub fn decode(&mut self, input: &str) -> bool {
