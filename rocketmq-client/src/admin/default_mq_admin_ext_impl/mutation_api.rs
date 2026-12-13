@@ -60,6 +60,7 @@ use crate::admin::mq_admin_mutation_ext::BrokerConfigPatchResult;
 use crate::admin::mq_admin_mutation_ext::BrokerMutationConfigState;
 use crate::admin::mq_admin_mutation_ext::ConsumerOffsetCasResult;
 use crate::admin::mq_admin_mutation_ext::ConsumerOffsetMutationReport;
+use crate::admin::mq_admin_mutation_ext::ConsumerOffsetResetError;
 use crate::admin::mq_admin_mutation_ext::ConsumerOffsetTargetReport;
 use crate::admin::mq_admin_mutation_ext::MQAdminMutationExt;
 use crate::admin::mq_admin_mutation_ext::MessageRequestModeCasReport;
@@ -153,7 +154,199 @@ fn select_consumer_direct_client_id(
     Ok(connection.get_client_id())
 }
 
+impl crate::admin::DefaultMQAdminExt {
+    /// Reset offsets using one topic lookup. Before dispatch, require a unique
+    /// queue owner and an unambiguous ID-zero endpoint for every broker.
+    /// A broker may legitimately return an empty offset table.
+    ///
+    /// # Errors
+    /// Missing topics, unusable routes and lookup failures return
+    /// [`ConsumerOffsetResetError::Resolution`] before dispatch. A broker error
+    /// may follow earlier successful writes. No automatic retry is performed.
+    pub async fn reset_consumer_offset_checked(
+        &self,
+        topic: CheetahString,
+        consumer_group: CheetahString,
+        timestamp: u64,
+        force: bool,
+    ) -> Result<HashMap<MessageQueue, u64>, ConsumerOffsetResetError> {
+        let admin = self.inner();
+        let (header, targets) = admin
+            .resolve_checked_reset(topic, consumer_group, timestamp, force)
+            .await?;
+        admin
+            .dispatch_offset_reset(header, targets.iter().map(|(master, _)| master))
+            .await
+            .map_err(ConsumerOffsetResetError::Broker)
+    }
+
+    /// Refresh the route before a legacy reset and use only its ID-zero masters.
+    ///
+    /// # Errors
+    /// Resolution fails before any broker I/O if the route is missing or does
+    /// not pair every master with exactly one readable queue configuration.
+    /// A broker failure can follow earlier successful writes.
+    #[cfg(feature = "admin-full")]
+    pub async fn reset_consumer_offset_legacy_checked(
+        &self,
+        topic: CheetahString,
+        consumer_group: CheetahString,
+        timestamp: u64,
+        force: bool,
+    ) -> Result<Vec<RollbackStats>, ConsumerOffsetResetError> {
+        let admin = self.inner();
+        let (header, targets) = admin
+            .resolve_checked_reset(topic, consumer_group, timestamp, force)
+            .await?;
+        if targets.iter().any(|(_, queue)| queue.read_queue_nums() == 0) {
+            return Err(inconsistent_reset_route());
+        }
+        let mut results = Vec::new();
+        for (master, queue) in targets {
+            let offsets = admin
+                .reset_offset_by_timestamp_old_on_broker(
+                    master,
+                    &queue,
+                    header.group.clone(),
+                    header.topic.clone(),
+                    header.timestamp,
+                    header.is_force,
+                )
+                .await
+                .map_err(ConsumerOffsetResetError::Broker)?;
+            results.extend(offsets);
+        }
+        Ok(results)
+    }
+}
+
+fn inconsistent_reset_route() -> ConsumerOffsetResetError {
+    ConsumerOffsetResetError::Resolution(ClientError::from_error(rocketmq_error::Error::new(
+        &rocketmq_error::ROUTE_TOPIC_INCONSISTENT,
+    )))
+}
+
+type ResetTargets = Vec<(CheetahString, QueueData)>;
+
+// Compare authorities locally without resolving DNS or rewriting the dispatch address.
+// Java routes may carry an unbracketed IPv6 literal.
+fn reset_endpoint_key(address: &str) -> Option<String> {
+    let (host, port) = address.rsplit_once(':')?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let port = port.parse::<std::num::NonZeroU16>().ok()?;
+        return Some(std::net::SocketAddr::new(ip.to_canonical(), port.get()).to_string());
+    }
+    crate::config_support::name_server_target::normalize_authority(address).ok()
+}
+
+fn checked_reset_targets(route: TopicRouteData) -> Option<ResetTargets> {
+    if route.broker_datas.is_empty() || route.broker_datas.len() != route.queue_datas.len() {
+        return None;
+    }
+    let mut masters = HashSet::new();
+    for broker in &route.broker_datas {
+        let master = broker.broker_addrs().get(&mix_all::MASTER_ID)?;
+        if broker.broker_name().trim().is_empty() || !masters.insert(reset_endpoint_key(master)?) {
+            return None;
+        }
+    }
+    let mut queues: HashMap<_, _> = route
+        .queue_datas
+        .into_iter()
+        .map(|queue| (queue.broker_name().clone(), queue))
+        .collect();
+    // Removing each owner once rejects repeated names and missing or extra
+    // queue owners. Compare all replicas against the complete master set.
+    let mut targets = Vec::with_capacity(route.broker_datas.len());
+    for mut broker in route.broker_datas {
+        let queue = queues.remove(broker.broker_name())?;
+        let master = broker.broker_addrs_mut().remove(&mix_all::MASTER_ID)?;
+        for replica in broker.broker_addrs().values() {
+            if masters.contains(&reset_endpoint_key(replica)?) {
+                return None;
+            }
+        }
+        targets.push((master, queue));
+    }
+    Some(targets)
+}
+
+fn reset_masters<'a>(
+    route: &'a TopicRouteData,
+    cluster: Option<&'a CheetahString>,
+) -> impl Iterator<Item = &'a CheetahString> {
+    route
+        .broker_datas
+        .iter()
+        .filter(move |broker| cluster.is_none_or(|name| broker.cluster() == name))
+        .filter_map(|broker| broker.broker_addrs().get(&mix_all::MASTER_ID))
+}
+
 impl DefaultMQAdminExtImpl {
+    async fn resolve_checked_reset(
+        &self,
+        topic: CheetahString,
+        group: CheetahString,
+        timestamp: u64,
+        force: bool,
+    ) -> Result<(ResetOffsetRequestHeader, ResetTargets), ConsumerOffsetResetError> {
+        let (header, route) = self
+            .resolve_offset_reset(topic, group, timestamp, force)
+            .await
+            .map_err(ConsumerOffsetResetError::Resolution)?;
+        let route =
+            route.ok_or_else(|| ConsumerOffsetResetError::Resolution(ClientError::route_not_found(&header.topic)))?;
+        let targets = checked_reset_targets(route).ok_or_else(inconsistent_reset_route)?;
+        Ok((header, targets))
+    }
+
+    async fn resolve_offset_reset(
+        &self,
+        topic: CheetahString,
+        group: CheetahString,
+        timestamp: u64,
+        force: bool,
+    ) -> crate::ClientResult<(ResetOffsetRequestHeader, Option<TopicRouteData>)> {
+        let timestamp = timestamp_to_java_long("resetOffsetByTimestamp", timestamp)?;
+        let route = MQAdminMutationExt::mutation_topic_route(self, topic.clone()).await?;
+        let header = ResetOffsetRequestHeader {
+            topic,
+            group,
+            queue_id: -1,
+            offset: Some(-1),
+            timestamp,
+            is_force: force,
+            topic_request_header: None,
+        };
+        Ok((header, route))
+    }
+
+    async fn dispatch_offset_reset<'a>(
+        &self,
+        header: ResetOffsetRequestHeader,
+        targets: impl Iterator<Item = &'a CheetahString>,
+    ) -> crate::ClientResult<HashMap<MessageQueue, u64>> {
+        let timeout = self.remoting_timeout_millis()?;
+        let mut table = HashMap::new();
+        for master in targets {
+            let offsets = self
+                .mq_client_api()?
+                .invoke_broker_to_reset_offset(master, header.clone(), timeout)
+                .await?;
+            for (queue, offset) in offsets {
+                table.insert(
+                    queue,
+                    java_long_to_u64_field("resetOffsetByTimestamp", "offset", offset)?,
+                );
+            }
+        }
+        Ok(table)
+    }
+
     async fn view_message_with_broker(
         &self,
         topic: CheetahString,
@@ -1011,47 +1204,13 @@ impl MQAdminMutationExt for DefaultMQAdminExtImpl {
         timestamp: u64,
         force: bool,
     ) -> crate::ClientResult<HashMap<MessageQueue, u64>> {
-        let timestamp = timestamp_to_java_long("resetOffsetByTimestamp", timestamp)?;
-        let topic_route = MQAdminMutationExt::mutation_topic_route(self, topic.clone()).await?;
-        let mut offset_table = HashMap::new();
-        let timeout = self.remoting_timeout_millis()?;
-
-        if let Some(route_data) = topic_route {
-            for broker_data in &route_data.broker_datas {
-                if cluster_name
-                    .as_ref()
-                    .is_some_and(|expected| broker_data.cluster() != expected)
-                {
-                    continue;
-                }
-                if let Some(master_addr) = broker_data.broker_addrs().get(&mix_all::MASTER_ID) {
-                    let offsets = self
-                        .mq_client_api()?
-                        .invoke_broker_to_reset_offset(
-                            master_addr,
-                            ResetOffsetRequestHeader {
-                                topic: topic.clone(),
-                                group: consumer_group.clone(),
-                                queue_id: -1,
-                                offset: Some(-1),
-                                timestamp,
-                                is_force: force,
-                                topic_request_header: None,
-                            },
-                            timeout,
-                        )
-                        .await?;
-                    for (queue, offset) in offsets {
-                        offset_table.insert(
-                            queue,
-                            java_long_to_u64_field("resetOffsetByTimestamp", "offset", offset)?,
-                        );
-                    }
-                }
-            }
-        }
-
-        Ok(offset_table)
+        let (header, route) = self
+            .resolve_offset_reset(topic, consumer_group, timestamp, force)
+            .await?;
+        // Compatibility: the original mutation API treats absent and
+        // masterless routes as successful empty tables.
+        let targets = route.iter().flat_map(|data| reset_masters(data, cluster_name.as_ref()));
+        self.dispatch_offset_reset(header, targets).await
     }
 
     async fn reset_consumer_offset_detailed(
@@ -1713,6 +1872,57 @@ mod detailed_offset_tests {
     }
 
     #[test]
+    fn reset_endpoint_identity_is_local_and_normalizes_authorities() {
+        for (left, right) in [
+            ("Broker_A.Test.:010911", "broker_a.test:10911"),
+            ("[0:0:0:0:0:0:0:1]:10911", "::1:10911"),
+            ("[::ffff:127.0.0.1]:10911", "127.0.0.1:10911"),
+        ] {
+            assert_eq!(reset_endpoint_key(left).unwrap(), reset_endpoint_key(right).unwrap());
+        }
+        assert_ne!(
+            reset_endpoint_key("broker-a:10911"),
+            reset_endpoint_key("broker-a:10912")
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_offset_empty_routes_keep_the_existing_mutation_contract() {
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+
+        let harness = ProductionAdminHarness::new("reset-empty-route").await;
+        harness
+            .client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .update_name_server_address_list_sync(harness.broker_addr.as_str());
+        let mut route = TopicRouteData::default();
+        route.broker_datas.push(BrokerData::new(
+            "east".into(),
+            "broker-a".into(),
+            HashMap::from([(1, harness.broker_addr.clone())]),
+            None,
+        ));
+        for response in [
+            RemotingCommand::create_response_command_with_code(ResponseCode::TopicNotExist),
+            RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+        ] {
+            harness.ledger.push(RequestCode::GetRouteinfoByTopic, response);
+            let offsets = harness
+                .facade
+                .reset_consumer_offset(None, "Orders".into(), "billing".into(), 1234, false)
+                .await
+                .unwrap();
+            assert!(offsets.is_empty());
+        }
+        assert_eq!(
+            harness.ledger.snapshot(),
+            HashMap::from([(RequestCode::GetRouteinfoByTopic.to_i32(), 2)])
+        );
+        harness.shutdown().await;
+    }
+
+    #[test]
     fn select_consumer_direct_client_id_uses_requested_client_when_present() {
         let consumer_group = CheetahString::from("group-a");
         let requested_client_id = CheetahString::from("client-b");
@@ -2277,6 +2487,7 @@ mod detailed_offset_tests {
         );
     }
 
+    #[cfg(feature = "admin-full")]
     #[tokio::test]
     async fn topic_cluster_list_includes_every_routed_cluster() {
         use crate::admin::TopicAdmin;

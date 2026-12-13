@@ -257,6 +257,33 @@ pub struct ConsumerOffsetTargetReport {
     pub retryable: bool,
 }
 
+/// Stage of a checked offset reset failure. Only a broker reset response
+/// can establish that the consumer was offline.
+#[derive(Debug)]
+pub enum ConsumerOffsetResetError {
+    /// Validation or route lookup failed before any broker request.
+    Resolution(crate::ClientError),
+    /// A reset failed during broker dispatch. Earlier brokers may have applied it.
+    Broker(crate::ClientError),
+}
+
+impl std::fmt::Display for ConsumerOffsetResetError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Resolution(_) => "Offset reset target resolution failed",
+            Self::Broker(_) => "Broker offset reset failed",
+        })
+    }
+}
+
+impl std::error::Error for ConsumerOffsetResetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Resolution(error) | Self::Broker(error) => Some(error),
+        }
+    }
+}
+
 /// Failure-aware results for all exact broker/queue targets reached by one offset mutation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ConsumerOffsetMutationReport {

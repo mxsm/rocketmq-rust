@@ -259,7 +259,15 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
   每个指定的源端主体必须精确匹配唯一记录。目标端列表查询成功后，精确匹配唯一记录时更新，没有精确匹配时创建。
 - 查询被拒或全部写入均被拒时，CLI 以 `77` 退出。写入部分成功时保留逐项结果并以 `70` 退出。
   已成功的写入不会回滚。请先核对目标端，再单独重试失败项。
-- 仅当 Broker 明确返回 `ConsumerNotOnline`（206）时才回退到旧重置接口，两条路径都使用 `force=false`。
+- 执行 `resetOffsetByTime` 时，NameServer 明确返回 Topic 不存在则退出 `66`。首次重置和回退前都要核对
+  全部目标。Broker 名称不得为空白，且必须与队列配置一一匹配。每个 Broker 的主节点（ID 为 0）地址
+  必须唯一，不能同时用作副本地址。路由为空或不一致时退出 `70`。以上失败均不打印成功摘要。
+  Broker 成功处理请求后，返回的队列表可以为空。原有 SDK 方法 `MQAdminMutationExt::reset_consumer_offset`
+  保留原有的目标选择逻辑和空结果语义。
+- 仅当 Broker 明确返回 `ConsumerNotOnline`（206）时才回退到旧重置接口。回退前重新查询路由，
+  只使用新路由中 ID 为 0 的主节点。Topic 不存在仍退出 `66`。任一 Broker 读队列数为零时，
+  在回退路径向 Broker 发送任何请求前退出 `70`。
+  单独调用 `resetOffsetByTimeOld` 的行为不变。两条重置路径都使用 `force=false`，
   即使指定 `now`，也可能保留原有位点。206 只反映一台 Broker 的情况，其他 Broker 可能已执行重置。
   超时或权限拒绝时命令停止，权限拒绝的退出码为 `77`。重试前请先核对各队列位点。
 

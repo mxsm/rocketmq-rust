@@ -46,6 +46,8 @@ pub use crate::admin::ConsumerOffsetCasResult;
 #[cfg(feature = "admin-mutation")]
 pub use crate::admin::ConsumerOffsetMutationReport;
 #[cfg(feature = "admin-mutation")]
+pub use crate::admin::ConsumerOffsetResetError;
+#[cfg(feature = "admin-mutation")]
 pub use crate::admin::ConsumerOffsetTargetReport;
 #[cfg(feature = "admin-read")]
 pub use crate::admin::ConsumerProgressRead;
