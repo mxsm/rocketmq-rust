@@ -283,7 +283,7 @@ impl QueueLagComparison {
     }
 }
 
-fn summarize(
+pub(super) fn summarize(
     sample: &QueueSample,
     rows: &mut BTreeMap<QueueKey, QueueLagRow>,
     side: fn(&mut QueueLagRow) -> &mut Option<QueuePoint>,

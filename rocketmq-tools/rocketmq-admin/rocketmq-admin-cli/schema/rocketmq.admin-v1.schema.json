@@ -3,10 +3,10 @@
   "title": "RocketMQ Admin task result v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures", "exitCode"],
+  "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures"],
   "properties": {
     "schema": { "const": "rocketmq.admin/v1" },
-    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag"] },
+    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag", "watch.lag"] },
     "status": { "type": "string" },
     "scope": {
       "type": "object",
@@ -43,11 +43,15 @@
         }
       }
     },
-    "exitCode": { "type": "integer" }
+    "exitCode": { "type": "integer" },
+    "event": { "enum": ["round", "summary"] },
+    "seq": { "type": "integer", "minimum": 1, "maximum": 61 },
+    "round": { "type": "integer", "minimum": 0, "maximum": 60 }
   },
   "oneOf": [
     { "properties": { "status": { "enum": ["local", "complete"] }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
-    { "properties": { "operation": { "const": "diagnose.lag" }, "status": { "const": "snapshot_only" }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
+    { "required": ["event"], "properties": { "event": { "const": "round" }, "status": { "const": "missing" } } },
+    { "properties": { "operation": { "enum": ["diagnose.lag", "watch.lag"] }, "status": { "const": "snapshot_only" }, "exitCode": { "const": 0 }, "data": { "type": "object" }, "failures": { "maxItems": 0 } } },
     { "properties": { "status": { "const": "invalid" }, "exitCode": { "const": 64 } } },
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
@@ -56,6 +60,33 @@
     { "properties": { "status": { "const": "cancelled" }, "exitCode": { "const": 130 } } }
   ],
   "allOf": [
+    {
+      "if": { "anyOf": [{ "required": ["event"] }, { "required": ["seq"] }, { "required": ["round"] }] },
+      "then": { "required": ["event", "seq", "round"], "properties": { "operation": { "const": "watch.lag" } } }
+    },
+    {
+      "if": { "required": ["event"], "properties": { "event": { "const": "round" } } },
+      "then": {
+        "not": { "required": ["exitCode"] },
+        "properties": {
+          "seq": { "maximum": 60 }, "round": { "minimum": 1 },
+          "status": { "$ref": "#/$defs/roundStatus" }, "data": { "$ref": "#/$defs/watchPoint" }
+        }
+      },
+      "else": { "required": ["exitCode"] }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "watch.lag" } } },
+      "then": {
+        "properties": { "failures": { "maxItems": 16 }, "status": { "not": { "const": "local" } } },
+        "if": { "properties": { "data": { "type": "object" } } },
+        "then": { "properties": { "scope": { "required": ["context", "group", "topic"], "maxProperties": 3 } } }
+      }
+    },
+    {
+      "if": { "required": ["exitCode"], "properties": { "operation": { "const": "watch.lag" }, "data": { "type": "object" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/watch" } } }
+    },
     {
       "if": { "properties": { "operation": { "const": "find" } } },
       "then": { "properties": { "data": { "$ref": "#/$defs/search" } } }
@@ -219,6 +250,74 @@
         "lagDelta": { "$ref": "#/$defs/lagDelta" },
         "ratePerSecond": { "type": ["number", "null"] },
         "reason": { "enum": [null, "missing", "commit_rewind", "broker_rewind", "uncommitted", "invalid_offset", "unknown_offset"] }
+      }
+    },
+    "roundStatus": { "enum": ["complete", "missing", "partial", "failed", "denied", "not_found", "timeout", "cancelled"] },
+    "watchTrend": { "enum": [null, "rising", "recovering", "steady", "mixed"] },
+    "watchPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scheduledMs", "startedMs", "observedAtMs", "elapsedMs", "sourceSkewMs", "attempted", "succeeded", "expectedQueues", "observedQueues", "failureCount", "observedLag", "totalLag", "lagDelta", "gap"],
+      "properties": {
+        "scheduledMs": { "type": "integer", "minimum": 0, "maximum": 592000 },
+        "startedMs": { "type": ["integer", "null"], "minimum": 0 },
+        "observedAtMs": { "$ref": "#/$defs/decimal" },
+        "elapsedMs": { "type": ["integer", "null"], "minimum": 0 },
+        "sourceSkewMs": { "type": ["integer", "null"], "minimum": 0 },
+        "attempted": { "type": "integer", "minimum": 0, "maximum": 195 },
+        "succeeded": { "type": "integer", "minimum": 0, "maximum": 195 },
+        "expectedQueues": { "$ref": "#/$defs/decimal" },
+        "observedQueues": { "$ref": "#/$defs/bounded" },
+        "failureCount": { "type": "integer", "minimum": 0 },
+        "observedLag": { "$ref": "#/$defs/aggregate" },
+        "totalLag": { "$ref": "#/$defs/aggregate" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "gap": { "enum": [null, "missed_slot", "missing_baseline", "incomplete", "route_changed", "offset_rewind", "invalid_timing"] }
+      }
+    },
+    "watchSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["round", "status", "coverage", "data"],
+      "properties": {
+        "round": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "status": { "$ref": "#/$defs/roundStatus" },
+        "coverage": { "$ref": "#/properties/coverage" },
+        "data": { "$ref": "#/$defs/watchPoint" }
+      }
+    },
+    "watchRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["broker", "queueId", "firstLag", "lag", "lagDelta", "trend", "grewEveryInterval", "values"],
+      "properties": {
+        "broker": { "$ref": "#/$defs/name" },
+        "queueId": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "firstLag": { "$ref": "#/$defs/decimal" },
+        "lag": { "$ref": "#/$defs/decimal" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "trend": { "$ref": "#/$defs/watchTrend" },
+        "grewEveryInterval": { "type": "boolean" },
+        "values": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "$ref": "#/$defs/decimal" } }
+      }
+    },
+    "watch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rounds", "intervalSeconds", "recordedRounds", "completeRounds", "missingRounds", "windowMs", "firstTotalLag", "totalLag", "lagDelta", "trend", "rows", "samples"],
+      "properties": {
+        "rounds": { "type": "integer", "minimum": 2, "maximum": 60 },
+        "intervalSeconds": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "recordedRounds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "completeRounds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "missingRounds": { "type": "integer", "minimum": 0, "maximum": 60 },
+        "windowMs": { "type": ["integer", "null"], "minimum": 0 },
+        "firstTotalLag": { "$ref": "#/$defs/aggregate" },
+        "totalLag": { "$ref": "#/$defs/aggregate" },
+        "lagDelta": { "$ref": "#/$defs/lagDelta" },
+        "trend": { "$ref": "#/$defs/watchTrend" },
+        "rows": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/watchRow" } },
+        "samples": { "type": "array", "maxItems": 60, "items": { "$ref": "#/$defs/watchSample" } }
       }
     },
     "lagSample": {

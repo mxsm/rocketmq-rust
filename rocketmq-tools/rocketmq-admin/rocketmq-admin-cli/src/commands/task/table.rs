@@ -19,6 +19,7 @@ use rocketmq_admin_core::read_client_adapter::DoctorStatus;
 use super::report::*;
 
 mod lag;
+mod watch;
 
 pub(super) fn render(report: &Report, why: bool) -> String {
     let width = std::env::var("COLUMNS")
@@ -40,6 +41,7 @@ pub(super) fn render(report: &Report, why: bool) -> String {
         Data::Context(config) => table.context(context, config),
         Data::Doctor(output) => table.doctor(context, report, output),
         Data::Lag(output) => table.lag(report, output),
+        Data::Watch(output) => table.watch(report, output),
         Data::Empty => {}
     }
     table.text

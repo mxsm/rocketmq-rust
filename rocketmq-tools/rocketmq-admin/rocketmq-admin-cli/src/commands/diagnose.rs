@@ -33,6 +33,7 @@ use tokio::time::{Instant, sleep_until};
 use super::context::{ContextArgs, Selected};
 use super::task::{Operation, Report, Status};
 pub(crate) use output::LagOutput;
+pub(super) use output::{decimal, record_round};
 
 #[derive(Subcommand)]
 pub enum DiagnoseCommands {
@@ -59,7 +60,7 @@ pub struct LagArgs {
     interval: Duration,
 }
 
-fn parse_interval(value: &str) -> Result<Duration, &'static str> {
+pub(super) fn parse_interval(value: &str) -> Result<Duration, &'static str> {
     value
         .strip_suffix('s')
         .filter(|part| part.bytes().all(|b| b.is_ascii_digit()))
@@ -76,14 +77,14 @@ pub(crate) struct LagTask {
 }
 
 #[derive(Clone, Copy)]
-enum Stop {
+pub(super) enum Stop {
     Interrupt,
     Deadline,
     Closed,
 }
 
 impl Stop {
-    fn status(self) -> Status {
+    pub(super) fn status(self) -> Status {
         match self {
             Self::Interrupt => Status::Cancelled,
             Self::Deadline => Status::Timeout,
@@ -189,7 +190,7 @@ impl LagTask {
 // The sampler polls cancellation before each RPC. Check all three conditions
 // on every poll, including polls driven by an immediately available reply.
 // The timer only wakes an idle task while it is awaiting a reply or interval.
-async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: Instant) -> Stop {
+pub(super) async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: Instant) -> Stop {
     let mut cancel = std::pin::pin!(cancel);
     loop {
         let next = deadline.min(Instant::now() + Duration::from_millis(50));
@@ -212,7 +213,7 @@ async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: Instant) -> S
     }
 }
 
-fn terminal_status(sample: &QueueSample) -> Option<Status> {
+pub(super) fn terminal_status(sample: &QueueSample) -> Option<Status> {
     use SampleFailureKind as Kind;
     if sample.state == SampleState::Cancelled {
         return Some(Status::Cancelled);

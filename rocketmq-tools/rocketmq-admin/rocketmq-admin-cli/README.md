@@ -70,7 +70,8 @@ cargo run -p rocketmq-admin-cli -- topic --help
 cargo run -p rocketmq-admin-cli -- show
 ```
 
-For a read-only [lag diagnosis](#diagnose-lag-with-two-samples), configure a private context first.
+Configure a private context for a [two-sample diagnosis](#diagnose-lag-with-two-samples) or a
+[fixed observation window](#watch-lag-over-a-fixed-window).
 
 Generate shell completion:
 
@@ -254,9 +255,70 @@ queue has no recorded commit. Warnings summarize both rounds and do not map to f
 Offsets, signed deltas and totals (up to u128) are decimal strings. Rates use offsets per second,
 and `share` and `changeRatio` are fractions. The observations alone cannot identify a cause.
 
+## Watch lag over a fixed window
+
+Use the same private context, group and business topic as the two-sample diagnosis.
+Both Bash and PowerShell accept these commands.
+
+```sh
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --rounds 6 --interval 10s --why
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output json
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output ndjson
+```
+
+The defaults are six rounds and 10s. Choose 2–60 rounds and 1–60 whole seconds. The last
+scheduled start plus 8s must fit within 600s. Six 10s rounds start at offsets 0, 10, 20, 30,
+40 and 50 seconds. There is no final interval wait. All rounds share one read-only session,
+the same identity checks and the per-round request and queue limits above.
+
+Each start uses a monotonic baseline. A slot occupied by a previous read or output is marked
+`missing` with zero attempts. No catch-up requests run. A temporary read failure can be followed
+by another scheduled round. An identity mismatch, explicit denial, missing business topic or
+overflow of the round's failure details stops further reads. Ctrl+C stops dispatch and lets the
+current read finish within its original timeout and the watch deadline. Closed output stops
+dispatch, returns 70 and is never retried. A slow receiver can delay delivery and cause missed
+slots. Read stdout continuously.
+
+In the [six-round example](schema/examples/watch-lag-complete.json), queue 4 on A drops from
+900 to 120. Queue 4 on B grows from 100 to 820 across all five intervals. The group total
+falls from 1,000 to 900 and then rises to 940. Its trend is mixed. Each chart row uses its
+own scale. Compare absolute numbers across rows. The report shows up to three queues by
+absolute net change, with peak lag as a tie-breaker. It tracks up to 10,000 queue histories
+across the window. A queue first seen later keeps its earlier values unknown. A missed or
+incomplete round, route change or backward offset suppresses the window trend. Use `--why`
+to see gaps. Full snapshots with an unsafe comparison return `snapshot_only`. A partial
+observation returns 70. Check the status even when the shell reports success.
+
+### Validate a watch stream
+
+Only `watch lag` accepts `--output ndjson`. Each flushed `round` record in the
+[example stream](schema/examples/watch-lag.ndjson) has a one-based `seq` and `round`.
+`data.scheduledMs` and `startedMs` are relative to the first start. `observedAtMs` is a
+wall-clock timestamp in epoch milliseconds, encoded as a decimal string. `lagDelta` compares
+adjacent rounds only. A missing value is `null`. The last record is the sole `summary`, written
+after cleanup with the next sequence number, the recorded round count and `exitCode`.
+Its payload matches the single JSON report. Top-level source counts describe the last slot.
+Truncation covers the entire window. Each entry in `data.samples` preserves one slot's status,
+coverage and data. A failed setup can produce a summary with zero rounds.
+
+Run the [standard-library checker](examples/validate_watch.py) from the CLI crate directory
+with Python 3.9 or later. In Bash, enable `set -o pipefail` to check the producer as well.
+In PowerShell, use `python` if that is your Python 3 launcher.
+
+```sh
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output ndjson | python3 -B examples/validate_watch.py
+python3 -B tests/test_validate_watch.py
+```
+
+The checker accepts only a complete, internally consistent stream ending at EOF. It rejects
+partial, cancelled and snapshot-only observations, missing or duplicate summaries, reordered
+records, scope changes and inconsistent counts. Limits are 61 records, 64 KiB per line and
+512 KiB total. Exit 70 means the stream cannot establish a complete trend. The check does
+not authenticate the producer.
+
 ## Task reports for terminals and scripts
 
-`find`, `explain`, `context show`, `doctor` and `diagnose lag` accept `--output table` (default), `--output json`
+`find`, `explain`, `context show`, `doctor`, `diagnose lag` and `watch lag` accept `--output table` (default), `--output json`
 and `--why`. These options are scoped to each task. Existing domain commands and `show` keep their
 own output and exit behavior.
 
@@ -273,13 +335,13 @@ or `--why`. Save the native exit status immediately with `$?` in Bash or `$LASTE
 
 After successful parsing, JSON mode writes one [versioned document](schema/rocketmq.admin-v1.schema.json)
 to stdout even when configuration, checks or teardown fail. Invalid syntax or unsupported formats
-such as NDJSON exit with 64, leave stdout empty and send a sanitized diagnostic to stderr.
+such as NDJSON outside `watch lag` exit with 64, leave stdout empty and send a sanitized diagnostic to stderr.
 A broken output pipe returns 70 without retry. Treat missing or incomplete JSON as a delivery failure.
 
 | Status | Exit | Meaning |
 | --- | ---: | --- |
 | `local` / `complete` | 0 | Local inspection or all required reads verified |
-| `snapshot_only` | 0 | Both totals are known but comparison is unsafe |
+| `snapshot_only` | 0 | Snapshots are known but comparison is unsafe |
 | `invalid` | 64 | Invalid task input, context, required credentials or configuration |
 | `not_found` | 66 | NameServer explicitly reported the requested topic missing |
 | `partial` / `failed` | 70 | Incomplete evidence, identity mismatch, setup or teardown failure |

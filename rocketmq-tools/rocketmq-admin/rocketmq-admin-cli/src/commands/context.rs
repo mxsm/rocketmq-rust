@@ -36,6 +36,15 @@ pub enum ContextCommands {
 
 #[derive(Clone, Args)]
 pub struct ContextArgs {
+    #[command(flatten)]
+    pub(super) selection: ContextSelection,
+
+    #[command(flatten)]
+    pub(super) output: TaskOutput,
+}
+
+#[derive(Clone, Args)]
+pub(super) struct ContextSelection {
     /// Exact context name. Explicit addresses cannot be combined with a context.
     #[arg(long, value_name = "NAME")]
     context: String,
@@ -43,9 +52,6 @@ pub struct ContextArgs {
     /// Absolute path to a private context file (default .config/rocketmq/contexts.toml under your profile)
     #[arg(long, value_name = "PATH")]
     context_file: Option<PathBuf>,
-
-    #[command(flatten)]
-    pub(super) output: TaskOutput,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +111,7 @@ pub(crate) struct Selected {
     credentials: Option<References>,
 }
 
-impl ContextArgs {
+impl ContextSelection {
     // Never retain path-bearing I/O errors or the TOML parser's source text.
     pub(super) fn load(&self) -> Result<Selected, &'static str> {
         let (path, source) = if let Some(path) = &self.context_file {

@@ -54,7 +54,7 @@ cargo run -p rocketmq-admin-cli -- topic --help
 cargo run -p rocketmq-admin-cli -- show
 ```
 
-需要[用两次采样诊断积压](#用两次采样诊断积压)时，请先配置私有上下文。
+[用两次采样诊断积压](#用两次采样诊断积压)或[在固定窗口内观察积压](#在固定窗口内观察积压)前，请先配置私有上下文。
 
 生成 shell completion：
 
@@ -217,9 +217,56 @@ rocketmq-admin-cli diagnose lag --context east-test --group order-service --topi
 警告汇总两轮情况，不能按数组下标与失败项配对。位点、有符号变化量和合计（最大 u128）使用十进制字符串。
 速率按每秒位点数表示，`share` 和 `changeRatio` 为比例。仅凭两次采样无法判定原因。
 
+## 在固定窗口内观察积压
+
+沿用两次采样诊断的私有上下文、消费组和业务 Topic。以下命令适用于 Bash 和 PowerShell。
+
+```sh
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --rounds 6 --interval 10s --why
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output json
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output ndjson
+```
+
+默认观察 6 轮，每隔 10 秒开始一轮。可选 2–60 轮，间隔为 1–60 秒的整数，末轮计划开始时间加 8 秒须在
+600 秒以内。默认计划在第 0、10、20、30、40、50 秒开始，最后一轮结束后直接收尾。全部轮次共用同一只读会话，
+每轮沿用上文的身份核对、请求数和队列数限制。
+
+各轮相对同一单调时钟起点调度。上一轮读取或输出占用了下一时隙时，该轮标为 `missing`，请求次数为零，
+不会补发。暂时性失败后可在下个计划时刻继续读取。身份不符、明确拒绝、业务 Topic 不存在或单轮失败明细超限时，
+停止后续请求。Ctrl+C 停止新请求，已发出的读取在其原超时和总截止时间内收尾。输出管道关闭后停止派发并返回 70，
+不再重试。接收方过慢会延迟交付并造成缺测，请持续读取 stdout。
+
+在[六轮示例](schema/examples/watch-lag-complete.json)中，A 的 4 号队列从 900 降到 120，
+B 的 4 号队列从 100 升至 820，五个区间都在增长。总积压先从 1,000 降到 900，随后回升至 940，整体趋势为混合。
+各行图形独立缩放，跨行请比较绝对数值。报告按净变化绝对值选出至多三行，相同时优先展示峰值较高的队列。
+全窗口最多保留 10,000 个队列的观测序列。后续轮次才首次出现的队列，其早期读数保留为未知。
+缺轮、当轮数据不完整、路由变化或位点回退都会阻断整个窗口的趋势判断。使用 `--why` 查看缺口。
+各轮快照完整但不宜比较时返回 `snapshot_only`，部分观测返回 70。即使退出码为零也应核对状态。
+
+### 校验观察事件流
+
+只有 `watch lag` 支持 `--output ndjson`。[示例事件流](schema/examples/watch-lag.ndjson)的每个
+`round` 事件都会立即刷新，`seq` 和 `round` 从 1 开始。`data.scheduledMs` 和 `startedMs` 相对于首轮开始计时，
+`observedAtMs` 是 Unix 时间戳的毫秒十进制字符串，`lagDelta` 仅比较相邻轮次。未知值保留为 `null`。
+资源关闭后才输出唯一的 `summary`，序号接续上一条记录，包含已记录的轮数和 `exitCode`。其载荷与单份 JSON 报告一致。
+顶层来源计数描述最后一个时隙，截断标志覆盖所有轮次。`data.samples` 逐轮保留状态、覆盖和读数。
+初始化失败时可能只有一条轮数为零的摘要。
+
+在 CLI crate 目录下使用 Python 3.9 或更高版本运行[仅依赖标准库的校验脚本](examples/validate_watch.py)。
+Bash 可先运行 `set -o pipefail`，同时检查生产端退出状态。PowerShell 可按本机环境将 `python3` 换成 `python`。
+
+```sh
+rocketmq-admin-cli watch lag --context east-test --group order-service --topic OrderCreated --output ndjson | python3 -B examples/validate_watch.py
+python3 -B tests/test_validate_watch.py
+```
+
+校验器只接受完整、一致且读到 EOF 的成功事件流。部分成功、已取消、仅有快照、缺少或重复摘要、顺序错误、
+观察范围变化或计数不一致都会被拒绝。最多 61 条记录，单行最多 64 KiB，整个流最多 512 KiB。
+校验器退出码 70 表示事件流无法证明完整趋势。脚本不验证生产端身份。
+
 ## 终端和脚本的任务报告
 
-`find`、`explain`、`context show`、`doctor` 和 `diagnose lag` 支持 `--output table`（默认）、`--output json`
+`find`、`explain`、`context show`、`doctor`、`diagnose lag` 和 `watch lag` 支持 `--output table`（默认）、`--output json`
 及 `--why`。这些选项仅适用于各自的任务。原有域命令和 `show` 保留各自的输出与退出行为。
 
 ```bash
@@ -234,13 +281,13 @@ JSON 始终包含结构化证据，内容不随终端宽度或 `--why` 变化。
 或 PowerShell 的 `$LASTEXITCODE` 保存退出码。
 
 参数解析成功后，JSON 模式向 stdout 写一个[带版本的对象](schema/rocketmq.admin-v1.schema.json)，
-即使配置有误、检查失败或关闭异常。语法错误或使用 NDJSON 等不支持的格式时返回 64，stdout 为空，
+即使配置有误、检查失败或关闭异常。语法错误或使用不支持的格式时返回 64，stdout 为空，
 stderr 仅给出脱敏诊断。输出管道断开时返回 70，不重试。JSON 缺失或不完整时应视为交付失败。
 
 | 状态 | 退出码 | 含义 |
 | --- | ---: | --- |
 | `local` / `complete` | 0 | 本地检查完成或所有必需的读取均已核实 |
-| `snapshot_only` | 0 | 两次总量都已测得，无法可靠比较 |
+| `snapshot_only` | 0 | 各轮快照都已测得，无法可靠比较 |
 | `invalid` | 64 | 任务输入、上下文、必需凭据或配置无效 |
 | `not_found` | 66 | NameServer 明确报告所查 Topic 不存在 |
 | `partial` / `failed` | 70 | 证据不完整、身份不符、初始化失败或关闭异常 |
