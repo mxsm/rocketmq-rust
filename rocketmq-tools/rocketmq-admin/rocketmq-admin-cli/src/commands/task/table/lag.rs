@@ -58,7 +58,9 @@ fn headline(report: &Report, output: &LagOutput) -> String {
         Status::NotFound => "[Not found] The business topic has no route.",
         Status::Denied => "[Denied] Read permission was denied.",
         Status::Timeout => "[Timeout] The read deadline expired.",
-        Status::Failed | Status::Local | Status::Invalid => "[Failed] Could not establish a reliable sample.",
+        Status::Failed | Status::Local | Status::Invalid | Status::Planned | Status::Blocked => {
+            "[Failed] Could not establish a reliable sample."
+        }
     }
     .into()
 }

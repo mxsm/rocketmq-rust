@@ -14,6 +14,8 @@
 
 //! Handoff only. Snapshot operations have no client, context or credential path.
 mod file;
+pub(super) use file::Destination;
+pub(super) use publish::{Failure as SaveFailure, guarded_save};
 mod publish;
 mod report;
 mod validate;

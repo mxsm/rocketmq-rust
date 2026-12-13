@@ -801,7 +801,7 @@ impl AuthenticationService {
         if !self.config.authentication_enabled {
             return Ok(());
         }
-        if self.whitelist.contains(&command.code().to_string()) {
+        if allowlisted(&self.whitelist, command) {
             self.metrics.record_whitelist_check(true);
             return Ok(());
         }
@@ -879,7 +879,7 @@ impl AuthorizationService {
         if !self.config.authorization_enabled {
             return Ok(());
         }
-        if self.whitelist.contains(&command.code().to_string()) {
+        if allowlisted(&self.whitelist, command) {
             self.metrics.record_whitelist_check(true);
             return Ok(());
         }
@@ -914,7 +914,7 @@ impl AuthorizationService {
         if !self.config.authorization_enabled {
             return Ok(DetailedDecision::Abstain);
         }
-        if self.whitelist.contains(&command.code().to_string()) {
+        if allowlisted(&self.whitelist, command) {
             self.metrics.record_whitelist_check(true);
             return Ok(DetailedDecision::Allow);
         }
@@ -941,6 +941,10 @@ impl AuthorizationService {
 
         Ok(DetailedDecision::Allow)
     }
+}
+
+fn allowlisted(whitelist: &HashSet<String>, command: &RemotingCommand) -> bool {
+    !crate::remoting_auth_context::is_offset_plan_probe(command) && whitelist.contains(&command.code().to_string())
 }
 
 fn parse_whitelist(value: &str) -> HashSet<String> {
@@ -1502,6 +1506,89 @@ mod tests {
 
         assert_eq!(error.operation(), AuthOperation::Initialize);
         assert_eq!(error.kind(), AuthFailureKind::InvalidConfiguration);
+    }
+
+    #[tokio::test]
+    async fn offset_plan_requires_get_and_group_permissions_even_when_ordinary_14_is_allowlisted() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("plain_acl.yml");
+        fs::write(
+            &path,
+            r#"
+accounts:
+  - accessKey: subscriber
+    secretKey: subscriber-password
+    admin: false
+    defaultTopicPerm: SUB
+    defaultGroupPerm: SUB
+  - accessKey: reader
+    secretKey: reader-password
+    admin: false
+    defaultTopicPerm: GET
+    defaultGroupPerm: SUB
+  - accessKey: groupless
+    secretKey: groupless-password
+    admin: false
+    defaultTopicPerm: GET
+    defaultGroupPerm: DENY
+"#,
+        )
+        .unwrap();
+        let context = RemotingAuthContext::embedded("offset-reader");
+        let query = |name: &str, probe: bool| {
+            let mut fields = vec![
+                ("topic", "Orders"),
+                ("consumerGroup", "workers"),
+                ("queueId", "0"),
+                ("setZeroIfNotFound", "false"),
+            ];
+            if probe {
+                fields.push(("offsetPlanProbe", "v1"));
+            }
+            signed_command(
+                RequestCode::QueryConsumerOffset,
+                name,
+                &format!("{name}-password"),
+                &fields,
+            )
+        };
+        for whitelist in ["", "14"] {
+            let runtime = AuthRuntimeBuilder::new(AuthConfig {
+                acl_file: path.to_string_lossy().as_ref().into(),
+                authentication_enabled: true,
+                authorization_enabled: true,
+                authentication_whitelist: whitelist.into(),
+                authorization_whitelist: whitelist.into(),
+                ..AuthConfig::default()
+            })
+            .build()
+            .await
+            .unwrap();
+            runtime
+                .check_remoting(&context, &query("subscriber", false))
+                .await
+                .unwrap();
+            for name in ["subscriber", "groupless"] {
+                let request = query(name, true);
+                let error = runtime.check_remoting(&context, &request).await.unwrap_err();
+                assert_eq!(error.kind(), AuthFailureKind::PermissionDenied);
+                assert_eq!(
+                    runtime.evaluate_remoting_detailed(&context, &request).await,
+                    Ok(DetailedDecision::Deny)
+                );
+            }
+            let valid = query("reader", true);
+            runtime.check_remoting(&context, &valid).await.unwrap();
+            assert_eq!(
+                runtime.evaluate_remoting_detailed(&context, &valid).await,
+                Ok(DetailedDecision::Allow)
+            );
+            let mut invalid = query("reader", true);
+            invalid.add_ext_field("Signature", "invalid");
+            assert!(runtime.check_remoting(&context, &invalid).await.is_err());
+            assert!(runtime.evaluate_remoting_detailed(&context, &invalid).await.is_err());
+            runtime.shutdown().await.unwrap();
+        }
     }
 
     #[tokio::test]

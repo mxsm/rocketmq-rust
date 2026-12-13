@@ -56,6 +56,14 @@ pub fn validate_subscription_group_name(group_name: &str) -> Result<(), Protocol
     Ok(())
 }
 
+/// Classifies groups reserved for RocketMQ infrastructure. Apply alongside
+/// name validation before planning changes to a business consumer group.
+pub fn is_protected_consumer_group(group: &str) -> bool {
+    rocketmq_model::common::mix_all::is_sys_consumer_group_for_no_cold_read_limit(group)
+        || group == "CID_DefaultHeartBeatSyncerTopic"
+        || group.starts_with("%SYS%")
+}
+
 /// Validates every group before a batch mutation and rejects duplicate names.
 ///
 /// # Errors

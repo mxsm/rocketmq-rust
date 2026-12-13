@@ -374,9 +374,70 @@ Trace 主题不存在或消费者离线时仍可能获得完整的存储证据�
 表现为来源超时且 `lookupTruncated=false`。客户端还将 Trace 单页限制为 1 MiB，并跳过压缩的 Trace 数据。
 请结合状态、来源覆盖率、失败明细和 `lookupTruncated`、`traceTruncated` 判断证据是否完整。
 
+## 预演消费位点回退
+
+在[私有上下文](#核对环境与读取权限)中指定预期集群并固定所有主节点，命令中显式传入业务 Topic。
+可选的 `--expected-cluster` 必须与上下文一致。`--context-file` 沿用 `doctor` 的文件与权限要求。
+
+```bash
+rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued --group invoice-worker --rewind-to 2026-12-12T10:00:00+08:00 --why
+rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued --group invoice-worker --rewind-to 2026-12-12T10:00:00+08:00 --save ./review.json --output json
+```
+
+每次调用都会重新读取证据，无需输入或确认，也不会写入位点。时间采用 RFC 3339，必须携带 `Z` 或已知的数字时区偏移，
+小数秒最多三位。示例同时记录原始输入、当天 UTC 02:00 和 `1797040800000` 毫秒。
+不接受无时区时间、`-00:00`、闰秒或早于 Unix 纪元的时间。
+
+| 队列 | 已核实提交位点 | 按时间下界查询的候选位点 | 计划位点 | 变化 | 动作 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| broker-a / Q00 | 11,800 | 11,200 | 11,200 | −600 | 回退，检查重复处理风险 |
+| broker-b / Q00 | 3,240 | 3,240 | 3,240 | 0 | 不变，跳过 |
+
+回退可能导致业务重复处理。请确认应用能应对重复投递。[示例报告](schema/examples/plan-offset.json)中的 600
+表示位点差，无法证明业务处理成功的次数。计划位点取已核实提交值和原始候选值中的较小者。
+候选值更大时，报告仍保留它，标记 `forwardBlocked: true` 并跳过该队列。此命令没有强制前移或执行选项。
+
+### 读取证据与兼容性
+
+- 需要集群与 Topic 发现（106、105）、消费位点查询（14）和按时间查位点（29）的读取权限。
+  客户端初始化还可能发现 NameServer 地址。单个会话最多串行发出 3N + 4 次读取，单次请求限时 2 秒，
+  整个命令限时 60 秒，资源清理可能需要额外时间。预演不会发送更新请求来探测权限。
+- 扩展查询会显示保留范围。启用 ACL 后，需要 **Topic GET** 和 **Group SUB 或 GET**。
+  普通请求 14 的数字白名单不适用于扩展探测。已有的可信来源地址例外仍然有效。
+- 使用上下文凭据时，Admin 客户端以 `HmacSHA256` 签名。请核对目标服务的签名算法。
+  Rust Broker 默认使用 `HmacSHA1`。算法不一致时，即使账号权限齐全也可能返回 77。
+  调整服务端的 `signatureAlgorithm` 前，请确认其他客户端也能兼容。
+- 请使用合法的业务 Topic 和非受保护的消费组。读取凭据前会拒绝重试、死信和系统 Topic、
+  受保护的组以及带点号的名称。即使关闭授权，Broker 也会检查目标。
+- 完整可读路由必须与配置中的主节点集合一致。静态 Topic、代理主节点、路由不完整或变化、目标队列数超出
+  1–1,000 均阻止整批计划。每个队列按时间下界查询前后都要复查提交值。范围、主节点实例代次和提交值必须保持一致，
+  两个位点必须在保留范围内。读取期间不会锁定队列。
+- 请求 14 通过 `setZeroIfNotFound=false` 和 `offsetPlanProbe=v1` 显式请求证明。
+  支持该扩展的 Rust Broker 返回独立的 `offsetPlanProof`，读取条件更新 338 使用的同一张提交表。
+  真实提交的零有效。待重置、未提交、负数哨兵和按最小位点推定的数值均不能作为计划依据。
+  仅固定 ID 为 0 的主节点可证明此版本的能力。动态控制器、DLedger 和允许从节点代理主节点的部署无法提供该证明。
+- 时间戳无法读取时，搜索也可能返回最小位点。只有在搜索前后核实最小位点与首条保留消息的存储时间均未变化，
+  且该时间不早于请求时间时，才能计划回退到此边界。报告会给出已核实的时间 `minimumTimestampMillis`。
+  证据缺失、时间过早或结果不一致时标记 `unverified_minimum` 并阻止该队列。位点不变时不需要此项证明。
+- 依赖可审阅结果前，请升级所有目标 Broker。旧 Broker 可能只提供 `observed` 观测值，无法提供证明。
+  这时 `current` 和 `effective` 均为未知，整批被阻止。覆盖率统计有响应的主节点，仍需单独检查每条队列的 `blocker`。
+  普通位点查询和旧命令保持原有行为。
+
+### 私有审阅文件
+
+只有显式传入 `--save` 才会写文件。证据完整时可新建一个限制访问的本地文件，Unix 使用 0600，Windows 使用受限 DACL。
+请选择已有目录和未占用的文件名。拒绝符号链接和重解析点。发布前取消、写入失败或整批计划被阻止时不会发布审阅文件。
+请同时检查退出码和 `savedReview`。
+
+[审阅样本](schema/examples/reviews/scene-13.json)使用 `rocketmq.offset-review/v1`，签发后五分钟过期。
+文件包含逻辑名称、位点、稳定的目标指纹和有序差异，不含原始地址、实例代次、凭据或会话句柄。请与脱敏快照分开保护。
+完整 SHA-256 摘要覆盖追加 `reviewId`、`digest` 前按字段顺序紧凑编码的内容。12 位短 ID 仅供人工核对。
+比较摘要涵盖路由、主节点实例、操作意图、已核实提交值和逐队列决策。仅队列高水位自然增长不会改变比较摘要。
+考虑变更前务必重新授权、重建计划并重新检查保留范围。摘要不能证明文件来源，也不授予写权限。
+
 ## 终端和脚本的任务报告
 
-`find`、`explain`、`context show`、`doctor`、`diagnose lag`、`snapshot diff`、`snapshot replay`、`watch lag` 和 `inspect message` 支持 `--output table`（默认）、`--output json`
+`find`、`explain`、`context show`、`doctor`、`diagnose lag`、`snapshot diff`、`snapshot replay`、`watch lag`、`inspect message` 和 `plan offset` 支持 `--output table`（默认）、`--output json`
 及 `--why`。这些选项仅适用于各自的任务。原有域命令和 `show` 保留各自的输出与退出行为。
 
 ```bash
@@ -397,6 +458,8 @@ stderr 仅给出脱敏诊断。输出管道断开时返回 70，不重试。JSON
 | 状态 | 退出码 | 含义 |
 | --- | ---: | --- |
 | `local` / `complete` | 0 | 本地检查完成或所有必需的读取均已核实 |
+| `planned` | 0 | 所有目标队列通过预演检查，远端零写入 |
+| `blocked` | 70 | 无法确认整批回退的必要条件 |
 | `snapshot_only` | 0 | 各轮快照都已测得，无法可靠比较 |
 | `invalid` | 64 | 任务输入、上下文、必需凭据或配置无效 |
 | `not_found` | 66 | 明确查无所选 Topic，或所有查询的索引均返回 QueryNotFound |

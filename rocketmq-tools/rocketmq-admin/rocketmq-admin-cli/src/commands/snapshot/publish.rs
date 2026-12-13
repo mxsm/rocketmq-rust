@@ -27,7 +27,7 @@ use super::Pending;
 use crate::commands::diagnose::{Stop, output_closed};
 use crate::commands::task::{Data, Report, Status};
 
-enum Failure {
+pub(in crate::commands) enum Failure {
     Stopped(Stop),
     Io,
 }
@@ -78,7 +78,7 @@ impl Drop for RevokeOnDrop {
     }
 }
 
-async fn guarded_save(
+pub(in crate::commands) async fn guarded_save(
     io: &BlockingExecutor,
     stop: Shared<impl Future<Output = Stop> + Send + 'static>,
     deadline: Instant,
@@ -93,7 +93,7 @@ async fn guarded_save(
     let claimed = owner.0.clone();
     let signal = stop.clone();
     let (sender, receipt) = oneshot::channel();
-    let work = io.spawn_io_until("admin-lag-snapshot", limit, move || {
+    let work = io.spawn_io_until("admin-private-document", limit, move || {
         if claimed.load(Ordering::Acquire) {
             return;
         }

@@ -24,6 +24,16 @@ use crate::AuthServiceError;
 use crate::AuthServiceResult;
 use rocketmq_transport::api::SessionView;
 
+/// Presence, including an unsupported version, opts out of request 14's
+/// numeric allowlists and cached authentication. The probe reveals retention
+/// bounds in addition to the ordinary consumer offset.
+pub(crate) fn is_offset_plan_probe(command: &rocketmq_protocol::protocol::remoting_command::RemotingCommand) -> bool {
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OFFSET_PLAN_PROBE;
+
+    command.code() == RequestCode::QueryConsumerOffset.to_i32() && command.ext_field(OFFSET_PLAN_PROBE).is_some()
+}
+
 /// Typed, read-only transport facts used by remoting authentication and authorization.
 ///
 /// This value carries no connection, writer, cancellation, or lifecycle authority.

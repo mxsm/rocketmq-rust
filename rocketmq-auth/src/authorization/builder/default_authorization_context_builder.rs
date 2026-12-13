@@ -82,7 +82,9 @@ impl DefaultAuthorizationContextBuilder {
         context.set_resource(resource);
         context.set_actions(actions);
         context.set_source_ip(source_ip);
-        context.set_rpc_code(rpc_code);
+        if !rpc_code.is_empty() {
+            context.set_rpc_code(rpc_code);
+        }
         context
     }
 
@@ -556,7 +558,12 @@ impl AuthorizationContextBuilder for DefaultAuthorizationContextBuilder {
         let subject_key = self.subject_key(command);
         let subject_key = subject_key.as_deref();
         let source_ip = Self::source_ip(auth_context)?;
-        let rpc_code = command.code().to_string();
+        let probe = crate::remoting_auth_context::is_offset_plan_probe(command);
+        let rpc_code = if probe {
+            String::new()
+        } else {
+            command.code().to_string()
+        };
 
         match request_code {
             RequestCode::UpdateTopicConfigStateCas => {
@@ -871,14 +878,30 @@ impl AuthorizationContextBuilder for DefaultAuthorizationContextBuilder {
                 let header = command
                     .decode_command_custom_header::<QueryConsumerOffsetRequestHeader>()
                     .map_err(AuthServiceError::invalid_context_source)?;
-                self.push_topic_sub_if_not_retry(
-                    &mut contexts,
-                    subject_key,
-                    header.topic.as_str(),
-                    vec![Action::Sub, Action::Get],
-                    &source_ip,
-                    &rpc_code,
-                );
+                if probe {
+                    use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OffsetPlanProof;
+                    if !OffsetPlanProof::valid_target(&header.topic, &header.consumer_group) {
+                        return Err(AuthServiceError::invalid_context(
+                            "invalid offset plan target".to_owned(),
+                        ));
+                    }
+                    contexts.push(self.build_context(
+                        subject_key,
+                        Resource::of_topic(header.topic.as_str()),
+                        vec![Action::Get],
+                        &source_ip,
+                        &rpc_code,
+                    ));
+                } else {
+                    self.push_topic_sub_if_not_retry(
+                        &mut contexts,
+                        subject_key,
+                        header.topic.as_str(),
+                        vec![Action::Sub, Action::Get],
+                        &source_ip,
+                        &rpc_code,
+                    );
+                }
                 contexts.push(self.build_context(
                     subject_key,
                     Resource::of_group(header.consumer_group.to_string()),
@@ -1050,6 +1073,53 @@ mod tests {
         assert_eq!(contexts[0].subject_key(), Some("User:alice"));
         assert_eq!(contexts[0].resource_key(), Some("Topic:test-topic".to_string()));
         assert_eq!(contexts[0].actions(), &[Action::Pub]);
+    }
+
+    #[test]
+    fn offset_plan_requires_topic_get_and_never_skips_the_group() {
+        let builder = DefaultAuthorizationContextBuilder::new(AuthConfig::default());
+        let ingress = RemotingAuthContext::embedded("offset-plan");
+        let contexts = |topic: &str, group: &str, probe: Option<&str>| {
+            let mut command = command_with_fields(
+                RequestCode::QueryConsumerOffset,
+                &[
+                    ("topic", topic),
+                    ("consumerGroup", group),
+                    ("queueId", "0"),
+                    ("setZeroIfNotFound", "false"),
+                ],
+            );
+            if let Some(value) = probe {
+                command.add_ext_field("offsetPlanProbe", value.to_owned());
+            }
+            builder.build_from_remoting(&ingress, &command)
+        };
+        let ordinary = contexts("Orders", "workers", None).unwrap();
+        assert_eq!(ordinary[0].actions(), &[Action::Sub, Action::Get]);
+        assert_eq!(ordinary[0].rpc_code(), Some("14"));
+        assert_eq!(contexts("%RETRY%workers", "workers", None).unwrap().len(), 1);
+        for version in ["v1", "", "future"] {
+            let probe = contexts("Orders", "workers", Some(version)).unwrap();
+            assert_eq!(probe.len(), 2);
+            assert_eq!(probe[0].resource_key().as_deref(), Some("Topic:Orders"));
+            assert_eq!(probe[0].actions(), &[Action::Get]);
+            assert_eq!(probe[1].resource_key().as_deref(), Some("Group:workers"));
+            assert_eq!(probe[1].actions(), ordinary[1].actions());
+            assert!(probe.iter().all(|context| context.rpc_code() != Some("14")));
+        }
+        for topic in [
+            "",
+            " ",
+            "%RETRY%workers",
+            "%DLQ%workers",
+            "RMQ_SYS_TRACE_TOPIC",
+            "Orders.V1",
+        ] {
+            assert!(contexts(topic, "workers", Some("v1")).is_err());
+        }
+        for group in ["", " ", "%SYS%worker", "worker.v1", "CID_DefaultHeartBeatSyncerTopic"] {
+            assert!(contexts("Orders", group, Some("v1")).is_err());
+        }
     }
 
     #[test]

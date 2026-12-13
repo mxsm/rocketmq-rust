@@ -22,6 +22,9 @@ use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
 use rocketmq_protocol::protocol::header::get_consume_stats_request_header::GetConsumeStatsRequestHeader;
 use rocketmq_protocol::protocol::header::query_consumer_offset_request_header::QueryConsumerOffsetRequestHeader;
+use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::{
+    OffsetPlanObservation, OFFSET_PLAN_PROOF,
+};
 
 use super::default_mq_admin_ext::DefaultMQAdminExt;
 use super::mq_admin_read_ext::MQAdminReadExt;
@@ -191,6 +194,87 @@ impl DefaultMQAdminExt {
             Err(error) if broker_response_is(&error, ResponseCode::QueryNotFound) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Read the optional conditional-table evidence alongside query 14.
+    /// The caller must verify the returned scope, generation and capabilities.
+    ///
+    /// # Errors
+    /// Rejects non-exact targeting, malformed evidence and failed RPCs other than 22.
+    pub async fn offset_plan_probe_at(
+        &self,
+        endpoint: &str,
+        group: &str,
+        queue: &MessageQueue,
+    ) -> crate::ClientResult<OffsetPlanObservation> {
+        self.check_sample_target(endpoint, queue.topic_str())?;
+        if group.trim().is_empty() || queue.queue_id() < 0 {
+            return Err(ClientError::response_process_failed(
+                "offset_plan_probe",
+                "invalid group or queue",
+            ));
+        }
+        let api = self.inner().mq_client_api()?;
+        let response = api
+            .offset_plan_reply(
+                endpoint,
+                commit_header(group, queue),
+                self.inner().remoting_timeout_millis()?,
+            )
+            .await?;
+        let invalid = || ClientError::response_process_failed("offset_plan_probe", "invalid evidence");
+        let offset = match ResponseCode::from(response.code()) {
+            ResponseCode::Success => Some(
+                response
+                    .ext_field("offset")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .ok_or_else(invalid)?,
+            ),
+            ResponseCode::QueryNotFound if response.ext_field("offset").is_none() => None,
+            _ => {
+                return Err(ClientError::broker_operation_failed(
+                    "offset_plan_probe",
+                    response.code(),
+                    "read failed",
+                ))
+            }
+        };
+        let proof = match response.ext_field(OFFSET_PLAN_PROOF) {
+            None => None,
+            Some(value) if value.len() <= 4096 => Some(serde_json::from_str(value).map_err(|_| invalid())?),
+            _ => return Err(invalid()),
+        };
+        Ok(OffsetPlanObservation { offset, proof })
+    }
+
+    /// Search one pinned queue (29, lower boundary), without retrying on a replica.
+    ///
+    /// # Errors
+    /// Rejects invalid arguments, VIP mode, missing sessions and failed RPCs.
+    pub async fn rewind_candidate_at(
+        &self,
+        endpoint: &str,
+        queue: &MessageQueue,
+        timestamp: i64,
+    ) -> crate::ClientResult<i64> {
+        use rocketmq_model::common::boundary_type::BoundaryType;
+        self.check_sample_target(endpoint, queue.topic_str())?;
+        if queue.queue_id() < 0 || timestamp < 0 {
+            return Err(ClientError::response_process_failed(
+                "rewind_candidate",
+                "invalid queue or timestamp",
+            ));
+        }
+        self.inner()
+            .mq_client_api()?
+            .search_offset_by_timestamp(
+                endpoint,
+                queue,
+                timestamp,
+                BoundaryType::Lower,
+                self.inner().remoting_timeout_millis()?,
+            )
+            .await
     }
 
     /// Read the queue maximum (30) directly from the same master.

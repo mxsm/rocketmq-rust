@@ -304,15 +304,16 @@ impl AuthenticationContextBuilder<DefaultAuthenticationContext> for DefaultAuthe
     ) -> AuthServiceResult<DefaultAuthenticationContext> {
         let mut context = DefaultAuthenticationContext::new();
 
-        // Set channel ID
-        if let Some(id) = channel_id {
-            context.base.set_channel_id(Some(CheetahString::from(id)));
+        // A probe must verify its own signature. A previous request on this
+        // channel or an exception for ordinary offset reads cannot authorize it.
+        if !crate::remoting_auth_context::is_offset_plan_probe(request) {
+            if let Some(id) = channel_id {
+                context.base.set_channel_id(Some(CheetahString::from(id)));
+            }
+            context
+                .base
+                .set_rpc_code(Some(CheetahString::from(request.code().to_string())));
         }
-
-        // Set RPC code from request code
-        context
-            .base
-            .set_rpc_code(Some(CheetahString::from(request.code().to_string())));
 
         // Get extFields
         let fields = match request.ext_fields() {
@@ -554,6 +555,22 @@ mod tests {
 
         assert_eq!(result.base.channel_id(), Some(&CheetahString::from("test-channel")));
         assert!(result.username().is_none());
+    }
+
+    #[test]
+    fn offset_plan_probe_does_not_reuse_a_channel_or_numeric_allowlist() {
+        let builder = DefaultAuthenticationContextBuilder::new();
+        let mut request = RemotingCommand::create_remoting_command(14);
+        request.add_ext_field("AccessKey", "alice");
+        request.add_ext_field("Signature", "sig");
+        let ordinary = builder.build_from_remoting(&request, Some("reader")).unwrap();
+        assert!(ordinary.base.channel_id().is_some());
+        assert!(ordinary.base.rpc_code().is_some());
+        request.add_ext_field("offsetPlanProbe", "v1");
+        let probe = builder.build_from_remoting(&request, Some("reader")).unwrap();
+        assert!(probe.base.channel_id().is_none());
+        assert!(probe.base.rpc_code().is_none());
+        assert_eq!(probe.content(), Some(b"alicev1".as_slice()));
     }
 
     #[test]

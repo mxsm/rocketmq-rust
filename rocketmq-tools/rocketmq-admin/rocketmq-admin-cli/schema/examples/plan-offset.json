@@ -1,0 +1,75 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "plan.offset",
+  "status": "planned",
+  "scope": {
+    "context": "east-test",
+    "group": "invoice-worker",
+    "topic": "InvoiceIssued"
+  },
+  "coverage": {
+    "expectedSources": 2,
+    "observedSources": 2,
+    "truncated": false
+  },
+  "data": {
+    "expectedCluster": "EastTestCluster",
+    "rewindTo": "2026-12-12T10:00:00+08:00",
+    "utc": "2026-12-12T02:00:00.000Z",
+    "timestampMillis": "1797040800000",
+    "eligible": true,
+    "remoteWrites": 0,
+    "rewindQueues": 1,
+    "skippedQueues": 1,
+    "blockedQueues": 0,
+    "impactOffsets": "600",
+    "queues": [
+      {
+        "broker": "broker-a",
+        "queueId": 0,
+        "masterFingerprint": "3a0bb3d4252da80fc546b3ba9e4a723a05c660c57ba08fcc845184898db8df67",
+        "conditional": "338-v1",
+        "source": "offset_table",
+        "pendingReset": false,
+        "observed": "11800",
+        "current": "11800",
+        "minimum": "0",
+        "maximum": "12100",
+        "rawCandidate": "11200",
+        "effective": "11200",
+        "delta": "-600",
+        "forwardBlocked": false,
+        "action": "rewind",
+        "blocker": null
+      },
+      {
+        "broker": "broker-b",
+        "queueId": 0,
+        "masterFingerprint": "0b8b9f94aec21d2c435827486ea2c619a6f7a8a63bcff738da2273260a65f0a2",
+        "conditional": "338-v1",
+        "source": "offset_table",
+        "pendingReset": false,
+        "observed": "3240",
+        "current": "3240",
+        "minimum": "0",
+        "maximum": "3840",
+        "rawCandidate": "3240",
+        "effective": "3240",
+        "delta": "0",
+        "forwardBlocked": false,
+        "action": "skip",
+        "blocker": null
+      }
+    ],
+    "savedReview": {
+      "reviewId": "996a49768e38",
+      "digest": "996a49768e38cdeb67051a68763b67a5e6321b1c2064de175948f6a6eb6d21de",
+      "expiresAtMillis": "1797041700000"
+    }
+  },
+  "warnings": [
+    "duplicate_processing_risk"
+  ],
+  "failures": [],
+  "exitCode": 0
+}

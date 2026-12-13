@@ -29,6 +29,8 @@ pub(crate) enum Operation {
     #[serde(rename = "context.show")]
     ContextShow,
     Doctor,
+    #[serde(rename = "plan.offset")]
+    PlanOffset,
     #[serde(rename = "inspect.message")]
     InspectMessage,
     #[serde(rename = "diagnose.lag")]
@@ -47,6 +49,8 @@ pub(crate) enum Status {
     Local,
     Complete,
     SnapshotOnly,
+    Planned,
+    Blocked,
     Partial,
     Invalid,
     NotFound,
@@ -59,10 +63,10 @@ pub(crate) enum Status {
 impl Status {
     pub(crate) fn exit(self) -> i32 {
         match self {
-            Self::Local | Self::Complete | Self::SnapshotOnly => 0,
+            Self::Local | Self::Complete | Self::SnapshotOnly | Self::Planned => 0,
             Self::Invalid => CliExitCode::USAGE.as_i32(),
             Self::NotFound => CliExitCode::NOT_FOUND.as_i32(),
-            Self::Partial | Self::Failed => CliExitCode::SOFTWARE.as_i32(),
+            Self::Partial | Self::Blocked | Self::Failed => CliExitCode::SOFTWARE.as_i32(),
             Self::Timeout => CliExitCode::TEMPORARY_FAILURE.as_i32(),
             Self::Denied => CliExitCode::PERMISSION.as_i32(),
             Self::Cancelled => 130,
@@ -73,10 +77,10 @@ impl Status {
     // entry points project cancellation to the shell's interrupt code.
     pub(crate) fn error(self) -> Option<Error> {
         Some(Error::new(match self {
-            Self::Local | Self::Complete | Self::SnapshotOnly => return None,
+            Self::Local | Self::Complete | Self::SnapshotOnly | Self::Planned => return None,
             Self::Invalid => &rocketmq_error::CORE_ARGUMENT_INVALID,
             Self::NotFound => &rocketmq_error::ROUTE_TOPIC_NOT_FOUND,
-            Self::Partial | Self::Failed | Self::Cancelled => &rocketmq_error::CORE_SERVICE_FAILED,
+            Self::Partial | Self::Blocked | Self::Failed | Self::Cancelled => &rocketmq_error::CORE_SERVICE_FAILED,
             Self::Timeout => &rocketmq_error::CORE_OPERATION_TIMED_OUT,
             Self::Denied => &rocketmq_error::AUTH_PERMISSION_DENIED,
         }))
@@ -166,7 +170,7 @@ impl Report {
     pub(crate) fn record_lag_error(&mut self, target: &str, stage: &'static str) {
         if matches!(
             self.operation,
-            Operation::DiagnoseLag | Operation::WatchLag | Operation::InspectMessage
+            Operation::DiagnoseLag | Operation::WatchLag | Operation::InspectMessage | Operation::PlanOffset
         ) && self.failures.len() >= MAX_ADMIN_SOURCE_FAILURES
         {
             self.failures.truncate(MAX_ADMIN_SOURCE_FAILURES - 1);
@@ -180,7 +184,7 @@ impl Report {
     pub fn shutdown_failed(&mut self) {
         self.record_lag_error("runtime", "shutdown");
         self.warnings.push("shutdown_failed");
-        if matches!(self.status, Status::Complete | Status::SnapshotOnly) {
+        if matches!(self.status, Status::Complete | Status::SnapshotOnly | Status::Planned) {
             self.status = Status::Failed;
         }
     }
@@ -233,6 +237,7 @@ pub(crate) enum Data {
     Doctor(Box<DoctorOutput>),
     Lag(Box<crate::commands::diagnose::LagOutput>),
     Message(Box<crate::commands::inspect::MessageOutput>),
+    Plan(Box<crate::commands::plan::PlanOutput>),
     Watch(Box<crate::commands::watch::WatchOutput>),
     Empty,
 }

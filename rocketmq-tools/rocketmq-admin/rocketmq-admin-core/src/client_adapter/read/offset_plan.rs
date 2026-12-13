@@ -1,0 +1,313 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Complete, exact-target rewind evidence. This module has no mutation client.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use rocketmq_client_rust::DefaultMQAdminExt;
+use rocketmq_model::common::constant::PermName;
+use rocketmq_model::message::MessageQueue;
+use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
+use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+use tokio::time::Instant;
+
+use super::{DoctorRequest, ReadAdminSession};
+use crate::consumer_observation::sample::{
+    routing,
+    source::{classify, Read, Source},
+};
+use crate::core::broker::canonical_remoting_endpoint;
+use crate::core::consumer_observation::{QueueSampleRequest, SampleFailureKind as Failure};
+use crate::core::supervised_mutation::{OffsetResetPreviewRequest, MAX_OFFSET_RESET_TARGETS};
+
+#[path = "offset_plan/evidence.rs"]
+mod evidence;
+use evidence::{digest, Baseline};
+pub use evidence::{Blocker, OffsetPreview, QueuePreview, Review};
+
+/// Failure of a read or of an invariant required before admitting any review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanError {
+    Invalid,
+    MissingTopic,
+    Denied,
+    Cancelled,
+    Timeout,
+    StaticTopic,
+    TargetLimit,
+    RouteMismatch,
+    MasterMismatch,
+    Changed,
+    Unavailable,
+    Malformed,
+}
+
+impl From<Failure> for PlanError {
+    fn from(value: Failure) -> Self {
+        match value {
+            Failure::Denied => Self::Denied,
+            Failure::Timeout => Self::Timeout,
+            Failure::Cancelled => Self::Cancelled,
+            Failure::StaticTopic => Self::StaticTopic,
+            Failure::Mismatch => Self::RouteMismatch,
+            Failure::Malformed | Failure::InvalidOffset | Failure::RowLimit => Self::Malformed,
+            Failure::MissingRoute
+            | Failure::GroupMissing
+            | Failure::Unavailable
+            | Failure::Unsupported
+            | Failure::Uncommitted
+            | Failure::OutsideRetryRoute
+            | Failure::OffsetChanged
+            | Failure::VerificationLimit => Self::Unavailable,
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, PlanError>;
+
+/// Check the observation scope and the stricter requirements for a future
+/// conditional reset. Call before loading credentials and again on preview.
+///
+/// # Errors
+/// Returns [PlanError::Invalid] for reserved or invalid business targets.
+pub fn validate_rewind_scope(cluster: &str, group: &str, topic: &str) -> Result<QueueSampleRequest> {
+    use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OffsetPlanProof;
+
+    if !OffsetPlanProof::valid_target(topic, group) {
+        return Err(PlanError::Invalid);
+    }
+    QueueSampleRequest::try_new(cluster, group, topic, 1).map_err(|_| PlanError::Invalid)
+}
+
+struct Reads<'a, F> {
+    client: &'a DefaultMQAdminExt,
+    pins: &'a DoctorRequest,
+    stop: Pin<&'a mut F>,
+    deadline: Instant,
+}
+
+impl<F: Future<Output = ()>> Reads<'_, F> {
+    async fn read<T>(&mut self, future: impl Future<Output = Read<T>>) -> Result<T> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(PlanError::Timeout);
+        }
+        let until = self.deadline.min(now + Duration::from_secs(2));
+        let result = tokio::select! {
+            biased;
+            () = self.stop.as_mut() => return Err(PlanError::Cancelled),
+            reply = tokio::time::timeout_at(until, future) => reply.map_err(|_| PlanError::Timeout)?,
+        };
+        if Instant::now() >= until {
+            return Err(PlanError::Timeout);
+        }
+        result.map_err(Into::into)
+    }
+
+    async fn route(&mut self, topic: &str) -> Result<Layout> {
+        let client = self.client;
+        let pins = self.pins;
+        let info = self.read(client.cluster(pins.nameserver())).await?;
+        if !pins.matches_discovery(&info) {
+            return Err(PlanError::MasterMismatch);
+        }
+        let data = self
+            .read(async {
+                match client.route(pins.nameserver(), topic).await {
+                    Err(Failure::MissingRoute) => Ok(None),
+                    other => other.map(Some),
+                }
+            })
+            .await?
+            .ok_or(PlanError::MissingTopic)?;
+        layout(pins, &info, data)
+    }
+
+    async fn baseline(&mut self, group: &str, target: &Target<'_>) -> Result<Baseline> {
+        let client = self.client;
+        let observation = self
+            .read(async {
+                client
+                    .offset_plan_probe_at(target.endpoint, group, &target.queue)
+                    .await
+                    .map_err(classify)
+            })
+            .await?;
+        Baseline::verify(self.pins, group, target, observation)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Layout {
+    queues: BTreeMap<String, u32>,
+    fingerprint: String,
+}
+
+fn layout(pins: &DoctorRequest, info: &ClusterInfo, route: TopicRouteData) -> Result<Layout> {
+    // A shared Topic with other clusters, a subset of the pins or a
+    // different replica set is not a complete, unambiguous reset target.
+    let brokers = info.broker_addr_table.as_ref().ok_or(PlanError::MasterMismatch)?;
+    if route.broker_datas.len() != pins.pins().len()
+        || route.queue_datas.len() != pins.pins().len()
+        || route.queue_datas.iter().any(|q| !PermName::is_readable(q.perm()))
+    {
+        return Err(PlanError::RouteMismatch);
+    }
+    let mut members = BTreeMap::new();
+    for broker in &route.broker_datas {
+        let name = broker.broker_name().as_str();
+        if !pins.pins().contains_key(name)
+            || broker.enable_acting_master()
+            || brokers
+                .get(name)
+                .is_none_or(|b| b.enable_acting_master() || b.broker_addrs().len() != broker.broker_addrs().len())
+        {
+            return Err(PlanError::RouteMismatch);
+        }
+        for (id, address) in broker.broker_addrs() {
+            let address = canonical_remoting_endpoint(address).ok_or(PlanError::RouteMismatch)?;
+            members.insert((name.to_owned(), *id), address);
+        }
+    }
+    let mut queues: Vec<_> = route
+        .queue_datas
+        .iter()
+        .map(|q| {
+            (
+                q.broker_name().to_string(),
+                q.read_queue_nums(),
+                q.write_queue_nums(),
+                q.perm(),
+                q.topic_sys_flag(),
+            )
+        })
+        .collect();
+    queues.sort();
+    let verified = routing::verify(pins, info, route)?;
+    if verified.keys().ne(pins.pins().keys()) {
+        return Err(PlanError::RouteMismatch);
+    }
+    let count: u64 = verified.values().map(|q| u64::from(q.read)).sum();
+    if count == 0 || count > MAX_OFFSET_RESET_TARGETS as u64 {
+        return Err(PlanError::TargetLimit);
+    }
+    let fingerprint = digest(&(
+        "offset-route/v1",
+        pins.cluster(),
+        pins.nameserver(),
+        members.into_iter().collect::<Vec<_>>(),
+        queues,
+    ))?;
+    Ok(Layout {
+        queues: verified.into_iter().map(|(name, q)| (name, q.read)).collect(),
+        fingerprint,
+    })
+}
+
+struct Target<'a> {
+    queue: MessageQueue,
+    count: u32,
+    endpoint: &'a str,
+}
+
+impl ReadAdminSession {
+    /// Preview a rewind without constructing a live reset plan. At most
+    /// 3N + 4 sequential requests are sent in 60 seconds. Missing proof is
+    /// visible in the preview and blocks review of the entire batch.
+    ///
+    /// # Errors
+    /// Rejects force, invalid input, incomplete discovery, invalid master
+    /// identities, changed evidence, failed reads and cancellation.
+    pub async fn preview_rewind(
+        &self,
+        pins: &DoctorRequest,
+        request: &OffsetResetPreviewRequest,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<OffsetPreview> {
+        if request.force || request.timestamp < 0 {
+            return Err(PlanError::Invalid);
+        }
+        let scope = validate_rewind_scope(&request.cluster, &request.consumer_group, &request.topic)?;
+        self.check_queue_targets(pins, &scope).map_err(|_| PlanError::Invalid)?;
+        let mut reads = Reads {
+            client: &self.inner,
+            pins,
+            stop: std::pin::pin!(cancel),
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        let initial = reads.route(scope.topic()).await?;
+        let mut targets = Vec::new();
+        let mut generations = BTreeMap::new();
+        for (broker, &count) in &initial.queues {
+            let endpoint = pins.pins().get(broker).ok_or(PlanError::MasterMismatch)?;
+            let mut identity = None;
+            for queue_id in 0..count {
+                let target = Target {
+                    queue: MessageQueue::from_parts(scope.topic(), broker.as_str(), queue_id as i32),
+                    count,
+                    endpoint,
+                };
+                let baseline = reads.baseline(scope.consumer_group(), &target).await?;
+                let master = baseline.master.clone();
+                if identity.get_or_insert_with(|| master.clone()) != &master {
+                    return Err(PlanError::Changed);
+                }
+                if let Some(instance) = &baseline.instance {
+                    if generations
+                        .insert(instance.clone(), broker)
+                        .is_some_and(|old| old != broker)
+                    {
+                        return Err(PlanError::MasterMismatch);
+                    }
+                }
+                targets.push((target, baseline));
+            }
+        }
+        let mut candidates = Vec::with_capacity(targets.len());
+        for (target, _) in &targets {
+            let value = reads
+                .read(async {
+                    self.inner
+                        .rewind_candidate_at(target.endpoint, &target.queue, request.timestamp)
+                        .await
+                        .map_err(classify)
+                })
+                .await?;
+            candidates.push(value);
+        }
+        let mut rows = Vec::with_capacity(targets.len());
+        for ((target, before), raw) in targets.into_iter().zip(candidates) {
+            let after = reads.baseline(scope.consumer_group(), &target).await?;
+            rows.push(before.finish(after, target.queue, raw, request.timestamp)?);
+        }
+        match reads.route(scope.topic()).await {
+            Ok(final_route) if final_route == initial => {}
+            Ok(_) | Err(PlanError::MissingTopic) => return Err(PlanError::Changed),
+            Err(reason) => return Err(reason),
+        }
+        Ok(OffsetPreview {
+            intent: request.clone(),
+            route: initial.fingerprint,
+            rows,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "offset_plan/tests.rs"]
+mod tests;

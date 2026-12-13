@@ -17,6 +17,8 @@ use std::sync::Arc;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
+use rocketmq_model::common::config::TopicConfig;
+use rocketmq_model::common::constant::PermName;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::get_consumer_list_by_group_response_body::GetConsumerListByGroupResponseBody;
@@ -279,6 +281,72 @@ where
         Ok(Some(response.set_code(ResponseCode::Success)))
     }
 
+    // Both the opt-in read and the conditional reset require this exact local target.
+    fn conditional_target(
+        &self,
+        group: &CheetahString,
+        topic: &CheetahString,
+        queue_id: i32,
+    ) -> Result<Arc<TopicConfig>, &'static str> {
+        const UNAVAILABLE: &str = "conditional offset target is unavailable";
+        let config = self
+            .topic_config_manager
+            .select_topic_config(topic)
+            .ok_or(UNAVAILABLE)?;
+        if !self.subscription_group_lookup.contains_subscription_group(group)
+            || self
+                .topic_queue_mapping_manager
+                .get_topic_queue_mapping(topic.as_str())
+                .is_some()
+        {
+            return Err(UNAVAILABLE);
+        }
+        if u32::try_from(queue_id).map_or(true, |id| id >= config.read_queue_nums) {
+            return Err("conditional offset queue is outside the Topic range");
+        }
+        Ok(config)
+    }
+
+    fn offset_plan_probe(&self, version: &str, header: &QueryConsumerOffsetRequestHeader) -> RemotingCommand {
+        use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OffsetPlanProof;
+        use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OFFSET_PLAN_PROOF;
+
+        let response = self.command_factory.create_success_response_command();
+        if version != "v1"
+            || header.set_zero_if_not_found != Some(false)
+            || !OffsetPlanProof::valid_target(&header.topic, &header.consumer_group)
+        {
+            return response
+                .set_code(ResponseCode::InvalidParameter)
+                .set_remark("invalid offset plan probe");
+        }
+        let count = match self.conditional_target(&header.consumer_group, &header.topic, header.queue_id) {
+            Ok(config) if PermName::is_readable(config.perm) => config.read_queue_nums,
+            Ok(_) => {
+                return response
+                    .set_code(ResponseCode::InvalidParameter)
+                    .set_remark("offset plan topic is not readable")
+            }
+            Err(reason) => return response.set_code(ResponseCode::InvalidParameter).set_remark(reason),
+        };
+        let (offset, proof) =
+            self.consumer_offset
+                .offset_plan_probe(&header.consumer_group, &header.topic, header.queue_id, count);
+        let Ok(json) = serde_json::to_string(&proof) else {
+            return response
+                .set_code(ResponseCode::SystemError)
+                .set_remark("offset plan evidence is unavailable");
+        };
+        let mut response = match offset {
+            Some(offset) => {
+                response.set_command_custom_header(QueryConsumerOffsetResponseHeader { offset: Some(offset) })
+            }
+            None => response.set_code(ResponseCode::QueryNotFound),
+        };
+        response.add_ext_field(OFFSET_PLAN_PROOF, json);
+        response
+    }
+
     async fn update_consumer_offset_conditional(
         &self,
         request: &mut RemotingCommand,
@@ -292,31 +360,9 @@ where
                     .set_remark("conditional offset fields are invalid"),
             ));
         }
-        let topic_config = self.topic_config_manager.select_topic_config(&header.topic);
-        if !self
-            .subscription_group_lookup
-            .contains_subscription_group(&header.consumer_group)
-            || topic_config.is_none()
-            || self
-                .topic_queue_mapping_manager
-                .get_topic_queue_mapping(header.topic.as_str())
-                .is_some()
-        {
+        if let Err(reason) = self.conditional_target(&header.consumer_group, &header.topic, header.queue_id) {
             return Ok(Some(
-                response
-                    .set_code(ResponseCode::InvalidParameter)
-                    .set_remark("conditional offset target is unavailable"),
-            ));
-        }
-        let queue_count = topic_config
-            .as_ref()
-            .map(|config| config.read_queue_nums)
-            .unwrap_or_default();
-        if u32::try_from(header.queue_id).map_or(true, |queue_id| queue_id >= queue_count) {
-            return Ok(Some(
-                response
-                    .set_code(ResponseCode::InvalidParameter)
-                    .set_remark("conditional offset queue is outside the Topic range"),
+                response.set_code(ResponseCode::InvalidParameter).set_remark(reason),
             ));
         }
         match self.consumer_offset.reset_offset_if_current(
@@ -342,7 +388,11 @@ where
         &self,
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
+        use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OFFSET_PLAN_PROBE;
         let mut request_header = request.decode_command_custom_header::<QueryConsumerOffsetRequestHeader>()?;
+        if let Some(version) = request.ext_field(OFFSET_PLAN_PROBE) {
+            return Ok(Some(self.offset_plan_probe(version, &request_header)));
+        }
         let mut mapping_context = self
             .topic_queue_mapping_manager
             .build_topic_queue_mapping_context(&request_header, false);
@@ -781,6 +831,102 @@ mod tests {
             ResponseCode::InvalidParameter
         );
         assert_eq!(response.body_len(), 0);
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn offset_plan_probe_rejects_registered_non_business_targets_without_acl() {
+        let mut runtime = new_test_runtime("offset-plan-scope").await;
+        let processor = consumer_processor_for_test(&mut runtime);
+        let state = runtime.runtime_state_mut();
+        for (name, group) in [
+            ("%RETRY%ReviewGroup", "ReviewGroup"),
+            ("%DLQ%ReviewGroup", "ReviewGroup"),
+            ("RMQ_SYS_TRACE_TOPIC", "ReviewGroup"),
+            ("Invalid.Topic", "ReviewGroup"),
+            ("ReviewTopic", "%SYS%worker"),
+            ("ReviewTopic", "CID_DefaultHeartBeatSyncerTopic"),
+            ("ReviewTopic", "invalid.group"),
+        ] {
+            let topic = CheetahString::from_static_str(name);
+            let group = CheetahString::from_static_str(group);
+            state
+                .topic_config_manager()
+                .update_topic_config(TopicConfig::with_queues(topic.clone(), 1, 1), 0);
+            state
+                .subscription_group_manager()
+                .update_subscription_group_config(&mut SubscriptionGroupConfig::new(group.clone()));
+            let mut header = QueryConsumerOffsetRequestHeader::new(group, topic, 0);
+            header.set_zero_if_not_found = Some(false);
+            let response = processor.offset_plan_probe("v1", &header);
+            assert_eq!(
+                ResponseCode::from(response.code()),
+                ResponseCode::InvalidParameter,
+                "{name}"
+            );
+            assert!(response.ext_field("offsetPlanProof").is_none());
+        }
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn offset_plan_probe_reports_the_conditional_table_without_consuming_a_pending_reset() {
+        use rocketmq_protocol::protocol::EncodedFrame;
+
+        let mut runtime = new_test_runtime("offset-plan-probe").await;
+        let topic = CheetahString::from_static_str("ReviewTopic");
+        let group = CheetahString::from_static_str("ReviewGroup");
+        let processor = consumer_processor_for_test(&mut runtime);
+        let state = runtime.runtime_state_mut();
+        state
+            .topic_config_manager()
+            .update_topic_config(TopicConfig::with_queues(topic.clone(), 3, 3), 0);
+        state
+            .subscription_group_manager()
+            .update_subscription_group_config(&mut SubscriptionGroupConfig::new(group.clone()));
+        let manager = state.consumer_offset_manager_handle();
+        manager.commit_offset("test".into(), &group, &topic, 0, 0);
+        manager.assign_reset_offset(&topic, &group, 1, 13);
+        manager.commit_offset("test".into(), &group, &topic, 1, 21);
+        let version = manager.data_version();
+        let mut instance = None;
+        for (queue, flag, code) in [
+            (0, Some(false), ResponseCode::Success),
+            (1, Some(false), ResponseCode::Success),
+            (2, Some(false), ResponseCode::QueryNotFound),
+            (3, Some(false), ResponseCode::InvalidParameter),
+            (0, None, ResponseCode::InvalidParameter),
+        ] {
+            let mut header = QueryConsumerOffsetRequestHeader::new(group.clone(), topic.clone(), queue);
+            header.set_zero_if_not_found = flag;
+            let mut request = RemotingCommand::create_request_command(RequestCode::QueryConsumerOffset, header);
+            request.make_custom_header_to_net();
+            request.add_ext_field("offsetPlanProbe", "v1");
+            let response = processor.query_consumer_offset(&mut request).await.unwrap().unwrap();
+            let mut wire = bytes::BytesMut::from(EncodedFrame::from_command(response).unwrap().into_bytes().as_ref());
+            let reply = RemotingCommand::decode_with_max_frame_bytes(&mut wire, 4096)
+                .unwrap()
+                .unwrap();
+            assert_eq!(ResponseCode::from(reply.code()), code);
+            if code == ResponseCode::InvalidParameter {
+                assert_eq!(reply.ext_field("offsetPlanProof"), None);
+                continue;
+            }
+            let proof: serde_json::Value =
+                serde_json::from_str(reply.ext_field("offsetPlanProof").expect("opt-in evidence")).unwrap();
+            assert_eq!(proof["source"], "offset_table");
+            // No earlier committed range to examine for zero, pending or absent offsets.
+            assert_eq!(proof.get("minimumTimestamp"), Some(&serde_json::Value::Null));
+            assert_eq!(proof["conditional"], "338-v1");
+            assert_eq!(proof["readQueues"], 3);
+            assert_eq!(proof["pending"], queue == 1);
+            assert_eq!(proof["instance"].as_str().unwrap().len(), 32);
+            assert_eq!(*instance.get_or_insert(proof["instance"].clone()), proof["instance"]);
+            assert_eq!(reply.ext_field("offset"), ["0", "21"].get(queue as usize).copied());
+        }
+        assert_eq!(manager.data_version().as_ref(), version.as_ref());
+        assert!(manager.has_offset_reset(&group, &topic, 1));
+        assert_eq!(manager.query_then_erase_reset_offset(&topic, &group, 1), Some(13));
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
 

@@ -20,6 +20,7 @@ use super::report::*;
 
 mod lag;
 mod message;
+mod plan;
 pub(in crate::commands) use message::picker;
 mod snapshot;
 mod watch;
@@ -28,6 +29,7 @@ pub(super) fn render(report: &Report, why: bool) -> String {
     let mut table = Table::new(why);
     let context = report.scope.context.as_deref().unwrap_or_default();
     match &report.data {
+        Data::Plan(output) => table.plan(report, output),
         Data::Message(message) => table.message(report, message),
         Data::Find(search) => table.find(search),
         Data::Explain(inspection) => table.explain(report.scope.command.as_deref().unwrap_or_default(), inspection),
@@ -41,6 +43,7 @@ pub(super) fn render(report: &Report, why: bool) -> String {
             }
         }
         Data::Watch(output) => table.watch(report, output),
+        Data::Empty if matches!(report.operation, Operation::PlanOffset) => table.plan_error(report),
         Data::Empty => {}
     }
     table.snapshot_problem(report);

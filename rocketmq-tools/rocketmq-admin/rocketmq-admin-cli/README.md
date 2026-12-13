@@ -452,9 +452,88 @@ frame can be dropped before inspection, leaving a source timeout with `lookupTru
 The client also limits trace pages to 1 MiB and skips compressed trace data. Check status,
 source coverage and failures alongside `lookupTruncated` and `traceTruncated` to assess completeness.
 
+## Preview a consumer offset rewind
+
+Use the [private context](#review-the-target-and-check-read-access) to pin the expected cluster
+and every master. Supply the business topic explicitly. The optional `--expected-cluster` must
+agree with the context. An explicit `--context-file` follows the same rules as `doctor`.
+
+~~~bash
+rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued --group invoice-worker --rewind-to 2026-12-12T10:00:00+08:00 --why
+rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued --group invoice-worker --rewind-to 2026-12-12T10:00:00+08:00 --save ./review.json --output json
+~~~
+
+Each invocation takes a fresh set of reads. No offset is written and no input or confirmation
+is required. Use RFC 3339 with `Z` or a known numeric offset and up to three fractional digits.
+The example records the original value, 02:00 UTC and `1797040800000` ms. Local times, `-00:00`,
+leap seconds and times before the Unix epoch are rejected.
+
+| Queue | Verified commit | Lower-bound candidate | Planned | Change | Action |
+| --- | ---: | ---: | ---: | ---: | --- |
+| broker-a / Q00 | 11,800 | 11,200 | 11,200 | −600 | Rewind, check duplicate processing |
+| broker-b / Q00 | 3,240 | 3,240 | 3,240 | 0 | Skip, unchanged |
+
+A rewind can repeat application work. Confirm that handlers can tolerate duplicates. The 600
+offsets in this [example report](schema/examples/plan-offset.json) do not establish a count of
+successful business operations. The effective offset is the smaller of the verified commit and
+the raw candidate. A higher candidate stays visible with `forwardBlocked: true` and the queue is
+skipped. There is no force or apply option.
+
+### Read evidence and compatibility
+
+- Allow read access to cluster and topic discovery (106, 105), consumer offsets (14) and the
+  timestamp search (29). Client setup can also discover NameServer addresses. Planning uses
+  one session and at most 3N + 4 sequential reads, with two seconds per request and a 60-second
+  command deadline. Cleanup can take longer. No update is sent to test access.
+- The extended offset query reveals retention bounds. With ACLs enabled it needs **Topic GET**
+  together with **Group SUB or GET**. A numeric allowlist entry for ordinary request 14 does
+  not cover this probe. Existing trusted source-address exceptions still apply.
+- With context credentials, the Admin client signs requests using `HmacSHA256`. Check that
+  the selected servers use the same algorithm. The Rust Broker defaults to `HmacSHA1`.
+  A mismatch can return 77 even when the account has the required permissions. Check the
+  server's `signatureAlgorithm` and compatibility with other clients before changing it.
+- Use a valid business topic and an unprotected consumer group. Retry, dead-letter and system
+  topics, reserved groups and names containing dots are rejected before credential lookup.
+  The Broker checks the target even with authorization disabled.
+- The complete readable route must match the configured masters. Static topics, acting masters,
+  incomplete or changed routes and scopes outside 1–1,000 queues block the batch. Each queue is
+  read before and after a lower-bound search. Scope, master generation and commits must stay
+  consistent. Both positions must be inside the retained range. A read is not a lock.
+- Request 14 opts in with `setZeroIfNotFound=false` and `offsetPlanProbe=v1`. A supporting Rust
+  Broker returns separate `offsetPlanProof` evidence for the same table used by conditional update
+  338. An actual zero is valid. A pending reset, an absent commit, a negative sentinel or a value
+  inferred from the minimum cannot establish a plan. Fixed ID-zero masters can attest support.
+  Dynamic controller, DLedger and acting-master deployments cannot attest this version.
+- A search can return the minimum if a timestamp cannot be read. A rewind to that boundary
+  requires the same minimum and first retained store time before and after the search. The time
+  must be at or after the requested instant. A verified boundary rewind includes `minimumTimestampMillis`.
+  Missing, earlier or inconsistent evidence blocks the queue with `unverified_minimum`. An
+  unchanged queue needs no such evidence.
+- Upgrade all target Brokers before relying on eligibility. Older Brokers may provide an
+  `observed` value without proof. In that case `current` and `effective` remain unknown and the
+  batch is blocked. Coverage counts responding masters. Review each queue's `blocker` separately.
+  Ordinary offset queries and legacy commands keep their existing contracts.
+
+### Private review file
+
+Only `--save` writes a file. A complete preview can publish one new owner-restricted local file
+(Unix 0600 or a restricted Windows DACL). Choose an existing directory and an unused name.
+Links and reparse points are rejected. An interrupted command before publication, a failed
+write or a blocked plan cannot publish a review. Check the exit status and `savedReview`.
+
+The [example review](schema/examples/reviews/scene-13.json) uses `rocketmq.offset-review/v1`
+and expires five minutes after issue. It contains logical names, positions, stable target
+fingerprints and the ordered differences. It excludes raw addresses, process generations,
+credentials and live handles. Protect it separately from redacted snapshots. The full SHA-256
+digest covers the compact ordered payload before `reviewId` and `digest` are appended.
+The 12-character ID is for visual checks only. The comparison digest includes the route, master
+generations, intent, verified commits and decisions. Normal high-water growth alone does not
+change it. Always reauthorize, rebuild the plan and recheck retention before considering a
+change. Neither digest authenticates a file or grants write permission.
+
 ## Task reports for terminals and scripts
 
-`find`, `explain`, `context show`, `doctor`, `diagnose lag`, `snapshot diff`, `snapshot replay`, `watch lag` and `inspect message` accept `--output table` (default), `--output json`
+`find`, `explain`, `context show`, `doctor`, `diagnose lag`, `snapshot diff`, `snapshot replay`, `watch lag`, `inspect message` and `plan offset` accept `--output table` (default), `--output json`
 and `--why`. These options are scoped to each task. Existing domain commands and `show` keep their
 own output and exit behavior.
 
@@ -477,6 +556,8 @@ A broken output pipe returns 70 without retry. Treat missing or incomplete JSON 
 | Status | Exit | Meaning |
 | --- | ---: | --- |
 | `local` / `complete` | 0 | Local inspection or all required reads verified |
+| `planned` | 0 | All queues verified for a rewind preview, with zero remote writes |
+| `blocked` | 70 | A rewind prerequisite could not be established for the entire batch |
 | `snapshot_only` | 0 | Snapshots are known but comparison is unsafe |
 | `invalid` | 64 | Invalid task input, context, required credentials or configuration |
 | `not_found` | 66 | The topic is explicitly absent or all queried indexes returned QueryNotFound |

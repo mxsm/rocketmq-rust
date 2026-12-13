@@ -61,7 +61,7 @@ impl Table {
             Status::Timeout => "Timed out",
             Status::Denied => "Read denied",
             Status::NotFound => "Topic not found",
-            Status::Failed | Status::Invalid | Status::Local => "Sampling failed",
+            Status::Failed | Status::Invalid | Status::Local | Status::Planned | Status::Blocked => "Sampling failed",
         };
         self.line(format!(
             "Read-only monitor | {}/{} rounds | {} s interval | {outcome}",
