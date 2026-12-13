@@ -43,7 +43,7 @@ pub use authority_client::HttpExecutorAuthorityClient;
 pub use config::DEFAULT_EXECUTOR_PORT;
 pub use config::ExecutorConfig;
 pub use engine::ChangeExecutor;
-pub use engine::ExecuteOutcome;
+pub use engine::ExecutionSummary;
 pub use engine::ExecutorMetricsSnapshot;
 pub use engine::RecoverySweepSummary;
 pub use error::ExecutorDecision;
