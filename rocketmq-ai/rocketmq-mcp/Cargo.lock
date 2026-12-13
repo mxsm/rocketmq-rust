@@ -3042,6 +3042,7 @@ dependencies = [
  "bytes",
  "cheetah-string",
  "futures",
+ "hmac",
  "regex",
  "rocketmq-client-rust",
  "rocketmq-error",
@@ -3052,6 +3053,7 @@ dependencies = [
  "rocketmq-transport",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
 ]
