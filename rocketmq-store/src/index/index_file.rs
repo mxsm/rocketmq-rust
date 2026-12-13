@@ -32,7 +32,6 @@ use rocketmq_store_local::index::file::normalize_index_key_hash;
 use rocketmq_store_local::index::file::query_index_offsets;
 use rocketmq_store_local::index::file::IndexEntryWriteResult;
 use rocketmq_store_local::index::file::IndexFileSnapshot;
-use rocketmq_store_local::index::file::IndexHeaderUpdate;
 #[cfg(test)]
 use rocketmq_store_local::mapped_file::MappedFileAdmissionState;
 use rocketmq_store_local::mapped_file::MappedFileRemovalStatus;
@@ -155,17 +154,16 @@ impl IndexFile {
             operation_closing: RwLock::new(false),
         };
 
-        let mut initial_updates = Vec::with_capacity(4);
+        let mut header = index_file.index_header.record();
         if end_phy_offset > 0 {
-            initial_updates.push(IndexHeaderUpdate::SetBeginPhyOffset(end_phy_offset));
-            initial_updates.push(IndexHeaderUpdate::SetEndPhyOffset(end_phy_offset));
+            header.begin_phy_offset = end_phy_offset;
+            header.end_phy_offset = end_phy_offset;
         }
-
         if end_timestamp > 0 {
-            initial_updates.push(IndexHeaderUpdate::SetBeginTimestamp(end_timestamp));
-            initial_updates.push(IndexHeaderUpdate::SetEndTimestamp(end_timestamp));
+            header.begin_timestamp = end_timestamp;
+            header.end_timestamp = end_timestamp;
         }
-        if !initial_updates.is_empty() && !index_file.index_header.try_apply_updates(&initial_updates) {
+        if (end_phy_offset > 0 || end_timestamp > 0) && !index_file.index_header.try_publish(header) {
             return Err(io::Error::other("failed to initialize index file header"));
         }
         Ok(index_file)
@@ -310,7 +308,8 @@ impl IndexFile {
         on_entered();
 
         let writes_succeeded = Cell::new(true);
-        let mut header_updates = Vec::with_capacity(6);
+        let mut header = self.index_header.record();
+        let mut header_valid = true;
         let outcome = drive_index_put(
             self.snapshot(),
             self.index_key_hash_method(key),
@@ -322,7 +321,7 @@ impl IndexFile {
                     writes_succeeded.set(false);
                 }
             },
-            |update| header_updates.push(update),
+            |update| header_valid &= IndexHeader::update_record(&mut header, update),
         );
         match outcome {
             IndexEntryWriteResult::Written => {
@@ -330,7 +329,7 @@ impl IndexFile {
                     warn!(file_name = %self.get_file_name(), "failed to write index entry");
                     return false;
                 }
-                if !self.index_header.try_apply_updates(&header_updates) {
+                if !header_valid || !self.index_header.try_publish(header) {
                     warn!(file_name = %self.get_file_name(), "failed to publish index header");
                     return false;
                 }

@@ -70,28 +70,28 @@ impl IndexHeader {
         self.mapped_file.put_slice(&self.record().encode(), 0)
     }
 
-    pub(crate) fn try_apply_updates(&self, updates: &[IndexHeaderUpdate]) -> bool {
-        let mut record = self.record();
-        for update in updates {
-            match *update {
-                IndexHeaderUpdate::SetBeginPhyOffset(offset) => record.begin_phy_offset = offset,
-                IndexHeaderUpdate::SetBeginTimestamp(timestamp) => record.begin_timestamp = timestamp,
-                IndexHeaderUpdate::IncrementHashSlotCount => {
-                    let Some(count) = record.hash_slot_count.checked_add(1) else {
-                        return false;
-                    };
-                    record.hash_slot_count = count;
-                }
-                IndexHeaderUpdate::IncrementIndexCount => {
-                    let Some(count) = record.index_count.checked_add(1) else {
-                        return false;
-                    };
-                    record.index_count = count;
-                }
-                IndexHeaderUpdate::SetEndPhyOffset(offset) => record.end_phy_offset = offset,
-                IndexHeaderUpdate::SetEndTimestamp(timestamp) => record.end_timestamp = timestamp,
-            }
+    /// Applies `update` to `record`, or returns `false` when a count would overflow.
+    pub(crate) fn update_record(record: &mut IndexHeaderRecord, update: IndexHeaderUpdate) -> bool {
+        fn increment(count: &mut i32) -> bool {
+            let Some(next) = count.checked_add(1) else {
+                return false;
+            };
+            *count = next;
+            true
         }
+        match update {
+            IndexHeaderUpdate::SetBeginPhyOffset(offset) => record.begin_phy_offset = offset,
+            IndexHeaderUpdate::SetBeginTimestamp(timestamp) => record.begin_timestamp = timestamp,
+            IndexHeaderUpdate::IncrementHashSlotCount => return increment(&mut record.hash_slot_count),
+            IndexHeaderUpdate::IncrementIndexCount => return increment(&mut record.index_count),
+            IndexHeaderUpdate::SetEndPhyOffset(offset) => record.end_phy_offset = offset,
+            IndexHeaderUpdate::SetEndTimestamp(timestamp) => record.end_timestamp = timestamp,
+        }
+        true
+    }
+
+    /// Writes `record` to the mapped file, then publishes it to readers.
+    pub(crate) fn try_publish(&self, record: IndexHeaderRecord) -> bool {
         if !self.mapped_file.put_slice(&record.encode(), 0) {
             return false;
         }
@@ -99,7 +99,7 @@ impl IndexHeader {
         true
     }
 
-    fn record(&self) -> IndexHeaderRecord {
+    pub(crate) fn record(&self) -> IndexHeaderRecord {
         IndexHeaderRecord {
             begin_timestamp: self.begin_timestamp.load(Ordering::Acquire),
             end_timestamp: self.end_timestamp.load(Ordering::Acquire),

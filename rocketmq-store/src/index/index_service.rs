@@ -41,7 +41,6 @@ use rocketmq_store_local::index::service::drive_index_build_keys;
 use rocketmq_store_local::index::service::drive_index_service_put;
 use rocketmq_store_local::index::service::expired_index_file_count;
 use rocketmq_store_local::index::service::has_indexable_keys;
-use rocketmq_store_local::index::service::index_build_key_capacity;
 use rocketmq_store_local::index::service::index_flush_checkpoint_timestamp;
 use rocketmq_store_local::index::service::index_key_len;
 use rocketmq_store_local::index::service::index_safe_offset;
@@ -95,6 +94,16 @@ pub struct IndexServiceAdapter {
     accepted_safe_offset: Arc<AtomicI64>,
     safe_frontier_initialized: Arc<AtomicBool>,
     safe_progress_lock: Arc<Mutex<()>>,
+}
+
+/// What the entries built under one hold of the progress lock share.
+#[derive(Default)]
+struct IndexBuildBatch {
+    /// Buffer that each index key is rendered into.
+    key: String,
+    /// The file the previous entry went to, which stays the last one in the list: only builds
+    /// append files, and expiration never removes the last.
+    file: Option<Arc<IndexFile>>,
 }
 
 impl IndexService {
@@ -441,10 +450,19 @@ impl IndexServiceAdapter {
     }
 
     pub fn build_index(&self, dispatch_request: &DispatchRequest) {
-        let _ = self.build_index_with(dispatch_request, || {});
+        self.build_index_batch(std::slice::from_ref(dispatch_request));
     }
 
-    fn build_index_with<OnEntered>(&self, dispatch_request: &DispatchRequest, on_entered: OnEntered) -> bool
+    /// Indexes `dispatch_requests` in order, with the same result as one [`Self::build_index`] call
+    /// for each of them.
+    ///
+    /// The progress lock is held for the whole batch. Only startup, CommitLog BLANK handling and
+    /// other builds take it, so queries and flushes never wait for a batch.
+    pub fn build_index_batch(&self, dispatch_requests: &[DispatchRequest]) {
+        let _ = self.build_index_with(dispatch_requests, || {});
+    }
+
+    fn build_index_with<OnEntered>(&self, dispatch_requests: &[DispatchRequest], on_entered: OnEntered) -> bool
     where
         OnEntered: FnOnce(),
     {
@@ -452,12 +470,16 @@ impl IndexServiceAdapter {
             return false;
         };
         on_entered();
-        self.build_index_admitted(dispatch_request);
+        let _frontier_guard = self.safe_progress_lock.lock();
+        let mut batch = IndexBuildBatch::default();
+        for dispatch_request in dispatch_requests {
+            self.build_index_admitted(dispatch_request, &mut batch);
+        }
         true
     }
 
-    fn build_index_admitted(&self, dispatch_request: &DispatchRequest) {
-        let _frontier_guard = self.safe_progress_lock.lock();
+    /// Indexes one request. The caller holds the progress lock.
+    fn build_index_admitted(&self, dispatch_request: &DispatchRequest, batch: &mut IndexBuildBatch) {
         if self.safe_progress_failed.load(Ordering::Acquire) || self.running_flags.is_index_file_error() {
             if !self.safe_progress_failed.load(Ordering::Acquire) {
                 self.mark_index_safe_progress_failed();
@@ -495,7 +517,10 @@ impl IndexServiceAdapter {
             ),
             dispatch_request.commit_log_offset,
             dispatch_request.msg_size,
-            self.get_max_dispatch_commit_log_offset(),
+            match &batch.file {
+                Some(file) if file.has_entries() => Some(file.get_end_phy_offset()),
+                _ => self.get_max_dispatch_commit_log_offset(),
+            },
         );
         match preflight {
             IndexBuildPreflight::Build => {}
@@ -508,23 +533,20 @@ impl IndexServiceAdapter {
             IndexBuildPreflight::SkipOldOffset => return,
         }
 
-        let index_file = self.retry_get_and_create_index_file();
+        let index_file = batch
+            .file
+            .take()
+            .filter(|file| !file.is_write_full())
+            .or_else(|| self.retry_get_and_create_index_file());
         match index_file {
             Some(index_file_inner) => {
                 let end_phy_offset = index_file_inner.get_end_phy_offset();
                 if dispatch_request.commit_log_offset < end_phy_offset {
+                    batch.file = Some(index_file_inner);
                     return;
                 }
                 let mut index_file_new = Some(index_file_inner);
-                let mut index_key = String::with_capacity(index_build_key_capacity(
-                    topic,
-                    dispatch_request.uniq_key.as_ref().map(CheetahString::as_str),
-                    keys,
-                    tags,
-                    MessageConst::KEY_SEPARATOR,
-                    MessageConst::INDEX_UNIQUE_TYPE,
-                    MessageConst::INDEX_TAG_TYPE,
-                ));
+                let index_key = &mut batch.key;
                 let key_outcome = drive_index_build_keys(
                     dispatch_request.uniq_key.as_ref().map(CheetahString::as_str),
                     keys,
@@ -548,7 +570,7 @@ impl IndexServiceAdapter {
                         index_file_new = self.put_key(
                             index_file,
                             dispatch_request,
-                            build_index_key_into(&mut index_key, topic, key, index_type),
+                            build_index_key_into(index_key, topic, key, index_type),
                         );
                         if index_file_new.is_none() {
                             error!(
@@ -565,6 +587,7 @@ impl IndexServiceAdapter {
                     self.running_flags.make_index_file_error();
                     self.mark_index_safe_progress_failed();
                 }
+                batch.file = index_file_new;
             }
             None => {
                 self.mark_index_safe_progress_failed();
@@ -813,46 +836,6 @@ mod tests {
         // Test key with type format: topic#indexType#key
         let key2 = build_index_key_with_type("TestTopic", "tagValue", MessageConst::INDEX_TAG_TYPE);
         assert_eq!(key2, "TestTopic#T#tagValue");
-    }
-
-    #[test]
-    fn index_build_key_capacity_covers_uniq_normal_and_tag_keys() {
-        assert_eq!(
-            index_build_key_capacity(
-                "Topic",
-                Some("uniq-longer"),
-                "k1 k22",
-                Some("Tag"),
-                MessageConst::KEY_SEPARATOR,
-                MessageConst::INDEX_UNIQUE_TYPE,
-                MessageConst::INDEX_TAG_TYPE,
-            ),
-            index_key_len("Topic", "uniq-longer", Some(MessageConst::INDEX_UNIQUE_TYPE))
-        );
-        assert_eq!(
-            index_build_key_capacity(
-                "Topic",
-                Some("u"),
-                "short very-long-normal-key",
-                Some("Tag"),
-                MessageConst::KEY_SEPARATOR,
-                MessageConst::INDEX_UNIQUE_TYPE,
-                MessageConst::INDEX_TAG_TYPE,
-            ),
-            index_key_len("Topic", "very-long-normal-key", None)
-        );
-        assert_eq!(
-            index_build_key_capacity(
-                "Topic",
-                None,
-                "k1",
-                Some("longer-tag-value"),
-                MessageConst::KEY_SEPARATOR,
-                MessageConst::INDEX_UNIQUE_TYPE,
-                MessageConst::INDEX_TAG_TYPE,
-            ),
-            index_key_len("Topic", "longer-tag-value", Some(MessageConst::INDEX_TAG_TYPE))
-        );
     }
 
     #[test]
@@ -1110,6 +1093,172 @@ mod tests {
         assert_eq!(restarted.available_index_safe_phy_offset(), None);
     }
 
+    /// Contiguous requests that mix unique, normal and tag keys with messages that have none and
+    /// with rolled back transactions.
+    fn mixed_requests(count: i64) -> Vec<DispatchRequest> {
+        (0..count)
+            .map(|index| {
+                let mut request = DispatchRequest {
+                    topic: CheetahString::from_string(format!("Topic{}", index % 3)),
+                    commit_log_offset: 1000 + index * 100,
+                    msg_size: 100,
+                    store_timestamp: 1_000_000_000_000 + index * 1000,
+                    ..DispatchRequest::default()
+                };
+                match index % 6 {
+                    0 => request.keys = CheetahString::from_string(format!("order-{index}  shared-key")),
+                    1 => request.uniq_key = Some(CheetahString::from_string(format!("uniq-{index}"))),
+                    2 => {}
+                    3 => {
+                        request.keys = CheetahString::from_string(format!("rollback-{index}"));
+                        request.sys_flag = MessageSysFlag::TRANSACTION_ROLLBACK_TYPE;
+                    }
+                    4 => {
+                        let tags = HashMap::from([(
+                            CheetahString::from_static_str(MessageConst::PROPERTY_TAGS),
+                            CheetahString::from_static_str("TagA"),
+                        )]);
+                        request.properties_map = Some(Properties::try_from_map(&tags).unwrap());
+                    }
+                    _ => {
+                        request.uniq_key = Some(CheetahString::from_string(format!("uniq-{index}")));
+                        request.keys = CheetahString::from_string(format!("order-{index}"));
+                    }
+                }
+                request
+            })
+            .collect()
+    }
+
+    /// Index file contents in list order, and the safe offset.
+    fn index_state(index_service: &IndexService) -> (Vec<Vec<u8>>, Option<u64>) {
+        let files = index_service.index_file_list.read().clone();
+        let contents = files
+            .iter()
+            .map(|file| {
+                file.flush();
+                fs::read(file.get_file_name().as_str()).expect("read index file")
+            })
+            .collect();
+        (contents, index_service.available_index_safe_phy_offset())
+    }
+
+    /// Builds the same batches request by request and batch by batch. Returns the common state.
+    fn assert_batches_match_single_builds(
+        batches: &[Vec<DispatchRequest>],
+        before_batch: impl Fn(&IndexService, usize),
+    ) -> (Vec<Vec<u8>>, Option<u64>) {
+        let states = [false, true].map(|batched| {
+            let temp_dir = tempdir().unwrap();
+            let index_service = new_index_service_for_test_with_limits(&temp_dir, "store_checkpoint_test_batch", 20);
+            assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+            for (index, batch) in batches.iter().enumerate() {
+                // An index file is named by the millisecond it is created in, and a batch creates at
+                // most one.
+                thread::sleep(Duration::from_millis(2));
+                before_batch(&index_service, index);
+                if batched {
+                    index_service.build_index_batch(batch);
+                } else {
+                    batch.iter().for_each(|request| index_service.build_index(request));
+                }
+            }
+            index_state(&index_service)
+        });
+        let [single, batched] = states;
+        assert_eq!(batched.1, single.1);
+        assert_eq!(batched.0.len(), single.0.len());
+        assert!(batched.0 == single.0, "index file contents differ");
+        single
+    }
+
+    #[test]
+    fn a_batch_writes_the_same_files_as_single_builds() {
+        let requests = mixed_requests(48);
+        let batches: Vec<_> = requests.chunks(16).map(<[_]>::to_vec).collect();
+
+        let (files, safe_offset) = assert_batches_match_single_builds(&batches, |_, _| {});
+
+        assert!(files.len() > 1, "a batch crosses into the next index file");
+        assert_eq!(safe_offset, Some(1000 + 48 * 100));
+    }
+
+    #[test]
+    fn a_batch_skips_offsets_that_were_already_indexed() {
+        let requests = mixed_requests(24);
+        let batches = [requests[..12].to_vec(), requests[6..].to_vec()];
+
+        let (_, safe_offset) = assert_batches_match_single_builds(&batches, |_, _| {});
+
+        assert_eq!(safe_offset, Some(1000 + 24 * 100));
+    }
+
+    #[test]
+    fn a_batch_continues_after_a_commitlog_blank() {
+        let first = mixed_requests(6);
+        let mut second = mixed_requests(12);
+        second.iter_mut().for_each(|request| request.commit_log_offset += 1000);
+
+        let (_, safe_offset) = assert_batches_match_single_builds(&[first, second], |index_service, batch| {
+            if batch == 1 {
+                assert!(index_service.advance_safe_frontier_over_blank(1600, 2000));
+            }
+        });
+
+        assert_eq!(safe_offset, Some(2000 + 12 * 100));
+    }
+
+    #[test]
+    fn a_batch_stops_at_the_request_that_single_builds_stop_at() {
+        let mut requests = mixed_requests(16);
+        // An unverified gap inside the batch fails the request after it.
+        requests[8..]
+            .iter_mut()
+            .for_each(|request| request.commit_log_offset += 50);
+
+        let (files, safe_offset) = assert_batches_match_single_builds(&[requests], |_, _| {});
+
+        assert_eq!(files.len(), 1, "the requests before the gap are indexed");
+        assert_eq!(safe_offset, None);
+    }
+
+    #[test]
+    fn a_batch_stops_when_the_next_index_file_cannot_be_created() {
+        let states = [false, true].map(|batched| {
+            let temp_dir = tempdir().unwrap();
+            let index_service = new_index_service_for_test_with_limits(&temp_dir, "store_checkpoint_test_create", 4);
+            let request = |index: i64| DispatchRequest {
+                topic: CheetahString::from_static_str("TestTopic"),
+                commit_log_offset: 1000 + index * 100,
+                msg_size: 100,
+                store_timestamp: 1_000_000_000_000,
+                keys: CheetahString::from_string(format!("key-{index}")),
+                ..DispatchRequest::default()
+            };
+            index_service.build_index(&request(0));
+            // The next file's parent is a regular file, so every attempt to create it fails.
+            let mut adapter = index_service.root.adapter().clone();
+            let blocker = temp_dir.path().join("not-a-directory");
+            fs::write(&blocker, b"").unwrap();
+            adapter.store_path = blocker.to_string_lossy().into_owned();
+            let failing = IndexService {
+                root: IndexServiceRoot::new(adapter),
+            };
+            let requests: Vec<_> = (1..6).map(request).collect();
+            if batched {
+                failing.build_index_batch(&requests);
+            } else {
+                requests.iter().for_each(|request| failing.build_index(request));
+            }
+            assert!(failing.running_flags.is_index_file_error());
+            index_state(&failing)
+        });
+
+        assert_eq!(states[0].1, None);
+        assert_eq!(states[0].0.len(), 1);
+        assert!(states[0] == states[1], "a batch leaves the state of single builds");
+    }
+
     #[test]
     fn shutdown_waits_for_entered_build_and_rejects_late_build_and_create() {
         let temp_dir = tempdir().unwrap();
@@ -1124,14 +1273,14 @@ mod tests {
         let build_release = Arc::clone(&release);
         let build = thread::spawn(move || {
             build_service.build_index_with(
-                &DispatchRequest {
+                &[DispatchRequest {
                     topic: CheetahString::from_slice("TestTopic"),
                     commit_log_offset: 1000,
                     msg_size: 100,
                     store_timestamp: 1_000_000_000_000,
                     keys: CheetahString::from_slice("entered-key"),
                     ..DispatchRequest::default()
-                },
+                }],
                 || {
                     build_entered.wait();
                     build_release.wait();
@@ -1165,14 +1314,14 @@ mod tests {
         let file_count = index_service.index_file_list.read().len();
         let safe_offset = index_service.index_safe_phy_offset();
         assert!(!index_service.build_index_with(
-            &DispatchRequest {
+            &[DispatchRequest {
                 topic: CheetahString::from_slice("TestTopic"),
                 commit_log_offset: 2000,
                 msg_size: 100,
                 store_timestamp: 1_000_000_001_000,
                 keys: CheetahString::from_slice("late-key"),
                 ..DispatchRequest::default()
-            },
+            }],
             || panic!("closed service must not enter a late build"),
         ));
         assert!(index_service.get_and_create_last_index_file().is_none());
