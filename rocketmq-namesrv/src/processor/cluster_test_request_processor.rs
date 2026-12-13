@@ -175,7 +175,7 @@ mod tests {
 
     #[derive(Clone)]
     enum TestLookupResult {
-        Outcome(ClusterTestTopicRouteResolution),
+        Resolution(ClusterTestTopicRouteResolution),
         Failure,
     }
 
@@ -195,7 +195,7 @@ mod tests {
             let result = self.result.clone();
             Box::pin(async move {
                 match result {
-                    TestLookupResult::Outcome(outcome) => Ok(outcome),
+                    TestLookupResult::Resolution(resolution) => Ok(resolution),
                     TestLookupResult::Failure => Err(crate::namesrv_error::not_initialized("product-route-lookup")),
                 }
             })
@@ -231,7 +231,7 @@ mod tests {
             ..NamesrvConfig::default()
         };
         let mock_lookup = Arc::new(TestClusterTestRouteLookup {
-            result: TestLookupResult::Outcome(ClusterTestTopicRouteResolution::Found(sample_topic_route_data())),
+            result: TestLookupResult::Resolution(ClusterTestTopicRouteResolution::Found(sample_topic_route_data())),
         });
 
         let runtime = rocketmq_runtime::RuntimeContext::from_current("namesrv-cluster-test-processor");
@@ -281,8 +281,8 @@ mod tests {
     #[tokio::test]
     async fn cluster_test_lookup_misses_return_the_java_topic_remark() {
         for result in [
-            TestLookupResult::Outcome(ClusterTestTopicRouteResolution::NotFound),
-            TestLookupResult::Outcome(ClusterTestTopicRouteResolution::Unavailable),
+            TestLookupResult::Resolution(ClusterTestTopicRouteResolution::NotFound),
+            TestLookupResult::Resolution(ClusterTestTopicRouteResolution::Unavailable),
             TestLookupResult::Failure,
         ] {
             let namesrv_config = NamesrvConfig {
