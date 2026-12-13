@@ -162,21 +162,32 @@ pub enum TopicMessageType {
 
 impl From<String> for TopicMessageType {
     fn from(value: String) -> Self {
-        match value.to_uppercase().as_str() {
-            "UNSPECIFIED" => Self::Unspecified,
-            "NORMAL" => Self::Normal,
-            "FIFO" => Self::Fifo,
-            "DELAY" => Self::Delay,
-            "TRANSACTION" => Self::Transaction,
-            "PRIORITY" => Self::Priority,
-            "LITE" => Self::Lite,
-            "MIXED" => Self::Mixed,
-            _ => Self::Unspecified,
-        }
+        Self::from_name(&value)
     }
 }
 
 impl TopicMessageType {
+    const ALL: [Self; 8] = [
+        Self::Unspecified,
+        Self::Normal,
+        Self::Fifo,
+        Self::Delay,
+        Self::Transaction,
+        Self::Priority,
+        Self::Lite,
+        Self::Mixed,
+    ];
+
+    fn from_name(name: &str) -> Self {
+        // Preserve Unicode uppercasing for non-ASCII names, e.g. U+0131 maps to I.
+        let uppercase = (!name.is_ascii()).then(|| name.to_uppercase());
+        let name = uppercase.as_deref().unwrap_or(name);
+        Self::ALL
+            .into_iter()
+            .find(|kind| name.eq_ignore_ascii_case(kind.as_str()))
+            .unwrap_or(Self::Unspecified)
+    }
+
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Unspecified => "UNSPECIFIED",
@@ -191,19 +202,7 @@ impl TopicMessageType {
     }
 
     pub fn topic_message_type_set() -> HashSet<String> {
-        [
-            Self::Unspecified,
-            Self::Normal,
-            Self::Fifo,
-            Self::Delay,
-            Self::Transaction,
-            Self::Priority,
-            Self::Lite,
-            Self::Mixed,
-        ]
-        .into_iter()
-        .map(|value| value.as_str().to_owned())
-        .collect()
+        Self::ALL.into_iter().map(|value| value.as_str().to_owned()).collect()
     }
 
     /// Classifies a message by its properties; accepts any map whose keys borrow as `str`, such
@@ -319,7 +318,7 @@ impl TopicConfig {
     pub fn get_topic_message_type(&self) -> TopicMessageType {
         self.attributes
             .get(MESSAGE_TYPE_ATTRIBUTE)
-            .map(|value| TopicMessageType::from(value.to_string()))
+            .map(|value| TopicMessageType::from_name(value))
             .unwrap_or(TopicMessageType::Normal)
     }
 
@@ -435,6 +434,22 @@ mod topic_message_type_tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
+    }
+
+    #[test]
+    fn topic_message_type_attribute_preserves_case_and_absence_rules() {
+        let mut config = TopicConfig::new("orders");
+        assert_eq!(config.get_topic_message_type(), TopicMessageType::Normal);
+        for (name, expected) in [
+            ("PrIoRiTy", TopicMessageType::Priority),
+            ("f\u{131}fo", TopicMessageType::Fifo),
+            (" LITE", TopicMessageType::Unspecified),
+            ("", TopicMessageType::Unspecified),
+        ] {
+            config.attributes.insert(MESSAGE_TYPE_ATTRIBUTE.into(), name.into());
+            assert_eq!(config.get_topic_message_type(), expected);
+            assert_eq!(TopicMessageType::from(name.to_owned()), expected);
+        }
     }
 
     #[test]
