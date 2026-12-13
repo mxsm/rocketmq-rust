@@ -24,7 +24,7 @@ TUI 负责交互、状态、布局和渲染。核心管理请求、校验、RPC 
 
 ## 预览
 
-![160×48 终端中的队列积压视图，选中的 broker-b 2 号队列积压 127 条消息](../../../resources/rocketmq-admin-tui.png)
+![160×48 终端中的队列积压视图，选中的 broker-b 2 号队列积压 127 条消息](../../../resources/admin-tui/consumer-progress-160x48.png)
 
 [复现三种结果视图，对照窄屏下的原始表格](#结果视图)。
 
@@ -90,9 +90,9 @@ TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命�
 
 | 命令 | 截图参数 | 160×48 | 80×24 |
 |---|---|---|---|
-| `consumer.progress` | **Consumer Group** 填 `order-service`，**Show Client IP** 设为 `false`，**Topic** 和 **Cluster** 留空 | [队列柱图](../../../resources/rocketmq-admin-tui.png) | [队列表格](../../../resources/admin-tui/queue-narrow.png) |
-| `cluster.list` | **More Stats** 设为 `false`，**Cluster** 留空 | [Broker 归属图](../../../resources/admin-tui/broker-wide.png) | [实例表格](../../../resources/admin-tui/broker-narrow.png) |
-| `consumer.start_monitoring` | **Rounds** 设为 `3`，**Round Interval** 设为 `970` 毫秒，**Max Events** 设为 `128`，**Undone Msgs** 和 **Running Info** 均为 `true` | [积压趋势](../../../resources/admin-tui/trends-wide.png) | [事件表格](../../../resources/admin-tui/trends-narrow.png) |
+| `consumer.progress` | **Consumer Group** 填 `order-service`，**Show Client IP** 设为 `false`，**Topic** 和 **Cluster** 留空 | [队列柱图](../../../resources/admin-tui/consumer-progress-160x48.png) | [队列表格](../../../resources/admin-tui/consumer-progress-80x24.png) |
+| `cluster.list` | **More Stats** 设为 `false`，**Cluster** 留空 | [Broker 归属图](../../../resources/admin-tui/cluster-list-160x48.png) | [实例表格](../../../resources/admin-tui/cluster-list-80x24.png) |
+| `consumer.start_monitoring` | **Rounds** 设为 `3`，**Round Interval** 设为 `970` 毫秒，**Max Events** 设为 `128`，**Undone Msgs** 和 **Running Info** 均为 `true` | [积压趋势](../../../resources/admin-tui/consumer-monitoring-160x48.png) | [事件表格](../../../resources/admin-tui/consumer-monitoring-80x24.png) |
 
 ### 队列积压
 

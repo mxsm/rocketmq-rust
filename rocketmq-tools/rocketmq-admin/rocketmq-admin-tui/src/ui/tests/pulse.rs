@@ -76,7 +76,7 @@ fn pulse_minimum_screen_preserves_nameserver_status_risk_and_action() {
         let text = screen(buffer);
         let mut header = text.lines().next().unwrap().split_whitespace();
         assert_eq!(header.next() == Some("◆"), width < 80);
-        assert_eq!(header.next(), Some("Rocketmq-rust"));
+        assert_eq!(header.next(), Some("RocketMQ-Rust"));
         assert_eq!(header.next(), Some("NameServer"));
         for part in ["127.0.0.1:9876", "ready", "▲ DANGEROUS", "Run…"] {
             assert!(text.contains(part), "missing {part} in\n{text}");
