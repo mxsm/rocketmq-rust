@@ -19,6 +19,7 @@ use rocketmq_model::topic::TopicConfig;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::fastjson::decode_with_numeric_keys;
 use crate::protocol::DataVersion;
 
 pub mod topic_config_wrapper;
@@ -34,6 +35,15 @@ pub struct TopicConfigSerializeWrapper {
 }
 
 impl TopicConfigSerializeWrapper {
+    /// Decodes a topic page even when the Java mappings skipped by this reader contain unquoted queue IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the body cannot be read as a topic configuration page.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
+    }
+
     pub fn new(
         topic_config_table: Option<HashMap<CheetahString, TopicConfig>>,
         data_version: Option<DataVersion>,
