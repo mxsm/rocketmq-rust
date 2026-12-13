@@ -27,14 +27,14 @@ use crate::mapped_file::retirement::bootstrap::inventory::BootstrapInventoryLimi
 use crate::mapped_file::retirement::sidecar::IncarnationPhase;
 #[cfg(target_os = "linux")]
 use crate::mapped_file::retirement::sidecar::SnapshotEntry;
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 use crate::mapped_file::retirement::sidecar::StoreMeta;
 
 #[cfg(target_os = "linux")]
 use super::bootstrap_managed_lifecycle_under_exclusive_lock;
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 use super::support::store_uuid;
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 fn meta() -> StoreMeta {
     StoreMeta {
         store_uuid: store_uuid(),
