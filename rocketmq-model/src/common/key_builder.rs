@@ -14,6 +14,7 @@
 
 use crate::topic::RETRY_GROUP_TOPIC_PREFIX;
 
+use super::pop_ack_constants::PopAckConstants;
 use super::pop_retry_policy::PopRetryTopicVersion;
 
 pub const POP_ORDER_REVIVE_QUEUE: i32 = 999;
@@ -85,7 +86,7 @@ impl KeyBuilder {
     }
 
     pub fn build_polling_key(topic: &str, cid: &str, queue_id: i32) -> String {
-        format!("{}{}{}{}{}", topic, "@", cid, "@", queue_id)
+        [topic, cid, itoa::Buffer::new().format(queue_id)].join(PopAckConstants::SPLIT)
     }
 
     pub fn is_pop_retry_topic_v2(retry_topic: &str) -> bool {
