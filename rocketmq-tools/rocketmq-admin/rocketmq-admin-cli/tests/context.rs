@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// With all workspace features enabled, the client shutdown future exceeds rustc's default query depth.
+#![recursion_limit = "256"]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
