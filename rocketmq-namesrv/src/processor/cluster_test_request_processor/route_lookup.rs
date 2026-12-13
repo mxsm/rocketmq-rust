@@ -590,7 +590,7 @@ mod tests {
             assert_eq!(header.topic, CheetahString::from("missing-topic"));
             let response = RemotingCommand::create_response_command_with_code(ResponseCode::Success)
                 .set_body(self.route.encode().map_err(crate::namesrv_error::from_error)?);
-            response_resolution(response)
+            try_into_reply_action(response)
         }
     }
 
@@ -599,7 +599,7 @@ mod tests {
 
     impl RequestProcessor for MissingRouteProcessor {
         async fn process(&mut self, _request: &mut RemotingRequest) -> NameServerResult<ResponseAction> {
-            response_resolution(RemotingCommand::create_response_command_with_code(
+            try_into_reply_action(RemotingCommand::create_response_command_with_code(
                 ResponseCode::TopicNotExist,
             ))
         }
@@ -615,13 +615,13 @@ mod tests {
         async fn process(&mut self, _request: &mut RemotingRequest) -> NameServerResult<ResponseAction> {
             self.entered.notify_one();
             self.release.notified().await;
-            response_resolution(RemotingCommand::create_response_command_with_code(
+            try_into_reply_action(RemotingCommand::create_response_command_with_code(
                 ResponseCode::Success,
             ))
         }
     }
 
-    fn response_resolution(response: RemotingCommand) -> NameServerResult<ResponseAction> {
+    fn try_into_reply_action(response: RemotingCommand) -> NameServerResult<ResponseAction> {
         let response = RemotingResponse::from_command(response).map_err(|error| {
             crate::namesrv_error::response_source("namesrv.route_lookup_test.remoting_response", error)
         })?;
