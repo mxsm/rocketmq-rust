@@ -43,17 +43,16 @@ use crate::authorization::context::authentication_context::AuthenticationContext
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use rocketmq_auth::AllowAllAuthenticationStrategy;
-/// use rocketmq_auth::AuthenticationStrategy;
-/// use rocketmq_auth::DefaultAuthenticationContext;
+/// ```no_run
+/// use rocketmq_auth::{
+///     AllowAllAuthenticationStrategy, AuthenticationStrategy, DefaultAuthenticationContext,
+/// };
 ///
-/// // Create the strategy
-/// let strategy = AllowAllAuthenticationStrategy::new();
-///
-/// // All authentication attempts succeed
-/// let context = DefaultAuthenticationContext::new();
-/// assert!(strategy.authenticate(&context).is_ok());
+/// async fn check_example() {
+///     let strategy = AllowAllAuthenticationStrategy::new();
+///     let context = DefaultAuthenticationContext::new();
+///     assert!(strategy.authenticate(&context).await.is_ok());
+/// }
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct AllowAllAuthenticationStrategy;
