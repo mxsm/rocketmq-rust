@@ -241,7 +241,7 @@ async fn find_messages_by_key_from<S: MessageIndexSource>(
     })
 }
 
-fn metadata(message: MessageMetadataRead) -> MessageMetadata {
+pub(crate) fn metadata(message: MessageMetadataRead) -> MessageMetadata {
     MessageMetadata {
         topic: message.topic,
         message_id: message.message_id,

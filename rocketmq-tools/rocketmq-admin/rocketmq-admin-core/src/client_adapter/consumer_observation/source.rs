@@ -82,7 +82,7 @@ impl Source for DefaultMQAdminExt {
     }
 }
 
-fn classify(error: ClientError) -> Failure {
+pub(crate) fn classify(error: ClientError) -> Failure {
     let code = error.broker_response_code().or_else(|| {
         error
             .source_ref::<MQClientException>()

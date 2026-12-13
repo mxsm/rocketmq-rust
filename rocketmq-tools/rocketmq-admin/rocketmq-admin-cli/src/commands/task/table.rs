@@ -19,24 +19,16 @@ use rocketmq_admin_core::read_client_adapter::DoctorStatus;
 use super::report::*;
 
 mod lag;
+mod message;
+pub(in crate::commands) use message::picker;
 mod snapshot;
 mod watch;
 
 pub(super) fn render(report: &Report, why: bool) -> String {
-    let width = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .filter(|width| *width > 0)
-        .or_else(|| Term::stdout().size_checked().map(|(_, columns)| columns))
-        .unwrap_or(180)
-        .clamp(16, 240);
-    let mut table = Table {
-        width: usize::from(width),
-        why,
-        text: String::new(),
-    };
+    let mut table = Table::new(why);
     let context = report.scope.context.as_deref().unwrap_or_default();
     match &report.data {
+        Data::Message(message) => table.message(report, message),
         Data::Find(search) => table.find(search),
         Data::Explain(inspection) => table.explain(report.scope.command.as_deref().unwrap_or_default(), inspection),
         Data::Context(config) => table.context(context, config),
@@ -62,6 +54,21 @@ struct Table {
 }
 
 impl Table {
+    fn new(why: bool) -> Self {
+        let width = std::env::var("COLUMNS")
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|width| *width > 0)
+            .or_else(|| Term::stdout().size_checked().map(|(_, columns)| columns))
+            .unwrap_or(180)
+            .clamp(16, 240);
+        Self {
+            width: usize::from(width),
+            why,
+            text: String::new(),
+        }
+    }
+
     fn line(&mut self, text: impl AsRef<str>) {
         // Only catalog labels and bounded ASCII identifiers reach these rows.
         // Preserve complete words when possible, even for a long hostname.

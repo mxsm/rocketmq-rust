@@ -4208,6 +4208,16 @@ impl MQClientAPIImpl {
         request_header: ViewMessageRequestHeader,
         timeout_millis: u64,
     ) -> ClientResult<StoredMessage> {
+        let body = self.view_message_bytes(addr, request_header, timeout_millis).await?;
+        crate::implementation::decode_stored(&body)
+    }
+
+    pub(crate) async fn view_message_bytes(
+        &self,
+        addr: &CheetahString,
+        request_header: ViewMessageRequestHeader,
+        timeout_millis: u64,
+    ) -> ClientResult<bytes::Bytes> {
         let request = self.create_request_command(RequestCode::ViewMessageById, request_header);
         let outcome = self
             .remoting_client
@@ -4227,7 +4237,7 @@ impl MQClientAPIImpl {
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.get_body() {
-                    crate::implementation::decode_stored(body)
+                    Ok(body.clone())
                 } else {
                     Err(mq_client_err!("view_message response body is empty".to_string()))
                 }

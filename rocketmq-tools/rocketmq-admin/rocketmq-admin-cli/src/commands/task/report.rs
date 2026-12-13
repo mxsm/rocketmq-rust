@@ -29,6 +29,8 @@ pub(crate) enum Operation {
     #[serde(rename = "context.show")]
     ContextShow,
     Doctor,
+    #[serde(rename = "inspect.message")]
+    InspectMessage,
     #[serde(rename = "diagnose.lag")]
     DiagnoseLag,
     #[serde(rename = "snapshot.diff")]
@@ -162,8 +164,10 @@ impl Report {
     }
 
     pub(crate) fn record_lag_error(&mut self, target: &str, stage: &'static str) {
-        if matches!(self.operation, Operation::DiagnoseLag | Operation::WatchLag)
-            && self.failures.len() >= MAX_ADMIN_SOURCE_FAILURES
+        if matches!(
+            self.operation,
+            Operation::DiagnoseLag | Operation::WatchLag | Operation::InspectMessage
+        ) && self.failures.len() >= MAX_ADMIN_SOURCE_FAILURES
         {
             self.failures.truncate(MAX_ADMIN_SOURCE_FAILURES - 1);
             if !self.warnings.contains(&"failure_details_truncated") {
@@ -228,6 +232,7 @@ pub(crate) enum Data {
     Context(ContextReport),
     Doctor(Box<DoctorOutput>),
     Lag(Box<crate::commands::diagnose::LagOutput>),
+    Message(Box<crate::commands::inspect::MessageOutput>),
     Watch(Box<crate::commands::watch::WatchOutput>),
     Empty,
 }

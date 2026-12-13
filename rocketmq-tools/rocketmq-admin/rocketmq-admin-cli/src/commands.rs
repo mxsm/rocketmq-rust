@@ -21,6 +21,8 @@ mod consumer;
 mod context;
 mod controller;
 mod diagnose;
+mod inspect;
+pub use inspect::{InspectArgs, InspectCommands};
 mod snapshot;
 pub use snapshot::SnapshotCommands;
 mod export;
@@ -201,6 +203,10 @@ pub enum Commands {
     /// Verify cluster identity and read access without sending probe messages
     Doctor(ContextArgs),
 
+    /// Inspect stored message metadata without saving payloads or triggering delivery
+    #[command(subcommand)]
+    Inspect(InspectCommands),
+
     /// Diagnose a problem using bounded, read-only observations
     #[command(subcommand)]
     Diagnose(DiagnoseCommands),
@@ -262,6 +268,7 @@ impl CommandExecute for Commands {
             Commands::Topic(value) => value.execute(credentials, client_runtime.clone()).await,
             Commands::Context(_)
             | Commands::Doctor(_)
+            | Commands::Inspect(_)
             | Commands::Diagnose(_)
             | Commands::Snapshot(_)
             | Commands::Watch(_)

@@ -26,6 +26,9 @@ use super::mq_admin_read_ext::MessageMetadataRead;
 use crate::implementation::mq_client_api_impl::MQClientAPIImpl;
 use crate::trace::trace_data_encoder::TraceDataEncoder;
 
+#[path = "message_inspection.rs"]
+mod inspection;
+
 /// What one Broker's index is asked for: the messages of a Topic that carry
 /// a key and were stored within a time window.
 #[derive(Clone, Debug, Eq, PartialEq)]

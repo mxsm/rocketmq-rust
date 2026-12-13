@@ -6,7 +6,7 @@
   "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures"],
   "properties": {
     "schema": { "const": "rocketmq.admin/v1" },
-    "operation": { "enum": ["find", "explain", "context.show", "doctor", "diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] },
+    "operation": { "enum": ["find", "explain", "context.show", "doctor", "inspect.message", "diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] },
     "status": { "type": "string" },
     "scope": {
       "type": "object",
@@ -89,6 +89,19 @@
       "then": { "properties": { "data": { "$ref": "#/$defs/watch" } } }
     },
     {
+      "if": { "properties": { "operation": { "const": "inspect.message" }, "data": { "type": "object" } } },
+      "then": {
+        "properties": {
+          "scope": { "required": ["context", "topic"], "not": { "required": ["command"] } },
+          "data": { "$ref": "#/$defs/message" },
+          "failures": { "maxItems": 16 }
+        },
+        "if": { "properties": { "scope": { "required": ["group"] }, "data": { "properties": { "selected": { "type": "integer" } } } } },
+        "then": { "properties": { "data": { "required": ["progress"] } } },
+        "else": { "properties": { "data": { "not": { "required": ["progress"] } } } }
+      }
+    },
+    {
       "if": { "properties": { "operation": { "const": "find" } } },
       "then": { "properties": { "data": { "$ref": "#/$defs/search" } } }
     },
@@ -159,6 +172,58 @@
           }
         }
       }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sinceSeconds", "candidates", "selected", "lookupTruncated", "trace", "traceRecords", "traceTruncated", "businessResult"],
+      "properties": {
+        "sinceSeconds": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "candidates": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/messageCandidate" } },
+        "selected": { "type": ["integer", "null"], "minimum": 1, "maximum": 32 },
+        "lookupTruncated": { "type": "boolean" },
+        "progress": { "$ref": "#/$defs/messageProgress" },
+        "trace": { "enum": [null, "no_producer_id", "ambiguous_id", "topic_missing", "no_group", "not_found", "consumption_observed", "unknown"] },
+        "traceRecords": { "type": "integer", "minimum": 0, "maximum": 128 },
+        "traceTruncated": { "type": "boolean" },
+        "businessResult": { "const": "unknown" }
+      },
+      "if": { "properties": { "selected": { "type": "null" } } },
+      "then": { "properties": { "trace": { "type": "null" }, "traceRecords": { "const": 0 }, "traceTruncated": { "const": false } } },
+      "else": { "properties": { "candidates": { "minItems": 1 }, "trace": { "type": "string" } } }
+    },
+    "messageCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["number", "label", "broker", "queue", "offset", "storedAt"],
+      "properties": {
+        "number": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "label": { "type": "string", "pattern": "^msg-(0[1-9]|[12][0-9]|3[0-2])$", "maxLength": 6 },
+        "broker": { "$ref": "#/$defs/name" },
+        "queue": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "offset": { "$ref": "#/$defs/decimal", "type": "string" },
+        "storedAt": { "type": "string", "format": "date-time", "pattern": "Z$" }
+      }
+    },
+    "messageProgress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["committedOffset", "commit", "gap", "passed", "subscription"],
+      "properties": {
+        "committedOffset": { "$ref": "#/$defs/decimal" },
+        "commit": { "enum": ["recorded", "uncommitted", "unknown"] },
+        "gap": { "$ref": "#/$defs/decimal" },
+        "passed": { "type": ["boolean", "null"] },
+        "subscription": { "enum": ["listed", "not_listed", "offline", "unknown"] }
+      },
+      "if": { "properties": { "commit": { "const": "recorded" } } },
+      "then": {
+        "properties": { "committedOffset": { "type": "string" }, "passed": { "type": "boolean" } },
+        "if": { "properties": { "passed": { "const": true } } },
+        "then": { "properties": { "gap": { "type": "null" } } },
+        "else": { "properties": { "gap": { "type": "string" } } }
+      },
+      "else": { "properties": { "committedOffset": { "type": "null" }, "gap": { "type": "null" }, "passed": { "type": "null" } } }
     },
     "inspection": {
       "additionalProperties": false,

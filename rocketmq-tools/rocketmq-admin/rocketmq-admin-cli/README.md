@@ -374,9 +374,87 @@ records, scope changes and inconsistent counts. Limits are 61 records, 64 KiB pe
 512 KiB total. Exit 70 means the stream cannot establish a complete trend. The check does
 not authenticate the producer.
 
+## Inspect one stored message
+
+Use a named context and one business topic. This read-only command never saves a payload,
+changes an offset or asks a consumer to process a message.
+
+```bash
+rocketmq-admin-cli inspect message --context east-test --topic OrderCreated --key ORDER_DEMO --group order-service --since 30m
+rocketmq-admin-cli inspect message --context east-test --topic OrderCreated --unique-id PRODUCER_ID --group order-service --output json
+rocketmq-admin-cli inspect message --context east-test --topic OrderCreated --physical-id 7F00000100002A9F000000000000002A --why
+```
+
+Choose exactly one selector. Replace the examples with your own values. Shell history and the
+process list can retain command arguments.
+
+| Selector | Verified evidence |
+| --- | --- |
+| `--key` | One exact space-delimited KEYS token using index K, even for a hexadecimal key |
+| `--unique-id` | Exact producer UNIQ_KEY using index U |
+| `--physical-id` | Offset ID whose encoded address is a pinned, routed ID-zero master. The example encodes 127.0.0.1 port 10911. The stored topic and physical ID must match. |
+
+`--since` defaults to 30m. Use whole seconds, minutes or hours from 1s through 24h. The
+window ends at the start of lookup. Index times are rounded to seconds, so the client
+widens the lower bound by 999 ms and checks the exact stored timestamp on every returned
+record. Discovery verifies the cluster, topic and pinned masters. Every candidate's stored
+IP and port must match the responding pinned master. A DNS alias or NAT mapping that
+prevents this check leaves that source unverified. The CLI never follows a returned address.
+Coverage counts the business lookup sources. Each read has a two-second limit. The 60-second deadline includes
+session startup and user input.
+
+### Choose from the current list
+
+The [candidate list](schema/examples/inspect-message-list.json) is sorted by UTC storage time,
+newest first. Only table mode with terminal input and output prompts for a number.
+
+```text
+1  msg-01  2026-12-12T10:24:58.000Z  broker-a / Q04  offset 11963
+2  msg-02  2026-12-12T10:21:17.000Z  broker-b / Q04  offset 3201
+Select a message [1-2] >
+```
+
+Enter one number and press Enter. EOF or Ctrl+C cancels. With multiple matches, JSON and
+redirected runs return the list without reading input or querying progress and traces.
+A single result is selected automatically only with complete, untruncated lookup coverage.
+For scripts, repeat the query with a known exact identifier. Numbers and labels are local to
+one list. The linked JSON examples below each show a separate single-match lookup.
+
+| Pick | Queue evidence | What it means |
+| --- | --- | --- |
+| [1 on broker-a](schema/examples/inspect-message-a.json) | 11,963 minus 11,800 leaves 163 offsets | The commit has not reached the record. Processing may be in flight. |
+| [2 on broker-b](schema/examples/inspect-message-b.json) | 3,240 is beyond 3,201 | Progress passed the record. Confirm the business result in the application. |
+
+A commit equal to the offset has gap zero and `passed=false`. A later commit has `gap=null`.
+An uncommitted queue stays unknown. Without `--group`, the CLI skips the commit and
+subscription reads. A subscription is a current observation on the selected broker.
+An offline group can still have a commit.
+
+Trace lookup uses the selected producer ID on `RMQ_SYS_TRACE_TOPIC`. An observed consumption
+event must match the ID, group and time. A publication with that ID but a different topic
+or physical offset ID makes attribution ambiguous, even across brokers. A failed trace
+page stops further trace reads because its record count is unknown. Expiry, disabled
+tracing and sampling gaps can leave no usable evidence. A missing trace topic and an
+offline consumer can accompany a complete storage result. Business success stays unknown.
+
+The protocol may transfer message bytes. The CLI skips application body decoding and
+decompression. It masks identifiers and omits addresses, keys and arbitrary properties.
+The CLI marks a page reaching 32 index entries, a list reaching 32 matches or a trace
+reaching 128 records as truncated. The store caps index entries before deduplicating
+physical offsets. Repeated keys and collisions between ordinary keys, producer IDs and tags
+can fill this budget even when only one frame comes back. For business and trace reads the
+CLI counts possible hits using the store's normalized 32-bit Java hash. It still requires
+an exact match to include a candidate or trace. Even a page with no exact matches can
+be truncated.
+
+The 16 MiB transport limit includes the entire response frame and its header. A larger
+frame can be dropped before inspection, leaving a source timeout with `lookupTruncated=false`.
+The client also limits trace pages to 1 MiB and skips compressed trace data. Check status,
+source coverage and failures alongside `lookupTruncated` and `traceTruncated` to assess completeness.
+
 ## Task reports for terminals and scripts
 
-`find`, `explain`, `context show`, `doctor`, `diagnose lag`, `snapshot diff`, `snapshot replay` and `watch lag` accept `--output table` (default), `--output json`
+`find`, `explain`, `context show`, `doctor`, `diagnose lag`, `snapshot diff`, `snapshot replay`, `watch lag` and `inspect message` accept `--output table` (default), `--output json`
 and `--why`. These options are scoped to each task. Existing domain commands and `show` keep their
 own output and exit behavior.
 
@@ -401,7 +479,7 @@ A broken output pipe returns 70 without retry. Treat missing or incomplete JSON 
 | `local` / `complete` | 0 | Local inspection or all required reads verified |
 | `snapshot_only` | 0 | Snapshots are known but comparison is unsafe |
 | `invalid` | 64 | Invalid task input, context, required credentials or configuration |
-| `not_found` | 66 | NameServer explicitly reported the requested topic missing |
+| `not_found` | 66 | The topic is explicitly absent or all queried indexes returned QueryNotFound |
 | `partial` / `failed` | 70 | Incomplete evidence, identity mismatch, setup or teardown failure |
 | `timeout` | 75 | The check or sampling deadline expired without sufficient replies |
 | `denied` | 77 | A required read was denied, even if another succeeded |

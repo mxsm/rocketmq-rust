@@ -128,6 +128,9 @@ use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+#[path = "read/inspect.rs"]
+pub mod inspect;
+
 #[path = "read/doctor.rs"]
 mod doctor;
 pub use crate::consumer_observation::sample::{SnapshotField, SnapshotMapping};

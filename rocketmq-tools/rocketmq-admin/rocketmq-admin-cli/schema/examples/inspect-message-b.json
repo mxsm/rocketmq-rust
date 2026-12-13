@@ -1,0 +1,44 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "inspect.message",
+  "status": "complete",
+  "scope": {
+    "context": "east-test",
+    "group": "order-service",
+    "topic": "OrderCreated"
+  },
+  "coverage": {
+    "expectedSources": 2,
+    "observedSources": 2,
+    "truncated": false
+  },
+  "data": {
+    "sinceSeconds": 1800,
+    "candidates": [
+      {
+        "number": 1,
+        "label": "msg-01",
+        "broker": "broker-b",
+        "queue": 4,
+        "offset": "3201",
+        "storedAt": "2026-12-12T10:21:17.000Z"
+      }
+    ],
+    "selected": 1,
+    "lookupTruncated": false,
+    "progress": {
+      "committedOffset": "3240",
+      "commit": "recorded",
+      "gap": null,
+      "passed": true,
+      "subscription": "listed"
+    },
+    "trace": "not_found",
+    "traceRecords": 0,
+    "traceTruncated": false,
+    "businessResult": "unknown"
+  },
+  "warnings": [],
+  "failures": [],
+  "exitCode": 0
+}
