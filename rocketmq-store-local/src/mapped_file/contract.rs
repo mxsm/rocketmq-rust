@@ -518,8 +518,8 @@ pub trait MappedFile {
     /// least one already-dead observation is removed.
     ///
     /// # Arguments
-    /// * `force` - A boolean indicating whether the cleanup should be forced regardless of
-    ///   conditions.
+    /// * `force` - If `true`, reset the access count only when cleanup removes at
+    ///   least one expired observation. Live generations remain mapped.
     fn clean_swaped_map(&self, force: bool);
 
     /// Retrieves the timestamp of the most recent swap operation.
