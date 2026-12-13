@@ -144,31 +144,29 @@ impl EndpointCompletionTestHook {
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```rust,no_run
 /// use std::sync::Arc;
 ///
-/// use crate::clients::TransportClient;
-/// use crate::runtime::config::client_config::TransportClientConfig;
+/// use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+/// use rocketmq_runtime::ChildServiceContext;
+/// use rocketmq_transport::api::{
+///     DefaultRequestProcessor, OutboundRequestResult, TransportClient, TransportClientConfig,
+///     TransportError,
+/// };
 ///
-/// # async fn example() -> Result<(), rocketmq_error::SharedError> {
-/// let config = Arc::new(TransportClientConfig::default());
-/// let processor = Default::default();
-/// let client = TransportClient::builder(config, processor, service_context).build()?;
+/// fn build_client(service: ChildServiceContext) -> Result<TransportClient, rocketmq_error::SharedError> {
+///     let config = Arc::new(TransportClientConfig::default());
+///     TransportClient::builder(config, DefaultRequestProcessor, service).build()
+/// }
 ///
-/// // Update nameserver list
-/// client
-///     .update_name_server_address_list(vec!["127.0.0.1:9876".into()])
-///     .await;
-///
-/// // Send request
-/// let response = client
-///     .invoke_request(
-///         None, // use default nameserver
-///         request, 3000, // 3s timeout
-///     )
-///     .await?;
-/// # Ok(())
-/// # }
+/// // The caller owns the client's startup and shutdown.
+/// async fn send(
+///     client: &TransportClient,
+///     request: RemotingCommand,
+/// ) -> Result<OutboundRequestResult, TransportError> {
+///     client.update_name_server_address_list(vec!["127.0.0.1:9876".into()]).await;
+///     client.invoke_request(None, request, 3000).await
+/// }
 /// ```
 pub struct TransportClient<PR = DefaultRequestProcessor> {
     /// Client configuration (timeouts, buffer sizes, etc.)
