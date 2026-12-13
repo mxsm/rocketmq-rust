@@ -27,7 +27,10 @@ use crate::commands::task::{Data, Failure, Operation, Report, Status};
 
 const MAX_ROWS: usize = 3;
 
-fn decimal<T: Display, S: Serializer>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error> {
+pub(in crate::commands) fn decimal<T: Display, S: Serializer>(
+    value: &Option<T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     match value {
         Some(n) => serializer.collect_str(n),
         None => serializer.serialize_none(),
@@ -291,7 +294,7 @@ impl LagTask {
     }
 }
 
-fn record_round(report: &mut Report, sample: &QueueSample) {
+pub(in crate::commands) fn record_round(report: &mut Report, sample: &QueueSample) {
     use SampleFailureKind as Kind;
     report.coverage.truncated |= sample.truncated;
     let mut warn = |code| {

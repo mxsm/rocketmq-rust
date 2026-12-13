@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod lag;
 #[path = "context/loopback.rs"]
 mod loopback;
+#[path = "context/watch.rs"]
+mod watch;
 
 const REFERENCES: &str = r#"
 [contexts.east-test.credentials]

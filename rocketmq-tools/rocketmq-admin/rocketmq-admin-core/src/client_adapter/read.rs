@@ -542,6 +542,45 @@ impl ReadAdminSession {
         request: &crate::core::consumer_observation::QueueSampleRequest,
         cancelled: impl std::future::Future<Output = ()>,
     ) -> AdminResult<crate::core::consumer_observation::QueueSample> {
+        self.check_queue_targets(pins, request)?;
+        Ok(
+            crate::consumer_observation::sample::run(&self.inner, pins, request, self.clock.now_millis(), cancelled)
+                .await,
+        )
+    }
+
+    /// Reads one watch slot on this session. Checks cancellation before
+    /// each RPC and lets the one admitted RPC drain until its own cutoff,
+    /// the eight-second sample limit, or the watch deadline, whichever is first.
+    /// The caller owns scheduling, the stop signal and session shutdown.
+    ///
+    /// # Errors
+    /// Rejects a closed session, VIP rewriting or mismatched cluster or
+    /// NameServer pins. Remote failures stay in the returned evidence.
+    pub async fn watch_queues_until(
+        &mut self,
+        pins: &DoctorRequest,
+        request: &crate::core::consumer_observation::QueueSampleRequest,
+        deadline: std::time::Instant,
+        cancelled: impl std::future::Future<Output = ()>,
+    ) -> AdminResult<crate::core::consumer_observation::QueueSample> {
+        self.check_queue_targets(pins, request)?;
+        Ok(crate::consumer_observation::sample::watch(
+            &self.inner,
+            pins,
+            request,
+            self.clock.now_millis(),
+            deadline,
+            cancelled,
+        )
+        .await)
+    }
+
+    fn check_queue_targets(
+        &self,
+        pins: &DoctorRequest,
+        request: &crate::core::consumer_observation::QueueSampleRequest,
+    ) -> AdminResult<()> {
         self.ensure_open()?;
         if self.inner.client_config().is_vip_channel_enabled()
             || pins.cluster() != request.cluster()
@@ -553,10 +592,7 @@ impl ReadAdminSession {
                 "session does not match the exact read targets",
             ));
         }
-        Ok(
-            crate::consumer_observation::sample::run(&self.inner, pins, request, self.clock.now_millis(), cancelled)
-                .await,
-        )
+        Ok(())
     }
 
     /// Reads one message through the compile-time read-only client and returns

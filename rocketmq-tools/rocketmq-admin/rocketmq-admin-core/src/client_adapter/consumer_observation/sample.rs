@@ -37,7 +37,7 @@ use crate::core::consumer_observation::{SampleFailureKind as Failure, SampleStag
 use crate::core::query::MAX_ADMIN_SOURCE_FAILURES;
 use crate::read_client_adapter::DoctorRequest;
 
-const DEADLINE: Duration = Duration::from_secs(8);
+const DEADLINE: Duration = QUEUE_SAMPLE_BUDGET;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) async fn run(
@@ -53,6 +53,27 @@ pub(crate) async fn run(
     collector.finish()
 }
 
+pub(crate) async fn watch(
+    source: &impl Source,
+    pins: &DoctorRequest,
+    request: &QueueSampleRequest,
+    observed_at_millis: u64,
+    deadline: std::time::Instant,
+    cancelled: impl Future<Output = ()>,
+) -> QueueSample {
+    let mut cancelled = std::pin::pin!(cancelled);
+    let mut collector = Collector::new(request, observed_at_millis, cancelled.as_mut(), Instant::now);
+    collector.deadline = collector.deadline.min(deadline.into());
+    collector.policy = ReadPolicy::Watch;
+    collector.collect(source, pins, request).await;
+    collector.finish()
+}
+
+enum ReadPolicy {
+    Immediate,
+    Watch,
+}
+
 enum VerifyZero {
     Commit,
     Maximum,
@@ -64,6 +85,7 @@ struct Collector<'a, F, Now> {
     sample: QueueSample,
     cancelled: Pin<&'a mut F>,
     deadline: Instant,
+    policy: ReadPolicy,
     stopped: bool,
 }
 
@@ -91,6 +113,7 @@ impl<'a, F: Future<Output = ()>, Now: Fn() -> Instant> Collector<'a, F, Now> {
             pending: Vec::new(),
             cancelled,
             deadline: started + DEADLINE,
+            policy: ReadPolicy::Immediate,
             stopped: false,
         }
     }
@@ -103,31 +126,46 @@ impl<'a, F: Future<Output = ()>, Now: Fn() -> Instant> Collector<'a, F, Now> {
         }
         let cutoff = self.deadline.min(now + TIMEOUT);
         let counts = self.sample.reads.entry(stage).or_default();
-        tokio::select! {
-            biased;
-            _ = &mut self.cancelled => {
-                self.stopped = true;
-                self.sample.state = SampleState::Cancelled;
-                Err(Failure::Cancelled)
+        let dispatch = async {
+            counts.attempted += 1;
+            timeout_at(cutoff, request).await
+        };
+        let result = match self.policy {
+            ReadPolicy::Immediate => tokio::select! {
+                biased;
+                _ = &mut self.cancelled => None,
+                response = dispatch => Some(response),
             },
-            result = async {
-                counts.attempted += 1;
-                timeout_at(cutoff, request).await
-            } => {
-                // A synchronous decode can finish in one poll after timeout_at's
-                // deadline. Discard late replies before crediting their RPCs.
-                let finished = (self.now)();
-                match result {
-                    Ok(response) if finished < cutoff => {
-                        let output = response?;
-                        counts.succeeded += 1;
-                        Ok(output)
-                    }
-                    _ => {
-                        self.stopped = finished >= self.deadline;
-                        Err(Failure::Timeout)
-                    }
+            ReadPolicy::Watch => {
+                // The watch checks cancellation before each dispatch. Once
+                // admitted, this single read owns its original bounded cutoff.
+                let stopped =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(self.cancelled.as_mut().poll(cx).is_ready()))
+                        .await;
+                if stopped {
+                    None
+                } else {
+                    Some(dispatch.await)
                 }
+            }
+        };
+        let Some(result) = result else {
+            self.stopped = true;
+            self.sample.state = SampleState::Cancelled;
+            return Err(Failure::Cancelled);
+        };
+        // A synchronous decode can finish in one poll after timeout_at's
+        // deadline. Discard late replies before crediting their RPCs.
+        let finished = (self.now)();
+        match result {
+            Ok(response) if finished < cutoff => {
+                let output = response?;
+                counts.succeeded += 1;
+                Ok(output)
+            }
+            _ => {
+                self.stopped = finished >= self.deadline;
+                Err(Failure::Timeout)
             }
         }
     }
@@ -135,6 +173,12 @@ impl<'a, F: Future<Output = ()>, Now: Fn() -> Instant> Collector<'a, F, Now> {
     fn failure(&mut self, stage: Stage, broker: Option<&str>, queue_id: Option<i32>, kind: Failure) {
         self.sample.truncated |= kind == Failure::RowLimit;
         self.sample.failure_count += 1;
+        if matches!(self.policy, ReadPolicy::Watch)
+            && (matches!(kind, Failure::Denied | Failure::Mismatch)
+                || self.sample.failure_count > MAX_ADMIN_SOURCE_FAILURES)
+        {
+            self.stopped = true;
+        }
         if self.sample.failures.len() < MAX_ADMIN_SOURCE_FAILURES {
             self.sample.failures.push(SampleFailure {
                 stage,

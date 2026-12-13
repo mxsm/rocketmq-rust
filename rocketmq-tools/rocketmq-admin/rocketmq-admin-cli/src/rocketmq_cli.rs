@@ -102,7 +102,11 @@ impl RocketMQCli {
             Ok(Dispatch::File(file)) => file.await,
             Ok(Dispatch::Task(task)) => {
                 let options = task.options;
-                return task.embedded(client_runtime).await.finish(options, self.verbosity());
+                return task
+                    .embedded(client_runtime.clone())
+                    .await
+                    .finish_embedded(&client_runtime, options, self.verbosity())
+                    .await;
             }
             Ok(Dispatch::Remote(commands)) => execute_remote(commands, client_runtime).await,
         };
@@ -349,6 +353,23 @@ mod tests {
         let runtime = crate::commands::test_client_runtime();
         for (args, code) in [
             (&["cli", "find", "lag", "--output=json"][..], 0),
+            (
+                &[
+                    "cli",
+                    "watch",
+                    "lag",
+                    "--context",
+                    "east-test",
+                    "--context-file",
+                    "relative",
+                    "--group",
+                    "billing",
+                    "--topic",
+                    "Orders",
+                    "--output=ndjson",
+                ],
+                64,
+            ),
             (&["cli", "explain", "topic", "unknown", "--output=json"], 64),
             (
                 &[

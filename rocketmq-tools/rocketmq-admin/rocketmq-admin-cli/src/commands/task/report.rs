@@ -31,6 +31,8 @@ pub(crate) enum Operation {
     Doctor,
     #[serde(rename = "diagnose.lag")]
     DiagnoseLag,
+    #[serde(rename = "watch.lag")]
+    WatchLag,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -87,7 +89,7 @@ pub(crate) struct Scope {
     pub topic: Option<String>,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Coverage {
     pub expected_sources: Option<usize>,
@@ -95,7 +97,7 @@ pub(crate) struct Coverage {
     pub truncated: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub(crate) struct Failure {
     pub target: String,
     pub stage: &'static str,
@@ -109,7 +111,7 @@ pub(crate) struct Failure {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Report {
     schema: &'static str,
-    operation: Operation,
+    pub(super) operation: Operation,
     pub status: Status,
     pub scope: Scope,
     pub coverage: Coverage,
@@ -154,7 +156,9 @@ impl Report {
     }
 
     pub fn shutdown_failed(&mut self) {
-        if matches!(self.operation, Operation::DiagnoseLag) && self.failures.len() >= MAX_ADMIN_SOURCE_FAILURES {
+        if matches!(self.operation, Operation::DiagnoseLag | Operation::WatchLag)
+            && self.failures.len() >= MAX_ADMIN_SOURCE_FAILURES
+        {
             self.failures.truncate(MAX_ADMIN_SOURCE_FAILURES - 1);
             if !self.warnings.contains(&"failure_details_truncated") {
                 self.warnings.push("failure_details_truncated");
@@ -168,16 +172,37 @@ impl Report {
     }
 
     pub(super) fn json(&self) -> rocketmq_error::Result<Vec<u8>> {
+        self.serialize_document(None)
+    }
+
+    pub(super) fn summary_json(&self) -> rocketmq_error::Result<Vec<u8>> {
+        let round = match &self.data {
+            Data::Watch(output) => output.recorded_rounds,
+            _ => 0,
+        };
+        self.serialize_document(Some(round))
+    }
+
+    fn serialize_document(&self, round: Option<usize>) -> rocketmq_error::Result<Vec<u8>> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Document<'a> {
             #[serde(flatten)]
             report: &'a Report,
             exit_code: i32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            event: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            seq: Option<usize>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            round: Option<usize>,
         }
         let mut bytes = serde_json::to_vec(&Document {
             report: self,
             exit_code: self.status.exit(),
+            event: round.map(|_| "summary"),
+            seq: round.map(|n| n + 1),
+            round,
         })
         .map_err(|error| crate::errors::serialization_failed_by("json", error))?;
         bytes.push(b'\n');
@@ -193,6 +218,7 @@ pub(crate) enum Data {
     Context(ContextReport),
     Doctor(Box<DoctorOutput>),
     Lag(Box<crate::commands::diagnose::LagOutput>),
+    Watch(Box<crate::commands::watch::WatchOutput>),
     Empty,
 }
 

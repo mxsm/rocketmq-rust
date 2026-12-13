@@ -122,12 +122,21 @@ enum Case {
 async fn serve(
     listener: &TcpListener,
     requests: &mut Vec<i32>,
+    reply: impl FnMut(&RemotingCommand, usize) -> Option<(i32, Value)>,
+) {
+    serve_with_limit(listener, requests, 6, reply).await
+}
+
+pub(super) async fn serve_with_limit(
+    listener: &TcpListener,
+    requests: &mut Vec<i32>,
+    limit: usize,
     mut reply: impl FnMut(&RemotingCommand, usize) -> Option<(i32, Value)>,
 ) {
     // SDK startup may establish an idle channel before the RPC channel.
     let responder = &RefCell::new(|request: &RemotingCommand| {
         requests.push(request.code());
-        assert!(requests.len() <= 6);
+        assert!(requests.len() <= limit);
         assert!(request.ext_fields().is_some_and(|h| h.contains_key("Signature")));
         reply(request, requests.len())
     });

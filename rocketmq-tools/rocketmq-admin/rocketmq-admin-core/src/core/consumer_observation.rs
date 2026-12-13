@@ -27,9 +27,13 @@ mod queue_lag;
 #[cfg(test)]
 mod queue_lag_tests;
 mod queue_sample;
+mod watch;
+#[cfg(test)]
+mod watch_tests;
 
 pub use queue_lag::*;
 pub use queue_sample::*;
+pub use watch::*;
 
 pub const MAX_CONSUMER_OBSERVATION_TARGETS: usize = 64;
 pub const MAX_CONSUMER_PROGRESS_ROWS: usize = 10_000;

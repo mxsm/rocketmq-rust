@@ -33,7 +33,9 @@ mod release_checkpoint;
 mod stats;
 pub(crate) mod task;
 pub use task::TaskOutput;
+pub use watch::{WatchCommands, WatchLagArgs};
 mod topic;
+mod watch;
 
 pub(crate) use catalog::option_names;
 use clap::Parser;
@@ -201,6 +203,10 @@ pub enum Commands {
     #[command(subcommand)]
     Diagnose(DiagnoseCommands),
 
+    /// Watch a read-only observation over a fixed number of rounds
+    #[command(subcommand)]
+    Watch(WatchCommands),
+
     /// Search local help by command, alias or task in English or Chinese
     Find {
         #[arg(required = true, num_args = 1.., value_name = "TASK")]
@@ -251,15 +257,16 @@ impl CommandExecute for Commands {
             Commands::Context(_)
             | Commands::Doctor(_)
             | Commands::Diagnose(_)
+            | Commands::Watch(_)
             | Commands::Find { .. }
             | Commands::Explain { .. } => {
                 let task = self
                     .task()
                     .ok_or_else(|| crate::errors::configuration_missing("admin task"))?;
                 let options = task.options;
-                let result = task.embedded(client_runtime).await;
-                result.write(options)?;
-                result.status.error().map_or(Ok(()), Err)
+                let result = task.embedded(client_runtime.clone()).await;
+                let status = result.write_embedded(&client_runtime, options).await?;
+                status.error().map_or(Ok(()), Err)
             }
             Commands::Show(value) => value.execute(credentials, client_runtime.clone()).await,
         }
