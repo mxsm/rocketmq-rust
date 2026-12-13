@@ -166,19 +166,21 @@ pub fn string_to_properties(input: &str) -> Option<HashMap<CheetahString, Cheeta
             continue;
         }
 
-        let separator_index = match (line.find('='), line.find(':')) {
-            (Some(equals), Some(colon)) => Some(equals.min(colon)),
-            (Some(equals), None) => Some(equals),
-            (None, Some(colon)) => Some(colon),
-            (None, None) => None,
-        };
-
-        let (key, value) = match separator_index {
-            Some(separator_index) => {
-                let (key, value) = line.split_at(separator_index);
-                (key.trim(), value[1..].trim())
+        // Preserve raw backslashes and only split on unescaped key whitespace.
+        let mut escaped = false;
+        let separator = line.find(|ch| {
+            let split = matches!(ch, '=' | ':') || (!escaped && matches!(ch, ' ' | '\t' | '\x0c'));
+            escaped = ch == '\\' && !escaped;
+            split
+        });
+        let (key, value) = match separator {
+            Some(index) => {
+                let (key, rest) = line.split_at(index);
+                // Java properties allow an optional '=' or ':' after a whitespace separator.
+                let rest = rest.trim_start_matches([' ', '\t', '\x0c']);
+                (key.trim(), rest.strip_prefix(['=', ':']).unwrap_or(rest).trim())
             }
-            None => (line.trim(), ""),
+            None => (line, ""),
         };
         let key = CheetahString::from(key);
         let value = CheetahString::from(value);
@@ -306,6 +308,21 @@ mod tests {
         expected.insert(CheetahString::from("key3"), CheetahString::from("value3"));
 
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_string_to_properties_accepts_whitespace_separators() {
+        let input = "listenPort 10919\nbindAddress\t2001:db8::1\nmessage\x0c  a=b c\n\
+                     key \t: =value\nhost = ::1\nraw\\ key=value\npath\\\\ tail";
+        let result = string_to_properties(input).unwrap();
+
+        assert_eq!(result["listenPort"], "10919");
+        assert_eq!(result["bindAddress"], "2001:db8::1");
+        assert_eq!(result["message"], "a=b c");
+        assert_eq!(result["key"], "=value");
+        assert_eq!(result["host"], "::1");
+        assert_eq!(result[r"raw\ key"], "value");
+        assert_eq!(result[r"path\\"], "tail");
     }
 
     #[test]
