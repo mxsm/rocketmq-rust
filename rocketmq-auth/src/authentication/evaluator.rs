@@ -91,21 +91,21 @@ where
     /// * `Ok(())` - Authentication succeeded
     /// * `Err(AuthServiceError)` - Authentication failed with a specific error
     ///
-/// # Example
-///
-/// ```rust,no_run
-/// use rocketmq_auth::{
-///     AuthenticationEvaluator, AuthenticationStrategy, AuthServiceResult, DefaultAuthenticationContext,
-/// };
-///
-/// async fn check<S: AuthenticationStrategy>(
-///     evaluator: &AuthenticationEvaluator<S>,
-///     context: &DefaultAuthenticationContext,
-/// ) -> AuthServiceResult<()> {
-///     evaluator.evaluate(context).await?;
-///     Ok(())
-/// }
-/// ```
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// use rocketmq_auth::{
+    ///     AuthenticationEvaluator, AuthenticationStrategy, AuthServiceResult, DefaultAuthenticationContext,
+    /// };
+    ///
+    /// async fn check<S: AuthenticationStrategy>(
+    ///     evaluator: &AuthenticationEvaluator<S>,
+    ///     context: &DefaultAuthenticationContext,
+    /// ) -> AuthServiceResult<()> {
+    ///     evaluator.evaluate(context).await?;
+    ///     Ok(())
+    /// }
+    /// ```
     pub async fn evaluate(&self, context: &dyn AuthenticationContext) -> AuthServiceResult<()> {
         self.authentication_strategy.authenticate(context).await
     }
