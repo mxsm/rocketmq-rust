@@ -1982,18 +1982,17 @@ impl RouteInfoManager {
 // ============================================================================
 
 impl RouteInfoManager {
-    /// Scan for inactive brokers and remove them
+    /// Finds expiry candidates and requests broker unregistration.
     ///
-    /// This should be called periodically (e.g., every 5 seconds)
+    /// `Off` and `Shadow` use a full table scan for expiry decisions.
+    /// `Shadow` also compares the index results. `Active` uses the expiry
+    /// index and merges a full scan when the safety scan is due.
     ///
-    /// # Implementation Notes
+    /// Returns the number of candidates before generation checks and
+    /// asynchronous cleanup. A stale generation can be skipped.
     ///
-    /// 1. Iterate through broker_live_table to find expired brokers
-    /// 2. Close the channel for expired brokers (logged for tracking)
-    /// 3. Call onChannelDestroy to trigger async batch unregistration
-    ///
-    /// The batch unregistration service processes expired broker requests together and coalesces
-    /// route cleanup and snapshot publication.
+    /// The batch unregistration service processes expired broker requests
+    /// together and coalesces route cleanup and snapshot publication.
     pub fn scan_not_active_broker(&self) -> usize {
         let scan_started = std::time::Instant::now();
         debug!("start scanNotActiveBroker");
