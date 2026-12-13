@@ -132,9 +132,10 @@ where
 
     /// Evaluate a list of authorization contexts
     ///
-    /// This is the main authorization entry point. It iterates through each context
-    /// and delegates evaluation to the configured strategy. If any context fails
-    /// authorization, the evaluation stops and returns the error.
+    /// This is the main authorization entry point. It evaluates the contexts in order
+    /// using the configured strategy and returns `Ok(AuthorizationDecision::Allow)`
+    /// for an empty slice or when every context is allowed. The first denial stops
+    /// evaluation and returns `Ok(AuthorizationDecision::Deny(reason))`.
     ///
     /// # Arguments
     ///
@@ -142,14 +143,14 @@ where
     ///
     /// # Returns
     ///
-    /// * `Ok(AuthorizationDecision)` - The aggregate allow/deny decision
-    /// * `Err(AuthServiceError)` - Evaluation failed before reaching a decision
+    /// * `Ok(AuthorizationDecision)` - `Allow`, or the first `Deny(reason)`
+    /// * `Err(AuthServiceError)` - The strategy returned an error
     ///
     /// # Behavior
     ///
     /// - Empty slice: Returns `Allow` immediately
     /// - Non-empty: Evaluates each context sequentially
-    /// - Early termination: Stops at first authorization failure
+    /// - Early termination: Evaluation stops at the first denial or strategy error
     ///
     /// # Examples
     ///
@@ -168,12 +169,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns `AuthServiceError` if:
-    /// - Subject does not have permission for the requested action
-    /// - Policy evaluation fails
-    /// - Resource or subject not found
-    /// - Source IP not allowed
-    /// - Decision is DENY
+    /// Propagates the first `AuthServiceError` returned by the strategy.
     pub async fn evaluate(&self, contexts: &[DefaultAuthorizationContext]) -> AuthServiceResult<AuthorizationDecision> {
         // Early return on empty input
         if contexts.is_empty() {
