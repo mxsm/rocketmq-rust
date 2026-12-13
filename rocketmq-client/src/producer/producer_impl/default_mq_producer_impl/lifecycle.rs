@@ -95,6 +95,10 @@ impl DefaultMQProducerImpl {
         );
         let topic_publish_info_table = Arc::new(DashMap::new());
         let (state_changes, _) = watch::channel(ProducerState::Created);
+        let producer_task_shutdown = CancellationToken::new();
+        let producer_tasks = service_context
+            .task_group()
+            .counted_task_set(producer_task_shutdown.clone());
         let runtime = ProducerRuntimeSnapshot::new(client_config.clone(), producer_config);
         let mut mq_fault_strategy = MQFaultStrategy::new(service_context.component("fault-detector"), &client_config);
         mq_fault_strategy.set_latency_max(runtime.producer_config.latency_max().to_vec());
@@ -134,8 +138,8 @@ impl DefaultMQProducerImpl {
             default_mqproducer_impl_inner: OnceLock::new(),
             transaction_runtime: ParkingLotRwLock::new(TransactionRuntime::default()),
             producer_task_tracker: TaskTracker::new(),
-            producer_task_shutdown: CancellationToken::new(),
-            task_admission: ParkingLotMutex::new(()),
+            producer_task_shutdown,
+            producer_tasks,
             oneway_egress: OnceLock::new(),
             compressor_missing_logged: AtomicBool::new(false),
         }
@@ -256,24 +260,32 @@ impl DefaultMQProducerImpl {
         Ok(MQProducerInnerImpl::new(Arc::downgrade(&self.self_reference()?)))
     }
 
-    pub(super) fn spawn_tracked_task<F>(&self, thread_name: &'static str, task: F) -> std::io::Result<()>
+    /// Runs `task` as a producer task that shutdown waits for and, past its deadline, stops.
+    ///
+    /// # Errors
+    ///
+    /// Returns a broken-pipe error unless the producer is running and its task set still admits
+    /// tasks, and another error when the owning task group rejects the task.
+    pub(super) fn spawn_tracked_task<F>(&self, task: F) -> std::io::Result<()>
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let _admission = self.task_admission.lock();
         if self.load_state(Ordering::Acquire) != ProducerState::Running {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "producer is not accepting background work",
             ));
         }
-        spawn_producer_task(
-            &self.service_context,
-            thread_name,
-            &self.producer_task_tracker,
-            &self.producer_task_shutdown,
-            task,
-        )
+        // Shutdown publishes Stopping and closes the set before it reads the set's count, so a
+        // task that passed the state check above is either counted and awaited or rejected here.
+        self.producer_tasks.spawn(task).map_err(|error| {
+            let kind = if error.kind() == RuntimeErrorKind::Closed {
+                std::io::ErrorKind::BrokenPipe
+            } else {
+                std::io::ErrorKind::Other
+            };
+            std::io::Error::new(kind, error)
+        })
     }
 
     pub(super) fn initialize_oneway_egress(&self, runtime: &ProducerRuntimeSnapshot) -> crate::ClientResult<()> {
@@ -739,7 +751,7 @@ impl MQProducerInner for DefaultMQProducerImpl {
                 tracing::error!("endTransactionOneway exception: {:?}", e);
             }
         };
-        if let Err(error) = self.spawn_tracked_task("rocketmq-client-producer-transaction-check", task) {
+        if let Err(error) = self.spawn_tracked_task(task) {
             warn!(
                 "Failed to spawn transaction check task for producer group {}: {}",
                 group_for_spawn_error, error
@@ -901,11 +913,21 @@ impl DefaultMQProducerImpl {
         Box::pin(self.shutdown_with_factory(true)).await
     }
 
+    /// Closes the producer tasks and the egress, then waits for both.
+    ///
+    /// Work still running after [`PRODUCER_TASK_SHUTDOWN_TIMEOUT`] is cancelled through
+    /// `producer_task_shutdown` and given [`PRODUCER_TASK_FORCE_SHUTDOWN_TIMEOUT`] to stop.
     pub(super) async fn shutdown_producer_tasks(&self) {
-        if tokio::time::timeout(PRODUCER_TASK_SHUTDOWN_TIMEOUT, self.producer_task_tracker.wait())
+        self.producer_tasks.close();
+        self.producer_task_tracker.close();
+        let deadline = ShutdownDeadline::after(PRODUCER_TASK_SHUTDOWN_TIMEOUT);
+        let egress_stopped = tokio::time::timeout_at(deadline.instant().into(), self.producer_task_tracker.wait())
             .await
-            .is_ok()
-        {
+            .is_ok();
+        // Past the deadline the set cancels `producer_task_shutdown` itself and waits up to a
+        // second for its tasks to be dropped.
+        let tasks_stopped = self.producer_tasks.drain_until(deadline).await;
+        if egress_stopped && tasks_stopped {
             return;
         }
 
@@ -915,10 +937,11 @@ impl DefaultMQProducerImpl {
         );
         self.producer_task_shutdown.cancel();
 
-        if tokio::time::timeout(PRODUCER_TASK_FORCE_SHUTDOWN_TIMEOUT, self.producer_task_tracker.wait())
-            .await
-            .is_err()
-        {
+        let egress_stopped = egress_stopped
+            || tokio::time::timeout(PRODUCER_TASK_FORCE_SHUTDOWN_TIMEOUT, self.producer_task_tracker.wait())
+                .await
+                .is_ok();
+        if !egress_stopped || self.producer_tasks.active() != 0 {
             tracing::warn!(
                 timeout_ms = PRODUCER_TASK_FORCE_SHUTDOWN_TIMEOUT.as_millis(),
                 "producer background send tasks did not stop after cancellation"
@@ -959,10 +982,14 @@ impl DefaultMQProducerImpl {
         }
     }
 
+    /// Publishes `Stopping`, then stops admitting producer tasks and egress work.
+    ///
+    /// The state is published first: a spawn that saw `Running` and is counted after the set
+    /// closed backs out, so no task starts once shutdown has read the set's count.
     pub(super) fn begin_task_shutdown(&self, expected: ProducerState) -> crate::ClientResult<()> {
-        let _admission = self.task_admission.lock();
         self.compare_exchange_state(expected, ProducerState::Stopping, Ordering::SeqCst, Ordering::SeqCst)
             .map_err(|actual| mq_client_err!(format!("Cannot shutdown producer in state {:?}", actual)))?;
+        self.producer_tasks.close();
         if let Some(egress) = self.oneway_egress.get() {
             egress.close();
         }

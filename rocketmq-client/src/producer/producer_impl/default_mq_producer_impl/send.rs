@@ -436,72 +436,26 @@ impl DefaultMQProducerImpl {
         let is_enable_backpressure_for_async_mode = runtime.producer_config.enable_backpressure_for_async_mode();
 
         let (acquire_value_num, acquire_value_size) = if is_enable_backpressure_for_async_mode {
-            //back pressure
-            if deadline.is_expired() {
+            let Some(acquire_value_num) =
+                Self::acquire_async_send_permits(&self.semaphore_async_send_num, 1, deadline).await
+            else {
                 Self::notify_callback_exception(
                     &send_callback,
                     &Self::async_send_rejected_error("send message tryAcquire semaphoreAsyncNum timeout"),
                 );
                 return Ok(());
-            }
-            let result = deadline
-                .timeout(self.semaphore_async_send_num.clone().acquire_owned())
-                .await;
-            let acquire_value_num = match result {
-                Ok(acquire_value) => match acquire_value {
-                    Ok(value) => Some(value),
-                    Err(_) => {
-                        Self::notify_callback_exception(
-                            &send_callback,
-                            &Self::async_send_rejected_error("send message tryAcquire semaphoreAsyncNum timeout"),
-                        );
-                        return Ok(());
-                    }
-                },
-                Err(_) => {
-                    Self::notify_callback_exception(
-                        &send_callback,
-                        &Self::async_send_rejected_error("send message tryAcquire semaphoreAsyncNum timeout"),
-                    );
-                    return Ok(());
-                }
             };
-
-            //message size
-            if deadline.is_expired() {
+            let size_permits = u32::try_from(msg_len).unwrap_or(u32::MAX);
+            let Some(acquire_value_size) =
+                Self::acquire_async_send_permits(&self.semaphore_async_send_size, size_permits, deadline).await
+            else {
                 Self::notify_callback_exception(
                     &send_callback,
                     &Self::async_send_rejected_error("send message tryAcquire semaphoreAsyncSize timeout"),
                 );
                 return Ok(());
-            }
-            let result = deadline
-                .timeout(
-                    self.semaphore_async_send_size
-                        .clone()
-                        .acquire_many_owned(u32::try_from(msg_len).unwrap_or(u32::MAX)),
-                )
-                .await;
-            let acquire_value_size = match result {
-                Ok(acquire_value) => match acquire_value {
-                    Ok(value) => Some(value),
-                    Err(_) => {
-                        Self::notify_callback_exception(
-                            &send_callback,
-                            &Self::async_send_rejected_error("send message tryAcquire semaphoreAsyncSize timeout"),
-                        );
-                        return Ok(());
-                    }
-                },
-                Err(_) => {
-                    Self::notify_callback_exception(
-                        &send_callback,
-                        &Self::async_send_rejected_error("send message tryAcquire semaphoreAsyncSize timeout"),
-                    );
-                    return Ok(());
-                }
             };
-            (acquire_value_num, acquire_value_size)
+            (Some(acquire_value_num), Some(acquire_value_size))
         } else {
             (None, None)
         };
@@ -510,12 +464,36 @@ impl DefaultMQProducerImpl {
             let _acquire_value_size = acquire_value_size;
             f.await;
         };
-        if let Err(error) = self.spawn_tracked_task("rocketmq-client-producer-async-send", task) {
+        if let Err(error) = self.spawn_tracked_task(task) {
             let error = ClientError::service_source("producer_async_send", error);
             Self::notify_callback_exception(&send_callback, &error);
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Takes `permits` from `semaphore` for one async send, waiting no longer than `deadline`.
+    ///
+    /// Returns `None` when the deadline has already passed, the wait times out or the semaphore
+    /// is closed. Free permits are taken without arming a timer.
+    async fn acquire_async_send_permits(
+        semaphore: &Arc<Semaphore>,
+        permits: u32,
+        deadline: RequestDeadline,
+    ) -> Option<OwnedSemaphorePermit> {
+        if deadline.is_expired() {
+            return None;
+        }
+        match Arc::clone(semaphore).try_acquire_many_owned(permits) {
+            Ok(permit) => return Some(permit),
+            Err(TryAcquireError::Closed) => return None,
+            Err(TryAcquireError::NoPermits) => {}
+        }
+        deadline
+            .timeout(Arc::clone(semaphore).acquire_many_owned(permits))
+            .await
+            .ok()?
+            .ok()
     }
 
     pub(super) async fn send_default_impl(
