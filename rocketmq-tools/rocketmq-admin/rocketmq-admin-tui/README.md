@@ -30,6 +30,15 @@ requests, validation, RPC orchestration, and structured results stay in
 
 ## Preview
 
+<p align="center">
+  <a href="https://youtu.be/OJax25Xc2SA">
+    <img src="https://i.ytimg.com/vi/OJax25Xc2SA/maxresdefault.jpg" alt="RocketMQ-Rust Admin TUI video cover" width="85%"/><br/>
+    <strong>▶ Watch on YouTube · Spot RocketMQ-Rust consumer lag in 60 seconds</strong>
+  </a>
+</p>
+
+### Queue lag at 160×48
+
 ![Queue lag at 160×48 with broker-b queue 2 selected and 127 messages pending](../../../resources/admin-tui/consumer-progress-160x48.png)
 
 [Reproduce the three result views and compare their narrow-screen tables](#result-views).
