@@ -425,9 +425,10 @@ impl Rebalance for RebalanceLitePullImpl {
         true
     }
 
-    /// Drops all process queues and clears the internal tables.
-    ///
-    /// Called during consumer shutdown to ensure no stale state remains.
+    /// Attempts to clear the regular and POP process queue tables independently.
+    /// For each table it can lock immediately for writing, it marks the queues
+    /// as dropped and clears the table. If a lock is busy, it logs a warning
+    /// and leaves that table unchanged.
     fn destroy(&self) {
         info!(
             "Destroying RebalanceLitePullImpl for consumer group: {:?}",
