@@ -157,8 +157,9 @@ impl RocketMQSerializable {
     ///
     /// # Errors
     ///
-    /// Returns the direct custom-header encoding failure when the selected
-    /// header cannot be represented in the ROCKETMQ extension-field payload.
+    /// Returns `ProtocolContractViolation` if custom header encoding or field merging
+    /// fails, or if a dynamic key, a value, or the entire extension field block
+    /// exceeds its wire length limit. On error, `buf` is truncated to its original length.
     #[inline]
     pub fn try_rocketmq_protocol_encode(
         cmd: &RemotingCommand,
