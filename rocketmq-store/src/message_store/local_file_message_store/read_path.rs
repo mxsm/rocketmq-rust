@@ -214,6 +214,7 @@ impl LocalFileMessageStore {
                     i64::from(max_filter_message_size) / i64::from(consume_queue.get_unit_size().max(1)),
                 );
                 let mut select_count = max_msg_nums;
+                let mut message_reader = self.commit_log.message_reader(residency);
                 while get_result.buffer_total_size() <= 0
                     && next_begin_offset < max_offset
                     && cq_file_num < self.message_store_config.travel_cq_file_num_when_get_message
@@ -293,7 +294,7 @@ impl LocalFileMessageStore {
                             // Both transfer modes select from the mapping: a read-only mapping yields
                             // an owner-backed range and a writable one a copy of the message. Either
                             // avoids the per-message positional read of a file-range selection.
-                            let selected = self.commit_log.get_message_with(offset_py, size_py, residency);
+                            let selected = message_reader.get_message(offset_py, size_py);
                             let Some(select_result) = selected else {
                                 if get_result_ref.buffer_total_size() == 0 {
                                     status = GetMessageStatus::MessageWasRemoving;

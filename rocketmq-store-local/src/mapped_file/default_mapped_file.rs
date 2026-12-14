@@ -192,6 +192,9 @@ pub struct DefaultMappedFile<M: MappedMemory = NativeMappedMemory> {
     physical_owners: Arc<MappedFilePhysicalOwners<M>>,
     transient_store_pool: Option<TransientStorePool>,
     file_name: CheetahString,
+    /// Queue offset of the first byte, parsed from the original file name. It never changes, so
+    /// every lookup and read takes it from here instead of locking the storage it was parsed by.
+    file_from_offset: u64,
     raw_core: MappedFileRawCore,
     write_state: Mutex<MappedWriteState>,
     /// Lets readers borrow bytes below the read position without `write_state`; a rewrite of those
@@ -580,8 +583,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     ) -> Result<Option<MappedReadRange<M::ReadOnly>>, MappedFileFailure> {
         let file_offset = u64::try_from(offset)
             .map_err(|_| MappedFileFailure::out_of_bounds(offset, len, self.raw_core.file_size()))?;
-        let file_from_offset = self.physical_owners.storage.lock().file_from_offset();
-        let start_offset = file_from_offset
+        let start_offset = self
+            .file_from_offset
             .checked_add(file_offset)
             .ok_or_else(|| MappedFileFailure::out_of_bounds(offset, len, self.raw_core.file_size()))?;
         let Some(lease) = self.try_mapped_read_lease_checked(offset, len)? else {
@@ -906,6 +909,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
             MappedFileMapping::new_eager(mapping, file_owner, Arc::clone(&metrics))
         };
 
+        let file_from_offset = storage.file_from_offset();
         let physical_owners = Arc::new(MappedFilePhysicalOwners {
             storage: Mutex::new(storage),
             mapping,
@@ -924,6 +928,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
             reference_resource,
             physical_owners,
             file_name,
+            file_from_offset,
             raw_core: MappedFileRawCore::new(file_size),
             write_state: Mutex::new(MappedWriteState {
                 staging: Vec::new(),
@@ -1611,10 +1616,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
             let is_in_cache = self.cache_residency_admitted(&admission, pos as i64, size as usize, residency);
             let file_offset = pos as u64;
             let start_offset = self
-                .physical_owners
-                .storage
-                .lock()
-                .file_from_offset()
+                .file_from_offset
                 .checked_add(file_offset)
                 .ok_or_else(out_of_bounds)?;
             let Some(guard) = self.enter_committed_reads() else {
@@ -1733,9 +1735,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         if !self.raw_core.is_readable_range(pos, size, read_position) {
             warn!(
                 "selectMappedBuffer request pos invalid, request pos: {}, size:{}, fileFromOffset: {}",
-                pos,
-                size,
-                self.physical_owners.storage.lock().file_from_offset()
+                pos, size, self.file_from_offset
             );
             return Ok(None);
         }
@@ -1745,15 +1745,9 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         let is_in_cache = self.cache_residency_admitted(&admission, pos as i64, size as usize, residency);
         if let Some(generation) = self.physical_owners.mapping.load_read_only() {
             let file_offset = pos as u64;
-            let start_offset = self
-                .physical_owners
-                .storage
-                .lock()
-                .file_from_offset()
-                .checked_add(file_offset)
-                .ok_or_else(|| {
-                    MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
-                })?;
+            let start_offset = self.file_from_offset.checked_add(file_offset).ok_or_else(|| {
+                MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
+            })?;
             let range = MappedReadLease::try_new(generation, admission, pos as usize, size as usize).map_err(|_| {
                 MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
             })?;
@@ -1767,7 +1761,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
             .copy_range_admitted(&admission, pos as usize, size as usize, None)?
             .and_then(|bytes| {
                 SelectMappedBufferResult::from_bytes_with_metadata(
-                    self.physical_owners.storage.lock().file_from_offset() + pos as u64,
+                    self.file_from_offset + pos as u64,
                     pos as u64,
                     bytes,
                     is_in_cache,
@@ -1961,7 +1955,7 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
 
     #[inline]
     fn get_file_from_offset(&self) -> u64 {
-        self.physical_owners.storage.lock().file_from_offset()
+        self.file_from_offset
     }
 
     fn flush(&self, flush_least_pages: i32) -> i32 {
@@ -2108,9 +2102,7 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
             } else {
                 warn!(
                     "selectMappedBuffer request pos invalid, request pos: {}, size:{}, fileFromOffset: {}",
-                    pos,
-                    size,
-                    self.physical_owners.storage.lock().file_from_offset()
+                    pos, size, self.file_from_offset
                 );
                 Ok(None)
             }
