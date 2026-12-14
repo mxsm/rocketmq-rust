@@ -418,8 +418,10 @@ pub fn decode_batch_filtered(
     walk_batch(input, InvalidRecord::Fail, select_then_read(select)).map(|batch| batch.messages)
 }
 
-/// A complete record that could not be decoded. Its size field was valid, so the records after
-/// it were still located and read.
+/// A complete record that could not be decoded. Its size lets the decoder locate later records.
+/// [`decode_batch_skipping_invalid`] continues decoding after this record.
+/// [`decode_batch_until_invalid`] stops here and counts the remaining records in
+/// [`DecodedBatch::unread`].
 #[derive(Debug)]
 pub struct SkippedRecord {
     /// Position of the record in the input, from zero.
