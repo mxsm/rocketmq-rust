@@ -182,7 +182,7 @@ impl GrpcProviderSpiClient {
     /// credential-owner, or capability error.
     pub async fn connect(endpoint: &str, config: GrpcSpiClientTlsConfig) -> Result<Self, ProviderOperationFailure> {
         config.validate()?;
-        // rustls 0.23.49 deprecated the `ring` crypto provider in favor of `aws-lc-rs`,
+        // `rustls::crypto::ring::default_provider()` has been deprecated since rustls 0.23.48,
         // but this workspace still selects `ring` features on `rustls`, `kube`, and `tonic`.
         // Remove this allowance once the workspace migrates its TLS provider to `aws-lc-rs`.
         #[allow(deprecated)]

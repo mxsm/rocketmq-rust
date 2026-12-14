@@ -123,7 +123,7 @@ impl ProductionProxyRestartClient {
         if restart_config.targets.is_empty() {
             return Err(ExecutionAgentError::Configuration);
         }
-        // rustls 0.23.49 deprecated the `ring` crypto provider in favor of `aws-lc-rs`,
+        // `rustls::crypto::ring::default_provider()` has been deprecated since rustls 0.23.48,
         // but this workspace still selects `ring` features on `rustls`, `kube`, and `tonic`.
         // Remove this allowance once the workspace migrates its TLS provider to `aws-lc-rs`.
         #[allow(deprecated)]

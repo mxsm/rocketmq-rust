@@ -57,7 +57,7 @@ impl ProductionProxyScaleClient {
         // pod proxy. Kubeconfig or the in-cluster CA authenticates the direct
         // API server connection.
         config.proxy_url = None;
-        // rustls 0.23.49 deprecated the `ring` crypto provider in favor of `aws-lc-rs`,
+        // `rustls::crypto::ring::default_provider()` has been deprecated since rustls 0.23.48,
         // but this workspace still selects `ring` features on `rustls`, `kube`, and `tonic`.
         // Remove this allowance once the workspace migrates its TLS provider to `aws-lc-rs`.
         #[allow(deprecated)]
