@@ -128,7 +128,23 @@ impl MetricLabelPolicy {
         !self.normalize_metric_label_with_outcome(key, value).1
     }
 
-    /// Returns the number of label observations mapped to the sentinel.
+    /// Returns the number of label observations recorded as mapped to the sentinel.
+    ///
+    /// A policy created with [`MetricLabelPolicy::disabled`] has no counter and always returns zero.
+    /// A policy created with [`MetricLabelPolicy::new`] counts mappings even for disabled dimensions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_observability::{MetricLabelPolicy, METRIC_LABEL_SENTINEL};
+    ///
+    /// let disabled = MetricLabelPolicy::disabled();
+    /// let tracked = MetricLabelPolicy::new(10, false, false);
+    /// assert_eq!(disabled.normalize_topic("topic-a"), METRIC_LABEL_SENTINEL);
+    /// assert_eq!(tracked.normalize_topic("topic-a"), METRIC_LABEL_SENTINEL);
+    /// assert_eq!(disabled.dropped_labels(), 0);
+    /// assert_eq!(tracked.dropped_labels(), 1);
+    /// ```
     #[must_use]
     #[inline]
     pub fn dropped_labels(&self) -> u64 {
