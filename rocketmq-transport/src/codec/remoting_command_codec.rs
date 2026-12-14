@@ -118,8 +118,9 @@ impl FrameLimits {
 
     /// Validates that this profile is representable and safe to allocate.
     ///
-    /// Public fields remain available for source compatibility; every codec and connection entry
-    /// point calls this method before using a caller-constructed value.
+    /// Call `validate()` on a struct literal or use `try_new()` to check limits at
+    /// construction. `RemotingCommandCodec::with_limits` stores the supplied limits.
+    /// The codec validates them when encoding or decoding a frame.
     pub fn validate(self) -> Result<(), rocketmq_error::SharedError> {
         if !(Self::MIN_FRAME_BYTES..=Self::MAX_PROTOCOL_FRAME_BYTES).contains(&self.max_frame_bytes) {
             return Err(argument_invalid());
