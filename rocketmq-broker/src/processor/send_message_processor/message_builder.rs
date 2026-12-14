@@ -15,10 +15,13 @@
 use super::SendMessagePolicy;
 use super::{RemotingCommand, SendMessageRequestHeader};
 use cheetah_string::CheetahString;
+use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
+use rocketmq_model::common::producer::HandleV1;
 use rocketmq_model::message::Properties;
 use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::SysFlag;
@@ -90,6 +93,27 @@ pub(super) fn recall_handle_topic_and_timestamp(
     .ok()?;
     let timestamp = i64::try_from(normalized.original_deliver_ms).ok()?;
     Some((message.topic().clone(), timestamp))
+}
+
+/// Builds the recall handle of a timer message, or `None` for any other message and for retry
+/// topics.
+pub(super) fn build_recall_handle(
+    message: &Message,
+    timer_max_delay_sec: u64,
+    timer_precision_ms: u64,
+    broker_name: &CheetahString,
+) -> Option<CheetahString> {
+    let (real_topic, timestamp) = recall_handle_topic_and_timestamp(message, timer_max_delay_sec, timer_precision_ms)?;
+    if real_topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
+        return None;
+    }
+    let uniq_id = MessageClientIDSetter::get_uniq_id(message)?;
+    Some(CheetahString::from_string(HandleV1::build_handle(
+        real_topic,
+        broker_name.clone(),
+        timestamp.to_string(),
+        uniq_id,
+    )))
 }
 
 pub(super) fn should_create_uniq_key(properties: &Properties) -> bool {

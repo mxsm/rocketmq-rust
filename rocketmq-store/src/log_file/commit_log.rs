@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod append_sequencer;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use append_sequencer::record_put_message_stats;
 mod context;
 mod handles;
 

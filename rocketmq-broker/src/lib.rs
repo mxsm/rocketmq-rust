@@ -40,6 +40,7 @@ pub(crate) mod broker_error;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::processor::send_message_processor::bench_support::SendEnrichFixture;
     use std::collections::HashSet;
     use std::path::Path;
     #[cfg(test)]

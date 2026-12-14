@@ -37,7 +37,6 @@ use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::mq_version::RocketMqVersion;
-use rocketmq_model::common::producer::HandleV1;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::common::FAQUrl;
@@ -103,6 +102,8 @@ use crate::send_message_constants::retry_config;
 use crate::topic::manager::topic_queue_mapping_manager::TopicQueueMappingManager;
 use crate::transaction::transactional_message_service::TransactionalMessageService;
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod bench_support;
 pub(crate) mod capability;
 mod message_builder;
 pub(super) mod structured_store;
@@ -110,9 +111,9 @@ pub(super) mod structured_store;
 use capability::SendMessagePolicy;
 use capability::SendMessageProcessorContext;
 pub(super) use message_builder::append_from_send_request;
+use message_builder::build_recall_handle;
 pub(super) use message_builder::enrich_send_message_properties;
 use message_builder::is_broker_reserved_property;
-use message_builder::recall_handle_topic_and_timestamp;
 use message_builder::should_create_uniq_key;
 use structured_store::append_message_with_control_reply;
 use structured_store::await_store;
@@ -1312,21 +1313,12 @@ where
         policy: &SendMessagePolicy,
         message: &rocketmq_model::common::message::message_single::Message,
     ) -> Option<CheetahString> {
-        let (real_topic, timestamp) =
-            recall_handle_topic_and_timestamp(message, policy.timer_route.max_delay_sec, policy.timer_precision_ms)?;
-        if real_topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
-            return None;
-        }
-
-        let uniq_id = MessageClientIDSetter::get_uniq_id(message)?;
-        let broker_name = policy.broker_name.clone();
-
-        Some(CheetahString::from_string(HandleV1::build_handle(
-            real_topic,
-            broker_name,
-            timestamp.to_string(),
-            uniq_id,
-        )))
+        build_recall_handle(
+            message,
+            policy.timer_route.max_delay_sec,
+            policy.timer_precision_ms,
+            &policy.broker_name,
+        )
     }
 
     async fn pre_send_at(

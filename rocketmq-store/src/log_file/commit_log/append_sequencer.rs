@@ -64,6 +64,7 @@ use super::PutMessageResult;
 use super::PutMessageStatus;
 use crate::base::message_result::AppendExecutionEvidence;
 use crate::base::message_result::AppendMessageResult;
+use crate::base::store_stats_service::StoreStatsService;
 use crate::ha::ha_service::HAService;
 use crate::queue::local_file_consume_queue_store::ConsumeQueueLookupHandle;
 use crate::queue::QueueOffsetHandle;
@@ -987,16 +988,22 @@ impl CommitLogAppendProcessor {
     }
 
     fn record_put_message_stats(&self, topic: &str, append_result: &AppendMessageResult) {
-        if append_result.msg_num > 0 {
-            self.store_context
-                .store_stats_service
-                .add_single_put_message_topic_times_total(topic, append_result.msg_num as usize);
-        }
-        if append_result.wrote_bytes > 0 {
-            self.store_context
-                .store_stats_service
-                .add_single_put_message_topic_size_total(topic, append_result.wrote_bytes as usize);
-        }
+        record_put_message_stats(
+            &self.store_context.store_stats_service,
+            topic,
+            append_result.msg_num,
+            append_result.wrote_bytes,
+        );
+    }
+}
+
+/// Counts one append in the per-topic put statistics.
+pub(crate) fn record_put_message_stats(stats: &StoreStatsService, topic: &str, msg_num: i32, wrote_bytes: i32) {
+    if msg_num > 0 {
+        stats.add_single_put_message_topic_times_total(topic, msg_num as usize);
+    }
+    if wrote_bytes > 0 {
+        stats.add_single_put_message_topic_size_total(topic, wrote_bytes as usize);
     }
 }
 
