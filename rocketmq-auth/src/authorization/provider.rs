@@ -260,7 +260,7 @@ impl AuthorizationProvider for NoopAuthorizationProvider {
 /// # Architecture
 ///
 /// The provider follows RocketMQ's authorization model:
-/// - Subject-based access control (users, roles, service accounts)
+/// - Access control for user subjects (`SubjectType::User`)
 /// - Resource-level permissions (topics, groups, clusters)
 /// - Action-based authorization (PUB, SUB, CREATE, UPDATE, DELETE, GET, LIST)
 /// - Policy evaluation with ALLOW/DENY decisions
@@ -273,7 +273,7 @@ impl AuthorizationProvider for NoopAuthorizationProvider {
 /// 2. Check if user is a super-user (bypass authorization)
 /// 3. Query ACL metadata for the subject
 /// 4. Evaluate policies against the requested resource and actions
-/// 5. Check environment constraints (IP whitelist, time-based rules)
+/// 5. Match the request's source IP against any source IP constraints on the policy entry.
 /// 6. Apply decision (ALLOW/DENY) with default-deny policy
 /// 7. Audit log the authorization decision
 ///
