@@ -130,15 +130,14 @@ impl RuntimeConfig {
         (self.max_blocking_threads / 8).max(2)
     }
 
-    /// Size of the Tokio blocking pool: the managed capacity, the consume
-    /// listener lane's own capacity, and [`Self::blocking_thread_headroom`].
+    /// Size of the Tokio blocking pool: the managed capacity and
+    /// [`Self::blocking_thread_headroom`].
     ///
-    /// Tokio starts blocking threads on demand and retires idle ones after
-    /// [`Self::thread_keep_alive`], so a process without consumers does not
-    /// keep the listener threads alive.
+    /// The consume listener lane runs on its own resident threads, which, like
+    /// Tokio's blocking threads, start on demand and retire after
+    /// [`Self::thread_keep_alive`] without work.
     pub fn tokio_blocking_threads(&self) -> usize {
         self.max_blocking_threads
-            .saturating_add(self.blocking_lane_policies.consume_listener.max_concurrency)
             .saturating_add(self.blocking_thread_headroom())
     }
 
@@ -235,11 +234,11 @@ mod tests {
         assert_eq!(capped.max_blocking_threads, MAX_ENTRYPOINT_BLOCKING_THREADS);
         assert_eq!(
             RuntimeConfig::for_parallelism("headroom-test", 32).tokio_blocking_threads(),
-            128 + 64 + 16
+            128 + 16
         );
         let single_cpu = RuntimeConfig::for_parallelism("single-cpu-test", 1);
         assert_eq!(single_cpu.blocking_lane_policies.consume_listener.max_concurrency, 64);
-        assert_eq!(single_cpu.tokio_blocking_threads(), 4 + 64 + 2);
+        assert_eq!(single_cpu.tokio_blocking_threads(), 4 + 2);
     }
 
     #[test]
@@ -248,7 +247,7 @@ mod tests {
             .with_max_blocking_threads(6)
             .expect("explicit safe limit");
         assert_eq!(config.max_blocking_threads, 6);
-        assert_eq!(config.tokio_blocking_threads(), 6 + 64 + 2);
+        assert_eq!(config.tokio_blocking_threads(), 6 + 2);
         assert_eq!(
             config.blocking_lane_policies.consume_listener.max_concurrency, 64,
             "an explicit managed limit leaves the listener lane's own capacity alone"

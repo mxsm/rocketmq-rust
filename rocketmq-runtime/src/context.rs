@@ -19,6 +19,7 @@ use crate::blocking::BlockingExecutor;
 use crate::blocking::BlockingLane;
 use crate::blocking::BlockingLanePolicies;
 use crate::blocking::BlockingPoolPolicy;
+use crate::blocking::ListenerThreads;
 use crate::diagnostics::RuntimeDiagnostics;
 use crate::diagnostics::RuntimeDiagnosticsSnapshot;
 use crate::error::RuntimeError;
@@ -87,6 +88,7 @@ impl RuntimeContext {
             runtime,
             blocking_policies,
             global_blocking_capacity,
+            ListenerThreads::default(),
             diagnostics,
             resources,
         );

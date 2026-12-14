@@ -326,15 +326,28 @@ on a running listener for up to a day. A slow listener therefore cannot take
 the slots that storage or metadata I/O count on, and those lanes cannot starve
 listeners.
 
+Listener calls run on resident threads that the root context owns, not on
+Tokio's blocking pool. A call costs one queue push and, when a thread is idle,
+one wake-up: it gets no task-table entry or name. Threads start on demand up to
+the lane's capacity and retire after `RuntimeConfig::thread_keep_alive` without
+work, and each one enters the owner's runtime. A thread that runs out of work
+looks for the next call for 20 microseconds before it sleeps, because waking it
+again costs more than a short listener does. One thread at a time may do this,
+and a lane without frequent calls stops doing it. Diagnostics count this lane's
+queued, running, and rejected calls but do not list them. A call cancelled
+while queued does not run; it keeps its queue place until a thread reaches it.
+Owner shutdown closes the threads after the task tree has stopped: calls still
+queued fail, and running listeners are awaited until the shutdown deadline and
+otherwise counted in `blocking_still_running`.
+
 Waiters of one lane are admitted in arrival order, and a new submission never
 passes a queued waiter of its own lane. A released slot is handed directly to
 the waiter that can use it, which wakes only that waiter; a lane still below
 its reservation is served first. The Tokio blocking pool holds
-`RuntimeConfig::tokio_blocking_threads()` threads: the managed capacity, the
-consume listener capacity, and `max(2, managed capacity / 8)` threads of
-headroom, so direct `spawn_blocking` calls, DNS resolution, and `tokio::fs` do
-not take the threads admitted work relies on. Tokio starts these threads on
-demand, so the listener capacity costs nothing in a process without consumers.
+`RuntimeConfig::tokio_blocking_threads()` threads: the managed capacity and
+`max(2, managed capacity / 8)` threads of headroom, so direct `spawn_blocking`
+calls, DNS resolution, and `tokio::fs` do not take the threads admitted work
+relies on. Tokio starts these threads on demand.
 
 `max_queue_depth` rejects submissions when the admission queue is full.
 `queue_timeout` bounds waiting for execution capacity; `task_timeout` bounds

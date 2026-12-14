@@ -26,7 +26,9 @@ use rocketmq_runtime::BlockingPoolPolicy;
 use rocketmq_runtime::ProcessMemoryLimit;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeContext;
+use rocketmq_runtime::RuntimeErrorKind;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_runtime::ShutdownDeadline;
 
 fn owner() -> RuntimeOwner {
     RuntimeOwner::plan(RuntimeConfig::for_parallelism("blocking-owner", 1))
@@ -34,6 +36,25 @@ fn owner() -> RuntimeOwner {
         .with_memory_limit(ProcessMemoryLimit::configured(8 * 1024 * 1024).unwrap())
         .build()
         .unwrap()
+}
+
+fn listener_owner(max_concurrency: usize, max_queue_depth: usize) -> RuntimeOwner {
+    let mut config = RuntimeConfig::for_parallelism("listener-owner", 1);
+    config.blocking_lane_policies.consume_listener.max_concurrency = max_concurrency;
+    config.blocking_lane_policies.consume_listener.max_queue_depth = max_queue_depth;
+    RuntimeOwner::plan(config)
+        .unwrap()
+        .with_memory_limit(ProcessMemoryLimit::configured(8 * 1024 * 1024).unwrap())
+        .build()
+        .unwrap()
+}
+
+async fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < deadline, "condition not reached");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
 }
 
 fn foreign_host() -> tokio::runtime::Runtime {
@@ -236,4 +257,132 @@ fn a_retained_executor_cannot_execute_on_another_runtime_after_its_owner_is_dest
     let snapshot = executor.snapshot();
     assert!(snapshot.tasks.is_empty());
     assert_eq!(snapshot.global_running, 0);
+}
+
+#[test]
+fn owner_shutdown_fails_queued_listener_calls_and_waits_for_running_ones() {
+    let owner = listener_owner(1, 8);
+    let executor = owner.root_context().component("consumer").consume_listener().clone();
+    let finished = Arc::new(AtomicBool::new(false));
+    owner.block_on(async {
+        let first = tokio::spawn({
+            let executor = executor.clone();
+            let finished = Arc::clone(&finished);
+            async move {
+                executor
+                    .spawn_io("first", move || {
+                        std::thread::sleep(Duration::from_millis(300));
+                        finished.store(true, Ordering::SeqCst);
+                        1
+                    })
+                    .await
+            }
+        });
+        wait_until(|| executor.snapshot().running == 1).await;
+        let second = tokio::spawn({
+            let executor = executor.clone();
+            async move { executor.spawn_io("second", || 2).await }
+        });
+        wait_until(|| executor.snapshot().queued == 1).await;
+
+        let report = owner
+            .shutdown_tasks_until(ShutdownDeadline::after(Duration::from_secs(10)))
+            .await;
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "shutdown returns after the running listener"
+        );
+        assert_eq!(report.blocking_still_running, 0);
+        assert_eq!(first.await.unwrap().unwrap(), 1);
+        let error = second.await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::Closed);
+    });
+    assert!(owner.shutdown_runtime_blocking().unwrap().is_healthy());
+}
+
+#[test]
+fn owner_shutdown_counts_a_listener_still_running_at_the_deadline() {
+    let owner = listener_owner(2, 8);
+    let executor = owner.root_context().component("consumer").consume_listener().clone();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let mut call = tokio::task::JoinSet::new();
+    owner.block_on(async {
+        call.spawn(async move {
+            executor
+                .spawn_io("held", move || {
+                    started_tx.send(()).unwrap();
+                    let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                })
+                .await
+        });
+    });
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let report = owner.block_on(owner.shutdown_tasks_until(ShutdownDeadline::after(Duration::from_millis(100))));
+    assert_eq!(report.blocking_still_running, 1);
+    assert!(!report.is_healthy());
+
+    release_tx.send(()).unwrap();
+    owner.block_on(call.join_next()).unwrap().unwrap().unwrap();
+    assert!(owner.shutdown_runtime_blocking().unwrap().is_healthy());
+}
+
+#[test]
+fn listener_lane_diagnostics_count_calls_without_listing_them() {
+    let owner = listener_owner(1, 1);
+    let executor = owner.root_context().component("consumer").consume_listener().clone();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    owner.block_on(async {
+        let held = tokio::spawn({
+            let executor = executor.clone();
+            async move {
+                executor
+                    .spawn_io("held", move || {
+                        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                    })
+                    .await
+            }
+        });
+        wait_until(|| executor.snapshot().running == 1).await;
+        let queued = tokio::spawn({
+            let executor = executor.clone();
+            async move { executor.spawn_io("queued", || 3).await }
+        });
+        wait_until(|| executor.snapshot().queued == 1).await;
+
+        let error = executor.spawn_io("rejected", || 4).await.unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::CapacityExhausted);
+        let snapshot = executor.snapshot();
+        assert_eq!(snapshot.lane, BlockingLane::ConsumeListener);
+        assert_eq!(snapshot.running, 1);
+        assert_eq!(snapshot.queued, 1);
+        assert_eq!(snapshot.blocking_still_running, 1);
+        assert_eq!(snapshot.rejected, 1);
+        assert!(snapshot.tasks.is_empty(), "listener calls are counted, not listed");
+
+        release_tx.send(()).unwrap();
+        held.await.unwrap().unwrap();
+        assert_eq!(queued.await.unwrap().unwrap(), 3);
+        let snapshot = executor.snapshot();
+        assert_eq!((snapshot.running, snapshot.queued), (0, 0));
+    });
+    assert!(owner.shutdown_runtime_blocking().unwrap().is_healthy());
+}
+
+#[test]
+fn a_retained_listener_lane_rejects_calls_after_its_owner_is_destroyed() {
+    let owner = owner();
+    let executor = owner.root_context().component("retained").consume_listener().clone();
+    assert!(owner.shutdown_runtime_blocking().unwrap().is_healthy());
+    let foreign = foreign_host();
+    let ran = Arc::new(AtomicBool::new(false));
+    let operation_ran = ran.clone();
+    let error = foreign
+        .block_on(executor.spawn_io("after-runtime-shutdown", move || {
+            operation_ran.store(true, Ordering::Release);
+        }))
+        .expect_err("a closed listener lane does not run calls");
+    assert_eq!(error.kind(), RuntimeErrorKind::Closed);
+    assert!(!ran.load(Ordering::Acquire));
 }
