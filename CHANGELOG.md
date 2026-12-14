@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(filter):** Make the `PropertyEqualsExpression` example runnable by importing the `BooleanExpression` trait that provides `matches` ([#14506](https://github.com/mxsm/rocketmq-rust/issues/14506)).
+- **perf(store):** Find the minimum offset of a consume queue with a check of the previous minimum and a binary search, instead of reading its entries one by one every 10 seconds. Recovery and truncation of consume queues read entries in chunks. The cleanup task reports an expired queue only when its minimum offset changes ([#14514](https://github.com/mxsm/rocketmq-rust/issues/14514)).
 - **perf(runtime):** Run consume listeners on resident threads that the root service context owns instead of Tokio's blocking pool. `RuntimeConfig::tokio_blocking_threads()` no longer includes the listener capacity, and diagnostics of the `ConsumeListener` lane count its queued, running and rejected calls without listing them ([#14454](https://github.com/mxsm/rocketmq-rust/issues/14454)).
 - **docs(transport):** Document the validation, admission, and partial-write failure boundaries of `Connection::send_batch` ([#14452](https://github.com/mxsm/rocketmq-rust/issues/14452)).
 - **docs(client):** Explain that omitting the producer batch delay and size settings keeps the accumulator's current values, and give the values a new accumulator starts with ([#14453](https://github.com/mxsm/rocketmq-rust/issues/14453)).
