@@ -82,7 +82,9 @@ impl MessageSelector {
     ///
     /// # Arguments
     ///
-    /// * `tag` - Tag expression. If `None`, empty, or `"*"`, selects all messages.
+    /// * `tag` - A tag expression such as `"TagA || TagB"`. Use `"*"` to match all tags.
+    ///   The selector stores the expression as supplied. TAG subscription treats an empty
+    ///   string as a wildcard.
     ///
     /// # Examples
     ///
