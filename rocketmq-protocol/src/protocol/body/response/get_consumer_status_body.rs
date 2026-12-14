@@ -20,8 +20,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json_any_key::*;
 
-use crate::protocol::admin::consume_stats::append_message_queue_object_key;
 use crate::protocol::admin::consume_stats::normalize_queue_table_keys;
+use crate::protocol::body::response::append_offset_map;
 use crate::protocol::RemotingDeserializable;
 
 /// Response body for get consumer status operation.
@@ -90,18 +90,6 @@ impl GetConsumerStatusBody {
             }
         }
     }
-}
-
-fn append_offset_map(output: &mut String, offsets: &HashMap<MessageQueue, i64>) -> rocketmq_error::Result<()> {
-    for (index, (queue, offset)) in offsets.iter().enumerate() {
-        if index > 0 {
-            output.push(',');
-        }
-        append_message_queue_object_key(output, queue)?;
-        output.push(':');
-        output.push_str(&offset.to_string());
-    }
-    Ok(())
 }
 
 // Only the inner maps use JSON-encoded queue keys. Client IDs are ordinary strings.
