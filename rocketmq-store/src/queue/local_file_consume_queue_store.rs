@@ -34,6 +34,7 @@ use dashmap::DashMap;
 use futures_util::future::join_all;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
+use rayon::prelude::*;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::config::TopicConfig;
@@ -1745,23 +1746,34 @@ impl ConsumeQueueStore {
                 return false;
             }
         }
-        for (topic, queue_id) in queue_identities {
-            let logic = self.create_consume_queue_by_type(&topic, queue_id, cq_type, store_path.into());
-            self.put_consume_queue(topic.clone(), queue_id, logic);
-            if !self.load_logic(&topic, queue_id) {
-                return false;
-            }
+        let store_path = CheetahString::from(store_path);
+        let queues: Vec<_> = queue_identities
+            .into_iter()
+            .map(|(topic, queue_id)| {
+                let queue = self.create_consume_queue_by_type(&topic, queue_id, cq_type, store_path.clone());
+                self.put_consume_queue(topic, queue_id, queue.clone());
+                queue
+            })
+            .collect();
+        let parallelism = self
+            .inner
+            .message_store_config
+            .effective_local_file_consume_queue_recovery_parallelism();
+        if !Self::load_queue_files(&queues, parallelism) {
+            return false;
         }
 
         info!("load {cq_type} all over, OK");
         true
     }
 
-    #[inline]
-    fn load_logic(&mut self, topic: &CheetahString, queue_id: i32) -> bool {
-        let file_queue_life_cycle = self.get_life_cycle(topic, queue_id);
-        let mut file_queue_life_cycle = file_queue_life_cycle.write();
-        file_queue_life_cycle.load()
+    /// Opens and maps the files of all `queues` on at most `parallelism` threads, and returns whether
+    /// every queue loaded. Each queue that fails is logged.
+    fn load_queue_files(queues: &[ArcConsumeQueue], parallelism: usize) -> bool {
+        queues
+            .par_chunks(queues.len().div_ceil(parallelism.max(1)).max(1))
+            .map(|queues| queues.iter().fold(true, |loaded, queue| queue.write().load() & loaded))
+            .reduce(|| true, |left, right| left & right)
     }
 
     #[inline]
@@ -1877,6 +1889,7 @@ mod tests {
     use rocketmq_model::common::attribute::topic_attributes::TopicAttributes;
     use rocketmq_model::common::attribute::Attribute;
     use rocketmq_model::common::config::TopicConfig;
+    use rocketmq_store_local::consume_queue::record::ConsumeQueueRecord;
     use tempfile::tempdir;
 
     use super::*;
@@ -2574,13 +2587,23 @@ mod tests {
     }
 
     fn consume_queue_load_store(root: &Path, topic: &CheetahString) -> (ConsumeQueueStore, String) {
+        consume_queue_load_store_with(root, std::slice::from_ref(topic), MessageStoreConfig::default())
+    }
+
+    fn consume_queue_load_store_with(
+        root: &Path,
+        topics: &[CheetahString],
+        config: MessageStoreConfig,
+    ) -> (ConsumeQueueStore, String) {
         let message_store_config = Arc::new(MessageStoreConfig {
             store_path_root_dir: root.to_string_lossy().to_string().into(),
-            ..MessageStoreConfig::default()
+            ..config
         });
         let broker_config = Arc::new(StoreRuntimeConfig::default());
         let topic_config_table = Arc::new(DashMap::<CheetahString, Arc<TopicConfig>>::new());
-        topic_config_table.insert(topic.clone(), Arc::new(TopicConfig::new(topic.clone())));
+        for topic in topics {
+            topic_config_table.insert(topic.clone(), Arc::new(TopicConfig::new(topic.clone())));
+        }
         let message_store = LocalFileMessageStore::new(
             message_store_config.clone(),
             rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy::disabled(1)
@@ -2601,6 +2624,86 @@ mod tests {
         );
         store.set_context(message_store.consume_queue_context());
         (store, simple_store_path)
+    }
+
+    #[test]
+    fn parallel_load_matches_sequential_load() {
+        const QUEUES: i32 = 5;
+        const FILE_RECORDS: i32 = 4;
+        let root = tempdir().expect("tempdir");
+        let topics: Vec<_> = (0..4)
+            .map(|index| CheetahString::from_string(format!("LoadTopic{index}")))
+            .collect();
+        let consume_queue_path = root.path().join("consumequeue");
+        // Queue 0 of every topic has no file. The others have 1 to 7 entries in one or two files.
+        for (topic_index, topic) in topics.iter().enumerate() {
+            for queue_id in 0..QUEUES {
+                let queue_path = consume_queue_path.join(topic.as_str()).join(queue_id.to_string());
+                fs::create_dir_all(&queue_path).expect("queue directory");
+                let records = if queue_id == 0 {
+                    0
+                } else {
+                    queue_id + topic_index as i32
+                };
+                for file in 0..(records + FILE_RECORDS - 1) / FILE_RECORDS {
+                    let mut content = Vec::new();
+                    for record in file * FILE_RECORDS..(file + 1) * FILE_RECORDS {
+                        let entry = if record < records {
+                            ConsumeQueueRecord::new(i64::from(record) * 32, 32, 0).encode()
+                        } else {
+                            [0; CQ_STORE_UNIT_SIZE as usize]
+                        };
+                        content.extend_from_slice(&entry);
+                    }
+                    let name = format!("{:020}", file * FILE_RECORDS * CQ_STORE_UNIT_SIZE);
+                    fs::write(queue_path.join(name), content).expect("consume queue file");
+                }
+            }
+        }
+        let load = |parallelism| {
+            let (mut store, path) = consume_queue_load_store_with(
+                root.path(),
+                &topics,
+                MessageStoreConfig {
+                    mapped_file_size_consume_queue: (FILE_RECORDS * CQ_STORE_UNIT_SIZE) as usize,
+                    local_file_consume_queue_recovery_parallelism: parallelism,
+                    ..MessageStoreConfig::default()
+                },
+            );
+            let loaded = store.load_consume_queues(&path, CQType::SimpleCQ);
+            let mut queues = Vec::new();
+            for queue in store.snapshot_consume_queues() {
+                let mut queue = queue.write();
+                let files = queue.get_mapped_file_count();
+                assert!(queue.recover_with_outcome());
+                queues.push((
+                    queue.get_topic().clone(),
+                    queue.get_queue_id(),
+                    files,
+                    queue.get_max_offset_in_queue(),
+                    queue.get_max_physic_offset(),
+                ));
+            }
+            queues.sort();
+            (loaded, queues)
+        };
+
+        let (loaded, sequential) = load(1);
+        assert!(loaded);
+        assert_eq!(sequential.len(), topics.len() * QUEUES as usize);
+        assert_eq!(sequential[4], (topics[0].clone(), 4, 1, 4, 128));
+        assert_eq!(sequential[19], (topics[3].clone(), 4, 2, 7, 224));
+        for parallelism in [2, 3, 0] {
+            assert_eq!(load(parallelism), (true, sequential.clone()));
+        }
+
+        let damaged = consume_queue_path
+            .join(topics[1].as_str())
+            .join("2")
+            .join("0".repeat(20));
+        fs::write(damaged, [1; 7]).expect("damaged consume queue file");
+        assert!(!load(1).0);
+        assert!(!load(0).0);
     }
 
     #[test]
