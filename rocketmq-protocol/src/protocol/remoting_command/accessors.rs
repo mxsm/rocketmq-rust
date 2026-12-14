@@ -282,10 +282,10 @@ impl RemotingCommand {
             .or_insert(value.into());
     }
 
-    /// Ensures the extension fields map is initialized.
-    ///
-    /// If `ext_fields` is `None`, initializes it with an empty `HashMap`.
-    /// This method is idempotent and safe to call multiple times.
+    /// Creates an empty map only when extension fields are absent.
+    /// Existing maps and raw JSON or RocketMQ fields stay unchanged.
+    /// Use `ext_fields()` to build and cache a map from raw fields.
+    /// Repeated calls to this initializer have no further effect.
     #[inline]
     pub fn ensure_ext_fields_initialized(&mut self) {
         if self.ext_fields.is_absent() {
