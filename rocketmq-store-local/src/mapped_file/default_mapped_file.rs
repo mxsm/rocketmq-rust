@@ -1416,22 +1416,29 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         Ok(matches)
     }
 
-    /// Extracts the file offset from the given file name.
-    ///
-    /// This function takes a `CheetahString` representing the file name,
-    /// parses it to extract the offset, and returns it as a `u64`.
+    /// Parses the final component of a path as a mapped-file offset.
     ///
     /// # Arguments
     ///
-    /// * `file_name` - A `CheetahString` representing the name of the file.
-    ///
-    /// # Returns
-    ///
-    /// A `u64` representing the file offset extracted from the file name.
+    /// * `file_name` - A borrowed path whose file name is a decimal `u64`.
     ///
     /// # Panics
     ///
-    /// This function will panic if the file name cannot be parsed to a valid `u64` offset.
+    /// Panics if the path has no file name, the file name is not valid UTF-8,
+    /// or the file name cannot be parsed as a `u64`. Use `try_parse_file_from_offset`
+    /// for fallible parsing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use rocketmq_store_local::mapped_file::{DefaultMappedFile, NativeMappedMemory};
+    ///
+    /// type Segment = DefaultMappedFile<NativeMappedMemory>;
+    ///
+    /// assert_eq!(Segment::parse_file_from_offset(Path::new("commitlog/00042")), 42);
+    /// assert!(Segment::try_parse_file_from_offset(Path::new("commitlog/bad")).is_err());
+    /// ```
     #[inline]
     pub fn parse_file_from_offset(file_name: &Path) -> u64 {
         crate::mapped_file::file::parse_file_from_offset(file_name)
