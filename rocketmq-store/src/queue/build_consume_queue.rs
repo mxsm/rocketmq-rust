@@ -24,6 +24,14 @@ pub struct CommitLogDispatcherBuildConsumeQueue {
     root: ConsumeQueueDispatchRoot<ConsumeQueueStore>,
 }
 
+/// Whether consumers may see the message: prepared and rolled back transactions stay hidden.
+fn has_consume_queue_entry(dispatch_request: &DispatchRequest) -> bool {
+    matches!(
+        MessageSysFlag::get_transaction_value(dispatch_request.sys_flag),
+        MessageSysFlag::TRANSACTION_NOT_TYPE | MessageSysFlag::TRANSACTION_COMMIT_TYPE
+    )
+}
+
 impl CommitLogDispatcherBuildConsumeQueue {
     pub fn new(consume_queue_store: ConsumeQueueStore) -> Self {
         Self {
@@ -38,14 +46,18 @@ impl CommitLogDispatcher for CommitLogDispatcherBuildConsumeQueue {
     }
 
     fn dispatch(&self, dispatch_request: &mut DispatchRequest) {
-        let tran_type = MessageSysFlag::get_transaction_value(dispatch_request.sys_flag);
-        let eligible = matches!(
-            tran_type,
-            MessageSysFlag::TRANSACTION_NOT_TYPE | MessageSysFlag::TRANSACTION_COMMIT_TYPE
-        );
+        let eligible = has_consume_queue_entry(dispatch_request);
         self.root.dispatch(eligible, dispatch_request, |store, request| {
             store.put_message_position_info_wrapper(request);
         });
+    }
+
+    fn dispatch_batch(&self, dispatch_requests: &mut [DispatchRequest]) {
+        let eligible: Vec<&DispatchRequest> = dispatch_requests
+            .iter()
+            .filter(|request| has_consume_queue_entry(request))
+            .collect();
+        self.root.adapter().put_message_positions(&eligible);
     }
 
     fn dispatch_progress_offset(&self, _commit_log_min_offset: i64) -> Option<i64> {
