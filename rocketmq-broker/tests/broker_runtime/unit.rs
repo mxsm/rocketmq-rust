@@ -5703,27 +5703,31 @@ async fn get_lite_client_info_returns_topics_for_bound_client() {
     let (processor, _) = runtime
         .init_processor_checked()
         .expect("initialize canonical processors");
-    let header = GetLiteClientInfoRequestHeader {
-        parent_topic: Some(CheetahString::from_static_str("parent-topic")),
-        group: Some(CheetahString::from_static_str("group-a")),
-        client_id: Some(CheetahString::from_static_str("client-1")),
-        max_count: 32,
-    };
-    let mut request = RemotingCommand::create_request_command(RequestCode::GetLiteClientInfo, header);
-    request.make_custom_header_to_net();
-    let mut response = dispatch_broker_request(&processor, &mut request)
-        .await
-        .expect("processor dispatch should succeed")
-        .expect("lite manager should return a response");
+    let query = async |max_count| {
+        let header = GetLiteClientInfoRequestHeader {
+            parent_topic: Some(CheetahString::from_static_str("parent-topic")),
+            group: Some(CheetahString::from_static_str("group-a")),
+            client_id: Some(CheetahString::from_static_str("client-1")),
+            max_count,
+        };
+        let mut request = RemotingCommand::create_request_command(RequestCode::GetLiteClientInfo, header);
+        request.make_custom_header_to_net();
+        let mut response = dispatch_broker_request(&processor, &mut request)
+            .await
+            .expect("processor dispatch should succeed")
+            .expect("lite manager should return a response");
 
-    assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
-    let body = GetLiteClientInfoResponseBody::decode(
-        response
-            .take_body()
-            .expect("GetLiteClientInfo response should contain a body")
-            .as_ref(),
-    )
-    .expect("decode lite client info response body");
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        GetLiteClientInfoResponseBody::decode(
+            response
+                .take_body()
+                .expect("GetLiteClientInfo response should contain a body")
+                .as_ref(),
+        )
+        .expect("decode lite client info response body")
+    };
+
+    let body = query(32).await;
     assert_eq!(
         body.parent_topic(),
         Some(&CheetahString::from_static_str("parent-topic"))
@@ -5739,6 +5743,13 @@ async fn get_lite_client_info_returns_topics_for_bound_client() {
             CheetahString::from_static_str("child-a"),
             CheetahString::from_static_str("child-b"),
         ])
+    );
+
+    let limited = query(1).await;
+    assert_eq!(limited.lite_topic_count(), 2);
+    assert_eq!(
+        limited.lite_topic_set(),
+        &HashSet::from([CheetahString::from_static_str("child-a")])
     );
 
     let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
