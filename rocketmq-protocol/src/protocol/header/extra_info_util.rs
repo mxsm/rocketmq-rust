@@ -400,28 +400,25 @@ impl ExtraInfoUtil {
 
     /// Build start offset info
     pub fn build_start_offset_info(string_builder: &mut String, topic: &str, queue_id: i32, start_offset: i64) {
-        if !string_builder.is_empty() {
-            string_builder.push(';');
-        }
-
-        string_builder.push_str(Self::get_retry_from_topic(topic));
-        string_builder.push_str(KEY_SEPARATOR);
-        string_builder.push_str(&queue_id.to_string());
-        string_builder.push_str(KEY_SEPARATOR);
-        string_builder.push_str(&start_offset.to_string());
+        Self::append_queue_value(string_builder, topic, queue_id, start_offset);
     }
 
     /// Build queue ID order count info
     pub fn build_queue_id_order_count_info(string_builder: &mut String, topic: &str, queue_id: i32, order_count: i32) {
-        if !string_builder.is_empty() {
-            string_builder.push(';');
+        Self::append_queue_value(string_builder, topic, queue_id, i64::from(order_count));
+    }
+
+    fn append_queue_value(output: &mut String, topic: &str, queue_id: i32, value: i64) {
+        if !output.is_empty() {
+            output.push(';');
         }
 
-        string_builder.push_str(Self::get_retry_from_topic(topic));
-        string_builder.push_str(KEY_SEPARATOR);
-        string_builder.push_str(&queue_id.to_string());
-        string_builder.push_str(KEY_SEPARATOR);
-        string_builder.push_str(&order_count.to_string());
+        let mut number = itoa::Buffer::new();
+        output.push_str(Self::get_retry_from_topic(topic));
+        output.push_str(KEY_SEPARATOR);
+        output.push_str(number.format(queue_id));
+        output.push_str(KEY_SEPARATOR);
+        output.push_str(number.format(value));
     }
 
     /// Build queue offset order count info
