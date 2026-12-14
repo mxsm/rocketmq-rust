@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(observability):** Clarify that standard OTLP protocol validation runs only when the endpoint is present and nonblank ([#14547](https://github.com/mxsm/rocketmq-rust/issues/14547)).
 - **perf(broker):** Write the log line for each pull, acknowledgement, change-invisible-time, end-transaction, reply, recall, query, client and consumer management request at `debug` instead of `info`, as the default log level includes `info`. A pull without a byte limit no longer causes a warning ([#14553](https://github.com/mxsm/rocketmq-rust/issues/14553)).
 - **perf(store):** Load the files of the consume queues in parallel at startup. `localFileConsumeQueueRecoveryParallelism` limits the number of threads ([#14524](https://github.com/mxsm/rocketmq-rust/issues/14524)).
 - **docs(filter):** Make the `PropertyEqualsExpression` example runnable by importing the `BooleanExpression` trait that provides `matches` ([#14506](https://github.com/mxsm/rocketmq-rust/issues/14506)).
