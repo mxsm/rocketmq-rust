@@ -119,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(broker):** Redeliver POP messages that a consumer did not acknowledge within the invisible time. The revive scan stopped at the first records it read, the timer removed the delivery time that the scan needs, and late checkpoint and acknowledgement records were rejected. After an upgrade, the Broker also works through the stored revive records that earlier versions skipped, so it redelivers old unacknowledged messages that are still stored ([#14587](https://github.com/mxsm/rocketmq-rust/issues/14587)).
 - **fix(protocol):** Encode requests whose code does not fit the 16 bits of the binary `ROCKETMQ` header with a JSON header. POP, ack, change-invisible-time, notification and Lite Topic requests (codes from 200050) reached the peer as other codes, so a POP consumer with `ROCKETMQ_SERIALIZE_TYPE=ROCKETMQ` received no messages ([#14526](https://github.com/mxsm/rocketmq-rust/issues/14526)).
 - **fix(store):** Keep the message index working after an unclean exit. Recovery now tells the index about the end of each CommitLog segment it dispatches, so rebuilding entries across segments no longer turns the index off ([#14511](https://github.com/mxsm/rocketmq-rust/issues/14511)).
 - **fix(broker):** Route single and batch POP acknowledgements that miss the merge buffer to the same revive queue as their checkpoint, so the Broker can match them even when the source queue ID differs ([#14508](https://github.com/mxsm/rocketmq-rust/issues/14508)).
