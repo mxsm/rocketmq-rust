@@ -208,6 +208,10 @@ struct TlsFixture {
 
 #[tokio::test]
 async fn process_external_spi_enforces_mtls_version_health_cancel_and_error_contracts() {
+    // `rustls::crypto::ring::default_provider()` has been deprecated since rustls 0.23.48,
+    // but this workspace still selects `ring` features on `rustls`, `kube`, and `tonic`.
+    // Remove this allowance once the workspace migrates its TLS provider to `aws-lc-rs`.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls = tls_fixture();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
