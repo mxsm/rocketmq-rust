@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
 
 use cheetah_string::CheetahString;
 use futures::future::join_all;
@@ -46,6 +47,7 @@ use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_store::PopCheckPoint;
 use rocketmq_store_api::DecodedReadResult;
 use rocketmq_store_api::GetStatus;
+use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -401,7 +403,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
     async fn consume_revive_message(&self, consume_revive_obj: &mut ConsumeReviveObj) {
         let map = &mut consume_revive_obj.map;
         let mut mock_point_map = HashMap::new();
-        let _start_scan_time = current_millis();
+        let scan_started = Instant::now();
         let mut end_time = 0;
         let consume_offset = self.context.offsets.query_offset(
             &CheetahString::from_static_str(PopAckConstants::REVIVE_GROUP),
@@ -463,12 +465,13 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                 no_msg_count = 0;
             }
 
-            if current_millis() > self.context.policy.snapshot().revive_scan_time {
+            if scan_started.elapsed() > Duration::from_millis(self.context.policy.snapshot().revive_scan_time) {
                 info!("reviveQueueId={}, scan timeout", self.queue_id);
                 break;
             }
             let size = message_exts.as_ref().unwrap().len();
             for message_ext in message_exts.unwrap() {
+                let mut deliver_time = revive_delivery_time(&message_ext);
                 if PopAckConstants::CK_TAG
                     == message_ext
                         .properties
@@ -528,6 +531,14 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                     }
                     if first_rt == 0 {
                         first_rt = point.get_revive_time() as u64;
+                    }
+                    if deliver_time == 0 {
+                        // Brokers up to 1.1.0 stored these records without a delivery time. A scan that
+                        // finds only such records would otherwise never commit an offset.
+                        deliver_time = point
+                            .get_revive_time()
+                            .saturating_sub(PopAckConstants::ACK_TIME_INTERVAL)
+                            .max(0) as u64;
                     }
                 } else if PopAckConstants::ACK_TAG
                     == message_ext
@@ -659,7 +670,6 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                         }
                     }
                 }
-                let deliver_time = revive_delivery_time(&message_ext);
                 if deliver_time > end_time {
                     end_time = deliver_time;
                 }
@@ -678,7 +688,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
         mock_point_map: &mut HashMap<CheetahString, PopCheckPoint>,
     ) -> bool {
         let now = current_millis();
-        let ack_wait_time = now - revive_delivery_time(message_ext);
+        let ack_wait_time = now.saturating_sub(revive_delivery_time(message_ext));
         let revive_ack_wait_ms = self.context.policy.snapshot().revive_ack_wait_ms;
         if ack_wait_time > revive_ack_wait_ms {
             // will use the revive_offset of pop_check_point to commit offset in merge_and_revive
@@ -719,7 +729,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
         }
         if !sort_list.is_empty() {
             let last = sort_list.last().unwrap();
-            info!(
+            debug!(
                 "reviveQueueId={}, 1st ck, startOffset={}, reviveOffset={}; last ck, startOffset={}, reviveOffset={}",
                 this.queue_id,
                 sort_list[0].start_offset,
@@ -780,7 +790,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                     let timeout = inflight_map
                         .iter()
                         .find(|(_, (timestamp, completed))| {
-                            !completed && (now - *timestamp as u64 > INFLIGHT_REVIVE_TIMEOUT_MS)
+                            !completed && now.saturating_sub(*timestamp as u64) > INFLIGHT_REVIVE_TIMEOUT_MS
                         })
                         .map(|(ck, _)| ck.clone());
 
@@ -1325,6 +1335,113 @@ mod tests {
         drop(store);
         drop(service);
         drop(ctx);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
+
+    #[tokio::test]
+    async fn expired_checkpoints_redeliver_only_the_messages_without_an_ack() {
+        assert_only_the_pending_message_is_redelivered("pop-revive-scan", true).await;
+    }
+
+    #[tokio::test]
+    async fn checkpoints_that_older_brokers_stored_without_a_delivery_time_still_expire() {
+        assert_only_the_pending_message_is_redelivered("pop-revive-scan-old", false).await;
+    }
+
+    async fn assert_only_the_pending_message_is_redelivered(name: &str, records_keep_delivery_time: bool) {
+        use crate::broker_runtime::{BrokerMessageStore, BrokerRuntime};
+        use crate::processor::pop_message_processor::revive_append;
+        use rocketmq_store::BrokerReadStore;
+
+        let topic = CheetahString::from_static_str("Orders");
+        let group = CheetahString::from_static_str("group");
+        let mut runtime = BrokerRuntime::new_timer_commit_log_readback_test(name).await;
+        runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        for payload in [b"acked".as_slice(), b"pending".as_slice()] {
+            let source = crate::test_support::append_message(topic.clone(), bytes::Bytes::from_static(payload));
+            assert!(admin.put_message(source).await.unwrap().is_ok());
+        }
+
+        // Popped a minute ago, expired half a minute ago, and only offset 0 was acknowledged.
+        let policy = runtime.pop_revive_context_for_test().policy.snapshot();
+        let revive_topic = CheetahString::from_string(PopAckConstants::build_cluster_revive_topic("test"));
+        let point = PopCheckPoint {
+            topic: topic.clone(),
+            cid: group.clone(),
+            num: 2,
+            queue_offset_diff: vec![0, 1],
+            pop_time: current_millis() as i64 - 60_000,
+            invisible_time: 30_000,
+            broker_name: Some(policy.broker_name.clone()),
+            ..Default::default()
+        };
+        let ack = AckMsg {
+            ack_offset: 0,
+            start_offset: point.start_offset,
+            consumer_group: group.clone(),
+            topic: topic.clone(),
+            queue_id: point.queue_id,
+            pop_time: point.pop_time,
+            broker_name: policy.broker_name.clone(),
+        };
+        let checkpoint =
+            PopMessageProcessor::<BrokerMessageStore>::build_ck_msg(policy.store_host, &point, 0, revive_topic.clone())
+                .unwrap();
+        let ack = revive_append(
+            revive_topic.clone(),
+            0,
+            policy.store_host,
+            bytes::Bytes::from(serde_json::to_vec(&ack).unwrap()),
+            PopAckConstants::ACK_TAG,
+            point.get_revive_time() as u64,
+            "ack".into(),
+        )
+        .unwrap();
+        for mut message in [checkpoint, ack] {
+            if !records_keep_delivery_time {
+                message
+                    .message_mut()
+                    .properties_mut()
+                    .remove(MessageConst::PROPERTY_TIMER_DELIVER_MS);
+            }
+            let result = admin.put_message(message).await.unwrap();
+            assert!(result.is_ok(), "{}", result.put_message_status());
+        }
+        runtime.reput_message_store_once_for_test().await;
+
+        let service = Arc::new(PopReviveService::new(
+            revive_topic.clone(),
+            0,
+            runtime.pop_revive_context_for_test(),
+        ));
+        service.set_should_run_pop_revive(true);
+        let before = admin.message_store().unwrap().get_max_phy_offset();
+        let mut scan = ConsumeReviveObj::new();
+        service.consume_revive_message(&mut scan).await;
+        assert_eq!(scan.map.len(), 1);
+        assert_eq!(scan.map.values().next().unwrap().bit_map, 0b01);
+        PopReviveService::merge_and_revive(service.clone(), &mut scan)
+            .await
+            .unwrap();
+
+        let store = admin.message_store().unwrap();
+        let retry = store.look_stored_message_by_offset(before).unwrap();
+        assert!(retry.topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX));
+        assert_eq!(retry.body.as_deref(), Some(b"pending".as_slice()));
+        assert_eq!(retry.meta.reconsume_times, 1);
+        assert_eq!(store.get_max_phy_offset(), before + i64::from(retry.meta.store_size));
+        assert_eq!(
+            service
+                .context
+                .offsets
+                .query_offset(&PopAckConstants::REVIVE_GROUP.into(), &revive_topic, 0),
+            0
+        );
+        drop(store);
+        drop(service);
         drop(admin);
         runtime.finish_commit_log_readback_test().await;
     }
