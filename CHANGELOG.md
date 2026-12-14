@@ -114,6 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(protocol):** Encode requests whose code does not fit the 16 bits of the binary `ROCKETMQ` header with a JSON header. POP, ack, change-invisible-time, notification and Lite Topic requests (codes from 200050) reached the peer as other codes, so a POP consumer with `ROCKETMQ_SERIALIZE_TYPE=ROCKETMQ` received no messages ([#14526](https://github.com/mxsm/rocketmq-rust/issues/14526)).
 - **fix(store):** Keep the message index working after an unclean exit. Recovery now tells the index about the end of each CommitLog segment it dispatches, so rebuilding entries across segments no longer turns the index off ([#14511](https://github.com/mxsm/rocketmq-rust/issues/14511)).
 - **admin-tui:** Ignore pending clicks, scrolling, and pointer movement after `F2` turns off mouse capture so selecting text in the terminal leaves the TUI selection unchanged ([#14261](https://github.com/mxsm/rocketmq-rust/issues/14261)).
 - **fix(protocol):** Rust Brokers now compress registration bodies (`compressedRegister=true`) with zlib, the format Apache RocketMQ uses, so Java NameServers accept them. Rust NameServers accept both zlib and the raw DEFLATE that 1.1.0 and earlier Brokers send ([#13852](https://github.com/mxsm/rocketmq-rust/issues/13852)).
