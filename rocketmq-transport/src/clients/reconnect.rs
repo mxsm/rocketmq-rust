@@ -24,20 +24,16 @@ use std::time::Instant;
 /// # States
 ///
 /// ```text
-/// ┌──────────┐      failure threshold       ┌──────────┐
-/// │  CLOSED  │ ─────────────────────────► │   OPEN   │
-/// └──────────┘                             └──────────┘
-///      ▲                                        │
-///      │                                        │ timeout
-///      │                                        ▼
-///      │         success threshold        ┌──────────┐
-///      └────────────────────────────────  │ HALF_OPEN│
-///                                         └──────────┘
+/// CLOSED    -- failure threshold reached           --> OPEN
+/// OPEN      -- first admission check after timeout --> HALF_OPEN
+/// HALF_OPEN -- success threshold reached           --> CLOSED
+/// HALF_OPEN -- any failure                         --> OPEN
 /// ```
 ///
-/// - **CLOSED**: Normal operation, requests pass through
-/// - **OPEN**: Too many failures, reject requests immediately
-/// - **HALF_OPEN**: Testing if service recovered, allow limited requests
+/// A closed circuit admits regular requests. An open circuit rejects requests
+/// until an admission check observes that the timeout has elapsed. That check
+/// and subsequent checks while half-open admit probes. A failed probe reopens
+/// the circuit and restarts the timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CircuitState {
     /// Normal operation, all requests allowed
