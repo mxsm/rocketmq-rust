@@ -28,14 +28,21 @@ impl StoreUtil {
     /// Returns zero when host memory information is unavailable, so read
     /// estimates use the conservative disk-transfer limits.
     pub fn get_total_physical_memory_size() -> u64 {
-        let Ok(mut sys) = System::new_all() else {
+        let Ok(sys) = read_host_memory() else {
             error!("host memory information is unavailable; using disk-transfer limits");
             return 0;
         };
-        sys.refresh_all();
         let physical_total = sys.total_memory();
         physical_total * 1024 // Convert from kilobytes to bytes
     }
+}
+
+/// Reads the memory information alone. A full refresh also inspects every open file of every process,
+/// and the first pull after a start waits for it: about 55 us for each mapped consume queue file.
+fn read_host_memory() -> Result<System, sysinfo::Error> {
+    let mut system = System::new()?;
+    system.refresh_memory();
+    Ok(system)
 }
 
 static MULTI_PATH_SPLITTER: LazyLock<String> =
@@ -100,6 +107,15 @@ pub(crate) fn is_path_exists(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_memory_is_read_without_the_processes() {
+        let system = read_host_memory().unwrap();
+
+        assert!(system.total_memory() > 0);
+        assert!(system.processes().is_empty());
+        assert!(StoreUtil::get_total_physical_memory_size() > 0);
+    }
 
     #[test]
     fn offset_to_file_name_is_zero_padded_to_twenty_digits() {

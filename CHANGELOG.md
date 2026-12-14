@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(observability):** Clarify that standard OTLP protocol validation runs only when the endpoint is present and nonblank ([#14547](https://github.com/mxsm/rocketmq-rust/issues/14547)).
+- **perf(broker):** Write the log line for each pull, acknowledgement, change-invisible-time, end-transaction, reply, recall, query, client and consumer management request at `debug` instead of `info`, as the default log level includes `info`. A pull without a byte limit no longer causes a warning ([#14553](https://github.com/mxsm/rocketmq-rust/issues/14553)).
+- **perf(store):** Read only the memory information when the store looks up the physical memory size. The first pull after a Broker start no longer lists every process and file descriptor, which took about 3 seconds with 50,000 consume queues ([#14541](https://github.com/mxsm/rocketmq-rust/issues/14541)).
 - **docs(observability):** Clarify that `StatsItem::get_times` returns the summed times counter: `increment` adds one and `add` adds its `times_delta`, which can be zero or greater than one ([#14503](https://github.com/mxsm/rocketmq-rust/issues/14503)).
 - **perf(store):** Load the files of the consume queues in parallel at startup. `localFileConsumeQueueRecoveryParallelism` limits the number of threads ([#14524](https://github.com/mxsm/rocketmq-rust/issues/14524)).
 - **docs(filter):** Make the `PropertyEqualsExpression` example runnable by importing the `BooleanExpression` trait that provides `matches` ([#14506](https://github.com/mxsm/rocketmq-rust/issues/14506)).
@@ -115,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(protocol):** Encode requests whose code does not fit the 16 bits of the binary `ROCKETMQ` header with a JSON header. POP, ack, change-invisible-time, notification and Lite Topic requests (codes from 200050) reached the peer as other codes, so a POP consumer with `ROCKETMQ_SERIALIZE_TYPE=ROCKETMQ` received no messages ([#14526](https://github.com/mxsm/rocketmq-rust/issues/14526)).
 - **fix(store):** Keep the message index working after an unclean exit. Recovery now tells the index about the end of each CommitLog segment it dispatches, so rebuilding entries across segments no longer turns the index off ([#14511](https://github.com/mxsm/rocketmq-rust/issues/14511)).
 - **admin-tui:** Ignore pending clicks, scrolling, and pointer movement after `F2` turns off mouse capture so selecting text in the terminal leaves the TUI selection unchanged ([#14261](https://github.com/mxsm/rocketmq-rust/issues/14261)).
 - **fix(protocol):** Rust Brokers now compress registration bodies (`compressedRegister=true`) with zlib, the format Apache RocketMQ uses, so Java NameServers accept them. Rust NameServers accept both zlib and the raw DEFLATE that 1.1.0 and earlier Brokers send ([#13852](https://github.com/mxsm/rocketmq-rust/issues/13852)).

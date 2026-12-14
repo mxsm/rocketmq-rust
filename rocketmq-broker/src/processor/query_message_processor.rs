@@ -38,7 +38,7 @@ use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
-use tracing::info;
+use tracing::debug;
 use tracing::warn;
 
 use crate::failover::escape_bridge::EscapeBridge;
@@ -240,7 +240,7 @@ where
         original_opaque: i32,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let request_code = RequestCode::from(original_code);
-        info!("QueryMessageProcessor received request code: {:?}", request_code);
+        debug!("QueryMessageProcessor received request code: {:?}", request_code);
         let parts = match request_code {
             RequestCode::QueryMessage => self.query_message_parts(request).await?,
             RequestCode::ViewMessageById => self.view_message_by_id_parts(request).await?,

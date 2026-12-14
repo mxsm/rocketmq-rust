@@ -53,7 +53,7 @@ use rocketmq_transport::api::ServerRequestSender;
 use rocketmq_transport::api::TransportError;
 
 use crate::client::manager::producer_manager::ProducerReplySessionRegistry;
-use tracing::info;
+use tracing::debug;
 use tracing::warn;
 
 use crate::mqtrace::send_message_context::SendMessageContext;
@@ -367,7 +367,7 @@ where
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let request_code = RequestCode::from(original_code);
-        info!("ReplyMessageProcessor received request code: {:?}", request_code);
+        debug!("ReplyMessageProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::SendReplyMessage | RequestCode::SendReplyMessageV2 => {
                 self.process_reply_message(inbound_peer, control, original_opaque, request)
