@@ -62,6 +62,9 @@ use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
+use rocketmq_runtime::CountedTaskSet;
+use rocketmq_runtime::RuntimeErrorKind;
+use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_transport::api::OutboundRequestContractReason;
 use rocketmq_transport::api::OutboundRequestRejectionReason;
 use rocketmq_transport::api::OutboundRequestStage;
@@ -72,7 +75,9 @@ use rocketmq_transport::api::TopicRequestHeader;
 use smallvec::SmallVec;
 use tokio::sync::watch;
 use tokio::sync::Mutex as TokioMutex;
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
+use tokio::sync::TryAcquireError;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::warn;
@@ -123,7 +128,6 @@ use crate::producer::send_status::SendStatus;
 use crate::producer::transaction_listener::ArcTransactionListener;
 use crate::producer::transaction_send_result::TransactionSendResult;
 use crate::runtime::spawn_client_blocking_io_with_context;
-use crate::runtime::spawn_client_task_with_context;
 use crate::runtime::ClientRuntime;
 
 type Topic = CheetahString;
@@ -215,41 +219,6 @@ impl ProducerRuntimeSnapshot {
 struct TransactionRuntime {
     listener: Option<ArcTransactionListener>,
     check_env: Option<TransactionCheckEnv>,
-}
-
-fn spawn_producer_task<F>(
-    service_context: &ChildServiceContext,
-    thread_name: &'static str,
-    tracker: &TaskTracker,
-    shutdown_token: &CancellationToken,
-    task: F,
-) -> std::io::Result<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    if shutdown_token.is_cancelled() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::BrokenPipe,
-            "producer is shutting down",
-        ));
-    }
-
-    let shutdown_token = shutdown_token.clone();
-    let tracked_task = tracker.track_future(async move {
-        let mut task = Box::pin(task);
-        tokio::select! {
-            biased;
-            _ = shutdown_token.cancelled() => {}
-            _ = &mut task => {}
-        }
-    });
-
-    drop(spawn_client_task_with_context(
-        service_context,
-        thread_name,
-        Box::pin(tracked_task),
-    )?);
-    Ok(())
 }
 
 /// Send context - encapsulates mutable state during message sending
@@ -458,9 +427,13 @@ pub struct DefaultMQProducerImpl {
     semaphore_async_send_size: Arc<Semaphore>,
     default_mqproducer_impl_inner: OnceLock<Weak<DefaultMQProducerImpl>>,
     transaction_runtime: ParkingLotRwLock<TransactionRuntime>,
+    // Background work of the one-way egress.
     producer_task_tracker: TaskTracker,
+    // Stops the egress and the counted producer tasks.
     producer_task_shutdown: CancellationToken,
-    task_admission: ParkingLotMutex<()>,
+    // Async sends and transaction checks. Closed when shutdown begins, so a spawn either is
+    // counted before the drain reads the count or fails.
+    producer_tasks: CountedTaskSet,
     oneway_egress: OnceLock<BoundedEgress>,
     compressor_missing_logged: AtomicBool,
 }
