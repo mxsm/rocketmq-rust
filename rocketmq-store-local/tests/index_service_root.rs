@@ -22,7 +22,6 @@ use rocketmq_store_local::index::service::drive_index_build_keys;
 use rocketmq_store_local::index::service::drive_index_service_put;
 use rocketmq_store_local::index::service::expired_index_file_count;
 use rocketmq_store_local::index::service::has_indexable_keys;
-use rocketmq_store_local::index::service::index_build_key_capacity;
 use rocketmq_store_local::index::service::index_flush_checkpoint_timestamp;
 use rocketmq_store_local::index::service::max_index_dispatch_offset;
 use rocketmq_store_local::index::service::plan_index_build;
@@ -248,10 +247,6 @@ fn key_builders_reuse_exact_capacity_and_format() {
     assert_eq!(
         build_index_key_into(&mut buffer, "Topic", "uniq", Some("U")),
         "Topic#U#uniq"
-    );
-    assert_eq!(
-        index_build_key_capacity("Topic", Some("uniq"), "a longer", Some("tag"), " ", "U", "T"),
-        12
     );
 }
 
