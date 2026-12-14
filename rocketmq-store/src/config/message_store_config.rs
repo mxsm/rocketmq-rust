@@ -958,6 +958,10 @@ pub struct MessageStoreConfig {
     #[serde(default = "defaults::commit_interval_commit_log")]
     pub commit_interval_commit_log: u64,
 
+    /// Most CommitLog files that recovery after a clean exit reads, where `0` means 3. It starts at
+    /// the file with the last offset that the consume queues and indexes cover, so it usually reads
+    /// fewer. After a crash, `0` makes recovery start at the checkpoint even when the dispatch
+    /// progress or the confirm offset is behind it.
     #[serde(default = "defaults::max_recovery_commit_log_files")]
     pub max_recovery_commit_log_files: usize,
 

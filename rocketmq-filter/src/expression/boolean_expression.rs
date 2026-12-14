@@ -202,8 +202,8 @@ impl fmt::Display for AlwaysFalseExpression {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use rocketmq_filter::expression::{PropertyEqualsExpression, MessageEvaluationContext};
+/// ```rust
+/// use rocketmq_filter::expression::{BooleanExpression, MessageEvaluationContext, PropertyEqualsExpression};
 ///
 /// let expr = PropertyEqualsExpression::new("region", "us-west");
 ///

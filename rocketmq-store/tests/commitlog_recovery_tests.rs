@@ -841,6 +841,80 @@ async fn abnormal_recovery_truncates_dirty_tail_and_keeps_dispatched_message() {
     assert_eq!(get_result.message_queue_offset(), &vec![0]);
 }
 
+#[tokio::test]
+async fn clean_restart_recovers_from_the_last_dispatched_segment() {
+    let topic = CheetahString::from_static_str("clean-restart-window-topic");
+    let mut config = phase6_store_config();
+    config.mapped_file_size_commit_log = RECOVERY_SEGMENT_SIZE;
+
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let mut writer = new_test_store(&temp_dir, config.clone());
+    writer.init().await.expect("init writer");
+    for _ in 0..8 {
+        let result = writer
+            .append_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
+            .await;
+        assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        writer.reput_once().await;
+    }
+    let max_phy_offset = writer.get_max_phy_offset();
+    let last_segment = max_phy_offset / RECOVERY_SEGMENT_SIZE as i64;
+    assert!(last_segment >= 3);
+    writer.shutdown().await;
+    drop(writer);
+
+    // A preallocated segment without a message follows the last one.
+    let next_segment = (last_segment + 1) * RECOVERY_SEGMENT_SIZE as i64;
+    let next_file = temp_dir.path().join("commitlog").join(format!("{next_segment:020}"));
+    fs::write(next_file, vec![0_u8; RECOVERY_SEGMENT_SIZE]).expect("create preallocated segment");
+
+    let mut restarted = new_test_store(&temp_dir, config);
+    restarted.init().await.expect("init restarted store");
+    assert!(restarted.load().await, "load after the clean exit");
+    assert_eq!(restarted.get_max_phy_offset(), max_phy_offset);
+    assert_eq!(restarted.get_max_offset_in_queue(&topic, 0), 8);
+    let result = restarted
+        .append_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
+        .await;
+    // The last segment has no room for one more message, so the append rolls to the next one.
+    assert_eq!(
+        result.append_message_result().expect("append result").wrote_offset,
+        next_segment
+    );
+}
+
+#[tokio::test]
+async fn normal_recovery_does_not_read_segments_before_the_covered_offset() {
+    for route in [NormalRecoveryRoute::Standard, NormalRecoveryRoute::Optimized] {
+        let fixture = two_segment_fixture(FirstSegmentShape::Invalid).await;
+        let (_, covered) = run_normal_recovery_with_max_cq(&fixture, route, fixture.second_end).await;
+        assert_eq!(covered.max_phy_offset, fixture.second_end);
+
+        // The covered offset is in a segment without any message.
+        let fixture = two_segment_fixture(FirstSegmentShape::ValidThenBlank).await;
+        let (_, empty) = run_normal_recovery_with_max_cq(&fixture, route, fixture.second_start).await;
+        assert_eq!(empty.max_phy_offset, fixture.second_start);
+    }
+}
+
+#[tokio::test]
+async fn clean_restart_of_an_empty_segment_starts_at_its_beginning() {
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let topic = CheetahString::from_static_str("clean-restart-empty-topic");
+    let commitlog_file = first_commitlog_file(temp_dir.path());
+    fs::create_dir_all(commitlog_file.parent().expect("commitlog directory")).expect("create commitlog directory");
+    fs::write(&commitlog_file, vec![0_u8; 4096]).expect("create empty segment");
+
+    let mut store = new_test_store(&temp_dir, phase6_store_config());
+    store.init().await.expect("init store");
+    assert!(store.load().await, "load an empty CommitLog");
+    assert_eq!(store.get_max_phy_offset(), 0);
+    let result = store
+        .append_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
+        .await;
+    assert_eq!(result.append_message_result().expect("append result").wrote_offset, 0);
+}
+
 fn keyed_message(topic: &CheetahString, index: usize) -> AppendMessage {
     let mut logical = Message::default();
     logical.set_topic(topic.clone());

@@ -242,6 +242,31 @@ fn min_offset_scan_selects_the_first_written_record_at_the_boundary() {
 }
 
 #[test]
+fn min_offset_search_matches_a_scan_and_reads_few_records() {
+    let records: Vec<_> = (0..300)
+        .map(|index| ConsumeQueueRecord::new(1000 + index * 50, 50, index))
+        .collect();
+    let read_position = 300 * 20;
+
+    for min_commit_log_offset in [0, 1000, 1001, 1050, 8_000, 15_949, 15_950, 15_951, 99_999] {
+        let scanned = records
+            .iter()
+            .position(|record| record.physical_offset >= min_commit_log_offset);
+        let mut reads = 0;
+        let selected = find_min_offset_record(read_position, min_commit_log_offset, |relative_offset| {
+            reads += 1;
+            records.get((relative_offset / 20) as usize).copied()
+        });
+
+        assert_eq!(
+            selected.map(|value| value.relative_offset / 20),
+            scanned.map(|index| index as i32)
+        );
+        assert!(reads <= 11, "{reads} reads for {min_commit_log_offset}");
+    }
+}
+
+#[test]
 fn truncate_plan_deletes_from_the_first_boundary_or_retains_the_prefix() {
     let records = [
         ConsumeQueueRecord::new(100, 20, 1),

@@ -131,6 +131,19 @@ mod tests {
     }
 
     #[test]
+    fn java_subscribers_in_the_same_group_keep_their_client_ids() {
+        let json = r#"{"subscriber":[{"clientId":"client-a","group":"orders"},
+            {"clientId":"client-b","group":"orders"},{"clientId":"*","group":"wildcard"}]}"#;
+        let body: GetLiteTopicInfoResponseBody = serde_json::from_str(json).unwrap();
+        let expected = HashSet::from([
+            ClientGroup::from_parts("client-a".into(), "orders".into()),
+            ClientGroup::from_parts("client-b".into(), "orders".into()),
+            ClientGroup::from_parts("*".into(), "wildcard".into()),
+        ]);
+        assert_eq!(body.subscriber(), &expected);
+    }
+
+    #[test]
     fn get_lite_topic_info_response_body_serialization_and_deserialization() {
         let mut body = GetLiteTopicInfoResponseBody::new();
         body.with_parent_topic("parent".into())
