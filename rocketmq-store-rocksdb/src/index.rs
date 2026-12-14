@@ -313,6 +313,9 @@ impl RocksDbIndexBuildService {
     }
 
     /// Persists a CommitLog BLANK transition after the scanner has verified the padding record.
+    ///
+    /// A scan that started before the frontier also passes blanks that the index already covers.
+    /// They change nothing.
     pub fn advance_safe_frontier_over_blank(
         &self,
         blank_start_offset: i64,
@@ -334,7 +337,11 @@ impl RocksDbIndexBuildService {
             self.mark_safe_progress_failed_locked()?;
             return Err(error);
         }
-        if self.accepted_safe_offset.load(Ordering::Acquire) != blank_start_offset {
+        let accepted_safe_offset = self.accepted_safe_offset.load(Ordering::Acquire);
+        if next_file_offset <= accepted_safe_offset {
+            return Ok(());
+        }
+        if accepted_safe_offset != blank_start_offset {
             self.mark_safe_progress_failed_locked()?;
             return Err(crate::error::state_corrupted(
                 rocketmq_store_api::StoreOperation::AppendDerived,
@@ -582,6 +589,24 @@ mod tests {
         let reopened = RocksDbIndexBuildService::new(reopened_storage, RocksDbIndexBuildConfig::default())
             .expect("reopen index service");
         assert_eq!(reopened.get_safe_dispatch_offset().expect("reopened frontier"), -1);
+    }
+
+    #[test]
+    fn a_covered_commitlog_blank_keeps_the_frontier() {
+        let temp = tempdir().expect("covered-blank temp dir");
+        let storage = open_storage(&temp.path().join("message-index"));
+        let service =
+            RocksDbIndexBuildService::new(storage, RocksDbIndexBuildConfig::default()).expect("create index service");
+        assert_eq!(service.initialize_dispatch_frontier(2400).expect("frontier"), 2400);
+
+        service
+            .advance_safe_frontier_over_blank(1600, 2000)
+            .expect("the index already covers this blank");
+        assert_eq!(service.initialize_dispatch_frontier(0).expect("frontier"), 2400);
+
+        // The messages between the frontier and this blank were never indexed.
+        assert!(service.advance_safe_frontier_over_blank(2800, 3000).is_err());
+        assert!(service.initialize_dispatch_frontier(0).is_err());
     }
 
     #[test]

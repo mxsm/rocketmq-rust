@@ -1421,6 +1421,19 @@ impl CommitLog {
         }
     }
 
+    /// Moves the dispatchers over the end of a segment that abnormal recovery has dispatched, as
+    /// the reput service does.
+    ///
+    /// `confirm_limit` is the offset up to which messages were dispatched, if there is one. Messages
+    /// between it and the blank are still missing, so the reput service passes this blank later.
+    fn dispatch_recovered_blank(&self, blank_start_offset: i64, confirm_limit: Option<i64>) {
+        if confirm_limit.is_some_and(|limit| blank_start_offset > limit) {
+            return;
+        }
+        self.dispatcher
+            .dispatch_commit_log_blank(blank_start_offset, self.roll_next_file(blank_start_offset));
+    }
+
     /// Optimized normal recovery with batched I/O
     ///
     /// Performance improvements:
@@ -1934,7 +1947,7 @@ impl CommitLog {
                     let Some((mut msg_bytes, absolute_offset, msg_size)) = iterator.next_message() else {
                         return Ok(AbnormalRecoveryRecord::SourceEnded);
                     };
-                    let dispatch_request = recovery_ctx.process_message(&mut msg_bytes, absolute_offset);
+                    let mut dispatch_request = recovery_ctx.process_message(&mut msg_bytes, absolute_offset);
                     if dispatch_request.success && dispatch_request.msg_size > 0 {
                         let confirm_candidate_end = confirm_candidate_value(abnormal_confirm_candidate_end(
                             dispatch_request.commit_log_offset,
@@ -1959,6 +1972,7 @@ impl CommitLog {
                             record: dispatch_request,
                         })
                     } else if dispatch_request.success && dispatch_request.msg_size == 0 {
+                        dispatch_request.commit_log_offset = process_offset as i64 + absolute_offset as i64;
                         Ok(AbnormalRecoveryRecord::Blank {
                             record: dispatch_request,
                         })
@@ -1986,7 +2000,10 @@ impl CommitLog {
                         }
                         AbnormalRecoveryObservation::SkipMessageDispatch => {}
                         AbnormalRecoveryObservation::Blank => {
-                            self.on_commit_log_dispatch(dispatch_request, do_dispatch, true, true);
+                            self.dispatch_recovered_blank(
+                                dispatch_request.commit_log_offset,
+                                confirm_bounded.then_some(confirm_offset),
+                            );
                         }
                         AbnormalRecoveryObservation::Invalid { relative_start } => {
                             if dispatch_request.msg_size > 0 {
@@ -2151,7 +2168,7 @@ impl CommitLog {
                                 size: input_size,
                             },
                         )?;
-                        let dispatch_request = check_message_and_return_size(
+                        let mut dispatch_request = check_message_and_return_size(
                             &mut msg_bytes,
                             check_crc_on_recover,
                             check_dup_info,
@@ -2184,6 +2201,7 @@ impl CommitLog {
                                 record: dispatch_request,
                             })
                         } else if dispatch_request.success && dispatch_request.msg_size == 0 {
+                            dispatch_request.commit_log_offset = process_offset as i64 + frame_position as i64;
                             Ok(AbnormalRecoveryRecord::Blank {
                                 record: dispatch_request,
                             })
@@ -2201,7 +2219,10 @@ impl CommitLog {
                         }
                         AbnormalRecoveryObservation::SkipMessageDispatch => {}
                         AbnormalRecoveryObservation::Blank => {
-                            self.on_commit_log_dispatch(dispatch_request, do_dispatch, true, true);
+                            self.dispatch_recovered_blank(
+                                dispatch_request.commit_log_offset,
+                                confirm_bounded.then_some(confirm_offset),
+                            );
                         }
                         AbnormalRecoveryObservation::Invalid { relative_start } => {
                             if dispatch_request.msg_size > 0 {
