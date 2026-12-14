@@ -93,7 +93,9 @@ impl RemotingCommand {
     ///
     /// # Errors
     ///
-    /// Returns the custom-header validation or direct-binary encoding failure.
+    /// Returns an error if custom-header validation fails, if JSON or ROCKETMQ
+    /// encoding fails, or if frame length arithmetic overflows. The encoded header
+    /// must fit in 24 bits and the payload length must fit in a signed 32-bit integer.
     #[inline]
     pub fn try_fast_header_encode(&mut self, dst: &mut BytesMut) -> rocketmq_error::Result<()> {
         let body_length = self.body.as_ref().map_or(0, Bytes::len);
