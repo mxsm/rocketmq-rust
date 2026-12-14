@@ -104,7 +104,9 @@ impl StatsItem {
         self.value.sum()
     }
 
-    /// Returns the current accumulated times (call count).
+    /// Returns the observed sum of the times counter.
+    /// Each `increment` contributes one. Each `add` contributes its `times_delta`,
+    /// which can be zero or greater than one.
     #[inline]
     pub fn get_times(&self) -> u64 {
         self.times.sum()
