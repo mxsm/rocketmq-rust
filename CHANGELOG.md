@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **perf(broker):** Write the log line for each pull, acknowledgement, change-invisible-time, end-transaction, reply, recall, query, client and consumer management request at `debug` instead of `info`, as the default log level includes `info`. A pull without a byte limit no longer causes a warning ([#14553](https://github.com/mxsm/rocketmq-rust/issues/14553)).
+- **perf(store):** Read only the memory information when the store looks up the physical memory size. The first pull after a Broker start no longer lists every process and file descriptor, which took about 3 seconds with 50,000 consume queues ([#14541](https://github.com/mxsm/rocketmq-rust/issues/14541)).
 - **perf(store):** Load the files of the consume queues in parallel at startup. `localFileConsumeQueueRecoveryParallelism` limits the number of threads ([#14524](https://github.com/mxsm/rocketmq-rust/issues/14524)).
 - **docs(filter):** Make the `PropertyEqualsExpression` example runnable by importing the `BooleanExpression` trait that provides `matches` ([#14506](https://github.com/mxsm/rocketmq-rust/issues/14506)).
 - **perf(store):** Find the minimum offset of a consume queue with a check of the previous minimum and a binary search, instead of reading its entries one by one every 10 seconds. Recovery and truncation of consume queues read entries in chunks. The cleanup task reports an expired queue only when its minimum offset changes ([#14514](https://github.com/mxsm/rocketmq-rust/issues/14514)).
