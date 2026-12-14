@@ -32,8 +32,9 @@ pub trait FlushManager: Sync {
     /// messages are available to be flushed.
     fn wake_up_flush(&self);
 
-    /// Wakes up the flush manager to commit messages to disk. This should be called when messages
-    /// have been successfully flushed and are ready to be committed.
+    /// Wakes the commit worker if one is configured. With the transient store pool
+    /// enabled, the worker commits buffered data before it can be flushed.
+    /// This call does not wait for disk durability.
     fn wake_up_commit(&self);
 
     /// Handles the asynchronous disk flushing of messages.
