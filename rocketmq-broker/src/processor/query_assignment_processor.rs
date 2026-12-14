@@ -68,6 +68,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::debug;
 use tracing::info;
 use tracing::warn;
 
@@ -126,7 +127,7 @@ impl QueryAssignmentProcessor {
         peer_label: &str,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("QueryAssignmentProcessor received request code: {:?}", request_code);
+        debug!("QueryAssignmentProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::QueryAssignment
             | RequestCode::SetMessageRequestMode

@@ -41,7 +41,6 @@ use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
 use tracing::debug;
-use tracing::info;
 use tracing::warn;
 
 use crate::failover::escape_bridge::EscapeBridge;
@@ -221,7 +220,7 @@ where
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("EndTransactionProcessor received request code: {:?}", request_code);
+        debug!("EndTransactionProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::EndTransaction => self.process_command_inner(request).await,
             _ => {

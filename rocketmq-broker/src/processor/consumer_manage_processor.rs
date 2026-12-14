@@ -44,6 +44,7 @@ use rocketmq_transport::api::RpcClient;
 use rocketmq_transport::api::RpcClientImpl;
 use rocketmq_transport::api::RpcRequest;
 use rocketmq_transport::api::SessionView;
+use tracing::debug;
 use tracing::info;
 use tracing::warn;
 
@@ -150,7 +151,7 @@ where
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("ConsumerManageProcessor received request code: {:?}", request_code);
+        debug!("ConsumerManageProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::GetConsumerListByGroup => self.get_consumer_list_by_group(&request_source, request).await,
             RequestCode::UpdateConsumerOffset => self.update_consumer_offset(request_source, request).await,
