@@ -79,7 +79,20 @@ impl MessageBuilder {
         self
     }
 
-    /// Sets an empty body.
+    /// Clears any previously set body. The built message returns `None` from `into_body()`.
+    /// Use `body_slice(&[])` to store a present, zero-length body.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_model::message::MessageBuilder;
+    ///
+    /// let builder = || MessageBuilder::new().topic("demo");
+    /// let cleared = builder().body_slice(b"hello").empty_body().build().unwrap();
+    /// let present = builder().body_slice(&[]).build().unwrap();
+    /// assert!(cleared.into_body().is_none());
+    /// assert_eq!(present.into_body().unwrap().len(), 0);
+    /// ```
     #[inline]
     pub fn empty_body(mut self) -> Self {
         self.body = None;
