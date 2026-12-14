@@ -131,7 +131,11 @@ ROCKETMQ_SERIALIZE_TYPE=ROCKETMQ ./my-producer
 
 该设置作用于整个进程，覆盖进程发出的请求与它生成的响应。接收方按每帧记录的编码解码，因此设置不同的进程可以互通；响应使用响应方自己的设置，而不是跟随请求。Broker、NameServer、Proxy、Controller 与管理工具在启动时读取同样的键。
 
-Rust 客户端与 Rust Broker 都使用 `ROCKETMQ`（1 KiB 消息，在 Linux 上与两者都用 `JSON` 对比）时，Broker 每条消息的指令数减少 4% 至 5%、周期减少 2% 至 4%，每条消息在网络上少约 260 字节（请求与响应合计，占总量的 14%）。客户端使用 `ROCKETMQ` 连接 Java 5.5.0 NameServer 与 Broker 时，以下检查均通过：同步、异步、单向与批量发送，request-reply，事务，撤回，经典拉取，LitePull，并发、顺序与重试的 Push 消费，管理端偏移量与创建 Topic。使用 `ROCKETMQ` 的 Java 5.5.0 客户端可以向 Rust Broker 发送并消费消息，使用 `JSON` 的客户端也可以连接设置为 `ROCKETMQ` 的 Rust Broker。这些检查未覆盖 ACL、TLS、POP、消息轨迹与 Proxy 路径。默认值仍为 `JSON`；切换前请先测试部署实际使用的功能。
+二进制请求头用 16 位保存请求码。POP、ACK、修改不可见时间、通知与 Lite Topic 请求的请求码超出该范围，因此 Rust 进程即使设置为 `ROCKETMQ`，也会用 `JSON` 请求头发送它们。设置为 `ROCKETMQ` 的 Java 客户端或 Proxy 会截断这些请求码，所以使用这些功能的 Java 进程应保留 `JSON`。
+
+**如果部署中只有 Rust 组件，建议为所有进程设置 `ROCKETMQ`。** 有 Java 客户端或 Broker 参与时，请保留默认的 `JSON`，除非已测试过它们使用的功能。
+
+Rust 客户端与 Rust Broker 都使用 `ROCKETMQ`（1 KiB 消息，在 Linux 上与两者都用 `JSON` 对比）时，单条发送时 Broker 每条消息的指令数减少 4% 至 6%，批量发送与消费时减少 2% 至 3%。单条发送时每条消息在网络上少 250 至 330 字节（请求与响应合计，占总量的 13% 至 17%）。以上范围包含不启用安全功能、ACL 签名与 TLS 三种连接。客户端使用 `ROCKETMQ` 连接 Java 5.5.0 NameServer 与 Broker 时，以下检查均通过：同步、异步、单向与批量发送，request-reply，事务，撤回，经典拉取，LitePull，并发、顺序与重试的 Push 消费，管理端偏移量与创建 Topic。使用 `ROCKETMQ` 的 Java 5.5.0 客户端可以向 Rust Broker 发送并消费消息，使用 `JSON` 的客户端也可以连接设置为 `ROCKETMQ` 的 Rust Broker。Rust 客户端、Broker 与 Proxy 都使用 `ROCKETMQ` 时，发送、批量发送、LitePull、并发与顺序 Push 以及 POP 消费在不启用安全功能、启用 ACL 签名和启用 TLS 三种情况下均通过，经 Proxy gRPC 端点发送、接收与确认消息也通过。这些检查未覆盖消息轨迹。默认值仍为 `JSON`。
 
 ## 每个连接的在途请求
 
@@ -152,6 +156,33 @@ Rust 传输层限制同时在途的请求数。每个上限都是 4,096 个请�
 | 2 或 4 个连接共 6,000 | 0.3% 至 0.6% | 33k 至 76k msg/s |
 
 每个连接几百个在途请求就已达到 Broker 的吞吐，更大的窗口只会增加延迟（在途 3,000 至 4,000 时 p99 为 85 至 140 ms）。请用 `enable_backpressure_for_async_mode` 与 `back_pressure_for_async_send_num` 限制异步发送，并让同一主机发往同一 Broker 的总在途数远低于 4,096。需要更高并发时，把负载分散到更多主机或更多 Broker，而不是加大窗口。
+
+## 内存分配器
+
+客户端库不选择分配器，由应用的可执行文件决定。Rust 客户端处理每条消息都会分配许多小对象，因此在 Linux 上分配器的开销比较明显。如果应用受客户端 CPU 限制，可以试用 mimalloc，RocketMQ-Rust 的服务镜像也使用它：
+
+```toml
+[dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+```
+
+```rust
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+```
+
+编译 mimalloc 需要 C 编译器。下表对比分别使用 glibc 分配器与 mimalloc 构建的客户端压测程序，两者连接同一个 Rust Broker。消息为 1 KiB，数据是交替运行 5 轮的中位数：
+
+| 场景 | 每条消息的客户端 CPU | 每条消息的客户端指令数 |
+| --- | --- | --- |
+| 并发 Push 消费 | -28% | -15% |
+| 顺序 Push 消费 | -28% | -15% |
+| POP 消费 | -6% | -13% |
+| 异步发送，1 个连接，256 个在途请求 | -17% | -10% |
+| 异步发送，4 个连接，各 64 个在途请求 | -7% | -9% |
+| 同步发送 | 无变化 | -4% |
+
+并发 Push 消费的吞吐还提高了 32%。发送吞吐没有变化；异步发送时，Broker 已用满分配给它的 CPU。本次对比没有测量内存占用，切换后请检查应用的常驻内存。
 
 ## TLS 与应用自定义设置
 

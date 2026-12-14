@@ -131,7 +131,11 @@ ROCKETMQ_SERIALIZE_TYPE=ROCKETMQ ./my-producer
 
 The setting is process-wide and covers the requests a process sends and the responses it creates. Every receiver decodes each frame with the encoding recorded in that frame, so processes with different settings interoperate; a response uses the responder's setting, not the request's. The Broker, NameServer, Proxy, Controller and admin tools read the same keys at startup.
 
-With both the Rust client and the Rust Broker on `ROCKETMQ` (1 KiB messages, compared with both on `JSON` on Linux), the Broker ran 4% to 5% fewer instructions and 2% to 4% fewer cycles per message, and each message used about 260 fewer bytes on the wire (requests and responses together, 14% of the total). These checks passed with the client on `ROCKETMQ` against a Java 5.5.0 NameServer and Broker: synchronous, asynchronous, one-way and batch sends, request-reply, transactions, recall, classic pull, LitePull, concurrent, orderly and retried Push consumption, admin offsets and topic creation. A Java 5.5.0 client on `ROCKETMQ` sent to and consumed from a Rust Broker, and `JSON` clients worked against a Rust Broker set to `ROCKETMQ`. ACL, TLS, POP, message trace and Proxy paths were not part of these checks. `JSON` remains the default; test the features your deployment uses before switching.
+The binary header stores the request code in 16 bits. A Rust process sends the POP, acknowledgement, change-invisible-time, notification and Lite Topic requests, whose codes are larger, with a `JSON` header even when it is set to `ROCKETMQ`. A Java client or Proxy set to `ROCKETMQ` truncates these codes, so keep `JSON` for Java processes that use them.
+
+**Set `ROCKETMQ` for every process of a deployment that contains only Rust components.** Keep the default `JSON` when Java clients or Brokers take part, unless you tested the features they use.
+
+With both the Rust client and the Rust Broker on `ROCKETMQ` (1 KiB messages, compared with both on `JSON` on Linux), the Broker ran 4% to 6% fewer instructions per message for single-message sends and 2% to 3% fewer for batches and consumption. Each single-message send used 250 to 330 fewer bytes on the wire (requests and responses together, 13% to 17% of the total). The range covers plain, ACL-signed and TLS connections. These checks passed with the client on `ROCKETMQ` against a Java 5.5.0 NameServer and Broker: synchronous, asynchronous, one-way and batch sends, request-reply, transactions, recall, classic pull, LitePull, concurrent, orderly and retried Push consumption, admin offsets and topic creation. A Java 5.5.0 client on `ROCKETMQ` sent to and consumed from a Rust Broker, and `JSON` clients worked against a Rust Broker set to `ROCKETMQ`. With the Rust client, Broker and Proxy all on `ROCKETMQ`, sends, batches, LitePull, concurrent and orderly Push, and POP consumption also passed without security, with ACL signatures and with TLS, as did sending, receiving and acknowledging through the Proxy's gRPC endpoint. Message trace was not part of these checks. `JSON` remains the default.
 
 ## In-flight requests per connection
 
@@ -152,6 +156,33 @@ A deeper window does not raise throughput. On Linux, with one Rust Broker and 1 
 | 6,000 over 2 or 4 connections | 0.3% to 0.6% | 33k to 76k msg/s |
 
 A few hundred requests in flight per connection already reach the Broker's throughput; a larger window only adds latency (p99 of 85 to 140 ms at 3,000 to 4,000). Bound asynchronous sends with `enable_backpressure_for_async_mode` and `back_pressure_for_async_send_num`, and keep the total from one host to one Broker well below 4,096. To send more concurrently, spread the load over more hosts or more Brokers instead of raising the window.
+
+## Memory allocator
+
+The client library does not choose an allocator; the application binary does. The Rust client allocates many small objects per message, so the allocator has a visible cost on Linux. If client CPU limits your application, try mimalloc, which the RocketMQ-Rust service images also use:
+
+```toml
+[dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+```
+
+```rust
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+```
+
+Building mimalloc needs a C compiler. The table compares the client benchmark built with the glibc allocator and with mimalloc against the same Rust Broker. It shows medians of five alternating runs with 1 KiB messages:
+
+| Scenario | Client CPU per message | Client instructions per message |
+| --- | --- | --- |
+| Concurrent Push consumption | -28% | -15% |
+| Orderly Push consumption | -28% | -15% |
+| POP consumption | -6% | -13% |
+| Asynchronous send, one connection, 256 in flight | -17% | -10% |
+| Asynchronous send, four connections, 64 in flight each | -7% | -9% |
+| Synchronous send | no change | -4% |
+
+Concurrent Push consumption was also 32% faster. Send throughput did not change. For asynchronous sends, the Broker already used all of its CPUs. Memory use was not part of this comparison, so check the resident memory of your application after the switch.
 
 ## TLS and application-owned settings
 
