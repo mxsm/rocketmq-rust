@@ -159,6 +159,9 @@ async fn real_kind_restart_replaces_exactly_one_uid_and_preserves_a_healthy_peer
     let namespace = std::env::var("ROCKETMQ_SRE_TEST_PROXY_NAMESPACE").unwrap_or_else(|_| "rocketmq-system".to_owned());
     let kubeconfig = std::env::var("KUBECONFIG").expect("KUBECONFIG must name the authorized test cluster");
     assert!(!kubeconfig.is_empty());
+    // rustls 0.23.49 deprecated the `ring` crypto provider in favor of `aws-lc-rs`,
+    // but this workspace still selects `ring` features on `rustls`, `kube`, and `tonic`.
+    // Remove this allowance once the workspace migrates its TLS provider to `aws-lc-rs`.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut config = Config::infer().await.expect("authorized Kubernetes configuration");

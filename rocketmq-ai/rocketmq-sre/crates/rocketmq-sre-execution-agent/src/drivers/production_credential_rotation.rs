@@ -107,6 +107,9 @@ impl ProductionCredentialRotationClient {
             .await
             .map_err(ExecutionAgentError::configuration_source)?;
         kubernetes_config.proxy_url = None;
+        // rustls 0.23.49 deprecated the `ring` crypto provider in favor of `aws-lc-rs`,
+        // but this workspace still selects `ring` features on `rustls`, `kube`, and `tonic`.
+        // Remove this allowance once the workspace migrates its TLS provider to `aws-lc-rs`.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::try_from(kubernetes_config).map_err(ExecutionAgentError::configuration_source)?;
