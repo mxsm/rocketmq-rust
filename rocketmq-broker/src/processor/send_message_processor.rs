@@ -432,9 +432,7 @@ where
             return BrokerResponseParts::from_command(response)?.into_response_action();
         }
 
-        if let Err(error) =
-            enrich_send_message_properties(&mut request_properties, policy.region_id.clone(), policy.trace_on)
-        {
+        if let Err(error) = enrich_send_message_properties(&mut request_properties, &policy) {
             let response = self
                 .inner
                 .context

@@ -22,6 +22,7 @@ use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::producer::HandleV1;
+use rocketmq_model::message::EncodedProperties;
 use rocketmq_model::message::Properties;
 use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::SysFlag;
@@ -75,6 +76,13 @@ pub(super) fn recall_handle_topic_and_timestamp(
         return Some((CheetahString::from_slice(real_topic), timestamp));
     }
 
+    let properties = message.properties();
+    let delay_sec = properties.get(MessageConst::PROPERTY_TIMER_DELAY_SEC);
+    let delay_ms = properties.get(MessageConst::PROPERTY_TIMER_DELAY_MS);
+    let deliver_ms = properties.get(MessageConst::PROPERTY_TIMER_DELIVER_MS);
+    if delay_sec.is_none() && delay_ms.is_none() && deliver_ms.is_none() {
+        return None;
+    }
     if message.delay_time_level() > 0 || message.topic().as_str() == TIMER_TOPIC {
         return None;
     }
@@ -82,15 +90,7 @@ pub(super) fn recall_handle_topic_and_timestamp(
     let max_delay_ms = timer_max_delay_sec.checked_mul(1000)?;
     let policy = TimerPolicySnapshot::try_new(timer_precision_ms, max_delay_ms).ok()?;
     let now = time_utils::current_millis();
-    let properties = message.properties();
-    let normalized = normalize_timer_request_fields(
-        properties.get(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-        properties.get(MessageConst::PROPERTY_TIMER_DELAY_MS),
-        properties.get(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-        now,
-        policy,
-    )
-    .ok()?;
+    let normalized = normalize_timer_request_fields(delay_sec, delay_ms, deliver_ms, now, policy).ok()?;
     let timestamp = i64::try_from(normalized.original_deliver_ms).ok()?;
     Some((message.topic().clone(), timestamp))
 }
@@ -122,17 +122,26 @@ pub(super) fn should_create_uniq_key(properties: &Properties) -> bool {
         .is_none_or(str::is_empty)
 }
 
+/// Renders the region and trace switch that the Broker adds to every message it persists.
+pub(super) fn region_and_trace_properties(region_id: &str, trace_on: bool) -> Result<EncodedProperties, PropertyError> {
+    EncodedProperties::new(&[
+        (MessageConst::PROPERTY_MSG_REGION, region_id),
+        (
+            MessageConst::PROPERTY_TRACE_SWITCH,
+            if trace_on { "true" } else { "false" },
+        ),
+    ])
+}
+
 /// Adds the Broker's region and trace switch to the message that will be persisted.
 pub(crate) fn enrich_send_message_properties(
     properties: &mut Properties,
-    region_id: CheetahString,
-    trace_on: bool,
+    policy: &SendMessagePolicy,
 ) -> Result<(), PropertyError> {
-    properties.set(MessageConst::PROPERTY_MSG_REGION, &region_id)?;
-    properties.set(
-        MessageConst::PROPERTY_TRACE_SWITCH,
-        if trace_on { "true" } else { "false" },
-    )
+    match &policy.region_and_trace {
+        Ok(region_and_trace) => properties.set_encoded(region_and_trace),
+        Err(error) => Err(*error),
+    }
 }
 
 /// Whether a client-supplied property is one only the Broker may set.
@@ -243,6 +252,53 @@ mod tests {
     }
 
     #[test]
+    fn messages_without_a_timer_property_have_no_recall_handle() {
+        let mut message = message_with_topic("PlainTopic");
+        assert_eq!(recall_handle_topic_and_timestamp_with_defaults(&message), None);
+        message.set_tags("TagA").unwrap();
+        message.set_delay_time_level(3).unwrap();
+        assert_eq!(recall_handle_topic_and_timestamp_with_defaults(&message), None);
+        // A timer property does not override a delay level or the timer topic.
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_DELAY_SEC, "60")
+            .unwrap();
+        assert_eq!(recall_handle_topic_and_timestamp_with_defaults(&message), None);
+    }
+
+    #[test]
+    fn region_and_trace_are_stored_as_if_set_one_after_the_other() {
+        let timer = |name: &str| format!("KEYS\u{1}k\u{2}{name}\u{1}60000\u{2}");
+        let received = [
+            String::new(),
+            "UNIQ_KEY\u{1}id\u{2}WAIT\u{1}true\u{2}TAGS\u{1}TagA".to_owned(),
+            "MSG_REGION\u{1}client\u{2}KEYS\u{1}k\u{2}".to_owned(),
+            "TRACE_ON\u{1}false\u{2}KEYS\u{1}k\u{2}".to_owned(),
+            "REAL_TOPIC\u{1}T\u{2}DELAY\u{1}3\u{2}".to_owned(),
+            timer(MessageConst::PROPERTY_TIMER_DELAY_SEC),
+            timer(MessageConst::PROPERTY_TIMER_DELAY_MS),
+            timer(MessageConst::PROPERTY_TIMER_DELIVER_MS),
+        ];
+        for (region, trace_on) in [("DefaultRegion", true), ("region-b", false), ("", true)] {
+            let region_and_trace = region_and_trace_properties(region, trace_on).unwrap();
+            for received in &received {
+                let mut expected = Properties::from_text(received.as_str().into()).unwrap();
+                let mut stored = expected.clone();
+                expected.set(MessageConst::PROPERTY_MSG_REGION, region).unwrap();
+                expected
+                    .set(MessageConst::PROPERTY_TRACE_SWITCH, &trace_on.to_string())
+                    .unwrap();
+                stored.set_encoded(&region_and_trace).unwrap();
+                assert_eq!(stored.to_wire_string(), expected.to_wire_string());
+            }
+        }
+        assert_eq!(
+            region_and_trace_properties("a\u{2}b", true).unwrap_err(),
+            PropertyError::InvalidValue
+        );
+    }
+
+    #[test]
     fn filters_only_broker_owned_input_and_preserves_the_received_header() {
         use crate::processor::send_message_processor::ParsedSendRequest;
         use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
@@ -269,7 +325,8 @@ mod tests {
             ..Default::default()
         };
         let mut request = ParsedSendRequest::from_header(header).unwrap();
-        enrich_send_message_properties(&mut request.properties, "region-a".into(), true).unwrap();
+        let region_and_trace = region_and_trace_properties("region-a", true).unwrap();
+        request.properties.set_encoded(&region_and_trace).unwrap();
         assert_eq!(request.header.properties.as_deref(), Some(raw.as_str()));
         assert_eq!(request.properties.get(MessageConst::PROPERTY_KEYS), Some("order-1"));
         assert_eq!(

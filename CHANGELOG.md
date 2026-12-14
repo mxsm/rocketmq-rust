@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **feat(model):** Add `EncodedProperties`, a validated block of encoded message properties, and `Properties::set_encoded`, which sets all of its properties in one step ([#14458](https://github.com/mxsm/rocketmq-rust/issues/14458)).
 - **admin-tui:** Watch consumer lag by group and topic during monitoring. Select a sparkline to inspect the history, peak and change since the previous round. After completion, press `v` to switch to the original events without losing either selection ([#14240](https://github.com/mxsm/rocketmq-rust/issues/14240)).
 - **admin-tui:** Track the latest 60 rounds for up to 64 consumer group and topic pairs per monitoring run. Show confirmed rounds even when the progress queue fills and distinguish a full event limit from a truncated result ([#14237](https://github.com/mxsm/rocketmq-rust/issues/14237)).
 - **admin-tui:** Display stacked server icons in the broker map and compare inbound and outbound TPS with separate rows of filled and outlined squares. Terminals without Sixel support keep character icons ([#14232](https://github.com/mxsm/rocketmq-rust/issues/14232)).

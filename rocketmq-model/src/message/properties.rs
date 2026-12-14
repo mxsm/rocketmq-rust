@@ -14,9 +14,11 @@
 
 //! RocketMQ message properties in wire order with Java's last-value-wins semantics.
 
+mod encoded;
 mod index;
 mod system_key;
 mod well_known;
+pub use encoded::EncodedProperties;
 pub use system_key::SystemKey;
 #[cfg(test)]
 mod tests;

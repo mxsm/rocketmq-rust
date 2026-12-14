@@ -92,8 +92,7 @@ impl SendEnrichFixture {
     pub fn enrich(&self, message: &mut Message) -> Option<CheetahString> {
         let policy = &self.policy;
         let properties = message.properties_mut();
-        enrich_send_message_properties(properties, policy.region_id.clone(), policy.trace_on)
-            .expect("the region and trace switch are valid properties");
+        enrich_send_message_properties(properties, policy).expect("the region and trace switch are valid properties");
         if should_create_uniq_key(properties) {
             properties
                 .set(

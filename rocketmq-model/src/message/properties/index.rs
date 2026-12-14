@@ -17,7 +17,7 @@ use std::collections::HashSet;
 const INLINE: usize = 12;
 
 /// Half-open byte ranges for a valid UTF-8 key and value in the logical base plus tail.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Span {
     pub key: u16,
     pub sep: u16,

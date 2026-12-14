@@ -27,6 +27,8 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::PermName;
+use rocketmq_model::message::EncodedProperties;
+use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::TelemetryHandle;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
@@ -52,6 +54,7 @@ use rocketmq_store_api::TimerAdmissionRoute;
 use tracing::debug;
 use tracing::info;
 
+use super::message_builder::region_and_trace_properties;
 use crate::broker::broker_runtime_config_state::BrokerPermissionState;
 use crate::broker_runtime::complete_topic_config_creation;
 use crate::client::manager::producer_manager::ProducerReplySessionRegistry;
@@ -86,6 +89,9 @@ pub(crate) struct SendMessagePolicy {
     pub(crate) is_in_broker_container: bool,
     pub(crate) region_id: CheetahString,
     pub(crate) trace_on: bool,
+    /// `region_id` and `trace_on` as the properties added to every message. Holds the error that
+    /// rejects each send when the configured region cannot be a property value.
+    pub(super) region_and_trace: Result<EncodedProperties, PropertyError>,
     pub(crate) start_accept_send_request_time_stamp: i64,
     pub(crate) enable_slave_acting_master: bool,
     pub(crate) reject_transaction_message: bool,
@@ -130,6 +136,7 @@ impl SendMessagePolicy {
             is_in_broker_container: false,
             region_id: CheetahString::new(),
             trace_on: false,
+            region_and_trace: region_and_trace_properties("", false),
             start_accept_send_request_time_stamp: 0,
             enable_slave_acting_master: false,
             reject_transaction_message: false,
@@ -168,6 +175,7 @@ impl SendMessagePolicy {
         self.is_in_broker_container = config.broker_identity.is_in_broker_container;
         self.region_id = config.region_id.clone();
         self.trace_on = config.trace_on;
+        self.region_and_trace = region_and_trace_properties(&self.region_id, self.trace_on);
         self.start_accept_send_request_time_stamp = config.start_accept_send_request_time_stamp;
         self.enable_slave_acting_master = config.enable_slave_acting_master;
         self.reject_transaction_message = config.reject_transaction_message;
@@ -754,10 +762,13 @@ mod tests {
     use crate::config::broker_config::BrokerConfig;
     use cheetah_string::CheetahString;
     use rocketmq_model::common::broker::broker_role::BrokerRole;
+    use rocketmq_model::common::message::MessageConst;
+    use rocketmq_model::message::Properties;
     use rocketmq_store::MessageStoreConfig;
     use rocketmq_store_api::TimerEngineId;
     use rocketmq_store_api::TimerStoreMode;
 
+    use super::super::enrich_send_message_properties;
     use super::SendMessagePolicyState;
 
     #[test]
@@ -788,6 +799,12 @@ mod tests {
 
         let snapshot = state.snapshot();
         assert_eq!(snapshot.region_id, "updated-region");
+        let mut properties = Properties::new();
+        enrich_send_message_properties(&mut properties, &snapshot).unwrap();
+        assert_eq!(
+            properties.get(MessageConst::PROPERTY_MSG_REGION),
+            Some("updated-region")
+        );
         assert_eq!(snapshot.broker_id, 7);
         assert_eq!(snapshot.broker_permission.get(), 4);
         assert!(!snapshot.auto_create_topic_enable);
