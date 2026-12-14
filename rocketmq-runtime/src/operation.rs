@@ -308,9 +308,10 @@ impl OperationContext {
         Ok(())
     }
 
-    /// Cancels this operation and waits for all tasks registered with `owner`.
+    /// Cancels this operation and waits only for its tasks registered with `owner`.
+    /// Other operations in the same task group can continue running.
     ///
-    /// Returns `true` when every task completed before the shared timeout.
+    /// Returns `true` when all tasks of this operation finish before the shared timeout.
     /// Tasks still running at the deadline are aborted and awaited for a
     /// confirmation window of at most one second beyond it. `false` does not
     /// distinguish a confirmed abort from work whose destruction is still
