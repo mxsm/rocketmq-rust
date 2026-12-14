@@ -24,7 +24,11 @@ use dashmap::DashMap;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::mix_all::is_lmq;
 use rocketmq_model::common::mix_all::LMQ_QUEUE_ID;
+use rocketmq_store_local::stats::StoreStatsState;
 use tracing::info;
+
+use super::append_handle_cache::AppendHandleCache;
+use super::append_handle_cache::ResolvedQueue;
 
 /// The next logical offset of one queue.
 ///
@@ -69,7 +73,7 @@ impl QueueOffsetSlot {
     }
 
     #[inline]
-    fn is_retired(&self) -> bool {
+    pub(super) fn is_retired(&self) -> bool {
         self.retired.load(Ordering::Acquire)
     }
 
@@ -100,36 +104,28 @@ impl QueueOffsetTable {
     }
 }
 
-/// A queue's offset slot, resolved before an append takes the CommitLog writer lock.
+/// A queue's offset slot and put counters, resolved before an append takes the CommitLog writer
+/// lock.
 pub(crate) struct QueueOffsetHandle {
-    table: QueueOffsetTable,
-    key: QueueOffsetKey,
-    slot: Arc<QueueOffsetSlot>,
-}
-
-/// The queue a handle resolves again once its slot is retired.
-enum QueueOffsetKey {
-    /// A table key given in full.
-    #[cfg(test)]
-    Key(CheetahString),
-    /// A topic's queue, whose `topic-queueId` table key is formatted only for each lookup.
-    Queue { topic: CheetahString, queue_id: i32 },
+    queue: Arc<ResolvedQueue>,
 }
 
 impl QueueOffsetHandle {
     /// Returns the queue's live slot, resolving it again when the queue was removed since.
     #[inline]
     pub(crate) fn live_slot(&mut self, operator: &QueueOffsetOperator) -> &QueueOffsetSlot {
-        if self.slot.is_retired() {
-            self.slot = match &self.key {
-                #[cfg(test)]
-                QueueOffsetKey::Key(key) => operator.queue_offset_slot(self.table, key),
-                QueueOffsetKey::Queue { topic, queue_id } => {
-                    operator.queue_offset_slot_for_queue(self.table, topic, *queue_id)
-                }
-            };
+        if self.queue.slot.is_retired() {
+            // Only this append uses the new slot's handle. The next append finds no live cache
+            // entry and creates the consume queue again, as the first append to it would.
+            self.queue = operator.resolve_queue(self.queue.table, &self.queue.topic, self.queue.queue_id);
         }
-        &self.slot
+        &self.queue.slot
+    }
+
+    /// Counts `messages` stored in `bytes` bytes for the queue's topic.
+    #[inline]
+    pub(crate) fn record_put(&self, stats: &StoreStatsState, messages: u64, bytes: u64) {
+        self.queue.put_counters(stats).record(messages, bytes);
     }
 }
 
@@ -170,6 +166,8 @@ pub struct QueueOffsetOperator {
     topic_queue_table: Arc<QueueOffsetSlots>,
     batch_topic_queue_table: Arc<QueueOffsetSlots>,
     lmq_topic_queue_table: Arc<DashMap<CheetahString, i64>>,
+    /// Live queues that appends resolved from the first two tables.
+    append_handles: AppendHandleCache,
 }
 
 impl Default for QueueOffsetOperator {
@@ -186,6 +184,7 @@ impl QueueOffsetOperator {
             topic_queue_table: Arc::new(DashMap::new()),
             batch_topic_queue_table: Arc::new(DashMap::new()),
             lmq_topic_queue_table: Arc::new(DashMap::new()),
+            append_handles: AppendHandleCache::default(),
         }
     }
 
@@ -228,34 +227,33 @@ impl QueueOffsetOperator {
         })
     }
 
-    /// Resolves `key`'s slot in `table` for an append that will run under the writer lock.
-    #[cfg(test)]
-    pub(crate) fn queue_offset_handle(&self, table: QueueOffsetTable, key: CheetahString) -> QueueOffsetHandle {
-        let slot = self.queue_offset_slot(table, &key);
-        QueueOffsetHandle {
-            table,
-            key: QueueOffsetKey::Key(key),
-            slot,
-        }
+    /// Returns the handle of `topic`'s queue `queue_id` when an earlier append resolved it and the
+    /// queue was not removed since.
+    #[inline]
+    pub(crate) fn cached_queue_offset_handle(&self, topic: &CheetahString, queue_id: i32) -> Option<QueueOffsetHandle> {
+        let queue = self.append_handles.get(topic, queue_id)?;
+        Some(QueueOffsetHandle { queue })
     }
 
     /// Resolves the slot of `topic`'s queue `queue_id` in `table` for an append that will run under
-    /// the writer lock.
+    /// the writer lock, and keeps it for [`Self::cached_queue_offset_handle`].
+    ///
+    /// The caller must keep the topic from being closed until this returns. Otherwise the queue
+    /// could be removed first, and the cache would hold a live slot without a consume queue.
     pub(crate) fn queue_offset_handle_for_queue(
         &self,
         table: QueueOffsetTable,
         topic: &CheetahString,
         queue_id: i32,
     ) -> QueueOffsetHandle {
+        let queue = self.resolve_queue(table, topic, queue_id);
+        self.append_handles.insert(Arc::clone(&queue));
+        QueueOffsetHandle { queue }
+    }
+
+    fn resolve_queue(&self, table: QueueOffsetTable, topic: &CheetahString, queue_id: i32) -> Arc<ResolvedQueue> {
         let slot = self.queue_offset_slot_for_queue(table, topic, queue_id);
-        QueueOffsetHandle {
-            table,
-            key: QueueOffsetKey::Queue {
-                topic: topic.clone(),
-                queue_id,
-            },
-            slot,
-        }
+        Arc::new(ResolvedQueue::new(table, topic.clone(), queue_id, slot))
     }
 
     fn set_slot(slots: &QueueOffsetSlots, key: CheetahString, next: i64) {
@@ -366,6 +364,8 @@ impl QueueOffsetOperator {
         Self::remove_slot(&self.topic_queue_table, &topic_queue_key);
         Self::remove_slot(&self.batch_topic_queue_table, &topic_queue_key);
         self.lmq_topic_queue_table.remove(&topic_queue_key);
+        // The retired slot already invalidates the entry; this only frees it.
+        self.append_handles.remove(topic, queue_id);
 
         info!(
             "removeQueueFromTopicQueueTable OK Topic: {} QueueId: {}",
@@ -568,7 +568,8 @@ mod tests {
     fn resolved_slot_follows_recovery_and_truncation_updates_in_place() {
         let operator = QueueOffsetOperator::new();
         let key = CheetahString::from_static_str("topic-0");
-        let mut handle = operator.queue_offset_handle(QueueOffsetTable::Simple, key.clone());
+        let mut handle =
+            operator.queue_offset_handle_for_queue(QueueOffsetTable::Simple, &CheetahString::from("topic"), 0);
         handle.live_slot(&operator).advance(2);
 
         operator.set_topic_queue_table(HashMap::from([(key.clone(), 7)]));
@@ -580,7 +581,7 @@ mod tests {
 
         assert_eq!(operator.current_queue_offset(&key), 10);
         assert!(Arc::ptr_eq(
-            &handle.slot,
+            &handle.queue.slot,
             &operator.queue_offset_slot(QueueOffsetTable::Simple, &key)
         ));
     }
@@ -589,7 +590,8 @@ mod tests {
     fn removed_queue_retires_its_slot_and_a_holder_resolves_a_fresh_one() {
         let operator = QueueOffsetOperator::new();
         let key = CheetahString::from_static_str("topic-1");
-        let mut handle = operator.queue_offset_handle(QueueOffsetTable::Simple, key.clone());
+        let mut handle =
+            operator.queue_offset_handle_for_queue(QueueOffsetTable::Simple, &CheetahString::from("topic"), 1);
         handle.live_slot(&operator).advance(5);
 
         operator.remove(&CheetahString::from_static_str("topic"), 1);
@@ -633,12 +635,73 @@ mod tests {
     }
 
     #[test]
+    fn cached_handles_share_the_live_slot_and_end_with_the_queue() {
+        let operator = QueueOffsetOperator::new();
+        let topic = CheetahString::from_static_str("topic");
+        assert!(operator.cached_queue_offset_handle(&topic, 2).is_none());
+        operator
+            .queue_offset_handle_for_queue(QueueOffsetTable::Simple, &topic, 2)
+            .live_slot(&operator)
+            .advance(4);
+        let _ = operator.queue_offset_handle_for_queue(QueueOffsetTable::Simple, &topic, 0);
+
+        let mut cached = operator
+            .cached_queue_offset_handle(&topic, 2)
+            .expect("a resolved queue");
+        assert_eq!(cached.live_slot(&operator).next_offset(), 4);
+        assert!(operator.cached_queue_offset_handle(&topic, 1).is_none());
+        // Recovery keeps the slot of a queue that stays and retires the others.
+        operator.set_topic_queue_table(HashMap::from([(CheetahString::from("topic-2"), 9)]));
+        let mut recovered = operator.cached_queue_offset_handle(&topic, 2).expect("the queue stays");
+        assert_eq!(recovered.live_slot(&operator).next_offset(), 9);
+        assert!(operator.cached_queue_offset_handle(&topic, 0).is_none());
+
+        operator.remove(&topic, 2);
+        assert!(operator.cached_queue_offset_handle(&topic, 2).is_none());
+        operator.remove(&topic, 0);
+        assert!(operator.append_handles.is_empty(), "removed queues leave no entries");
+    }
+
+    #[test]
+    fn a_handle_resolved_again_after_removal_is_not_cached() {
+        let operator = QueueOffsetOperator::new();
+        let topic = CheetahString::from_static_str("topic");
+        let mut handle = operator.queue_offset_handle_for_queue(QueueOffsetTable::Simple, &topic, 0);
+        operator.remove(&topic, 0);
+
+        assert_eq!(handle.live_slot(&operator).next_offset(), 0);
+        assert!(
+            operator.cached_queue_offset_handle(&topic, 0).is_none(),
+            "the next append creates the consume queue again"
+        );
+    }
+
+    #[test]
+    fn queue_ids_outside_the_cache_bound_still_resolve() {
+        let operator = QueueOffsetOperator::new();
+        let topic = CheetahString::from_static_str("topic");
+        for queue_id in [-1, 4096, i32::MAX] {
+            operator
+                .queue_offset_handle_for_queue(QueueOffsetTable::Simple, &topic, queue_id)
+                .live_slot(&operator)
+                .advance(1);
+            assert!(operator.cached_queue_offset_handle(&topic, queue_id).is_none());
+            assert_eq!(operator.current_queue_offset(&topic_queue_key(&topic, queue_id)), 1);
+        }
+        assert!(operator.append_handles.is_empty());
+    }
+
+    #[test]
     fn batch_handles_draw_from_the_batch_table() {
         let operator = QueueOffsetOperator::new();
         let key = CheetahString::from_static_str("batch-topic-0");
         operator.set_batch_topic_queue_table(HashMap::from([(key.clone(), 32)]));
 
-        let mut handle = operator.queue_offset_handle(QueueOffsetTable::of(CQType::BatchCQ), key.clone());
+        let mut handle = operator.queue_offset_handle_for_queue(
+            QueueOffsetTable::of(CQType::BatchCQ),
+            &CheetahString::from("batch-topic"),
+            0,
+        );
         assert_eq!(handle.live_slot(&operator).next_offset(), 32);
         handle.live_slot(&operator).advance(8);
 

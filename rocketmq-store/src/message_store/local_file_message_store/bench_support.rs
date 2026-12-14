@@ -40,7 +40,8 @@ use crate::config::store_runtime_config::StoreRuntimeConfig;
 use crate::index::index_dispatch::CommitLogDispatcherBuildIndex;
 use crate::log_file::commit_log::record_put_message_stats;
 use crate::queue::build_consume_queue::CommitLogDispatcherBuildConsumeQueue;
-use crate::queue::local_file_consume_queue_store::ConsumeQueueLookupHandle;
+use crate::queue::local_file_consume_queue_store::ConsumeQueueStore;
+use crate::queue::QueueOffsetHandle;
 
 /// A local file store in its own temporary directory, initialized but not started, so no
 /// background service competes with the measured step.
@@ -118,21 +119,23 @@ impl BenchLocalStore {
 /// takes the writer lock.
 #[doc(hidden)]
 pub struct QueueOffsetResolver {
-    lookup: ConsumeQueueLookupHandle,
+    consume_queues: ConsumeQueueStore,
 }
 
 impl QueueOffsetResolver {
     /// Uses the consume queues of `store`.
     pub fn new(store: &LocalFileMessageStore) -> Self {
         Self {
-            lookup: store.consume_queue_store.lookup_handle(),
+            consume_queues: store.consume_queue_store.clone(),
         }
     }
 
-    /// Resolves the slot of `topic`/`queue_id`, creating the consume queue on first use; returns
-    /// whether a slot was found.
-    pub fn resolve(&self, topic: &CheetahString, queue_id: i32) -> bool {
-        self.lookup.resolve_queue_offset(topic, queue_id).is_some()
+    /// Resolves the slot of `topic`/`queue_id`, creating the consume queue on first use, and drops
+    /// it as the sequencer does after the append.
+    pub fn resolve(&self, topic: &CheetahString, queue_id: i32) {
+        drop(std::hint::black_box(
+            self.consume_queues.resolve_queue_offset(topic, queue_id),
+        ));
     }
 }
 
@@ -140,19 +143,29 @@ impl QueueOffsetResolver {
 #[doc(hidden)]
 pub struct PutTopicStatsRecorder {
     stats: Arc<StoreStatsService>,
+    queues: Vec<(CheetahString, QueueOffsetHandle)>,
 }
 
 impl PutTopicStatsRecorder {
-    /// Uses the statistics service of `store`.
-    pub fn new(store: &LocalFileMessageStore) -> Self {
+    /// Uses the statistics service of `store`, with queue 0 of each topic resolved as an append
+    /// resolves it before it records.
+    pub fn new(store: &LocalFileMessageStore, topics: &[CheetahString]) -> Self {
         Self {
             stats: Arc::clone(&store.store_stats_service),
+            queues: topics
+                .iter()
+                .map(|topic| {
+                    let handle = store.consume_queue_store.resolve_queue_offset(topic, 0);
+                    (topic.clone(), handle)
+                })
+                .collect(),
         }
     }
 
-    /// Counts one append of `msg_num` messages and `wrote_bytes` bytes to `topic`.
-    pub fn record(&self, topic: &str, msg_num: i32, wrote_bytes: i32) {
-        record_put_message_stats(&self.stats, topic, msg_num, wrote_bytes);
+    /// Counts one append of `msg_num` messages and `wrote_bytes` bytes to the topic at `index`.
+    pub fn record(&self, index: usize, msg_num: i32, wrote_bytes: i32) {
+        let (topic, handle) = &self.queues[index];
+        record_put_message_stats(&self.stats, topic, Some(handle), msg_num, wrote_bytes);
     }
 
     /// Total messages counted over all topics.
@@ -276,12 +289,12 @@ mod tests {
         let resolver = QueueOffsetResolver::new(store.store());
         let topic = CheetahString::from_static_str("BenchTopic");
         for queue_id in 0..8 {
-            assert!(resolver.resolve(&topic, queue_id));
+            resolver.resolve(&topic, queue_id);
         }
-        let stats = PutTopicStatsRecorder::new(store.store());
+        let stats = PutTopicStatsRecorder::new(store.store(), &[topic]);
         let before = stats.put_message_times_total();
-        stats.record("BenchTopic", 1, 1024);
-        stats.record("BenchTopic", 0, 0);
+        stats.record(0, 1, 1024);
+        stats.record(0, 0, 0);
         assert_eq!(stats.put_message_times_total(), before + 1);
     }
 

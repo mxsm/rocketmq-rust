@@ -25,6 +25,7 @@ use crate::queue::consume_queue::ConsumeQueueTrait;
 use crate::queue::consume_queue_ext::ConsumeQueueExt;
 use crate::queue::file_queue_life_cycle::FileQueueLifeCycle;
 
+mod append_handle_cache;
 mod batch_consume_queue;
 pub mod build_consume_queue;
 pub mod consume_queue;
