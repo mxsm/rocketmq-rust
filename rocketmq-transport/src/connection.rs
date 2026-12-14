@@ -1736,16 +1736,17 @@ impl Connection {
     ///
     /// Bypasses command encoding but validates the serialized prefix, header, body, and complete
     /// wire length against the connection-owned profile before writing.
-    /// **Automatically marks connection as Degraded on I/O errors.**
     ///
     /// # Arguments
     ///
     /// * `bytes` - The bytes to send (reference-counted, zero-copy)
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(())`: Bytes successfully sent
-    /// - `Err(e)`: Network I/O error occurred (connection marked as Degraded)
+    /// Invalid frames and frames that exceed the connection's limits are rejected
+    /// before writer submission. A validation failure leaves the connection state
+    /// unchanged. A closed session, a full writer queue, or an I/O failure can
+    /// also cause an error.
     ///
     /// # Performance
     ///
