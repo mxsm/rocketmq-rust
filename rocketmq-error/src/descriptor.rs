@@ -172,22 +172,30 @@ pub enum ErrorSeverity {
 /// Protocol mapping, retry policy, and observability should use the code, not
 /// formatted error text.
 ///
-/// [`Self::try_new`] accepts only reviewed catalog identity using the lowercase
-/// dotted grammar. Source display text and runtime values must not become
-/// catalog identity.
+/// [`Self::try_new`] checks the syntax of a static string. A valid code can be
+/// absent from the catalog. Use `descriptor_by_code` to look up a registered
+/// descriptor. Keep catalog identities independent of runtime values and display text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ErrorCode(&'static str);
 
 impl ErrorCode {
-    /// Attempts to create a canonical catalog code.
+    /// Creates an error code from a static string that follows the catalog grammar.
     ///
     /// Canonical codes have at least two dot-separated segments. Every
     /// segment starts with a lowercase ASCII letter and continues with
     /// lowercase ASCII letters, ASCII digits, or underscores.
     ///
-    /// Returns [`None`] when `value` does not satisfy that grammar. The
-    /// `'static` input prevents arbitrary runtime strings from becoming catalog
-    /// identity; catalog entries must use reviewed static descriptors.
+    /// Returns `None` for invalid syntax. A successful result does not imply registration.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_error::{descriptor_by_code, ErrorCode};
+    ///
+    /// let code = ErrorCode::try_new("route.topic").unwrap();
+    /// assert!(descriptor_by_code(code.as_str()).is_none());
+    /// assert!(ErrorCode::try_new("route..topic").is_none());
+    /// ```
     #[inline]
     pub const fn try_new(value: &'static str) -> Option<Self> {
         if is_valid_catalog_code(value) {
