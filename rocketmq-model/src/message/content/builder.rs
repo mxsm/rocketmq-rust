@@ -158,9 +158,14 @@ impl MessageBuilder {
         self.insert(SystemKey::DeliverTimeMs, itoa::Buffer::new().format(time_ms))
     }
 
-    /// Sets the message priority.
+    /// Sets the message priority. [`Self::build`] returns an error if the value exceeds
+    /// [`i32::MAX`], the largest priority supported by Java and [`super::Message::priority`].
     #[inline]
-    pub fn priority(self, priority: u32) -> Self {
+    pub fn priority(mut self, priority: u32) -> Self {
+        let Ok(priority) = i32::try_from(priority) else {
+            self.error.get_or_insert(PropertyError::InvalidValue);
+            return self;
+        };
         self.insert(SystemKey::Priority, itoa::Buffer::new().format(priority))
     }
 
@@ -249,8 +254,8 @@ impl MessageBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if the topic is missing or the complete properties, including the
-    /// default wait-store flag, cannot be encoded.
+    /// Returns an error if the topic is missing, a system property setter recorded an error,
+    /// or the complete properties, including the default wait-store flag, cannot be encoded.
     pub fn build(mut self) -> Result<super::Message> {
         let topic = self
             .topic
@@ -331,6 +336,18 @@ mod tests {
 
         assert_eq!(msg.priority(), 7);
         assert_eq!(msg.properties().get(SystemKey::Priority), Some("7"));
+    }
+
+    #[test]
+    fn builder_priority_must_fit_the_message_getter() {
+        let builder = || MessageBuilder::new().topic("orders");
+        let message = builder().priority(i32::MAX as u32).build().unwrap();
+        assert_eq!(message.priority(), i32::MAX);
+
+        for value in [i32::MAX as u32 + 1, u32::MAX] {
+            let error = builder().priority(value).build().unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::PROTOCOL_MESSAGE_PROPERTY_INVALID);
+        }
     }
 
     #[test]

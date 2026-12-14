@@ -21,7 +21,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, Eq)]
 pub struct ClientGroup {
-    #[serde(default)]
+    #[serde(default, alias = "clientId")]
     pub client_id: CheetahString,
 
     #[serde(default)]

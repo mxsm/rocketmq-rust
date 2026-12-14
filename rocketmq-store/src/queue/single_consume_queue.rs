@@ -18,6 +18,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::append::AppendMessage;
+use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
@@ -42,6 +43,7 @@ use rocketmq_store_local::consume_queue::single::ConsumeQueueTruncatePlan;
 use rocketmq_store_local::mapped_file::ManagedLifecycleRuntime;
 use rocketmq_store_local::mapped_file::ManagedMappedFileQueueGeneration;
 use rocketmq_store_local::mapped_file::ResidencyCheck;
+use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -213,6 +215,36 @@ impl ConsumeQueue {
     }
 }
 
+/// Bytes that a scan of consume queue entries reads at a time, a multiple of the entry size.
+const SCAN_CHUNK_BYTES: usize = 800 * CQ_STORE_UNIT_SIZE as usize;
+
+/// Reads one entry of a mapped file.
+fn read_record(mapped_file: &DefaultMappedFile, relative_offset: i32) -> Option<ConsumeQueueRecord> {
+    mapped_file
+        .get_bytes(relative_offset as usize, CQ_STORE_UNIT_SIZE as usize)
+        .and_then(|bytes| ConsumeQueueRecord::decode(bytes.as_ref()))
+}
+
+/// Returns an entry reader for a scan from the start of a mapped file.
+///
+/// It copies [`SCAN_CHUNK_BYTES`] at a time, because the file is checked and locked for every copy.
+/// The chunk stays small because most of a queue's last file is usually unwritten.
+fn record_scanner(mapped_file: &DefaultMappedFile) -> impl FnMut(i32) -> Option<ConsumeQueueRecord> + '_ {
+    let file_size = mapped_file.get_file_size() as usize;
+    let mut chunk_start = 0;
+    let mut chunk = Bytes::new();
+    move |relative_offset| {
+        let position = relative_offset as usize;
+        if position < chunk_start || position + CQ_STORE_UNIT_SIZE as usize > chunk_start + chunk.len() {
+            chunk_start = position;
+            chunk = mapped_file
+                .get_bytes(position, SCAN_CHUNK_BYTES.min(file_size.saturating_sub(position)))
+                .unwrap_or_default();
+        }
+        ConsumeQueueRecord::decode_at(&chunk, position - chunk_start)
+    }
+}
+
 impl ConsumeQueue {
     #[inline]
     pub fn set_max_physic_offset(&self, max_physic_offset: i64) {
@@ -232,11 +264,7 @@ impl ConsumeQueue {
             let plan = plan_truncate_records(
                 mapped_file_size,
                 phy_offset,
-                |relative_offset| {
-                    mapped_file
-                        .get_bytes(relative_offset as usize, CQ_STORE_UNIT_SIZE as usize)
-                        .and_then(|bytes| ConsumeQueueRecord::decode(bytes.as_ref()))
-                },
+                record_scanner(&mapped_file),
                 Self::is_ext_addr,
             );
             match plan {
@@ -318,13 +346,31 @@ impl ConsumeQueue {
         self.consume_queue_ext.is_some() && self.context.message_store_config().enable_consume_queue_ext
     }
 
+    /// Returns whether the minimum logical offset points at the first entry of `first_file` that
+    /// `min_commit_log_offset` retains.
+    fn min_offset_still_holds(&self, first_file: &DefaultMappedFile, min_commit_log_offset: i64) -> bool {
+        let position = self.min_logic_offset.load(Ordering::SeqCst) - first_file.get_file_from_offset() as i64;
+        if !(0..i64::from(first_file.get_read_position())).contains(&position) {
+            return false;
+        }
+        let position = position as i32;
+        let retained = read_record(first_file, position)
+            .is_some_and(|record| record.physical_offset >= min_commit_log_offset && record.message_size > 0);
+        retained
+            && (position == 0
+                || read_record(first_file, position - CQ_STORE_UNIT_SIZE).is_some_and(|before| {
+                    before.physical_offset < min_commit_log_offset || before == ConsumeQueueRecord::pre_blank()
+                }))
+    }
+
     pub fn put_message_position_info(&mut self, offset: i64, size: i32, tags_code: i64, cq_offset: i64) -> bool {
         if offset + size as i64 <= self.get_max_physic_offset() {
-            warn!(
-                "Maybe try to build consume queue repeatedly maxPhysicOffset={} phyOffset={}, size={}",
+            self.context.repeated_builds().record(
+                &self.topic,
+                self.queue_id,
                 self.get_max_physic_offset(),
                 offset,
-                size
+                size,
             );
             return true;
         }
@@ -583,11 +629,7 @@ impl FileQueueLifeCycle for ConsumeQueue {
         let mapped_file_offset = loop {
             let scan = scan_recovery_records(
                 mapped_file_size_logics,
-                |relative_offset| {
-                    mapped_file
-                        .get_bytes(relative_offset as usize, CQ_STORE_UNIT_SIZE as usize)
-                        .and_then(|bytes| ConsumeQueueRecord::decode(bytes.as_ref()))
-                },
+                record_scanner(mapped_file),
                 ConsumeQueue::is_ext_addr,
             );
             let mapped_file_offset = i64::from(scan.valid_bytes);
@@ -862,7 +904,7 @@ impl ConsumeQueueTrait for ConsumeQueue {
     #[inline]
     fn correct_min_offset(&self, min_commit_log_offset: i64) {
         if self.get_max_physic_offset() < 0 {
-            info!(
+            debug!(
                 "ConsumeQueue[Topic={}, queue-id={}] contains no valid entries",
                 self.topic, self.queue_id
             );
@@ -885,28 +927,32 @@ impl ConsumeQueueTrait for ConsumeQueue {
             };
             let commit_log_offset = last_record.physical_offset;
             if commit_log_offset < min_commit_log_offset {
-                self.min_logic_offset.store(
-                    max_readable_position as i64 + last_mapped_file.get_file_from_offset() as i64,
-                    Ordering::SeqCst,
-                );
-                info!(
-                    "ConsumeQueue[topic={}, queue-id={}] contains no valid entries. Min-offset is assigned as: {}.",
-                    self.topic,
-                    self.queue_id,
-                    self.get_min_offset_in_queue()
-                );
+                let end = max_readable_position as i64 + last_mapped_file.get_file_from_offset() as i64;
+                if self.min_logic_offset.swap(end, Ordering::SeqCst) != end {
+                    info!(
+                        "ConsumeQueue[topic={}, queue-id={}] contains no valid entries. Min-offset is assigned as: {}.",
+                        self.topic,
+                        self.queue_id,
+                        self.get_min_offset_in_queue()
+                    );
+                }
                 return;
             }
         }
 
         let mut min_ext_addr = 1i64;
         let mapped_files = self.mapped_file_queue.get_mapped_files();
+        // The cleanup task calls this for every queue, and the minimum rarely moves in between.
+        if mapped_files
+            .first()
+            .is_some_and(|first_file| self.min_offset_still_holds(first_file, min_commit_log_offset))
+        {
+            return;
+        }
         for mapped_file in mapped_files.iter() {
             let read_position = mapped_file.get_read_position();
             let Some(selected) = find_min_offset_record(read_position, min_commit_log_offset, |relative_offset| {
-                mapped_file
-                    .get_bytes(relative_offset as usize, CQ_STORE_UNIT_SIZE as usize)
-                    .and_then(|bytes| ConsumeQueueRecord::decode(bytes.as_ref()))
+                read_record(mapped_file, relative_offset)
             }) else {
                 continue;
             };
@@ -1659,6 +1705,45 @@ mod tests {
 
         tail.release();
         assert!(recovered.destroy_with_outcome());
+    }
+
+    #[test]
+    fn correct_min_offset_follows_the_commit_log_and_keeps_a_pre_blank_boundary() {
+        let entry = |topic: &CheetahString, queue_offset: i64| DispatchRequest {
+            topic: topic.clone(),
+            queue_id: 0,
+            commit_log_offset: queue_offset * 32,
+            msg_size: 32,
+            consume_queue_offset: queue_offset,
+            success: true,
+            ..DispatchRequest::default()
+        };
+        let temp_dir = tempdir().unwrap();
+        let file_size = (4 * CQ_STORE_UNIT_SIZE) as usize;
+
+        let topic = CheetahString::from_static_str("single-cq-min-offset-moves");
+        let mut consume_queue = new_test_consume_queue(&temp_dir, &topic, file_size);
+        for queue_offset in 0..7 {
+            consume_queue.put_message_position_info_wrapper(&entry(&topic, queue_offset));
+        }
+        for (min_commit_log_offset, min_offset) in
+            [(0, 0), (0, 0), (33, 2), (64, 2), (65, 3), (130, 5), (999, 7), (32, 1)]
+        {
+            consume_queue.correct_min_offset(min_commit_log_offset);
+            assert_eq!(
+                consume_queue.get_min_offset_in_queue(),
+                min_offset,
+                "{min_commit_log_offset}"
+            );
+        }
+
+        // A queue that starts in the middle of a file fills the entries before its first one.
+        let topic = CheetahString::from_static_str("single-cq-min-offset-pre-blank");
+        let mut consume_queue = new_test_consume_queue(&temp_dir, &topic, file_size);
+        consume_queue.put_message_position_info_wrapper(&entry(&topic, 2));
+        assert_eq!(consume_queue.get_min_offset_in_queue(), 2);
+        consume_queue.correct_min_offset(0);
+        assert_eq!(consume_queue.get_min_offset_in_queue(), 2);
     }
 
     #[test]

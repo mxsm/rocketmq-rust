@@ -324,20 +324,10 @@ pub(crate) fn normalize_queue_table_keys(input: &str, queue_tables: &[&str], cli
 }
 
 pub(crate) fn append_message_queue_object_key(output: &mut String, queue: &MessageQueue) -> rocketmq_error::Result<()> {
-    output.push('{');
-    output.push_str("\"topic\":");
     output.push_str(
-        &serde_json::to_string(queue.topic_str())
+        &serde_json::to_string(queue)
             .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
     );
-    output.push_str(",\"brokerName\":");
-    output.push_str(
-        &serde_json::to_string(queue.broker_name().as_str())
-            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-    );
-    output.push_str(",\"queueId\":");
-    output.push_str(&queue.queue_id().to_string());
-    output.push('}');
     Ok(())
 }
 

@@ -273,9 +273,10 @@ pub trait Controller: Send + Sync {
         request: &RegisterBrokerToControllerRequestHeader,
     ) -> ControllerResult<Option<RemotingCommand>>;
 
-    /// Allocate the next available broker ID
+    /// Reads the next candidate broker ID for the named broker set.
     ///
-    /// Used during broker initialization to obtain a unique cluster-wide ID.
+    /// This lookup does not reserve the ID. The broker requests assignment
+    /// separately through `apply_broker_id`.
     ///
     /// # Arguments
     ///
@@ -283,7 +284,7 @@ pub trait Controller: Send + Sync {
     ///
     /// # Returns
     ///
-    /// RemotingCommand with the newly allocated broker ID
+    /// On success, the response contains the next candidate ID for this broker set.
     async fn get_next_broker_id(
         &self,
         request: &GetNextBrokerIdRequestHeader,

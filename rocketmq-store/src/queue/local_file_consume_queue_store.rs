@@ -65,6 +65,7 @@ use crate::queue::queue_offset_operator::topic_queue_key;
 use crate::queue::queue_offset_operator::QueueOffsetHandle;
 use crate::queue::queue_offset_operator::QueueOffsetOperator;
 use crate::queue::queue_offset_operator::QueueOffsetTable;
+use crate::queue::repeated_build_log::RepeatedBuildLog;
 use crate::queue::single_consume_queue::ConsumeQueue;
 use crate::queue::single_consume_queue::CQ_STORE_UNIT_SIZE;
 use crate::queue::ArcConsumeQueue;
@@ -222,6 +223,7 @@ pub(crate) struct ConsumeQueueStoreContext {
     running_flags: Arc<RunningFlags>,
     store_checkpoint: Arc<StoreCheckpoint>,
     allocate_mapped_file_service: AllocateMappedFileService,
+    repeated_builds: Arc<RepeatedBuildLog>,
 }
 
 impl ConsumeQueueStoreContext {
@@ -240,7 +242,12 @@ impl ConsumeQueueStoreContext {
             running_flags,
             store_checkpoint,
             allocate_mapped_file_service,
+            repeated_builds: Arc::default(),
         }
+    }
+
+    pub(crate) fn repeated_builds(&self) -> &RepeatedBuildLog {
+        &self.repeated_builds
     }
 
     pub(crate) fn message_store_config(&self) -> &MessageStoreConfig {

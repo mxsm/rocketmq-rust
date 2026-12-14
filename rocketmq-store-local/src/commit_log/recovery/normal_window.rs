@@ -23,19 +23,36 @@ pub struct NormalRecoveryFileWindow {
     pub file_count_limit: usize,
 }
 
-/// Plans the bounded mapped-file window used by normal CommitLog recovery.
-#[inline]
+/// Plans the mapped files that normal CommitLog recovery reads.
+///
+/// After a clean exit, recovery only has to find the end of the valid messages. The derived data
+/// covers everything before `covered_offset`, so the window starts at the file that holds this
+/// offset. It never spans more than `max_recovery_commit_log_files`, and it is as large as that when
+/// `covered_offset` is outside the files, which start at `file_start_offsets` and end at
+/// `end_offset`.
 pub fn plan_normal_recovery_file_window(
-    mapped_file_count: usize,
+    file_start_offsets: &[i64],
+    end_offset: i64,
     max_recovery_commit_log_files: usize,
+    covered_offset: i64,
 ) -> NormalRecoveryFileWindow {
     let file_count_limit = if max_recovery_commit_log_files == 0 {
         DEFAULT_NORMAL_RECOVERY_COMMIT_LOG_FILES
     } else {
         max_recovery_commit_log_files
     };
+    let covered_index = if covered_offset <= end_offset {
+        file_start_offsets
+            .partition_point(|start_offset| *start_offset <= covered_offset)
+            .saturating_sub(1)
+    } else {
+        0
+    };
     NormalRecoveryFileWindow {
-        start_index: mapped_file_count.saturating_sub(file_count_limit),
+        start_index: file_start_offsets
+            .len()
+            .saturating_sub(file_count_limit)
+            .max(covered_index),
         file_count_limit,
     }
 }
