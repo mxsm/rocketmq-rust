@@ -86,7 +86,10 @@ impl HashFunction for MD5Hash {
     }
 }
 
-/// Consistent hash ring with a fixed number of virtual nodes per physical node.
+/// A consistent hash ring that supports different virtual node counts per physical node.
+///
+/// Constructors take a common initial count. Calling `try_add_node` with an
+/// existing physical node requests additional virtual nodes for that node.
 #[derive(Clone)]
 pub struct ConsistentHashRouter<T: Node + Clone> {
     ring: BTreeMap<i64, VirtualNode<T>>,
