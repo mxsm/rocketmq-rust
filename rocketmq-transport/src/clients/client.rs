@@ -17,11 +17,11 @@ use std::marker::PhantomData;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::clients::last_use::LastUse;
 use crate::clients::nameserver_endpoint::ConnectTarget;
 #[cfg(test)]
 use crate::config::TlsConfig;
@@ -93,7 +93,7 @@ pub(crate) struct TransportSession<PR> {
     task_lifecycle: Arc<ClientTaskLifecycle>,
     transport_security: Arc<TransportSecurity>,
     peer: PeerInfo,
-    last_used_millis: Arc<AtomicU64>,
+    last_use: Arc<LastUse>,
     accepting_requests: Arc<AtomicBool>,
     registry_token: Arc<()>,
     _processor: PhantomData<fn() -> PR>,
@@ -593,7 +593,7 @@ impl<PR> TransportSession<PR> {
             task_lifecycle,
             transport_security: Arc::new(TransportSecurity::development_insecure_loopback(None, None)),
             peer: PeerInfo::new(remote_address, negotiated_tls),
-            last_used_millis: Arc::new(AtomicU64::new(current_millis())),
+            last_use: Arc::new(LastUse::new(current_millis())),
             accepting_requests: Arc::new(AtomicBool::new(true)),
             registry_token: Arc::new(()),
             _processor: PhantomData,
@@ -616,7 +616,7 @@ impl<PR> TransportSession<PR> {
                 TransportStage::Closed,
             ));
         }
-        self.last_used_millis.store(current_millis(), Ordering::Release);
+        self.last_use.record(current_millis());
         let transport_security = &self.transport_security;
         let target = self.peer.address().to_string();
         deadline.ensure_before_send()?;
@@ -690,7 +690,7 @@ impl<PR> TransportSession<PR> {
                 OutboundRequestRejection::session_closed(OutboundRequestStage::BeforeWrite, REMOTE_ADDR_PRESENT),
             ));
         }
-        self.last_used_millis.store(current_millis(), Ordering::Release);
+        self.last_use.record(current_millis());
         if deadline.is_expired() {
             return Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::deadline_expired(
@@ -1070,12 +1070,12 @@ impl<PR> TransportSession<PR> {
     }
 
     pub(crate) fn idle_for_at(&self, now_millis: u64) -> Duration {
-        Duration::from_millis(now_millis.saturating_sub(self.last_used_millis.load(Ordering::Acquire)))
+        self.last_use.idle_for_at(now_millis)
     }
 
     #[cfg(test)]
     pub(crate) fn set_last_used_millis_for_test(&self, millis: u64) {
-        self.last_used_millis.store(millis, Ordering::Release);
+        self.last_use.set_for_test(millis);
     }
 
     pub(crate) fn retire_after_timeout(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
