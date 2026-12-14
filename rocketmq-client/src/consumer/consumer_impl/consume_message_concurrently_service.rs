@@ -696,15 +696,7 @@ impl ConsumeRequest {
             self.process_queue
                 .mark_messages_consuming(&self.msgs, start_timestamp)
                 .await;
-            let start_ts = CheetahString::from_string(start_timestamp.to_string());
-            for msg in self.msgs.iter_mut() {
-                if let Err(error) = Arc::make_mut(msg)
-                    .properties
-                    .set(rocketmq_model::message::SystemKey::ConsumeStartTimestamp, &start_ts)
-                {
-                    tracing::warn!(%error, "could not attach local consume start time");
-                }
-            }
+            attach_consume_start_time(&mut self.msgs, start_timestamp);
 
             if has_hook {
                 consume_message_context = Some(
@@ -862,6 +854,22 @@ impl ConsumeRequest {
             }
         }
         None
+    }
+}
+
+/// Writes the local consume start time into each message's properties, as the Java client does.
+///
+/// Messages shared with the process queue are copied on write, so the listener sees the property
+/// while the queued copies keep their original properties.
+pub(crate) fn attach_consume_start_time(msgs: &mut [Arc<StoredMessage>], start_timestamp: u64) {
+    let start_ts = CheetahString::from_string(start_timestamp.to_string());
+    for msg in msgs.iter_mut() {
+        if let Err(error) = Arc::make_mut(msg)
+            .properties
+            .set(rocketmq_model::message::SystemKey::ConsumeStartTimestamp, &start_ts)
+        {
+            tracing::warn!(%error, "could not attach local consume start time");
+        }
     }
 }
 

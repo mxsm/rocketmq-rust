@@ -137,6 +137,9 @@ pub use crate::consumer::consumer_impl::pull_message_service::{
     PullMessageServiceShardSnapshot,
 };
 pub use crate::consumer::consumer_impl::pull_request::PullRequest;
+pub use crate::consumer::consumer_impl::push_consume_bench_support::{
+    pulled_messages, PulledBatch, PushConsumePathFixture,
+};
 pub use crate::consumer::consumer_impl::re_balance::rebalance_service::{
     run_rebalance_service_lifecycle_probe, RebalanceServiceLifecycleProbe,
 };
@@ -152,6 +155,7 @@ pub use crate::factory::mq_client_instance::{
 pub use crate::implementation::mq_client_api_factory::{
     run_namesrv_refresh_lifecycle_probe, NamesrvRefreshLifecycleProbe,
 };
+pub use crate::implementation::mq_client_api_impl::CallbackExecutorBenchProbe;
 pub use crate::latency::latency_fault_tolerance_impl::{
     run_latency_fault_detector_lifecycle_probe, LatencyFaultDetectorLifecycleProbe,
 };
@@ -162,6 +166,7 @@ pub use crate::nameserver_discovery::supervisor::{
 pub use crate::producer::produce_accumulator::{
     run_produce_accumulator_guard_lifecycle_probe, ProduceAccumulatorGuardLifecycleProbe,
 };
+pub use crate::producer::producer_impl::default_mq_producer_impl::AsyncSendPathFixture;
 pub use crate::producer::producer_impl::topic_publish_info::TopicPublishInfo;
 pub use crate::producer::request_future_holder::{
     run_request_future_holder_lifecycle_probe, run_request_future_holder_scan_probe, RequestFutureHolderLifecycleProbe,

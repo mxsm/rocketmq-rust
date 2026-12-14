@@ -68,6 +68,40 @@ impl ClientCallbackExecutor {
     }
 }
 
+/// Benchmark access to the callback executor that async send completions run on.
+///
+/// Only the client benchmarks and tests use this; it adds no behaviour of its own.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct CallbackExecutorBenchProbe {
+    executor: ClientCallbackExecutor,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl CallbackExecutorBenchProbe {
+    /// Creates an executor that runs at most `limit` callbacks at once, like
+    /// `ClientConfig::client_callback_executor_threads`.
+    pub fn new(limit: usize) -> Self {
+        Self {
+            executor: ClientCallbackExecutor::new(limit),
+        }
+    }
+
+    /// Runs `callback` through the executor; `None` means the executor was shut down.
+    pub async fn execute<F, T>(&self, callback: F) -> Option<T>
+    where
+        F: Future<Output = T>,
+    {
+        self.executor.execute(callback).await
+    }
+
+    /// Stops admitting callbacks and waits up to `timeout` for the running ones.
+    pub async fn shutdown(&self, timeout: Duration) -> bool {
+        self.executor.shutdown(timeout).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;

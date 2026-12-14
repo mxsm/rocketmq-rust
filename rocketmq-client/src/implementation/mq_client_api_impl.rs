@@ -443,6 +443,8 @@ pub(crate) fn encode_topic_attributes(attributes: &HashMap<CheetahString, Cheeta
 
 mod admin;
 mod callback_executor;
+#[cfg(any(test, feature = "test-support"))]
+pub use callback_executor::CallbackExecutorBenchProbe;
 mod consumer;
 #[cfg(feature = "admin-read")]
 mod nameserver_observation;

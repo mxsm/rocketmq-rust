@@ -465,6 +465,8 @@ pub struct DefaultMQProducerImpl {
     compressor_missing_logged: AtomicBool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+mod bench_support;
 mod hooks;
 mod lifecycle;
 mod retry;
@@ -474,6 +476,8 @@ mod send_plan;
 pub(crate) use send_plan::{ensure_client_id, SendPlan};
 mod transaction;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use bench_support::AsyncSendPathFixture;
 pub(crate) use send::DefaultResolver;
 pub(crate) use send::DefaultServiceDetector;
 

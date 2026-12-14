@@ -265,12 +265,61 @@ fn bench_blocking_executor(criterion: &mut Criterion) {
     group.finish();
 }
 
+/// Runs no-op closures on the consume listener lane with the default lane policy, as the Push
+/// consume services do for every listener call; `submitters` tasks spawn at once on an 8-worker
+/// runtime and the result is the time per closure.
+fn bench_consume_listener_spawn(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("blocking_executor/consume_listener_spawn");
+    group.throughput(criterion::Throughput::Elements(1));
+    group.sample_size(30);
+    group.measurement_time(Duration::from_secs(3));
+    for submitters in [1usize, 8] {
+        let owner = RuntimeOwner::plan(RuntimeConfig {
+            worker_threads: 8,
+            thread_name: "consume-listener-bench".to_string(),
+            ..RuntimeConfig::default()
+        })
+        .expect("default runtime configuration is valid")
+        .build()
+        .expect("runtime owner should start");
+        let context = owner.root_context().component("consume-listener-bench");
+        group.bench_with_input(
+            BenchmarkId::from_parameter(submitters),
+            &submitters,
+            |bencher, &submitters| {
+                bencher.iter_custom(|iterations| {
+                    let executor = context.consume_listener().clone();
+                    owner.block_on(async move {
+                        let started_at = Instant::now();
+                        let runs = (0..submitters).map(|index| {
+                            let executor = executor.clone();
+                            let count = iterations / submitters as u64
+                                + u64::from((index as u64) < iterations % submitters as u64);
+                            async move {
+                                for _ in 0..count {
+                                    executor
+                                        .spawn_io("consume-listener-noop", || black_box(()))
+                                        .await
+                                        .expect("listener lane accepts the closure");
+                                }
+                            }
+                        });
+                        join_all(runs).await;
+                        started_at.elapsed()
+                    })
+                });
+            },
+        );
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
         .sample_size(10)
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_secs(1));
-    targets = bench_blocking_executor
+    targets = bench_blocking_executor, bench_consume_listener_spawn
 }
 criterion_main!(benches);
