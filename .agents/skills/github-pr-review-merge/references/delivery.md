@@ -17,11 +17,20 @@ or shared CI use the ordinary policy. Inspect the content even if the title or l
   including pending, failed, cancelled, or missing results. Skip waiting and reruns. If only required
   checks block the merge, use the administrator path below when permitted.
 
-**Ordinary changes.** Compare checks on the reviewed SHA with applicable branch protection.
-Distinguish passed, pending, failed, cancelled, skipped, and missing results. Read failure logs.
-Report when no checks apply. A missing required result is outstanding. For an authorized merge,
-follow running checks to completion and merge when eligible. Report the specific unresolved gate
-and cause. Administrator access, runner failures, and cancellations alone do not authorize bypass.
+**Ordinary changes.** After reviewing the diff, compare checks on the reviewed SHA with applicable
+branch protection. Distinguish passed, pending, failed, cancelled, skipped, and missing results.
+Read failure logs. Report any unresolved requirement and its cause, or when no checks apply.
+For an authorized merge, proceed when eligible.
+
+- If required checks are pending or missing, report the reviewed SHA, findings, and outstanding
+  checks. Submit authorized feedback on defects now. Defer approval and merge without polling,
+  enabling auto-merge, or revisiting the PR later in the same pass. Pending CI alone does not
+  disqualify a competing fix.
+- On the next review request, review the current diff and check CI again, even if the SHA is unchanged.
+- If the user explicitly asks to wait, follow running checks to completion or a blocker.
+
+Moving on without waiting does not waive CI. Administrator access, runner failures, and
+cancellations alone do not authorize bypass.
 
 ## CI exceptions
 
@@ -67,8 +76,9 @@ subject, body, and head, report the blocker.
 
 ## Verify delivery
 
-After a timeout, read current reviews and merge status before retrying. Follow a queued merge to
-completion or a blocker. Verify the merged state, landed subject and body, and any submitted
-approval body separately. Check the primary issue. If still open, fully resolved, and authorized,
+After a timeout, read current reviews and merge status before retrying. If GitHub queues the merge,
+report it as queued and move on unless the user asked to wait for completion. Confirm the merge
+before verifying the landed subject and body. Verify any submitted approval body separately.
+Check the primary issue. If still open, fully resolved, and authorized,
 close it as completed with a comment such as `Resolved by #456.` Otherwise report its state.
 Return the PR link, review conclusion, CI and local results, and approval, merge, and issue outcomes.

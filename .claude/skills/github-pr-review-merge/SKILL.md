@@ -26,6 +26,10 @@ Current user instructions take precedence over this skill. Use the requested rep
 
 ## Completion
 
-Continue through the authorized scope. Recheck the reviewed head before writes. If it changes,
-review the new diff and reassess CI. Read back uncertain results before retrying.
-Report findings, validation, and applicable approval, merge, and issue outcomes.
+Review the diff even while CI is running. By default, make one pass through the requested PRs.
+If CI still blocks delivery, report the review result and outstanding checks, then move to the
+next independent PR or finish the report. Wait for CI only when explicitly requested.
+
+Recheck the reviewed head before writes. If it changes, review the new diff and reassess CI.
+Read back uncertain results before retrying. Report findings, validation, and applicable
+approval, merge, and issue outcomes.
