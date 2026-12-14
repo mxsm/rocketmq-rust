@@ -113,9 +113,13 @@ impl fmt::Display for OffsetOption {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum OffsetOptionType {
+    #[serde(alias = "POLICY")]
     Policy = 0,
+    #[serde(alias = "OFFSET")]
     Offset = 1,
+    #[serde(alias = "TAIL_N")]
     TailN = 2,
+    #[serde(alias = "TIMESTAMP")]
     Timestamp = 3,
 }
 

@@ -46,6 +46,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decode_java_offset_options() {
+        use rocketmq_model::common::lite::OffsetOption;
+
+        let json = r#"{"subscriptionSet":[
+            {"offsetOption":{"type":"POLICY","value":1}},
+            {"offsetOption":{"type":"OFFSET","value":42}},
+            {"offsetOption":{"type":"TAIL_N","value":5}},
+            {"offsetOption":{"type":"TIMESTAMP","value":1700000000000}}
+        ]}"#;
+        let body: LiteSubscriptionCtlRequestBody = serde_json::from_str(json).unwrap();
+        let options: Vec<_> = body
+            .subscription_set()
+            .iter()
+            .map(LiteSubscriptionDTO::offset_option)
+            .collect();
+        assert_eq!(
+            options,
+            [
+                Some(OffsetOption::policy(OffsetOption::POLICY_MIN_VALUE)),
+                Some(OffsetOption::offset(42)),
+                Some(OffsetOption::tail_n(5)),
+                Some(OffsetOption::timestamp(1_700_000_000_000)),
+            ]
+        );
+    }
+
+    #[test]
     fn lite_subscription_ctl_request_body_round_trip() {
         let dto = LiteSubscriptionDTO::new()
             .with_action(LiteSubscriptionAction::CompleteAdd)
