@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(transport):** Correct the `LatencyTracker` architecture diagram and document the bounded sample window's update cost ([#14549](https://github.com/mxsm/rocketmq-rust/issues/14549)).
 - **perf(broker):** Write the log line for each pull, acknowledgement, change-invisible-time, end-transaction, reply, recall, query, client and consumer management request at `debug` instead of `info`, as the default log level includes `info`. A pull without a byte limit no longer causes a warning ([#14553](https://github.com/mxsm/rocketmq-rust/issues/14553)).
 - **perf(store):** Read only the memory information when the store looks up the physical memory size. The first pull after a Broker start no longer lists every process and file descriptor, which took about 3 seconds with 50,000 consume queues ([#14541](https://github.com/mxsm/rocketmq-rust/issues/14541)).
 - **perf(store):** Load the files of the consume queues in parallel at startup. `localFileConsumeQueueRecoveryParallelism` limits the number of threads ([#14524](https://github.com/mxsm/rocketmq-rust/issues/14524)).

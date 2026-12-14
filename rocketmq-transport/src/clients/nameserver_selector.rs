@@ -34,18 +34,20 @@ use parking_lot::RwLock;
 /// │         LatencyTracker                  │
 /// ├─────────────────────────────────────────┤
 /// │  addr -> LatencyMetrics                 │
-/// │  ├─ recent_latencies: VecDeque<u64>    │
+/// │  ├─ recent_latencies: Vec<u64>         │
 /// │  ├─ p50: Duration                       │
 /// │  ├─ p99: Duration                       │
-/// │  └─ error_count: u32                    │
+/// │  └─ consecutive_errors: u32             │
 /// └─────────────────────────────────────────┘
 /// ```
 ///
 /// # Performance
 ///
 /// - **Lock**: RwLock for read-heavy workload (selection > recording)
-/// - **Window**: Rolling window of last 100 samples per nameserver
-/// - **Update**: O(1) amortized (ring buffer)
+/// - Each NameServer retains up to 100 successful latency samples in microseconds.
+/// - A successful update removes the oldest sample on overflow, then sorts a copy
+///   to compute P50 and P99. For `w` retained samples this takes `O(w log w)` time
+///   in the worst case and `O(w)` temporary space.
 /// - **Select**: O(N) where N = nameserver count (typically <10)
 #[derive(Clone)]
 pub struct LatencyTracker {
