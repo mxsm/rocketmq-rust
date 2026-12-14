@@ -450,7 +450,8 @@ pub(crate) trait MessageProducer {
     /// # Arguments
     ///
     /// * `msg` - The outgoing message.
-    /// * `arg` - A string slice that holds the argument for the transaction.
+    /// * `arg` - Optional application data for the local transaction listener.
+    ///   `T` must implement `Any + Send + Sync`. Use `None::<()>` when no data is needed.
     ///
     /// # Returns
     ///
