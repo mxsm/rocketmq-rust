@@ -395,7 +395,7 @@ where
         let request_header = parse_request_header(request)?;
         let request_properties = Properties::from_frame(request_header.properties.clone().unwrap_or_default())
             .and_then(|mut properties| {
-                enrich_send_message_properties(&mut properties, policy.region_id.clone(), policy.trace_on)?;
+                enrich_send_message_properties(&mut properties, &policy)?;
                 Ok(properties)
             });
         let request_properties = match request_properties {

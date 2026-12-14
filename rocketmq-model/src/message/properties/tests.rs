@@ -285,3 +285,57 @@ fn protocol_property_keys_include_java_message_const_gaps() {
     assert_eq!(SystemKey::TransOffset.as_str(), "TRANS_OFFSET");
     assert_eq!(SystemKey::TimerRollLabel.as_str(), "TIMER_ROLL_LABEL");
 }
+
+#[test]
+fn encoded_entries_match_setting_them_one_by_one() {
+    let long = "v".repeat(MAX_TEXT - 40);
+    let entry_lists: [&[(&str, &str)]; 4] = [
+        &[("MSG_REGION", "DefaultRegion"), ("TRACE_ON", "true")],
+        &[("MSG_REGION", ""), ("TRACE_ON", "false")],
+        &[("MSG_REGION", "a\u{1}b")],
+        &[],
+    ];
+    for entries in entry_lists {
+        let encoded = EncodedProperties::new(entries).unwrap();
+        for received in [
+            String::new(),
+            "KEYS\u{1}k\u{2}".to_owned(),
+            "KEYS\u{1}k".to_owned(),
+            "MSG_REGION\u{1}client\u{2}KEYS\u{1}k\u{2}".to_owned(),
+            "TRACE_ON\u{1}false\u{2}TRACE_ON\u{1}true\u{2}KEYS\u{1}k".to_owned(),
+            (0..14).map(|i| format!("key{i}\u{1}{i}\u{2}")).collect(),
+            format!("KEYS\u{1}{long}\u{2}"),
+            format!("KEYS\u{1}{long}{}\u{2}", "v".repeat(20)),
+            format!("MSG_REGION\u{1}{long}{}\u{2}", "v".repeat(20)),
+        ] {
+            let mut one_by_one = Properties::from_text(received.as_str().into()).unwrap();
+            let mut at_once = one_by_one.clone();
+            let expected = entries.iter().try_for_each(|(key, value)| one_by_one.set(key, value));
+            assert_eq!(at_once.set_encoded(&encoded), expected);
+            assert!(wire(&at_once) == wire(&one_by_one), "{entries:?}");
+            // The index agrees as well, also after further edits.
+            for properties in [&mut one_by_one, &mut at_once] {
+                let _ = properties.set("CLUSTER", "c");
+                properties.remove("MSG_REGION");
+            }
+            assert!(at_once.iter().eq(one_by_one.iter()));
+            assert_eq!(at_once.get("TRACE_ON"), one_by_one.get("TRACE_ON"));
+            assert_eq!(
+                at_once.validate_outgoing().is_ok(),
+                one_by_one.validate_outgoing().is_ok()
+            );
+        }
+    }
+}
+
+#[test]
+fn encoded_entries_are_checked_once_up_front() {
+    let error = |entries: &[(&str, &str)]| EncodedProperties::new(entries).unwrap_err();
+    assert_eq!(error(&[("", "v")]), PropertyError::InvalidName);
+    assert_eq!(error(&[("a\u{1}", "v")]), PropertyError::InvalidName);
+    assert_eq!(error(&[("a", "1"), ("a", "2")]), PropertyError::InvalidName);
+    assert_eq!(error(&[("a", "v\u{2}")]), PropertyError::InvalidValue);
+    let longest = "v".repeat(MAX_TEXT - 3);
+    assert!(EncodedProperties::new(&[("a", &longest)]).is_ok());
+    assert_eq!(error(&[("ab", &longest)]), PropertyError::TooLong);
+}
