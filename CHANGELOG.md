@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(observability):** Clarify that `StatsItem::get_times` returns the summed times counter: `increment` adds one and `add` adds its `times_delta`, which can be zero or greater than one ([#14503](https://github.com/mxsm/rocketmq-rust/issues/14503)).
 - **perf(runtime):** Run consume listeners on resident threads that the root service context owns instead of Tokio's blocking pool. `RuntimeConfig::tokio_blocking_threads()` no longer includes the listener capacity, and diagnostics of the `ConsumeListener` lane count its queued, running and rejected calls without listing them ([#14454](https://github.com/mxsm/rocketmq-rust/issues/14454)).
 - **docs(client):** Explain that omitting the producer batch delay and size settings keeps the accumulator's current values, and give the values a new accumulator starts with ([#14453](https://github.com/mxsm/rocketmq-rust/issues/14453)).
 - **docs(protocol):** Correct the request code and clarify which fields are required in `RecallMessageRequestHeader` ([#14396](https://github.com/mxsm/rocketmq-rust/issues/14396)).
