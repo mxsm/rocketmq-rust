@@ -86,7 +86,9 @@ impl EncodedProperties {
 impl Properties {
     /// Sets every entry of `encoded` in order, with the result of one [`Self::set`] call for each.
     ///
-    /// Copies the rendered text when no name can occur in these properties yet.
+    /// Copies the rendered text directly only when the name filter rules out
+    /// overlap and the whole block fits. Otherwise, applies the entries in order
+    /// with [`Self::set`].
     ///
     /// # Errors
     ///
