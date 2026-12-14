@@ -97,9 +97,10 @@ pub trait AuthenticationMetadataManager: Send + Sync {
     ///
     /// # Errors
     ///
-    /// - `AuthenticationFailed` - Username is blank or invalid
-    /// - `InvalidCredential` - Password is missing or invalid
-    /// - Storage errors from underlying provider
+    /// The default manager returns `AuthFailureKind::InvalidInput` for an empty username,
+    /// a missing password, or a missing user type. An existing user causes
+    /// `AuthFailureKind::Conflict`. Creation can also fail if the provider is missing
+    /// or if a provider lookup or write fails.
     async fn create_user(&self, user: User) -> ManagerResult<()>;
 
     /// Update an existing user.
