@@ -15,9 +15,13 @@
 //! Wall-clock time helpers.
 //!
 //! The `current_*` functions query [`std::time::SystemTime::now`] and return the
-//! elapsed duration since the Unix epoch in the requested unit. The remaining
-//! helpers format, parse and align timestamps in the local time zone, following
-//! the Java broker's formats.
+//! elapsed duration since the Unix epoch in the requested unit.
+//!
+//! [`parse_date`] parses a date and time without assigning a time zone.
+//! [`parse_date_to_millis`] interprets that value in the local time zone.
+//! The human-readable formatters and [`compute_next_morning_time_millis`] use local time.
+//! [`compute_next_minutes_time_millis`] computes the next 60,000 ms boundary
+//! measured from the Unix epoch.
 
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
