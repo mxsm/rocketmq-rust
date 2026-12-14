@@ -208,10 +208,14 @@ impl HandleV1 {
         let timestamp_str = timestamp_str.into();
         let message_id = message_id.into();
 
-        let raw_string = format!(
-            "{}{}{}{}{}{}{}{}{}",
-            VERSION_1, SEPARATOR, topic, SEPARATOR, broker_name, SEPARATOR, timestamp_str, SEPARATOR, message_id
-        );
+        let raw_string = [
+            VERSION_1,
+            topic.as_str(),
+            broker_name.as_str(),
+            timestamp_str.as_str(),
+            message_id.as_str(),
+        ]
+        .join(SEPARATOR);
         URL_SAFE.encode(raw_string.as_bytes())
     }
 
