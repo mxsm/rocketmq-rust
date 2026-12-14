@@ -279,25 +279,6 @@ impl ConsumeQueueLookupHandle {
         ))
     }
 
-    /// Resolves the offset slot that appends to `topic`/`queue_id` draw from, creating the consume
-    /// queue as the first append to it would.
-    ///
-    /// Returns `None` once the store is gone.
-    pub(crate) fn resolve_queue_offset(&self, topic: &CheetahString, queue_id: i32) -> Option<QueueOffsetHandle> {
-        let inner = self.inner.upgrade()?;
-        let store = ConsumeQueueStore {
-            inner: ConsumeQueueStoreRoot::new(inner),
-        };
-        let consume_queue = ConsumeQueueStoreTrait::find_or_create_consume_queue(&store, topic, queue_id);
-        let table = QueueOffsetTable::of(consume_queue.read().get_cq_type());
-        Some(
-            store
-                .inner
-                .queue_offset_operator
-                .queue_offset_handle_for_queue(table, topic, queue_id),
-        )
-    }
-
     pub(crate) fn put_message_position_info_wrapper(&self, request: &DispatchRequest) -> bool {
         let Some(inner) = self.inner.upgrade() else {
             return false;
@@ -594,6 +575,24 @@ impl ConsumeQueueStore {
         ConsumeQueueLookupHandle {
             inner: Arc::downgrade(self.inner.adapter()),
         }
+    }
+
+    /// Resolves the offset slot that appends to `topic`/`queue_id` draw from, creating the consume
+    /// queue as the first append to it would.
+    ///
+    /// Later appends take the queue from a cache, which costs one lookup by topic. The first one
+    /// fills the cache under the topic's lifecycle fence, so an entry always has a consume queue,
+    /// and removing that queue retires the entry's slot before the removal returns.
+    pub(crate) fn resolve_queue_offset(&self, topic: &CheetahString, queue_id: i32) -> QueueOffsetHandle {
+        let operator = &self.inner.queue_offset_operator;
+        if let Some(handle) = operator.cached_queue_offset_handle(topic, queue_id) {
+            return handle;
+        }
+        let lifecycle = self.topic_lifecycle_lock(topic);
+        let _active = lifecycle.read();
+        let consume_queue = self.find_or_create_consume_queue_unfenced(topic, queue_id);
+        let table = QueueOffsetTable::of(consume_queue.read().get_cq_type());
+        operator.queue_offset_handle_for_queue(table, topic, queue_id)
     }
 
     /// Assigns `msg` the next offset of the queue that `handle` was resolved for.
@@ -2548,6 +2547,90 @@ mod tests {
             .find_consume_queue(&topic, 0)
             .expect("the replacement is indexed")
             .ptr_eq(&replacement));
+    }
+
+    /// Destroys every queue of `topic` as a topic deletion does.
+    fn delete_topic(store: &ConsumeQueueStore, topic: &CheetahString) {
+        store.clone().with_topic_closing(topic, |store| {
+            if let Some(queues) = store.find_consume_queue_map(topic) {
+                assert!(store.retire_topic_queue_snapshot(topic, &queues).is_empty());
+            }
+            assert!(store.remove_topic_if_empty(topic));
+        });
+    }
+
+    #[test]
+    fn a_deleted_topic_resolves_new_queues_from_offset_zero() {
+        let root = tempdir().expect("tempdir");
+        let topic = CheetahString::from_static_str("RecreatedTopic");
+        let (store, _) = consume_queue_load_store(root.path(), &topic);
+        for _ in 0..3 {
+            let mut handle = store.resolve_queue_offset(&topic, 1);
+            store.increase_resolved_queue_offset(&mut handle, 1);
+        }
+        let first = store
+            .find_consume_queue(&topic, 1)
+            .expect("the append created the queue");
+        let mut held = store.resolve_queue_offset(&topic, 1);
+        assert_eq!(held.live_slot(&store.inner.queue_offset_operator).next_offset(), 3);
+
+        delete_topic(&store, &topic);
+        assert!(store.find_consume_queue(&topic, 1).is_none());
+
+        let mut handle = store.resolve_queue_offset(&topic, 1);
+        assert_eq!(handle.live_slot(&store.inner.queue_offset_operator).next_offset(), 0);
+        let second = store
+            .find_consume_queue(&topic, 1)
+            .expect("the next append creates it again");
+        assert!(!second.ptr_eq(&first));
+        // A handle held across the deletion moves to the new slot as well.
+        store.increase_resolved_queue_offset(&mut held, 2);
+        assert_eq!(handle.live_slot(&store.inner.queue_offset_operator).next_offset(), 2);
+    }
+
+    /// Appends race with topic deletions. Once a deletion has returned, a resolved queue must have
+    /// a tracked consume queue, and its slot must be the one the offset table holds.
+    #[test]
+    fn resolutions_after_a_concurrent_deletion_use_the_replacement_queue() {
+        let root = tempdir().expect("tempdir");
+        let topic = CheetahString::from_static_str("ChurnTopic");
+        let (store, _) = consume_queue_load_store(root.path(), &topic);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for queue_id in 0..4 {
+                let (store, topic, stop) = (&store, &topic, &stop);
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Acquire) {
+                        let mut handle = store.resolve_queue_offset(topic, queue_id % 2);
+                        store.increase_resolved_queue_offset(&mut handle, 1);
+                    }
+                });
+            }
+            for _ in 0..200 {
+                delete_topic(&store, &topic);
+                // No deletion runs now, so what an append resolves must stay current.
+                let mut handle = store.resolve_queue_offset(&topic, 0);
+                assert!(store.find_consume_queue(&topic, 0).is_some());
+                let before = store
+                    .inner
+                    .queue_offset_operator
+                    .current_queue_offset(&topic_queue_key(&topic, 0));
+                store.increase_resolved_queue_offset(&mut handle, 1);
+                let after = handle.live_slot(&store.inner.queue_offset_operator).next_offset();
+                assert!(after > before, "{after} follows {before}");
+            }
+            stop.store(true, Ordering::Release);
+        });
+        assert_eq!(
+            store
+                .inner
+                .queue_offset_operator
+                .current_queue_offset(&topic_queue_key(&topic, 0)),
+            store
+                .resolve_queue_offset(&topic, 0)
+                .live_slot(&store.inner.queue_offset_operator)
+                .next_offset()
+        );
     }
 
     #[test]

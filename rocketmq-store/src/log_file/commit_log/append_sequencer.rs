@@ -66,7 +66,6 @@ use crate::base::message_result::AppendExecutionEvidence;
 use crate::base::message_result::AppendMessageResult;
 use crate::base::store_stats_service::StoreStatsService;
 use crate::ha::ha_service::HAService;
-use crate::queue::local_file_consume_queue_store::ConsumeQueueLookupHandle;
 use crate::queue::QueueOffsetHandle;
 
 const APPEND_WORKER_NAME: &str = "commitlog-append-sequencer";
@@ -101,7 +100,6 @@ pub(super) struct SequencedBatchAppend {
 #[derive(Clone)]
 pub(super) struct CommitLogAppendPort {
     sender: AppendSequencerSender<QueuedAppend>,
-    queue_offsets: ConsumeQueueLookupHandle,
     processor: Arc<CommitLogAppendProcessor>,
     /// Requests submitted to the worker queue and not yet appended. An append runs in the caller
     /// only while this is zero, so it never overtakes an earlier queued request.
@@ -215,8 +213,11 @@ impl CommitLogAppendPort {
         if !takes_queue_offset(message.sys_flag().bits()) {
             return None;
         }
-        self.queue_offsets
-            .resolve_queue_offset(message.topic(), message.queue_id())
+        Some(
+            self.processor
+                .consume_queue_store
+                .resolve_queue_offset(message.topic(), message.queue_id()),
+        )
     }
 
     pub(super) fn close(&self) {
@@ -258,7 +259,6 @@ impl CommitLogAppendRuntime {
         let processor = Arc::new(processor.with_queued_count(Arc::clone(&queued)));
         let port = CommitLogAppendPort {
             sender,
-            queue_offsets: processor.consume_queue_store.lookup_handle(),
             processor: Arc::clone(&processor),
             queued,
             closed: Arc::new(AtomicBool::new(false)),
@@ -472,12 +472,14 @@ enum CompletedAppend {
     Message {
         message: AppendMessage,
         result: PutMessageResult,
+        queue_offset: Option<QueueOffsetHandle>,
         completion: MessageCompletion,
         unlock_segment: Option<Arc<DefaultMappedFile>>,
     },
     Batch {
         batch: AppendBatch,
         result: PutMessageResult,
+        queue_offset: Option<QueueOffsetHandle>,
         completion: oneshot::Sender<SequencedBatchAppend>,
         unlock_segment: Option<Arc<DefaultMappedFile>>,
     },
@@ -497,6 +499,7 @@ impl CompletedAppend {
             Self::Message {
                 message,
                 result,
+                queue_offset,
                 unlock_segment,
                 ..
             } => {
@@ -507,13 +510,14 @@ impl CompletedAppend {
                 }
                 if result.put_message_status() == PutMessageStatus::PutOk {
                     if let Some(append_result) = result.append_message_result() {
-                        processor.record_put_message_stats(message.topic(), append_result);
+                        processor.record_put_message_stats(message.topic(), queue_offset.as_ref(), append_result);
                     }
                 }
             }
             Self::Batch {
                 batch,
                 result,
+                queue_offset,
                 unlock_segment,
                 ..
             } => {
@@ -524,7 +528,11 @@ impl CompletedAppend {
                 }
                 if result.put_message_status() == PutMessageStatus::PutOk {
                     if let Some(append_result) = result.append_message_result() {
-                        processor.record_put_message_stats(batch.message().topic(), append_result);
+                        processor.record_put_message_stats(
+                            batch.message().topic(),
+                            queue_offset.as_ref(),
+                            append_result,
+                        );
                     }
                 }
             }
@@ -749,6 +757,7 @@ impl CommitLogAppendProcessor {
                 CompletedAppend::Message {
                     message,
                     result,
+                    queue_offset: offset_slot,
                     completion,
                     unlock_segment,
                 }
@@ -769,6 +778,7 @@ impl CommitLogAppendProcessor {
                 CompletedAppend::Batch {
                     batch,
                     result,
+                    queue_offset: offset_slot,
                     completion,
                     unlock_segment,
                 }
@@ -987,23 +997,36 @@ impl CommitLogAppendProcessor {
         }
     }
 
-    fn record_put_message_stats(&self, topic: &str, append_result: &AppendMessageResult) {
+    fn record_put_message_stats(
+        &self,
+        topic: &str,
+        queue_offset: Option<&QueueOffsetHandle>,
+        append_result: &AppendMessageResult,
+    ) {
         record_put_message_stats(
             &self.store_context.store_stats_service,
             topic,
+            queue_offset,
             append_result.msg_num,
             append_result.wrote_bytes,
         );
     }
 }
 
-/// Counts one append in the per-topic put statistics.
-pub(crate) fn record_put_message_stats(stats: &StoreStatsService, topic: &str, msg_num: i32, wrote_bytes: i32) {
-    if msg_num > 0 {
-        stats.add_single_put_message_topic_times_total(topic, msg_num as usize);
-    }
-    if wrote_bytes > 0 {
-        stats.add_single_put_message_topic_size_total(topic, wrote_bytes as usize);
+/// Counts one append in the per-topic put statistics, through the append's resolved queue when it
+/// has one and by topic name otherwise.
+pub(crate) fn record_put_message_stats(
+    stats: &StoreStatsService,
+    topic: &str,
+    queue_offset: Option<&QueueOffsetHandle>,
+    msg_num: i32,
+    wrote_bytes: i32,
+) {
+    let messages = u64::try_from(msg_num).unwrap_or(0);
+    let bytes = u64::try_from(wrote_bytes).unwrap_or(0);
+    match queue_offset {
+        Some(handle) => handle.record_put(stats, messages, bytes),
+        None => stats.topic_put_counters(topic).record(messages, bytes),
     }
 }
 

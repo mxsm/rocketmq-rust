@@ -60,13 +60,13 @@ fn bench_resolve_queue_offset(c: &mut Criterion) {
     let topic = CheetahString::from_static_str("BenchAppendTopic");
     for queues in [1i32, 64, 1024] {
         for queue_id in 0..queues {
-            assert!(resolver.resolve(&topic, queue_id), "the consume queue is created");
+            resolver.resolve(&topic, queue_id);
         }
         group.bench_with_input(BenchmarkId::from_parameter(queues), &queues, |b, &queues| {
             let mut queue_id = 0;
             b.iter(|| {
                 queue_id = (queue_id + 1) % queues;
-                black_box(resolver.resolve(&topic, queue_id))
+                resolver.resolve(black_box(&topic), queue_id)
             });
         });
     }
@@ -77,14 +77,16 @@ fn bench_put_topic_stats(c: &mut Criterion) {
     let mut group = c.benchmark_group("store_append_path/put_topic_stats");
     group.throughput(Throughput::Elements(1));
     let store = bench_store("store-append-stats");
-    let stats = PutTopicStatsRecorder::new(store.store());
     for topics in [1usize, 64] {
-        let names: Vec<String> = (0..topics).map(|index| format!("BenchStatsTopic{index}")).collect();
-        group.bench_with_input(BenchmarkId::from_parameter(topics), &names, |b, names| {
+        let names: Vec<CheetahString> = (0..topics)
+            .map(|index| CheetahString::from_string(format!("BenchStatsTopic{index}")))
+            .collect();
+        let stats = PutTopicStatsRecorder::new(store.store(), &names);
+        group.bench_with_input(BenchmarkId::from_parameter(topics), &topics, |b, &topics| {
             let mut index = 0;
             b.iter(|| {
-                index = (index + 1) % names.len();
-                stats.record(black_box(&names[index]), 1, 1_284);
+                index = (index + 1) % topics;
+                stats.record(black_box(index), 1, 1_284);
             });
         });
     }
