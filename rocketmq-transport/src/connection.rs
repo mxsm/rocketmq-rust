@@ -1696,7 +1696,8 @@ impl Connection {
 
     /// Sends multiple `RemotingCommand`s under one ordered writer-queue admission.
     ///
-    /// **Automatically marks connection as Degraded on I/O errors.**
+    /// An empty batch succeeds without writing. All frames are encoded and checked
+    /// before the batch is submitted to the writer.
     ///
     /// Each command remains an independently delimited immutable frame. This preserves plaintext
     /// vectored writes and TLS per-frame aggregation while avoiding a second full-batch copy.
@@ -1705,10 +1706,11 @@ impl Connection {
     ///
     /// * `commands` - Vector of commands to send (consumed for zero-copy)
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(())`: All commands sent successfully
-    /// - `Err(e)`: Network I/O error (connection marked as Degraded)
+    /// Encoding, frame-limit or total-length errors prevent submission of the entire
+    /// batch. Writer admission can also fail. Once writing starts, an error can occur
+    /// after some bytes have been written.
     ///
     /// # Example
     ///
