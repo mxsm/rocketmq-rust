@@ -34,7 +34,7 @@ use parking_lot::RwLock;
 /// │         LatencyTracker                  │
 /// ├─────────────────────────────────────────┤
 /// │  addr -> LatencyMetrics                 │
-/// │  ├─ recent_latencies: Vec<u64>         │
+/// │  ├─ recent_latencies: Vec<u64>          │
 /// │  ├─ p50: Duration                       │
 /// │  ├─ p99: Duration                       │
 /// │  └─ consecutive_errors: u32             │
