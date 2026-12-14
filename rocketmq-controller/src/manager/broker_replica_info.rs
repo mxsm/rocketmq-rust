@@ -24,7 +24,7 @@ use rocketmq_model::common::mix_all::FIRST_BROKER_CONTROLLER_ID;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// Broker replicas info, mapping from brokerAddress to (brokerId, brokerHaAddress).
+/// Maps each broker ID to its broker address and registration check code.
 ///
 /// This struct manages the broker replica information including:
 /// - Cluster and broker names
