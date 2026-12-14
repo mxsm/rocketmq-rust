@@ -686,7 +686,7 @@ where
         };
         let inner = super::pop_message_processor::revive_append(
             self.context.policy.revive_topic.clone(),
-            qid,
+            r_qid,
             self.context.policy.store_host,
             body.into(),
             tag,

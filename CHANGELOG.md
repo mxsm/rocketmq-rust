@@ -108,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(broker):** Route single and batch POP acknowledgements that miss the merge buffer to the same revive queue as their checkpoint, so the Broker can match them even when the source queue ID differs ([#14508](https://github.com/mxsm/rocketmq-rust/issues/14508)).
 - **admin-tui:** Ignore pending clicks, scrolling, and pointer movement after `F2` turns off mouse capture so selecting text in the terminal leaves the TUI selection unchanged ([#14261](https://github.com/mxsm/rocketmq-rust/issues/14261)).
 - **fix(protocol):** Rust Brokers now compress registration bodies (`compressedRegister=true`) with zlib, the format Apache RocketMQ uses, so Java NameServers accept them. Rust NameServers accept both zlib and the raw DEFLATE that 1.1.0 and earlier Brokers send ([#13852](https://github.com/mxsm/rocketmq-rust/issues/13852)).
   - Upgrade every Rust NameServer before upgrading Brokers that send compressed registrations. A Rust NameServer at 1.1.0 or earlier rejects the zlib body, so the Broker's registration fails and its routes expire from that NameServer.
