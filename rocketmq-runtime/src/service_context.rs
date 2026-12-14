@@ -19,6 +19,7 @@ use crate::blocking::BlockingExecutor;
 use crate::blocking::BlockingLane;
 use crate::blocking::BlockingLanePolicies;
 use crate::blocking::GlobalBlockingBudget;
+use crate::blocking::ListenerThreads;
 use crate::critical::CriticalFailureState;
 use crate::diagnostics::RuntimeDiagnostics;
 use crate::diagnostics::RuntimeDiagnosticsSnapshot;
@@ -28,6 +29,7 @@ use crate::handle::RuntimeHandle;
 use crate::resource_budget::ResourceBudget;
 use crate::resources::RuntimeResources;
 use crate::scheduled::ScheduledTaskGroup;
+use crate::shutdown_deadline::ShutdownDeadline;
 use crate::shutdown_report::ShutdownReport;
 use crate::task_group::TaskGroup;
 use crate::task_group::TaskId;
@@ -123,10 +125,14 @@ struct BlockingLanes {
 }
 
 impl BlockingLanes {
-    fn new(policies: BlockingLanePolicies, global_capacity: usize, runtime: RuntimeHandle, scope: &TaskGroup) -> Self {
+    fn new(
+        policies: BlockingLanePolicies,
+        global_capacity: usize,
+        listener_threads: ListenerThreads,
+        runtime: RuntimeHandle,
+        scope: &TaskGroup,
+    ) -> Self {
         let budget = GlobalBlockingBudget::managed(global_capacity, &policies);
-        let listener_budget =
-            GlobalBlockingBudget::dedicated(BlockingLane::ConsumeListener, policies.consume_listener.max_concurrency);
         Self {
             storage_io: BlockingExecutor::new_managed(
                 policies.storage_io,
@@ -152,14 +158,11 @@ impl BlockingLanes {
             )
             .expect("RuntimeConfig validates CPU blocking policy before root context construction")
             .scoped_to(scope.clone()),
-            consume_listener: BlockingExecutor::new_managed(
-                policies.consume_listener,
-                BlockingLane::ConsumeListener,
-                listener_budget,
-                runtime,
-            )
-            .expect("RuntimeConfig validates consume listener blocking policy before root context construction")
-            .scoped_to(scope.clone()),
+            // Listener calls run on resident threads owned by the root context;
+            // see `RootServiceContext::close_listener_threads_until`.
+            consume_listener: BlockingExecutor::new_listener_lane(policies.consume_listener, runtime, listener_threads)
+                .expect("RuntimeConfig validates consume listener blocking policy before root context construction")
+                .scoped_to(scope.clone()),
         }
     }
 
@@ -230,11 +233,18 @@ impl RootServiceContext {
         runtime: RuntimeHandle,
         blocking_policies: BlockingLanePolicies,
         global_blocking_capacity: usize,
+        listener_threads: ListenerThreads,
         diagnostics: RuntimeDiagnostics,
         resources: RuntimeResources,
     ) -> Self {
         let task_group = TaskGroup::root(Arc::clone(&name), runtime.clone(), RootGroupPermit(()));
-        let blocking_lanes = BlockingLanes::new(blocking_policies, global_blocking_capacity, runtime, &task_group);
+        let blocking_lanes = BlockingLanes::new(
+            blocking_policies,
+            global_blocking_capacity,
+            listener_threads,
+            runtime,
+            &task_group,
+        );
         Self {
             name,
             task_group,
@@ -304,6 +314,25 @@ impl RootServiceContext {
 
     pub(crate) fn diagnostics(&self) -> &RuntimeDiagnostics {
         &self.diagnostics
+    }
+
+    /// Closes the resident consume listener threads and waits until no listener
+    /// runs or `deadline` passes.
+    ///
+    /// The owner calls this after its task tree has shut down, so consumers can
+    /// still finish in-flight calls while they stop. Calls still queued are
+    /// failed; a running listener cannot be interrupted, and one still running
+    /// at the deadline is counted in `blocking_still_running`.
+    pub(crate) async fn close_listener_threads_until(&self, deadline: ShutdownDeadline) {
+        self.blocking_lanes
+            .consume_listener
+            .close_listener_threads_until(deadline)
+            .await;
+    }
+
+    /// Closes the resident consume listener threads without waiting.
+    pub(crate) fn close_listener_threads(&self) {
+        self.blocking_lanes.consume_listener.close_listener_threads();
     }
 
     /// Adds the blocking work of the managed lanes and of the isolated

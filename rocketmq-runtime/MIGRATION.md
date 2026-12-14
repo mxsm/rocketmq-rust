@@ -219,6 +219,12 @@ scheduled.schedule(
   waiter. The Tokio blocking pool has `RuntimeConfig::tokio_blocking_threads()`
   threads: the managed capacity plus `max(2, capacity / 8)` for direct
   `spawn_blocking`, DNS resolution and `tokio::fs`.
+- The `ConsumeListener` lane runs calls on resident threads owned by the root
+  context instead of Tokio's blocking pool, so `tokio_blocking_threads()` no
+  longer includes its capacity. Its snapshot reports queued and running calls
+  as counts with an empty `tasks` list, and `timed_out_still_running` is
+  always 0. Owner shutdown fails calls still queued and waits for running
+  listeners until the shutdown deadline.
 - Each budget level reserves count and bytes with atomic operations, and a
   request that a later level rejects rolls back the levels it already
   reserved, so no level exceeds its limit. The chain as a whole is not reserved

@@ -14,6 +14,7 @@
 
 use std::future::Future;
 
+use crate::blocking::ListenerThreads;
 use crate::config::RuntimeConfig;
 use crate::diagnostics::RuntimeDiagnostics;
 use crate::error::RuntimeError;
@@ -172,6 +173,10 @@ impl RuntimeOwner {
             runtime_handle,
             config.blocking_lane_policies.clone(),
             config.max_blocking_threads,
+            ListenerThreads {
+                keep_alive: config.thread_keep_alive,
+                stack_size: config.thread_stack_size,
+            },
             diagnostics,
             resources.clone(),
         );
@@ -304,12 +309,14 @@ impl RuntimeOwner {
     /// budget without consuming or destroying the owned Tokio runtime.
     pub async fn shutdown_tasks_until(&self, deadline: ShutdownDeadline) -> ShutdownReport {
         let mut report = self.root_context.task_group().shutdown_until(deadline).await;
+        self.root_context.close_listener_threads_until(deadline).await;
         self.root_context.merge_blocking_into(&mut report);
         report
     }
 
     fn shutdown_tasks_now(&self) -> ShutdownReport {
         let mut report = self.root_context.task_group().shutdown_now();
+        self.root_context.close_listener_threads();
         self.root_context.merge_blocking_into(&mut report);
         report
     }
