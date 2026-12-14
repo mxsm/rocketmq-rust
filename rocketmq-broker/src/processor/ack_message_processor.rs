@@ -51,8 +51,8 @@ use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
+use tracing::debug;
 use tracing::error;
-use tracing::info;
 use tracing::warn;
 
 use crate::failover::escape_bridge::EscapeBridge;
@@ -340,7 +340,7 @@ where
         request_source: &CheetahString,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("AckMessageProcessor received request code: {:?}", request_code);
+        debug!("AckMessageProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::AckMessage | RequestCode::BatchAckMessage => {
                 self.process_command_inner(request_code, request, request_source).await
