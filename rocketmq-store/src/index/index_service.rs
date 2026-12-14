@@ -282,6 +282,9 @@ impl IndexServiceAdapter {
     }
 
     /// Persists a scanner-verified CommitLog BLANK transition.
+    ///
+    /// A scan that started before the frontier also passes blanks that the index already covers.
+    /// They change nothing.
     pub fn advance_safe_frontier_over_blank(&self, blank_start_offset: i64, next_file_offset: i64) -> bool {
         let _guard = self.safe_progress_lock.lock();
         if self.safe_progress_failed.load(Ordering::Acquire)
@@ -295,7 +298,11 @@ impl IndexServiceAdapter {
             self.accepted_safe_offset.store(persisted, Ordering::Release);
             self.safe_frontier_initialized.store(true, Ordering::Release);
         }
-        if self.accepted_safe_offset.load(Ordering::Acquire) != blank_start_offset {
+        let accepted_safe_offset = self.accepted_safe_offset.load(Ordering::Acquire);
+        if next_file_offset <= accepted_safe_offset {
+            return true;
+        }
+        if accepted_safe_offset != blank_start_offset {
             self.mark_index_safe_progress_failed();
             return false;
         }
@@ -1206,6 +1213,21 @@ mod tests {
         });
 
         assert_eq!(safe_offset, Some(2000 + 12 * 100));
+    }
+
+    #[test]
+    fn a_covered_commitlog_blank_keeps_the_frontier() {
+        let temp_dir = tempdir().unwrap();
+        let index_service = new_index_service_for_test_with_limits(&temp_dir, "store_checkpoint_test_blank", 20);
+        assert_eq!(index_service.initialize_dispatch_frontier(2400), Some(2400));
+
+        assert!(index_service.advance_safe_frontier_over_blank(1600, 2000));
+        assert!(index_service.advance_safe_frontier_over_blank(2300, 2400));
+        assert_eq!(index_service.accepted_safe_offset.load(Ordering::Acquire), 2400);
+
+        // The messages between the frontier and this blank were never indexed.
+        assert!(!index_service.advance_safe_frontier_over_blank(2800, 3000));
+        assert_eq!(index_service.accepted_safe_offset.load(Ordering::Acquire), -1);
     }
 
     #[test]
