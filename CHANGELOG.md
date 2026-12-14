@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(protocol):** Document extension field errors and buffer rollback in `RocketMQSerializable::try_rocketmq_protocol_encode` ([#14566](https://github.com/mxsm/rocketmq-rust/issues/14566)).
 - **docs(observability):** Clarify that standard OTLP protocol validation runs only when the endpoint is present and nonblank ([#14547](https://github.com/mxsm/rocketmq-rust/issues/14547)).
 - **docs(runtime):** Clarify which `time_utils` helpers use local time and how the next minute boundary is calculated ([#14565](https://github.com/mxsm/rocketmq-rust/issues/14565)).
 - **docs(transport):** Correct the `LatencyTracker` architecture diagram and document the bounded sample window's update cost ([#14549](https://github.com/mxsm/rocketmq-rust/issues/14549)).
