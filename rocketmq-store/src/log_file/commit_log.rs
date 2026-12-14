@@ -149,6 +149,7 @@ use rocketmq_store_local::commit_log::recovery::AbnormalRecoveryDispatchGate;
 use rocketmq_store_local::commit_log::recovery::AbnormalRecoveryPolicy;
 use rocketmq_store_local::commit_log::recovery::AbnormalRecoveryState;
 use rocketmq_store_local::commit_log::recovery::CommitLogRecoveryCompletion;
+use rocketmq_store_local::commit_log::recovery::NormalRecoveryFileWindow;
 use rocketmq_store_local::commit_log::recovery::NormalRecoveryPolicy;
 use rocketmq_store_local::commit_log::recovery::NormalRecoveryState;
 use rocketmq_store_local::commit_log::root::CommitLogRoot;
@@ -1434,6 +1435,28 @@ impl CommitLog {
             .dispatch_commit_log_blank(blank_start_offset, self.roll_next_file(blank_start_offset));
     }
 
+    /// Selects the files that recovery after a clean exit reads. The derived data covers the
+    /// CommitLog up to `covered_offset`.
+    fn plan_normal_recovery(
+        &self,
+        mapped_files: &[Arc<DefaultMappedFile>],
+        covered_offset: i64,
+    ) -> NormalRecoveryFileWindow {
+        let file_start_offsets: Vec<_> = mapped_files
+            .iter()
+            .map(|mapped_file| mapped_file.get_file_from_offset() as i64)
+            .collect();
+        let end_offset = mapped_files.last().map_or(0, |mapped_file| {
+            mapped_file.get_file_from_offset() as i64 + mapped_file.get_file_size() as i64
+        });
+        plan_normal_recovery_file_window(
+            &file_start_offsets,
+            end_offset,
+            self.message_store_config.max_recovery_commit_log_files,
+            covered_offset,
+        )
+    }
+
     /// Optimized normal recovery with batched I/O
     ///
     /// Performance improvements:
@@ -1473,24 +1496,17 @@ impl CommitLog {
             ));
         }
 
-        let recovery_window = plan_normal_recovery_file_window(
-            mapped_files_inner.len(),
-            self.message_store_config.max_recovery_commit_log_files,
-        );
-        let recovery_file_limit = recovery_window.file_count_limit;
+        let recovery_window = self.plan_normal_recovery(&mapped_files_inner, max_phy_offset_of_consume_queue);
         let mut index = recovery_window.start_index;
         info!(
-            "Starting normal recovery from file index {} using up to {} commitlog files (optimized)",
-            index, recovery_file_limit
+            "Starting normal recovery from file index {} of {} using up to {} commitlog files (optimized)",
+            index,
+            mapped_files_inner.len(),
+            recovery_window.file_count_limit
         );
 
-        let initial_offset = match u64::try_from(self.get_confirm_offset().max(0)) {
-            Ok(offset) => offset,
-            Err(error) => {
-                warn!("normal optimized recovery initial offset conversion failed: {error}");
-                return Err(commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error));
-            }
-        };
+        // Without a valid message in the window, the CommitLog ends where the window starts.
+        let initial_offset = mapped_files_inner[index].get_file_from_offset();
         let mut normal_recovery = match NormalRecoveryState::try_new(initial_offset, NormalRecoveryPolicy::Optimized) {
             Some(state) => state,
             None => {
@@ -1645,15 +1661,14 @@ impl CommitLog {
         let mapped_files = self.mapped_file_queue.get_mapped_files();
         let mapped_files_inner = mapped_files;
         if !mapped_files_inner.is_empty() {
-            let recovery_window = plan_normal_recovery_file_window(
-                mapped_files_inner.len(),
-                self.message_store_config.max_recovery_commit_log_files,
-            );
+            let recovery_window = self.plan_normal_recovery(&mapped_files_inner, max_phy_offset_of_consume_queue);
             let recovery_file_limit = recovery_window.file_count_limit;
             let mut index = recovery_window.start_index;
             info!(
-                "Starting normal recovery from file index {} using up to {} commitlog files",
-                index, recovery_file_limit
+                "Starting normal recovery from file index {} of {} using up to {} commitlog files",
+                index,
+                mapped_files_inner.len(),
+                recovery_file_limit
             );
             let initial_offset = match u64::try_from(self.get_confirm_offset().max(0)) {
                 Ok(offset) => offset,

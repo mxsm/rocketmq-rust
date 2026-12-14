@@ -365,11 +365,12 @@ impl ConsumeQueue {
 
     pub fn put_message_position_info(&mut self, offset: i64, size: i32, tags_code: i64, cq_offset: i64) -> bool {
         if offset + size as i64 <= self.get_max_physic_offset() {
-            warn!(
-                "Maybe try to build consume queue repeatedly maxPhysicOffset={} phyOffset={}, size={}",
+            self.context.repeated_builds().record(
+                &self.topic,
+                self.queue_id,
                 self.get_max_physic_offset(),
                 offset,
-                size
+                size,
             );
             return true;
         }

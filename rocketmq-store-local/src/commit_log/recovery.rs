@@ -668,10 +668,7 @@ pub fn plan_abnormal_recovery_window_from_ranges(
         );
     };
 
-    let checkpoint_window_start = checkpoint_index.saturating_sub(max_recovery_commit_log_files);
-    let start_index = checkpoint_window_start
-        .min(dispatch_progress_index)
-        .min(confirm_offset_index);
+    let start_index = checkpoint_index.min(dispatch_progress_index).min(confirm_offset_index);
     let mut window = AbnormalRecoveryWindow::new(
         file_ranges,
         start_index,
@@ -806,9 +803,9 @@ mod tests {
             (
                 "normal-bounded",
                 plan_abnormal_recovery_window_from_ranges(&ranges, Some(5), 2, 400, 500, 0, 600),
-                "AbnormalRecoveryWindow { start_index: 3, checkpoint_index: Some(5), dispatch_progress_index: \
-                 Some(4), confirm_offset_index: Some(5), file_count_limit: Some(2), expanded_files: 2, \
-                 scanned_file_count: 3, scanned_bytes: 300, end_offset: Some(600), fallback_reason: None }",
+                "AbnormalRecoveryWindow { start_index: 4, checkpoint_index: Some(5), dispatch_progress_index: \
+                 Some(4), confirm_offset_index: Some(5), file_count_limit: Some(2), expanded_files: 1, \
+                 scanned_file_count: 2, scanned_bytes: 200, end_offset: Some(600), fallback_reason: None }",
             ),
         ];
 
@@ -829,15 +826,17 @@ mod tests {
     }
 
     #[test]
-    fn abnormal_recovery_window_expands_by_configured_file_limit() {
+    fn abnormal_recovery_window_starts_at_the_checkpoint_when_progress_is_past_it() {
         let ranges = file_ranges(6);
-        let window = plan_abnormal_recovery_window_from_ranges(&ranges, Some(5), 2, 400, 500, 0, 600);
-        assert_eq!(window.start_index, 3);
-        assert_eq!(window.file_count_limit, Some(2));
-        assert_eq!(window.expanded_files, 2);
-        assert_eq!(window.scanned_file_count, 3);
-        assert_eq!(window.scanned_bytes, 300);
-        assert_eq!(window.fallback_reason, None);
+        for file_limit in [1, 2, 30] {
+            let window = plan_abnormal_recovery_window_from_ranges(&ranges, Some(4), file_limit, 550, 600, 0, 600);
+            assert_eq!(window.start_index, 4);
+            assert_eq!(window.file_count_limit, Some(file_limit));
+            assert_eq!(window.expanded_files, 0);
+            assert_eq!(window.scanned_file_count, 2);
+            assert_eq!(window.scanned_bytes, 200);
+            assert_eq!(window.fallback_reason, None);
+        }
     }
 
     #[test]
