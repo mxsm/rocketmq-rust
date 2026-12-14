@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Explain that omitting the producer batch delay and size settings keeps the accumulator's current values, and give the values a new accumulator starts with ([#14453](https://github.com/mxsm/rocketmq-rust/issues/14453)).
 - **docs(protocol):** Correct the request code and clarify which fields are required in `RecallMessageRequestHeader` ([#14396](https://github.com/mxsm/rocketmq-rust/issues/14396)).
 - **docs(store-local):** Document the `Option` returned by `MappedBuffer::with_read_range` and `MappedBuffer::with_write_range`: a valid range yields `Some(result)` with the callback's return value, while a reversed or out-of-range range yields `None` without calling the callback ([#14360](https://github.com/mxsm/rocketmq-rust/issues/14360)).
 - **docs(model):** Clarify the error conditions and delivery time boundaries of `normalize_timer_request` ([#14398](https://github.com/mxsm/rocketmq-rust/issues/14398)).

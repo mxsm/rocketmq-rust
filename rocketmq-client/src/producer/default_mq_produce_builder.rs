@@ -267,7 +267,7 @@ impl DefaultMQProducerBuilder {
     }
 
     /// Set the maximum hold time for message batching (milliseconds).
-    /// None means no delay
+    /// Omit this call to keep the accumulator's current setting. A new accumulator starts at 10 ms.
     #[inline]
     pub fn batch_max_delay_ms(mut self, delay_ms: u32) -> Self {
         self.batch_max_delay_ms = Some(delay_ms);
@@ -275,7 +275,7 @@ impl DefaultMQProducerBuilder {
     }
 
     /// Set the maximum message body size for a single batch (bytes).
-    /// None means no limit
+    /// Omit this call to keep the accumulator's current setting. A new accumulator starts at 32 KiB.
     #[inline]
     pub fn batch_max_bytes(mut self, bytes: u64) -> Self {
         self.batch_max_bytes = Some(bytes);
@@ -283,7 +283,7 @@ impl DefaultMQProducerBuilder {
     }
 
     /// Set the maximum total message body size for the accumulator (bytes).
-    /// None means no limit
+    /// Omit this call to keep the accumulator's current setting. A new accumulator starts at 32 MiB.
     #[inline]
     pub fn total_batch_max_bytes(mut self, bytes: u64) -> Self {
         self.total_batch_max_bytes = Some(bytes);

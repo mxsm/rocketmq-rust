@@ -149,14 +149,14 @@ pub struct ProducerConfig {
     trace_dispatcher: Option<ArcTraceDispatcher>,
     /// Switch flag instance for automatic batch message
     auto_batch: bool,
-    /// Maximum hold time of accumulator in milliseconds.
-    /// None means no delay.
+    /// Optional override for the batch hold time in milliseconds.
+    /// `None` keeps the accumulator's current setting. A new accumulator starts at 10 ms.
     batch_max_delay_ms: Option<u32>,
-    /// Maximum accumulation message body size for a single messageAccumulation (bytes).
-    /// None means no limit.
+    /// Optional override for the per-batch body size threshold in bytes.
+    /// `None` keeps the accumulator's current setting. A new accumulator starts at 32 KiB.
     batch_max_bytes: Option<u64>,
-    /// Maximum message body size for produceAccumulator (bytes).
-    /// None means no limit.
+    /// Optional override for the total body size limit in bytes.
+    /// `None` keeps the accumulator's current setting. A new accumulator starts at 32 MiB.
     total_batch_max_bytes: Option<u64>,
     /// Instance for batching message automatically
     produce_accumulator: Option<Arc<ProduceAccumulator>>,
