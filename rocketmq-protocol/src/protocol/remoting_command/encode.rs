@@ -48,8 +48,21 @@ impl RemotingCommand {
         }
     }
 
+    /// Moves a command whose code does not fit the ROCKETMQ header to the JSON header.
+    ///
+    /// The binary header has 16 bits for the code, in Java as well, while POP and Lite Topic
+    /// requests start at 200050: the peer would read another code and reject the request. Every
+    /// receiver takes the encoding from the frame itself, so this frame alone can be JSON.
+    #[inline]
+    fn select_header_for_code(&mut self) {
+        if self.serialize_type == SerializeType::ROCKETMQ && i16::try_from(self.code).is_err() {
+            self.serialize_type = SerializeType::JSON;
+        }
+    }
+
     #[inline]
     pub(super) fn try_header_encode(&mut self) -> rocketmq_error::Result<Bytes> {
+        self.select_header_for_code();
         match self.serialize_type {
             SerializeType::ROCKETMQ => {
                 let mut encoded = BytesMut::new();
@@ -109,6 +122,7 @@ impl RemotingCommand {
 
     #[inline]
     fn try_fast_header_encode_inner(&mut self, dst: &mut BytesMut, body_length: usize) -> rocketmq_error::Result<()> {
+        self.select_header_for_code();
         match self.serialize_type {
             SerializeType::JSON => self.fast_encode_json(dst, body_length),
             SerializeType::ROCKETMQ => self.fast_encode_rocketmq(dst, body_length),

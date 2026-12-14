@@ -1388,6 +1388,48 @@ fn legacy_materializers_preserve_typed_failure_state() {
 }
 
 #[test]
+fn codes_beyond_the_binary_header_travel_in_a_json_header() {
+    use crate::code::request_code::RequestCode;
+    use crate::protocol::header::pop_message_request_header::PopMessageRequestHeader;
+
+    let pop_header = || PopMessageRequestHeader {
+        consumer_group: "group".into(),
+        topic: "topic".into(),
+        queue_id: 3,
+        max_msg_nums: 32,
+        ..Default::default()
+    };
+    for (code, expected_type) in [
+        (RequestCode::PullMessage.to_i32(), SerializeType::ROCKETMQ),
+        (i32::from(i16::MAX), SerializeType::ROCKETMQ),
+        (i32::from(i16::MAX) + 1, SerializeType::JSON),
+        (RequestCode::PopMessage.to_i32(), SerializeType::JSON),
+        (RequestCode::BatchAckMessage.to_i32(), SerializeType::JSON),
+        (RequestCode::TriggerLiteDispatch.to_i32(), SerializeType::JSON),
+    ] {
+        let command =
+            RemotingCommand::create_request_command(code, pop_header()).set_serialize_type(SerializeType::ROCKETMQ);
+
+        let mut fast = BytesMut::new();
+        command.clone().try_fast_header_encode(&mut fast).unwrap();
+        let complete = command.clone().try_encode_header_with_body_length(0).unwrap();
+
+        for mut frame in [fast, BytesMut::from(&complete[..])] {
+            let decoded = RemotingCommand::decode(&mut frame).unwrap().expect("complete frame");
+            assert_eq!(decoded.code(), code);
+            assert_eq!(decoded.serialize_type(), expected_type, "code {code}");
+            let header = decoded
+                .decode_command_custom_header::<PopMessageRequestHeader>()
+                .unwrap();
+            assert_eq!(
+                (header.topic.as_str(), header.queue_id, header.max_msg_nums),
+                ("topic", 3, 32)
+            );
+        }
+    }
+}
+
+#[test]
 fn legacy_header_and_frame_facades_match_typed_bytes() {
     for serialize_type in [SerializeType::JSON, SerializeType::ROCKETMQ] {
         let command = RemotingCommand::create_request_command(1, TestCustomHeader { value: 7 })
