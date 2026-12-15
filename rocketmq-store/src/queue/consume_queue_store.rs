@@ -241,13 +241,11 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// The consume queue table mapping topics to queues
     fn get_consume_queue_table(&self) -> Arc<ConsumeQueueTable>;
 
-    /// Assign queue offset to a message
+    /// Writes the current offset for the message's topic and queue ID into `msg`.
+    /// A separate call to `increase_queue_offset` advances the offset.
     ///
     /// # Parameters
     /// * `msg` - The message
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn assign_queue_offset(&self, msg: &mut AppendMessage);
 
     /// Increase queue offset

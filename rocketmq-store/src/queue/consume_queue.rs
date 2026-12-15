@@ -199,14 +199,12 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// * `request` - The dispatch request
     fn put_message_position_info_wrapper(&mut self, request: &DispatchRequest);
 
-    /// Assign a queue offset to a message
+    /// Writes the current offset for the message's topic and queue ID into `msg`.
+    /// A separate call to `increase_queue_offset` advances the offset.
     ///
     /// # Parameters
     /// * `queue_offset_assigner` - The offset assigner
     /// * `msg` - The message to assign an offset to
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn assign_queue_offset(&self, queue_offset_assigner: &QueueOffsetOperator, msg: &mut AppendMessage);
 
     /// Increase the queue offset for a message
