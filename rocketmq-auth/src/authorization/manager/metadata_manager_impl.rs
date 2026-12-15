@@ -225,7 +225,7 @@ impl AuthorizationMetadataManagerImpl {
     ///
     /// This method performs the following steps:
     /// 1. **Validate** ACL structure (subject, policies, entries, resources, actions)
-    /// 2. **Initialize** default policy types (sets CUSTOM if not specified)
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. **Verify subject exists** (for USER type, via authentication provider)
     /// 4. **Check for existing ACL**:
     ///    - If exists: merge policies and update
@@ -289,7 +289,7 @@ impl AuthorizationMetadataManagerImpl {
     ///
     /// This method:
     /// 1. Validates the ACL structure
-    /// 2. Initializes default policy types
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. Verifies the subject exists
     /// 4. Merges with existing ACL or creates new if not found
     ///
