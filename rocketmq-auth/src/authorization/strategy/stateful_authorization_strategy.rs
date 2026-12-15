@@ -100,9 +100,10 @@ fn cacheable_decision(
 /// # Cache Behavior
 ///
 /// - **Cache Hit**: Returns cached result immediately
-/// - **Cache Miss**: Evaluates authorization and caches the result
+/// - **Cache Miss**: Evaluates authorization and caches allow decisions. Denials are cached only when
+///   `stateful_authorization_cache_negative_enable` is enabled. Operational errors are never cached
 /// - **TTL**: Cached entries expire after configured duration
-/// - **No Channel ID**: Bypasses cache and evaluates directly
+/// - **Missing or Empty Channel ID**: Bypasses cache and evaluates directly
 ///
 /// # Use Cases
 ///
@@ -139,8 +140,8 @@ fn cacheable_decision(
 ///     AuthorizationDecision::Deny(reason) => reject(reason),
 /// }
 ///
-/// // Second evaluation: uses cache
-/// match strategy.evaluate(&context).await? { // Cache hit
+/// // The second evaluation can reuse a cached decision if it is still present and unexpired.
+/// match strategy.evaluate(&context).await? {
 ///     AuthorizationDecision::Allow => proceed(),
 ///     AuthorizationDecision::Deny(reason) => reject(reason),
 /// }
@@ -358,9 +359,10 @@ impl StatefulAuthorizationStrategy {
 impl AuthorizationStrategy for StatefulAuthorizationStrategy {
     /// Evaluates authorization with caching support.
     ///
-    /// If the context has a channel ID, the result is cached. Subsequent
-    /// requests with the same cache key will use the cached result until
-    /// it expires.
+    /// A missing or empty channel ID bypasses the cache. Otherwise, on a
+    /// cache miss, the strategy caches allow decisions. It caches denials
+    /// only when `stateful_authorization_cache_negative_enable` is enabled.
+    /// Operational errors are never cached.
     ///
     /// # Arguments
     ///
