@@ -315,6 +315,8 @@ pub enum RuntimeContractPolicy {
     ThreadNameNotBlank,
     /// The configured runtime thread-stack size must be positive.
     ThreadStackSizePositive,
+    /// The configured scheduler event interval must be positive.
+    EventIntervalPositive,
     /// The blocking lane concurrency must be positive.
     BlockingMaxConcurrencyPositive,
     /// The blocking lane queue depth must be positive.
@@ -353,6 +355,7 @@ impl RuntimeContractPolicy {
             Self::MaxBlockingThreadsPositive => "max-blocking-threads-positive",
             Self::ThreadNameNotBlank => "thread-name-not-blank",
             Self::ThreadStackSizePositive => "thread-stack-size-positive",
+            Self::EventIntervalPositive => "event-interval-positive",
             Self::BlockingMaxConcurrencyPositive => "blocking-max-concurrency-positive",
             Self::BlockingMaxQueueDepthPositive => "blocking-max-queue-depth-positive",
             Self::BlockingTimeoutRepresentable => "blocking-timeout-representable",

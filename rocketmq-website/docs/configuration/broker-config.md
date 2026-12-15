@@ -82,10 +82,19 @@ All paths in this table are relative to the TOML root. Defaults describe startup
 | `broker.splitRegistrationSize` | i32 / `800` | Topics per split registration request; values of zero or less send one topic per request, as in Java. |
 | `broker.brokerFastFailurePendingMaxCount` | usize / `4096` | Positive bound on pending request count. |
 | `broker.brokerFastFailurePendingMaxBytes` | usize / `67108864` bytes | Positive bound on pending request bytes; a separate limit from individual message size. |
+| `broker.runtimeEventInterval` | optional u32 / unset (Tokio's `61`) | Tasks a Broker runtime worker runs between checks for network and timer events. Must be positive when set. See [runtime event interval](#runtime-event-interval). |
 | `broker.enableControllerMode` | bool / `false` | Enables Controller-based authority; requires a valid, nonblank `broker.controllerAddr`. |
 | `broker.controllerAddr` | string / empty | Controller endpoints. Use the Controller deployment's remoting addresses, not Raft addresses. |
 
 Compatibility fields are not performance promises. For example, `asyncSendEnable` is retained for Java configuration compatibility, and `sendRequestExecutorDetachedEnable` is ignored with a startup warning. Do not size Rust execution capacity from Java thread-pool settings copied into the file.
+
+### Runtime event interval
+
+`broker.runtimeEventInterval` sets Tokio's `event_interval` on the Broker's multi-thread runtime: the number of tasks a worker runs before it checks for network and timer events again. Each check is a system call. A larger value makes fewer checks when many short tasks are ready, while a new event can wait behind more tasks. Unset keeps Tokio's default of 61, so a Broker without this key behaves as before. In a Java properties file, write `runtimeEventInterval=255`.
+
+The Broker reads the value once when it builds its runtime. Change it with a restart; an online update reports that a restart is required.
+
+In a local Docker measurement (one Broker with 4 cores, tmpfs store, `ASYNC_FLUSH`, 1 KiB messages, 3 runs per value), 127, 255 and 511 raised the throughput of asynchronous sends over 4 connections × 64 by 5.0%, 9.2% and 11.5% and lowered their p99 latency by 19%, 28% and 30%. Synchronous sends and asynchronous sends over a single connection did not change. The default stays 61 until these values are compared on cloud hosts.
 
 ## Store, disk, and replication
 

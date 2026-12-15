@@ -77,7 +77,7 @@ for the state owner of admission, settlement, probes and metadata persistence.
 
 | Type | Responsibility |
 | --- | --- |
-| `RuntimeConfig` | Worker threads, managed blocking capacity, thread name and stack size, keep-alive, fallback shutdown timeout, IO/time drivers, and per-lane blocking policies. |
+| `RuntimeConfig` | Worker threads, managed blocking capacity, thread name and stack size, keep-alive, fallback shutdown timeout, IO/time drivers, the optional scheduler event interval (Tokio's default of 61 when unset), and per-lane blocking policies. |
 | `RuntimeOwner` / `RuntimeOwnerPlan` | Validate configuration, build and own a Tokio multi-thread runtime, expose the root context, and coordinate shutdown. |
 | `RootServiceContext` | Non-cloneable root with no public constructor; derives component contexts and exposes shared resources and diagnostics. |
 | `ChildServiceContext` / `TaskSpawner` | Component capabilities for owned work. A spawner exposes task submission and cancellation access without raw runtime access. |

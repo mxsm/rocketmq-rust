@@ -67,7 +67,7 @@ flowchart TD
 
 | 类型 | 职责 |
 | --- | --- |
-| `RuntimeConfig` | 配置工作线程数、受管阻塞容量、线程名与栈大小、keep-alive、兜底关闭超时、IO/time 驱动和各阻塞通道的策略。 |
+| `RuntimeConfig` | 配置工作线程数、受管阻塞容量、线程名与栈大小、keep-alive、兜底关闭超时、IO/time 驱动、可选的调度器事件间隔（未设置时为 Tokio 默认值 61）和各阻塞通道的策略。 |
 | `RuntimeOwner` / `RuntimeOwnerPlan` | 校验配置，构建并拥有 Tokio 多线程运行时，提供根上下文并协调关闭。 |
 | `RootServiceContext` | 不可克隆且没有公开构造函数的根上下文；派生组件上下文，提供共享资源与诊断。 |
 | `ChildServiceContext` / `TaskSpawner` | 组件拥有任务所需的能力。任务提交器提供任务提交和取消信号访问能力，不暴露原始运行时。 |
