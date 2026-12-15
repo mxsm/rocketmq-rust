@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
+use parking_lot::RwLock;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mix_all;
 use rocketmq_protocol::protocol::header::namesrv::topic_operation_header::TopicRequestHeader;
@@ -36,7 +37,9 @@ use crate::factory::mq_client_instance::MQClientInstance;
 pub struct RemoteBrokerOffsetStore {
     client_instance: Arc<MQClientInstance>,
     group_name: CheetahString,
-    offset_table: Arc<Mutex<HashMap<MessageQueue, ControllableOffset>>>,
+    // Updated once per consumed message, so it is a synchronous lock held only for a map lookup:
+    // the offsets themselves are atomics. No guard is held across an await.
+    offset_table: Arc<RwLock<HashMap<MessageQueue, ControllableOffset>>>,
     persisted_offset_table: Arc<Mutex<HashMap<MessageQueue, i64>>>,
 }
 
@@ -45,7 +48,7 @@ impl RemoteBrokerOffsetStore {
         Self {
             client_instance,
             group_name,
-            offset_table: Arc::new(Mutex::new(HashMap::with_capacity(64))),
+            offset_table: Arc::new(RwLock::new(HashMap::with_capacity(64))),
             persisted_offset_table: Arc::new(Mutex::new(HashMap::with_capacity(64))),
         }
     }
@@ -114,19 +117,30 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
     }
 
     async fn update_offset(&self, mq: &MessageQueue, offset: i64, increase_only: bool) {
-        let mut offset_table = self.offset_table.lock().await;
-        let offset_old = offset_table
-            .entry(mq.clone())
-            .or_insert_with(|| ControllableOffset::new(offset));
-        if increase_only {
-            offset_old.update(offset, true);
-        } else {
-            offset_old.update_unconditionally(offset);
+        let update = |offset_old: &ControllableOffset| {
+            if increase_only {
+                offset_old.update(offset, true);
+            } else {
+                offset_old.update_unconditionally(offset);
+            }
+        };
+        {
+            let offset_table = self.offset_table.read();
+            if let Some(offset_old) = offset_table.get(mq) {
+                update(offset_old);
+                return;
+            }
         }
+        let mut offset_table = self.offset_table.write();
+        update(
+            offset_table
+                .entry(mq.clone())
+                .or_insert_with(|| ControllableOffset::new(offset)),
+        );
     }
 
     async fn update_and_freeze_offset(&self, mq: &MessageQueue, offset: i64) {
-        let mut offset_table = self.offset_table.lock().await;
+        let mut offset_table = self.offset_table.write();
         offset_table
             .entry(mq.clone())
             .or_insert_with(|| ControllableOffset::new(offset))
@@ -136,8 +150,9 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
     async fn read_offset(&self, mq: &MessageQueue, type_: ReadOffsetType) -> i64 {
         match type_ {
             ReadOffsetType::ReadFromMemory | ReadOffsetType::MemoryFirstThenStore => {
-                if let Some(offset) = self.offset_table.lock().await.get(mq) {
-                    return offset.get_offset();
+                let offset = self.offset_table.read().get(mq).map(ControllableOffset::get_offset);
+                if let Some(offset) = offset {
+                    return offset;
                 }
                 if type_ == ReadOffsetType::ReadFromMemory {
                     return -1;
@@ -170,20 +185,20 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
         }
         let mut unused_mq = HashSet::new();
         let mut used_mq = Vec::new();
-        let mut offset_table = self.offset_table.lock().await;
-        for (mq, offset) in offset_table.iter_mut() {
-            if mqs.contains(mq) {
-                let offset = offset.get_offset();
-                used_mq.push((mq.clone(), offset));
-            } else {
-                unused_mq.insert(mq.clone());
+        {
+            let mut offset_table = self.offset_table.write();
+            for (mq, offset) in offset_table.iter() {
+                if mqs.contains(mq) {
+                    used_mq.push((mq.clone(), offset.get_offset()));
+                } else {
+                    unused_mq.insert(mq.clone());
+                }
+            }
+            for mq in &unused_mq {
+                offset_table.remove(mq);
+                info!("remove unused mq, {}, {}", mq, self.group_name);
             }
         }
-        for mq in &unused_mq {
-            offset_table.remove(mq);
-            info!("remove unused mq, {}, {}", mq, self.group_name);
-        }
-        drop(offset_table);
         if !unused_mq.is_empty() {
             let mut persisted_offset_table = self.persisted_offset_table.lock().await;
             for mq in &unused_mq {
@@ -211,11 +226,10 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
     }
 
     async fn persist(&self, mq: &MessageQueue) {
-        let offset_table = self.offset_table.lock().await;
-        let Some(offset) = offset_table.get(mq).map(ControllableOffset::get_offset) else {
+        let offset = self.offset_table.read().get(mq).map(ControllableOffset::get_offset);
+        let Some(offset) = offset else {
             return;
         };
-        drop(offset_table);
         if !self.offset_needs_persist(mq, offset).await {
             return;
         }
@@ -235,7 +249,7 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
 
     async fn remove_offset(&self, mq: &MessageQueue) {
         let offset_table_size = {
-            let mut offset_table = self.offset_table.lock().await;
+            let mut offset_table = self.offset_table.write();
             offset_table.remove(mq);
             offset_table.len()
         };
@@ -248,7 +262,7 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
     }
 
     async fn clone_offset_table(&self, topic: &str) -> HashMap<MessageQueue, i64> {
-        let offset_table = self.offset_table.lock().await;
+        let offset_table = self.offset_table.read();
         offset_table
             .iter()
             .filter(|(mq, _)| mq.topic_str() == topic)
@@ -420,5 +434,43 @@ mod tests {
         store.remove_offset(&mq).await;
 
         assert_eq!(snapshot_before_mutation.get(&mq), Some(&1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_increase_only_updates_keep_the_highest_offset() {
+        let store = Arc::new(new_store());
+        let queues = [message_queue(), MessageQueue::from_parts("topic-a", "broker-a", 1)];
+        let mut workers = Vec::new();
+        for worker in 0..8i64 {
+            let store = Arc::clone(&store);
+            let queues = queues.clone();
+            workers.push(tokio::spawn(async move {
+                for step in 0..500i64 {
+                    for mq in &queues {
+                        store.update_offset(mq, step * 8 + worker, true).await;
+                    }
+                }
+            }));
+        }
+        for worker in workers {
+            worker.await.expect("update worker must not panic");
+        }
+
+        for mq in &queues {
+            assert_eq!(store.read_offset(mq, ReadOffsetType::ReadFromMemory).await, 499 * 8 + 7);
+        }
+    }
+
+    #[tokio::test]
+    async fn frozen_offset_ignores_later_updates() {
+        let store = new_store();
+        let mq = message_queue();
+        store.update_offset(&mq, 10, true).await;
+
+        store.update_and_freeze_offset(&mq, 3).await;
+        store.update_offset(&mq, 20, true).await;
+        store.update_offset(&mq, 30, false).await;
+
+        assert_eq!(store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 3);
     }
 }
