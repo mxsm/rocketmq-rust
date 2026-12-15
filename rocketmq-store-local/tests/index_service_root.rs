@@ -23,6 +23,7 @@ use rocketmq_store_local::index::service::drive_index_service_put;
 use rocketmq_store_local::index::service::expired_index_file_count;
 use rocketmq_store_local::index::service::has_indexable_keys;
 use rocketmq_store_local::index::service::index_flush_checkpoint_timestamp;
+use rocketmq_store_local::index::service::index_flush_point_fits;
 use rocketmq_store_local::index::service::max_index_dispatch_offset;
 use rocketmq_store_local::index::service::plan_index_build;
 use rocketmq_store_local::index::service::plan_last_index_file;
@@ -273,4 +274,102 @@ fn fake_file(id: usize, begin_timestamp: i64, end_timestamp: i64, end_phy_offset
         end_phy_offset,
         offsets,
     }
+}
+
+#[test]
+fn flush_point_fits_only_an_earlier_state_of_the_same_file() {
+    use rocketmq_store_local::index::codec::IndexFlushPoint;
+    use rocketmq_store_local::index::codec::IndexHeaderRecord;
+
+    let current = IndexHeaderRecord {
+        begin_timestamp: 1_000,
+        end_timestamp: 9_000,
+        begin_phy_offset: 100,
+        end_phy_offset: 9_100,
+        hash_slot_count: 40,
+        index_count: 90,
+    };
+    let point = IndexFlushPoint {
+        header: IndexHeaderRecord {
+            end_timestamp: 5_000,
+            end_phy_offset: 5_100,
+            hash_slot_count: 30,
+            index_count: 50,
+            ..current
+        },
+        safe_offset: 5_200,
+    };
+    assert!(index_flush_point_fits(&point, &current, 100));
+    assert!(index_flush_point_fits(
+        &IndexFlushPoint {
+            header: current,
+            safe_offset: current.end_phy_offset,
+        },
+        &current,
+        100
+    ));
+    // The store clock went back: the end timestamp does not decide.
+    assert!(index_flush_point_fits(
+        &IndexFlushPoint {
+            header: IndexHeaderRecord {
+                end_timestamp: 9_500,
+                ..point.header
+            },
+            ..point
+        },
+        &current,
+        100
+    ));
+
+    let misfits = [
+        IndexHeaderRecord {
+            index_count: 1,
+            ..point.header
+        },
+        IndexHeaderRecord {
+            index_count: 91,
+            ..point.header
+        },
+        IndexHeaderRecord {
+            begin_phy_offset: 101,
+            ..point.header
+        },
+        IndexHeaderRecord {
+            begin_timestamp: 999,
+            ..point.header
+        },
+        IndexHeaderRecord {
+            end_phy_offset: 9_101,
+            ..point.header
+        },
+        IndexHeaderRecord {
+            hash_slot_count: 41,
+            ..point.header
+        },
+        IndexHeaderRecord {
+            hash_slot_count: -1,
+            ..point.header
+        },
+    ];
+    for header in misfits {
+        assert!(
+            !index_flush_point_fits(&IndexFlushPoint { header, ..point }, &current, 100),
+            "{header:?}"
+        );
+    }
+    assert!(
+        !index_flush_point_fits(&point, &current, 49),
+        "beyond the file capacity"
+    );
+    assert!(
+        !index_flush_point_fits(
+            &IndexFlushPoint {
+                safe_offset: 5_099,
+                ..point
+            },
+            &current,
+            100
+        ),
+        "the safe offset is below the last indexed message"
+    );
 }

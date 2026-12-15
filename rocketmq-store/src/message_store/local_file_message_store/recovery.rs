@@ -25,6 +25,33 @@ impl LocalFileMessageStore {
             .create_abort_marker(StoreOperation::Start, pid.as_bytes())
     }
 
+    /// Flushes the whole CommitLog, then runs one periodic index flush now.
+    ///
+    /// Returns the CommitLog offset that the recorded index flush point covers, or `None` when
+    /// no new flush point was recorded.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn flush_index_point_now(&self) -> Option<i64> {
+        // Each CommitLog flush stops at the end of a segment.
+        let mut flushed = self.get_flushed_where();
+        loop {
+            let next = MessageStoreEngine::flush(self);
+            if next <= flushed {
+                break;
+            }
+            flushed = next;
+        }
+        match self.index_service.flush_index_point(flushed) {
+            crate::index::index_service::IndexFlushPointOutcome::Recorded(point) => Some(point.safe_offset),
+            _ => None,
+        }
+    }
+
+    /// The CommitLog offset that dispatch restarts from.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dispatch_recovery_offset(&self) -> i64 {
+        self.get_dispatch_recovery_offset()
+    }
+
     pub(super) async fn recover(&mut self, last_exit_ok: bool) -> bool {
         self.last_recovery_error = self.recover_result(last_exit_ok).await.err();
         self.last_recovery_error.is_none()

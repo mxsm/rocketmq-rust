@@ -275,6 +275,7 @@ use health::CleanConsumeQueueService;
 use health::CommitLogWalPin;
 use health::CorrectLogicOffsetService;
 use lifecycle::FlushConsumeQueueService;
+use lifecycle::FlushIndexService;
 use managed_recovery::inspect_and_reconcile_managed_root;
 use managed_recovery::require_wave_b_ready;
 use managed_recovery::validate_wave_b_configuration;
@@ -813,6 +814,7 @@ pub struct LocalFileMessageStore {
     pending_ha_service: Option<PendingHAService>,
     ha_service: Option<GeneralHAService>,
     flush_consume_queue_service: FlushConsumeQueueService,
+    flush_index_service: FlushIndexService,
     scheduled_task_shutdown: CancellationToken,
     scheduled_task_group: Option<rocketmq_runtime::TaskGroup>,
     scheduled_tasks: Option<ScheduledTaskGroup>,

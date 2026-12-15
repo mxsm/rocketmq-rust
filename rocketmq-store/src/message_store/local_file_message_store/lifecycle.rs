@@ -16,8 +16,10 @@ use super::*;
 use rocketmq_runtime::ScheduledExecutionPolicy;
 
 mod flush_consume_queue;
+mod flush_index;
 
 pub(super) use flush_consume_queue::FlushConsumeQueueService;
+pub(super) use flush_index::FlushIndexService;
 
 fn lifecycle_invalid(operation: StoreOperation, detail: impl Into<String>) -> StoreError {
     StoreError::new(&rocketmq_error::STORAGE_INTERNAL_FAILURE, operation).with_detail(detail)
@@ -653,6 +655,11 @@ impl LocalFileMessageStore {
             );
             self.do_recheck_reput_offset_from_dispatchers();
             self.flush_consume_queue_service.start();
+            self.flush_index_service.start(
+                self.message_store_config.flush_interval_index,
+                self.index_service.clone(),
+                self.commit_log.read_handle(),
+            );
             self.commit_log.start();
             self.background_index_rebuild_service.start(
                 &self.runtime_scope,
@@ -884,6 +891,13 @@ impl LocalFileMessageStore {
             self.consume_queue_store.shutdown();
 
             // dispatch-related services must be shut down after reputMessageService
+            self.flush_index_service.shutdown().await;
+            // The CommitLog is flushed and Reput has stopped: record where the index ends, so that
+            // a crash after the next start keeps it.
+            let outcome = self
+                .index_service
+                .flush_index_point(self.commit_log.get_flushed_where());
+            info!(?outcome, "final index flush point");
             self.index_service.shutdown();
 
             if let Some(compaction_service) = self.compaction_service.as_mut() {

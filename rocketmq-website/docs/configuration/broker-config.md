@@ -117,6 +117,7 @@ In a local Docker measurement (one Broker with 4 cores, tmpfs store, `ASYNC_FLUS
 | `diskSpaceWarningLevelRatio` | usize / `90` | Disk warning threshold in percent. Runtime normalization also clamps disk ratios to supported bounds. |
 | `cleanFileForciblyEnable` | bool / `true` | Allows force-clean behavior; retention hours alone are not a guaranteed minimum retention period. |
 | `messageIndexEnable` | bool / `true` | Enables message indexing. A runtime change does not promise a historical index rebuild. |
+| `flushIntervalIndex` | usize / `10000` | Milliseconds between flushes of the index file being written. After a crash, recovery keeps the flushed part and indexes only later messages again. `0` flushes an index file only when it is full, so a crash re-indexes the whole file. |
 | `brokerRole` | enum / `ASYNC_MASTER` | `ASYNC_MASTER`, `SYNC_MASTER`, or `SLAVE`; combine with Broker identity and the intended HA mode. |
 | `haListenAddress` | IP address / `0.0.0.0` | HA bind address. |
 | `haListenPort` | usize / `10912` | Valid nonzero TCP port, distinct from the primary and fast remoting ports. |

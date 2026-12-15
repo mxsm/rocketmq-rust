@@ -994,6 +994,71 @@ async fn crash_recovery_across_segments_keeps_the_message_index() {
     );
 }
 
+fn index_files(store_root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(store_root.join("index"))
+        .expect("read index directory")
+        .map(|entry| {
+            let entry = entry.expect("index directory entry");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, fs::read(entry.path()).expect("read index file"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn crash_after_an_index_flush_keeps_the_flushed_index_file() {
+    const FLUSHED: usize = 6;
+    const MESSAGES: usize = 12;
+    let topic = CheetahString::from_static_str("crash-index-flush-point-topic");
+    let mut config = phase6_store_config();
+    config.mapped_file_size_commit_log = RECOVERY_SEGMENT_SIZE;
+    config.max_hash_slot_num = 64;
+    config.max_index_num = 256;
+
+    let running_dir = TempDir::new().expect("create running store directory");
+    let mut running = new_test_store(&running_dir, config.clone());
+    running.init().await.expect("init running store");
+    for index in 0..FLUSHED {
+        let result = running.append_message(keyed_message(&topic, index)).await;
+        assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        running.reput_once().await;
+    }
+    let flushed_offset = running.flush_index_point_now().expect("record an index flush point");
+    assert_eq!(flushed_offset, running.get_max_phy_offset());
+    // Nothing new to record until more messages are indexed.
+    assert_eq!(running.flush_index_point_now(), None);
+    for index in FLUSHED..MESSAGES {
+        let result = running.append_message(keyed_message(&topic, index)).await;
+        assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        running.reput_once().await;
+    }
+    assert!(running.get_max_phy_offset() > flushed_offset + RECOVERY_SEGMENT_SIZE as i64);
+
+    let crashed_dir = TempDir::new().expect("create crashed store directory");
+    copy_store_files(running_dir.path(), crashed_dir.path());
+    running.shutdown().await;
+    drop(running);
+    let uncrashed_index = index_files(running_dir.path());
+    assert_eq!(uncrashed_index.len(), 1, "every message fits in one index file");
+    fs::write(
+        get_abort_file(crashed_dir.path().to_string_lossy().as_ref()),
+        b"crashed",
+    )
+    .expect("create abort file");
+
+    let mut restarted = new_test_store(&crashed_dir, config);
+    restarted.init().await.expect("init restarted store");
+    assert!(restarted.load().await, "load after the crash");
+    let all: Vec<_> = (0..MESSAGES).collect();
+    assert_eq!(indexed_messages(&restarted, &topic, MESSAGES).await, all);
+    restarted.shutdown().await;
+    drop(restarted);
+
+    // The flushed index file is kept, not deleted and rebuilt under a new name, and the
+    // rebuilt part matches the index of the store that did not crash byte for byte.
+    assert_eq!(index_files(crashed_dir.path()), uncrashed_index);
+}
+
 #[tokio::test]
 async fn load_clears_stale_consume_queue_when_commitlog_is_missing() {
     let temp_dir = TempDir::new().expect("create temp dir");

@@ -31,6 +31,7 @@ use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::common::time_utils::time_millis_to_human_string;
+use rocketmq_store_local::index::codec::IndexFlushPoint;
 #[cfg(test)]
 use rocketmq_store_local::index::service::build_index_key;
 use rocketmq_store_local::index::service::build_index_key_into;
@@ -94,6 +95,26 @@ pub struct IndexServiceAdapter {
     accepted_safe_offset: Arc<AtomicI64>,
     safe_frontier_initialized: Arc<AtomicBool>,
     safe_progress_lock: Arc<Mutex<()>>,
+    /// A flushed point that waits for the CommitLog flush to reach its safe offset. The lock also
+    /// keeps flush point calls apart.
+    pending_flush_point: Arc<Mutex<Option<IndexFlushPoint>>>,
+}
+
+/// What one [`IndexServiceAdapter::flush_index_point`] call did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexFlushPointOutcome {
+    /// The service is closing, or the index is off after a build failure.
+    Unavailable,
+    /// The newest file has no entries, or is full and flushed as a whole.
+    NoActiveFile,
+    /// Nothing was indexed since the last point.
+    Unchanged,
+    /// A file could not be flushed, so no point was taken.
+    FlushFailed,
+    /// The point is flushed and recorded in the checkpoint.
+    Recorded(IndexFlushPoint),
+    /// The point is flushed. It is recorded once the CommitLog is flushed up to its safe offset.
+    Pending(IndexFlushPoint),
 }
 
 /// What the entries built under one hold of the progress lock share.
@@ -159,6 +180,7 @@ impl IndexServiceAdapter {
             accepted_safe_offset: Arc::new(AtomicI64::new(0)),
             safe_frontier_initialized: Arc::new(AtomicBool::new(false)),
             safe_progress_lock: Arc::new(Mutex::new(())),
+            pending_flush_point: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -181,9 +203,17 @@ impl IndexServiceAdapter {
         files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
 
         let checkpoint_timestamp = self.store_checkpoint.index_msg_timestamp() as i64;
+        let restored_index_safe_offset = self.store_checkpoint.index_safe_phy_offset();
+        // After an unclean exit the first file newer than the checkpoint timestamp is cut back to
+        // its recorded flush point instead of being removed, unless the index is off.
+        let mut flush_point = self
+            .store_checkpoint
+            .index_flush_point()
+            .filter(|_| !last_exit_ok && restored_index_safe_offset != INVALID_INDEX_SAFE_OFFSET);
         let mut write_list = self.index_file_list.write();
 
         let mut removed_unsafe_index_file = false;
+        let mut cut_back_safe_offset = None;
         for file in files {
             let Some(file_path) = file.to_str() else {
                 warn!("Invalid file path: {:?}", file);
@@ -200,7 +230,31 @@ impl IndexServiceAdapter {
                 };
             index_file.load();
 
-            if should_remove_unsafe_index_file(last_exit_ok, index_file.get_end_timestamp(), checkpoint_timestamp) {
+            // The files after one that was cut back index messages it no longer covers.
+            if cut_back_safe_offset.is_some()
+                || should_remove_unsafe_index_file(last_exit_ok, index_file.get_end_timestamp(), checkpoint_timestamp)
+            {
+                if let Some(point) = flush_point.take() {
+                    match index_file.cut_back_to(&point) {
+                        Ok(cut) => {
+                            info!(
+                                file_path,
+                                dropped_entries = cut.dropped_entries,
+                                repaired_slots = cut.repair.slots,
+                                reattached_slots = cut.repair.reattached,
+                                entries_read = cut.repair.entries_read,
+                                safe_offset = point.safe_offset,
+                                "index file cut back to its flush point after an unclean exit"
+                            );
+                            cut_back_safe_offset = Some(point.safe_offset);
+                            write_list.push(Arc::new(index_file));
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!(file_path, %error, "index file kept no flush point; rebuilding it");
+                        }
+                    }
+                }
                 if !index_file.try_destroy(0).is_namespace_removed() {
                     error!(
                         file_path,
@@ -216,15 +270,16 @@ impl IndexServiceAdapter {
             write_list.push(Arc::new(index_file));
         }
 
-        let restored_index_safe_offset = self.store_checkpoint.index_safe_phy_offset();
         if restored_index_safe_offset == INVALID_INDEX_SAFE_OFFSET {
             self.safe_progress_failed.store(true, Ordering::Release);
             self.accepted_safe_offset.store(-1, Ordering::Release);
             info!("index safe offset restored as invalid after an earlier build failure");
             return true;
         }
-        let effective_index_safe_offset =
-            restore_index_safe_offset(&write_list, restored_index_safe_offset, removed_unsafe_index_file);
+        let effective_index_safe_offset = match cut_back_safe_offset {
+            Some(safe_offset) => safe_offset.max(0) as u64,
+            None => restore_index_safe_offset(&write_list, restored_index_safe_offset, removed_unsafe_index_file),
+        };
         let loaded_index_safe_offset = restore_index_safe_offset(&write_list, 0, true);
         self.store_checkpoint
             .set_index_safe_phy_offset(effective_index_safe_offset);
@@ -233,11 +288,13 @@ impl IndexServiceAdapter {
             Ordering::Release,
         );
         info!(
-            "index safe offset restored, persisted: {}, loaded: {}, effective: {}, removedUnsafeIndexFile: {}",
+            "index safe offset restored, persisted: {}, loaded: {}, effective: {}, removedUnsafeIndexFile: {}, \
+             cutBackToFlushPoint: {}",
             restored_index_safe_offset,
             loaded_index_safe_offset,
             effective_index_safe_offset,
-            removed_unsafe_index_file
+            removed_unsafe_index_file,
+            cut_back_safe_offset.is_some()
         );
 
         true
@@ -737,8 +794,97 @@ impl IndexServiceAdapter {
         index_file.flush();
 
         if let Some(index_msg_timestamp) = index_msg_timestamp {
-            self.store_checkpoint.set_index_msg_timestamp(index_msg_timestamp);
+            self.store_checkpoint.advance_index_msg_timestamp(index_msg_timestamp);
             let _ = self.store_checkpoint.flush();
+        }
+    }
+
+    /// Flushes the index files and records the flushed state of the newest one in the checkpoint,
+    /// so that recovery after an unclean exit keeps it (see [`Self::load`]).
+    ///
+    /// The newest file's header and the index safe offset are taken together under the build
+    /// lock, between two messages. Then every file that the checkpoint's index timestamp does not
+    /// cover yet is flushed, oldest first. The point is recorded only once
+    /// `commit_log_flushed_offset` reaches its safe offset, so that the index never claims messages
+    /// a power loss could take from the CommitLog. Until then it stays pending and a later call
+    /// records it.
+    pub fn flush_index_point(&self, commit_log_flushed_offset: i64) -> IndexFlushPointOutcome {
+        let Some(_operation) = self.try_enter_operation() else {
+            return IndexFlushPointOutcome::Unavailable;
+        };
+        let mut pending = self.pending_flush_point.lock();
+        if let Some(point) = (*pending).filter(|point| point.safe_offset <= commit_log_flushed_offset) {
+            self.record_flush_point(point);
+            *pending = None;
+        }
+
+        let (files, point) = {
+            let _frontier_guard = self.safe_progress_lock.lock();
+            let safe_offset = self.store_checkpoint.index_safe_phy_offset();
+            if self.safe_progress_failed.load(Ordering::Acquire) || safe_offset == INVALID_INDEX_SAFE_OFFSET {
+                return IndexFlushPointOutcome::Unavailable;
+            }
+            let files = self.index_file_list.read().clone();
+            let point = files
+                .last()
+                .filter(|file| file.has_entries() && !file.is_write_full())
+                .map(|file| IndexFlushPoint {
+                    header: file.header_record(),
+                    safe_offset: safe_offset.min(i64::MAX as u64) as i64,
+                });
+            (files, point)
+        };
+        let latest = (*pending).or_else(|| self.store_checkpoint.index_flush_point());
+        if point.is_some() && point == latest {
+            return match *pending {
+                Some(point) => IndexFlushPointOutcome::Pending(point),
+                None => IndexFlushPointOutcome::Unchanged,
+            };
+        }
+
+        let Some((active, older)) = files.split_last() else {
+            return IndexFlushPointOutcome::NoActiveFile;
+        };
+        for file in older.iter().chain([active]) {
+            let point_file = point.is_some() && Arc::ptr_eq(file, active);
+            if !point_file && file.get_end_timestamp() <= self.index_msg_timestamp() {
+                continue;
+            }
+            if file.is_write_full() {
+                self.flush(Some(Arc::clone(file)));
+            } else if let Err(error) = file.try_flush() {
+                warn!(file_name = %file.get_file_name(), %error, "periodic index file flush failed");
+                return IndexFlushPointOutcome::FlushFailed;
+            }
+        }
+        let Some(point) = point else {
+            return IndexFlushPointOutcome::NoActiveFile;
+        };
+        // A full file whose flush failed is still newer than the index timestamp.
+        let older_files_flushed = older
+            .iter()
+            .all(|file| file.get_end_timestamp() <= self.index_msg_timestamp());
+        if !older_files_flushed {
+            return IndexFlushPointOutcome::FlushFailed;
+        }
+        if point.safe_offset <= commit_log_flushed_offset {
+            self.record_flush_point(point);
+            *pending = None;
+            IndexFlushPointOutcome::Recorded(point)
+        } else {
+            *pending = Some(point);
+            IndexFlushPointOutcome::Pending(point)
+        }
+    }
+
+    fn index_msg_timestamp(&self) -> i64 {
+        self.store_checkpoint.index_msg_timestamp().min(i64::MAX as u64) as i64
+    }
+
+    fn record_flush_point(&self, point: IndexFlushPoint) {
+        self.store_checkpoint.set_index_flush_point(point);
+        if let Err(error) = self.store_checkpoint.flush() {
+            warn!(%error, "failed to persist the index flush point");
         }
     }
 
@@ -1177,6 +1323,356 @@ mod tests {
         assert_eq!(batched.0.len(), single.0.len());
         assert!(batched.0 == single.0, "index file contents differ");
         single
+    }
+
+    /// Builds `chunks` one after another, a few milliseconds apart: index files are named by the
+    /// millisecond they are created in.
+    fn build_chunks(index_service: &IndexService, chunks: &[&[DispatchRequest]]) {
+        for chunk in chunks {
+            thread::sleep(Duration::from_millis(2));
+            index_service.build_index_batch(chunk);
+        }
+    }
+
+    /// The index files and safe offset of a service that indexed `requests` without a crash.
+    fn uncrashed_index_state(requests: &[DispatchRequest], max_index_num: u32) -> (Vec<Vec<u8>>, Option<u64>) {
+        let temp_dir = tempdir().unwrap();
+        let index_service =
+            new_index_service_for_test_with_limits(&temp_dir, "store_checkpoint_test_uncrashed", max_index_num);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        let chunks: Vec<_> = requests.chunks(8).collect();
+        build_chunks(&index_service, &chunks);
+        index_state(&index_service)
+    }
+
+    /// Drops `index_service` without shutting it down, as a crash does, and loads its files again
+    /// after an unclean exit.
+    fn restart_after_crash(
+        index_service: IndexService,
+        temp_dir: &tempfile::TempDir,
+        checkpoint_name: &str,
+        max_index_num: u32,
+    ) -> IndexService {
+        drop(index_service);
+        let mut restarted = new_index_service_for_test_with_limits(temp_dir, checkpoint_name, max_index_num);
+        assert!(restarted.load(false));
+        restarted
+    }
+
+    fn found_offsets(index_service: &IndexService, request: &DispatchRequest) -> Vec<i64> {
+        let topic = request.topic.as_str();
+        let mut offsets = Vec::new();
+        if let Some(uniq_key) = &request.uniq_key {
+            offsets.extend(
+                index_service
+                    .query_offset_with_type(
+                        topic,
+                        uniq_key.as_str(),
+                        64,
+                        0,
+                        i64::MAX,
+                        Some(MessageConst::INDEX_UNIQUE_TYPE),
+                    )
+                    .get_phy_offsets()
+                    .clone(),
+            );
+        }
+        for key in request
+            .keys
+            .as_str()
+            .split(MessageConst::KEY_SEPARATOR)
+            .filter(|key| !key.is_empty())
+        {
+            offsets.extend(
+                index_service
+                    .query_offset(topic, key, 64, 0, i64::MAX)
+                    .get_phy_offsets()
+                    .clone(),
+            );
+        }
+        offsets
+    }
+
+    fn is_found(index_service: &IndexService, request: &DispatchRequest) -> bool {
+        found_offsets(index_service, request).contains(&request.commit_log_offset)
+    }
+
+    fn has_key(request: &DispatchRequest) -> bool {
+        request.sys_flag != MessageSysFlag::TRANSACTION_ROLLBACK_TYPE
+            && (request.uniq_key.is_some() || !request.keys.is_empty())
+    }
+
+    #[test]
+    fn crash_between_flushes_keeps_the_flushed_entries_and_rebuilds_the_rest() {
+        let requests = mixed_requests(40);
+        let reference = uncrashed_index_state(&requests, 64);
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_name = "store_checkpoint_test_crash_between_flushes";
+        let index_service = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 64);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        build_chunks(&index_service, &[&requests[..8], &requests[8..20]]);
+        let IndexFlushPointOutcome::Recorded(point) = index_service.flush_index_point(i64::MAX) else {
+            panic!("the flush point is recorded");
+        };
+        assert_eq!(point.safe_offset, 1000 + 20 * 100);
+        build_chunks(&index_service, &[&requests[20..32]]);
+
+        let restarted = restart_after_crash(index_service, &temp_dir, checkpoint_name, 64);
+
+        assert_eq!(restarted.index_file_list.read().len(), 1, "the file is kept");
+        assert_eq!(restarted.available_index_safe_phy_offset(), Some(3000));
+        assert_eq!(restarted.index_file_list.read()[0].header_record(), point.header);
+        for request in requests.iter().filter(|request| has_key(request)) {
+            assert_eq!(
+                is_found(&restarted, request),
+                request.commit_log_offset < 3000,
+                "message at {}",
+                request.commit_log_offset
+            );
+        }
+
+        // Recovery dispatches from before the flush point; the index takes what it does not cover.
+        assert_eq!(restarted.initialize_dispatch_frontier(1000), Some(3000));
+        build_chunks(&restarted, &[&requests[..24], &requests[24..]]);
+        for request in requests.iter().filter(|request| has_key(request)) {
+            let keys = request
+                .keys
+                .as_str()
+                .split(MessageConst::KEY_SEPARATOR)
+                .filter(|key| !key.is_empty());
+            let found = found_offsets(&restarted, request);
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|offset| **offset == request.commit_log_offset)
+                    .count(),
+                keys.count() + usize::from(request.uniq_key.is_some()),
+                "each key of the message at {} is indexed once",
+                request.commit_log_offset
+            );
+        }
+        assert!(
+            index_state(&restarted) == reference,
+            "the index equals the one built without a crash"
+        );
+    }
+
+    #[test]
+    fn crash_right_after_a_flush_rebuilds_nothing() {
+        let requests = mixed_requests(40);
+        let reference = uncrashed_index_state(&requests, 64);
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_name = "store_checkpoint_test_crash_after_flush";
+        let index_service = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 64);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        build_chunks(&index_service, &[&requests[..20], &requests[20..]]);
+        assert!(matches!(
+            index_service.flush_index_point(i64::MAX),
+            IndexFlushPointOutcome::Recorded(_)
+        ));
+        assert_eq!(
+            index_service.flush_index_point(i64::MAX),
+            IndexFlushPointOutcome::Unchanged
+        );
+
+        let restarted = restart_after_crash(index_service, &temp_dir, checkpoint_name, 64);
+
+        assert!(index_state(&restarted) == reference);
+        assert_eq!(restarted.initialize_dispatch_frontier(1000), Some(1000 + 40 * 100));
+        build_chunks(&restarted, &[&requests]);
+        assert!(index_state(&restarted) == reference, "nothing is indexed twice");
+        assert!(requests
+            .iter()
+            .filter(|request| has_key(request))
+            .all(|request| is_found(&restarted, request)));
+    }
+
+    #[test]
+    fn crash_keeps_a_full_file_and_cuts_back_the_next_one() {
+        let requests = mixed_requests(48);
+        let reference = uncrashed_index_state(&requests, 20);
+        assert_eq!(reference.0.len(), 3);
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_name = "store_checkpoint_test_crash_after_roll";
+        let index_service = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 20);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        let chunks: Vec<_> = requests[..24].chunks(8).collect();
+        build_chunks(&index_service, &chunks);
+        let IndexFlushPointOutcome::Recorded(point) = index_service.flush_index_point(i64::MAX) else {
+            panic!("the flush point is recorded");
+        };
+        assert_eq!(point.safe_offset, 1000 + 24 * 100);
+        let first = index_service.index_file_list.read()[0].clone();
+        assert!(first.is_write_full());
+        assert_eq!(
+            index_service.store_checkpoint.index_msg_timestamp() as i64,
+            first.get_end_timestamp(),
+            "the full file is flushed before the point is recorded"
+        );
+        build_chunks(&index_service, &[&requests[24..32]]);
+        assert_eq!(index_service.index_file_list.read().len(), 2);
+        assert!(!index_service.index_file_list.read()[1].is_write_full());
+        drop(first);
+
+        let restarted = restart_after_crash(index_service, &temp_dir, checkpoint_name, 20);
+
+        assert_eq!(restarted.index_file_list.read().len(), 2);
+        assert_eq!(restarted.index_file_list.read()[1].header_record(), point.header);
+        assert_eq!(
+            restarted.available_index_safe_phy_offset(),
+            Some(point.safe_offset as u64)
+        );
+        assert_eq!(restarted.initialize_dispatch_frontier(1000), Some(point.safe_offset));
+        let chunks: Vec<_> = requests.chunks(8).collect();
+        build_chunks(&restarted, &chunks);
+        assert!(index_state(&restarted) == reference);
+    }
+
+    #[test]
+    fn crash_with_lost_entries_after_the_flush_point_still_keeps_every_flushed_entry() {
+        let requests = mixed_requests(60);
+        let reference = uncrashed_index_state(&requests, 64);
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_name = "store_checkpoint_test_power_loss";
+        let index_service = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 64);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        build_chunks(&index_service, &[&requests[..30]]);
+        let IndexFlushPointOutcome::Recorded(point) = index_service.flush_index_point(i64::MAX) else {
+            panic!("the flush point is recorded");
+        };
+        build_chunks(&index_service, &[&requests[30..]]);
+        let file = index_service.index_file_list.read()[0].clone();
+        let file_name = file.get_file_name().to_string();
+        let crashed = file.header_record();
+        file.flush();
+        drop(file);
+        drop(index_service);
+
+        // A power loss kept the header and the slots written after the flush point, but not the
+        // entries the slots point at.
+        let mut bytes = fs::read(&file_name).unwrap();
+        let entries_start = 40 + 32 * 4;
+        let dropped =
+            entries_start + point.header.index_count as usize * 20..entries_start + crashed.index_count as usize * 20;
+        let slots_after_flush = bytes[40..entries_start]
+            .chunks_exact(4)
+            .filter(|slot| i32::from_be_bytes([slot[0], slot[1], slot[2], slot[3]]) >= point.header.index_count)
+            .count();
+        assert!(
+            slots_after_flush > 0,
+            "some slots point at entries after the flush point"
+        );
+        bytes[dropped].fill(0);
+        fs::write(&file_name, bytes).unwrap();
+
+        let mut restarted = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 64);
+        assert!(restarted.load(false));
+        for request in requests[..30].iter().filter(|request| has_key(request)) {
+            assert!(
+                is_found(&restarted, request),
+                "message at {}",
+                request.commit_log_offset
+            );
+        }
+        assert_eq!(restarted.initialize_dispatch_frontier(1000), Some(point.safe_offset));
+        build_chunks(&restarted, &[&requests]);
+        assert!(index_state(&restarted) == reference);
+    }
+
+    #[test]
+    fn a_flush_point_waits_until_the_commitlog_is_flushed_past_it() {
+        let requests = mixed_requests(20);
+        let temp_dir = tempdir().unwrap();
+        let index_service =
+            new_index_service_for_test_with_limits(&temp_dir, "store_checkpoint_test_pending_point", 64);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        build_chunks(&index_service, &[&requests]);
+
+        let IndexFlushPointOutcome::Pending(point) = index_service.flush_index_point(2999) else {
+            panic!("the CommitLog is not flushed far enough");
+        };
+        assert_eq!(point.safe_offset, 3000);
+        assert_eq!(index_service.store_checkpoint.index_flush_point(), None);
+        assert_eq!(
+            index_service.flush_index_point(2999),
+            IndexFlushPointOutcome::Pending(point)
+        );
+
+        assert_eq!(index_service.flush_index_point(3000), IndexFlushPointOutcome::Unchanged);
+        assert_eq!(index_service.store_checkpoint.index_flush_point(), Some(point));
+        let reloaded = StoreCheckpoint::new(temp_dir.path().join("store_checkpoint_test_pending_point")).unwrap();
+        assert_eq!(reloaded.index_flush_point(), Some(point));
+    }
+
+    #[test]
+    fn crash_without_a_usable_flush_point_rebuilds_the_file() {
+        let requests = mixed_requests(20);
+        for case in ["no point", "point of another file", "index turned off"] {
+            let temp_dir = tempdir().unwrap();
+            let checkpoint_name = "store_checkpoint_test_unusable_point";
+            let index_service = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 64);
+            assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+            build_chunks(&index_service, &[&requests]);
+            match case {
+                "no point" => {}
+                "point of another file" => {
+                    let IndexFlushPointOutcome::Recorded(mut point) = index_service.flush_index_point(i64::MAX) else {
+                        panic!("the flush point is recorded");
+                    };
+                    point.header.begin_phy_offset += 1;
+                    index_service.store_checkpoint.set_index_flush_point(point);
+                }
+                _ => {
+                    assert!(matches!(
+                        index_service.flush_index_point(i64::MAX),
+                        IndexFlushPointOutcome::Recorded(_)
+                    ));
+                    index_service.mark_index_safe_progress_failed();
+                }
+            }
+            index_service.store_checkpoint.flush().unwrap();
+
+            let restarted = restart_after_crash(index_service, &temp_dir, checkpoint_name, 64);
+
+            assert!(
+                restarted.index_file_list.read().is_empty(),
+                "{case}: the file is removed"
+            );
+            let expected_safe_offset = (case != "index turned off").then_some(0);
+            assert_eq!(
+                restarted.available_index_safe_phy_offset(),
+                expected_safe_offset,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clean_restart_ignores_the_flush_point() {
+        let requests = mixed_requests(40);
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_name = "store_checkpoint_test_clean_restart_point";
+        let index_service = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 64);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        build_chunks(&index_service, &[&requests[..20]]);
+        assert!(matches!(
+            index_service.flush_index_point(i64::MAX),
+            IndexFlushPointOutcome::Recorded(_)
+        ));
+        build_chunks(&index_service, &[&requests[20..]]);
+        let IndexFlushPointOutcome::Recorded(last) = index_service.flush_index_point(i64::MAX) else {
+            panic!("the final flush point is recorded");
+        };
+        index_service.shutdown();
+        drop(index_service);
+
+        let mut restarted = new_index_service_for_test_with_limits(&temp_dir, checkpoint_name, 64);
+        assert!(restarted.load(true));
+        assert_eq!(restarted.index_file_list.read()[0].header_record(), last.header);
+        assert!(requests
+            .iter()
+            .filter(|request| has_key(request))
+            .all(|request| is_found(&restarted, request)));
     }
 
     #[test]

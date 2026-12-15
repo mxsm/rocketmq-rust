@@ -117,6 +117,7 @@ Broker 只在构建运行时时读取一次此值。修改后需要重启；在�
 | `diskSpaceWarningLevelRatio` | usize / `90` | 磁盘警告百分比阈值。运行时还会将磁盘比例限制在支持的范围内。 |
 | `cleanFileForciblyEnable` | bool / `true` | 允许强制清理；保留小时数本身不能保证最短保留时间。 |
 | `messageIndexEnable` | bool / `true` | 启用消息索引。运行时修改不承诺重建历史索引。 |
+| `flushIntervalIndex` | usize / `10000` | 周期性刷写正在写入的索引文件的间隔，单位为毫秒。崩溃后恢复保留已刷写的部分，只为之后的消息重建索引。`0` 表示索引文件写满时才刷写，崩溃后需要重建整个文件。 |
 | `brokerRole` | enum / `ASYNC_MASTER` | 可选 `ASYNC_MASTER`、`SYNC_MASTER`、`SLAVE`；应结合 Broker 身份与预期 HA 模式配置。 |
 | `haListenAddress` | IP address / `0.0.0.0` | HA 绑定地址。 |
 | `haListenPort` | usize / `10912` | 非零有效 TCP 端口，且不能与主 remoting 端口和快速端口冲突。 |

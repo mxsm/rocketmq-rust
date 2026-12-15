@@ -16,6 +16,7 @@ use rocketmq_store_local::index::codec::hash_slot_position;
 use rocketmq_store_local::index::codec::index_entry_position;
 use rocketmq_store_local::index::codec::index_file_total_size;
 use rocketmq_store_local::index::codec::IndexEntry;
+use rocketmq_store_local::index::codec::IndexFlushPoint;
 use rocketmq_store_local::index::codec::IndexHeaderRecord;
 use rocketmq_store_local::index::codec::IndexSlot;
 use rocketmq_store_local::index::codec::INDEX_ENTRY_SIZE;
@@ -94,4 +95,43 @@ fn checked_layout_rejects_zero_dimensions_and_overflow() {
     assert_eq!(index_file_total_size(1, usize::MAX / INDEX_ENTRY_SIZE), None);
     assert_eq!(hash_slot_position(usize::MAX), None);
     assert_eq!(index_entry_position(usize::MAX, 1), None);
+}
+
+fn flush_point() -> IndexFlushPoint {
+    IndexFlushPoint {
+        header: IndexHeaderRecord {
+            begin_timestamp: 1_700_000_000_000,
+            end_timestamp: 1_700_000_009_000,
+            begin_phy_offset: 1000,
+            end_phy_offset: 9_000_000,
+            hash_slot_count: 512,
+            index_count: 2048,
+        },
+        safe_offset: 9_001_024,
+    }
+}
+
+#[test]
+fn flush_point_round_trips_through_its_56_byte_record() {
+    let encoded = flush_point().encode();
+
+    assert_eq!(encoded.len(), 56);
+    assert_eq!(&encoded[..4], &1_u32.to_be_bytes(), "version");
+    assert_eq!(&encoded[4..44], &flush_point().header.encode(), "the index file header");
+    assert_eq!(&encoded[44..52], &9_001_024_i64.to_be_bytes(), "safe offset");
+    assert_eq!(IndexFlushPoint::decode(&encoded), Some(flush_point()));
+}
+
+#[test]
+fn flush_point_rejects_bytes_it_did_not_write() {
+    assert_eq!(IndexFlushPoint::decode(&[0; 56]), None, "an older checkpoint");
+    assert_eq!(IndexFlushPoint::decode(&flush_point().encode()[..55]), None, "short");
+
+    let mut damaged = flush_point().encode();
+    damaged[20] ^= 1;
+    assert_eq!(IndexFlushPoint::decode(&damaged), None, "CRC mismatch");
+
+    let mut other_version = flush_point().encode();
+    other_version[3] = 2;
+    assert_eq!(IndexFlushPoint::decode(&other_version), None, "another version");
 }
