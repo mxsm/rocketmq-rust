@@ -203,8 +203,10 @@ pub struct TraceWorkerLifecycleProbe {
 /// The dispatcher uses a bounded channel for non-blocking appends and spawns
 /// background tasks for batch processing.
 ///
-/// Trace contexts are grouped by topic before being encoded and sent. Messages
-/// exceeding the configured size limit are split into multiple trace messages.
+/// The dispatcher groups encoded trace records by source topic and trace topic.
+/// It appends each record in full, then attempts to send the entire buffer
+/// when its byte length reaches or exceeds `max_msg_size`. It also attempts
+/// to send any remaining bytes at the end of the group.
 ///
 /// # Implementation
 ///
