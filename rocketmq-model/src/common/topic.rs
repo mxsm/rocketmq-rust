@@ -215,7 +215,11 @@ impl TopicValidator {
         }
     }
 
-    /// Every send checks its topic here; see [`SystemTopics`] for why the lookup takes no lock.
+    /// Returns whether `topic` starts with [`Self::SYSTEM_TOPIC_PREFIX`] or is in
+    /// the system topic set.
+    ///
+    /// Prefix matches and lookups using a current thread-local snapshot avoid
+    /// locking. A missing or stale snapshot is refreshed under a read lock.
     #[inline]
     pub fn is_system_topic(topic: &str) -> bool {
         topic.starts_with(TopicValidator::SYSTEM_TOPIC_PREFIX) || SYSTEM_TOPICS.contains(topic)
