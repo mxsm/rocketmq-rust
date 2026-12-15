@@ -963,13 +963,14 @@ impl Connection {
 
     /// Receives the next `RemotingCommand` from the peer.
     ///
-    /// Blocks until a complete frame is available or the stream ends.
+    /// With a read half, awaits the next command, a read or decode error,
+    /// or the end of the stream. A queued response handle has no read half.
     ///
     /// # Returns
     ///
-    /// - `Some(Ok(command))`: Successfully received and decoded a command
-    /// - `Some(Err(e))`: Decoding error occurred
-    /// - `None`: Stream ended (peer closed connection)
+    /// - `Some(Ok(command))` on successful decoding.
+    /// - `Some(Err(e))` on a read or decode error.
+    /// - `None` at end of stream, or immediately if the handle has no read half.
     ///
     /// # Example
     ///
@@ -977,10 +978,10 @@ impl Connection {
     /// while let Some(result) = connection.receive_command().await {
     ///     match result {
     ///         Ok(cmd) => handle_command(cmd),
-    ///         Err(e) => eprintln!("Decode error: {}", e),
+    ///         Err(e) => eprintln!("Receive error: {}", e),
     ///     }
     /// }
-    /// // Connection closed
+    /// // No more commands can be read from this handle.
     /// ```
     pub async fn receive_command(&mut self) -> Option<Result<RemotingCommand, rocketmq_error::SharedError>> {
         match self.inbound.as_mut() {
