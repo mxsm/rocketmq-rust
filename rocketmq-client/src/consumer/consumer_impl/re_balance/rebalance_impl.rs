@@ -131,7 +131,7 @@ type TopicSubscribeInfoTable = Arc<RwLock<HashMap<TopicName, HashSet<MessageQueu
 
 /// Subscription metadata for each topic, including filter expressions and
 /// subscription version. Shared with [`MQClientInstance`] for heartbeat generation.
-/// Uses [`DashMap`] for lock-free concurrent access without async overhead.
+/// Uses [`DashMap`] for concurrent access with per-shard locking.
 type SubscriptionInnerTable = Arc<DashMap<TopicName, SubscriptionData>>;
 
 /// Topics for which the broker returned a valid queue-assignment result,
@@ -173,14 +173,14 @@ pub(crate) struct RebalanceImpl<R> {
     pub(crate) sub_rebalance_impl: OnceLock<Weak<R>>,
 
     /// Topics for which `queryAssignment` returned a valid broker-side assignment.
-    /// Lock-free concurrent map; entries are added on successful assignment and
-    /// removed when the topic is no longer subscribed.
+    /// Entries are added on successful assignment and removed when the topic is
+    /// no longer subscribed.
     pub(crate) topic_broker_rebalance: TopicBrokerRebalanceMap,
 
     /// Topics for which `queryAssignment` failed or timed out, causing the client
     /// to fall back to the local [`AllocateMessageQueueStrategy`] instead.
-    /// Lock-free concurrent map; entries are added on failure and pruned on
-    /// unsubscribe.
+    /// Entries are added when assignment retries stop after a failure and
+    /// removed on unsubscribe.
     pub(crate) topic_client_rebalance: TopicClientRebalanceMap,
 }
 
