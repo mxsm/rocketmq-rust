@@ -1083,3 +1083,104 @@ fn signed_user_and_acl_results_remove_passwords_and_current_principal_before_ren
     assert!(users.iter().all(|user| user.password.is_none()));
     assert!(!format!("{users:?} {acls:?}").contains("canary-"));
 }
+
+#[test]
+fn mixed_user_and_acl_copy_results_do_not_reveal_the_signing_identity() {
+    use rocketmq_admin_core::client_adapter::services::auth::{AuthOperationFailure, CopyAclResult, CopyUsersResult};
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    let credentials = AdminCredentials::try_new("canary-user", "canary-secret", None).unwrap();
+    let facade = TuiAdminFacade::new(test_client_runtime()).with_credentials(Some(credentials));
+    let failure = |operation: &str| AuthOperationFailure {
+        broker_addr: "broker-a".into(),
+        error_code: "broker.operation.failed".into(),
+        error: format!("{operation}: timeout"),
+    };
+    let mut users = CopyUsersResult {
+        copied_usernames: vec!["operator".into()],
+        skipped_usernames: vec!["canary-user".into()],
+        failures: vec![failure("copyUser canary-user")],
+    };
+    let mut acls = CopyAclResult {
+        copied_subjects: vec!["User:canary-user".into()],
+        skipped_subjects: vec!["User:operator".into()],
+        failures: vec![failure("copyAcl User:canary-user")],
+    };
+    facade.redact_copy(
+        users.copied_usernames.iter_mut().chain(&mut users.skipped_usernames),
+        &mut users.failures,
+    );
+    facade.redact_copy(
+        acls.copied_subjects.iter_mut().chain(&mut acls.skipped_subjects),
+        &mut acls.failures,
+    );
+    let view = crate::view_model::CommandResultViewModel::auth_copy_users("users", &users);
+    let acl_view = crate::view_model::CommandResultViewModel::auth_copy_acl("acls", &acls);
+    for summary in [&view, &acl_view] {
+        let crate::view_model::CommandResultViewModel::OperationSummary(summary) = summary else {
+            panic!("expected a copy summary");
+        };
+        assert_eq!((summary.success_count, summary.failure_count), (1, 1));
+        assert_eq!(summary.errors, ["broker-a: broker.operation.failed"]);
+    }
+    for result in [
+        format!("{users:?} {view:?}"),
+        format!("{acls:?} {acl_view:?}"),
+        serde_json::to_string(&users).unwrap(),
+        serde_json::to_string(&acls).unwrap(),
+    ] {
+        assert!(!result.contains("canary-"));
+        assert!(result.contains("operator"));
+        assert!(result.contains("broker.operation.failed"));
+    }
+}
+
+#[test]
+fn delete_summary_redacts_only_the_current_principal_in_a_signed_session() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    assert_eq!(facade.principal_label("canary-user"), "canary-user");
+    let credentials = AdminCredentials::try_new("canary-user", "secret", None).unwrap();
+    let signed = facade.with_credentials(Some(credentials));
+    for name in ["canary-user", "User:canary-user", " user:canary-user "] {
+        assert_eq!(signed.principal_label(name), "<redacted>");
+    }
+    assert_eq!(signed.principal_label("User:operator"), "User:operator");
+}
+
+#[test]
+fn signed_cluster_read_policy_is_local_and_never_part_of_the_wire_request() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    let unsigned = TuiAdminFacade::new(test_client_runtime());
+    let credentials = AdminCredentials::try_new("canary-user", "secret", None).unwrap();
+    let signed = TuiAdminFacade::new(test_client_runtime()).with_credentials(Some(credentials));
+    let cluster = || Some("DefaultCluster".to_owned());
+    fn verify<T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq>(plain: T, strict: T) {
+        assert_ne!(plain, strict);
+        let value = serde_json::to_value(strict).unwrap();
+        assert_eq!(value, serde_json::to_value(&plain).unwrap());
+        assert_eq!(plain, serde_json::from_value::<T>(value).unwrap());
+    }
+    verify(
+        unsigned.broker_runtime_stats_request(None, cluster()).unwrap(),
+        signed.broker_runtime_stats_request(None, cluster()).unwrap(),
+    );
+    verify(
+        unsigned.auth_get_user_request(None, cluster(), "user").unwrap(),
+        signed.auth_get_user_request(None, cluster(), "user").unwrap(),
+    );
+    verify(
+        unsigned.auth_list_users_request(None, cluster(), None).unwrap(),
+        signed.auth_list_users_request(None, cluster(), None).unwrap(),
+    );
+    verify(
+        unsigned.auth_get_acl_request(None, cluster(), "User:user").unwrap(),
+        signed.auth_get_acl_request(None, cluster(), "User:user").unwrap(),
+    );
+    verify(
+        unsigned.auth_list_acl_request(None, cluster(), None, None).unwrap(),
+        signed.auth_list_acl_request(None, cluster(), None, None).unwrap(),
+    );
+}

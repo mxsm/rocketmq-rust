@@ -229,6 +229,7 @@ impl TuiAdminFacade {
         username: impl Into<String>,
     ) -> CanonicalResult<GetUserRequest> {
         Ok(GetUserRequest::try_new(broker_addr, cluster_name, username)?
+            .with_cluster_read_policy(self.cluster_read_policy())
             .with_optional_namesrv_addr(self.namesrv_addr.clone()))
     }
 
@@ -288,6 +289,7 @@ impl TuiAdminFacade {
         filter: Option<String>,
     ) -> CanonicalResult<ListUsersRequest> {
         Ok(ListUsersRequest::try_new(broker_addr, cluster_name, filter)?
+            .with_cluster_read_policy(self.cluster_read_policy())
             .with_optional_namesrv_addr(self.namesrv_addr.clone()))
     }
 
@@ -298,6 +300,7 @@ impl TuiAdminFacade {
         subject: impl Into<String>,
     ) -> CanonicalResult<GetAclRequest> {
         Ok(GetAclRequest::try_new(broker_addr, cluster_name, subject)?
+            .with_cluster_read_policy(self.cluster_read_policy())
             .with_optional_namesrv_addr(self.namesrv_addr.clone()))
     }
 
@@ -377,6 +380,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ListAclRequest> {
         Ok(ListAclRequest::try_new(broker_addr, cluster_name, subject_filter)?
             .with_resource_filter(resource_filter)
+            .with_cluster_read_policy(self.cluster_read_policy())
             .with_optional_namesrv_addr(self.namesrv_addr.clone()))
     }
 
@@ -503,6 +507,7 @@ impl TuiAdminFacade {
         cluster_name: Option<String>,
     ) -> CanonicalResult<BrokerRuntimeStatsQueryRequest> {
         Ok(BrokerRuntimeStatsQueryRequest::try_new(broker_addr, cluster_name)?
+            .with_cluster_read_policy(self.cluster_read_policy())
             .with_optional_namesrv_addr(self.namesrv_addr.clone()))
     }
 
@@ -1594,7 +1599,10 @@ impl TuiAdminFacade {
             self.client_runtime(),
         )
         .await?;
-        self.redact_principals(result.copied_usernames.iter_mut().chain(&mut result.skipped_usernames));
+        self.redact_copy(
+            result.copied_usernames.iter_mut().chain(&mut result.skipped_usernames),
+            &mut result.failures,
+        );
         Ok(result)
     }
 
@@ -1711,7 +1719,10 @@ impl TuiAdminFacade {
             self.client_runtime(),
         )
         .await?;
-        self.redact_principals(result.copied_subjects.iter_mut().chain(&mut result.skipped_subjects));
+        self.redact_copy(
+            result.copied_subjects.iter_mut().chain(&mut result.skipped_subjects),
+            &mut result.failures,
+        );
         Ok(result)
     }
 

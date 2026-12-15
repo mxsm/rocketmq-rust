@@ -15,6 +15,7 @@
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 use std::sync::Arc;
 
+use rocketmq_admin_core::client_adapter::services::error_view::ClusterReadPolicy;
 use rocketmq_admin_core::client_adapter::AdminBuilder;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::core::security::AdminCredentials;
@@ -69,6 +70,14 @@ impl TuiAdminFacade {
         self.credentials.is_some()
     }
 
+    fn cluster_read_policy(&self) -> ClusterReadPolicy {
+        if self.acl_configured() {
+            ClusterReadPolicy::FailIfAllDenied
+        } else {
+            ClusterReadPolicy::CollectFailures
+        }
+    }
+
     // Broker user records serialize passwords even though their Debug
     // representation is redacted. Scrub them before creating any result view.
     fn redact_users(&self, users: &mut [rocketmq_protocol::protocol::body::user_info::UserInfo]) {
@@ -90,6 +99,35 @@ impl TuiAdminFacade {
                     *value = "<redacted>".into();
                 }
             }
+        }
+    }
+
+    fn redact_copy<'a, S>(
+        &self,
+        names: impl Iterator<Item = &'a mut S>,
+        failures: &mut [rocketmq_admin_core::client_adapter::services::auth::AuthOperationFailure],
+    ) where
+        S: AsRef<str> + From<&'static str> + 'a,
+    {
+        self.redact_principals(names);
+        if self.acl_configured() {
+            // Copy failures include the account in the operation text.
+            // Keep the typed code and per-broker result without parsing prose.
+            for failure in failures {
+                failure.error.clone_from(&failure.error_code);
+            }
+        }
+    }
+
+    pub(crate) fn principal_label<'a>(&self, value: &'a str) -> &'a str {
+        if self
+            .credentials
+            .as_ref()
+            .is_some_and(|credentials| credentials.is_current_principal(value.trim()))
+        {
+            "<redacted>"
+        } else {
+            value
         }
     }
 

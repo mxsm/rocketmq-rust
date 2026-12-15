@@ -196,6 +196,12 @@ pub(crate) fn storage_write_failed_by(
     )
 }
 
+// The existing CLI descriptor stays stable. A signed caller can still
+// distinguish a denied route lookup from a genuinely missing topic.
+pub(crate) fn topic_route_lookup_failed(cause: ClientError) -> CanonicalError {
+    CanonicalError::caused_by(&rocketmq_error::ROUTE_TOPIC_NOT_FOUND, cause)
+}
+
 pub(crate) fn topic_route_not_found(topic: impl Into<String>) -> CanonicalError {
     let _ = topic.into();
     CanonicalError::new(&rocketmq_error::ROUTE_TOPIC_NOT_FOUND)

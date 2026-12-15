@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::client_adapter::services::admin::AdminBuilder;
+use crate::client_adapter::services::error_view::ClusterReadPolicy;
 use crate::client_adapter::services::stable_error_code;
 use crate::client_adapter::services::stable_error_message;
 use rocketmq_error::Error as CanonicalError;
@@ -449,6 +450,8 @@ pub struct BrokerConfigUpdateApplyResult {
 pub struct BrokerRuntimeStatsQueryRequest {
     target: BrokerTarget,
     namesrv_addr: Option<String>,
+    #[serde(skip)]
+    pub(super) cluster_read_policy: ClusterReadPolicy,
 }
 
 impl BrokerRuntimeStatsQueryRequest {
@@ -475,7 +478,15 @@ impl BrokerRuntimeStatsQueryRequest {
         Ok(Self {
             target,
             namesrv_addr: None,
+            cluster_read_policy: ClusterReadPolicy::default(),
         })
+    }
+
+    /// Selects a local reporting policy for cluster reads. It is never serialized.
+    #[must_use]
+    pub fn with_cluster_read_policy(mut self, policy: ClusterReadPolicy) -> Self {
+        self.cluster_read_policy = policy;
+        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {

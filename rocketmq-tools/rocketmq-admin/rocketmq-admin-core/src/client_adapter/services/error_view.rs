@@ -72,6 +72,33 @@ pub(crate) fn rocketmq_is_retryable(error: &CanonicalError) -> bool {
     crate::canonical_is_retryable(error)
 }
 
+/// Controls how a cluster query reports a denial from every target.
+/// This affects the local result only and never grants access.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClusterReadPolicy {
+    /// Keep the original result, including individual failed targets.
+    #[default]
+    CollectFailures,
+    /// Fail the query if every target explicitly denies it. Mixed results
+    /// and successful replies with no matching data remain distinguishable.
+    FailIfAllDenied,
+}
+
+impl ClusterReadPolicy {
+    pub(crate) fn check<'a>(
+        self,
+        outcomes: impl IntoIterator<Item = Option<&'a CanonicalError>>,
+    ) -> rocketmq_error::Result<()> {
+        if self == Self::FailIfAllDenied {
+            let mut outcomes = outcomes.into_iter().peekable();
+            if outcomes.peek().is_some() && outcomes.all(|failure| failure.is_some_and(is_permission_denied)) {
+                return Err(CanonicalError::new(&rocketmq_error::AUTH_PERMISSION_DENIED));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Recognizes a denied admin request even when a command service has wrapped
 /// the SDK error. Never interpret broker-provided remarks as status codes.
 pub fn is_permission_denied(error: &CanonicalError) -> bool {
@@ -110,6 +137,45 @@ pub fn stable_error_message(error: &CanonicalError) -> String {
 #[cfg(test)]
 mod tests {
     use super::AdminErrorView;
+
+    #[test]
+    fn topic_route_denials_preserve_the_cli_projection_and_distinguish_missing_topics() {
+        use super::super::errors;
+        use rocketmq_client_rust::{ClientError, MQClientException};
+        use rocketmq_error::{CliErrorView, CliVerbosity};
+
+        let original = errors::topic_route_not_found("sample");
+        for cause in errors::permission_tests::denied_responses() {
+            let failure = errors::topic_route_lookup_failed(cause);
+            assert!(super::is_permission_denied(&failure));
+            for mode in [CliVerbosity::Default, CliVerbosity::Verbose] {
+                let expected = CliErrorView::from_error(&original).output(mode);
+                let actual = CliErrorView::from_error(&failure).output(mode);
+                assert_eq!(actual.exit_code(), expected.exit_code());
+                assert_eq!(actual.stderr(), expected.stderr());
+            }
+        }
+        let missing = ClientError::from(MQClientException::new_with_code(17, "NoPermission 16"));
+        assert!(!super::is_permission_denied(&errors::topic_route_lookup_failed(
+            missing
+        )));
+    }
+
+    #[test]
+    fn cluster_read_policy_rejects_only_nonempty_uniform_permission_denials() {
+        use super::super::errors;
+        use super::ClusterReadPolicy;
+
+        let denied = errors::broker_response_failed("read", 16);
+        let other = errors::broker_response_failed("read", 17);
+        let strict = ClusterReadPolicy::FailIfAllDenied;
+        assert!(strict.check([]).is_ok());
+        assert!(strict.check([None, Some(&denied)]).is_ok());
+        assert!(strict.check([Some(&denied), Some(&other)]).is_ok());
+        assert!(ClusterReadPolicy::default().check([Some(&denied)]).is_ok());
+        let failure = strict.check([Some(&denied), Some(&denied)]).unwrap_err();
+        assert!(super::is_permission_denied(&failure));
+    }
 
     #[test]
     fn acl_denial_uses_typed_codes_even_when_a_service_wraps_the_failure() {
