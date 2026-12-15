@@ -1027,3 +1027,59 @@ fn facade_exposes_phase_one_read_only_service_futures_without_cli_types() {
     std::mem::drop(facade.query_message_by_offset("TopicA", "broker-a", 0, 0, None));
     std::mem::drop(facade.query_message_trace_by_id("C0A8010100002A9F0000000000000064", None, None, None, 32));
 }
+
+#[test]
+fn command_scoped_facade_keeps_credentials_without_exposing_them() {
+    let credentials = rocketmq_admin_core::core::security::AdminCredentials::try_new(
+        "canary-access",
+        "canary-secret",
+        Some("canary-token".into()),
+    )
+    .unwrap();
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    assert!(!facade.acl_configured());
+    let facade = facade.with_credentials(Some(credentials.clone()));
+    let command = facade.with_client_runtime(test_client_runtime());
+    assert!(command.acl_configured());
+    assert_eq!(command.credentials.as_ref(), Some(&credentials));
+    assert!(!format!("{facade:?} {command:?} {:?}", command.admin_builder()).contains("canary-"));
+}
+
+#[test]
+fn signed_user_and_acl_results_remove_passwords_and_current_principal_before_rendering() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+    use rocketmq_protocol::protocol::body::acl_info::AclInfo;
+    use rocketmq_protocol::protocol::body::user_info::UserInfo;
+
+    let mut users = [
+        UserInfo {
+            username: Some("canary-user".into()),
+            password: Some("canary-secret".into()),
+            ..Default::default()
+        },
+        UserInfo {
+            username: Some("reader".into()),
+            password: Some("canary-other".into()),
+            ..Default::default()
+        },
+    ];
+    let mut acls = [AclInfo {
+        subject: Some("User:canary-user".into()),
+        ..Default::default()
+    }];
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    let original = serde_json::to_string(&users).unwrap();
+    facade.redact_users(&mut users);
+    assert_eq!(serde_json::to_string(&users).unwrap(), original);
+
+    let facade = facade.with_credentials(Some(
+        AdminCredentials::try_new("canary-user", "canary-secret", None).unwrap(),
+    ));
+    facade.redact_users(&mut users);
+    facade.redact_principals(acls.iter_mut().filter_map(|acl| acl.subject.as_mut()));
+    let json = serde_json::to_string(&(&users, &acls)).unwrap();
+    assert!(!json.contains("canary-"));
+    assert!(json.contains("reader"));
+    assert!(users.iter().all(|user| user.password.is_none()));
+    assert!(!format!("{users:?} {acls:?}").contains("canary-"));
+}

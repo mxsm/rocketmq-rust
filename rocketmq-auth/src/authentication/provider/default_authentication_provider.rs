@@ -86,24 +86,6 @@ impl DefaultAuthenticationProvider {
         Ok(())
     }
 
-    /// Perform audit logging.
-    fn do_audit_log(&self, context: &DefaultAuthenticationContext, error: Option<&str>) {
-        if let Some(username) = context.username() {
-            if username.is_empty() {
-                return;
-            }
-
-            if let Some(err) = error {
-                info!(
-                    "[AUTHENTICATION] User:{} is authenticated failed. Error: {}",
-                    username, err
-                );
-            } else {
-                debug!("[AUTHENTICATION] User:{} is authenticated success.", username);
-            }
-        }
-    }
-
     /// Internal authentication logic.
     async fn authenticate_internal(&self, context: &DefaultAuthenticationContext) -> AuthServiceResult<()> {
         let metadata_provider = self
@@ -168,10 +150,13 @@ impl AuthenticationProvider for DefaultAuthenticationProvider {
 
         let result = self.authenticate_internal(context).await;
 
-        // Audit log
-        match &result {
-            Ok(_) => self.do_audit_log(context, None),
-            Err(e) => self.do_audit_log(context, Some(&e.to_string())),
+        // An ACL username is the access key. Only record the decision and
+        // the closed failure category, never the identity or source text.
+        if context.username().is_some_and(|username| !username.is_empty()) {
+            match &result {
+                Ok(_) => debug!(outcome = "allow", "authentication decision"),
+                Err(error) => info!(outcome = "deny", kind = ?error.kind(), "authentication decision"),
+            }
         }
 
         self.metrics.record_authentication_result(result.is_ok());

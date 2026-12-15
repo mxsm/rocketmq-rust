@@ -238,12 +238,12 @@ impl AuthenticationMetadataProvider for LocalAuthenticationMetadataProvider {
                         AuthFailureKind::Conflict,
                     ));
                 }
-                storage.insert(username.clone(), user);
+                storage.insert(username, user);
                 Ok(())
             })
             .await?;
 
-            tracing::info!("User '{}' created successfully", username);
+            tracing::info!("User created successfully");
             Ok(())
         })
     }
@@ -260,7 +260,7 @@ impl AuthenticationMetadataProvider for LocalAuthenticationMetadataProvider {
             })
             .await?;
 
-            tracing::info!("User '{}' deleted successfully", username);
+            tracing::info!("User deleted successfully");
             Ok(())
         })
     }
@@ -270,12 +270,12 @@ impl AuthenticationMetadataProvider for LocalAuthenticationMetadataProvider {
         Box::pin(async move {
             let username = user.username().to_string();
             self.mutate_users(|storage| {
-                storage.insert(username.clone(), user);
+                storage.insert(username, user);
                 Ok(())
             })
             .await?;
 
-            tracing::info!("User '{}' updated successfully", username);
+            tracing::info!("User updated successfully");
             Ok(())
         })
     }
@@ -312,7 +312,7 @@ impl AuthenticationMetadataProvider for LocalAuthenticationMetadataProvider {
                 result.push(user.clone());
             }
 
-            tracing::debug!("Listed {} users (filter: {:?})", result.len(), filter);
+            tracing::debug!(count = result.len(), "Listed users");
             Ok(result)
         })
     }

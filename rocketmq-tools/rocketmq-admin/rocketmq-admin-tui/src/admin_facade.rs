@@ -17,11 +17,13 @@ use std::sync::Arc;
 
 use rocketmq_admin_core::client_adapter::AdminBuilder;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
+use rocketmq_admin_core::core::security::AdminCredentials;
 
 #[derive(Clone)]
 pub struct TuiAdminFacade {
     client_runtime: Arc<ClientRuntime>,
     namesrv_addr: Option<String>,
+    credentials: Option<AdminCredentials>,
 }
 
 impl std::fmt::Debug for TuiAdminFacade {
@@ -29,6 +31,7 @@ impl std::fmt::Debug for TuiAdminFacade {
         formatter
             .debug_struct("TuiAdminFacade")
             .field("namesrv_addr", &self.namesrv_addr)
+            .field("acl_configured", &self.acl_configured())
             .finish_non_exhaustive()
     }
 }
@@ -45,14 +48,48 @@ impl TuiAdminFacade {
         Self {
             client_runtime,
             namesrv_addr: None,
+            credentials: None,
         }
     }
 
     #[allow(dead_code)]
     pub fn with_namesrv_addr(client_runtime: Arc<ClientRuntime>, addr: impl Into<String>) -> Self {
         Self {
-            client_runtime,
             namesrv_addr: Some(addr.into()),
+            ..Self::new(client_runtime)
+        }
+    }
+
+    pub(crate) fn with_credentials(mut self, credentials: Option<AdminCredentials>) -> Self {
+        self.credentials = credentials;
+        self
+    }
+
+    pub(crate) fn acl_configured(&self) -> bool {
+        self.credentials.is_some()
+    }
+
+    // Broker user records serialize passwords even though their Debug
+    // representation is redacted. Scrub them before creating any result view.
+    fn redact_users(&self, users: &mut [rocketmq_protocol::protocol::body::user_info::UserInfo]) {
+        if self.acl_configured() {
+            for user in users.iter_mut() {
+                user.password = None;
+            }
+            self.redact_principals(users.iter_mut().filter_map(|user| user.username.as_mut()));
+        }
+    }
+
+    fn redact_principals<'a, S>(&self, values: impl Iterator<Item = &'a mut S>)
+    where
+        S: AsRef<str> + From<&'static str> + 'a,
+    {
+        if let Some(credentials) = &self.credentials {
+            for value in values {
+                if credentials.is_current_principal(value.as_ref()) {
+                    *value = "<redacted>".into();
+                }
+            }
         }
     }
 
@@ -67,6 +104,10 @@ impl TuiAdminFacade {
     #[allow(dead_code)]
     pub fn admin_builder(&self) -> AdminBuilder {
         let builder = AdminBuilder::new(Arc::clone(&self.client_runtime));
+        let builder = match &self.credentials {
+            Some(credentials) => builder.credentials(credentials.clone()),
+            None => builder,
+        };
         match &self.namesrv_addr {
             Some(addr) => builder.namesrv_addr(addr),
             None => builder,
@@ -80,7 +121,7 @@ impl TuiAdminFacade {
     pub(crate) fn with_client_runtime(&self, client_runtime: Arc<ClientRuntime>) -> Self {
         Self {
             client_runtime,
-            namesrv_addr: self.namesrv_addr.clone(),
+            ..self.clone()
         }
     }
 }

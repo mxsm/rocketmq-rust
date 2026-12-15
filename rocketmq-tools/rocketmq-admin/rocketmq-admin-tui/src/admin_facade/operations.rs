@@ -1424,7 +1424,7 @@ impl TuiAdminFacade {
     pub async fn query_topic_clusters(&self, topic: impl Into<String>) -> CanonicalResult<TopicClusterList> {
         TopicService::query_topic_clusters_by_request_with_credentials(
             self.topic_cluster_request(topic)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1433,7 +1433,7 @@ impl TuiAdminFacade {
     pub async fn query_topic_route(&self, topic: impl Into<String>) -> CanonicalResult<Option<TopicRouteData>> {
         TopicService::query_topic_route_by_request_with_credentials(
             self.topic_route_request(topic)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1446,7 +1446,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<TopicStatsTable> {
         TopicService::query_topic_status_by_request_with_credentials(
             self.topic_status_request(topic, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1455,7 +1455,7 @@ impl TuiAdminFacade {
     pub async fn query_topic_list(&self, cluster_name: Option<String>) -> CanonicalResult<TopicListResult> {
         TopicService::query_topic_list_by_request_with_credentials(
             self.topic_list_request(cluster_name),
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1468,7 +1468,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<DeleteTopicResult> {
         TopicService::delete_topic_by_request_with_credentials(
             self.delete_topic_request(topic, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1482,7 +1482,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<OrderConfResult> {
         TopicService::apply_order_conf_by_request_with_credentials(
             self.order_conf_request(topic, method, order_conf)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1495,18 +1495,28 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<AllocatedMqQueryResult> {
         TopicService::query_allocated_mq_by_request_with_credentials(
             self.allocate_mq_request(topic, ip_list)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
     }
 
     pub async fn create_or_update_topic(&self, request: UpdateTopicRequest) -> CanonicalResult<UpdateTopicResult> {
-        TopicService::create_or_update_topic_by_request_with_credentials(request, None, self.client_runtime()).await
+        TopicService::create_or_update_topic_by_request_with_credentials(
+            request,
+            self.credentials.clone(),
+            self.client_runtime(),
+        )
+        .await
     }
 
     pub async fn update_topic_perm(&self, request: UpdateTopicPermRequest) -> CanonicalResult<UpdateTopicPermResult> {
-        TopicService::update_topic_perm_by_request_with_credentials(request, None, self.client_runtime()).await
+        TopicService::update_topic_perm_by_request_with_credentials(
+            request,
+            self.credentials.clone(),
+            self.client_runtime(),
+        )
+        .await
     }
 
     pub async fn query_auth_user(
@@ -1515,12 +1525,14 @@ impl TuiAdminFacade {
         cluster_name: Option<String>,
         username: impl Into<String>,
     ) -> CanonicalResult<GetUserResult> {
-        AuthService::get_user_by_request_with_credentials(
+        let mut result = AuthService::get_user_by_request_with_credentials(
             self.auth_get_user_request(broker_addr, cluster_name, username)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        self.redact_users(&mut result.users);
+        Ok(result)
     }
 
     pub async fn create_auth_user(
@@ -1533,7 +1545,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<AuthOperationResult> {
         AuthService::create_user_by_request_with_credentials(
             self.auth_create_user_request(broker_addr, cluster_name, username, password, user_type)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1550,7 +1562,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<AuthOperationResult> {
         AuthService::update_user_by_request_with_credentials(
             self.auth_update_user_request(broker_addr, cluster_name, username, password, user_type, user_status)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1564,7 +1576,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<AuthOperationResult> {
         AuthService::delete_user_by_request_with_credentials(
             self.auth_delete_user_request(broker_addr, cluster_name, username)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1576,12 +1588,14 @@ impl TuiAdminFacade {
         to_broker: impl Into<String>,
         usernames: Option<String>,
     ) -> CanonicalResult<CopyUsersResult> {
-        AuthService::copy_users_by_request_with_credentials(
+        let mut result = AuthService::copy_users_by_request_with_credentials(
             self.auth_copy_users_request(from_broker, to_broker, usernames)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        self.redact_principals(result.copied_usernames.iter_mut().chain(&mut result.skipped_usernames));
+        Ok(result)
     }
 
     pub async fn list_auth_users(
@@ -1590,12 +1604,14 @@ impl TuiAdminFacade {
         cluster_name: Option<String>,
         filter: Option<String>,
     ) -> CanonicalResult<ListUsersResult> {
-        AuthService::list_users_by_request_with_credentials(
+        let mut result = AuthService::list_users_by_request_with_credentials(
             self.auth_list_users_request(broker_addr, cluster_name, filter)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        self.redact_users(&mut result.users);
+        Ok(result)
     }
 
     pub async fn query_auth_acl(
@@ -1604,12 +1620,14 @@ impl TuiAdminFacade {
         cluster_name: Option<String>,
         subject: impl Into<String>,
     ) -> CanonicalResult<GetAclResult> {
-        AuthService::get_acl_by_request_with_credentials(
+        let mut result = AuthService::get_acl_by_request_with_credentials(
             self.auth_get_acl_request(broker_addr, cluster_name, subject)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        self.redact_principals(result.acl_infos.iter_mut().filter_map(|acl| acl.subject.as_mut()));
+        Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1633,7 +1651,7 @@ impl TuiAdminFacade {
                 decision,
                 source_ip,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1660,7 +1678,7 @@ impl TuiAdminFacade {
                 decision,
                 source_ip,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1675,7 +1693,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<AuthOperationResult> {
         AuthService::delete_acl_by_request_with_credentials(
             self.auth_delete_acl_request(broker_addr, cluster_name, subject, resource)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1687,12 +1705,14 @@ impl TuiAdminFacade {
         to_broker: impl Into<String>,
         subjects: Option<String>,
     ) -> CanonicalResult<CopyAclResult> {
-        AuthService::copy_acl_by_request_with_credentials(
+        let mut result = AuthService::copy_acl_by_request_with_credentials(
             self.auth_copy_acl_request(from_broker, to_broker, subjects)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        self.redact_principals(result.copied_subjects.iter_mut().chain(&mut result.skipped_subjects));
+        Ok(result)
     }
 
     pub async fn list_auth_acl(
@@ -1702,12 +1722,14 @@ impl TuiAdminFacade {
         subject_filter: Option<String>,
         resource_filter: Option<String>,
     ) -> CanonicalResult<ListAclResult> {
-        AuthService::list_acl_by_request_with_credentials(
+        let mut result = AuthService::list_acl_by_request_with_credentials(
             self.auth_list_acl_request(broker_addr, cluster_name, subject_filter, resource_filter)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        self.redact_principals(result.acl_infos.iter_mut().filter_map(|acl| acl.subject.as_mut()));
+        Ok(result)
     }
 
     pub async fn query_controller_config(
@@ -1716,7 +1738,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ControllerConfigQueryResult> {
         ControllerService::query_controller_config_by_request_with_credentials(
             self.controller_config_query_request(controller_address)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1730,7 +1752,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<()> {
         ControllerService::update_controller_config_by_request_with_credentials(
             self.controller_config_update_request(controller_address, key, value)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1742,7 +1764,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ControllerMetadataQueryResult> {
         ControllerService::query_controller_metadata_by_request_with_credentials(
             self.controller_metadata_query_request(controller_address)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1757,7 +1779,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ControllerElectMasterResult> {
         ControllerService::elect_master_by_request_with_credentials(
             self.controller_elect_master_request(controller_address, cluster_name, broker_name, broker_id)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1779,7 +1801,7 @@ impl TuiAdminFacade {
                 cluster_name,
                 clean_living_broker,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1788,7 +1810,7 @@ impl TuiAdminFacade {
     pub async fn query_namesrv_config(&self) -> CanonicalResult<NamesrvConfigQueryResult> {
         NameServerService::query_namesrv_config_by_request_with_credentials(
             self.namesrv_config_query_request()?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1801,7 +1823,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<NamesrvConfigUpdateResult> {
         NameServerService::update_namesrv_config_by_request_with_credentials(
             self.namesrv_config_update_request(key, value)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1815,7 +1837,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<KvConfigUpdateResult> {
         NameServerService::update_kv_config_by_request_with_credentials(
             self.kv_config_update_request(namespace, key, value)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1828,7 +1850,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<KvConfigUpdateResult> {
         NameServerService::delete_kv_config_by_request_with_credentials(
             self.kv_config_delete_request(namespace, key)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1837,7 +1859,7 @@ impl TuiAdminFacade {
     pub async fn add_write_perm(&self, broker_name: impl Into<String>) -> CanonicalResult<WritePermResult> {
         NameServerService::add_write_perm_by_request_with_credentials(
             self.write_perm_request(broker_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1846,7 +1868,7 @@ impl TuiAdminFacade {
     pub async fn wipe_write_perm(&self, broker_name: impl Into<String>) -> CanonicalResult<WritePermResult> {
         NameServerService::wipe_write_perm_by_request_with_credentials(
             self.write_perm_request(broker_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1860,7 +1882,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerConfigQueryResult> {
         BrokerService::query_broker_config_by_request_with_credentials(
             self.broker_config_query_request(broker_addr, cluster_name, key_pattern)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1870,16 +1892,24 @@ impl TuiAdminFacade {
         &self,
         request: BrokerConfigUpdateRequest,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
-        BrokerService::build_broker_config_update_plan_by_request_with_credentials(request, None, self.client_runtime())
-            .await
+        BrokerService::build_broker_config_update_plan_by_request_with_credentials(
+            request,
+            self.credentials.clone(),
+            self.client_runtime(),
+        )
+        .await
     }
 
     pub async fn apply_broker_config_update(
         &self,
         request: BrokerConfigUpdateRequest,
     ) -> CanonicalResult<BrokerConfigUpdateApplyResult> {
-        BrokerService::apply_broker_config_update_by_request_with_credentials(request, None, self.client_runtime())
-            .await
+        BrokerService::apply_broker_config_update_by_request_with_credentials(
+            request,
+            self.credentials.clone(),
+            self.client_runtime(),
+        )
+        .await
     }
 
     pub async fn query_broker_runtime_stats(
@@ -1889,7 +1919,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerRuntimeStatsResult> {
         BrokerService::query_broker_runtime_stats_by_request_with_credentials(
             self.broker_runtime_stats_request(broker_addr, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1904,7 +1934,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerConsumeStatsResult> {
         BrokerService::query_broker_consume_stats_by_request_with_credentials(
             self.broker_consume_stats_request(broker_addr, timeout_millis, diff_level, is_order)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1917,7 +1947,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerEpochQueryResult> {
         BrokerService::query_broker_epoch_by_request_with_credentials(
             self.broker_epoch_request(broker_name, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1930,7 +1960,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ColdDataFlowCtrInfoQueryResult> {
         BrokerService::query_cold_data_flow_ctr_info_by_request_with_credentials(
             self.cold_data_flow_ctr_info_request(broker_addr, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1945,7 +1975,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<CleanExpiredConsumeQueueReport> {
         BrokerService::clean_expired_consume_queue_by_request_with_credentials(
             self.clean_expired_consume_queue_request(broker_addr, cluster_name, topic, dry_run)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1958,7 +1988,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerBooleanOperationResult> {
         BrokerService::delete_expired_commit_log_by_request_with_credentials(
             self.broker_optional_target_request(broker_addr, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1971,7 +2001,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerBooleanOperationResult> {
         BrokerService::clean_unused_topic_by_request_with_credentials(
             self.broker_optional_target_request(broker_addr, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1984,7 +2014,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<()> {
         BrokerService::reset_master_flush_offset_by_request_with_credentials(
             self.reset_master_flush_offset_request(broker_addr, offset)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -1999,7 +2029,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerOperationResult> {
         BrokerService::update_cold_data_flow_ctr_group_config_by_request_with_credentials(
             self.cold_data_flow_ctr_group_config_update_request(broker_addr, cluster_name, consumer_group, threshold)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2013,7 +2043,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerOperationResult> {
         BrokerService::remove_cold_data_flow_ctr_group_config_by_request_with_credentials(
             self.cold_data_flow_ctr_group_config_remove_request(broker_addr, cluster_name, consumer_group)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2042,7 +2072,7 @@ impl TuiAdminFacade {
                 read_ahead_size_key,
                 show_only,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2056,7 +2086,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerOperationResult> {
         BrokerService::switch_timer_engine_by_request_with_credentials(
             self.switch_timer_engine_request(broker_addr, cluster_name, engine_type)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2069,7 +2099,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ClusterListQueryResult> {
         ClusterService::query_cluster_list_by_request_with_credentials(
             self.cluster_list_request(more_stats, cluster_name),
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2081,7 +2111,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ClusterBrokerNameQueryResult> {
         ClusterService::query_cluster_broker_names_by_request_with_credentials(
             self.cluster_broker_names_request(cluster_name),
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2095,7 +2125,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ClusterSendMessageRtResult> {
         ClusterService::send_message_rt_by_request_with_credentials(
             self.cluster_send_message_rt_request(amount, size, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2108,7 +2138,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ConsumerConnectionQueryResult> {
         ConnectionService::query_consumer_connection_by_request_with_credentials(
             self.consumer_connection_request(consumer_group, broker_addr)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2121,7 +2151,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ProducerConnectionQueryResult> {
         ConnectionService::query_producer_connection_by_request_with_credentials(
             self.producer_connection_request(producer_group, topic)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2133,7 +2163,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ConsumerConfigQueryResult> {
         ConsumerService::query_consumer_config_by_request_with_credentials(
             self.consumer_config_request(group_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2148,7 +2178,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ConsumerOperationResult> {
         ConsumerService::delete_subscription_group_by_request_with_credentials(
             self.delete_subscription_group_request(broker_addr, cluster_name, group_name, remove_offset)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2172,7 +2202,7 @@ impl TuiAdminFacade {
                 mode,
                 pop_share_queue_num,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2213,7 +2243,7 @@ impl TuiAdminFacade {
                 group_sys_flag,
                 consume_timeout_minute,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2254,7 +2284,7 @@ impl TuiAdminFacade {
                 group_sys_flag,
                 consume_timeout_minute,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2269,7 +2299,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ConsumerRunningInfoResult> {
         ConsumerService::query_consumer_running_info_by_request_with_credentials(
             self.consumer_running_info_request(group_name, client_id, broker_addr, jstack)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2284,7 +2314,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ConsumerProgressResult> {
         ConsumerService::query_consumer_progress_by_request_with_credentials(
             self.consumer_progress_request(consumer_group, topic_name, show_client_ip, cluster)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2311,7 +2341,7 @@ impl TuiAdminFacade {
         )?;
         ConsumerService::start_monitoring_with_event_sink_by_request_with_credentials(
             request,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
             monitoring_sink(progress),
         )
@@ -2327,7 +2357,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<()> {
         OffsetService::clone_group_offset_by_request_with_credentials(
             self.clone_group_offset_request(src_group, dest_group, topic, offline)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2341,7 +2371,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ConsumerStatusResult> {
         OffsetService::query_consumer_status_by_request_with_credentials(
             self.consumer_status_request(group, topic, origin_client_id)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2356,7 +2386,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<SkipAccumulatedMessageResult> {
         OffsetService::skip_accumulated_message_by_request_with_credentials(
             self.skip_accumulated_message_request(group, topic, cluster, force)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2370,7 +2400,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ResetOffsetByTimeResult> {
         OffsetService::reset_offset_by_time_by_request_with_credentials(
             self.reset_offset_by_time_request(group, topic, timestamp)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2386,7 +2416,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<Vec<RollbackStats>> {
         OffsetService::reset_offset_by_time_old_by_request_with_credentials(
             self.reset_offset_by_time_old_request(group, topic, timestamp, force, cluster)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2403,7 +2433,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<QueryConsumeQueueResult> {
         QueueService::query_consume_queue_by_request_with_credentials(
             self.query_consume_queue_request(topic, queue_id, index, count, broker_addr, consumer_group)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2417,7 +2447,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<CheckRocksdbCqWriteProgressResult> {
         QueueService::check_rocksdb_cq_write_progress_by_request_with_credentials(
             self.check_rocksdb_cq_write_progress_request(cluster_name, topic, check_from)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2430,7 +2460,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<HaStatusQueryResult> {
         HaService::query_ha_status_by_request_with_credentials(
             self.ha_status_request(broker_addr, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2444,7 +2474,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<SyncStateSetQueryResult> {
         HaService::query_sync_state_set_by_request_with_credentials(
             self.sync_state_set_request(controller_address, broker_name, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2457,7 +2487,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<StatsAllQueryResult> {
         StatsService::query_stats_all_by_request_with_credentials(
             self.stats_all_request(active_topic, topic),
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2469,7 +2499,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ProducerInfoQueryResult> {
         ProducerService::query_producer_info_by_request_with_credentials(
             self.producer_info_request(broker_addr)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2488,7 +2518,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<SendMessageResult> {
         ProducerService::send_message_by_request_with_credentials(
             self.send_message_request(topic, body, keys, tags, broker_name, queue_id, msg_trace_enable)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2502,7 +2532,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<SendMessageStatusResult> {
         ProducerService::send_message_status_by_request_with_credentials(
             self.send_message_status_request(broker_name, message_size, count)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2516,7 +2546,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<CheckMessageSendRtResult> {
         ProducerService::check_message_send_rt_by_request_with_credentials(
             self.check_message_send_rt_request(topic, amount, size)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2529,7 +2559,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<BrokerLiteInfoQueryResult> {
         LiteService::query_broker_lite_info_by_request_with_credentials(
             self.broker_lite_info_request(broker_addr, cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2541,7 +2571,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ParentTopicInfoQueryResult> {
         LiteService::query_parent_topic_info_by_request_with_credentials(
             self.parent_topic_info_request(parent_topic)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2554,7 +2584,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<LiteTopicInfoQueryResult> {
         LiteService::query_lite_topic_info_by_request_with_credentials(
             self.lite_topic_info_request(parent_topic, lite_topic)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2569,7 +2599,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<LiteGroupInfoQueryResult> {
         LiteService::query_lite_group_info_by_request_with_credentials(
             self.lite_group_info_request(parent_topic, group, lite_topic, top_k)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2583,7 +2613,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<LiteClientInfoQueryResult> {
         LiteService::query_lite_client_info_by_request_with_credentials(
             self.lite_client_info_request(parent_topic, group, client_id)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2598,7 +2628,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<TriggerLiteDispatchResult> {
         LiteService::trigger_lite_dispatch_by_request_with_credentials(
             self.trigger_lite_dispatch_request(parent_topic, group, client_id, broker_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2613,7 +2643,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<StaticTopicMappingPlan> {
         StaticTopicService::update_static_topic_by_request_with_credentials(
             self.update_static_topic_request(topic, broker_names, queue_num, cluster_names)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2628,7 +2658,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<StaticTopicMappingPlan> {
         StaticTopicService::remapping_static_topic_by_request_with_credentials(
             self.remapping_static_topic_request(topic, broker_names, cluster_names, force_replace)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2647,7 +2677,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<QueryMessageByIdResult> {
         MessageService::query_message_by_id_by_request_with_credentials(
             self.query_message_by_id_request(message_ids, topic, timeout_millis)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2676,7 +2706,7 @@ impl TuiAdminFacade {
                 key_type,
                 last_key,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2692,7 +2722,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<QueryMessageByOffsetResult> {
         MessageService::query_message_by_offset_by_request_with_credentials(
             self.query_message_by_offset_request(topic, broker_name, queue_id, offset, route_topic)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2721,7 +2751,7 @@ impl TuiAdminFacade {
                 start_time,
                 end_time,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2737,7 +2767,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<DirectConsumeMessageResult> {
         MessageService::direct_consume_message_by_request_with_credentials(
             self.direct_consume_message_request(topic, msg_id, consumer_group, client_id, cluster)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2752,7 +2782,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<MessageTrackResult> {
         MessageService::message_track_by_request_with_credentials(
             self.message_track_request(message_ids, topic, cluster, timeout_millis)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2768,7 +2798,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<Vec<MessageTraceView>> {
         MessageService::query_message_trace_by_id_by_request_with_credentials(
             self.query_message_trace_by_id_request(msg_id, trace_topic, begin_timestamp, end_timestamp, max_num)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2782,7 +2812,7 @@ impl TuiAdminFacade {
     pub async fn export_configs(&self, cluster_name: impl Into<String>) -> CanonicalResult<ExportConfigsResult> {
         ExportService::export_configs_by_request_with_credentials(
             self.export_configs_request(cluster_name)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2795,7 +2825,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ExportMetricsResult> {
         ExportService::export_metrics_by_request_with_credentials(
             self.export_metrics_request(cluster_name, timeout_millis)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2817,7 +2847,7 @@ impl TuiAdminFacade {
                 subscription_group_only,
                 special_topic,
             )?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2842,7 +2872,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ExportRocksDbConfigRpcResult> {
         ExportService::export_rocksdb_config_rpc_by_request_with_credentials(
             self.export_rocksdb_config_rpc_request(cluster_name, broker_addr, config_types, timeout_millis)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2857,7 +2887,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ExportPopRecordResult> {
         ExportService::export_pop_records_by_request_with_credentials(
             self.export_pop_record_request(cluster_name, broker_addr, dry_run, timeout_millis)?,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
         )
         .await
@@ -2895,13 +2925,17 @@ impl TuiAdminFacade {
         let mut events = Vec::new();
         let mut event_count = 0usize;
         let mut truncated = false;
-        let result =
-            MessageService::print_messages_by_request_with_credentials(request, None, self.client_runtime(), |event| {
+        let result = MessageService::print_messages_by_request_with_credentials(
+            request,
+            self.credentials.clone(),
+            self.client_runtime(),
+            |event| {
                 event_count += 1;
                 progress(message_pull_progress_message(event_count, &event));
                 capture_message_pull_event(&mut events, max_events, event, &mut truncated)
-            })
-            .await;
+            },
+        )
+        .await;
         message_pull_capture_from_result(events, max_events, truncated, result)
     }
 
@@ -2937,7 +2971,7 @@ impl TuiAdminFacade {
         let mut truncated = false;
         let result = MessageService::print_messages_by_queue_by_request_with_credentials(
             request,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
             |event| {
                 event_count += 1;
@@ -2981,7 +3015,7 @@ impl TuiAdminFacade {
         let mut truncated = false;
         let result = MessageService::consume_messages_by_request_with_credentials(
             request,
-            None,
+            self.credentials.clone(),
             self.client_runtime(),
             |event| {
                 event_count += 1;

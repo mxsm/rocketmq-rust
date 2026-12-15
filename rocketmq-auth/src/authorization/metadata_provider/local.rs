@@ -403,20 +403,17 @@ impl LocalAuthorizationMetadataProvider {
             if let Some(cached) = cache.get_mut(subject_key) {
                 if !cached.requires_reload(now, &self.cache_config) {
                     cached.touch(now);
-                    debug!("Cache hit for subject: {}", subject_key);
+                    debug!("Cache hit");
                     return Ok(cached.acl.clone());
                 } else {
                     cache.remove(subject_key);
-                    debug!(
-                        "Cache entry reached its refresh or expiry bound for subject: {}",
-                        subject_key
-                    );
+                    debug!("ACL cache entry reached its refresh or expiry bound");
                 }
             }
         }
 
         // Cache miss or expired, load from storage
-        debug!("Cache miss for subject: {}", subject_key);
+        debug!("Cache miss");
         let observed_generation = self.storage_generation.load(Ordering::Acquire);
         let acl = self.load_from_storage(subject_key)?;
 
@@ -466,7 +463,7 @@ impl LocalAuthorizationMetadataProvider {
             }
             CacheCommit::Remove { subject_key } => {
                 if cache.remove(&subject_key).is_some() {
-                    debug!("Invalidated cache for subject: {}", subject_key);
+                    debug!("Invalidated cache");
                 }
             }
             CacheCommit::Clear => cache.clear(),
@@ -494,7 +491,7 @@ impl LocalAuthorizationMetadataProvider {
             .map(|(k, v)| (k.clone(), v.clone()))
         {
             cache.remove(&oldest_key);
-            debug!("Evicted cache entry for subject: {}", oldest_key);
+            debug!("Evicted cache entry");
         }
     }
 
@@ -822,7 +819,7 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
         self.ensure_initialized()?;
 
         let subject_key = acl.subject_key().to_string();
-        debug!("Creating ACL for subject: {}", subject_key);
+        debug!("Creating ACL");
 
         let _write_guard = self.write_lock.lock().await;
         let mut snapshot = {
@@ -847,17 +844,11 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
         // Dropping it would leave memory older than a file that may already
         // contain it, and the next mutation would write that older snapshot
         // over the newer durable state.
-        self.commit_storage_snapshot(
-            snapshot,
-            CacheCommit::Store {
-                subject_key: subject_key.clone(),
-                acl,
-            },
-        )?;
+        self.commit_storage_snapshot(snapshot, CacheCommit::Store { subject_key, acl })?;
         match persistence.into_error() {
             Some(error) => Err(error),
             None => {
-                debug!("ACL created successfully for subject: {}", subject_key);
+                debug!("ACL created successfully");
                 Ok(())
             }
         }
@@ -867,7 +858,7 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
         self.ensure_initialized()?;
 
         let subject_key = subject.subject_key();
-        debug!("Deleting ACL for subject: {}", subject_key);
+        debug!("Deleting ACL");
 
         let _write_guard = self.write_lock.lock().await;
         let mut snapshot = {
@@ -893,7 +884,7 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
         match persistence.into_error() {
             Some(error) => Err(error),
             None => {
-                debug!("ACL deleted successfully for subject: {}", subject_key);
+                debug!("ACL deleted successfully");
                 Ok(())
             }
         }
@@ -903,7 +894,7 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
         self.ensure_initialized()?;
 
         let subject_key = acl.subject_key().to_string();
-        debug!("Updating ACL for subject: {}", subject_key);
+        debug!("Updating ACL");
 
         let _write_guard = self.write_lock.lock().await;
         let mut snapshot = {
@@ -917,17 +908,11 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
                 .into_error()
                 .expect("not-written persistence carries its error"));
         }
-        self.commit_storage_snapshot(
-            snapshot,
-            CacheCommit::Store {
-                subject_key: subject_key.clone(),
-                acl,
-            },
-        )?;
+        self.commit_storage_snapshot(snapshot, CacheCommit::Store { subject_key, acl })?;
         match persistence.into_error() {
             Some(error) => Err(error),
             None => {
-                debug!("ACL updated successfully for subject: {}", subject_key);
+                debug!("ACL updated successfully");
                 Ok(())
             }
         }
@@ -944,7 +929,7 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
         async move {
             initialized?;
 
-            debug!("Getting ACL for subject: {}", subject_key);
+            debug!("Getting ACL");
             provider.get_cached(&subject_key).await
         }
     }
@@ -956,10 +941,7 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
     ) -> AuthServiceResult<Vec<Acl>> {
         self.ensure_initialized()?;
 
-        debug!(
-            "Listing ACLs with subject_filter={:?}, resource_filter={:?}",
-            subject_filter, resource_filter
-        );
+        debug!("Listing ACLs");
 
         // Canonical storage is the source of truth. Mixing it with a separately sampled cache can
         // resurrect a value that a concurrent update or revocation already replaced.

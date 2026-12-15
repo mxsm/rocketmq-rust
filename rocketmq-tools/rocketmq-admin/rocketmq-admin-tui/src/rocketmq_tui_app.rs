@@ -159,13 +159,15 @@ impl<F: Future> Future for ContainPanic<F> {
 }
 
 impl RocketmqTuiApp {
+    #[cfg(test)]
     pub fn new(client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>) -> Self {
         Self::with_admin_facade(TuiAdminFacade::new(client_runtime))
     }
 
     pub fn with_admin_facade(admin_facade: TuiAdminFacade) -> Self {
         let (action_tx, action_rx) = mpsc::channel(ACTION_QUEUE_CAPACITY);
-        let state = AppState::new(admin_facade.namesrv_addr());
+        let mut state = AppState::new(admin_facade.namesrv_addr());
+        state.acl_configured = admin_facade.acl_configured();
         Self {
             admin_facade,
             should_quit: false,
@@ -657,6 +659,7 @@ impl RocketmqTuiApp {
         let (stop_on_drop, mut stopped) = oneshot::channel::<()>();
         let (completion_tx, completion_rx) = oneshot::channel();
         let reported_command_id = command_id.clone();
+        let acl_configured = self.admin_facade.acl_configured();
         let task = async move {
             let outcome = tokio::select! {
                 biased;
@@ -692,7 +695,13 @@ impl RocketmqTuiApp {
                 Err(error) => Action::CommandFailed {
                     execution_id,
                     command_id,
-                    error: error.to_string(),
+                    error: if acl_configured
+                        && rocketmq_admin_core::client_adapter::services::error_view::is_permission_denied(&error)
+                    {
+                        "Permission denied".into()
+                    } else {
+                        error.to_string()
+                    },
                 },
             }));
         };
@@ -804,6 +813,31 @@ mod tests {
     use super::*;
     use crate::admin_facade::test_client_runtime;
     use crate::admin_facade::TuiAdminFacade;
+
+    #[test]
+    fn acl_indicator_only_shows_presence_on_wide_and_narrow_screens() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        use rocketmq_admin_core::core::security::AdminCredentials;
+
+        for width in [64, 80, 160] {
+            for configured in [false, true] {
+                let credentials = configured.then(|| {
+                    AdminCredentials::try_new("canary-access", "canary-secret", Some("canary-token".into())).unwrap()
+                });
+                let facade = TuiAdminFacade::new(test_client_runtime()).with_credentials(credentials);
+                let mut app = RocketmqTuiApp::with_admin_facade(facade);
+                let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+                terminal
+                    .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
+                    .unwrap();
+                let screen = crate::test_support::screen(terminal.backend().buffer());
+                assert_eq!(screen.contains("ACL configured"), configured);
+                assert!(!screen.contains("canary-"));
+                assert!(!format!("{:?}", app.state).contains("canary-"));
+            }
+        }
+    }
 
     #[test]
     fn app_can_be_constructed_with_admin_facade() {

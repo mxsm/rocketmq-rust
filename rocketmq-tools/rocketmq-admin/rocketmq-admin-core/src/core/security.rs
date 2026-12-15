@@ -31,6 +31,48 @@ pub struct AdminCredentials {
 }
 
 impl AdminCredentials {
+    /// Reads the optional ACL key pair and security token for an explicitly
+    /// environment-backed admin session. Named contexts must use their own references.
+    ///
+    /// # Errors
+    /// Returns a validation error for non-Unicode values or an incomplete pair.
+    /// Blank values are treated as absent, including a blank token.
+    pub fn from_environment() -> AdminResult<Option<Self>> {
+        Self::from_lookup(std::env::var)
+    }
+
+    fn from_lookup(lookup: impl Fn(&'static str) -> Result<String, std::env::VarError>) -> AdminResult<Option<Self>> {
+        use crate::core::AdminError;
+        use std::env::VarError;
+
+        let read = |name| match lookup(name) {
+            Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+            Ok(_) | Err(VarError::NotPresent) => Ok(None),
+            Err(VarError::NotUnicode(_)) => Err(AdminError::invalid_argument(name, "must contain valid Unicode")),
+        };
+        match (
+            read("ROCKETMQ_ACL_ACCESS_KEY")?,
+            read("ROCKETMQ_ACL_SECRET_KEY")?,
+            read("ROCKETMQ_ACL_SECURITY_TOKEN")?,
+        ) {
+            (None, None, None) => Ok(None),
+            (Some(access), Some(secret), token) => Self::try_new(access, secret, token).map(Some),
+            _ => Err(AdminError::invalid_argument(
+                "acl",
+                "ACL access and secret keys must be supplied together",
+            )),
+        }
+    }
+
+    /// Identifies the signed-in account in a user or ACL listing without
+    /// exposing the access key to presentation code.
+    pub fn is_current_principal(&self, principal: &str) -> bool {
+        principal == self.access_key
+            || principal
+                .split_once(':')
+                .is_some_and(|(kind, name)| kind.eq_ignore_ascii_case("user") && name == self.access_key)
+    }
+
     pub fn try_new(
         access_key: impl Into<String>,
         secret_key: impl Into<String>,
@@ -155,6 +197,38 @@ pub trait AclUserQueryAdmin: Send {
 #[cfg(test)]
 mod tests {
     use super::AdminCredentials;
+
+    #[test]
+    fn acl_environment_validates_each_combination_without_echoing_invalid_values() {
+        use std::env::VarError;
+        for mask in 0_u8..8 {
+            let result = AdminCredentials::from_lookup(|key| {
+                let bit = match key {
+                    "ROCKETMQ_ACL_ACCESS_KEY" => 1,
+                    "ROCKETMQ_ACL_SECRET_KEY" => 2,
+                    "ROCKETMQ_ACL_SECURITY_TOKEN" => 4,
+                    _ => panic!("unexpected variable"),
+                };
+                (bit & mask != 0)
+                    .then(|| " canary ".to_string())
+                    .ok_or(VarError::NotPresent)
+            });
+            assert!(!format!("{result:?}").contains("canary"));
+            match mask {
+                0 => assert_eq!(result.unwrap(), None),
+                3 | 7 => {
+                    let credentials = result.unwrap().unwrap();
+                    assert_eq!(credentials.access_key(), "canary");
+                    assert_eq!(credentials.secret_key(), "canary");
+                    assert_eq!(credentials.security_token(), (mask == 7).then_some("canary"));
+                }
+                _ => assert!(result.is_err()),
+            }
+        }
+        assert!(AdminCredentials::from_lookup(|_| Ok("  ".into())).unwrap().is_none());
+        let err = AdminCredentials::from_lookup(|_| Err(VarError::NotUnicode("invalid-canary".into()))).unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("invalid-canary"));
+    }
 
     #[test]
     fn admin_credentials_validate_trim_and_redact_secret_values() {
