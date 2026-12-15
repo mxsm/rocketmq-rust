@@ -185,7 +185,7 @@ impl AuthorizationMetadataManager {
     ///
     /// This method:
     /// 1. Validates the ACL structure
-    /// 2. Initializes default policy types
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. Verifies the subject exists (if authentication provider is available)
     /// 4. Checks if ACL already exists
     /// 5. Creates or updates the ACL
@@ -248,7 +248,7 @@ impl AuthorizationMetadataManager {
     ///
     /// This method:
     /// 1. Validates the ACL structure
-    /// 2. Initializes default policy types
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. Verifies the subject exists
     /// 4. Creates the ACL if it doesn't exist, or merges with existing ACL
     ///
