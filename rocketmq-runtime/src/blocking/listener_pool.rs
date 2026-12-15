@@ -164,7 +164,7 @@ impl State {
     /// Whether the call just queued needs a thread woken or started for it.
     ///
     /// The lingering thread takes a call that is alone in the queue. Long calls may block, so each
-    /// of the others gets a thread. Short calls are covered by [`Self::short_calls_need_thread`].
+    /// of the others gets a thread. Short calls follow [`Self::short_calls_need_thread`].
     fn call_needs_thread(&self, short_calls: bool) -> bool {
         if self.lingering && self.queue.len() == 1 {
             return false;
