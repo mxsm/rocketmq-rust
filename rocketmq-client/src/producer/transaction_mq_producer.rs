@@ -49,7 +49,10 @@ pub struct TransactionProducerConfig {
 
     /// Minimum size of transaction check thread pool (corresponds to Java checkThreadPoolMinSize)
     ///
-    /// This controls concurrency admitted to the injected client runtime's blocking lane.
+    /// Kept for Java-compatible startup validation only. Default: 1. When the producer starts,
+    /// the value must be greater than 0 and no greater than `check_thread_pool_max_size`,
+    /// otherwise startup fails. It does not size the check workers: the number of concurrent
+    /// transaction check permits comes from `check_thread_pool_max_size`.
     pub check_thread_pool_min_size: u32,
 
     /// Maximum size of transaction check thread pool (corresponds to Java checkThreadPoolMaxSize)
