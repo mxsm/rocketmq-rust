@@ -283,3 +283,93 @@ async fn a_quiet_pool_stops_lingering() {
     }
     assert!(!pool.shared.state.lock().should_linger());
 }
+
+fn state_with_queue(queued: usize) -> State {
+    let mut state = State::new();
+    for _ in 0..queued {
+        state.queue.push_back(QueuedJob {
+            queued_at: Instant::now(),
+            run_before: later(),
+            job: Box::new(|_, _| {}),
+        });
+    }
+    state.threads = 4;
+    state.waiting = 3;
+    state
+}
+
+#[test]
+fn short_calls_wake_one_thread_at_a_time() {
+    let mut state = state_with_queue(3);
+    assert!(state.call_needs_thread(true), "the first short call wakes a thread");
+    assert!(state.call_needs_thread(false));
+
+    state.notified = 1;
+    assert!(
+        !state.call_needs_thread(true),
+        "a thread already on its way takes further short calls"
+    );
+    assert!(state.call_needs_thread(false), "each long call gets its own thread");
+
+    let mut alone = state_with_queue(1);
+    alone.lingering = true;
+    assert!(!alone.call_needs_thread(true), "the lingering thread takes a lone call");
+    assert!(!alone.call_needs_thread(false));
+}
+
+#[test]
+fn a_thread_that_takes_a_short_call_hands_on_the_rest_of_the_queue() {
+    let mut state = state_with_queue(2);
+    assert!(state.hands_on_queue(true));
+    assert!(!state.hands_on_queue(false), "long calls already got a thread each");
+
+    state.notified = 1;
+    assert!(!state.hands_on_queue(true), "a woken thread is already on its way");
+    state.notified = 0;
+    state.lingering = true;
+    assert!(!state.hands_on_queue(true), "the lingering thread takes the next call");
+    assert!(!state_with_queue(0).hands_on_queue(true), "nothing is left to hand on");
+}
+
+/// Runs enough quick calls for the pool to treat its calls as short.
+async fn make_calls_short(pool: &ListenerPool) {
+    for value in 0..64 {
+        let result = submit(pool, later(), move || value).unwrap();
+        assert_eq!(result.await.unwrap().unwrap(), value);
+    }
+    assert!(pool.shared.short_calls(), "quick calls count as short");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn short_calls_queued_behind_a_blocking_one_still_run() {
+    let pool = pool(4, 64, Duration::from_secs(5));
+    make_calls_short(&pool).await;
+
+    // Queued back to back, so the thread that takes the blocking call finds the others waiting.
+    let (call, started, release) = gate();
+    let blocked = submit(&pool, later(), call).unwrap();
+    let results = (0..8)
+        .map(|value| submit(&pool, later(), move || value).unwrap())
+        .collect::<Vec<_>>();
+    started.recv_timeout(WAIT).expect("the blocking call starts");
+    for (value, result) in results.into_iter().enumerate() {
+        let outcome = tokio::time::timeout(WAIT, result)
+            .await
+            .expect("calls queued behind a blocking one run on other threads");
+        assert_eq!(outcome.unwrap().unwrap(), value);
+    }
+    release.send(()).unwrap();
+    assert_eq!(blocked.await.unwrap().unwrap(), 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_call_makes_the_pool_wake_a_thread_per_call_again() {
+    let pool = pool(2, 8, Duration::from_secs(5));
+    make_calls_short(&pool).await;
+    submit(&pool, later(), || std::thread::sleep(Duration::from_millis(2)))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!pool.shared.short_calls());
+}
