@@ -258,8 +258,9 @@ impl DefaultMQProducerBuilder {
         self
     }
 
-    /// Set the maximum timeout per request (milliseconds).
-    /// None means no limit
+    /// Caps the timeout in milliseconds for each send attempt that has a retry remaining.
+    /// The final or only attempt can use the remaining overall send budget.
+    /// Omit this call to use the overall deadline for every attempt.
     #[inline]
     pub fn send_msg_max_timeout_per_request(mut self, timeout: u32) -> Self {
         self.send_msg_max_timeout_per_request = Some(timeout);
