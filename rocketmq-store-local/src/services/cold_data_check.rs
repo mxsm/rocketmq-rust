@@ -97,10 +97,8 @@ impl ColdDataCheckService {
         true
     }
 
-    /// Check if the message at the given queue offset is in cold data area
-    ///
-    /// Cold data is data that has not been accessed for a long time and may be
-    /// stored on slower storage or has been paged out from memory.
+    /// Looks up the last retained page-cache observation for this consumer
+    /// group, topic, queue ID and queue offset.
     ///
     /// # Arguments
     /// * `consumer_group` - The consumer group name
@@ -109,7 +107,9 @@ impl ColdDataCheckService {
     /// * `queue_offset` - The queue offset to check
     ///
     /// # Returns
-    /// `true` if the message is in cold data area, `false` otherwise
+    ///
+    /// With the default probe, returns `true` for a recorded cache miss.
+    /// A recorded hit or a missing observation returns `false`.
     pub fn is_msg_in_cold_area(
         &self,
         consumer_group: &CheetahString,
