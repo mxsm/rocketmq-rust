@@ -154,7 +154,7 @@ pub struct ConsumerManager {
     consumer_ids_change_listener_list: Arc<RwLock<Vec<ConsumerListener>>>,
     /// Optional broker statistics manager (set once during initialization)
     broker_stats_manager: Option<Weak<BrokerStatsManager>>,
-    /// Broker configuration (used for enable_fast_channel_event_process flag)
+    /// Optional broker configuration supplied at construction.
     broker_config: Option<Arc<BrokerConfig>>,
     /// Timeout for considering a consumer session expired (in milliseconds).
     channel_expired_timeout: u64,
