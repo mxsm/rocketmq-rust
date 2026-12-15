@@ -22,6 +22,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::net::IpAddr;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -34,6 +35,7 @@ use rocketmq_broker::command::ConfigFileFormat;
 use rocketmq_broker::config::broker_config::BrokerConfig;
 use rocketmq_broker::config::java_properties::JavaBrokerProperties;
 use rocketmq_broker::config::raw::RawBrokerConfig;
+use rocketmq_broker::config::sections::ResourceConfig;
 use rocketmq_broker::config::validated::ValidatedBrokerConfig;
 use rocketmq_broker::Builder;
 use rocketmq_error::fields;
@@ -167,14 +169,17 @@ fn try_main() -> Result<()> {
     if print_release_version_if_requested("rocketmq-broker-rust") {
         return Ok(());
     }
-    let owner = RuntimeOwner::plan(broker_runtime_config())
-        .expect("broker runtime profile is internally valid")
+    // The configuration also sets runtime options, so it is read and
+    // validated before the runtime exists. Every step here is synchronous.
+    let startup = load_broker_startup()?;
+    let owner = RuntimeOwner::plan(broker_runtime_config(startup.config.sections().resources()))
+        .context("invalid broker runtime configuration")?
         .build()
         .context("failed to build broker runtime")?;
     let service_context = owner.root_context().component("rocketmq-broker-runtime");
     let lifecycle = ServiceLifecycle::from_env("rocketmq-broker").context("invalid broker lifecycle configuration")?;
 
-    let run_result = owner.block_on(run(service_context, lifecycle.clone()));
+    let run_result = owner.block_on(run(service_context, lifecycle.clone(), startup));
     if run_result.is_err() {
         lifecycle.mark_failed();
     }
@@ -208,11 +213,14 @@ fn try_main() -> Result<()> {
     }
 }
 
-fn broker_runtime_config() -> RuntimeConfig {
-    RuntimeConfig::broker_default()
+/// Command-line arguments and the validated configuration, read before the
+/// Broker runtime is built.
+struct BrokerStartup {
+    args: Args,
+    config: ValidatedBrokerConfig,
 }
 
-async fn run(service_context: ChildServiceContext, lifecycle: ServiceLifecycle) -> Result<()> {
+fn load_broker_startup() -> Result<BrokerStartup> {
     initialize_remoting_defaults(CURRENT_VERSION as i32)
         .context("failed to initialize the immutable broker remoting defaults")?;
 
@@ -226,7 +234,24 @@ async fn run(service_context: ChildServiceContext, lifecycle: ServiceLifecycle) 
     // Override config with command line arguments
     apply_command_line_args(&mut raw_config, &args);
 
-    let validated_config = ValidatedBrokerConfig::try_from(raw_config).context("invalid broker configuration")?;
+    let config = ValidatedBrokerConfig::try_from(raw_config).context("invalid broker configuration")?;
+    Ok(BrokerStartup { args, config })
+}
+
+/// Builds the Broker runtime profile. An unset event interval leaves Tokio's
+/// default in place.
+fn broker_runtime_config(resources: &ResourceConfig) -> RuntimeConfig {
+    RuntimeConfig {
+        event_interval: resources.runtime_event_interval().map(NonZeroU32::get),
+        ..RuntimeConfig::broker_default()
+    }
+}
+
+async fn run(service_context: ChildServiceContext, lifecycle: ServiceLifecycle, startup: BrokerStartup) -> Result<()> {
+    let BrokerStartup {
+        args,
+        config: validated_config,
+    } = startup;
     let broker_config = validated_config.broker();
     let message_store_config = validated_config.store();
     let logging_overrides = validated_config.logging();
@@ -714,6 +739,10 @@ fn print_startup_info(broker_config: &BrokerConfig, message_store_config: &Messa
 
     info!("Broker listening on: {}", broker_config.get_broker_addr());
 
+    if let Some(event_interval) = broker_config.runtime_event_interval {
+        info!("Broker runtime event interval: {}", event_interval);
+    }
+
     #[cfg(feature = "tieredstore")]
     print_tieredstore_startup_info(message_store_config);
 }
@@ -1027,5 +1056,58 @@ storePathCommitLog = "{}"
         };
 
         assert!(parse_config_file(&args).is_err());
+    }
+
+    fn config_file_args(config_file: PathBuf) -> Args {
+        Args {
+            config_file: Some(config_file),
+            config_format: None,
+            conversion_report: None,
+            print_config_item: false,
+            print_important_config: false,
+            namesrv_addr: None,
+            log_filter: None,
+        }
+    }
+
+    #[test]
+    fn broker_runtime_keeps_tokio_default_event_interval_when_unset() {
+        let validated = ValidatedBrokerConfig::default();
+
+        let runtime_config = broker_runtime_config(validated.sections().resources());
+
+        assert_eq!(runtime_config.event_interval, None);
+        assert_eq!(runtime_config.thread_name, RuntimeConfig::broker_default().thread_name);
+    }
+
+    #[test]
+    fn runtime_event_interval_reaches_the_broker_runtime_from_toml_and_properties() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let toml_file = temp_dir.path().join("broker.toml");
+        std::fs::write(&toml_file, "[broker]\nruntimeEventInterval = 255\n").expect("write broker TOML");
+        let properties_file = temp_dir.path().join("broker.properties");
+        std::fs::write(&properties_file, "runtimeEventInterval=511\n").expect("write Java properties");
+
+        for (config_file, expected) in [(toml_file, 255), (properties_file, 511)] {
+            let raw = parse_config_file(&config_file_args(config_file)).expect("parse broker configuration");
+            let validated = ValidatedBrokerConfig::try_from(raw).expect("a positive event interval is valid");
+
+            let runtime_config = broker_runtime_config(validated.sections().resources());
+
+            assert_eq!(runtime_config.event_interval, Some(expected));
+            RuntimeOwner::plan(runtime_config).expect("the Broker runtime profile stays valid");
+        }
+    }
+
+    #[test]
+    fn zero_runtime_event_interval_fails_broker_configuration() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let toml_file = temp_dir.path().join("broker.toml");
+        std::fs::write(&toml_file, "[broker]\nruntimeEventInterval = 0\n").expect("write broker TOML");
+
+        let raw = parse_config_file(&config_file_args(toml_file)).expect("zero still parses as u32");
+        let error = ValidatedBrokerConfig::try_from(raw).expect_err("zero must fail validation");
+
+        assert!(error.to_string().contains("broker.runtimeEventInterval"));
     }
 }

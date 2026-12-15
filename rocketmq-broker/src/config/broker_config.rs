@@ -908,6 +908,15 @@ pub struct BrokerConfig {
     #[serde(default = "defaults::send_heartbeat_timeout_millis")]
     pub send_heartbeat_timeout_millis: u64,
 
+    /// Number of tasks a Broker runtime worker runs between checks for network
+    /// and timer events (Tokio's `event_interval`).
+    ///
+    /// Unset keeps Tokio's default of 61. A set value must be greater than
+    /// zero. The Broker reads it once when it builds its runtime, so a change
+    /// needs a restart.
+    #[serde(default)]
+    pub runtime_event_interval: Option<u32>,
+
     #[serde(default = "defaults::broker_fast_failure_enable")]
     pub broker_fast_failure_enable: bool,
 
@@ -1484,6 +1493,7 @@ impl Default for BrokerConfig {
             force_register: true,
             register_name_server_period: 1000 * 30,
             send_heartbeat_timeout_millis: 1000,
+            runtime_event_interval: None,
             broker_fast_failure_enable: defaults::broker_fast_failure_enable(),
             broker_fast_failure_pending_max_count: defaults::broker_fast_failure_pending_max_count(),
             broker_fast_failure_pending_max_bytes: defaults::broker_fast_failure_pending_max_bytes(),
@@ -1856,6 +1866,13 @@ impl BrokerConfig {
         properties.insert(
             "sendHeartbeatTimeoutMillis".into(),
             self.send_heartbeat_timeout_millis.to_string().into(),
+        );
+        properties.insert(
+            "runtimeEventInterval".into(),
+            self.runtime_event_interval
+                .map(|ticks| ticks.to_string())
+                .unwrap_or_default()
+                .into(),
         );
         properties.insert(
             "brokerFastFailureEnable".into(),
@@ -2668,6 +2685,30 @@ mod tests {
         assert_eq!(config.acl_file_watch_interval_millis, 250);
         assert_eq!(config.signature_algorithm.as_str(), "HmacSHA256");
         assert_eq!(config.request_timestamp_expired_millis, 300_000);
+    }
+
+    #[test]
+    fn runtime_event_interval_is_unset_by_default_and_listed_for_restart() {
+        let default = BrokerConfig::default();
+        assert_eq!(default.runtime_event_interval, None);
+        assert_eq!(
+            default
+                .get_properties()
+                .get("runtimeEventInterval")
+                .map(CheetahString::as_str),
+            Some("")
+        );
+
+        let config: BrokerConfig =
+            serde_json::from_str(r#"{"runtimeEventInterval": 255}"#).expect("camelCase runtime event interval");
+        assert_eq!(config.runtime_event_interval, Some(255));
+        assert_eq!(
+            config
+                .get_properties()
+                .get("runtimeEventInterval")
+                .map(CheetahString::as_str),
+            Some("255")
+        );
     }
 
     #[test]

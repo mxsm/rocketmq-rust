@@ -82,10 +82,19 @@ deleteWhen = "04"
 | `broker.splitRegistrationSize` | i32 / `800` | 每个分片注册请求的 Topic 数；小于等于 0 时每个请求一个 Topic，与 Java 相同。 |
 | `broker.brokerFastFailurePendingMaxCount` | usize / `4096` | 待处理请求数量上限，必须为正数。 |
 | `broker.brokerFastFailurePendingMaxBytes` | usize / `67108864` bytes | 待处理请求字节数上限，必须为正数；与单条消息大小限制不同。 |
+| `broker.runtimeEventInterval` | optional u32 / 未设置（Tokio 默认 `61`） | Broker 运行时的工作线程每执行多少个任务检查一次网络与定时器事件。设置时必须为正数。见[运行时事件间隔](#运行时事件间隔)。 |
 | `broker.enableControllerMode` | bool / `false` | 启用基于 Controller 的写入权限管理；要求 `broker.controllerAddr` 有效且非空。 |
 | `broker.controllerAddr` | string / 空 | Controller 端点，应使用部署中的 remoting 地址，而不是 Raft 地址。 |
 
 兼容字段不代表性能能力。例如，`asyncSendEnable` 为兼容 Java 配置而保留，`sendRequestExecutorDetachedEnable` 会被忽略并产生启动警告。不能将 Java 线程池参数复制到文件中，再据此推算 Rust 的执行容量。
+
+### 运行时事件间隔
+
+`broker.runtimeEventInterval` 设置 Broker 多线程运行时的 Tokio `event_interval`，即工作线程每执行多少个任务再检查一次网络与定时器事件。每次检查是一次系统调用。值越大，在大量短任务就绪时检查越少，但新到的事件可能要排在更多任务之后。未设置时保持 Tokio 的默认值 61，因此不配置此项的 Broker 行为不变。Java properties 文件中写作 `runtimeEventInterval=255`。
+
+Broker 只在构建运行时时读取一次此值。修改后需要重启；在线更新会返回需要重启。
+
+在本机 Docker 测量中（单 Broker 4 核，存储在 tmpfs，`ASYNC_FLUSH`，1 KiB 消息，每个值 3 轮），127、255、511 使 4 连接 × 64 的异步发送吞吐分别提高 5.0%、9.2%、11.5%，p99 延迟分别降低 19%、28%、30%。同步发送和单连接异步发送没有变化。在云主机上比较这几个值之前，默认值保持 61。
 
 ## 存储、磁盘与复制
 
