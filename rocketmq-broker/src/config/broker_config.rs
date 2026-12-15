@@ -1284,11 +1284,8 @@ pub struct BrokerConfig {
     #[serde(default = "defaults::broker_election_priority")]
     pub broker_election_priority: i32,
 
-    /// Enable fast channel event processing by maintaining channel-to-group mapping
-    ///
-    /// When enabled, channel close events use O(1) lookup instead of O(n) traversal
-    /// of all consumer groups, providing 50-100x performance improvement in high
-    /// connection scenarios (1000+ consumer groups).
+    /// Consumer session cleanup uses the session-to-groups index
+    /// regardless of this setting.
     #[serde(default)]
     pub enable_fast_channel_event_process: bool,
 
