@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(model):** Correct the message ID prefix comment: the last component is the Java string hash of `MessageClientIDSetter`, not a class-loader hash, and describe the timestamp fallback for the IP ([#14629](https://github.com/mxsm/rocketmq-rust/issues/14629)).
 - **docs(protocol):** Document extension field errors and buffer rollback in `RocketMQSerializable::try_rocketmq_protocol_encode` ([#14566](https://github.com/mxsm/rocketmq-rust/issues/14566)).
 - **docs(observability):** Clarify that standard OTLP protocol validation runs only when the endpoint is present and nonblank ([#14547](https://github.com/mxsm/rocketmq-rust/issues/14547)).
 - **docs(runtime):** Clarify which `time_utils` helpers use local time and how the next minute boundary is calculated ([#14565](https://github.com/mxsm/rocketmq-rust/issues/14565)).
