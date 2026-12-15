@@ -44,7 +44,10 @@ static TIME_WINDOW: LazyLock<TimeWindow> = LazyLock::new(|| {
         next_start_time: AtomicI64::new(next_start_time),
     }
 });
-/// Hex prefix shared by every id of this process: IP, process id and class-loader hash.
+/// Hexadecimal prefix shared by the process's generated message IDs.
+/// It contains the local IP bytes, the low 16 bits of the process ID, and the Java string hash of
+/// `"MessageClientIDSetter"`. If the local IP is unavailable, its component
+/// uses the low four bytes of the current Unix timestamp in milliseconds.
 static FIX_STRING: LazyLock<String> = LazyLock::new(|| {
     let ip = get_ip().unwrap_or_else(create_fake_ip);
     let pid = std::process::id() as i16;
