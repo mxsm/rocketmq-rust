@@ -189,10 +189,11 @@ impl AbstractAuthorizationStrategy {
     /// Core authorization evaluation logic shared by all strategies.
     ///
     /// This method encapsulates the common authorization flow:
-    /// 1. Check if context is null
-    /// 2. Check if authorization is enabled
-    /// 3. Check whitelist
-    /// 4. Fails closed when no concrete authorization provider is attached
+    /// 1. Enter the operation through the admission check, if configured.
+    /// 2. Allow the request if authorization is disabled.
+    /// 3. Allow the request if its RPC code is on the whitelist.
+    /// 4. Ask the configured provider for a decision. Fails closed when no
+    ///    concrete authorization provider is attached.
     ///
     /// # Arguments
     ///
@@ -205,9 +206,9 @@ impl AbstractAuthorizationStrategy {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    /// - The authorization provider rejects the request
-    /// - An internal error occurs during evaluation
+    /// Returns an error if admission fails, a required provider is missing,
+    /// or provider evaluation fails. A policy denial is a successful
+    /// decision returned as `Ok(AuthorizationDecision::Deny(_))`.
     ///
     /// # Examples
     ///
