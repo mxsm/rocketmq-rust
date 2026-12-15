@@ -188,12 +188,15 @@ impl ProcessTelemetryConfig {
 
     /// Parses process telemetry inputs over an existing observability base.
     ///
-    /// Missing metrics values preserve the corresponding base configuration.
+    /// Missing metrics inputs inherit their initial values from the base configuration.
+    /// Explicitly setting `metrics_enabled` to `"false"` sets the final exporter to
+    /// `MetricsExporter::Disable`, even when the exporter was inherited.
     ///
     /// # Errors
     ///
-    /// Returns [`ProcessTelemetryConfigError`] when an explicitly supplied
-    /// value is non-Unicode or otherwise invalid.
+    /// Returns [`ProcessTelemetryConfigError`] for non-Unicode input, an invalid release
+    /// identity or metrics setting, an inconsistent enabled/exporter pair, or an invalid
+    /// Prometheus address or path. Validation includes inherited values.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors the seven explicit process-root inputs"
