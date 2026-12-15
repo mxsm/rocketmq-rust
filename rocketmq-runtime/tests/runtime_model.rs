@@ -63,51 +63,140 @@ impl Drop for DropCounter {
     }
 }
 
-#[test]
-fn owned_runtime_entrypoints_use_runtime_owner() {
+fn entrypoint_source(entrypoint: &str) -> String {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("runtime crate should be inside the workspace");
+    fs::read_to_string(workspace_root.join(entrypoint))
+        .unwrap_or_else(|error| panic!("failed to read {entrypoint}: {error}"))
+}
+
+// Follow only the receiver chain. A plan in an argument or a separate statement
+// does not make an unrelated builder the runtime owner.
+fn builds_runtime_owner(mut expr: &syn::Expr) -> bool {
+    let mut saw_build = false;
+    loop {
+        match expr {
+            syn::Expr::Try(attempt) => expr = &attempt.expr,
+            syn::Expr::Paren(paren) => expr = &paren.expr,
+            syn::Expr::MethodCall(method) => {
+                saw_build |= method.method == "build" && method.args.is_empty();
+                expr = &method.receiver;
+            }
+            syn::Expr::Call(call) if saw_build => {
+                let syn::Expr::Path(callee) = call.func.as_ref() else {
+                    return false;
+                };
+                let mut path = callee.path.segments.iter().rev();
+                return path.next().is_some_and(|segment| segment.ident == "plan")
+                    && path.next().is_some_and(|segment| segment.ident == "RuntimeOwner");
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn is_test_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg") && attr.parse_args::<syn::Path>().is_ok_and(|path| path.is_ident("test"))
+    })
+}
+
+fn entrypoint_builds_runtime(source: &str, function: &str) -> bool {
+    let file = syn::parse_file(source).expect("entrypoint must parse as Rust");
+    file.items.iter().any(|item| {
+        let syn::Item::Fn(item) = item else {
+            return false;
+        };
+        item.sig.ident == function
+            && !is_test_only(&item.attrs)
+            && item.block.stmts.iter().any(|stmt| {
+                let syn::Stmt::Local(local) = stmt else {
+                    return false;
+                };
+                !is_test_only(&local.attrs) && local.init.as_ref().is_some_and(|init| builds_runtime_owner(&init.expr))
+            })
+    })
+}
+
+fn read_owned_entrypoint(entrypoint: &str, function: &str) -> String {
+    let source = entrypoint_source(entrypoint);
+    assert!(
+        entrypoint_builds_runtime(&source, function),
+        "{entrypoint} must build a RuntimeOwner in {function}"
+    );
+    source
+}
+
+#[test]
+fn ownership_check_accepts_computed_configuration() {
+    let source = r#"
+        fn try_main() {
+            let runtime = rocketmq_runtime::RuntimeOwner::plan(
+                broker_runtime_config(startup.config.sections().resources()),
+            ).context("invalid configuration")?.build()?;
+        }
+    "#;
+    assert!(entrypoint_builds_runtime(source, "try_main"));
+}
+
+#[test]
+fn ownership_check_requires_a_build_in_the_entrypoint() {
+    let source = r#"
+        fn try_main() {
+            // let owner = RuntimeOwner::plan(config)?.build()?;
+            #[cfg(test)]
+            let test_owner = RuntimeOwner::plan(config)?.build()?;
+            let plan = RuntimeOwner::plan(config)?;
+            let other = Builder::new(RuntimeOwner::plan(config)?).build()?;
+        }
+        #[cfg(test)]
+        mod tests {
+            fn try_main() {
+                let owner = RuntimeOwner::plan(config)?.build()?;
+            }
+        }
+    "#;
+    assert!(!entrypoint_builds_runtime(source, "try_main"));
+}
+
+#[test]
+fn owned_runtime_entrypoints_use_runtime_owner() {
     let runtime_owner_entrypoints = [
         (
             "rocketmq-broker/src/bin/broker_bootstrap_server.rs",
-            "RuntimeOwner::plan(broker_runtime_config())",
+            "try_main",
             "broker runtime shutdown report is unhealthy",
         ),
         (
             "rocketmq-namesrv/src/bin/namesrv_bootstrap_server.rs",
-            "RuntimeOwner::plan(runtime_config)",
+            "try_main",
             "namesrv runtime shutdown report is unhealthy",
         ),
         (
             "rocketmq-proxy/src/bin/rocketmq_proxy_rust.rs",
-            "RuntimeOwner::plan(proxy_runtime_config())",
+            "try_main",
             "proxy runtime shutdown report is unhealthy",
         ),
         (
             "rocketmq-controller/src/bin/controller_bootstrap.rs",
-            "RuntimeOwner::plan(controller_runtime_config())",
+            "try_main",
             "controller runtime shutdown report is unhealthy",
         ),
         (
             "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/main.rs",
-            "RuntimeOwner::plan(admin_tui_runtime_config())",
+            "main",
             "rocketmq-admin-tui runtime shutdown report is unhealthy",
         ),
         (
             "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/rocketmq_cli/process.rs",
-            "RuntimeOwner::plan(config)",
+            "with_owner",
             "rocketmq-admin-cli runtime shutdown report is unhealthy",
         ),
     ];
 
-    for (entrypoint, runtime_owner_call, shutdown_warning) in runtime_owner_entrypoints {
-        let source = fs::read_to_string(workspace_root.join(entrypoint))
-            .unwrap_or_else(|error| panic!("failed to read {entrypoint}: {error}"));
-        assert!(
-            source.contains(runtime_owner_call),
-            "{entrypoint} must use RuntimeOwner as the owned runtime boundary"
-        );
+    for (entrypoint, function, shutdown_warning) in runtime_owner_entrypoints {
+        let source = read_owned_entrypoint(entrypoint, function);
         assert!(
             source.contains(shutdown_warning),
             "{entrypoint} must keep the runtime shutdown health warning"
@@ -116,8 +205,7 @@ fn owned_runtime_entrypoints_use_runtime_owner() {
 
     // The CLI dispatches synchronous commands before creating a runtime.
     let admin_cli = "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/main.rs";
-    let source = fs::read_to_string(workspace_root.join(admin_cli))
-        .unwrap_or_else(|error| panic!("failed to read {admin_cli}: {error}"));
+    let source = entrypoint_source(admin_cli);
     assert!(
         source.contains("cli.run(admin_cli_runtime_config())"),
         "{admin_cli} must pass its runtime configuration to the CLI dispatcher"
@@ -126,17 +214,9 @@ fn owned_runtime_entrypoints_use_runtime_owner() {
 
 #[test]
 fn broker_entrypoint_uses_runtime_owner_and_service_context() {
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("runtime crate should be inside the workspace");
     let entrypoint = "rocketmq-broker/src/bin/broker_bootstrap_server.rs";
-    let source = fs::read_to_string(workspace_root.join(entrypoint))
-        .unwrap_or_else(|error| panic!("failed to read {entrypoint}: {error}"));
+    let source = read_owned_entrypoint(entrypoint, "try_main");
 
-    assert!(
-        source.contains("RuntimeOwner::plan(broker_runtime_config())"),
-        "{entrypoint} must use RuntimeOwner as the owned runtime boundary"
-    );
     assert!(
         !source.contains("ENTRYPOINT_MAX_BLOCKING_THREADS"),
         "{entrypoint} must derive the blocking-thread budget from RuntimeConfig"
@@ -153,17 +233,9 @@ fn broker_entrypoint_uses_runtime_owner_and_service_context() {
 
 #[test]
 fn namesrv_entrypoint_uses_runtime_owner_and_service_context() {
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("runtime crate should be inside the workspace");
     let entrypoint = "rocketmq-namesrv/src/bin/namesrv_bootstrap_server.rs";
-    let source = fs::read_to_string(workspace_root.join(entrypoint))
-        .unwrap_or_else(|error| panic!("failed to read {entrypoint}: {error}"));
+    let source = read_owned_entrypoint(entrypoint, "try_main");
 
-    assert!(
-        source.contains("RuntimeOwner::plan(runtime_config)"),
-        "{entrypoint} must use RuntimeOwner as the owned runtime boundary"
-    );
     assert!(
         !source.contains("ENTRYPOINT_MAX_BLOCKING_THREADS"),
         "{entrypoint} must derive the blocking-thread budget from RuntimeConfig"

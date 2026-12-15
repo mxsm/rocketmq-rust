@@ -52,6 +52,7 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
 loom = "0.7.2"
+syn = { version = "3.0", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 trybuild = "1.0.116"
