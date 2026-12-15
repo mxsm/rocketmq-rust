@@ -137,6 +137,8 @@ struct State {
     waiting: usize,
     // Notified waiters that have not taken the lock again; `waiting - notified` can still be woken.
     notified: usize,
+    // Threads running a call they took from the queue.
+    executing: usize,
     // Whether a thread looks for work without the lock. It takes a call before it sleeps, if there
     // is one.
     lingering: bool,
@@ -152,6 +154,7 @@ impl State {
             threads: 0,
             waiting: 0,
             notified: 0,
+            executing: 0,
             lingering: false,
             linger_misses: 0,
             closed: false,
@@ -161,20 +164,36 @@ impl State {
     /// Whether the call just queued needs a thread woken or started for it.
     ///
     /// The lingering thread takes a call that is alone in the queue. Long calls may block, so each
-    /// of the others gets a thread. For short calls one woken thread at a time is enough: by the
-    /// time it runs, threads that finished their calls have usually emptied the queue, and the
-    /// thread that takes a call hands the rest on (see [`Self::hands_on_queue`]).
+    /// of the others gets a thread. Short calls are covered by [`Self::short_calls_need_thread`].
     fn call_needs_thread(&self, short_calls: bool) -> bool {
         if self.lingering && self.queue.len() == 1 {
             return false;
         }
-        !(short_calls && self.notified > 0)
+        !short_calls || self.short_calls_need_thread(self.executing)
     }
 
     /// Whether a thread that just took a short call should get another thread for the calls still
     /// queued, before its own call runs and possibly blocks.
     fn hands_on_queue(&self, short_calls: bool) -> bool {
-        short_calls && !self.queue.is_empty() && !self.lingering && self.notified == 0
+        // The thread that took the call is counted as running one, but it is not free soon.
+        short_calls && !self.queue.is_empty() && self.short_calls_need_thread(self.executing.saturating_sub(1))
+    }
+
+    /// Whether the queued short calls need another thread, given how many threads run a call that
+    /// will soon end.
+    ///
+    /// A sleeping thread takes longer to wake than a short call takes to run, so a thread that
+    /// finishes its call usually takes the next one first. Calls wake threads only beyond those
+    /// that will take them anyway: the lingering one, the woken ones and the ones finishing a call.
+    /// One woken thread stays on its way while calls wait, in case the running calls block.
+    fn short_calls_need_thread(&self, finishing: usize) -> bool {
+        if self.queue.is_empty() {
+            return false;
+        }
+        if self.notified == 0 && !self.lingering {
+            return true;
+        }
+        self.queue.len() > usize::from(self.lingering) + self.notified + finishing
     }
 
     /// Whether a thread without work should look for the next call before it sleeps.
@@ -340,6 +359,7 @@ impl Shared {
                 // Counted before the lock is released, so a closing owner that sees an empty
                 // queue also sees this call.
                 self.running.fetch_add(1, Ordering::SeqCst);
+                state.executing += 1;
                 if state.hands_on_queue(self.short_calls()) {
                     self.add_thread(state);
                 } else {
@@ -347,6 +367,7 @@ impl Shared {
                 }
                 self.execute(queued);
                 state = self.state.lock();
+                state.executing -= 1;
                 continue;
             }
             if state.closed {

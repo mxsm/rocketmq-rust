@@ -299,17 +299,27 @@ fn state_with_queue(queued: usize) -> State {
 }
 
 #[test]
-fn short_calls_wake_one_thread_at_a_time() {
+fn short_calls_wake_threads_only_beyond_those_that_will_take_them() {
     let mut state = state_with_queue(3);
-    assert!(state.call_needs_thread(true), "the first short call wakes a thread");
+    assert!(
+        state.call_needs_thread(true),
+        "short calls keep one woken thread on its way"
+    );
     assert!(state.call_needs_thread(false));
 
     state.notified = 1;
+    state.executing = 2;
     assert!(
         !state.call_needs_thread(true),
-        "a thread already on its way takes further short calls"
+        "a woken thread and two threads finishing short calls take three queued calls"
     );
     assert!(state.call_needs_thread(false), "each long call gets its own thread");
+
+    state.executing = 1;
+    assert!(
+        state.call_needs_thread(true),
+        "a queue that outgrows the threads about to take it wakes another"
+    );
 
     let mut alone = state_with_queue(1);
     alone.lingering = true;
@@ -320,13 +330,26 @@ fn short_calls_wake_one_thread_at_a_time() {
 #[test]
 fn a_thread_that_takes_a_short_call_hands_on_the_rest_of_the_queue() {
     let mut state = state_with_queue(2);
-    assert!(state.hands_on_queue(true));
+    // The thread that just took a call counts as running one.
+    state.executing = 1;
+    assert!(state.hands_on_queue(true), "its own call may block");
     assert!(!state.hands_on_queue(false), "long calls already got a thread each");
 
     state.notified = 1;
-    assert!(!state.hands_on_queue(true), "a woken thread is already on its way");
+    state.executing = 2;
+    assert!(
+        !state.hands_on_queue(true),
+        "a woken thread and another thread finishing a call take the two queued calls"
+    );
+    state.executing = 1;
+    assert!(
+        state.hands_on_queue(true),
+        "one woken thread is not enough for two calls"
+    );
+
     state.notified = 0;
     state.lingering = true;
+    state.queue.pop_front();
     assert!(!state.hands_on_queue(true), "the lingering thread takes the next call");
     assert!(!state_with_queue(0).hands_on_queue(true), "nothing is left to hand on");
 }
