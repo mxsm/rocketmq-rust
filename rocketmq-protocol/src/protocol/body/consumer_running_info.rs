@@ -216,69 +216,77 @@ fn append_pop_process_queue_map(
 
 impl Display for ConsumerRunningInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut sb = String::new();
-        sb.push_str("\n\n#Consumer Subscription#\n");
-        let mut i = 0;
-        for subscription in &self.subscription_set {
-            i += 1;
-            let item = format!(
-                "{} Topic: {} ClassFilter: {} SubExpression: {}\n",
-                i, subscription.topic, subscription.class_filter_mode, subscription.sub_string
-            );
-
-            sb.push_str(&item);
-        }
-        sb.push_str("\n\n#Consumer Offset#\n");
-        sb.push_str("#Topic #Broker Name #QID #Consumer Offset\n");
-
-        for (k, v) in &self.mq_table {
-            let item = format!(
-                "{}  {}  {}  {}\n",
-                k.topic_str(),
-                k.broker_name(),
-                k.queue_id(),
-                v.commit_offset
-            );
-
-            sb.push_str(&item);
+        f.write_str("\n\n#Consumer Subscription#\n")?;
+        for (index, subscription) in self.subscription_set.iter().enumerate() {
+            writeln!(
+                f,
+                "{} Topic: {} ClassFilter: {} SubExpression: {}",
+                index + 1,
+                subscription.topic,
+                subscription.class_filter_mode,
+                subscription.sub_string
+            )?;
         }
 
-        sb.push_str("\n\n#Consumer MQ Detail#\n");
-        sb.push_str("#Topic #Broker Name #QID #ProcessQueueInfo\n");
-
-        for (k, v) in &self.mq_table {
-            let item = format!("{}  {}  {}  {}\n", k.topic_str(), k.broker_name(), k.queue_id(), v);
-
-            sb.push_str(&item);
+        f.write_str("\n\n#Consumer Offset#\n")?;
+        f.write_str("#Topic #Broker Name #QID #Consumer Offset\n")?;
+        for (queue, info) in &self.mq_table {
+            writeln!(
+                f,
+                "{}  {}  {}  {}",
+                queue.topic_str(),
+                queue.broker_name(),
+                queue.queue_id(),
+                info.commit_offset
+            )?;
         }
 
-        sb.push_str("\n\n#Consumer Pop Detail#\n");
-        sb.push_str("#Topic #Broker Name #QID #ProcessQueueInfo\n");
-        for (k, v) in &self.mq_pop_table {
-            let item = format!("{}  {}  {}  {}\n", k.topic_str(), k.broker_name(), k.queue_id(), v);
-
-            sb.push_str(&item);
+        f.write_str("\n\n#Consumer MQ Detail#\n")?;
+        f.write_str("#Topic #Broker Name #QID #ProcessQueueInfo\n")?;
+        for (queue, info) in &self.mq_table {
+            writeln!(
+                f,
+                "{}  {}  {}  {info}",
+                queue.topic_str(),
+                queue.broker_name(),
+                queue.queue_id()
+            )?;
         }
-        sb.push_str("\n\n#Consumer RT&TPS#\n");
-        sb.push_str(
+
+        f.write_str("\n\n#Consumer Pop Detail#\n")?;
+        f.write_str("#Topic #Broker Name #QID #ProcessQueueInfo\n")?;
+        for (queue, info) in &self.mq_pop_table {
+            writeln!(
+                f,
+                "{}  {}  {}  {info}",
+                queue.topic_str(),
+                queue.broker_name(),
+                queue.queue_id()
+            )?;
+        }
+
+        f.write_str("\n\n#Consumer RT&TPS#\n")?;
+        f.write_str(
             "#Topic #Pull RT #Pull TPS #Consume RT #ConsumeOK TPS #ConsumeFailed TPS #ConsumeFailedMsgsInHour\n",
-        );
-
-        for (k, v) in &self.status_table {
-            let item = format!(
-                "{} {} {} {} {} {} {}\n",
-                k, v.pull_rt, v.pull_tps, v.consume_rt, v.consume_ok_tps, v.consume_failed_tps, v.consume_failed_msgs
-            );
-
-            sb.push_str(&item);
+        )?;
+        for (topic, status) in &self.status_table {
+            writeln!(
+                f,
+                "{topic} {} {} {} {} {} {}",
+                status.pull_rt,
+                status.pull_tps,
+                status.consume_rt,
+                status.consume_ok_tps,
+                status.consume_failed_tps,
+                status.consume_failed_msgs
+            )?;
         }
 
-        sb.push_str("\n\n#User Consume Info#\n");
-        for (k, v) in &self.user_consumer_info {
-            let item = format!("{}: {}\n", k, v);
-            sb.push_str(&item);
+        f.write_str("\n\n#User Consume Info#\n")?;
+        for (key, value) in &self.user_consumer_info {
+            writeln!(f, "{key}: {value}")?;
         }
-        f.write_str(&sb)
+        Ok(())
     }
 }
 
