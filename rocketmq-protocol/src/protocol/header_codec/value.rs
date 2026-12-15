@@ -133,12 +133,15 @@ pub trait HeaderValue: Sealed + Sized {
 
     /// Decodes a complete map value according to the field context.
     ///
+    /// For `BoundaryType`, an ASCII case-insensitive match for `upper`
+    /// yields `Upper`. All other inputs yield `Lower`.
+    ///
     /// # Errors
     ///
-    /// Returns [`ProtocolContractViolation::InvalidValue`] for malformed or overflowing
-    /// scalar values, or [`ProtocolContractViolation::JavaRange`] when an unsigned value
-    /// exceeds its field's declared signed Java range. Errors never retain
-    /// `raw`.
+    /// Malformed booleans and malformed or overflowing integers return
+    /// [`ProtocolContractViolation::InvalidValue`]. A parsed unsigned value
+    /// above the field's declared signed Java range returns
+    /// [`ProtocolContractViolation::JavaRange`]. Errors never retain `raw`.
     fn decode(raw: &str, context: HeaderFieldContext) -> Result<Self, ProtocolContractViolation>;
 }
 
