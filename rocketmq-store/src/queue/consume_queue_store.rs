@@ -208,7 +208,7 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// Result indicating success or failure
     fn put_message_position_info_wrapper(&self, request: &DispatchRequest);
 
-    /// Range query consume queue units in RocksDB
+    /// Reads encoded consume queue units starting at `start_index`.
     ///
     /// # Parameters
     /// * `topic` - The topic
@@ -217,10 +217,11 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `num` - Number of items to retrieve
     ///
     /// # Returns
-    /// List of Bytes for the topic-queueId in RocksDB
+    /// The local file store returns up to `num` encoded units. It returns an empty vector if the queue or iterator is
+    /// unavailable or if `num` is nonpositive.
     async fn range_query(&self, topic: &CheetahString, queue_id: i32, start_index: i64, num: i32) -> Vec<Bytes>;
 
-    /// Get a specific consume queue unit from RocksDB
+    /// Reads the encoded consume queue unit at `start_index`.
     ///
     /// # Parameters
     /// * `topic` - The topic
@@ -228,7 +229,7 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `start_index` - The index to retrieve
     ///
     /// # Returns
-    /// Bytes for the topic-queueId in RocksDB
+    /// The local file store returns the encoded unit or empty `Bytes` if the queue or unit is missing.
     async fn get(&self, topic: &CheetahString, queue_id: i32, start_index: i64) -> Bytes;
 
     /// Get the consume queue table
