@@ -425,13 +425,14 @@ impl RebalanceService {
 
     /// Check if the rebalance service is healthy.
     ///
-    /// A service is considered healthy if:
-    /// - It has been started
-    /// - The last successful rebalance was within the specified idle time
+    /// Returns `false` if the service is not started. A started service is
+    /// healthy while its last-success timestamp is zero. Once a success has
+    /// been recorded, the elapsed time since that success must be strictly
+    /// less than `max_idle_ms`.
     ///
     /// # Arguments
     ///
-    /// * `max_idle_ms` - Maximum idle time in milliseconds since last successful rebalance
+    /// * `max_idle_ms` - Exclusive idle limit in milliseconds, applied after the first recorded success.
     ///
     /// # Returns
     ///
