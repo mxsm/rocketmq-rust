@@ -457,7 +457,9 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
     ///
     /// * `addr` - Target address (None = use nameserver)
     /// * `request` - Command to send
-    /// * `timeout_millis` - Max wait time for response
+    /// * `timeout_millis` - Total request budget in milliseconds, starting before connection
+    ///   setup. Sending the request and waiting for the response share that deadline.
+    ///   The client checks it again after the response hooks run.
     ///
     /// # Examples
     ///
