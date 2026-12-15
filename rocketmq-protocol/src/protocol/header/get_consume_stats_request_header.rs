@@ -57,6 +57,7 @@ impl GetConsumeStatsRequestHeader {
     pub fn fetch_topic_list(&self) -> Vec<CheetahString> {
         self.topic_list
             .as_deref()
+            .filter(|topics| !topics.chars().all(is_java_whitespace))
             .map(|topics| {
                 topics
                     .split(';')
@@ -68,9 +69,30 @@ impl GetConsumeStatsRequestHeader {
     }
 }
 
+// Java checks the whole field with StringUtils.isBlank before splitting it.
+fn is_java_whitespace(c: char) -> bool {
+    matches!(c, '\u{1c}'..='\u{1f}')
+        || (c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_topic_list_preserves_consume_stats_fallback() {
+        let mut header: GetConsumeStatsRequestHeader =
+            serde_json::from_str(r#"{"consumerGroup":"group","topic":"orders","topicList":" \t"}"#).unwrap();
+        assert!(header.fetch_topic_list().is_empty());
+
+        header.topic_list = Some("\u{1c}\u{3000}".into());
+        assert!(header.fetch_topic_list().is_empty());
+
+        header.topic_list = Some(";orders;; ;\u{a0};".into());
+        assert_eq!(header.fetch_topic_list(), ["orders", " ", "\u{a0}"]);
+        header.topic_list = Some("\u{a0}".into());
+        assert_eq!(header.fetch_topic_list(), ["\u{a0}"]);
+    }
 
     #[test]
     fn get_consume_stats_request_header_deserialize_with_extra_fields() {
