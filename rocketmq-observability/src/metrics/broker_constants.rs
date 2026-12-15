@@ -186,7 +186,9 @@ pub mod config {
 
 /// Utility functions for working with metrics constants
 impl BrokerMetricsConstant {
-    /// Get all gauge metric names
+    /// Returns a non-exhaustive list of broker gauge names.
+    /// The current list includes [`Self::GAUGE_PROCESSOR_WATERMARK`] but omits
+    /// [`Self::GAUGE_BROKER_UP`].
     pub fn get_all_gauge_metrics() -> Vec<&'static str> {
         vec![
             Self::GAUGE_PROCESSOR_WATERMARK,
