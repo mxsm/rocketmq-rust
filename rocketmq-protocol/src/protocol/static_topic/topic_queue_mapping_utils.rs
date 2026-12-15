@@ -128,87 +128,66 @@ impl TopicQueueMappingUtils {
         topic: &CheetahString,
         broker_config_map: &HashMap<CheetahString, TopicConfigAndQueueMapping>,
     ) -> Result<(i64, i32)> {
-        if broker_config_map.is_empty() {
-            return Err(static_topic_mapping_inconsistent(
-                "check_name_epoch_num_consistence get empty config map",
-            ));
-        }
-        //make sure it is not null
-        let mut max_epoch = -1;
-        let mut max_num = -1;
-        let scope = CheetahString::new();
-        for entry in broker_config_map {
-            let broker = entry.0;
-            let config_mapping = entry.1;
-            if config_mapping.topic_queue_mapping_detail.is_none() {
+        let mut expected = None;
+        for (broker, config) in broker_config_map {
+            let detail = config.topic_queue_mapping_detail.as_ref().ok_or_else(|| {
+                static_topic_mapping_inconsistent(format!("Mapping info should not be null in broker {broker}"))
+            })?;
+            let info = &detail.topic_queue_mapping_info;
+            let (Some(name), Some(mapping_topic), Some(scope)) = (&info.bname, &info.topic, &info.scope) else {
                 return Err(static_topic_mapping_inconsistent(format!(
-                    "Mapping info should not be null in broker {}",
-                    broker
+                    "Incomplete mapping info in broker {broker}"
+                )));
+            };
+            if broker != name {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The broker name is not equal {broker} != {name} "
                 )));
             }
-            let mapping_detail = &config_mapping.topic_queue_mapping_detail;
-            if let Some(mapping_detail) = &mapping_detail {
-                if let Some(broker_name) = &mapping_detail.topic_queue_mapping_info.bname {
-                    if !broker.eq(broker_name) {
-                        return Err(static_topic_mapping_inconsistent(format!(
-                            "The broker name is not equal {} != {} ",
-                            broker, broker_name
-                        )));
-                    }
-                    if mapping_detail.topic_queue_mapping_info.dirty {
-                        return Err(static_topic_mapping_inconsistent(format!(
-                            "The mapping info is dirty in broker  {}",
-                            broker
-                        )));
-                    }
-                    if let Some(top) = &config_mapping.topic_config.topic_name {
-                        if let Some(mapping_top) = &mapping_detail.topic_queue_mapping_info.topic {
-                            if !top.eq(mapping_top) {
-                                return Err(static_topic_mapping_inconsistent(format!(
-                                    "The topic name is inconsistent in broker  {}",
-                                    broker
-                                )));
-                            }
-                            if !topic.eq(mapping_top) {
-                                return Err(static_topic_mapping_inconsistent(format!(
-                                    "The topic name is not match for broker  {}",
-                                    broker
-                                )));
-                            }
-                            if let Some(m_scope) = &mapping_detail.topic_queue_mapping_info.scope {
-                                if !scope.eq(m_scope) {
-                                    return Err(static_topic_mapping_inconsistent(format!(
-                                        "scope does not match {} != {} in {}",
-                                        m_scope, scope, broker
-                                    )));
-                                }
-                                if max_epoch != -1 && max_epoch != mapping_detail.topic_queue_mapping_info.epoch {
-                                    return Err(static_topic_mapping_inconsistent(format!(
-                                        "epoch does not match {} != {} in {}",
-                                        max_epoch, mapping_detail.topic_queue_mapping_info.epoch, broker_name
-                                    )));
-                                } else {
-                                    max_epoch = mapping_detail.topic_queue_mapping_info.epoch;
-                                }
-                                if max_num != -1 && max_num != mapping_detail.topic_queue_mapping_info.total_queues {
-                                    return Err(static_topic_mapping_inconsistent(format!(
-                                        "total queue number does not match {} != {} in {}",
-                                        max_num, mapping_detail.topic_queue_mapping_info.total_queues, broker_name
-                                    )));
-                                } else {
-                                    max_num = mapping_detail.topic_queue_mapping_info.total_queues;
-                                }
-                                return Ok((max_epoch, max_num));
-                            }
-                        }
-                    }
-                }
+            if info.dirty {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The mapping info is dirty in broker  {broker}"
+                )));
+            }
+            if config.topic_config.topic_name.as_ref() != Some(mapping_topic) {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The topic name is inconsistent in broker  {broker}"
+                )));
+            }
+            if topic != mapping_topic {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The topic name is not match for broker  {broker}"
+                )));
+            }
+
+            let Some((expected_scope, epoch, total_queues)) = expected else {
+                expected = Some((scope, info.epoch, info.total_queues));
+                continue;
+            };
+            if scope != expected_scope {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "scope does not match {scope} != {expected_scope} in {broker}"
+                )));
+            }
+            if info.epoch != epoch {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "epoch does not match {epoch} != {} in {broker}",
+                    info.epoch
+                )));
+            }
+            if info.total_queues != total_queues {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "total queue number does not match {total_queues} != {} in {broker}",
+                    info.total_queues
+                )));
             }
         }
-        Err(static_topic_mapping_inconsistent(
-            "check_name_epoch_num_consistence err ! maybe some var is none",
-        ))
+
+        expected
+            .map(|(_, epoch, total_queues)| (epoch, total_queues))
+            .ok_or_else(|| static_topic_mapping_inconsistent("check_name_epoch_num_consistence get empty config map"))
     }
+
     pub fn check_if_reuse_physical_queue(mapping_ones: &Vec<TopicQueueMappingOne>) -> Result<()> {
         let mut physical_queue_id_map: HashMap<String, TopicQueueMappingOne> = HashMap::new();
         for mapping_one in mapping_ones {
@@ -554,7 +533,7 @@ impl TopicQueueMappingUtils {
             }
             let mapping_item = LogicQueueMappingItem {
                 gen: 0,
-                queue_id: config_mapping.topic_config.write_queue_nums as i32,
+                queue_id: config_mapping.topic_config.write_queue_nums as i32 - 1,
                 bname: Some(broker.clone()),
                 logic_offset: 0,
                 start_offset: 0,
@@ -943,6 +922,55 @@ mod tests {
             .expect_err("negative gen should be rejected");
 
         assert_eq!(error.descriptor(), &rocketmq_error::CORE_ARGUMENT_INVALID);
+    }
+
+    #[test]
+    fn static_topic_creation_and_expansion_use_zero_based_physical_queues() {
+        let brokers = HashSet::from([CheetahString::from("broker-a")]);
+        let mut configs = HashMap::new();
+        for count in [1, 3] {
+            let plan = TopicQueueMappingUtils::create_topic_config_mapping("orders", count, &brokers, &mut configs)
+                .expect("a valid static topic should pass its final checks");
+            let detail = plan.broker_config_map()["broker-a"]
+                .topic_queue_mapping_detail
+                .as_ref()
+                .unwrap();
+            let ids = TopicQueueMappingDetail::build_id_map(detail);
+            assert_eq!(ids[&0], 0);
+            let mut physical_ids: Vec<_> = ids.into_values().collect();
+            physical_ids.sort_unstable();
+            assert_eq!(physical_ids, (0..count).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn static_topic_creation_checks_all_brokers_against_the_same_scope_epoch_and_count() {
+        let topic = CheetahString::from("orders");
+        let config = |broker: &str, scope: &str, epoch, count| {
+            let mut info = TopicQueueMappingInfo::new(topic.clone(), count, broker.into(), epoch);
+            info.scope = Some(scope.into());
+            TopicConfigAndQueueMapping::new(
+                TopicConfig::new(topic.clone()),
+                Some(TopicQueueMappingDetail {
+                    topic_queue_mapping_info: info,
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut configs = HashMap::from([
+            ("broker-a".into(), config("broker-a", "region", 7, 2)),
+            ("broker-b".into(), config("broker-b", "region", 7, 2)),
+        ]);
+        assert_eq!(
+            TopicQueueMappingUtils::check_name_epoch_num_consistence(&topic, &configs).unwrap(),
+            (7, 2)
+        );
+
+        for (scope, epoch, count) in [("other", 7, 2), ("region", 8, 2), ("region", 7, 3)] {
+            configs.insert("broker-b".into(), config("broker-b", scope, epoch, count));
+            let error = TopicQueueMappingUtils::check_name_epoch_num_consistence(&topic, &configs).unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        }
     }
 
     #[test]
