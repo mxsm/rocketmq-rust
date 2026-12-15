@@ -272,7 +272,9 @@ impl AuthenticationFactory {
         Self::get_evaluator_with_service(config, None).await
     }
 
-    /// Get or create a cached authentication evaluator with provider-specific service.
+    /// With a metadata service, each successful call creates a new evaluator.
+    /// Without a service, the factory reuses or creates an evaluator cached by
+    /// configuration name (`config.config_name`).
     pub async fn get_evaluator_with_service(
         config: &AuthConfig,
         metadata_service: Option<Arc<dyn Any + Send + Sync>>,
