@@ -88,13 +88,14 @@ fn cacheable_decision(
 /// # Cache Key
 ///
 /// The cache key is built from:
+/// - ACL generation
 /// - Channel ID
 /// - Subject key
 /// - Resource key
 /// - Actions (comma-separated)
 /// - Source IP
 ///
-/// Format: `{channel_id}#{subject_key}#{resource_key}#{actions}#{source_ip}`
+/// Format: `{generation}#{channel_id}#{subject_key}#{resource_key}#{actions}#{source_ip}`
 ///
 /// # Cache Behavior
 ///
