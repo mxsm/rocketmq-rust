@@ -95,6 +95,61 @@ impl IndexHeaderRecord {
     }
 }
 
+/// Serialized size of one [`IndexFlushPoint`] record.
+pub const INDEX_FLUSH_POINT_SIZE: usize = 56;
+/// Version written at the start of an [`IndexFlushPoint`] record.
+pub const INDEX_FLUSH_POINT_VERSION: u32 = 1;
+
+const FLUSH_POINT_VERSION_END: usize = 4;
+const FLUSH_POINT_HEADER_END: usize = FLUSH_POINT_VERSION_END + INDEX_HEADER_SIZE;
+const FLUSH_POINT_SAFE_OFFSET_END: usize = FLUSH_POINT_HEADER_END + 8;
+
+/// The last index file as it was when it was flushed, kept in the store checkpoint.
+///
+/// Every entry below `header.index_count` was on disk before the record was written, and
+/// `safe_offset` is the CommitLog offset below which these entries index every message. After an
+/// unclean exit the file can be cut back to `header` and indexing resumes at `safe_offset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexFlushPoint {
+    pub header: IndexHeaderRecord,
+    pub safe_offset: i64,
+}
+
+impl IndexFlushPoint {
+    /// Encodes the version, the header, the safe offset and a CRC32 of the preceding bytes, all
+    /// big-endian.
+    pub fn encode(self) -> [u8; INDEX_FLUSH_POINT_SIZE] {
+        let mut encoded = [0_u8; INDEX_FLUSH_POINT_SIZE];
+        encoded[..FLUSH_POINT_VERSION_END].copy_from_slice(&INDEX_FLUSH_POINT_VERSION.to_be_bytes());
+        encoded[FLUSH_POINT_VERSION_END..FLUSH_POINT_HEADER_END].copy_from_slice(&self.header.encode());
+        encoded[FLUSH_POINT_HEADER_END..FLUSH_POINT_SAFE_OFFSET_END].copy_from_slice(&self.safe_offset.to_be_bytes());
+        let crc = rocketmq_model::utils::crc32_utils::crc32(&encoded[..FLUSH_POINT_SAFE_OFFSET_END]);
+        encoded[FLUSH_POINT_SAFE_OFFSET_END..].copy_from_slice(&crc.to_be_bytes());
+        encoded
+    }
+
+    /// Decodes a record written by [`Self::encode`]. Returns `None` for another version, a CRC
+    /// mismatch, or bytes that were never written, such as the zeros of an older checkpoint.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes = bytes.get(..INDEX_FLUSH_POINT_SIZE)?;
+        let version = u32::from_be_bytes(bytes[..FLUSH_POINT_VERSION_END].try_into().ok()?);
+        let crc = u32::from_be_bytes(bytes[FLUSH_POINT_SAFE_OFFSET_END..].try_into().ok()?);
+        if version != INDEX_FLUSH_POINT_VERSION
+            || crc != rocketmq_model::utils::crc32_utils::crc32(&bytes[..FLUSH_POINT_SAFE_OFFSET_END])
+        {
+            return None;
+        }
+        Some(Self {
+            header: IndexHeaderRecord::decode(&bytes[FLUSH_POINT_VERSION_END..FLUSH_POINT_HEADER_END])?,
+            safe_offset: i64::from_be_bytes(
+                bytes[FLUSH_POINT_HEADER_END..FLUSH_POINT_SAFE_OFFSET_END]
+                    .try_into()
+                    .ok()?,
+            ),
+        })
+    }
+}
+
 /// One canonical 4-byte index hash slot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IndexSlot(pub i32);

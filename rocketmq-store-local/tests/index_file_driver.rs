@@ -22,10 +22,12 @@ use rocketmq_store_local::index::file::drive_index_put;
 use rocketmq_store_local::index::file::is_index_time_matched;
 use rocketmq_store_local::index::file::normalize_index_key_hash;
 use rocketmq_store_local::index::file::query_index_offsets;
+use rocketmq_store_local::index::file::repair_slots_after_cut;
 use rocketmq_store_local::index::file::IndexEntryWriteResult;
 use rocketmq_store_local::index::file::IndexFileSnapshot;
 use rocketmq_store_local::index::file::IndexHeaderUpdate;
 use rocketmq_store_local::index::file::IndexQueryStatus;
+use rocketmq_store_local::index::file::IndexSlotRepair;
 
 fn index_size(hash_slot_num: usize, index_num: usize) -> usize {
     index_file_total_size(hash_slot_num, index_num).expect("valid test layout")
@@ -208,4 +210,70 @@ fn write_bytes(storage: &mut [u8], position: usize, bytes: &[u8]) {
 fn write_entry(storage: &RefCell<Vec<u8>>, hash_slot_num: usize, index: usize, entry: IndexEntry) {
     let position = index_entry_position(hash_slot_num, index).unwrap();
     write_bytes(&mut storage.borrow_mut(), position, &entry.encode());
+}
+
+#[test]
+fn slot_repair_points_each_slot_at_its_newest_kept_entry() {
+    // Entry i hashes to slot KEY_HASHES[i] % 8; entry 0 is never used.
+    const KEY_HASHES: [i32; 9] = [0, 3, 11, 5, 3, 13, 6, 22, 30];
+    let mut read = Vec::new();
+    let mut set = Vec::new();
+
+    // The file is cut back to entries 1..6. Slots 3, 5 and 6 pointed past it, slot 7 was empty.
+    let repair = repair_slots_after_cut(
+        &[3, 5, 6, 7, 5, 99],
+        8,
+        6,
+        |index| {
+            read.push(index);
+            Some(KEY_HASHES[index as usize])
+        },
+        |slot, value| set.push((slot, value)),
+    );
+
+    assert_eq!(
+        repair,
+        Some(IndexSlotRepair {
+            slots: 4,
+            reattached: 2,
+            entries_read: 5,
+        })
+    );
+    // Entry 5 (13 % 8) and entry 4 (3 % 8) resolve slots 5 and 3. Nothing kept hashes to 6 or 7.
+    assert_eq!(read, vec![5, 4, 3, 2, 1]);
+    assert_eq!(set, vec![(5, 5), (3, 4), (6, 0), (7, 0)]);
+}
+
+#[test]
+fn slot_repair_stops_reading_once_every_slot_is_found() {
+    let mut read = Vec::new();
+    let repair = repair_slots_after_cut(
+        &[1],
+        4,
+        1000,
+        |index| {
+            read.push(index);
+            Some(index)
+        },
+        |_, _| {},
+    );
+
+    assert_eq!(repair.map(|repair| repair.entries_read), Some(3));
+    assert_eq!(read, vec![999, 998, 997], "997 % 4 == 1");
+}
+
+#[test]
+fn slot_repair_sets_nothing_when_an_entry_cannot_be_read() {
+    let mut set = Vec::new();
+    let repair = repair_slots_after_cut(
+        &[1, 2],
+        4,
+        10,
+        |index| (index != 7).then_some(index * 4),
+        |slot, value| set.push((slot, value)),
+    );
+
+    assert_eq!(repair, None);
+    assert!(set.is_empty());
+    assert_eq!(repair_slots_after_cut(&[1], 0, 10, |_| Some(1), |_, _| {}), None);
 }

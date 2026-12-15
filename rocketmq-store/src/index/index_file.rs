@@ -23,15 +23,23 @@ use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
 use rocketmq_store_api::StoreComponent;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
+use rocketmq_store_local::index::codec::hash_slot_position;
+use rocketmq_store_local::index::codec::index_entry_position;
 use rocketmq_store_local::index::codec::index_file_total_size as local_index_file_total_size;
+use rocketmq_store_local::index::codec::IndexFlushPoint;
+use rocketmq_store_local::index::codec::IndexHeaderRecord;
+use rocketmq_store_local::index::codec::IndexSlot;
 use rocketmq_store_local::index::codec::INDEX_ENTRY_SIZE;
 use rocketmq_store_local::index::codec::INDEX_HASH_SLOT_SIZE;
 use rocketmq_store_local::index::file::drive_index_put;
 use rocketmq_store_local::index::file::is_index_time_matched;
 use rocketmq_store_local::index::file::normalize_index_key_hash;
 use rocketmq_store_local::index::file::query_index_offsets;
+use rocketmq_store_local::index::file::repair_slots_after_cut;
 use rocketmq_store_local::index::file::IndexEntryWriteResult;
 use rocketmq_store_local::index::file::IndexFileSnapshot;
+use rocketmq_store_local::index::file::IndexSlotRepair;
+use rocketmq_store_local::index::service::index_flush_point_fits;
 #[cfg(test)]
 use rocketmq_store_local::mapped_file::MappedFileAdmissionState;
 use rocketmq_store_local::mapped_file::MappedFileRemovalStatus;
@@ -228,7 +236,8 @@ impl IndexFile {
         }
     }
 
-    fn try_flush(&self) -> Result<i32, StoreError> {
+    /// Flushes the header and the mapping like [`Self::flush`], without logging.
+    pub(crate) fn try_flush(&self) -> Result<i32, StoreError> {
         self.try_flush_with_header_update(|| self.index_header.try_update_byte_buffer())
     }
 
@@ -403,6 +412,108 @@ impl IndexFile {
         );
     }
 
+    /// Returns the header as readers see it.
+    pub(crate) fn header_record(&self) -> IndexHeaderRecord {
+        self.index_header.record()
+    }
+
+    /// Cuts the file back to `point`, an earlier flushed state of this file.
+    ///
+    /// The header becomes `point.header`, the entries from its count on are zeroed up to the count
+    /// in the current header, and every hash slot that points at or past that count, or holds a
+    /// negative value, points at the newest kept entry with the same slot again. Slots that point
+    /// at a kept entry are left alone: after the flush a slot only ever changes to a newer entry.
+    /// The kept entries are read, never the dropped ones, which a power loss may have lost.
+    ///
+    /// # Errors
+    ///
+    /// Fails without changing the file when `point` does not fit the current header (see
+    /// [`index_flush_point_fits`]), the file is closing, or the file cannot be read. A failed write
+    /// leaves the file partly changed; the caller must not use it then.
+    pub(crate) fn cut_back_to(&self, point: &IndexFlushPoint) -> io::Result<IndexCut> {
+        let Some(_operation) = self.try_enter_operation() else {
+            return Err(io::Error::other("index file is closing"));
+        };
+        let current = self.index_header.record();
+        if !index_flush_point_fits(point, &current, self.index_num) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "index flush point does not fit the index file",
+            ));
+        }
+        let kept_count = point.header.index_count;
+
+        let slots = self.slots_to_repair(kept_count)?;
+        let mut entries = IndexEntryReader::new(self);
+        let mut slot_written = true;
+        let repair = repair_slots_after_cut(
+            &slots,
+            self.hash_slot_num,
+            kept_count,
+            |index| entries.key_hash(index),
+            |slot, value| {
+                slot_written &= hash_slot_position(slot)
+                    .is_some_and(|position| self.mapped_file.put_slice(&IndexSlot(value).encode(), position));
+            },
+        )
+        .ok_or_else(|| io::Error::other("failed to read the kept index entries"))?;
+        if !slot_written {
+            return Err(io::Error::other("failed to write an index hash slot"));
+        }
+
+        // An entry at the current count may have been written by a put that never finished.
+        let last_dropped = current.index_count.min(self.index_num as i32 - 1);
+        let dropped_entries = (last_dropped - kept_count + 1).max(0);
+        self.zero_entries(kept_count, dropped_entries)?;
+
+        if !self.index_header.try_publish(point.header) {
+            return Err(io::Error::other("failed to write the index file header"));
+        }
+        Ok(IndexCut {
+            dropped_entries: current.index_count - kept_count,
+            repair,
+        })
+    }
+
+    /// Slots that point at or past `kept_count` or hold a negative value.
+    fn slots_to_repair(&self, kept_count: i32) -> io::Result<Vec<usize>> {
+        const SLOTS_PER_READ: usize = 64 * 1024;
+        let mut slots = Vec::new();
+        let mut first = 0;
+        while first < self.hash_slot_num {
+            let count = SLOTS_PER_READ.min(self.hash_slot_num - first);
+            let bytes = hash_slot_position(first)
+                .and_then(|position| self.mapped_file.get_bytes(position, count * INDEX_HASH_SLOT_SIZE))
+                .ok_or_else(|| io::Error::other("failed to read the index hash slots"))?;
+            for (offset, slot) in bytes.chunks_exact(INDEX_HASH_SLOT_SIZE).enumerate() {
+                let value = i32::from_be_bytes([slot[0], slot[1], slot[2], slot[3]]);
+                if value >= kept_count || value < 0 {
+                    slots.push(first + offset);
+                }
+            }
+            first += count;
+        }
+        Ok(slots)
+    }
+
+    fn zero_entries(&self, first: i32, count: i32) -> io::Result<()> {
+        const ENTRIES_PER_WRITE: i32 = 64 * 1024;
+        let zeros = vec![0_u8; ENTRIES_PER_WRITE.min(count).max(0) as usize * INDEX_ENTRY_SIZE];
+        let mut written = 0;
+        while written < count {
+            let entries = ENTRIES_PER_WRITE.min(count - written);
+            let zeroed = index_entry_position(self.hash_slot_num, (first + written) as usize).is_some_and(|position| {
+                self.mapped_file
+                    .put_slice(&zeros[..entries as usize * INDEX_ENTRY_SIZE], position)
+            });
+            if !zeroed {
+                return Err(io::Error::other("failed to zero the dropped index entries"));
+            }
+            written += entries;
+        }
+        Ok(())
+    }
+
     fn snapshot(&self) -> IndexFileSnapshot {
         IndexFileSnapshot::new(
             self.hash_slot_num,
@@ -455,6 +566,47 @@ impl IndexFile {
     fn closing_error() -> StoreError {
         StoreError::new(&rocketmq_error::STORAGE_UNAVAILABLE, StoreOperation::Flush)
             .in_component(StoreComponent::MappedFile)
+    }
+}
+
+/// What [`IndexFile::cut_back_to`] changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndexCut {
+    /// Entries dropped: the count in the header before the cut minus the count after it.
+    pub(crate) dropped_entries: i32,
+    pub(crate) repair: IndexSlotRepair,
+}
+
+/// Reads key hashes of index entries from the newest down, a block of entries at a time.
+struct IndexEntryReader<'a> {
+    file: &'a IndexFile,
+    first: i32,
+    bytes: bytes::Bytes,
+}
+
+impl<'a> IndexEntryReader<'a> {
+    const ENTRIES_PER_READ: i32 = 64 * 1024;
+
+    fn new(file: &'a IndexFile) -> Self {
+        Self {
+            file,
+            first: 0,
+            bytes: bytes::Bytes::new(),
+        }
+    }
+
+    fn key_hash(&mut self, index: i32) -> Option<i32> {
+        let cached = (self.bytes.len() / INDEX_ENTRY_SIZE) as i32;
+        if index < self.first || index >= self.first + cached {
+            let first = (index - Self::ENTRIES_PER_READ + 1).max(1);
+            let count = (index - first + 1) as usize;
+            let position = index_entry_position(self.file.hash_slot_num, first as usize)?;
+            self.bytes = self.file.mapped_file.get_bytes(position, count * INDEX_ENTRY_SIZE)?;
+            self.first = first;
+        }
+        let start = (index - self.first) as usize * INDEX_ENTRY_SIZE;
+        let key_hash = self.bytes.get(start..start + 4)?;
+        Some(i32::from_be_bytes([key_hash[0], key_hash[1], key_hash[2], key_hash[3]]))
     }
 }
 

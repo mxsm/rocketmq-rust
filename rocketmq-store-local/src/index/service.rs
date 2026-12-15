@@ -18,6 +18,9 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::Arc;
 
+use crate::index::codec::IndexFlushPoint;
+use crate::index::codec::IndexHeaderRecord;
+
 /// Number of attempts retained by the legacy index-file creation policy.
 pub const MAX_TRY_INDEX_FILE_CREATE: usize = 3;
 
@@ -253,6 +256,24 @@ pub fn restore_index_safe_offset<F: IndexServiceFile>(
 /// Returns whether an unclean restart must discard a file newer than the durable checkpoint.
 pub const fn should_remove_unsafe_index_file(last_exit_ok: bool, end_timestamp: i64, checkpoint: i64) -> bool {
     !last_exit_ok && end_timestamp > checkpoint
+}
+
+/// Returns whether `point` describes an earlier flushed state of the file whose header is
+/// `current`, so that the file can be cut back to it.
+///
+/// The point must hold entries, belong to the same file (the same first entry), and lie within the
+/// file and its capacity of `index_num` entries.
+pub fn index_flush_point_fits(point: &IndexFlushPoint, current: &IndexHeaderRecord, index_num: usize) -> bool {
+    let flushed = &point.header;
+    flushed.index_count > 1
+        && i64::from(flushed.index_count) <= index_num as i64
+        && flushed.index_count <= current.index_count
+        && flushed.begin_phy_offset == current.begin_phy_offset
+        && flushed.begin_timestamp == current.begin_timestamp
+        && flushed.end_phy_offset <= current.end_phy_offset
+        && flushed.hash_slot_count <= current.hash_slot_count
+        && flushed.hash_slot_count >= 0
+        && point.safe_offset >= flushed.end_phy_offset
 }
 
 /// Reuse-or-create decision for the current tail file.

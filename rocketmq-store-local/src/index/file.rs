@@ -208,6 +208,90 @@ where
     IndexQueryStatus::Completed
 }
 
+/// What [`repair_slots_after_cut`] changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IndexSlotRepair {
+    /// Slots given a new value.
+    pub slots: usize,
+    /// Of those, the slots that point at a kept entry again. The others are empty now.
+    pub reattached: usize,
+    /// Kept entries read to find them.
+    pub entries_read: usize,
+}
+
+/// Points every slot in `slots` at the newest entry below `kept_count` that hashes to it, or empties
+/// it when there is none.
+///
+/// This restores the slots of an index file that is cut back to `kept_count` entries: each put
+/// points the slot of its key at the new entry, so after the puts of entries `1..kept_count` a slot
+/// holds the newest of them that hashes to it. `key_hash_at` reads the key hash of one kept entry.
+/// The entries are read from the newest down, and reading stops once every slot has its entry.
+///
+/// `set_slot` receives each slot with its new value, after every entry needed has been read.
+/// Returns `None`, before any `set_slot` call, when `hash_slot_num` is zero or an entry cannot be
+/// read. Slots outside the table are ignored.
+pub fn repair_slots_after_cut<KeyHashAt, SetSlot>(
+    slots: &[usize],
+    hash_slot_num: usize,
+    kept_count: i32,
+    mut key_hash_at: KeyHashAt,
+    mut set_slot: SetSlot,
+) -> Option<IndexSlotRepair>
+where
+    KeyHashAt: FnMut(i32) -> Option<i32>,
+    SetSlot: FnMut(usize, i32),
+{
+    if hash_slot_num == 0 {
+        return None;
+    }
+    fn take(pending: &mut [u64], slot: usize) -> bool {
+        let (word, bit) = (slot / 64, 1_u64 << (slot % 64));
+        let was_pending = pending[word] & bit != 0;
+        pending[word] &= !bit;
+        was_pending
+    }
+    let mut pending = vec![0_u64; hash_slot_num.div_ceil(64)];
+    let mut remaining = 0_usize;
+    for &slot in slots.iter().filter(|slot| **slot < hash_slot_num) {
+        let (word, bit) = (slot / 64, 1_u64 << (slot % 64));
+        if pending[word] & bit == 0 {
+            pending[word] |= bit;
+            remaining += 1;
+        }
+    }
+
+    let mut repaired = Vec::with_capacity(remaining);
+    let mut entries_read = 0;
+    let mut index = kept_count.saturating_sub(1);
+    while remaining > 0 && index > INVALID_INDEX {
+        let key_hash = key_hash_at(index)?;
+        entries_read += 1;
+        // The slot of a key, computed as the put driver does.
+        let slot = key_hash as usize % hash_slot_num;
+        if take(&mut pending, slot) {
+            repaired.push((slot, index));
+            remaining -= 1;
+        }
+        index -= 1;
+    }
+    let reattached = repaired.len();
+    for &slot in slots.iter().filter(|slot| **slot < hash_slot_num) {
+        if take(&mut pending, slot) {
+            repaired.push((slot, INVALID_INDEX));
+        }
+    }
+
+    let repair = IndexSlotRepair {
+        slots: repaired.len(),
+        reattached,
+        entries_read,
+    };
+    for (slot, value) in repaired {
+        set_slot(slot, value);
+    }
+    Some(repair)
+}
+
 fn index_time_diff_seconds(begin_timestamp: i64, store_timestamp: i64) -> i32 {
     if begin_timestamp <= 0 {
         return 0;
