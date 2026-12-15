@@ -37,7 +37,7 @@ pub struct ConsumerConnection {
     /// Topic subscription table (Topic -> SubscriptionData)
     #[serde(default)]
     subscription_table: HashMap<CheetahString, SubscriptionData>,
-    /// Type of consumption (push/pull)
+    /// Optional consumption mode (pull, push or POP).
     #[serde(skip_serializing_if = "Option::is_none")]
     consume_type: Option<ConsumeType>,
     /// Message consumption model (clustering/broadcasting)
@@ -137,7 +137,7 @@ impl ConsumerConnection {
     /// Sets the consume type.
     ///
     /// # Arguments
-    /// * `consume_type` - The consume type (push/pull)
+    /// * `consume_type` - The consumption mode to store (pull, push or POP).
     pub fn set_consume_type(&mut self, consume_type: ConsumeType) {
         self.consume_type = Some(consume_type);
     }
