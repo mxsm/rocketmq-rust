@@ -1055,7 +1055,9 @@ impl BlockingExecutor {
         aggregate
     }
 
-    /// Returns the snapshot, including task names and individual elapsed times.
+    /// Returns lane counters and details for tracked tasks, including names and elapsed times.
+    /// The runtime owner's consume listener lane reports calls through counters and leaves
+    /// `tasks` empty even when calls are queued or running.
     pub fn snapshot(&self) -> BlockingExecutorSnapshot {
         if let Some(pool) = &self.listener_pool {
             return self.listener_snapshot(pool);
