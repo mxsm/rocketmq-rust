@@ -41,6 +41,7 @@ use super::MIN_WIDTH;
 use crate::commands::ArgKind;
 use crate::commands::RiskLevel;
 use crate::motion::progress;
+use crate::state::ChangePreview;
 use crate::state::CommandExecutionState;
 use crate::state::InputTarget;
 use crate::state::Overlay;
@@ -346,7 +347,9 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
     let state = ctx.state;
     let motion = state.motion();
     let CommandExecutionState::Confirming {
-        command_id, expected, ..
+        execution_id,
+        command_id,
+        expected,
     } = &state.execution
     else {
         return;
@@ -366,6 +369,44 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
         .max()
         .unwrap_or(0);
     let mut parameters = Vec::new();
+    match &state.change_preview {
+        ChangePreview::Direct => {}
+        ChangePreview::Loading => parameters.push(Line::styled("Reading broker state…", theme::muted())),
+        ChangePreview::Failed(message) => push_wrapped(
+            &mut parameters,
+            width,
+            Span::raw(""),
+            message,
+            theme::colored(theme::DANGER),
+        ),
+        ChangePreview::Unsupported(reason) => {
+            push_wrapped(
+                &mut parameters,
+                width,
+                Span::raw(""),
+                "No before/after comparison",
+                theme::bold(theme::WARNING),
+            );
+            push_wrapped(
+                &mut parameters,
+                width,
+                Span::raw(""),
+                reason,
+                theme::colored(theme::WARNING),
+            );
+        }
+        ChangePreview::Ready(lines) => {
+            for line in lines {
+                let style = if line.contains(" -> ") {
+                    theme::text()
+                } else {
+                    theme::bold(color)
+                };
+                push_wrapped(&mut parameters, width, Span::raw(""), line, style);
+            }
+            parameters.push(Line::styled("Form parameters", theme::muted()));
+        }
+    }
     for arg in &command.args {
         let value = state.form.raw_value(arg.name).unwrap_or_default().trim();
         let shown = if value.is_empty() {
@@ -438,7 +479,9 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
         widgets::put_line_right(buffer, content.x, content.right(), title_row, &badge);
     }
     let mut id = Line::from(Span::styled(command.id, theme::faint()));
-    if command.id == "topic.update" {
+    if matches!(state.change_preview, ChangePreview::Ready(_)) {
+        id.push_span(Span::styled(" · Current -> proposed", theme::bright()));
+    } else if command.id == "topic.update" || matches!(state.change_preview, ChangePreview::Unsupported(_)) {
         id.push_span(Span::styled(" · No before/after diff", theme::colored(theme::WARNING)));
     }
     emit(buffer, id);
@@ -468,6 +511,25 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
         emit(buffer, Line::default());
     }
 
+    if state.change_preview.blocked() {
+        let notice = if matches!(state.change_preview, ChangePreview::Loading) {
+            "Preflight in progress"
+        } else {
+            "Execution blocked · nothing submitted"
+        };
+        emit(buffer, Line::styled(notice, theme::bold(theme::WARNING)));
+        emit(
+            buffer,
+            Line::from(vec![
+                widgets::keycap("Esc"),
+                Span::styled(" back to form", theme::muted()),
+            ]),
+        );
+        return;
+    }
+    if visible > 0 && matches!(state.change_preview, ChangePreview::Ready(_)) {
+        view.visible_change = Some(*execution_id);
+    }
     emit(buffer, prompt_line(ctx, expected, color));
 
     let input_row = emit(buffer, Line::default());

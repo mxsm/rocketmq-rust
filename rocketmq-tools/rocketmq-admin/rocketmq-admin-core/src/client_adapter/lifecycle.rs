@@ -66,6 +66,11 @@ impl AdminBuilder {
         }
     }
 
+    #[cfg(feature = "client-adapter")]
+    pub(crate) fn configured_nameserver(&self) -> Option<&str> {
+        self.config.configured_namesrv_addr()
+    }
+
     pub fn namesrv_addr(mut self, addr: impl Into<String>) -> Self {
         self.config = self.config.namesrv_addr(addr);
         self

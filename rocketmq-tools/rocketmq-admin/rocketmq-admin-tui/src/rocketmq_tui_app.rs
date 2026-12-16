@@ -60,9 +60,12 @@ use crate::view_model::TopicUpdateStatus;
 #[cfg(feature = "agent-control")]
 mod admission;
 mod execution;
+mod supervised;
+use supervised::change_label;
 
 pub struct RocketmqTuiApp {
     confirmation: Option<execution::CommandRequest>,
+    review: Option<supervised::Review>,
     #[cfg(feature = "agent-control")]
     agent: admission::Controller,
     admin_facade: TuiAdminFacade,
@@ -133,8 +136,9 @@ pub struct ActionQueueSnapshot {
 struct RunningCommandTask {
     execution_id: u64,
     topic_update: Option<TopicUpdateTracker>,
-    /// Nothing is ever sent: the command's task observes this sender being dropped.
-    _stop_on_drop: oneshot::Sender<()>,
+    // Ordinary commands stop on drop. A supervised commit closes its write
+    // gate via the tracker and lets its worker finish the session shutdown.
+    _stop_on_drop: Option<oneshot::Sender<()>>,
 }
 
 /// Marks a command whose future panicked while it was polled.
@@ -185,6 +189,7 @@ impl RocketmqTuiApp {
         Self {
             admin_facade,
             confirmation: None,
+            review: None,
             #[cfg(feature = "agent-control")]
             agent: admission::Controller::default(),
             should_quit: false,
@@ -218,6 +223,7 @@ impl RocketmqTuiApp {
             panel.disable();
             self.check_agent_lifetime();
         }
+        self.discard_confirmation();
         self.abort_running_task();
         self.should_quit = true;
     }
@@ -343,6 +349,7 @@ impl RocketmqTuiApp {
                     }
                     #[cfg(feature = "agent-control")]
                     self.refresh_agent();
+                    self.refresh_review();
                     self.refresh_monitoring();
                     if self.state.inspection.as_ref().is_some_and(|p| p.closed()) {
                         self.state.inspection = None;
@@ -546,7 +553,7 @@ impl RocketmqTuiApp {
                 error,
             } => {
                 if self.is_current_running_execution(execution_id) {
-                    let (result, message) = self.failure_view(execution_id, &error);
+                    let (result, message) = self.failure_view(execution_id, &command_id, &error);
                     self.clear_running_task(execution_id);
                     self.monitoring = None;
                     #[cfg(feature = "agent-control")]
@@ -563,7 +570,7 @@ impl RocketmqTuiApp {
                     | CommandExecutionState::Confirming { execution_id: id, command_id: cmd, .. }
                     if *id == execution_id && *cmd == command_id)
                 {
-                    self.confirmation = None;
+                    self.discard_confirmation();
                     let was_running = self.is_current_running_execution(execution_id);
                     let report = self.abort_running_task_if_matches(execution_id);
                     self.state.confirm_input.clear();
@@ -659,12 +666,8 @@ impl RocketmqTuiApp {
             .topic_update_status()
             .filter(|status| *status != TopicUpdateStatus::Succeeded)
         {
-            self.show_failed_result(
-                execution_id,
-                command_id,
-                result,
-                format!("Topic update · {}", status.as_str()),
-            );
+            let message = format!("{} · {}", change_label(&command_id), status.as_str());
+            self.show_failed_result(execution_id, command_id, result, message);
             return;
         }
         self.state.set_result(result, ResultTone::Normal);
@@ -808,7 +811,7 @@ impl RocketmqTuiApp {
         self.running_task = Some(RunningCommandTask {
             execution_id,
             topic_update: None,
-            _stop_on_drop: stop_on_drop,
+            _stop_on_drop: Some(stop_on_drop),
         });
     }
 
@@ -821,6 +824,7 @@ impl RocketmqTuiApp {
     }
 
     async fn shutdown_commands(&mut self) {
+        self.discard_confirmation();
         self.abort_running_task();
         #[cfg(feature = "agent-control")]
         if let Some(worker) = self.agent.change.take() {

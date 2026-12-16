@@ -303,19 +303,25 @@ fn status_line(ctx: &Ctx<'_>, width: usize) -> Line<'static> {
         state.displayed_result().and_then(|view| view.topic_update),
     ) {
         (CommandExecutionState::Idle, _) => "ready".to_string(),
-        (CommandExecutionState::Cancelled { command_id, .. }, Some(status)) if command_id == "topic.update" => {
+        (
+            CommandExecutionState::Cancelled {
+                command_id,
+                execution_id,
+            },
+            Some(status),
+        ) if command_id == "topic.update" || state.reviewed_execution == Some(*execution_id) => {
             // On narrow terminals only the first word survives. Preserve
             // uncertainty even when the operator has stopped the local task.
-            format!("{} topic.update · cancelled", status.as_str())
+            format!("{} {command_id} · cancelled", status.as_str())
         }
-        (CommandExecutionState::Failed { .. }, Some(TopicUpdateStatus::Succeeded)) => {
-            "local error · topic.update".into()
+        (CommandExecutionState::Failed { command_id, .. }, Some(TopicUpdateStatus::Succeeded)) => {
+            format!("local error · {command_id}")
         }
         (
-            CommandExecutionState::Failed { .. },
+            CommandExecutionState::Failed { command_id, .. },
             Some(status @ (TopicUpdateStatus::Partial | TopicUpdateStatus::Unknown)),
         ) => {
-            format!("{} topic.update", status.as_str())
+            format!("{} {command_id}", status.as_str())
         }
         _ => state.execution.label(),
     };

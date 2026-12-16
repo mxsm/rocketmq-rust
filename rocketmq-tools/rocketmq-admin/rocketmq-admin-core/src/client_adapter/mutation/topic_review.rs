@@ -50,11 +50,11 @@ pub enum TopicReviewError {
     Cancelled,
 }
 
-const CONFLICT: TopicUpdateStep = TopicUpdateStep {
+pub(super) const CONFLICT: TopicUpdateStep = TopicUpdateStep {
     outcome: TopicUpdateOutcome::Conflict,
     detail: "State changed. Review the current configuration.",
 };
-const UNCHANGED: TopicUpdateStep = TopicUpdateStep {
+pub(super) const UNCHANGED: TopicUpdateStep = TopicUpdateStep {
     outcome: TopicUpdateOutcome::Unchanged,
     detail: "Already matches",
 };
@@ -88,6 +88,18 @@ struct ReviewPlan {
 }
 
 impl MutationAdminBuilder {
+    pub(super) async fn start_review(self, tracker: &TopicUpdateTracker) -> super::AdminResult<MutationAdminSession> {
+        let inner = self
+            .vip_channel_enabled(false)
+            .inner
+            .start_topic_review(tracker)
+            .await?;
+        Ok(MutationAdminSession {
+            inner,
+            plan_seal: Arc::new(MutationPlanSeal),
+        })
+    }
+
     /// Read a supervised Topic diff for the pinned cluster or one named master.
     /// A new Topic uses the caller's creation defaults for omitted fields.
     /// Existing Topics inherit those fields independently on each broker.
@@ -118,17 +130,11 @@ impl MutationAdminBuilder {
             replacement,
         };
         let tracker = TopicUpdateTracker::default();
-        let inner = self
+        let mut session = self
             .namesrv_addr(scope.nameserver())
-            .vip_channel_enabled(false)
-            .inner
-            .start_topic_review(&tracker)
+            .start_review(&tracker)
             .await
             .map_err(|_| TopicReviewError::Unavailable)?;
-        let mut session = MutationAdminSession {
-            inner,
-            plan_seal: Arc::new(MutationPlanSeal),
-        };
         let prepared = tokio::select! {
             biased;
             _ = cancelled => Err(TopicReviewError::Cancelled),
