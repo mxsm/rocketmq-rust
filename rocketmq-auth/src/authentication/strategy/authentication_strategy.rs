@@ -171,16 +171,14 @@ pub trait AuthenticationStrategy: Send + Sync {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// use rocketmq_auth::AuthenticationStrategy;
-    /// use rocketmq_auth::DefaultAuthenticationContext;
-    /// use rocketmq_auth::AuthServiceResult;
+    /// ```rust
+    /// use rocketmq_auth::{AuthServiceResult, AuthenticationContext, AuthenticationStrategy};
     ///
-    /// fn authenticate_request(
+    /// async fn authenticate_request(
     ///     strategy: &dyn AuthenticationStrategy,
     ///     context: &dyn AuthenticationContext,
     /// ) -> AuthServiceResult<()> {
-    ///     strategy.authenticate(context)?;
+    ///     strategy.authenticate(context).await?;
     ///     println!("Authentication succeeded");
     ///     Ok(())
     /// }
