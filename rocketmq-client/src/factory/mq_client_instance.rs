@@ -15,7 +15,9 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::future::Future;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::RwLock as StdRwLock;
@@ -258,6 +260,7 @@ pub struct MQClientInstance {
     broker_version_table: SharedBrokerVersionTable,
     send_heartbeat_times_total: Arc<AtomicI64>,
     scheduled_tasks: ScheduledTaskGroup,
+    full_heartbeat_pending: AtomicBool,
     /// HeartbeatV2: Cache of broker address -> last fingerprint
     broker_heartbeat_fingerprint_table: SharedBrokerHeartbeatFingerprintTable,
     /// HeartbeatV2: Set of brokers that support V2 protocol
@@ -497,6 +500,7 @@ impl MQClientInstance {
             broker_version_table,
             send_heartbeat_times_total: Arc::new(AtomicI64::new(0)),
             scheduled_tasks: service_context.scheduled_tasks("client-instance-schedules"),
+            full_heartbeat_pending: AtomicBool::new(false),
             broker_heartbeat_fingerprint_table,
             broker_support_v2_heartbeat_set,
             route_refresh_state,
@@ -1720,7 +1724,7 @@ impl MQClientInstance {
         };
 
         if self.client_config.use_heartbeat_v2 {
-            self.send_heartbeat_to_all_broker_v2(false).await
+            self.send_heartbeat_to_all_broker_v2().await
         } else if self.client_config.enable_concurrent_heartbeat {
             self.send_heartbeat_to_all_broker_concurrently().await
         } else {
@@ -1729,6 +1733,10 @@ impl MQClientInstance {
     }
 
     pub async fn send_heartbeat_to_all_broker_with_lock_v2(&self, is_rebalance: bool) -> bool {
+        // A previous heartbeat may still cache its old snapshot after this lock attempt times out.
+        if is_rebalance && self.client_config.use_heartbeat_v2 {
+            self.full_heartbeat_pending.store(true, Ordering::Release);
+        }
         let _guard = match tokio::time::timeout(Duration::from_secs(2), self.lock_heartbeat.lock())
             .await
             .ok()
@@ -1741,7 +1749,7 @@ impl MQClientInstance {
         };
 
         if self.client_config.use_heartbeat_v2 {
-            self.send_heartbeat_to_all_broker_v2(is_rebalance).await
+            self.send_heartbeat_to_all_broker_v2().await
         } else {
             self.send_heartbeat_to_all_broker().await
         }
@@ -2050,7 +2058,8 @@ impl MQClientInstance {
             .collect()
     }
 
-    async fn send_heartbeat_to_all_broker_v2(&self, is_rebalance: bool) -> bool {
+    async fn send_heartbeat_to_all_broker_v2(&self) -> bool {
+        self.apply_pending_heartbeat_refresh();
         let heartbeat_data_with_sub = self.prepare_heartbeat_data(false).await;
         let producer_empty = heartbeat_data_with_sub.producer_data_set.is_empty();
         let consumer_empty = heartbeat_data_with_sub.consumer_data_set.is_empty();
@@ -2067,11 +2076,6 @@ impl MQClientInstance {
             return false;
         }
 
-        // Reset fingerprint map on rebalance
-        if is_rebalance {
-            self.reset_broker_addr_heartbeat_fingerprint_map().await;
-        }
-
         // Compute fingerprint for current heartbeat
         let current_fingerprint = heartbeat_data_with_sub.compute_heartbeat_fingerprint();
 
@@ -2086,8 +2090,11 @@ impl MQClientInstance {
         true
     }
 
-    async fn reset_broker_addr_heartbeat_fingerprint_map(&self) {
-        self.broker_heartbeat_fingerprint_table.clear();
+    // Consume the request under the heartbeat lock, before taking the next subscription snapshot.
+    fn apply_pending_heartbeat_refresh(&self) {
+        if self.full_heartbeat_pending.swap(false, Ordering::Acquire) {
+            self.broker_heartbeat_fingerprint_table.clear();
+        }
     }
 
     /// Send heartbeat to all brokers concurrently
@@ -2244,6 +2251,9 @@ impl MQClientInstance {
             }
         };
 
+        if self.client_config.use_heartbeat_v2 {
+            self.apply_pending_heartbeat_refresh();
+        }
         let heartbeat_data = self.prepare_heartbeat_data(false).await;
         let producer_empty = heartbeat_data.producer_data_set.is_empty();
         let consumer_empty = heartbeat_data.consumer_data_set.is_empty();
@@ -3573,6 +3583,72 @@ mod tests {
         assert!(fixture.instance.topic_route_table.contains_key(&topic));
 
         fixture.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn push_resubscribe_refreshes_cached_v2_subscriptions_after_unsubscribe() {
+        let config = ClientConfig {
+            use_heartbeat_v2: true,
+            ..Default::default()
+        };
+        let instance = test_instance(config.clone(), "push-resubscribe");
+        let group = CheetahString::from_static_str("orders-group");
+        let consumer = Arc::new(DefaultMQPushConsumerImpl::new(
+            crate::runtime::test_client_runtime("push-resubscribe"),
+            config,
+            ConsumerConfig {
+                consumer_group: group.clone(),
+                ..Default::default()
+            },
+            None,
+        ));
+        consumer.initialize_self_reference();
+        consumer.set_mq_client_factory(instance.clone());
+        assert!(
+            instance
+                .register_consumer(&group, MQConsumerInnerImpl::from_push(consumer.clone()))
+                .await
+        );
+        let addr = CheetahString::from_static_str("broker");
+        instance
+            .broker_addr_table
+            .insert("test".into(), HashMap::from([(mix_all::MASTER_ID, addr.clone())]));
+        instance.broker_support_v2_heartbeat_set.insert(addr.clone(), ());
+
+        let topic = CheetahString::from_static_str("orders");
+        consumer.subscribe(topic.clone(), "red".into()).await.unwrap();
+        let fingerprint = instance
+            .prepare_heartbeat_data(false)
+            .await
+            .compute_heartbeat_fingerprint();
+        instance
+            .broker_heartbeat_fingerprint_table
+            .insert(addr.clone(), fingerprint);
+        consumer.subscribe(topic.clone(), "red".into()).await.unwrap();
+        assert!(instance.broker_heartbeat_fingerprint_table.contains_key(&addr));
+
+        consumer.unsubscribe(&topic).await;
+        consumer.subscribe(topic, "red".into()).await.unwrap();
+        assert_eq!(
+            instance
+                .prepare_heartbeat_data(false)
+                .await
+                .compute_heartbeat_fingerprint(),
+            fingerprint
+        );
+        assert!(!instance.broker_heartbeat_fingerprint_table.contains_key(&addr));
+
+        // An in-flight heartbeat can finish after the resubscribe times out waiting for the lock.
+        let guard = instance.lock_heartbeat.lock().await;
+        consumer.unsubscribe("orders").await;
+        consumer.subscribe("orders".into(), "red".into()).await.unwrap();
+        instance
+            .broker_heartbeat_fingerprint_table
+            .insert(addr.clone(), fingerprint);
+        drop(guard);
+        assert!(instance.send_heartbeat_to_all_broker_with_lock().await);
+        assert!(!instance.broker_heartbeat_fingerprint_table.contains_key(&addr));
+        assert!(instance.unregister_consumer(group).await);
     }
 
     #[tokio::test]
