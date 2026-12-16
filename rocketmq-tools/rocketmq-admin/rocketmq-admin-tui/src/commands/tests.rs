@@ -26,6 +26,16 @@ use crate::admin_facade::test_client_runtime;
 use crate::admin_facade::TuiAdminFacade;
 use crate::state::CommandFormState;
 
+#[path = "../../../tests/command_inventory.rs"]
+mod command_inventory;
+
+#[test]
+fn command_inventory_matches_the_tui_catalog() {
+    command_inventory::inventory()
+        .tui
+        .assert_matches(command_catalog().iter().map(|spec| spec.id));
+}
+
 #[test]
 fn command_catalog_covers_facade_backed_admin_panel() {
     let catalog = command_catalog();
