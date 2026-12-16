@@ -1,0 +1,44 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Agent capabilities available in this TUI build.
+
+#[cfg(feature = "agent-control")]
+use crate::commands::CommandSpec;
+#[cfg(feature = "agent-control")]
+use rocketmq_tui_protocol::{CommandId, CommandInfo, Tool};
+
+mod policy;
+
+// A query needs a scoped executor and a redacted projection before it can
+// appear here. The first such integration will be cluster.list.
+const EXPOSED_QUERIES: &[&str] = &[];
+
+/// Shared by command discovery and admission. An approval-required result
+/// still needs a fresh decision from the user for each execution.
+#[cfg(feature = "agent-control")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Agent discovery and admission are not yet connected to the TUI")
+)]
+pub(crate) fn exposed_query(command: &CommandSpec) -> Option<CommandInfo> {
+    let class = policy::query_class(command, EXPOSED_QUERIES)?;
+    Some(CommandInfo {
+        command: CommandId::try_from(command.id.to_owned()).ok()?,
+        purpose: command.description.to_owned(),
+        tool: Tool::TuiExecute,
+        needs_approval: class == policy::CommandClass::ApprovalRequired,
+        params_schema: None,
+    })
+}

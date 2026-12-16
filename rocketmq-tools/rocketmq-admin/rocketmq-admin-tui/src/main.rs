@@ -18,6 +18,8 @@
 
 mod action;
 mod admin_facade;
+#[cfg(any(test, feature = "agent-control"))]
+mod agent;
 mod commands;
 mod errors;
 mod event;

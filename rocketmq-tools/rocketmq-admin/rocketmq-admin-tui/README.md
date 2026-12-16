@@ -395,6 +395,18 @@ For Rust changes in this crate, run:
 cargo test -p rocketmq-admin-tui
 ```
 
+When adding a command, assign it exactly one class in
+[`agent/policy.rs`](src/agent/policy.rs). The default catalog tests check
+for missing, duplicate and obsolete entries. Classification does not grant
+access. The optional `agent-control` feature builds the
+[local protocol](../rocketmq-tui-protocol) and the command policy. It currently
+opens no listener and advertises no commands.
+
+```bash
+cargo test -p rocketmq-tui-protocol
+cargo test -p rocketmq-admin-tui --features agent-control
+```
+
 For relevant Rust changes, select package-scoped checks from the repository root:
 
 ```bash

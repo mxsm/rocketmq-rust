@@ -1,0 +1,135 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::limits::{DEFAULT_WAIT_MS, MAX_KEY_BYTES, MAX_NAME_BYTES, MAX_WAIT_MS};
+use crate::ErrorCode;
+
+// Each type has a single checked construction path, including deserialization.
+// Schema patterns apply to the wire spelling, before name normalization.
+macro_rules! identifier {
+    ($(#[$attr:meta])* $name:ident, $pattern:literal, $parse:expr) => {
+        $(#[$attr])*
+        #[derive(Clone, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(try_from = "String")]
+        #[schemars(extend("pattern" = $pattern))]
+        pub struct $name(String);
+
+        impl TryFrom<String> for $name {
+            type Error = ErrorCode;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                ($parse)(value).map(Self).ok_or(ErrorCode::InvalidArgument)
+            }
+        }
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    };
+}
+
+identifier!(
+    /// An instance is named by 128 random bits encoded as lowercase hex after the prefix.
+    SessionId, "^s_[0-9a-f]{32}$", |value: String| {
+        let id = value.strip_prefix("s_")?;
+        (id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))).then_some(value)
+    }
+);
+
+impl SessionId {
+    /// Callers supply fresh random bytes on each TUI startup.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(format!("s_{:032x}", u128::from_be_bytes(bytes)))
+    }
+}
+
+fn key_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+identifier!(
+    /// A caller-generated idempotency key scoped to one approved connection.
+    RequestKey, "^[a-zA-Z0-9_-]{1,64}$", |value: String| {
+        ((1..=MAX_KEY_BYTES).contains(&value.len()) && value.bytes().all(key_char)).then_some(value)
+    }
+);
+
+identifier!(
+    /// An opaque identifier assigned by the TUI.
+    ExecutionId, "^e_[a-zA-Z0-9_-]+$", |value: String| {
+        let id = value.strip_prefix("e_")?;
+        (!id.is_empty() && id.bytes().all(key_char)).then_some(value)
+    }
+);
+
+identifier!(
+    /// A catalog identifier, never a command line or a path.
+    CommandId, "^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$", |value: String| {
+        (value.contains('.') && value.split('.').all(|part| !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))).then_some(value)
+    }
+);
+
+identifier!(
+    /// Case-sensitive. The length limit counts UTF-8 bytes after trimming.
+    ClusterName, r"^[^\x00-\x1f\x7f-\x9f*?]*[^\s\x00-\x1f\x7f-\x9f*?][^\x00-\x1f\x7f-\x9f*?]*$", |value: String| {
+        if value.contains(['*', '?']) || value.contains(char::is_control) {
+            return None;
+        }
+        let trimmed = value.trim();
+        (1..=MAX_NAME_BYTES).contains(&trimmed.len()).then(|| trimmed.to_owned())
+    }
+);
+
+/// Total wait budget, including busy retries. Zero requests an immediate reply.
+/// Ending the wait does not cancel the execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "u16")]
+#[schemars(extend("maximum" = MAX_WAIT_MS))]
+pub struct WaitMs(u16);
+
+impl TryFrom<u16> for WaitMs {
+    type Error = ErrorCode;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        (value <= MAX_WAIT_MS)
+            .then_some(Self(value))
+            .ok_or(ErrorCode::InvalidArgument)
+    }
+}
+
+impl Default for WaitMs {
+    fn default() -> Self {
+        Self(DEFAULT_WAIT_MS)
+    }
+}
+
+impl WaitMs {
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}

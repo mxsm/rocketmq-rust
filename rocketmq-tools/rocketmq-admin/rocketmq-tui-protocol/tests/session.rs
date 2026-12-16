@@ -1,0 +1,302 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Exercise the public wire boundary, including the adapter's original JSON bytes.
+use rocketmq_tui_protocol::frame::{decode, decode_payload, encode, FrameError};
+use rocketmq_tui_protocol::limits::{DEFAULT_WAIT_MS, MAX_WAIT_MS};
+use rocketmq_tui_protocol::{
+    ClusterListParams, ErrorCode, Execute, ExecutionStatus, GetResult, Hello, Reply, Request, RequestKey, SessionId,
+    Tool, WaitMs, PROTOCOL_VERSION,
+};
+use serde_json::{json, Value};
+
+const SESSION: &str = "s_00112233445566778899aabbccddeeff";
+
+fn request(name: &str, arguments: &Value) -> Result<Request, FrameError> {
+    let value = json!({"name":name,"arguments":arguments});
+    let parsed = decode::<Request>(&encode(&value)?)?;
+    assert_eq!(decode::<Request>(&encode(&parsed)?)?, parsed);
+    Ok(parsed)
+}
+
+fn execute() -> Value {
+    json!({"session_id":SESSION,"request_key":"q_01-x","command":"cluster.list","params":{}})
+}
+
+fn query(args: &Value) -> Execute {
+    let Request::TuiExecute(call) = request("tui_execute", args).unwrap() else {
+        panic!("wrong tool")
+    };
+    call
+}
+
+#[test]
+fn handshake_is_bound_to_version_and_instance() {
+    let id = SessionId::from_bytes(0x00112233445566778899aabbccddeeff_u128.to_be_bytes());
+    assert_eq!(id.as_str(), SESSION);
+    let mut hello = decode::<Hello>(&encode(&Hello::new(id.clone())).unwrap()).unwrap();
+    assert_eq!(hello.verify(&id), Ok(()));
+    assert_eq!(
+        hello.verify(&SessionId::from_bytes([9; 16])),
+        Err(ErrorCode::SessionGone)
+    );
+    hello.protocol_version = PROTOCOL_VERSION + 1;
+    assert_eq!(hello.verify(&id), Err(ErrorCode::VersionMismatch));
+    for bad in [
+        "",
+        "s_7f42",
+        "demo",
+        "../instance",
+        "s_00112233445566778899aabbccddeefg",
+    ] {
+        assert!(request("tui_connect", &json!({"session_id":bad})).is_err());
+    }
+}
+
+#[test]
+fn six_typed_calls_reject_unknown_fields_and_positional_arguments() {
+    for (name, args) in [
+        ("tui_list_sessions", json!({})),
+        ("tui_connect", json!({"session_id":SESSION})),
+        (
+            "tui_list_commands",
+            json!({"session_id":SESSION,"command":"cluster.list"}),
+        ),
+        ("tui_execute", execute()),
+        ("tui_get_result", json!({"session_id":SESSION,"execution_id":"e_42"})),
+        ("tui_cancel", json!({"session_id":SESSION,"execution_id":"e_42"})),
+    ] {
+        let tool: Tool = serde_json::from_value(json!(name)).unwrap();
+        let call = request(name, &args).unwrap();
+        assert_eq!(serde_json::to_value(call).unwrap()["name"], name);
+        assert_eq!(tool.input_schema().get("type"), Some(&json!("object")));
+        assert_eq!(tool.output_schema().get("type"), Some(&json!("object")));
+        let mut invalid = args;
+        invalid["extra"] = json!(true);
+        assert!(request(name, &invalid).is_err(), "{name}");
+        assert!(request(name, &json!([])).is_err(), "{name}");
+    }
+    assert!(request("tui_set_view", &json!({})).is_err());
+    assert!(request("tui_propose_change", &json!({})).is_err());
+    assert!(request("tui_connect", &json!([SESSION, 0])).is_err());
+    assert!(request("tui_list_commands", &json!({"session_id":SESSION,"command":null})).is_err());
+    assert!(decode_payload::<Request>(br#"{"name":"tui_list_sessions","arguments":{},"extra":1}"#).is_err());
+    assert!(decode_payload::<Request>(br#"{"name":"tui_list_sessions","arguments":{},"name":"tui_connect"}"#).is_err());
+}
+
+#[test]
+fn result_lookup_is_exclusive_and_does_not_require_a_receipt() {
+    let mut args = json!({"session_id":SESSION,"after_seq":5,"wait_ms":0});
+    assert!(request("tui_get_result", &args).is_err());
+    args["request_key"] = json!("q-001");
+    assert!(matches!(
+        request("tui_get_result", &args).unwrap(),
+        Request::TuiGetResult(GetResult::ByRequest { after_seq: Some(5), .. })
+    ));
+    args["execution_id"] = json!("e_42");
+    assert!(request("tui_get_result", &args).is_err());
+    args.as_object_mut().unwrap().remove("request_key");
+    assert!(matches!(
+        request("tui_get_result", &args).unwrap(),
+        Request::TuiGetResult(GetResult::ByExecution { .. })
+    ));
+    for bad in [json!(-1), json!("5"), json!(null), json!(true)] {
+        args["after_seq"] = bad;
+        assert!(request("tui_get_result", &args).is_err());
+    }
+}
+
+#[test]
+fn normalized_retry_ignores_only_wait_and_never_logs_the_key() {
+    let mut args = execute();
+    args["params"] = json!({"cluster_name":" East "});
+    let original = query(&args);
+    let Execute::ClusterList { wait_ms, .. } = &original;
+    assert_eq!(wait_ms.get(), DEFAULT_WAIT_MS);
+    assert!(!format!("{original:?}").contains("q_01-x"));
+    args["params"]["cluster_name"] = json!("East");
+    for wait in [0, MAX_WAIT_MS] {
+        args["wait_ms"] = json!(wait);
+        assert!(original.same_request(&query(&args)));
+    }
+    for (key, changed) in [
+        ("params", json!({"cluster_name":"east"})),
+        ("request_key", json!("q-002")),
+        ("session_id", json!(SessionId::from_bytes([1; 16]))),
+    ] {
+        let mut other = args.clone();
+        other[key] = changed;
+        assert!(!original.same_request(&query(&other)));
+    }
+    for bad in [
+        json!(-1),
+        json!(20001),
+        json!(3.5),
+        json!("0"),
+        json!(null),
+        json!(false),
+    ] {
+        args["wait_ms"] = bad;
+        assert!(request("tui_execute", &args).is_err());
+    }
+    assert!(WaitMs::try_from(MAX_WAIT_MS + 1).is_err());
+    assert!(RequestKey::try_from("x".repeat(64)).is_ok());
+    for bad in ["", " ", "x.y", "中文", "a/b", "line\n", &"x".repeat(65)] {
+        assert!(RequestKey::try_from(bad.to_owned()).is_err());
+    }
+}
+
+#[test]
+fn cluster_list_accepts_only_basic_mode_and_bounds_names_in_bytes() {
+    let mut args = execute();
+    let Execute::ClusterList { params, .. } = query(&args);
+    assert_eq!(params, ClusterListParams::default());
+    args["params"] = json!({"cluster_name":"集".repeat(42)});
+    assert!(request("tui_execute", &args).is_ok());
+    for bad in [
+        json!({"cluster_name":"集".repeat(43)}),
+        json!({"cluster_name":"  "}),
+        json!({"cluster_name":"East*"}),
+        json!({"cluster_name":"East?"}),
+        json!({"cluster_name":"\nEast"}),
+        json!({"cluster_name":null}),
+        json!({"cluster_name":7}),
+        json!({"more_stats":false}),
+        json!({"namesrv_addr":"local"}),
+        json!([]),
+        json!(["East"]),
+        json!(null),
+    ] {
+        args["params"] = bad;
+        assert!(request("tui_execute", &args).is_err());
+    }
+    args["params"] = json!({});
+    for bad in [
+        "topic.delete",
+        "cluster.send_message_rt",
+        "cluster.list --help",
+        "unknown",
+    ] {
+        args["command"] = json!(bad);
+        assert!(request("tui_execute", &args).is_err());
+    }
+}
+
+#[test]
+fn lookup_success_is_independent_of_execution_success_and_drawing() {
+    let mut reply = json!({"name":"tui_get_result","result":{
+        "execution_id":"e_42","status":"succeeded","seq":2,"result_seq":1,"rendered_seq":0,
+        "view":"broker_map","summary":{"brokers":3,"instances":3,"missing_stats":1}
+    }});
+    let lookup = |value: &Value| {
+        let Reply::TuiGetResult(result) = decode::<Reply>(&encode(value).unwrap()).unwrap() else {
+            panic!("expected a successful lookup")
+        };
+        result
+    };
+    let hidden = lookup(&reply);
+    assert!(!hidden.is_rendered());
+    reply["result"]["seq"] = json!(3);
+    reply["result"]["rendered_seq"] = json!(1);
+    let visible = lookup(&reply);
+    assert!(visible.is_rendered() && visible.seq > hidden.seq);
+    assert_eq!(visible.summary, hidden.summary);
+    assert_eq!(visible.result_seq, hidden.result_seq);
+    reply["result"]["summary"]["address"] = json!("blocked");
+    assert!(decode::<Reply>(&encode(&reply).unwrap()).is_err());
+
+    let failed = json!({"name":"tui_get_result","result":{
+        "execution_id":"e_43","status":"failed","code":"RPC_FAILED","seq":2,"result_seq":0,"rendered_seq":0
+    }});
+    let result = lookup(&failed);
+    assert_eq!(result.status, ExecutionStatus::Failed);
+    assert_eq!(result.code, Some(ErrorCode::RpcFailed));
+    assert!(!result.is_rendered());
+    for code in [
+        "NOT_FOUND",
+        "RESULT_EXPIRED",
+        "KEY_CONFLICT",
+        "ADMISSION_UNKNOWN",
+        "OUT_OF_SCOPE",
+        "BACKPRESSURE",
+    ] {
+        let error = json!({"name":"error","result":{"code":code}});
+        let Reply::Error(failure) = decode::<Reply>(&encode(&error).unwrap()).unwrap() else {
+            panic!("expected tool error")
+        };
+        assert!(!failure.code.retry_within_wait());
+    }
+    assert!(ErrorCode::Busy.retry_within_wait() && ErrorCode::UserBusy.retry_within_wait());
+    assert!(decode_payload::<Reply>(br#"{"name":"error","result":{"code":"UNKNOWN"}}"#).is_err());
+}
+
+#[test]
+fn enum_tags_are_strings_regardless_of_wire_field_order() {
+    for input in [
+        r#"{"name":{"tui_list_sessions":null},"arguments":{}}"#.to_owned(),
+        format!(
+            r#"{{"name":"tui_execute","arguments":{{"command":0,"params":{{}},"session_id":"{SESSION}","request_key":"k"}}}}"#
+        ),
+        format!(
+            r#"{{"arguments":{{"command":0,"params":{{}},"session_id":"{SESSION}","request_key":"k"}},"name":"tui_execute"}}"#
+        ),
+    ] {
+        assert!(decode_payload::<Request>(input.as_bytes()).is_err());
+    }
+    assert!(decode_payload::<Reply>(br#"{"name":"error","result":{"code":{"RPC_FAILED":null}}}"#).is_err());
+    assert!(decode_payload::<Reply>(br#"{"result":{"code":0},"name":"error"}"#).is_err());
+}
+
+#[test]
+fn lists_require_named_objects_and_preserve_generated_schema_properties() {
+    let positional = json!({"name":"tui_list_sessions","result":{"sessions":[["demo", SESSION, 1, true]]}});
+    assert!(decode::<Reply>(&encode(&positional).unwrap()).is_err());
+    let mut commands = json!({"name":"tui_list_commands","result":{"commands":[{
+        "command":"cluster.list","purpose":"Topology","tool":"tui_execute","needs_approval":false,
+        "params_schema":{"type":"object","properties":{"name":{"type":"string"}}}
+    }]}});
+    assert!(decode::<Reply>(&encode(&commands).unwrap()).is_ok());
+    commands["result"]["commands"][0]["params_schema"] = json!(false);
+    assert!(decode::<Reply>(&encode(&commands).unwrap()).is_err());
+    commands["result"]["commands"][0] = json!(["cluster.list", "Topology", "tui_execute", false, {}]);
+    assert!(decode::<Reply>(&encode(&commands).unwrap()).is_err());
+}
+
+#[test]
+fn call_ids_correlate_errors_and_retries_independently_of_execution() {
+    use rocketmq_tui_protocol::{Call, Failure, Response};
+    let original = Call {
+        call_id: 1,
+        request: request("tui_execute", &execute()).unwrap(),
+    };
+    let retry = Call {
+        call_id: 2,
+        request: original.request.clone(),
+    };
+    for call in [retry, original] {
+        let decoded: Call = decode(&encode(&call).unwrap()).unwrap();
+        assert_eq!(decoded, call);
+        let reply = Response {
+            call_id: decoded.call_id,
+            reply: Reply::Error(Failure {
+                code: ErrorCode::Busy,
+                retry_after_ms: Some(100),
+            }),
+        };
+        assert_eq!(
+            decode::<Response>(&encode(&reply).unwrap()).unwrap().call_id,
+            call.call_id
+        );
+    }
+}
