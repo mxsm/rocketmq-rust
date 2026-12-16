@@ -6,17 +6,17 @@
 //
 //     http://www.apache.org/licenses/LICENSE-2.0
 
+use crate::common::wire_constants::MASTER_ID;
 use crate::protocol::route::route_data_view::BrokerData;
 use cheetah_string::CheetahString;
-use rand::RngExt;
+use rand::seq::IteratorRandom;
 
 pub fn select_broker_addr(broker_data: &BrokerData) -> Option<CheetahString> {
-    let index = if broker_data.broker_addrs().is_empty() {
-        0
-    } else {
-        rand::rng().random_range(0..broker_data.broker_addrs().len())
-    };
-    broker_data.select_broker_addr_with_index(index)
+    let addrs = broker_data.broker_addrs();
+    addrs
+        .get(&MASTER_ID)
+        .or_else(|| addrs.values().choose(&mut rand::rng()))
+        .cloned()
 }
 
 pub trait BrokerDataExt {
@@ -32,7 +32,6 @@ impl BrokerDataExt for BrokerData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::wire_constants::MASTER_ID;
     use std::collections::HashMap;
 
     fn create_test_broker_data(addrs: HashMap<u64, CheetahString>) -> BrokerData {
