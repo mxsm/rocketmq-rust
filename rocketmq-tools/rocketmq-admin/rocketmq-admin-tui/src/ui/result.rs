@@ -180,6 +180,13 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 
     if let (Some(layout), Some(history)) = (layout.trends, state.monitoring.as_ref()) {
         trends::paint(frame, ctx, layout, history, view);
+        #[cfg(feature = "agent-control")]
+        if state.overlay() == crate::state::Overlay::None {
+            view.drawn_query = state.agent_snapshot().map(|snapshot| crate::agent::admission::Drawn {
+                snapshot: snapshot.clone(),
+                view: rocketmq_tui_protocol::View::LagHistory,
+            });
+        }
         return;
     }
     let caption = result.map_or("Result", ResultView::title);
@@ -274,9 +281,12 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 /// Use the request that produced the pane, even if the operator has moved the selection.
 fn target_warning(state: &AppState) -> Option<Line<'static>> {
     state.context_name.as_ref()?;
-    // Only the scoped agent path verifies every progress target before the read.
+    // Only the scoped agent paths verify every consumer target before the read.
     #[cfg(feature = "agent-control")]
-    if matches!(state.agent_result_details(), Some(("consumer.progress", _))) {
+    if matches!(
+        state.agent_result_details(),
+        Some(("consumer.progress" | crate::monitoring::COMMAND, _))
+    ) {
         return None;
     }
     let unverified = match &state.execution {

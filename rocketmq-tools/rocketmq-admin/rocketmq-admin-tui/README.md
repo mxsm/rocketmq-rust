@@ -174,7 +174,7 @@ request gets `BUSY`. Unapproved calls return `NOT_PAIRED`. Disconnecting,
 changing context, 30 minutes of inactivity or four hours since approval ends
 access. A new connection needs fresh approval.
 
-The [local MCP adapter](../../../rocketmq-ai/rocketmq-tui-mcp) supports two
+The [local MCP adapter](../../../rocketmq-ai/rocketmq-tui-mcp) supports three
 read-only queries in the paired context. For `cluster.list` in base mode, one verified topology supplies
 the broker map, the table and three counts for the host. Instances with missing
 runtime statistics still appear, with dashes for unavailable values. A missing
@@ -187,7 +187,21 @@ use the same measurements. Queue IDs are local to a topic and broker.
 The footer distinguishes missing lag data and an empty result from measured zero.
 This query never requests client IPs or scans other groups.
 
-Both queries leave the current form and focus in place. If the command tree fills
+Each `consumer.start_monitoring` request needs separate approval. When **Scan pending**
+appears, press **F6** to check the context, cluster, rounds, interval and event limit.
+Pause typing for half a second after the complete review appears, then press **F7**
+to start immediately or **F9** to reject this scan. Pressing **F7** too early pauses
+approval until you press **F6** to review again. **Esc** closes the panel and leaves
+the request pending. **F8** revokes the connection. A pending request expires after
+five minutes. No scan runs before approval.
+
+The window checks the configured masters again each round and collects lag only.
+The defaults are three rounds, five seconds between rounds and 128 retained events.
+The event limit bounds history storage. Every round still scans all groups. The
+120-second execution limit starts at approval and includes network requests.
+The host receives counts and a truncation flag. Group names stay in the window.
+
+All three queries leave the current form and focus in place. If the command tree fills
 the window, press **r** to see the result, then **z** to zoom. The client can
 follow the draw with `tui_get_result` without starting another query.
 

@@ -21,6 +21,7 @@
 
 pub mod frame;
 pub mod limits;
+mod monitoring;
 mod request;
 mod response;
 mod types;
@@ -28,13 +29,15 @@ mod types;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use monitoring::MonitoringParams;
 pub use request::{
     Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
     Request, Tool,
 };
 pub use response::{
     CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary, ErrorCode,
-    Execution, ExecutionStatus, Failure, Permission, QuerySummary, QueueIdentity, Reply, SessionInfo, Sessions, View,
+    Execution, ExecutionStatus, Failure, MonitoringSummary, Permission, QuerySummary, QueueIdentity, Reply,
+    SessionInfo, Sessions, View,
 };
 pub use types::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
 

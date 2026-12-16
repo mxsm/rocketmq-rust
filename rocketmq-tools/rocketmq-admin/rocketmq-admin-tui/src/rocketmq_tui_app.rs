@@ -403,6 +403,13 @@ impl RocketmqTuiApp {
         }
         if let Some(update) = reader.latest() {
             if reader.accept_progress(update.sequence) {
+                #[cfg(feature = "agent-control")]
+                if let Some(summary) = update.summary {
+                    let Some(snapshot) = self.agent.monitor_progress(reader.execution_id, summary) else {
+                        return;
+                    };
+                    self.state.set_live_snapshot(snapshot);
+                }
                 self.state.progress_message = Some(update.message);
             }
             self.state.monitoring = Some(update.history);

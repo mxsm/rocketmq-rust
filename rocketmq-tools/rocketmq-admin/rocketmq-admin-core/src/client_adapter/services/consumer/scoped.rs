@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A scoped query has exactly one group and no client-IP discovery path.
+//! A scoped query reads each group from verified masters without client-IP discovery.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,15 +24,20 @@ use rocketmq_model::common::mix_all::get_retry_topic;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::MessageQueue;
 use rocketmq_protocol::protocol::admin::offset_wrapper::OffsetWrapper;
+use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 
 use super::{admin_builder_with_credentials, AdminBuilder, ConsumerService};
+use crate::client_adapter::services::admin::ServiceAdminSession;
 use crate::client_adapter::services::cluster::{out_of_scope, verify_cluster};
 use crate::client_adapter::services::errors::admin_validation_failed;
 use crate::consumer_observation::sample::routing;
 use crate::core::security::AdminCredentials;
 use crate::read_client_adapter::DoctorRequest;
 use crate::IntoCanonicalError;
+
+mod monitoring;
+pub use monitoring::ScopedMonitoringRequest;
 
 /// A normalized group and optional exact topic. Omitting the topic never
 /// broadens the query to other groups or causes a client list lookup.
@@ -132,17 +137,34 @@ impl ConsumerService {
         credentials: Option<AdminCredentials>,
         client_runtime: Arc<ClientRuntime>,
     ) -> CanonicalResult<Vec<ScopedConsumerProgressRow>> {
-        // A VIP port rewrite would change the pinned endpoint after validation.
-        let builder = AdminBuilder::new()
-            .namesrv_addr(scope.nameserver())
-            .vip_channel_enabled(false);
-        let mut admin = admin_builder_with_credentials(builder, credentials, client_runtime)
-            .build_and_start()
-            .await?;
+        let mut admin = scoped_session(scope, credentials, client_runtime).await?;
         let result = read_progress(&admin, scope, &request).await;
         admin.shutdown().await;
         result
     }
+}
+
+async fn scoped_session(
+    scope: &DoctorRequest,
+    credentials: Option<AdminCredentials>,
+    client_runtime: Arc<ClientRuntime>,
+) -> CanonicalResult<ServiceAdminSession> {
+    // A VIP port rewrite would change the pinned endpoint after validation.
+    let builder = AdminBuilder::new()
+        .namesrv_addr(scope.nameserver())
+        .vip_channel_enabled(false);
+    admin_builder_with_credentials(builder, credentials, client_runtime)
+        .build_and_start()
+        .await
+}
+
+async fn verified_discovery(admin: &DefaultMQAdminExt, scope: &DoctorRequest) -> CanonicalResult<ClusterInfo> {
+    let discovery = admin
+        .examine_broker_cluster_info()
+        .await
+        .map_err(IntoCanonicalError::into_canonical_error)?;
+    verify_cluster(scope, &discovery)?;
+    Ok(discovery)
 }
 
 async fn read_progress(
@@ -150,12 +172,16 @@ async fn read_progress(
     scope: &DoctorRequest,
     request: &ScopedConsumerProgressRequest,
 ) -> CanonicalResult<Vec<ScopedConsumerProgressRow>> {
-    let discovery = admin
-        .examine_broker_cluster_info()
-        .await
-        .map_err(IntoCanonicalError::into_canonical_error)?;
-    verify_cluster(scope, &discovery)?;
+    let discovery = verified_discovery(admin, scope).await?;
+    read_verified_progress(admin, scope, &discovery, request).await
+}
 
+async fn read_verified_progress(
+    admin: &DefaultMQAdminExt,
+    scope: &DoctorRequest,
+    discovery: &ClusterInfo,
+    request: &ScopedConsumerProgressRequest,
+) -> CanonicalResult<Vec<ScopedConsumerProgressRow>> {
     let retry = get_retry_topic(request.consumer_group());
     let Some(route) = admin
         .examine_topic_route_info(retry.into())
@@ -166,7 +192,7 @@ async fn read_progress(
     };
     // Validate the entire route before the first broker read. A route may
     // select a pinned master but may never supply a new destination.
-    let selected = routing::verify(scope, &discovery, route).map_err(|_| out_of_scope())?;
+    let selected = routing::verify(scope, discovery, route).map_err(|_| out_of_scope())?;
     let mut rows = BTreeMap::new();
     for broker in selected.keys() {
         let address = scope.pins().get(broker).ok_or_else(out_of_scope)?;

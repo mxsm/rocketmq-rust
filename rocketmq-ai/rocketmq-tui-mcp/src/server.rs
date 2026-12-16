@@ -64,7 +64,7 @@ fn describe(tool: SessionTool) -> Tool {
         TuiListSessions => ("tui_list_sessions", "Discover local TUI windows. Select by session_id, never by alias.", true),
         TuiConnect => ("tui_connect", "Request pairing. Compare the short code in the selected window, then call again after approval.", false),
         TuiListCommands => ("tui_list_commands", "List queries allowed by this window or request the parameter schema for one command.", true),
-        TuiExecute => ("tui_execute", "Submit an allowed read-only query once per request_key. Use tui_get_result to recover an uncertain receipt.", true),
+        TuiExecute => ("tui_execute", "Submit a read-only query once per request_key. Monitoring requires approval in the TUI. Use tui_get_result to follow progress or recover an uncertain receipt.", true),
         TuiGetResult => ("tui_get_result", "Read a snapshot by execution_id or request_key. Supply after_seq to wait for a change.", true),
         TuiCancel => ("tui_cancel", "Stop a query owned by this connection. Cancelling an MCP wait alone leaves the query running.", false),
     };
@@ -122,7 +122,8 @@ impl ServerHandler for Adapter {
         // from malformed arguments without forwarding either over IPC.
         let unsupported_command = params.name == "tui_execute"
             && arguments.get("command").and_then(Value::as_str).is_some_and(|tag| {
-                !matches!(tag, "cluster.list" | "consumer.progress") && CommandId::try_from(tag.to_owned()).is_ok()
+                !matches!(tag, "cluster.list" | "consumer.progress" | "consumer.start_monitoring")
+                    && CommandId::try_from(tag.to_owned()).is_ok()
             });
         let input = Value::Object(serde_json::Map::from_iter([
             ("name".into(), Value::String(params.name.into_owned())),

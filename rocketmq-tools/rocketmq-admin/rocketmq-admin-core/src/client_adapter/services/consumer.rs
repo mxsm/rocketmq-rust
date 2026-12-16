@@ -51,7 +51,7 @@ use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::Result as CanonicalResult;
 
 mod scoped;
-pub use scoped::{ScopedConsumerProgressRequest, ScopedConsumerProgressRow};
+pub use scoped::{ScopedConsumerProgressRequest, ScopedConsumerProgressRow, ScopedMonitoringRequest};
 
 fn trim_optional_string(value: Option<String>) -> Option<String> {
     value

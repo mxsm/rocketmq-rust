@@ -30,6 +30,7 @@ use crate::result_view::ResultView;
 /// The current query's target and the operator's displaced result. Moving
 /// the prepared view preserves all scrolling, wrapping and chart selections.
 pub(super) struct AgentResult {
+    live: Option<crate::agent::admission::Snapshot>,
     cluster: ClusterName,
     result: Option<ResultView>,
     monitoring: Option<Arc<monitoring::History>>,
@@ -52,10 +53,12 @@ impl AppState {
     /// Subsequent agent queries replace only the visible pane.
     pub(crate) fn begin_agent_result(&mut self, cluster: ClusterName) {
         if let Some(active) = &mut self.agent_result {
+            active.live = None;
             active.cluster = cluster;
             return;
         }
         self.agent_result = Some(Box::new(AgentResult {
+            live: None,
             cluster,
             result: self.result.take(),
             monitoring: self.monitoring.take(),
@@ -85,6 +88,20 @@ impl AppState {
 
     pub(crate) fn showing_agent_result(&self) -> bool {
         self.agent_result.is_some()
+    }
+
+    pub(crate) fn set_live_snapshot(&mut self, snapshot: crate::agent::admission::Snapshot) {
+        if let Some(active) = &mut self.agent_result {
+            active.live = Some(snapshot);
+        }
+    }
+
+    pub(crate) fn agent_snapshot(&self) -> Option<&crate::agent::admission::Snapshot> {
+        if let CommandExecutionState::Running { execution_id, .. } = self.execution {
+            let live = self.agent_result.as_ref()?.live.as_ref()?;
+            return (self.monitoring.is_some() && live.local_id == execution_id).then_some(live);
+        }
+        self.result.as_ref()?.agent_snapshot.as_ref()
     }
 
     /// The catalog selection may have changed since the query started.

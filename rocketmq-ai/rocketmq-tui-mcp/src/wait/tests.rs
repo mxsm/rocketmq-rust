@@ -105,6 +105,28 @@ async fn fast_execution_keeps_the_execute_reply_and_polls_only_the_receipt() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn awaiting_approval_returns_immediately_and_only_get_result_follows_the_cursor() {
+    let request = Request::TuiExecute(Execute::ConsumerStartMonitoring {
+        session_id: SessionId::from_bytes([1; 16]),
+        request_key: "monitor".to_owned().try_into().unwrap(),
+        params: Default::default(),
+        wait_ms: Default::default(),
+    });
+    let pending = snapshot(ExecutionStatus::AwaitingApproval, 1);
+    let rejected = Reply::TuiGetResult(snapshot(ExecutionStatus::Rejected, 2));
+    let wire = Script::new([
+        (request.clone(), 0, Ok(Reply::TuiExecute(pending.clone()))),
+        (read(500, Some(1)), 0, Ok(Reply::TuiGetResult(pending.clone()))),
+        (read(0, Some(1)), 0, Ok(rejected.clone())),
+    ]);
+    let start = Instant::now();
+    assert_eq!(dispatch(&wire, request).await, Ok(Reply::TuiExecute(pending)));
+    assert!(start.elapsed().is_zero());
+    assert_eq!(dispatch(&wire, read(500, Some(1))).await, Ok(rejected));
+    wire.complete();
+}
+
+#[tokio::test(start_paused = true)]
 async fn busy_hints_admission_and_slow_reads_share_the_original_deadline() {
     let progress = snapshot(ExecutionStatus::Running, 2);
     let wire = Script::new([

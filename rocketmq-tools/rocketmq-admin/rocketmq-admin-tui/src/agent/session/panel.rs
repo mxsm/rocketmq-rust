@@ -26,7 +26,15 @@ pub(crate) enum Status {
     Disabled,
 }
 
+pub(crate) struct MonitorReview {
+    pub(crate) id: u64,
+    pub(crate) paused: bool,
+    pub(crate) cluster: rocketmq_tui_protocol::ClusterName,
+    pub(crate) params: rocketmq_tui_protocol::MonitoringParams,
+}
+
 pub(crate) struct Panel {
+    pub(crate) monitoring: Option<MonitorReview>,
     pub(crate) alias: String,
     pub(crate) context: String,
     pub(crate) status: Status,
@@ -47,6 +55,7 @@ impl fmt::Debug for Panel {
 impl Panel {
     pub(crate) fn new(session: Session, namesrv: &str) -> Self {
         Self {
+            monitoring: None,
             alias: session.0.alias.clone(),
             context: session.0.context.clone(),
             status: Status::Listening,
@@ -79,6 +88,7 @@ impl Panel {
         }
         self.reviewed = slot.owner().cloned();
         self.status = next;
+        self.monitoring = None;
         self.open = false;
         true
     }

@@ -65,6 +65,15 @@ pub(super) fn footer(layout: ResultLayout, snapshot: &Snapshot) -> Option<Line<'
             (label, style)
         }
         QuerySummary::ConsumerProgress(summary) => queue_label(summary, width),
+        QuerySummary::Monitoring(summary) => (
+            format!(
+                " {} rounds · {} errors{} ",
+                summary.rounds_completed,
+                summary.error_count,
+                if summary.truncated { " · truncated" } else { "" }
+            ),
+            theme::muted(),
+        ),
     };
     (display_width(&label) <= width).then(|| Line::styled(label, style))
 }

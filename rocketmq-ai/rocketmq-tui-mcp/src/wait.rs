@@ -108,8 +108,11 @@ impl Goal {
     fn pending(&self, current: &Execution) -> bool {
         match self {
             Self::Completion => match current.status {
-                ExecutionStatus::Accepted | ExecutionStatus::Running | ExecutionStatus::AwaitingApproval => true,
-                ExecutionStatus::Rejected
+                ExecutionStatus::Accepted | ExecutionStatus::Running => true,
+                // The host needs this receipt immediately so it can direct the
+                // operator to the window and follow the same execution by ID.
+                ExecutionStatus::AwaitingApproval
+                | ExecutionStatus::Rejected
                 | ExecutionStatus::Expired
                 | ExecutionStatus::Succeeded
                 | ExecutionStatus::Failed

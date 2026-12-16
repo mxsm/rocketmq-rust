@@ -21,7 +21,7 @@ use rocketmq_tui_protocol::{ConsumerProgressParams, QuerySummary, View};
 
 use super::*;
 
-fn paint(app: &mut RocketmqTuiApp, width: u16, height: u16) -> String {
+pub(super) fn paint(app: &mut RocketmqTuiApp, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
@@ -156,6 +156,13 @@ fn only_complete_visible_frames_acknowledge_the_matching_snapshot() {
             app.finish_agent_frame(Ok(())).unwrap();
             assert_eq!(read(&mut app), done);
 
+            // A new approval receipt does not own the existing result pane.
+            let pending = outcome(
+                app.admit(grant.clone(), super::monitoring::scan(&id, "pending"))
+                    .unwrap(),
+            );
+            assert_eq!(pending.status, ExecutionStatus::AwaitingApproval);
+
             let wide = paint(&mut app, 160, 48);
             assert!(wide.contains("Broker map") && wide.contains("3 brokers") && wide.contains("3 instances"));
             assert!(wide.contains("Missing stats 1"));
@@ -181,6 +188,11 @@ fn only_complete_visible_frames_acknowledge_the_matching_snapshot() {
             assert_eq!(shown.seq, done.seq + 1);
             assert!(shown.is_rendered());
             assert_eq!(shown.summary, done.summary);
+            assert_eq!(
+                outcome(app.admit(grant.clone(), lookup(&id, "pending")).unwrap()),
+                pending
+            );
+            app.reject_monitor();
 
             paint(&mut app, 160, 48);
             app.finish_agent_frame(Ok(())).unwrap();

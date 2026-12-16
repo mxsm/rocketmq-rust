@@ -51,9 +51,13 @@ fn stop_hint(status: &Status) -> Line<'static> {
 /// Reserve the right end of the key bar. Keep the stop action even on a
 /// terminal too small to display the regular panes.
 pub(super) fn paint_status(frame: &mut Frame, area: Rect, panel: &Panel, can_open: bool) -> Rect {
-    let mut line = Line::from(badge(&panel.status));
+    let mut line = Line::from(if panel.monitoring.is_some() {
+        widgets::chip("Scan pending", theme::BACKGROUND, theme::WARNING)
+    } else {
+        badge(&panel.status)
+    });
     if can_open {
-        let action = if matches!(panel.status, Status::Pairing { .. }) {
+        let action = if panel.monitoring.is_some() || matches!(panel.status, Status::Pairing { .. }) {
             " Review "
         } else {
             " Info "
@@ -123,7 +127,50 @@ fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
             actions.spans.extend(stop_hint(&panel.status).spans);
             lines.push(actions);
         }
-        Status::Paired => lines.push(stop_hint(&panel.status)),
+        Status::Paired => {
+            if let Some(review) = &panel.monitoring {
+                let params = review.params;
+                lines.extend([
+                    Line::styled(
+                        format!("Scan all consumer groups · e_{}", review.id),
+                        theme::bold(theme::WARNING),
+                    ),
+                    Line::from(format!("Cluster {}", review.cluster.as_str())),
+                    Line::from(format!(
+                        "Lag only · {} rounds · {} ms between rounds",
+                        params.round_count(),
+                        params.round_interval_millis()
+                    )),
+                    Line::from(format!(
+                        "Keep {} events · scans all groups each round",
+                        params.max_events()
+                    )),
+                    Line::from("Approval starts this scan immediately."),
+                    if review.paused {
+                        Line::styled(
+                            "Approval paused. Press F6 to review again.",
+                            theme::bold(theme::WARNING),
+                        )
+                    } else {
+                        Line::from("Pause typing for 0.5 s before approving.")
+                    },
+                    Line::default(),
+                ]);
+                let mut actions = Line::from(vec![
+                    widgets::keycap(if review.paused { "F6" } else { "F7" }),
+                    Span::styled(
+                        if review.paused { " Review   " } else { " Approve   " },
+                        theme::bright(),
+                    ),
+                    widgets::keycap("F9"),
+                    Span::styled(" Reject   ", theme::text()),
+                ]);
+                actions.spans.extend(stop_hint(&panel.status).spans);
+                lines.push(actions);
+            } else {
+                lines.push(stop_hint(&panel.status));
+            }
+        }
         Status::Listening => lines.push(Line::from("Waiting for a pairing request.")),
         Status::Disabled => lines.push(Line::from("Agent control is disabled.")),
     }
@@ -155,4 +202,5 @@ pub(super) fn paint_panel(frame: &mut Frame, area: Rect, panel: &Panel, view: &m
         widgets::put_line(buffer, body.x, top + index as u16, line, body.width);
     }
     view.agent_review_drawn = matches!(panel.status, Status::Pairing { .. });
+    view.drawn_approval = panel.monitoring.as_ref().filter(|r| !r.paused).map(|r| r.id);
 }
