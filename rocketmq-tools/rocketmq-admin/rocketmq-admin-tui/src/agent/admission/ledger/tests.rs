@@ -14,15 +14,15 @@
 
 use std::time::Duration;
 
-use rocketmq_tui_protocol::{ClusterListParams, SessionId};
+use rocketmq_tui_protocol::{ClusterListParams, ClusterSummary, SessionId};
 
 use super::*;
 
-const COUNTS: ClusterSummary = ClusterSummary {
+const COUNTS: QuerySummary = QuerySummary::ClusterList(ClusterSummary {
     brokers: 3,
     instances: 3,
     missing_stats: 1,
-};
+});
 
 fn request(key: usize, cluster: &str, wait_ms: u16) -> Execute {
     Execute::ClusterList {
@@ -109,7 +109,7 @@ fn preemption_and_completion_are_each_final_and_ignore_late_events() {
             snapshot: Snapshot {
                 local_id,
                 result_seq,
-                summary: COUNTS,
+                summary: COUNTS.into(),
             },
             view: View::Table,
         });

@@ -171,6 +171,7 @@ pub enum CancellationReason {
 #[serde(rename_all = "snake_case")]
 pub enum View {
     BrokerMap,
+    QueueLag,
     Table,
 }
 
@@ -182,6 +183,62 @@ pub struct ClusterSummary {
     pub brokers: u32,
     pub instances: u32,
     pub missing_stats: u32,
+}
+
+/// Preserve the original cluster summary object on the wire. Each variant
+/// has a disjoint set of required fields and rejects additional fields.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum QuerySummary {
+    ClusterList(ClusterSummary),
+    ConsumerProgress(ConsumerProgressSummary),
+}
+
+/// Queue IDs are local to a topic and broker.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueueIdentity {
+    pub topic: String,
+    pub broker_name: String,
+    pub queue_id: i32,
+}
+
+/// Differences are signed decimal strings so JSON clients retain every digit.
+/// Empty or incomplete samples carry null aggregates. Only an empty sample
+/// sets `no_rows`, and a measured zero is the string `"0"`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerProgressSummary {
+    pub queue_count: u32,
+    pub no_rows: bool,
+    #[serde(deserialize_with = "decimal")]
+    // These fields are always present. Asking schemars to require an Option
+    // directly strips null from its schema, so generate the full union.
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub diff_total: Option<String>,
+    #[serde(deserialize_with = "decimal")]
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub max_diff: Option<String>,
+    #[serde(deserialize_with = "nullable_queue")]
+    #[schemars(schema_with = "Option::<QueueIdentity>::json_schema")]
+    pub max_diff_queue: Option<QueueIdentity>,
+}
+
+fn decimal<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(d)?;
+    if let Some(number) = &value {
+        if !number.parse::<i128>().is_ok_and(|n| n.to_string() == *number) {
+            return Err(serde::de::Error::custom("expected an exact decimal integer"));
+        }
+    }
+    Ok(value)
+}
+
+fn nullable_queue<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<QueueIdentity>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Queue(#[serde(deserialize_with = "object")] QueueIdentity);
+    Option::<Queue>::deserialize(d).map(|queue| queue.map(|q| q.0))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -209,8 +266,8 @@ pub struct Execution {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "optional_object"
     )]
-    #[schemars(with = "ClusterSummary")]
-    pub summary: Option<ClusterSummary>,
+    #[schemars(with = "QuerySummary")]
+    pub summary: Option<QuerySummary>,
 }
 
 fn optional_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {

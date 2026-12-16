@@ -31,6 +31,7 @@ pub(super) enum Origin {
     #[cfg(feature = "agent-control")]
     Agent {
         cluster: rocketmq_tui_protocol::ClusterName,
+        query: crate::agent::admission::ScopedQuery,
         grant: crate::agent::session::Grant,
     },
 }
@@ -189,12 +190,12 @@ impl RocketmqTuiApp {
         };
         let client_runtime = facade.client_runtime();
         #[cfg(feature = "agent-control")]
-        if let Origin::Agent { grant, cluster } = origin {
+        if let Origin::Agent { grant, query, .. } = origin {
             let operation = async move {
                 grant
                     .check(tokio::time::Instant::now())
                     .map_err(|_| crate::errors::invariant_violated("agent session ended"))?;
-                crate::commands::execute_agent_cluster_list(&facade, &command, &cluster).await
+                crate::commands::execute_agent_query(&facade, &command, query).await
             };
             self.spawn_command_worker(
                 execution_id,

@@ -36,9 +36,10 @@ directory and add `.exe` on Windows. Keep the process alive across calls.
    window press **F6**, check the code, context and query-only permission, then press **F7** to
    approve. Call `tui_connect` again for the paired status. **F8** rejects or revokes access.
 3. Call `tui_list_commands` with the same ID. Specify `command` to request its parameter schema.
-   Only `cluster.list` in base mode is available. The window checks the target again on each query.
+   The window offers `cluster.list` in base mode and `consumer.progress` for a single group.
+   It checks the target again on each query.
 
-Call `tui_execute` with the selected ID and a new key for each distinct query. Empty parameters
+Call `tui_execute` with the selected ID and a new key for each distinct query. For `cluster.list`, empty parameters
 select the paired cluster. A different `cluster_name` returns `OUT_OF_SCOPE` and `more_stats` returns
 `INVALID_ARGUMENT`. Submitting a command such as `topic.delete` through `tui_execute` returns `NOT_ALLOWED`.
 
@@ -56,6 +57,27 @@ unavailable runtime statistics still counts. On a narrow terminal the operator m
 at the command tree when the query completes. Use `tui_get_result` with the execution ID and
 `after_seq` set to the latest `seq` to follow the draw. When `rendered_seq == result_seq > 0`,
 the terminal has received the result in the reported `view`. This does not confirm a human read it.
+
+## Check one consumer group's lag
+
+```json
+{
+  "session_id": "<selected session_id>",
+  "command": "consumer.progress",
+  "params": {"consumer_group": "order-service", "topic_name": "OrderCreated"},
+  "request_key": "lag-1"
+}
+```
+
+The group is required. Omit `topic_name` to include the group's topics. Names are trimmed
+and must be valid RocketMQ names of 1 to 128 UTF-8 bytes without control characters or wildcards.
+The window rejects `cluster` and `show_client_ip`. Only verified masters on the retry route receive
+requests. The local view is `queue_lag` or `table`, depending on the available space and operator choice.
+
+`summary.queue_count` counts distinct (topic, broker, queue ID) rows. `diff_total` and `max_diff`
+are exact decimal strings. `max_diff_queue` identifies the first maximum by `topic`, `broker_name`
+and `queue_id`. Measured zero is `"0"`. If any lag is unavailable, the rows remain visible and
+all three aggregate fields are `null`. An empty result also sets `no_rows` to `true`.
 
 ## Query lifecycle
 

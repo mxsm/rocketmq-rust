@@ -212,7 +212,7 @@ fn consumer_progress_stays_bound_to_the_execution_when_selection_changes() {
         assert_eq!(row.topic, "OrderCreated");
         assert_eq!(row.broker_name, broker);
         assert_eq!(row.queue_id, 4);
-        assert_eq!(row.diff, diff);
+        assert_eq!(row.diff, Some(diff));
         assert_eq!(grid.cell(index, 5), diff.to_string());
     }
 

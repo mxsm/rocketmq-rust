@@ -18,7 +18,7 @@ use std::collections::{HashMap, VecDeque};
 
 use rocketmq_tui_protocol::limits::{MAX_REQUEST_KEYS, MAX_RESULTS, RESULT_TTL};
 use rocketmq_tui_protocol::{
-    CancellationReason, ClusterSummary, ErrorCode, Execute, Execution, ExecutionId, ExecutionStatus, GetResult,
+    CancellationReason, ErrorCode, Execute, Execution, ExecutionId, ExecutionStatus, GetResult, QuerySummary,
     RequestKey, View,
 };
 use tokio::time::Instant;
@@ -41,21 +41,21 @@ struct Entry {
 
 /// Identifies the immutable content in a result pane, even after focus or
 /// the selected command changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub(crate) local_id: u64,
     pub(crate) result_seq: u64,
-    pub(crate) summary: ClusterSummary,
+    pub(crate) summary: std::sync::Arc<QuerySummary>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Drawn {
     pub(crate) snapshot: Snapshot,
     pub(crate) view: View,
 }
 
 pub(crate) enum Outcome {
-    Succeeded(ClusterSummary),
+    Succeeded(QuerySummary),
     Failed(ErrorCode),
     TimedOut,
     Cancelled(CancellationReason),
@@ -66,8 +66,7 @@ impl Ledger {
     /// Only a new key needs space. Waiting longer does not change the request.
     pub(crate) fn retry(&mut self, request: &Execute, now: Instant) -> Result<Option<Execution>, ErrorCode> {
         self.expire(now);
-        let Execute::ClusterList { request_key, .. } = request;
-        let Some(id) = self.keys.get(request_key) else {
+        let Some(id) = self.keys.get(request.request_key()) else {
             return if self.keys.len() >= MAX_REQUEST_KEYS {
                 Err(ErrorCode::Backpressure)
             } else {
@@ -94,8 +93,7 @@ impl Ledger {
         if self.keys.values().any(|id| id == &execution_id) {
             return Err(ErrorCode::KeyConflict);
         }
-        let Execute::ClusterList { request_key, .. } = &request;
-        self.keys.insert(request_key.clone(), execution_id.clone());
+        self.keys.insert(request.request_key().clone(), execution_id.clone());
         let execution = Execution {
             execution_id,
             status: ExecutionStatus::Running,

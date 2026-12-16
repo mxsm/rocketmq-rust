@@ -28,12 +28,15 @@ mod types;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use request::{Cancel, ClusterListParams, Connect, Execute, GetResult, ListCommands, ListSessions, Request, Tool};
-pub use response::{
-    CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ErrorCode, Execution, ExecutionStatus,
-    Failure, Permission, Reply, SessionInfo, Sessions, View,
+pub use request::{
+    Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
+    Request, Tool,
 };
-pub use types::{ClusterName, CommandId, ExecutionId, RequestKey, SessionId, WaitMs};
+pub use response::{
+    CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary, ErrorCode,
+    Execution, ExecutionStatus, Failure, Permission, QuerySummary, QueueIdentity, Reply, SessionInfo, Sessions, View,
+};
+pub use types::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
 
 pub const PROTOCOL_VERSION: u16 = 1;
 /// MCP version negotiated by the adapter with its host, independent of local framing.

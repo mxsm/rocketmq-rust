@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use rocketmq_tui_protocol::{Cancel, Connect, Permission};
+use rocketmq_tui_protocol::{Cancel, Connect, Execute, Permission};
 use tokio::time::{advance, sleep};
 
 use super::*;

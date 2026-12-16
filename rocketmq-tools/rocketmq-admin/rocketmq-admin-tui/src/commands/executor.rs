@@ -1433,21 +1433,35 @@ where
 }
 
 /// Use the admitted target, independent of the operator's current form.
-/// The scoped base query supplies both the local view and the public counts.
+/// A single scoped read supplies both the local view and the public summary.
 #[cfg(feature = "agent-control")]
-pub(crate) fn execute_agent_cluster_list<'a>(
+pub(crate) fn execute_agent_query<'a>(
     facade: &'a TuiAdminFacade,
     spec: &'a CommandSpec,
-    cluster: &'a rocketmq_tui_protocol::ClusterName,
-) -> CommandExecutionFuture<'a, (CommandResultViewModel, rocketmq_tui_protocol::ClusterSummary)> {
+    query: crate::agent::admission::ScopedQuery,
+) -> CommandExecutionFuture<'a, (CommandResultViewModel, rocketmq_tui_protocol::QuerySummary)> {
+    use crate::agent::{admission::ScopedQuery, projection};
+    use rocketmq_tui_protocol::QuerySummary;
+
     with_command_transport(
         facade,
         Box::pin(async move {
-            if spec.id != "cluster.list" {
-                return Err(crate::errors::invariant_violated("unexpected agent command"));
+            match query {
+                ScopedQuery::ClusterList(cluster) if spec.id == "cluster.list" => {
+                    let snapshot = facade.query_agent_cluster_list(cluster.as_str()).await?;
+                    let (view, summary) = projection::cluster_list(spec.title, &snapshot)?;
+                    Ok((view, QuerySummary::ClusterList(summary)))
+                }
+                ScopedQuery::ConsumerProgress(request) if spec.id == "consumer.progress" => {
+                    let group = request.consumer_group().to_owned();
+                    let rows = facade.query_agent_consumer_progress(request).await?;
+                    let (view, summary) = projection::consumer_progress(spec.title, &group, &rows)?;
+                    Ok((view, QuerySummary::ConsumerProgress(summary)))
+                }
+                ScopedQuery::ClusterList(_) | ScopedQuery::ConsumerProgress(_) => {
+                    Err(crate::errors::invariant_violated("unexpected agent command"))
+                }
             }
-            let snapshot = facade.query_agent_cluster_list(cluster.as_str()).await?;
-            crate::agent::projection::cluster_list(spec.title, &snapshot)
         }),
     )
 }

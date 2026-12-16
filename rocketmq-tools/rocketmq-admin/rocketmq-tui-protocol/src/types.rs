@@ -94,16 +94,26 @@ identifier!(
     }
 );
 
-identifier!(
-    /// Case-sensitive. The length limit counts UTF-8 bytes after trimming.
-    ClusterName, r"^[^\x00-\x1f\x7f-\x9f*?]*[^\s\x00-\x1f\x7f-\x9f*?][^\x00-\x1f\x7f-\x9f*?]*$", |value: String| {
-        if value.contains(['*', '?']) || value.contains(char::is_control) {
-            return None;
-        }
-        let trimmed = value.trim();
-        (1..=MAX_NAME_BYTES).contains(&trimmed.len()).then(|| trimmed.to_owned())
-    }
-);
+// Apply the same byte limit and normalization before request-key comparison.
+// Admin Core also checks the domain rules for each type before any discovery.
+macro_rules! query_name {
+    ($name:ident) => {
+        identifier!(
+            /// Case-sensitive. The length limit counts UTF-8 bytes after trimming.
+            $name, r"^[^\x00-\x1f\x7f-\x9f*?]*[^\s\x00-\x1f\x7f-\x9f*?][^\x00-\x1f\x7f-\x9f*?]*$", |value: String| {
+                if value.contains(['*', '?']) || value.contains(char::is_control) {
+                    return None;
+                }
+                let trimmed = value.trim();
+                (1..=MAX_NAME_BYTES).contains(&trimmed.len()).then(|| trimmed.to_owned())
+            }
+        );
+    };
+}
+
+query_name!(ClusterName);
+query_name!(ConsumerGroup);
+query_name!(TopicName);
 
 /// Total wait budget, including busy retries. Zero requests an immediate reply.
 /// Ending the wait does not cancel the execution.

@@ -14,6 +14,8 @@
 
 //! Result pane: tables, documents, the running view, and the getting-started guide.
 
+#[cfg(feature = "agent-control")]
+mod agent;
 mod broker_map;
 mod queue_lag;
 pub(super) mod trends;
@@ -33,7 +35,7 @@ use super::Ctx;
 use super::HitTarget;
 use super::ViewCache;
 use crate::result_view::lacks_target_check;
-use crate::result_view::BrokerMap;
+use crate::result_view::Chart;
 use crate::result_view::ChartData;
 use crate::result_view::Grid;
 use crate::result_view::LineKind;
@@ -75,6 +77,10 @@ pub(super) struct ResultLayout {
 }
 
 impl ResultLayout {
+    fn visible_chart(self, result: &ResultView) -> Option<&Chart> {
+        result.chart().filter(|_| !self.chart.is_empty())
+    }
+
     pub(super) fn prepare_trends(&mut self, state: &mut AppState, wide: bool) -> Option<usize> {
         let total = state.lag_history()?.series().len();
         let layout = trends::Layout::new(self.area, wide)?;
@@ -211,33 +217,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
     }
     let warning = target_warning(state);
     #[cfg(feature = "agent-control")]
-    let warning = warning.or_else(|| {
-        let snapshot = result?.agent_snapshot?;
-        let summary = snapshot.summary;
-        let missing = format!("Missing stats {}", summary.missing_stats);
-        let style = if summary.missing_stats == 0 {
-            theme::muted()
-        } else {
-            theme::bold(theme::WARNING)
-        };
-        // The full broker map already labels both counts. Keep them available
-        // in the compact map and raw table as well, without parsing cells.
-        let label = if !layout.chart.is_empty() && layout.chart.width >= broker_map::ICON_WIDTH {
-            format!(" {missing} ")
-        } else {
-            let brokers = if summary.brokers == 1 { "broker" } else { "brokers" };
-            let instances = if summary.instances == 1 {
-                "instance"
-            } else {
-                "instances"
-            };
-            format!(
-                " {} {brokers} · {} {instances} · {missing} ",
-                summary.brokers, summary.instances
-            )
-        };
-        (display_width(&label) + 2 <= usize::from(layout.area.width)).then(|| Line::styled(label, style))
-    });
+    let warning = warning.or_else(|| agent::footer(layout, result?.agent_snapshot.as_ref()?));
     let reserved = warning.is_some();
     let mut footer = warning.unwrap_or_default();
     if let Some(result) = result {
@@ -270,16 +250,8 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
                 ResultBody::Grid(grid) => {
                     paint_grid(buffer, ctx, layout, result, grid, view);
                     #[cfg(feature = "agent-control")]
-                    if let Some(snapshot) = result
-                        .agent_snapshot
-                        .filter(|_| !layout.body.is_empty() && state.overlay() == crate::state::Overlay::None)
-                    {
-                        let actual = if visible_map(layout, result).is_some() {
-                            rocketmq_tui_protocol::View::BrokerMap
-                        } else {
-                            rocketmq_tui_protocol::View::Table
-                        };
-                        view.drawn_query = Some(crate::agent::admission::Drawn { snapshot, view: actual });
+                    if !layout.body.is_empty() && state.overlay() == crate::state::Overlay::None {
+                        view.drawn_query = agent::drawn(layout, result);
                     }
                 }
                 ResultBody::Lines(_) => paint_lines(buffer, ctx, layout.body, result),
@@ -302,6 +274,11 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 /// Use the request that produced the pane, even if the operator has moved the selection.
 fn target_warning(state: &AppState) -> Option<Line<'static>> {
     state.context_name.as_ref()?;
+    // Only the scoped agent path verifies every progress target before the read.
+    #[cfg(feature = "agent-control")]
+    if matches!(state.agent_result_details(), Some(("consumer.progress", _))) {
+        return None;
+    }
     let unverified = match &state.execution {
         CommandExecutionState::Running { command_id, .. } => lacks_target_check(command_id),
         _ => state.result().is_some_and(|result| result.unverified_target),
@@ -360,7 +337,7 @@ fn position(result: &ResultView, layout: ResultLayout) -> Option<Line<'static>> 
     }
     let text = match result.body() {
         ResultBody::Grid(grid) => {
-            if let Some(map) = visible_map(layout, result) {
+            if let Some(ChartData::Brokers(map)) = layout.visible_chart(result).map(|chart| &chart.data) {
                 let columns = if map.first_column == 0 {
                     String::new()
                 } else {
@@ -403,13 +380,6 @@ fn revealed_rows(ctx: &Ctx<'_>) -> usize {
         .map_or(usize::MAX, |age| (age as usize + 1) * REVEAL_ROWS_PER_TICK)
 }
 
-fn visible_map(layout: ResultLayout, result: &ResultView) -> Option<&BrokerMap> {
-    match &result.chart()?.data {
-        ChartData::Brokers(map) if !layout.chart.is_empty() => Some(map),
-        _ => None,
-    }
-}
-
 fn paint_grid(
     buffer: &mut Buffer,
     ctx: &Ctx<'_>,
@@ -420,7 +390,7 @@ fn paint_grid(
 ) {
     let body = layout.body;
     let mut brokers = None;
-    if let Some(chart) = result.chart().filter(|_| !layout.chart.is_empty()) {
+    if let Some(chart) = layout.visible_chart(result) {
         let execution_id = chart.execution_id;
         let cursor = result.cursor();
         match &chart.data {

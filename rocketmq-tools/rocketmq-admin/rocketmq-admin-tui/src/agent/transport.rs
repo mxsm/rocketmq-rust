@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_tui_protocol::limits::INBOX_CAPACITY;
-use rocketmq_tui_protocol::{Call, Commands, ErrorCode, Execute, Failure, GetResult, Reply, Request, Response};
+use rocketmq_tui_protocol::{Call, Commands, ErrorCode, Failure, GetResult, Reply, Request, Response};
 use rocketmq_tui_transport::{Incoming, Listener, Server};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
@@ -208,8 +208,8 @@ fn dispatch(peer: &Peer, requests: &mut Requests, call: Call, now: Instant) -> R
         // Discovery is adapter-local and has no session identifier.
         Request::TuiListSessions(_) => return Err(refusal(ErrorCode::NotAllowed)),
         Request::TuiListCommands(list) => &list.session_id,
-        Request::TuiExecute(Execute::ClusterList { session_id, .. })
-        | Request::TuiGetResult(GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. }) => {
+        Request::TuiExecute(query) => query.session_id(),
+        Request::TuiGetResult(GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. }) => {
             session_id
         }
         Request::TuiCancel(cancel) => &cancel.session_id,

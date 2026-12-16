@@ -35,6 +35,7 @@ use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
 
 mod scoped;
+pub(super) use scoped::{out_of_scope, verify_cluster};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClusterListMode {
@@ -356,7 +357,10 @@ impl ClusterService {
         let cluster_info = admin.discovery().await?;
         let cluster_names = match target {
             ClusterListTarget::Requested(name) => target_cluster_names(name, &cluster_info),
-            ClusterListTarget::Scoped(scope) => scoped::verified_cluster_names(scope, &cluster_info)?,
+            ClusterListTarget::Scoped(scope) => {
+                verify_cluster(scope, &cluster_info)?;
+                BTreeSet::from([scope.cluster().to_owned()])
+            }
         };
 
         let snapshot = match mode {

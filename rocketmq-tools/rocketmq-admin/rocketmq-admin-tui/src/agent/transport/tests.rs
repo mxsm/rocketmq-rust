@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_tui_protocol::{Cancel, ClusterListParams, Connect, SessionId, SessionInfo, PROTOCOL_VERSION};
+use rocketmq_tui_protocol::{
+    Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, SessionId, SessionInfo, PROTOCOL_VERSION,
+};
 use rocketmq_tui_transport::{discover, in_memory, Target};
 
 use super::*;
@@ -114,11 +116,19 @@ fn execute_call(id: &SessionId, call_id: u64) -> Call {
 }
 
 #[test]
-fn paired_catalog_only_expands_the_requested_base_query() {
+fn paired_catalog_only_expands_the_requested_scoped_query() {
     let (peer, id) = paired();
     let (tx, _inbox) = inbox::channel();
     let mut requests = Requests::new(tx);
-    for (index, command) in [None, Some("cluster.list"), Some("topic.list")].into_iter().enumerate() {
+    for (index, command) in [
+        None,
+        Some("cluster.list"),
+        Some("consumer.progress"),
+        Some("topic.list"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let request = Request::TuiListCommands(rocketmq_tui_protocol::ListCommands {
             session_id: id.clone(),
             command: command.map(|id| id.to_owned().try_into().unwrap()),
@@ -134,11 +144,21 @@ fn paired_catalog_only_expands_the_requested_base_query() {
             assert!(result.commands.is_empty());
             continue;
         }
+        let Some(requested) = command else {
+            assert_eq!(result.commands.len(), 2);
+            assert!(result.commands.iter().all(|info| info.params_schema.is_none()));
+            continue;
+        };
         assert_eq!(result.commands.len(), 1);
         let info = &result.commands[0];
-        assert_eq!(info.command.as_str(), "cluster.list");
+        assert_eq!(info.command.as_str(), requested);
         assert!(!info.needs_approval);
-        assert_eq!(info.params_schema, command.map(|_| ClusterListParams::schema()));
+        let expected = match requested {
+            "cluster.list" => ClusterListParams::schema(),
+            "consumer.progress" => ConsumerProgressParams::schema(),
+            _ => panic!("unexpected command"),
+        };
+        assert_eq!(info.params_schema, Some(expected));
     }
 }
 

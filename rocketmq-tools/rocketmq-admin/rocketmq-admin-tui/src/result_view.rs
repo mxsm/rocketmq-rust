@@ -266,7 +266,8 @@ struct WrapLayout {
     rows: Vec<RowSpan>,
 }
 
-/// Only cluster.list currently checks each network target against the named context.
+/// For manual network commands only cluster.list verifies every target.
+/// Agent progress checks its own targets before displaying the result.
 pub(crate) fn lacks_target_check(command_id: &str) -> bool {
     command_id != "cluster.list" && !crate::commands::is_local_command(command_id)
 }

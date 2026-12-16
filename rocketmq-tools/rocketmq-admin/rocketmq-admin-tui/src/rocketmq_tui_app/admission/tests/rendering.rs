@@ -17,7 +17,7 @@
 
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
-use rocketmq_tui_protocol::View;
+use rocketmq_tui_protocol::{ConsumerProgressParams, QuerySummary, View};
 
 use super::*;
 
@@ -37,6 +37,94 @@ fn paint(app: &mut RocketmqTuiApp, width: u16, height: u16) -> String {
 }
 
 #[test]
+fn scoped_progress_preserves_the_draft_and_replays_the_same_drawn_queues() {
+    run_local_test(async {
+        let (facade, _listener) = local().await;
+        paired(facade, async |mut app, mut client, id| {
+            let grant = grant(&mut app, &mut client, &id).await;
+            app.apply_action(Action::SearchChanged("consumer.progress".into()));
+            app.state.form.set_value("consumer_group", "manual".into());
+            app.state.form.set_value("show_client_ip", "true".into());
+            app.state.set_focus(FocusArea::Args);
+            let draft = app.state.form.clone();
+            let progress = |group: &str, topic: &str| {
+                Request::TuiExecute(Execute::ConsumerProgress {
+                    session_id: id.clone(),
+                    request_key: "lag".to_owned().try_into().unwrap(),
+                    params: ConsumerProgressParams {
+                        consumer_group: group.to_owned().try_into().unwrap(),
+                        topic_name: Some(topic.to_owned().try_into().unwrap()),
+                    },
+                    wait_ms: WaitMs::try_from(0).unwrap(),
+                })
+            };
+            for invalid in [progress("bad group", "Events"), progress("orders", "bad topic")] {
+                assert_eq!(
+                    app.admit(grant.clone(), invalid).unwrap_err().code,
+                    ErrorCode::InvalidArgument
+                );
+                assert!(app.command_tasks.is_empty());
+            }
+            let accepted = outcome(
+                app.admit(grant.clone(), progress(" order-service ", " OrderCreated "))
+                    .unwrap(),
+            );
+            assert_eq!(app.state.agent_result_details(), Some(("consumer.progress", "East")));
+            for mismatch in [
+                progress("other", "OrderCreated"),
+                progress("order-service", "Other"),
+                query(&id, "lag", None),
+            ] {
+                assert_eq!(
+                    app.admit(grant.clone(), mismatch).unwrap_err().code,
+                    ErrorCode::KeyConflict
+                );
+            }
+            let execution_id = app.agent.connection.as_ref().unwrap().running.as_ref().unwrap().id;
+            let (result, summary) = crate::agent::projection::sample_consumer_progress();
+            app.apply_action(Action::AgentQuerySucceeded {
+                execution_id,
+                command_id: "consumer.progress".into(),
+                result,
+                summary: QuerySummary::ConsumerProgress(summary.clone()),
+            });
+            app.shutdown_commands().await;
+            let read = |app: &mut RocketmqTuiApp| outcome(app.admit(grant.clone(), lookup(&id, "lag")).unwrap());
+            let done = read(&mut app);
+            assert_eq!(done.execution_id, accepted.execution_id);
+            assert_eq!(done.summary, Some(QuerySummary::ConsumerProgress(summary)));
+            assert_eq!(app.state.form, draft);
+            assert_eq!(app.state.focus, FocusArea::Args);
+            // The compact argument layout can still show a table. Only the
+            // full-width command tree hides the result pane.
+            app.state.set_focus(FocusArea::CommandTree);
+            let hidden = paint(&mut app, 80, 24);
+            assert!(hidden.contains("Agent result ready"), "{hidden}");
+            assert!(!hidden.contains("broker-b"));
+            app.finish_agent_frame(Ok(())).unwrap();
+            assert_eq!(read(&mut app), done);
+            let wide = paint(&mut app, 160, 48);
+            assert!(wide.contains("3 queues · Total diff 650 · Max diff 640"), "{wide}");
+            app.finish_agent_frame(Ok(())).unwrap();
+            let shown = read(&mut app);
+            assert_eq!(shown.view, Some(View::QueueLag));
+            assert!(shown.is_rendered());
+            assert_eq!(shown.summary, done.summary);
+            app.state.set_focus(FocusArea::Result);
+            paint(&mut app, 80, 24);
+            app.finish_agent_frame(Ok(())).unwrap();
+            let table = read(&mut app);
+            assert_eq!(table.view, Some(View::Table));
+            assert_eq!(table.summary, done.summary);
+            let replay = app.admit(grant, progress("order-service", "OrderCreated")).unwrap();
+            assert_eq!(outcome(replay), table);
+            assert!(app.command_tasks.is_empty());
+        })
+        .await;
+    });
+}
+
+#[test]
 fn only_complete_visible_frames_acknowledge_the_matching_snapshot() {
     run_local_test(async {
         let (facade, _listener) = local().await;
@@ -50,7 +138,7 @@ fn only_complete_visible_frames_acknowledge_the_matching_snapshot() {
                 execution_id,
                 command_id: "cluster.list".into(),
                 result,
-                summary,
+                summary: QuerySummary::ClusterList(summary),
             });
             app.shutdown_commands().await;
             for _ in 0..90 {
@@ -59,7 +147,7 @@ fn only_complete_visible_frames_acknowledge_the_matching_snapshot() {
             let read = |app: &mut RocketmqTuiApp| outcome(app.admit(grant.clone(), lookup(&id, "map")).unwrap());
             let done = read(&mut app);
             assert_eq!(done.execution_id, accepted.execution_id);
-            assert_eq!(done.summary, Some(summary));
+            assert_eq!(done.summary, Some(QuerySummary::ClusterList(summary)));
             assert_eq!((done.result_seq, done.rendered_seq, done.view), (1, 0, None));
 
             let hidden = paint(&mut app, 80, 24);

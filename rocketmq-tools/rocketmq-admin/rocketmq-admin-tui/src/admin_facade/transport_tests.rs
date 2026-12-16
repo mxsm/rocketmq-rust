@@ -33,6 +33,8 @@ async fn verified_tls_reaches_admin_consume_and_producer_in_the_command_runtime(
         ("topic.list", &[][..]),
         #[cfg(feature = "agent-control")]
         ("cluster.list", &[][..]),
+        #[cfg(feature = "agent-control")]
+        ("consumer.progress", &[("consumer_group", "orders")]),
         ("message.consume", &[("topic", "Orders")]),
         ("producer.send_message", &[("topic", "Orders"), ("body", "probe")]),
     ] {
@@ -74,11 +76,21 @@ async fn verified_tls_reaches_admin_consume_and_producer_in_the_command_runtime(
             .spawn("tls-command", TaskKind::Worker, async move {
                 let operation = async {
                     #[cfg(feature = "agent-control")]
-                    if command.id == "cluster.list" {
-                        let cluster = "East".to_owned().try_into().unwrap();
-                        return crate::commands::execute_agent_cluster_list(&facade, &command, &cluster)
-                            .await
-                            .map(|(view, _)| view);
+                    {
+                        use crate::agent::admission::ScopedQuery;
+                        use rocketmq_admin_core::client_adapter::services::consumer::ScopedConsumerProgressRequest;
+                        let query = match command.id {
+                            "cluster.list" => Some(ScopedQuery::ClusterList("East".to_owned().try_into().unwrap())),
+                            "consumer.progress" => Some(ScopedQuery::ConsumerProgress(
+                                ScopedConsumerProgressRequest::try_new("orders", None).unwrap(),
+                            )),
+                            _ => None,
+                        };
+                        if let Some(query) = query {
+                            return crate::commands::execute_agent_query(&facade, &command, query)
+                                .await
+                                .map(|(view, _)| view);
+                        }
                     }
                     execute_command_with_progress(&facade, &command, &form, None, |_| {}).await
                 };

@@ -20,7 +20,7 @@ use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::response::{Commands, Connection, Execution, Sessions};
-use crate::{ClusterName, CommandId, ExecutionId, RequestKey, SessionId, WaitMs};
+use crate::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
 
 /// Accept only named fields, even for nested DTOs. Serde otherwise also
 /// accepts a struct's positional representation (for example, an empty array).
@@ -131,27 +131,47 @@ pub enum Execute {
         #[serde(default)]
         wait_ms: WaitMs,
     },
+    #[serde(rename = "consumer.progress")]
+    ConsumerProgress {
+        session_id: SessionId,
+        request_key: RequestKey,
+        #[serde(deserialize_with = "object")]
+        params: ConsumerProgressParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
 }
 
 impl Execute {
+    pub fn session_id(&self) -> &SessionId {
+        match self {
+            Self::ClusterList { session_id, .. } | Self::ConsumerProgress { session_id, .. } => session_id,
+        }
+    }
+
+    pub fn request_key(&self) -> &RequestKey {
+        match self {
+            Self::ClusterList { request_key, .. } | Self::ConsumerProgress { request_key, .. } => request_key,
+        }
+    }
+
+    pub fn wait_ms(&self) -> WaitMs {
+        match self {
+            Self::ClusterList { wait_ms, .. } | Self::ConsumerProgress { wait_ms, .. } => *wait_ms,
+        }
+    }
+
     /// Compare retries within a single approved connection. Only the caller's
     /// wait budget can change without changing the normalized request.
     pub fn same_request(&self, other: &Self) -> bool {
+        if self.session_id() != other.session_id() || self.request_key() != other.request_key() {
+            return false;
+        }
         match (self, other) {
-            (
-                Self::ClusterList {
-                    session_id,
-                    request_key,
-                    params,
-                    ..
-                },
-                Self::ClusterList {
-                    session_id: session,
-                    request_key: key,
-                    params: other_params,
-                    ..
-                },
-            ) => (session_id, request_key, params) == (session, key, other_params),
+            (Self::ClusterList { params, .. }, Self::ClusterList { params: other, .. }) => params == other,
+            (Self::ConsumerProgress { params, .. }, Self::ConsumerProgress { params: other, .. }) => params == other,
+            (Self::ClusterList { .. }, Self::ConsumerProgress { .. })
+            | (Self::ConsumerProgress { .. }, Self::ClusterList { .. }) => false,
         }
     }
 }
@@ -169,6 +189,23 @@ pub struct ClusterListParams {
 impl ClusterListParams {
     /// Parameter object advertised when the paired client requests details
     /// for the base cluster query. Excludes all execution envelope fields.
+    pub fn schema() -> Schema {
+        schema_for!(Self)
+    }
+}
+
+/// A single group in the paired context. An omitted topic selects the group's topics.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumerProgressParams {
+    pub consumer_group: ConsumerGroup,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[schemars(with = "TopicName")]
+    pub topic_name: Option<TopicName>,
+}
+
+impl ConsumerProgressParams {
+    /// Schema advertised by the paired window without the execution envelope.
     pub fn schema() -> Schema {
         schema_for!(Self)
     }

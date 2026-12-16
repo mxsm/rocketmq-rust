@@ -50,9 +50,9 @@ fn every_catalog_command_has_exactly_one_classification_and_no_rule_is_orphaned(
 }
 
 #[test]
-fn only_the_scoped_cluster_query_is_exposed() {
+fn only_the_scoped_cluster_and_single_group_queries_are_exposed() {
     for spec in command_catalog() {
-        let enabled = cfg!(feature = "agent-control") && spec.id == "cluster.list";
+        let enabled = cfg!(feature = "agent-control") && matches!(spec.id, "cluster.list" | "consumer.progress");
         assert_eq!(
             query_class(&spec, EXPOSED_QUERIES),
             enabled.then_some(DirectRead),

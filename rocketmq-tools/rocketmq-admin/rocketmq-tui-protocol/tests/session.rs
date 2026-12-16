@@ -122,8 +122,7 @@ fn normalized_retry_ignores_only_wait_and_never_logs_the_key() {
     let mut args = execute();
     args["params"] = json!({"cluster_name":" East "});
     let original = query(&args);
-    let Execute::ClusterList { wait_ms, .. } = &original;
-    assert_eq!(wait_ms.get(), DEFAULT_WAIT_MS);
+    assert_eq!(original.wait_ms().get(), DEFAULT_WAIT_MS);
     assert!(!format!("{original:?}").contains("q_01-x"));
     args["params"]["cluster_name"] = json!("East");
     for wait in [0, MAX_WAIT_MS] {
@@ -160,7 +159,9 @@ fn normalized_retry_ignores_only_wait_and_never_logs_the_key() {
 #[test]
 fn cluster_list_accepts_only_basic_mode_and_bounds_names_in_bytes() {
     let mut args = execute();
-    let Execute::ClusterList { params, .. } = query(&args);
+    let Execute::ClusterList { params, .. } = query(&args) else {
+        panic!("wrong command")
+    };
     assert_eq!(params, ClusterListParams::default());
     args["params"] = json!({"cluster_name":"集".repeat(42)});
     assert!(request("tui_execute", &args).is_ok());
@@ -191,6 +192,101 @@ fn cluster_list_accepts_only_basic_mode_and_bounds_names_in_bytes() {
         args["command"] = json!(bad);
         assert!(request("tui_execute", &args).is_err());
     }
+}
+
+#[test]
+fn progress_normalizes_one_group_and_rejects_ambiguous_or_unbounded_inputs() {
+    let mut args = execute();
+    args["command"] = json!("consumer.progress");
+    args["params"] = json!({"consumer_group":" orders ", "topic_name":" events "});
+    let original = query(&args);
+    assert!(!format!("{original:?}").contains("orders"));
+    args["params"] = json!({"consumer_group":"orders","topic_name":"events"});
+    args["wait_ms"] = json!(0);
+    assert!(original.same_request(&query(&args)));
+    assert!(!original.same_request(&query(&execute())));
+    for valid in [
+        json!({"consumer_group":"orders"}),
+        json!({"consumer_group":"other","topic_name":"events"}),
+        json!({"consumer_group":"orders","topic_name":"other"}),
+        json!({"consumer_group":"a".repeat(128),"topic_name":"b".repeat(128)}),
+    ] {
+        args["params"] = valid;
+        assert!(!original.same_request(&query(&args)));
+    }
+    for invalid in [
+        json!({}),
+        json!([]),
+        json!({"topic_name":"events"}),
+        json!({"consumer_group":"orders","show_client_ip":false}),
+        json!({"consumer_group":"orders","cluster":"east"}),
+        json!({"consumer_group":"orders","broker_addr":"somewhere"}),
+    ] {
+        args["params"] = invalid;
+        assert!(request("tui_execute", &args).is_err());
+    }
+    for field in ["consumer_group", "topic_name"] {
+        for invalid in [
+            json!("  "),
+            json!("\torders"),
+            json!("a*"),
+            json!("a?"),
+            json!("组".repeat(43)),
+            json!(null),
+            json!(42),
+        ] {
+            args["params"] = json!({"consumer_group":"orders", "topic_name":"events"});
+            args["params"][field] = invalid;
+            assert!(request("tui_execute", &args).is_err());
+        }
+    }
+}
+
+#[test]
+fn progress_output_schema_requires_the_aggregate_keys_and_accepts_explicit_null() {
+    for tool in [Tool::TuiExecute, Tool::TuiGetResult, Tool::TuiCancel] {
+        let schema = json!(tool.output_schema());
+        let summary = &schema["$defs"]["ConsumerProgressSummary"];
+        for key in ["diff_total", "max_diff", "max_diff_queue"] {
+            assert!(summary["required"].as_array().unwrap().contains(&json!(key)));
+            let field = &summary["properties"][key];
+            let nullable = field["type"]
+                .as_array()
+                .is_some_and(|types| types.contains(&json!("null")))
+                || field["anyOf"]
+                    .as_array()
+                    .is_some_and(|variants| variants.iter().any(|v| v["type"] == "null"));
+            assert!(nullable, "{key} schema must allow null, got {field}");
+        }
+    }
+}
+
+#[test]
+fn queue_summary_is_an_exact_closed_object_even_for_null_samples() {
+    let mut reply = json!({"name":"tui_execute","result":{
+        "execution_id":"e_7","status":"succeeded","seq":3,"result_seq":1,"rendered_seq":1,"view":"queue_lag",
+        "summary":{"queue_count":2,"no_rows":false,"diff_total":"18446744073709551614","max_diff":"9223372036854775807",
+                   "max_diff_queue":{"topic":"Events","broker_name":"b","queue_id":0}}
+    }});
+    let roundtrip = |value: &Value| decode::<Reply>(&encode(value).unwrap());
+    assert_eq!(json!(roundtrip(&reply).unwrap()), reply);
+    for (field, value) in [
+        ("diff_total", json!(42)),
+        ("max_diff", json!("1.5")),
+        ("max_diff_queue", json!(["Events", "b", 0])),
+        (
+            "max_diff_queue",
+            json!({"topic":"Events","broker_name":"b","queue_id":0,"address":"blocked"}),
+        ),
+        ("client_ip", json!("blocked")),
+    ] {
+        let mut bad = reply.clone();
+        bad["result"]["summary"][field] = value;
+        assert!(roundtrip(&bad).is_err());
+    }
+    reply["result"]["summary"] =
+        json!({"queue_count":0,"no_rows":true,"diff_total":null,"max_diff":null,"max_diff_queue":null});
+    assert_eq!(json!(roundtrip(&reply).unwrap()), reply);
 }
 
 #[test]
