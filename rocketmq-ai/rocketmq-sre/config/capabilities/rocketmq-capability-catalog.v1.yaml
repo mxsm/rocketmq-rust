@@ -2,7 +2,7 @@
 schema_version: "rocketmq-sre.capability-catalog.v1"
 source:
   path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
-  revision: "sha256:7139d3620579ddc4c3bb719f6c54221e3f3f83d72693668322bd6609138175ac"
+  revision: "sha256:444760c49004404e3ea422577216530aef03e36e58dace244de49a09bf313443"
   domains: 17
   actions: 100
   component_surfaces: 14
@@ -873,16 +873,16 @@ capabilities:
   - id: "cluster.send_message_rt"
     domain: "Cluster"
     title: "Send Message RT"
-    description: "Run send-message RT diagnostics."
-    legacy_risk: "safe"
-    sre_class: "Read"
+    description: "Send probe messages to each broker to measure round-trip time."
+    legacy_risk: "mutating"
+    sre_class: "R1"
     exposure: "admin_rpc"
     source_path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
     source_symbol: "command_catalog"
     supported_versions: [">=1.0.0"]
     maturity:
       implemented_local: true
-      queryable: true
+      queryable: false
       observable: false
       diagnosable: false
       plannable: true
