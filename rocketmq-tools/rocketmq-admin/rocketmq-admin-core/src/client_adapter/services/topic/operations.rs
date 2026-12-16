@@ -71,9 +71,9 @@ impl TopicService {
     ) -> CanonicalResult<TopicClusterList> {
         let topic = topic.into();
         let clusters = admin
-            .get_topic_cluster_list(topic.clone())
+            .get_topic_cluster_list(topic)
             .await
-            .map_err(|_| crate::client_adapter::services::errors::topic_route_not_found(topic.clone()))?;
+            .map_err(crate::client_adapter::services::errors::topic_route_lookup_failed)?;
 
         Ok(TopicClusterList { clusters })
     }
@@ -468,9 +468,9 @@ impl TopicService {
     ) -> CanonicalResult<Option<rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData>> {
         let topic = topic.into();
         admin
-            .examine_topic_route_info(topic.clone())
+            .examine_topic_route_info(topic)
             .await
-            .map_err(|_| crate::client_adapter::services::errors::topic_route_not_found(topic.to_string()))
+            .map_err(crate::client_adapter::services::errors::topic_route_lookup_failed)
     }
 
     /// Delete a topic from cluster

@@ -14,6 +14,7 @@
 
 //! Stable views for Client SDK errors returned by command services.
 
+pub use crate::client_adapter::security::with_aggregate_permission_check;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::ViewValueRef;
@@ -72,6 +73,33 @@ pub(crate) fn rocketmq_is_retryable(error: &CanonicalError) -> bool {
     crate::canonical_is_retryable(error)
 }
 
+/// Recognizes a denied admin request even when a command service has wrapped
+/// the SDK error. Never interpret broker-provided remarks as status codes.
+pub fn is_permission_denied(error: &CanonicalError) -> bool {
+    use rocketmq_client_rust::MQClientException;
+    use rocketmq_protocol::code::response_code::ResponseCode;
+    use std::error::Error;
+
+    let mut current: Option<&(dyn Error + 'static)> = Some(error);
+    while let Some(cause) = current {
+        if let Some(err) = cause.downcast_ref::<CanonicalError>() {
+            if err.code() == rocketmq_error::AUTH_PERMISSION_DENIED.code()
+                || super::errors::broker_response_code(err) == Some(ResponseCode::NoPermission.to_i32())
+            {
+                return true;
+            }
+        }
+        if cause
+            .downcast_ref::<MQClientException>()
+            .is_some_and(|err| err.response_code() == ResponseCode::NoPermission.to_i32())
+        {
+            return true;
+        }
+        current = cause.source();
+    }
+    false
+}
+
 pub fn stable_error_code(error: &CanonicalError) -> String {
     AdminErrorView::from_error(error).code
 }
@@ -83,6 +111,50 @@ pub fn stable_error_message(error: &CanonicalError) -> String {
 #[cfg(test)]
 mod tests {
     use super::AdminErrorView;
+
+    #[test]
+    fn topic_route_denials_preserve_the_cli_projection_and_distinguish_missing_topics() {
+        use super::super::errors;
+        use rocketmq_client_rust::{ClientError, MQClientException};
+        use rocketmq_error::{CliErrorView, CliVerbosity};
+
+        let original = errors::topic_route_not_found("sample");
+        for cause in errors::permission_tests::denied_responses() {
+            let failure = errors::topic_route_lookup_failed(cause);
+            assert!(super::is_permission_denied(&failure));
+            for mode in [CliVerbosity::Default, CliVerbosity::Verbose] {
+                let expected = CliErrorView::from_error(&original).output(mode);
+                let actual = CliErrorView::from_error(&failure).output(mode);
+                assert_eq!(actual.exit_code(), expected.exit_code());
+                assert_eq!(actual.stderr(), expected.stderr());
+            }
+        }
+        let missing = ClientError::from(MQClientException::new_with_code(17, "NoPermission 16"));
+        assert!(!super::is_permission_denied(&errors::topic_route_lookup_failed(
+            missing
+        )));
+    }
+
+    #[test]
+    fn acl_denial_uses_typed_codes_even_when_a_service_wraps_the_failure() {
+        use crate::client_adapter::services::errors;
+        use rocketmq_client_rust::{ClientError, MQClientException};
+
+        for denied in errors::permission_tests::denied_responses() {
+            assert!(super::is_permission_denied(&errors::broker_operation_failed_by(
+                "query", denied
+            )));
+        }
+        let denied = ClientError::from(MQClientException::new_with_code(16, "private remark"));
+        assert!(super::is_permission_denied(&denied.into_error()));
+        assert!(super::is_permission_denied(&errors::broker_response_failed(
+            "query", 16
+        )));
+        let other = ClientError::from(MQClientException::new_with_code(206, "NoPermission 16"));
+        assert!(!super::is_permission_denied(&errors::broker_operation_failed_by(
+            "query", other
+        )));
+    }
 
     #[test]
     fn admin_error_view_uses_stable_code_and_redacted_context() {

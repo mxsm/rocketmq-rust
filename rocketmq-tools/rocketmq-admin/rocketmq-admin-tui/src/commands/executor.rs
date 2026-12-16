@@ -262,7 +262,8 @@ where
                         username.clone(),
                     )
                     .await?;
-                CommandResultViewModel::auth_operation(spec.title, &result).with_debug_tail(&username)
+                CommandResultViewModel::auth_operation(spec.title, &result)
+                    .with_debug_tail(&facade.principal_label(&username))
             };
             Ok(result)
         }),
@@ -351,7 +352,8 @@ where
                         form.optional_string("resource"),
                     )
                     .await?;
-                CommandResultViewModel::auth_operation(spec.title, &result).with_debug_tail(&subject)
+                CommandResultViewModel::auth_operation(spec.title, &result)
+                    .with_debug_tail(&facade.principal_label(&subject))
             };
             Ok(result)
         }),

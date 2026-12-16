@@ -35,12 +35,14 @@ mod text_input;
 mod ui;
 mod view_model;
 
+use crate::admin_facade::TuiAdminFacade;
 use crate::rocketmq_tui_app::RocketmqTuiApp;
 
 use anyhow::Context;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_admin_core::client_adapter::TelemetryHandle;
+use rocketmq_admin_core::core::security::AdminCredentials;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
 
@@ -54,6 +56,13 @@ use rocketmq_runtime::RuntimeOwner;
 const RUNTIME_THREAD_STACK_SIZE: usize = 16 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    let credentials = AdminCredentials::from_environment().map_err(|error| match error.field() {
+        Some("acl") => anyhow::anyhow!(
+            "ROCKETMQ_ACL_ACCESS_KEY and ROCKETMQ_ACL_SECRET_KEY must be supplied together. ROCKETMQ_ACL_SECURITY_TOKEN is optional."
+        ),
+        Some(name) => anyhow::anyhow!("{name} must contain valid Unicode"),
+        None => anyhow::anyhow!("Invalid ACL credentials"),
+    })?;
     let owner = RuntimeOwner::plan(admin_tui_runtime_config())
         .expect("admin TUI runtime profile is internally valid")
         .build()
@@ -65,7 +74,8 @@ fn main() -> anyhow::Result<()> {
     )
     .context("failed to initialize rocketmq-admin-tui client runtime")?;
     let run_result = owner.block_on(async {
-        let run_result = run(client_runtime.clone()).await;
+        let facade = TuiAdminFacade::new(client_runtime.clone()).with_credentials(credentials);
+        let run_result = run(facade).await;
         let report = client_runtime.shutdown().await;
         if !report.is_healthy() {
             tracing::warn!(
@@ -100,10 +110,12 @@ fn admin_tui_runtime_config() -> RuntimeConfig {
     config
 }
 
-async fn run(client_runtime: std::sync::Arc<ClientRuntime>) -> anyhow::Result<()> {
+async fn run(facade: TuiAdminFacade) -> anyhow::Result<()> {
     let terminal = terminal::enter()?;
     let local = tokio::task::LocalSet::new();
-    let result = local.run_until(RocketmqTuiApp::new(client_runtime).run(terminal)).await;
+    let result = local
+        .run_until(RocketmqTuiApp::with_admin_facade(facade).run(terminal))
+        .await;
     terminal::leave()?;
     result
 }

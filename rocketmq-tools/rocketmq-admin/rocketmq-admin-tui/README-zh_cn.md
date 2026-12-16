@@ -56,6 +56,13 @@ cargo run -p rocketmq-admin-tui
 
 TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命令前，可在 NameServer 焦点区域设置地址。
 
+访问启用 ACL 的集群时，在启动 TUI 的终端同时设置 `ROCKETMQ_ACL_ACCESS_KEY` 和 `ROCKETMQ_ACL_SECRET_KEY`。
+`ROCKETMQ_ACL_SECURITY_TOKEN` 可选，空白值按未设置处理。凭据不完整时，TUI 在进入终端界面前报错。
+标题栏中的 `ACL configured` 仅表示已配置凭据，权限由服务端校验。查询建议使用只读账号，切换账号需重启 TUI。
+TUI 和 CLI 均由 Admin Core 使用 HMAC-SHA256 签名。请确认集群接受此算法，客户端不会自动切换算法重试。
+使用签名账号执行网络命令前，请先在 TUI 中选择 NameServer。诊断用的 Producer 也会使用所选地址。清空地址后，需要重新选择地址才能运行签名网络命令。
+三个变量均未设置时，请求保持不签名。
+
 单字母快捷键在 **Commands** 和 **Result** 中生效，在文本框中按字母键会输入对应字符。
 
 | 按键 | 行为 |
