@@ -15,14 +15,19 @@
 use super::*;
 use rocketmq_store_local::mapped_file::ResidencyCheck;
 
+/// Returns how many bytes a reader may be behind the CommitLog end while its messages still count as in memory:
+/// `accessMessageInMemoryMaxRatio` percent of the physical memory, as in RocketMQ Java.
+pub(super) fn in_memory_read_distance(message_store_config: &MessageStoreConfig) -> i64 {
+    ((*TOTAL_PHYSICAL_MEMORY_SIZE as f64) * (message_store_config.access_message_in_memory_max_ratio as f64 / 100.0))
+        as i64
+}
+
 pub(super) fn estimate_in_mem_by_commit_offset(
     offset_py: i64,
     max_offset_py: i64,
     message_store_config: &Arc<MessageStoreConfig>,
 ) -> bool {
-    let memory =
-        (*TOTAL_PHYSICAL_MEMORY_SIZE as f64) * (message_store_config.access_message_in_memory_max_ratio as f64 / 100.0);
-    (max_offset_py - offset_py) <= memory as i64
+    (max_offset_py - offset_py) <= in_memory_read_distance(message_store_config)
 }
 
 pub(super) fn is_the_batch_full(
@@ -374,10 +379,7 @@ impl LocalFileMessageStore {
                     }
                 }
                 let diff = max_offset_py - max_phy_offset_pulling;
-                let memory = ((*TOTAL_PHYSICAL_MEMORY_SIZE as f64)
-                    * (self.message_store_config.access_message_in_memory_max_ratio as f64 / 100.0))
-                    as i64;
-                get_result.set_suggest_pulling_from_slave(diff > memory);
+                get_result.set_suggest_pulling_from_slave(diff > in_memory_read_distance(&self.message_store_config));
             }
         } else {
             status = GetMessageStatus::NoMatchedLogicQueue;

@@ -25,6 +25,9 @@ pub struct StoreUtil;
 pub static TOTAL_PHYSICAL_MEMORY_SIZE: LazyLock<u64> = LazyLock::new(StoreUtil::get_total_physical_memory_size);
 
 impl StoreUtil {
+    /// Returns the physical memory of the host in bytes, like RocketMQ Java's
+    /// `StoreUtil.getTotalPhysicalMemorySize`.
+    ///
     /// Returns zero when host memory information is unavailable, so read
     /// estimates use the conservative disk-transfer limits.
     pub fn get_total_physical_memory_size() -> u64 {
@@ -32,8 +35,8 @@ impl StoreUtil {
             error!("host memory information is unavailable; using disk-transfer limits");
             return 0;
         };
-        let physical_total = sys.total_memory();
-        physical_total * 1024 // Convert from kilobytes to bytes
+        // `sysinfo` reports bytes.
+        sys.total_memory()
     }
 }
 
@@ -115,6 +118,13 @@ mod tests {
         assert!(system.total_memory() > 0);
         assert!(system.processes().is_empty());
         assert!(StoreUtil::get_total_physical_memory_size() > 0);
+    }
+
+    #[test]
+    fn total_physical_memory_size_is_in_bytes() {
+        let system = read_host_memory().unwrap();
+
+        assert_eq!(StoreUtil::get_total_physical_memory_size(), system.total_memory());
     }
 
     #[test]

@@ -251,6 +251,29 @@ fn delay_level_numbers_ignore_separator_whitespace() {
 }
 
 #[test]
+fn readers_more_than_the_memory_ratio_behind_read_from_disk() {
+    let mut system = sysinfo::System::new().expect("host memory information");
+    system.refresh_memory();
+    let physical = i64::try_from(system.total_memory()).expect("physical memory fits in i64");
+    assert!(physical > 0);
+    let config = Arc::new(MessageStoreConfig::default());
+    assert_eq!(config.access_message_in_memory_max_ratio, 40);
+
+    // 40% of the physical memory in bytes, as in RocketMQ Java.
+    let distance = super::read_path::in_memory_read_distance(&config);
+    assert_eq!(distance, (physical as f64 * 0.4) as i64);
+    // A reader 30% of the physical memory behind still gets the in-memory limits.
+    assert!(super::estimate_in_mem_by_commit_offset(
+        physical - physical * 3 / 10,
+        physical,
+        &config
+    ));
+    // A reader a whole physical memory behind gets the disk limits and is told to try the slave.
+    assert!(!super::estimate_in_mem_by_commit_offset(0, physical, &config));
+    assert!(physical > distance);
+}
+
+#[test]
 fn direct_constructor_rejects_invalid_timer_configuration_before_store_io() {
     let parent = tempdir().expect("temporary parent");
     let store_root = parent.path().join("must-not-be-created");
