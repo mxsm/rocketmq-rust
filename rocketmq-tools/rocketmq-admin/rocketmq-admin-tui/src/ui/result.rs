@@ -210,7 +210,35 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         block = block.title_top(status.right_aligned());
     }
     let warning = target_warning(state);
-    let unverified = warning.is_some();
+    #[cfg(feature = "agent-control")]
+    let warning = warning.or_else(|| {
+        let snapshot = result?.agent_snapshot?;
+        let summary = snapshot.summary;
+        let missing = format!("Missing stats {}", summary.missing_stats);
+        let style = if summary.missing_stats == 0 {
+            theme::muted()
+        } else {
+            theme::bold(theme::WARNING)
+        };
+        // The full broker map already labels both counts. Keep them available
+        // in the compact map and raw table as well, without parsing cells.
+        let label = if !layout.chart.is_empty() && layout.chart.width >= broker_map::ICON_WIDTH {
+            format!(" {missing} ")
+        } else {
+            let brokers = if summary.brokers == 1 { "broker" } else { "brokers" };
+            let instances = if summary.instances == 1 {
+                "instance"
+            } else {
+                "instances"
+            };
+            format!(
+                " {} {brokers} · {} {instances} · {missing} ",
+                summary.brokers, summary.instances
+            )
+        };
+        (display_width(&label) + 2 <= usize::from(layout.area.width)).then(|| Line::styled(label, style))
+    });
+    let reserved = warning.is_some();
     let mut footer = warning.unwrap_or_default();
     if let Some(result) = result {
         if matches!(result.body(), ResultBody::Lines(_)) {
@@ -219,7 +247,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         }
         // Keep the warning legible even when the grid position spans most of a narrow pane.
         if let Some(position) = position(result, layout)
-            .filter(|position| !unverified || footer.width() + position.width() + 2 <= usize::from(layout.area.width))
+            .filter(|position| !reserved || footer.width() + position.width() + 2 <= usize::from(layout.area.width))
         {
             block = block.title_bottom(position.right_aligned());
         }
@@ -239,7 +267,21 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         None => paint_guide(buffer, ctx, layout.rows),
         Some(result) => {
             match result.body() {
-                ResultBody::Grid(grid) => paint_grid(buffer, ctx, layout, result, grid, view),
+                ResultBody::Grid(grid) => {
+                    paint_grid(buffer, ctx, layout, result, grid, view);
+                    #[cfg(feature = "agent-control")]
+                    if let Some(snapshot) = result
+                        .agent_snapshot
+                        .filter(|_| !layout.body.is_empty() && state.overlay() == crate::state::Overlay::None)
+                    {
+                        let actual = if visible_map(layout, result).is_some() {
+                            rocketmq_tui_protocol::View::BrokerMap
+                        } else {
+                            rocketmq_tui_protocol::View::Table
+                        };
+                        view.drawn_query = Some(crate::agent::admission::Drawn { snapshot, view: actual });
+                    }
+                }
                 ResultBody::Lines(_) => paint_lines(buffer, ctx, layout.body, result),
             }
             let track = layout.scrollbar;

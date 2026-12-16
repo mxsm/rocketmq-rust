@@ -1070,6 +1070,21 @@ fn command_scoped_facade_keeps_credentials_without_exposing_them() {
     assert!(!format!("{facade:?} {command:?} {:?}", command.admin_builder()).contains("canary-"));
 }
 
+#[cfg(feature = "agent-control")]
+#[tokio::test]
+async fn agent_cluster_list_requires_the_bound_context_and_never_falls_back_to_discovery() {
+    use rocketmq_admin_core::client_adapter::services::cluster::ClusterService;
+
+    let runtime = test_client_runtime();
+    let facade = TuiAdminFacade::new(runtime.clone());
+    let error = facade.query_agent_cluster_list("East").await.unwrap_err();
+    assert_eq!(error.code(), rocketmq_error::CORE_INTERNAL_FAILURE.code());
+    let scoped = facade.with_context("east".into(), "ns.example.test:9876".into(), None);
+    let error = scoped.query_agent_cluster_list("West").await.unwrap_err();
+    assert!(ClusterService::is_out_of_scope(&error));
+    assert!(runtime.shutdown().await.is_healthy());
+}
+
 #[test]
 fn signed_user_and_acl_results_remove_passwords_and_current_principal_before_rendering() {
     use rocketmq_admin_core::core::security::AdminCredentials;

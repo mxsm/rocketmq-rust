@@ -31,6 +31,8 @@ async fn verified_tls_reaches_admin_consume_and_producer_in_the_command_runtime(
     let broker = TcpListener::bind("127.0.0.1:0").await.unwrap();
     for (id, args) in [
         ("topic.list", &[][..]),
+        #[cfg(feature = "agent-control")]
+        ("cluster.list", &[][..]),
         ("message.consume", &[("topic", "Orders")]),
         ("producer.send_message", &[("topic", "Orders"), ("body", "probe")]),
     ] {
@@ -70,7 +72,16 @@ async fn verified_tls_reaches_admin_consume_and_producer_in_the_command_runtime(
             .service_context()
             .task_group()
             .spawn("tls-command", TaskKind::Worker, async move {
-                let operation = execute_command_with_progress(&facade, &command, &form, None, |_| {});
+                let operation = async {
+                    #[cfg(feature = "agent-control")]
+                    if command.id == "cluster.list" {
+                        let cluster = "East".to_owned().try_into().unwrap();
+                        return crate::commands::execute_agent_cluster_list(&facade, &command, &cluster)
+                            .await
+                            .map(|(view, _)| view);
+                    }
+                    execute_command_with_progress(&facade, &command, &form, None, |_| {}).await
+                };
                 let outcome = timeout(Duration::from_secs(12), operation).await;
                 let report = facade.client_runtime().shutdown().await;
                 let _ = done.send((matches!(outcome, Ok(Err(_))), report.is_healthy()));

@@ -39,7 +39,7 @@ use crate::view_model::Rate;
 const INBOUND: [Color; 2] = [Color::Rgb(35, 244, 241), Color::Rgb(13, 199, 223)];
 const OUTBOUND: [Color; 2] = [Color::Rgb(236, 151, 255), Color::Rgb(193, 105, 237)];
 const OUTLINE: Color = Color::Rgb(119, 141, 173);
-const ICON_WIDTH: u16 = 92;
+pub(super) const ICON_WIDTH: u16 = 92;
 const ICON_ROWS: u16 = 5;
 
 pub(super) fn height(width: u16, available: u16) -> u16 {

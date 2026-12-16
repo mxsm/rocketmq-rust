@@ -229,6 +229,8 @@ mod catalog;
 mod executor;
 
 pub use catalog::command_catalog;
+#[cfg(feature = "agent-control")]
+pub(crate) use executor::execute_agent_cluster_list;
 pub use executor::execute_command_with_progress;
 
 #[cfg(test)]

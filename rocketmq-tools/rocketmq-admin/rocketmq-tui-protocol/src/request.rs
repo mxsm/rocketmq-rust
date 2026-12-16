@@ -166,6 +166,14 @@ pub struct ClusterListParams {
     pub cluster_name: Option<ClusterName>,
 }
 
+impl ClusterListParams {
+    /// Parameter object advertised when the paired client requests details
+    /// for the base cluster query. Excludes all execution envelope fields.
+    pub fn schema() -> Schema {
+        schema_for!(Self)
+    }
+}
+
 /// Exactly one lookup key is required. Both forms are scoped to the current
 /// connection and must only read its state, even when the original receipt was lost.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]

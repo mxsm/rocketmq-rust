@@ -61,6 +61,8 @@ use rocketmq_admin_core::client_adapter::services::cluster::ClusterBrokerNameQue
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterBrokerNameQueryResult;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterListQueryRequest;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterListQueryResult;
+#[cfg(feature = "agent-control")]
+use rocketmq_admin_core::client_adapter::services::cluster::ClusterListSnapshot;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterSendMessageRtRequest;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterSendMessageRtResult;
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterService;
@@ -2228,6 +2230,25 @@ impl TuiAdminFacade {
                     }
                 }
             },
+        )
+        .await
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) async fn query_agent_cluster_list(&self, cluster: &str) -> CanonicalResult<ClusterListSnapshot> {
+        let context = self
+            .context
+            .as_ref()
+            .ok_or_else(|| crate::errors::invariant_violated("agent query requires a verified context"))?;
+        let request = self.cluster_list_request(false, Some(cluster.to_owned()));
+        self.signed_aggregate(
+            &[],
+            ClusterService::query_scoped_cluster_list_snapshot(
+                request,
+                &context.scope,
+                self.credentials.clone(),
+                self.client_runtime(),
+            ),
         )
         .await
     }

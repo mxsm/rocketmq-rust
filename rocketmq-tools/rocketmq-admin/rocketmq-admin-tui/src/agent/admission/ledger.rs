@@ -18,7 +18,8 @@ use std::collections::{HashMap, VecDeque};
 
 use rocketmq_tui_protocol::limits::{MAX_REQUEST_KEYS, MAX_RESULTS, RESULT_TTL};
 use rocketmq_tui_protocol::{
-    CancellationReason, ErrorCode, Execute, Execution, ExecutionId, ExecutionStatus, GetResult, RequestKey,
+    CancellationReason, ClusterSummary, ErrorCode, Execute, Execution, ExecutionId, ExecutionStatus, GetResult,
+    RequestKey, View,
 };
 use tokio::time::Instant;
 
@@ -38,8 +39,23 @@ struct Entry {
     finished_at: Option<Instant>,
 }
 
+/// Identifies the immutable content in a result pane, even after focus or
+/// the selected command changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub(crate) local_id: u64,
+    pub(crate) result_seq: u64,
+    pub(crate) summary: ClusterSummary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Drawn {
+    pub(crate) snapshot: Snapshot,
+    pub(crate) view: View,
+}
+
 pub(crate) enum Outcome {
-    Succeeded,
+    Succeeded(ClusterSummary),
     Failed(ErrorCode),
     TimedOut,
     Cancelled(CancellationReason),
@@ -136,8 +152,9 @@ impl Ledger {
         entry.finished_at = Some(now);
         execution.seq += 1;
         execution.status = match outcome {
-            Outcome::Succeeded => {
-                execution.result_seq = 1;
+            Outcome::Succeeded(summary) => {
+                execution.summary = Some(summary);
+                execution.result_seq += 1;
                 ExecutionStatus::Succeeded
             }
             Outcome::Failed(code) => {
@@ -158,6 +175,28 @@ impl Ledger {
             self.entries.pop_front();
         }
         Some(result)
+    }
+
+    /// Only a completed write can acknowledge the exact snapshot painted.
+    /// Animation frames and repeated reads must not wake progress waiters.
+    pub(crate) fn rendered(&mut self, drawn: Drawn) {
+        let Some(entry) = self
+            .entries
+            .back_mut()
+            .filter(|e| e.local_id == drawn.snapshot.local_id)
+        else {
+            return;
+        };
+        let execution = &mut entry.execution;
+        if execution.result_seq == 0
+            || execution.result_seq != drawn.snapshot.result_seq
+            || (execution.is_rendered() && execution.view == Some(drawn.view))
+        {
+            return;
+        }
+        execution.rendered_seq = drawn.snapshot.result_seq;
+        execution.view = Some(drawn.view);
+        execution.seq += 1;
     }
 
     fn expire(&mut self, now: Instant) {

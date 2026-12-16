@@ -29,7 +29,8 @@ use crate::progress::CommandProgress;
 use crate::state::CommandFormState;
 use crate::view_model::CommandResultViewModel;
 
-type CommandExecutionFuture<'a> = Pin<Box<dyn Future<Output = CanonicalResult<CommandResultViewModel>> + Send + 'a>>;
+type CommandExecutionFuture<'a, T = CommandResultViewModel> =
+    Pin<Box<dyn Future<Output = CanonicalResult<T>> + Send + 'a>>;
 
 /// Dispatches a catalog command and reports progress through the supplied callback.
 ///
@@ -1428,6 +1429,33 @@ where
             )))
         }),
     };
+    with_command_transport(facade, operation)
+}
+
+/// Use the admitted target, independent of the operator's current form.
+/// The scoped base query supplies both the local view and the public counts.
+#[cfg(feature = "agent-control")]
+pub(crate) fn execute_agent_cluster_list<'a>(
+    facade: &'a TuiAdminFacade,
+    spec: &'a CommandSpec,
+    cluster: &'a rocketmq_tui_protocol::ClusterName,
+) -> CommandExecutionFuture<'a, (CommandResultViewModel, rocketmq_tui_protocol::ClusterSummary)> {
+    with_command_transport(
+        facade,
+        Box::pin(async move {
+            if spec.id != "cluster.list" {
+                return Err(crate::errors::invariant_violated("unexpected agent command"));
+            }
+            let snapshot = facade.query_agent_cluster_list(cluster.as_str()).await?;
+            crate::agent::projection::cluster_list(spec.title, &snapshot)
+        }),
+    )
+}
+
+fn with_command_transport<'a, T: Send + 'a>(
+    facade: &TuiAdminFacade,
+    operation: CommandExecutionFuture<'a, T>,
+) -> CommandExecutionFuture<'a, T> {
     if facade.requires_tls() {
         Box::pin(rocketmq_admin_core::client_adapter::services::with_verified_tls(
             operation,

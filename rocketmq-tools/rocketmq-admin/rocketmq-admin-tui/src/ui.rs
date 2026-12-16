@@ -118,6 +118,9 @@ pub(crate) struct ViewCache {
     /// Approval requires a complete review in the most recent frame.
     #[cfg(feature = "agent-control")]
     pub(crate) agent_review_drawn: bool,
+    /// Pending until the terminal confirms the entire frame was written.
+    #[cfg(feature = "agent-control")]
+    pub(crate) drawn_query: Option<crate::agent::admission::Drawn>,
     /// Largest scroll offset the open overlay can use.
     pub(crate) overlay_max_scroll: usize,
     pub(crate) overlay_rows: usize,
@@ -155,6 +158,7 @@ impl ViewCache {
         #[cfg(feature = "agent-control")]
         {
             self.agent_review_drawn = false;
+            self.drawn_query = None;
         }
     }
 
@@ -413,6 +417,13 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
         },
         None => frames,
     };
+    #[cfg(feature = "agent-control")]
+    if frames.result.is_none() && state.result().is_some_and(|r| r.agent_snapshot.is_some()) {
+        agent::paint_result_hint(frame, frames.footer);
+    } else {
+        footer::paint(frame, &ctx, frames.footer, view.chart_available);
+    }
+    #[cfg(not(feature = "agent-control"))]
     footer::paint(frame, &ctx, frames.footer, view.chart_available);
 
     paint_comet(frame, &ctx, &frames);

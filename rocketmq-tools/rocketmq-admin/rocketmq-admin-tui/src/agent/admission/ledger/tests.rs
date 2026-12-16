@@ -18,6 +18,12 @@ use rocketmq_tui_protocol::{ClusterListParams, SessionId};
 
 use super::*;
 
+const COUNTS: ClusterSummary = ClusterSummary {
+    brokers: 3,
+    instances: 3,
+    missing_stats: 1,
+};
+
 fn request(key: usize, cluster: &str, wait_ms: u16) -> Execute {
     Execute::ClusterList {
         session_id: SessionId::from_bytes([1; 16]),
@@ -86,17 +92,30 @@ fn preemption_and_completion_are_each_final_and_ignore_late_events() {
     assert_eq!(ledger.start(request(2, "east", 0), 1, now), Err(ErrorCode::KeyConflict));
     let second = ledger.start(request(2, "east", 0), 2, now).unwrap();
     ledger.progress(1);
-    assert_eq!(ledger.finish(1, Outcome::Succeeded, now).unwrap(), stopped);
+    assert_eq!(ledger.finish(1, Outcome::Succeeded(COUNTS), now).unwrap(), stopped);
     assert_eq!(ledger.get(&by_key(2), now).unwrap(), second);
 
-    let done = ledger.finish(2, Outcome::Succeeded, now).unwrap();
+    let done = ledger.finish(2, Outcome::Succeeded(COUNTS), now).unwrap();
     assert_eq!(done.status, ExecutionStatus::Succeeded);
     assert_eq!(done.result_seq, 1);
+    assert_eq!(done.summary, Some(COUNTS));
     assert!(!done.is_rendered());
     ledger.progress(2);
     let cancel = Outcome::Cancelled(CancellationReason::CancelledByAgent);
     assert_eq!(ledger.finish(2, cancel, now).unwrap(), done);
     assert_eq!(ledger.by_id(&done.execution_id, now).unwrap(), done);
+    for (local_id, result_seq) in [(1, 1), (2, 0), (2, 2)] {
+        ledger.rendered(Drawn {
+            snapshot: Snapshot {
+                local_id,
+                result_seq,
+                summary: COUNTS,
+            },
+            view: View::Table,
+        });
+    }
+    assert_eq!(ledger.get(&by_key(2), now).unwrap(), done);
+    assert_eq!(ledger.get(&by_key(1), now).unwrap(), stopped);
 }
 
 #[test]
@@ -143,7 +162,7 @@ fn evicted_results_still_reserve_keys_even_when_the_connection_is_full() {
     let now = Instant::now();
     for key in 0..MAX_REQUEST_KEYS {
         ledger.start(request(key, "east", 0), key as u64, now).unwrap();
-        ledger.finish(key as u64, Outcome::Succeeded, now).unwrap();
+        ledger.finish(key as u64, Outcome::Succeeded(COUNTS), now).unwrap();
     }
     let oldest = MAX_REQUEST_KEYS - MAX_RESULTS;
     assert_eq!(ledger.get(&by_key(oldest - 1), now), Err(ErrorCode::ResultExpired));

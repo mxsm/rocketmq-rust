@@ -20,7 +20,7 @@ use rocketmq_error::{fields, Error, ErrorContext, Result as CanonicalResult, Vie
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 
 use super::{admin_builder_with_credentials, AdminBuilder, ClusterListQueryRequest, ClusterListQueryResult};
-use super::{ClusterListTarget, ClusterService};
+use super::{ClusterListSnapshot, ClusterListTarget, ClusterService};
 use crate::core::broker::{canonical_remoting_endpoint, MAX_EXACT_BROKER_INSTANCES};
 use crate::core::security::AdminCredentials;
 use crate::read_client_adapter::DoctorRequest;
@@ -56,6 +56,23 @@ impl ClusterService {
         credentials: Option<AdminCredentials>,
         client_runtime: Arc<ClientRuntime>,
     ) -> CanonicalResult<ClusterListQueryResult> {
+        Self::query_scoped_cluster_list_snapshot(request, scope, credentials, client_runtime)
+            .await
+            .map(|snapshot| snapshot.result)
+    }
+
+    /// Query the selected cluster once and retain the outcome of each base
+    /// row's runtime statistics read alongside the display result.
+    ///
+    /// # Errors
+    /// Returns the same scope, discovery and transport errors as
+    /// [`Self::query_scoped_cluster_list`].
+    pub async fn query_scoped_cluster_list_snapshot(
+        request: ClusterListQueryRequest,
+        scope: &DoctorRequest,
+        credentials: Option<AdminCredentials>,
+        client_runtime: Arc<ClientRuntime>,
+    ) -> CanonicalResult<ClusterListSnapshot> {
         let target = scoped_target(&request, scope)?;
         // VIP routing would rewrite an endpoint after it has been checked.
         let builder = AdminBuilder::new()

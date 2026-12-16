@@ -221,8 +221,7 @@ fn dispatch(peer: &Peer, requests: &mut Requests, call: Call, now: Instant) -> R
         requests.charge(now)?;
         let commands = crate::commands::command_catalog()
             .iter()
-            .filter_map(super::exposed_query)
-            .filter(|info| list.command.as_ref().is_none_or(|id| id == &info.command))
+            .filter_map(|spec| super::exposed_query(spec, list.command.as_ref()))
             .collect();
         return Ok(Some(Reply::TuiListCommands(Commands { commands })));
     }

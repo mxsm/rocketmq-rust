@@ -74,6 +74,13 @@ pub enum Action {
         command_id: String,
         result: CommandResultViewModel,
     },
+    #[cfg(feature = "agent-control")]
+    AgentQuerySucceeded {
+        execution_id: u64,
+        command_id: String,
+        result: CommandResultViewModel,
+        summary: rocketmq_tui_protocol::ClusterSummary,
+    },
     CommandFailed {
         execution_id: u64,
         command_id: String,
@@ -102,6 +109,10 @@ impl Action {
             } => command_id.len().saturating_add(expected.len()),
             Self::CommandStarted { command_id, .. } | Self::CancelExecution { command_id, .. } => command_id.len(),
             Self::CommandSucceeded { command_id, result, .. } => {
+                command_id.len().saturating_add(result.retained_bytes())
+            }
+            #[cfg(feature = "agent-control")]
+            Self::AgentQuerySucceeded { command_id, result, .. } => {
                 command_id.len().saturating_add(result.retained_bytes())
             }
             Self::CommandFailed { command_id, error, .. } => command_id.len().saturating_add(error.message().len()),

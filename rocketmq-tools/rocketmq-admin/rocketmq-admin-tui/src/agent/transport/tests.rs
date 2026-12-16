@@ -114,6 +114,35 @@ fn execute_call(id: &SessionId, call_id: u64) -> Call {
 }
 
 #[test]
+fn paired_catalog_only_expands_the_requested_base_query() {
+    let (peer, id) = paired();
+    let (tx, _inbox) = inbox::channel();
+    let mut requests = Requests::new(tx);
+    for (index, command) in [None, Some("cluster.list"), Some("topic.list")].into_iter().enumerate() {
+        let request = Request::TuiListCommands(rocketmq_tui_protocol::ListCommands {
+            session_id: id.clone(),
+            command: command.map(|id| id.to_owned().try_into().unwrap()),
+        });
+        let call = Call {
+            call_id: index as u64,
+            request,
+        };
+        let Some(Reply::TuiListCommands(result)) = dispatch(&peer, &mut requests, call, Instant::now()).unwrap() else {
+            panic!("expected a command catalog");
+        };
+        if command == Some("topic.list") {
+            assert!(result.commands.is_empty());
+            continue;
+        }
+        assert_eq!(result.commands.len(), 1);
+        let info = &result.commands[0];
+        assert_eq!(info.command.as_str(), "cluster.list");
+        assert!(!info.needs_approval);
+        assert_eq!(info.params_schema, command.map(|_| ClusterListParams::schema()));
+    }
+}
+
+#[test]
 fn direct_calls_share_the_admission_budget() {
     let (peer, id) = paired();
     let (tx, _inbox) = inbox::channel();
