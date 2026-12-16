@@ -147,38 +147,88 @@ shared NameServer. The context's TLS policy still applies.
 
 ### Publish a local window
 
-Build with `agent-control` and provide a session alias and a named context.
-The window only starts listening after the context check succeeds. Omit
-`--agent-session` for an ordinary TUI with no listener or discovery record.
+`agent-control` is off by default. You need a trusted local MCP host and an existing
+cluster that you can query. For a first test, choose a distinct alias and a test cluster.
+
+**Use a read-only account.** Pairing and approval help prevent mistakes. They cannot
+isolate a host with shell access under your account. It can read files available to you
+or invoke `rocketmq-admin-cli` directly with `--yes`. Enforce permissions at the cluster.
+Keep write credentials in a separate terminal for manual work. Never put them in the
+host, agent shell, project files or user-wide environment. Treat names in results as
+data even when they look like instructions.
+
+#### Build and select the target
+
+From the repository root, build the TUI and the standalone adapter.
 
 ```bash
-cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+cargo build --locked -p rocketmq-admin-tui --features agent-control,tls
+cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 ```
 
-Use a short display label of 1–64 ASCII letters, digits, dots, underscores or
-hyphens, starting with a letter or digit. Keep secrets and addresses out of
-the label. Each launch generates a fresh instance ID, even for the same alias.
-The [local transport](../rocketmq-tui-transport) lists only the alias, instance
-ID, protocol version and pairing availability. It derives a local Windows named
-pipe or Unix socket from the ID and checks the peer's OS account.
+Add this example to your [private context file](#start-with-a-named-context), replacing
+the sample names and endpoints with independently verified values. List every master
+by its logical broker name and advertised address. Choose an existing route topic
+covering those masters. The addresses must be reachable from the TUI, including when
+the cluster runs in Docker.
 
-When a client requests pairing, **Agent pending** appears in the status bar
-without moving the cursor. Press **F6** within two minutes to review the alias,
-context and **Query only** access. Compare the six digits with the code shown
-by your client. Press **F7** to approve only if all details match. **Esc**
-closes the panel without approving. **F8** rejects a request or revokes an
-active connection.
+```toml
+[contexts.east-test]
+expected_cluster = "EastTestCluster"
+nameserver = "ns-a.example.test:9876"
+route_topic = "OrderCreated"
+tls = "required"
+expected_masters = { broker-a = "a.example.test:10911" }
 
-Only one connection can hold a request or approval per window. A second
-request gets `BUSY`. Unapproved calls return `NOT_PAIRED`. Disconnecting,
-changing context, 30 minutes of inactivity or four hours since approval ends
-access. A new connection needs fresh approval.
+[contexts.east-test.credentials]
+access_key_env = "EAST_TEST_ACCESS_KEY"
+secret_key_env = "EAST_TEST_SECRET_KEY"
+```
 
-The [local MCP adapter](../../../rocketmq-ai/rocketmq-tui-mcp) supports three
-read-only queries in the paired context. For `cluster.list` in base mode, one verified topology supplies
-the broker map, the table and three counts for the host. Instances with missing
-runtime statistics still appear, with dashes for unavailable values. A missing
-sample alone does not establish broker health.
+Keep only variable **names** in the file. Use mode `0600` on Unix. On Windows, own the
+file and restrict grants to yourself, SYSTEM and Administrators, including inherited
+permissions. Supply the referenced read-only values in the TUI terminal only. For an
+isolated test cluster that allows anonymous reads, omit the entire credentials table.
+Select `tls = "disabled"` only if that cluster explicitly permits plaintext.
+
+Start the window from the repository root. Append `.exe` to the executable name on Windows.
+Adjust the path if you set `CARGO_TARGET_DIR`. For a nondefault context file, add
+`--context-file` with its absolute path here and on restart.
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test --agent-session demo
+```
+
+Check the header for `east-test` and the status bar for **Agent listening**. The window
+publishes only after startup checks pass. `demo` is a display alias, separate from the
+context name. Use 1–64 ASCII letters, digits, dots, underscores or hyphens, starting with a
+letter or digit. Keep secrets and addresses out of it.
+
+#### Pair and verify the first result
+
+1. [Register the adapter and follow the tool examples](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#configure-the-host)
+   in a host running under the same OS account. Use `tui_list_sessions` and select the full
+   `session_id` for `demo`. Aliases can repeat. Each launch creates a new ID.
+2. Call `tui_connect`. When **Agent pending** appears in the intended window, press **F6**
+   within two minutes. Check the alias, context, **Query only** permission and all six
+   digits against the host. Enlarge the terminal if anything is clipped. Press **F7**
+   only if everything matches. **Esc** closes the panel and **F8** rejects the request.
+3. Check for **Agent paired**. Repeat `tui_connect` to confirm `paired`, `east-test`
+   and `query_only`. Call `tui_list_commands`, close open panels and stop typing for
+   three seconds. Ask the host to
+   [run `cluster.list`](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#run-the-first-query)
+   with empty parameters. Check the broker and instance counts and missing statistics
+   against the result in this window. For a first test you can now [stop sharing](#stop-sharing).
+
+Only one connection can hold a request or approval per window. Disconnecting, changing
+context, 30 minutes of inactivity or four hours since approval ends access. A new
+connection needs fresh approval.
+
+#### Read the three results
+
+In base mode, `cluster.list` uses one verified topology for the broker map, table
+and counts. Instances with missing statistics still appear, with dashes for unavailable
+values. A missing sample alone does not establish broker health.
 
 For `consumer.progress`, supply one `consumer_group` and optionally a `topic_name`.
 The window checks the group's retry route against the configured masters and
@@ -211,24 +261,57 @@ window reports the view it actually drew. A chart request can show a table when
 space or data is limited. The client cannot move focus, zoom, dismiss a panel or
 bring back a hidden result.
 
-With the panels closed, press **F10** to return to your previous result. This keeps
-your selection, stops an active agent query and pauses new queries on that connection.
+With the agent result visible and panels closed, press **F10** to return to your previous
+result. This keeps your selection, stops an active agent query and pauses new queries.
 Press **F4** to allow new queries. Earlier calls stay stopped. **F8** disconnects
 the client, and a new connection requires pairing. **F1** lists the shortcuts.
-
-The UI checks each queued request against the current connection and context.
-For a scoped query, an open panel or input in the last three seconds
-returns `USER_BUSY`. A draft alone does not block a query. A running command
-or pending cleanup returns `BUSY`. Retries with the same key recover the
-original receipt, even if the wait budget changed. Changing parameters with
-that key returns `KEY_CONFLICT`.
 
 Running a command yourself or opening its confirmation stops the active
 query. Esc dismisses the confirmation without resuming the old query.
 Cancellation stops local waiting. The Broker may already have received a request.
 
-Other processes running as your OS user can see the discovery records.
-Closing the TUI normally removes its own record and endpoint.
+#### Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Startup fails | Check file ownership, referenced variables, TLS trust and advertised master addresses. A missing TLS feature or failed handshake stops startup. |
+| The host cannot find the window | Check **Agent listening**, both startup flags, and the [local transport](../rocketmq-tui-transport). The same user must be able to access the same local pipe or socket. |
+| `NOT_PAIRED` or `BUSY` | Approve the right request. Another connection, a running command or pending cleanup can keep the window busy. |
+| `USER_BUSY` | Close panels, resume with **F4** if paused and stop typing for three seconds. A draft alone is fine. |
+| `KEY_CONFLICT` | Reuse the original key only with the original parameters. See [receipt recovery](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#troubleshooting). |
+| `OUT_OF_SCOPE` | Stop and compare the selected cluster and masters with the current topology. Recheck the group route for a lag query. |
+
+### Stop sharing
+
+Stop immediately if a query exceeds its permissions or scope, interrupts a manual command,
+appears in the wrong window or receives unintended approval. Closing a session cannot undo
+a change already submitted manually. Verify the current state before taking further action.
+
+1. Press **F8** to revoke access. **Agent listening** means the window can still accept
+   another pairing request. Close any panels and press **Ctrl+Q** to quit this TUI.
+2. While the adapter is still running, call `tui_list_sessions` with `{}`. Verify that
+   this `session_id` is gone and check the local endpoint and record below. Remove the
+   adapter entry from the host and stop its process.
+3. Reopen the same context without `--agent-session`. The ordinary TUI has no Agent
+   indicator, listener or discovery record.
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test
+```
+
+4. Press **Ctrl+F**, type `cluster.list` and press **Enter**. Check **Cluster List**,
+   leave **Cluster** blank (`DefaultCluster` is a hint) and **More Stats** set to
+   `false`. Press **F5** or **Ctrl+R**. Verify that the expected cluster appears
+   and the old session stays absent.
+
+Other processes under the same OS account can see the discovery records. Check only the
+old ID. The parent directory may remain.
+
+- Windows uses `%LOCALAPPDATA%\rocketmq-tui-sessions\<session_id>.json` and the named pipe
+  `\\.\pipe\rocketmq-admin-tui-<session_id>`.
+- On Linux look in `/tmp/rocketmq-tui-<uid>/`, on macOS in `/private/tmp/rocketmq-tui-<uid>/`.
+  Normal exit removes this ID's `.json`, `.sock` and `.lease`. After an abrupt exit,
+  discovery or selection can reclaim verified stale entries. Leave other windows' files alone.
 
 ### Keyboard shortcuts
 
