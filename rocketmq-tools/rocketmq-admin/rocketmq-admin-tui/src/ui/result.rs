@@ -772,7 +772,11 @@ fn paint_guide(buffer: &mut Buffer, ctx: &Ctx<'_>, inner: Rect) {
         ])
     };
     let steps = [
-        ("Set the NameServer address", "n"),
+        if state.context_name.is_some() {
+            ("NameServer fixed by context", "n")
+        } else {
+            ("Set the NameServer address", "n")
+        },
         ("Pick a command", "/"),
         ("Fill in the parameters and run", "Enter"),
     ];

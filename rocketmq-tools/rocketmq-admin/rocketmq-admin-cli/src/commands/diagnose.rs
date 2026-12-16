@@ -108,13 +108,13 @@ impl Stop {
 impl LagTask {
     pub(super) fn prepare(selected: Selected, args: LagArgs) -> Result<Self, (Status, &'static str)> {
         let request = QueueSampleRequest::try_new(
-            selected.request.cluster(),
+            selected.target.request().cluster(),
             &args.group,
             &args.topic,
             MAX_CONSUMER_PROGRESS_ROWS,
         )
         .map_err(|_| (Status::Invalid, "options"))?;
-        if args.save.is_some() && selected.references_env(super::snapshot::KEY_ENV) {
+        if args.save.is_some() && selected.target.references_env(super::snapshot::KEY_ENV) {
             return Err((Status::Invalid, "snapshot_key"));
         }
         let save = args.save.as_deref().map(Save::prepare).transpose()?.map(Box::new);
@@ -184,11 +184,11 @@ impl LagTask {
             let cancelled = stop.clone().map(drop);
             let result = if let Some(save) = &self.save {
                 session
-                    .sample_queues_for_snapshot(&self.selected.request, &self.request, &save.mapping, cancelled)
+                    .sample_queues_for_snapshot(self.selected.target.request(), &self.request, &save.mapping, cancelled)
                     .await
             } else {
                 session
-                    .sample_queues(&self.selected.request, &self.request, cancelled)
+                    .sample_queues(self.selected.target.request(), &self.request, cancelled)
                     .await
                     .map(|sample| (sample, None))
             };

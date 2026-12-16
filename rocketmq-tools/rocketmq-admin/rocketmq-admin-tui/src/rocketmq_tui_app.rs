@@ -167,6 +167,7 @@ impl RocketmqTuiApp {
     pub fn with_admin_facade(admin_facade: TuiAdminFacade) -> Self {
         let (action_tx, action_rx) = mpsc::channel(ACTION_QUEUE_CAPACITY);
         let mut state = AppState::new(admin_facade.namesrv_addr());
+        state.context_name = admin_facade.context_name().map(str::to_owned);
         state.acl_configured = admin_facade.acl_configured();
         Self {
             admin_facade,
@@ -384,6 +385,7 @@ impl RocketmqTuiApp {
             Action::FocusSearch => self.state.set_focus(FocusArea::Search),
             Action::FocusNamesrv => self.state.set_focus(FocusArea::Namesrv),
             Action::SearchChanged(search) => self.state.set_search(search),
+            Action::NamesrvChanged(_) if self.admin_facade.context_name().is_some() => {}
             Action::NamesrvChanged(namesrv_addr) => {
                 self.admin_facade.set_namesrv_addr(Some(namesrv_addr.clone()));
                 self.state.namesrv_addr = namesrv_addr;
@@ -537,6 +539,7 @@ impl RocketmqTuiApp {
             FocusArea::Search => FocusArea::CommandTree,
             FocusArea::CommandTree => FocusArea::Args,
             FocusArea::Args => FocusArea::Result,
+            FocusArea::Result if self.state.context_name.is_some() => FocusArea::Search,
             FocusArea::Result => FocusArea::Namesrv,
         });
     }
@@ -544,6 +547,7 @@ impl RocketmqTuiApp {
     fn focus_previous(&mut self) {
         self.state.set_focus(match self.state.focus {
             FocusArea::Namesrv => FocusArea::Result,
+            FocusArea::Search if self.state.context_name.is_some() => FocusArea::Result,
             FocusArea::Search => FocusArea::Namesrv,
             FocusArea::CommandTree => FocusArea::Search,
             FocusArea::Args => FocusArea::CommandTree,

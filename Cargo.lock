@@ -4327,7 +4327,6 @@ dependencies = [
  "serde_yaml",
  "tabled",
  "tokio",
- "toml",
  "tracing",
  "uuid",
  "windows-sys 0.101.0",
@@ -4351,12 +4350,15 @@ dependencies = [
  "rocketmq-runtime",
  "rocketmq-transport",
  "rocksdb",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tokio",
+ "toml",
  "tracing",
  "trait-variant",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

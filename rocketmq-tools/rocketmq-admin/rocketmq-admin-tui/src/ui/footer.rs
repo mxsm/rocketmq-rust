@@ -124,7 +124,14 @@ pub(super) fn hints(state: &AppState) -> Vec<Hint> {
             ("Enter", "open"),
             ("←→", "fold"),
             ("/", "search"),
-            ("n", "nameserver"),
+            (
+                "n",
+                if state.context_name.is_some() {
+                    "server info"
+                } else {
+                    "nameserver"
+                },
+            ),
             ("Ctrl+R", "run"),
             ("q", "quit"),
         ],

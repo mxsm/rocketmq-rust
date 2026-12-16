@@ -18,24 +18,32 @@ use std::io::{self, Read};
 use std::path::Path;
 
 #[cfg(windows)]
-pub(crate) mod windows;
+pub mod windows;
 
 /// Validate and read the same handle. The metadata length is only an early
 /// rejection: the read itself remains capped even if the file grows.
-pub(crate) fn read(path: &Path, limit: usize) -> io::Result<String> {
+///
+/// # Errors
+/// Rejects relative paths, non-private or invalid files, and failed reads.
+pub fn read(path: &Path, limit: usize) -> io::Result<String> {
     if !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     read_limited(open_private(path)?, limit)
 }
 
-pub(crate) fn read_limited(file: File, limit: usize) -> io::Result<String> {
+/// Reads an already opened, caller-validated handle with a strict byte cap.
+/// Snapshot readers use this after checking their own directory and handle.
+///
+/// # Errors
+/// Rejects non-regular files, oversized or non-UTF-8 content, and failed reads.
+pub fn read_limited(file: File, limit: usize) -> io::Result<String> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit as u64 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut text = String::new();
-    file.take(limit as u64 + 1).read_to_string(&mut text)?;
+    file.take((limit as u64).saturating_add(1)).read_to_string(&mut text)?;
     if text.len() > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -44,7 +52,7 @@ pub(crate) fn read_limited(file: File, limit: usize) -> io::Result<String> {
 
 #[cfg(unix)]
 fn open_private(path: &Path) -> io::Result<File> {
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{open, Mode, OFlags};
     use rustix::process::{geteuid, getuid};
     use std::os::unix::fs::MetadataExt;
 

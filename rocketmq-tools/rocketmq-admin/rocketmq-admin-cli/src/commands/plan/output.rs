@@ -99,12 +99,12 @@ pub(super) fn report(task: &PlanTask, preview: &OffsetPreview) -> Report {
         if eligible { Status::Planned } else { Status::Blocked },
         Data::Plan(Box::new(output)),
     );
-    report.scope.context = Some(task.selected.name.clone());
+    report.scope.context = Some(task.selected.target.name().to_owned());
     report.scope.topic = Some(task.request.topic.clone());
     report.scope.group = Some(task.request.consumer_group.clone());
     // A source here is a responding pinned master. Proof eligibility is
     // reported separately for every queue, including legacy observations.
-    report.coverage.expected_sources = Some(task.selected.request.masters().len());
+    report.coverage.expected_sources = Some(task.selected.target.request().masters().len());
     report.coverage.observed_sources = report.coverage.expected_sources;
     if rewind_queues > 0 {
         report.warnings.push("duplicate_processing_risk");

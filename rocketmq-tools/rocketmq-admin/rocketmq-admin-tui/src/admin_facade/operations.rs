@@ -646,7 +646,7 @@ impl TuiAdminFacade {
     ) -> CanonicalResult<ClusterSendMessageRtRequest> {
         let request = ClusterSendMessageRtRequest::try_new(amount, size, cluster_name)?
             .with_optional_namesrv_addr(self.namesrv_addr.clone());
-        Ok(if self.signed_diagnostic_namesrv()?.is_some() {
+        Ok(if self.diagnostic_namesrv()?.is_some() {
             request.bind_producer_to_discovery()
         } else {
             request
@@ -970,7 +970,7 @@ impl TuiAdminFacade {
         count: u32,
     ) -> CanonicalResult<SendMessageStatusRequest> {
         Ok(SendMessageStatusRequest::try_new(broker_name, message_size, count)?
-            .with_selected_producer_namesrv(self.signed_diagnostic_namesrv()?))
+            .with_selected_producer_namesrv(self.diagnostic_namesrv()?))
     }
 
     pub fn check_message_send_rt_request(
@@ -980,7 +980,7 @@ impl TuiAdminFacade {
         size: usize,
     ) -> CanonicalResult<CheckMessageSendRtRequest> {
         Ok(CheckMessageSendRtRequest::try_new(topic, amount, size)?
-            .with_selected_producer_namesrv(self.signed_diagnostic_namesrv()?))
+            .with_selected_producer_namesrv(self.diagnostic_namesrv()?))
     }
 
     pub fn broker_lite_info_request(

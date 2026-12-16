@@ -91,7 +91,7 @@ impl WatchTask {
     pub(super) fn prepare(selected: Selected, args: WatchLagArgs) -> Option<Arc<Self>> {
         let plan = LagWatchPlan::try_new(usize::from(args.rounds), args.interval).ok()?;
         let request = QueueSampleRequest::try_new(
-            selected.request.cluster(),
+            selected.target.request().cluster(),
             &args.group,
             &args.topic,
             MAX_CONSUMER_PROGRESS_ROWS,
@@ -192,7 +192,7 @@ impl WatchTask {
             } else {
                 match session
                     .watch_queues_until(
-                        &self.selected.request,
+                        self.selected.target.request(),
                         &self.request,
                         deadline.into_std(),
                         stop.clone().map(drop),

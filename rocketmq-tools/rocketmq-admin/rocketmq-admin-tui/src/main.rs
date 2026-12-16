@@ -26,6 +26,7 @@ mod motion;
 mod progress;
 mod result_view;
 mod rocketmq_tui_app;
+mod startup;
 mod state;
 mod terminal;
 #[cfg(test)]
@@ -42,7 +43,6 @@ use anyhow::Context;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_admin_core::client_adapter::TelemetryHandle;
-use rocketmq_admin_core::core::security::AdminCredentials;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
 
@@ -56,13 +56,10 @@ use rocketmq_runtime::RuntimeOwner;
 const RUNTIME_THREAD_STACK_SIZE: usize = 16 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
-    let credentials = AdminCredentials::from_environment().map_err(|error| match error.field() {
-        Some("acl") => anyhow::anyhow!(
-            "ROCKETMQ_ACL_ACCESS_KEY and ROCKETMQ_ACL_SECRET_KEY must be supplied together. ROCKETMQ_ACL_SECURITY_TOKEN is optional."
-        ),
-        Some(name) => anyhow::anyhow!("{name} must contain valid Unicode"),
-        None => anyhow::anyhow!("Invalid ACL credentials"),
-    })?;
+    let Some(startup) = startup::Startup::load(std::env::args_os().skip(1))? else {
+        println!("{}", startup::USAGE);
+        return Ok(());
+    };
     let owner = RuntimeOwner::plan(admin_tui_runtime_config())
         .expect("admin TUI runtime profile is internally valid")
         .build()
@@ -74,8 +71,10 @@ fn main() -> anyhow::Result<()> {
     )
     .context("failed to initialize rocketmq-admin-tui client runtime")?;
     let run_result = owner.block_on(async {
-        let facade = TuiAdminFacade::new(client_runtime.clone()).with_credentials(credentials);
-        let run_result = run(facade).await;
+        let run_result = match startup.connect(client_runtime.clone()).await {
+            Ok(facade) => run(facade).await,
+            Err(error) => Err(error.into()),
+        };
         let report = client_runtime.shutdown().await;
         if !report.is_healthy() {
             tracing::warn!(

@@ -27,8 +27,11 @@ readme                 = "README.md"
 description            = "A RocketMQ Rust terminal command management tool implemented based on Ratatui."
 rust-version.workspace = true
 
+[features]
+tls = ["rocketmq-admin-core/tls"]
+
 [dependencies]
-rocketmq-admin-core = { workspace = true, features = ["client-adapter"] }
+rocketmq-admin-core = { workspace = true, features = ["client-adapter", "named-context"] }
 rocketmq-error      = { workspace = true }
 rocketmq-model      = { workspace = true }
 rocketmq-protocol   = { workspace = true }

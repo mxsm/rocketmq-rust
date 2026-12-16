@@ -92,7 +92,7 @@ Run from the repository root in an interactive terminal:
 cargo run -p rocketmq-admin-tui
 ```
 
-The TUI starts without requiring a NameServer address. Set one from the
+Without a named context the TUI starts without a NameServer address. Set one from the
 NameServer focus area before executing cluster-backed commands.
 
 For an ACL-enabled cluster, supply `ROCKETMQ_ACL_ACCESS_KEY` and
@@ -108,14 +108,39 @@ Select a NameServer in the TUI before running any signed network command.
 This also sets the NameServer for diagnostic producers. Clearing the address
 blocks signed network commands until you select an address again.
 
+### Start with a named context
+
+Use the [CLI context file and permissions](../rocketmq-admin-cli/README.md#review-the-target-and-check-read-access).
+For a cluster that explicitly permits plaintext, set `tls = "disabled"` in its entry.
+Keep `tls = "required"` on clusters that need verified TLS. The TUI rejects those
+entries before connecting, even in a build with the `tls` feature.
+
+```bash
+cargo run -p rocketmq-admin-tui -- --context east-test
+```
+
+The default file is `~/.config/rocketmq/contexts.toml` on Unix or
+`%USERPROFILE%\.config\rocketmq\contexts.toml` on Windows. Use `--context-file`
+with an absolute local path to select a different file.
+
+The TUI uses only the environment variables referenced by this entry. Missing or
+blank references stop startup. An entry without references runs anonymously
+even when global ACL credentials exist. Before entering the terminal, the TUI
+asks the NameServer once for the expected cluster and its master names and addresses.
+The header displays the alias. The NameServer is fixed until restart.
+This startup check does not restrict individual command targets. Verify any
+broker or cluster you enter in a form before executing the command.
+
+### Keyboard shortcuts
+
 Single-letter shortcuts work in **Commands** and **Result**. Text fields
 accept those letters as input.
 
 | Key | Action |
 |---|---|
-| `Tab` / `Shift+Tab` | Move focus through NameServer, Search, Commands, Parameters, and Result. |
+| `Tab` / `Shift+Tab` | Move focus through NameServer, Search, Commands, Parameters, and Result. A named context skips NameServer. |
 | `/` or `Ctrl+F` | Search commands. `Ctrl+F` also works while typing in a field. |
-| `n` / `p` / `r` | Jump to the NameServer field, the parameter form, or the result. |
+| `n` / `p` / `r` | Jump to the NameServer field, the parameter form, or the result. With a context, `n` explains why the address is fixed. |
 | `↑` / `↓` | Move through commands, fields or result rows. In **Commands** and **Result**, `k` / `j` also move up / down. |
 | `PgUp` / `PgDn` / `Home` / `End` | Page through commands or results, or jump to the first or last row. |
 | `Left` / `Right` | Fold command groups, switch a choice, or scroll result columns. |
