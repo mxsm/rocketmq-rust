@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(filter):** Document the dimension checks in `BloomFilter::is_valid` and add a runnable example that does not imply filter provenance ([#14848](https://github.com/mxsm/rocketmq-rust/issues/14848)).
 - **docs(observability):** Correct the Rust method name in the `StatsItemSet::del_value_by_infix_key` example and show which keys are removed or retained ([#14785](https://github.com/mxsm/rocketmq-rust/issues/14785)).
 - **docs(client):** Correct the `PullMessageService::start` Rustdoc: a repeated start logs a warning and returns `Ok(())` without starting more workers, and the `Errors` section lists only queue creation and main loop or shard worker startup failures ([#14735](https://github.com/mxsm/rocketmq-rust/issues/14735)).
 - **docs(protocol):** Qualify the `decode_batch_skipping_invalid` retry claim by the selected read policy: a body that fails decompression may still be readable as stored bytes when decompression is disabled ([#14729](https://github.com/mxsm/rocketmq-rust/issues/14729)).
