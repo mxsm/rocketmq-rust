@@ -19,6 +19,7 @@ on:
       - "rocketmq-security-api/**"
       - "rocketmq-transport/**"
       - "rocketmq-tools/rocketmq-admin/rocketmq-admin-core/**"
+      - "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
       - "rocketmq-ai/rocketmq-mcp/**"
       - "rocketmq-ai/rocketmq-mcp-query/**"
       - "scripts/generate_sre_capability_catalog.py"
@@ -48,6 +49,7 @@ on:
       - "rocketmq-security-api/**"
       - "rocketmq-transport/**"
       - "rocketmq-tools/rocketmq-admin/rocketmq-admin-core/**"
+      - "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
       - "rocketmq-ai/rocketmq-mcp/**"
       - "rocketmq-ai/rocketmq-mcp-query/**"
       - "scripts/generate_sre_capability_catalog.py"
@@ -96,6 +98,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Check capability catalog
+        run: python scripts/generate_sre_capability_catalog.py --check
 
       - name: Validate Phase 01 Kind read-only E2E contract
         shell: pwsh
@@ -172,9 +177,6 @@ jobs:
       - name: Rustdoc
         if: github.event_name != 'pull_request'
         run: cargo doc --manifest-path rocketmq-ai/rocketmq-sre/Cargo.toml --locked --workspace --no-deps
-
-      - name: Check capability catalog
-        run: python scripts/generate_sre_capability_catalog.py --check
 
       - name: Test standalone workspace consumer triggers
         run: python -m unittest scripts.tests.test_standalone_workspace_trigger_guard -v
