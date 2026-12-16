@@ -26,8 +26,9 @@ use super::{FrameError, FrameHeader};
 ///
 /// # Errors
 ///
-/// Returns an error for an unread body, an unknown compression type or a field that exceeds
-/// its signed wire length. The destination is unchanged in these cases.
+/// Returns an error for an unread body, a field exceeding its signed wire length,
+/// or an unknown compression type when `COMPRESSED_FLAG` is set. With the flag
+/// clear, the encoder skips codec validation. The destination is unchanged on error.
 pub fn encode_frame(message: &StoredMessage, output: &mut BytesMut) -> Result<(), FrameError> {
     let body = message.body.as_ref().ok_or(FrameError::InvalidLength("unread body"))?;
     let topic = message.topic.as_bytes();
