@@ -102,6 +102,35 @@ impl TuiAdminFacade {
         }
     }
 
+    // Service configuration contains raw credentials even when Debug on
+    // the original server config would hide them. Only change display copies.
+    fn redact_config_value<V: From<&'static str>>(&self, key: &str, value: &mut V) {
+        if self.acl_configured()
+            && matches!(
+                key,
+                "initAuthenticationUser"
+                    | "innerClientAuthenticationCredentials"
+                    | "tls.server.keyPassword"
+                    | "tls.client.keyPassword"
+                    | "tlsServerKeyPassword"
+                    | "tlsClientKeyPassword"
+            )
+        {
+            *value = "<redacted>".into();
+        }
+    }
+
+    fn redact_config_map<K: AsRef<str>, V: From<&'static str>>(
+        &self,
+        properties: &mut std::collections::HashMap<K, V>,
+    ) {
+        if self.acl_configured() {
+            for (key, value) in properties {
+                self.redact_config_value(key.as_ref(), value);
+            }
+        }
+    }
+
     // Broker user records serialize passwords even though their Debug
     // representation is redacted. Scrub them before creating any result view.
     fn redact_users(&self, users: &mut [rocketmq_protocol::protocol::body::user_info::UserInfo]) {

@@ -1763,12 +1763,16 @@ impl TuiAdminFacade {
         &self,
         controller_address: impl Into<String>,
     ) -> CanonicalResult<ControllerConfigQueryResult> {
-        ControllerService::query_controller_config_by_request_with_credentials(
+        let mut result = ControllerService::query_controller_config_by_request_with_credentials(
             self.controller_config_query_request(controller_address)?,
             self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        for properties in result.controller_configs.values_mut() {
+            self.redact_config_map(properties);
+        }
+        Ok(result)
     }
 
     pub async fn update_controller_config(
@@ -1835,12 +1839,16 @@ impl TuiAdminFacade {
     }
 
     pub async fn query_namesrv_config(&self) -> CanonicalResult<NamesrvConfigQueryResult> {
-        NameServerService::query_namesrv_config_by_request_with_credentials(
+        let mut result = NameServerService::query_namesrv_config_by_request_with_credentials(
             self.namesrv_config_query_request()?,
             self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        for properties in result.configs.values_mut() {
+            self.redact_config_map(properties);
+        }
+        Ok(result)
     }
 
     pub async fn update_namesrv_config(
@@ -1848,12 +1856,14 @@ impl TuiAdminFacade {
         key: impl Into<String>,
         value: impl Into<String>,
     ) -> CanonicalResult<NamesrvConfigUpdateResult> {
-        NameServerService::update_namesrv_config_by_request_with_credentials(
+        let mut result = NameServerService::update_namesrv_config_by_request_with_credentials(
             self.namesrv_config_update_request(key, value)?,
             self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        self.redact_config_map(&mut result.properties);
+        Ok(result)
     }
 
     pub async fn update_kv_config(
@@ -1913,39 +1923,55 @@ impl TuiAdminFacade {
         cluster_name: Option<String>,
         key_pattern: Option<String>,
     ) -> CanonicalResult<BrokerConfigQueryResult> {
-        BrokerService::query_broker_config_by_request_with_credentials(
+        let mut result = BrokerService::query_broker_config_by_request_with_credentials(
             self.broker_config_query_request(broker_addr, cluster_name, key_pattern)?,
             self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        for entry in result.sections.iter_mut().flat_map(|section| &mut section.entries) {
+            self.redact_config_value(entry.key.as_str(), &mut entry.value);
+        }
+        Ok(result)
     }
 
     pub async fn build_broker_config_update_plan(
         &self,
         request: BrokerConfigUpdateRequest,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
-        BrokerService::build_broker_config_update_plan_by_request_with_credentials(
+        let mut result = BrokerService::build_broker_config_update_plan_by_request_with_credentials(
             request,
             self.credentials.clone(),
             self.client_runtime(),
         )
-        .await
+        .await?;
+        for change in result.plans.iter_mut().flat_map(|plan| &mut plan.changes) {
+            if let Some(previous) = &mut change.old_value {
+                self.redact_config_value(change.key.as_str(), previous);
+            }
+            self.redact_config_value(change.key.as_str(), &mut change.new_value);
+        }
+        Ok(result)
     }
 
     pub async fn apply_broker_config_update(
         &self,
         request: BrokerConfigUpdateRequest,
     ) -> CanonicalResult<BrokerConfigUpdateApplyResult> {
-        self.signed_aggregate(
-            &[RequestCode::UpdateBrokerConfig],
-            BrokerService::apply_broker_config_update_by_request_with_credentials(
-                request,
-                self.credentials.clone(),
-                self.client_runtime(),
-            ),
-        )
-        .await
+        let mut result = self
+            .signed_aggregate(
+                &[RequestCode::UpdateBrokerConfig],
+                BrokerService::apply_broker_config_update_by_request_with_credentials(
+                    request,
+                    self.credentials.clone(),
+                    self.client_runtime(),
+                ),
+            )
+            .await?;
+        for update in &mut result.applied_updates {
+            self.redact_config_map(&mut update.rollback_properties);
+        }
+        Ok(result)
     }
 
     pub async fn query_broker_runtime_stats(
@@ -2120,24 +2146,32 @@ impl TuiAdminFacade {
         read_ahead_size_key: Option<String>,
         show_only: bool,
     ) -> CanonicalResult<CommitLogReadAheadResult> {
-        self.signed_aggregate(
-            &[RequestCode::UpdateBrokerConfig],
-            BrokerService::set_commit_log_read_ahead_by_request_with_credentials(
-                self.commit_log_read_ahead_request(
-                    broker_addr,
-                    cluster_name,
-                    mode,
-                    enable,
-                    disable,
-                    read_ahead_size,
-                    read_ahead_size_key,
-                    show_only,
-                )?,
-                self.credentials.clone(),
-                self.client_runtime(),
-            ),
-        )
-        .await
+        let mut result = self
+            .signed_aggregate(
+                &[RequestCode::UpdateBrokerConfig],
+                BrokerService::set_commit_log_read_ahead_by_request_with_credentials(
+                    self.commit_log_read_ahead_request(
+                        broker_addr,
+                        cluster_name,
+                        mode,
+                        enable,
+                        disable,
+                        read_ahead_size,
+                        read_ahead_size_key,
+                        show_only,
+                    )?,
+                    self.credentials.clone(),
+                    self.client_runtime(),
+                ),
+            )
+            .await?;
+        for section in &mut result.sections {
+            self.redact_config_map(&mut section.current_config);
+            if let Some(updated) = &mut section.updated_config {
+                self.redact_config_map(updated);
+            }
+        }
+        Ok(result)
     }
 
     pub async fn switch_timer_engine(

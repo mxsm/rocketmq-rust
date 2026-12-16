@@ -1186,3 +1186,42 @@ fn signed_diagnostic_producers_require_the_selected_nameserver_before_dispatch()
         selected.check_message_send_rt_request("TopicA", 2, 16).unwrap(),
     );
 }
+
+#[test]
+fn signed_config_results_hide_credentials_and_keep_ordinary_properties() {
+    use rocketmq_admin_core::client_adapter::services::broker::BrokerConfigEntry;
+    use rocketmq_admin_core::core::security::AdminCredentials;
+    use std::collections::HashMap;
+
+    let mut entry = BrokerConfigEntry {
+        key: "initAuthenticationUser".into(),
+        value: "canary-user:canary-secret".into(),
+    };
+    let mut properties = HashMap::from([
+        (
+            "innerClientAuthenticationCredentials".to_string(),
+            "canary-json".to_string(),
+        ),
+        ("tls.server.keyPassword".to_string(), "canary-server".to_string()),
+        ("tls.client.keyPassword".to_string(), "canary-client".to_string()),
+        ("dataReadAheadEnable".to_string(), "true".to_string()),
+    ]);
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    let original = serde_json::to_string(&(&entry, &properties)).unwrap();
+    facade.redact_config_value(entry.key.as_str(), &mut entry.value);
+    facade.redact_config_map(&mut properties);
+    assert_eq!(serde_json::to_string(&(&entry, &properties)).unwrap(), original);
+
+    let facade = facade.with_credentials(Some(
+        AdminCredentials::try_new("canary-user", "canary-secret", None).unwrap(),
+    ));
+    facade.redact_config_value(entry.key.as_str(), &mut entry.value);
+    facade.redact_config_map(&mut properties);
+    assert_eq!(entry.key.as_str(), "initAuthenticationUser");
+    assert_eq!(entry.value.as_str(), "<redacted>");
+    assert_eq!(properties["dataReadAheadEnable"], "true");
+    assert!(!format!("{entry:?} {properties:?}").contains("canary-"));
+    assert!(!serde_json::to_string(&(&entry, &properties))
+        .unwrap()
+        .contains("canary-"));
+}
