@@ -12,6 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use rocketmq_admin_core::client_adapter::services::auth::GetAclResult;
+use rocketmq_admin_core::client_adapter::services::auth::GetUserResult;
+use rocketmq_admin_core::client_adapter::services::auth::ListAclResult;
+use rocketmq_admin_core::client_adapter::services::auth::ListUsersResult;
+use rocketmq_admin_core::client_adapter::services::broker::BrokerConfigQueryResult;
+use rocketmq_admin_core::client_adapter::services::broker::BrokerConfigUpdatePlanResult;
+use rocketmq_admin_core::client_adapter::services::broker::BrokerEpochQueryResult;
+use rocketmq_admin_core::client_adapter::services::broker::BrokerRuntimeStatsResult;
+use rocketmq_admin_core::client_adapter::services::broker::ColdDataFlowCtrInfoQueryResult;
+use rocketmq_admin_core::client_adapter::services::consumer::ConsumerConfigQueryResult;
+use rocketmq_admin_core::client_adapter::services::controller::ControllerConfigQueryResult;
+use rocketmq_admin_core::client_adapter::services::controller::ControllerMetadataQueryResult;
+use rocketmq_admin_core::client_adapter::services::ha::HaStatusQueryResult;
+use rocketmq_admin_core::client_adapter::services::ha::SyncStateSetQueryResult;
+use rocketmq_admin_core::client_adapter::services::lite::BrokerLiteInfoQueryResult;
+use rocketmq_admin_core::client_adapter::services::lite::LiteClientInfoQueryResult;
+use rocketmq_admin_core::client_adapter::services::lite::LiteGroupInfoQueryResult;
+use rocketmq_admin_core::client_adapter::services::lite::LiteTopicInfoQueryResult;
+use rocketmq_admin_core::client_adapter::services::lite::ParentTopicInfoQueryResult;
+use rocketmq_admin_core::client_adapter::services::namesrv::NamesrvConfigQueryResult;
 use rocketmq_admin_core::client_adapter::services::topic::AllocatedMqQueryResult;
 use rocketmq_admin_core::client_adapter::services::topic::TopicClusterList;
 use rocketmq_admin_core::client_adapter::services::topic::TopicListResult;
@@ -30,4 +50,24 @@ pub(crate) enum CommandOutput {
     TopicRoute(Option<TopicRouteData>),
     TopicStatus(TopicStatsTable),
     AllocatedMq(AllocatedMqQueryResult),
+    NamesrvConfig(NamesrvConfigQueryResult),
+    GetUser(GetUserResult),
+    ListUsers(ListUsersResult),
+    GetAcl(GetAclResult),
+    ListAcl(ListAclResult),
+    BrokerConfig(BrokerConfigQueryResult),
+    BrokerConfigPlan(BrokerConfigUpdatePlanResult),
+    BrokerRuntimeStats(BrokerRuntimeStatsResult),
+    BrokerEpoch(BrokerEpochQueryResult),
+    ColdDataFlowCtrInfo(ColdDataFlowCtrInfoQueryResult),
+    ControllerConfig(ControllerConfigQueryResult),
+    ControllerMetadata(ControllerMetadataQueryResult),
+    ConsumerConfig(ConsumerConfigQueryResult),
+    HaStatus(HaStatusQueryResult),
+    SyncStateSet(SyncStateSetQueryResult),
+    BrokerLiteInfo(BrokerLiteInfoQueryResult),
+    ParentTopicInfo(ParentTopicInfoQueryResult),
+    LiteTopicInfo(LiteTopicInfoQueryResult),
+    LiteGroupInfo(LiteGroupInfoQueryResult),
+    LiteClientInfo(LiteClientInfoQueryResult),
 }
