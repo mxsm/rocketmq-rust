@@ -1,0 +1,38 @@
+# Copyright 2026 The RocketMQ Rust Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[workspace]
+resolver = "2"
+
+[package]
+name = "rocketmq-tui-mcp"
+version = "1.2.0"
+edition = "2021"
+rust-version = "1.95.0"
+license = "Apache-2.0"
+description = "Local stdio MCP adapter for RocketMQ Admin TUI sessions"
+repository = "https://github.com/mxsm/rocketmq-rust"
+publish = false
+
+[dependencies]
+rocketmq-runtime = { path = "../../rocketmq-runtime", default-features = false }
+rocketmq-tui-protocol = { path = "../../rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol" }
+rocketmq-tui-transport = { path = "../../rocketmq-tools/rocketmq-admin/rocketmq-tui-transport" }
+rmcp = { version = "~3.10.0", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
+serde_json = "1"
+tokio = { version = "1.52", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+rmcp = { version = "~3.10.0", default-features = false, features = ["client"] }
+tokio = { version = "1.52", features = ["io-util", "process", "test-util"] }

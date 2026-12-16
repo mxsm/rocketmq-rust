@@ -1,0 +1,57 @@
+# RocketMQ Admin TUI MCP adapter
+
+[简体中文](README-zh_cn.md)
+
+An MCP host starts `rocketmq-tui-mcp --stdio` under the same OS account as the
+[Admin TUI](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-tui). The adapter speaks
+MCP 2025-11-25 on stdin and stdout. It uses a local named pipe or Unix socket to reach the
+selected window. The window owns the cluster connection, permissions, command list and results.
+
+## Start a session
+
+From the repository root, build the standalone adapter and open a TUI with a configured context.
+Replace `east-test` with your context. Use a non-sensitive display alias.
+
+```sh
+cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
+cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+```
+
+Configure your MCP host with the executable's absolute path. Adjust the path for the build
+directory and add `.exe` on Windows. Keep the process alive across calls.
+
+```json
+{
+  "mcpServers": {
+    "rocketmq-tui": {
+      "command": "/path/to/rocketmq-ai/rocketmq-tui-mcp/target/debug/rocketmq-tui-mcp",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
+1. Call `tui_list_sessions` with `{}`. Choose the exact `session_id`. Aliases may repeat.
+2. Call `tui_connect` with that ID. The first response shows a comparison code. In the selected
+   window press **F6**, check the code, context and query-only permission, then press **F7** to
+   approve. Call `tui_connect` again for the paired status. **F8** rejects or revokes access.
+3. Call `tui_list_commands` with the same ID. Specify `command` to request its parameter schema.
+   The current TUI returns an empty list. Pairing alone does not enable `cluster.list`.
+
+## Query lifecycle
+
+| Tool | When to use it |
+| --- | --- |
+| `tui_execute` | Submit a listed read-only command with `session_id`, `command`, `params` and a unique `request_key`. |
+| `tui_get_result` | Look up a receipt on this connection using either `execution_id` or `request_key`. Add `after_seq` to wait for a change, including a later draw acknowledgement. |
+| `tui_cancel` | Explicitly stop this connection's query by `execution_id`. Cancelling an MCP request ends only that wait. |
+
+For tools that accept `wait_ms`, the default is 10,000 ms and the maximum is 20,000 ms.
+Zero requests an immediate receipt without retries or polling. A query shares one budget
+across `BUSY` and `USER_BUSY` retries and result polling. Once accepted, only the execution
+ID is polled. If the budget runs out, keep the last receipt. On `ADMISSION_UNKNOWN`, look up
+the original key on the same connection. Never resubmit under a different key.
+
+Text JSON mirrors `structuredContent`. A failed tool call sets `isError` and carries a stable
+code. Reading a failed execution is a successful lookup with `status: "failed"`. Restarting
+a window or closing the adapter ends its authorization. Discover and pair again.

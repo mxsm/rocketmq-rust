@@ -1,0 +1,49 @@
+# RocketMQ Admin TUI MCP 适配器
+
+[English](README.md)
+
+MCP 宿主以与 [Admin TUI](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-tui) 相同的系统账户启动
+`rocketmq-tui-mcp --stdio`。适配器通过标准输入输出使用 MCP 2025-11-25，通过本地命名管道或 Unix 套接字连接选中的窗口。
+集群连接、授权、命令列表和执行结果均由窗口管理。
+
+## 启动会话
+
+在仓库根目录构建独立适配器，使用已配置的环境启动 TUI。将 `east-test` 替换为你的环境名，窗口别名不要包含敏感信息。
+
+```sh
+cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
+cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+```
+
+在 MCP 宿主中填写可执行文件的绝对路径。按实际构建目录调整路径，在 Windows 上添加 `.exe` 后缀。多次调用需保持同一个进程。
+
+```json
+{
+  "mcpServers": {
+    "rocketmq-tui": {
+      "command": "/path/to/rocketmq-ai/rocketmq-tui-mcp/target/debug/rocketmq-tui-mcp",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
+1. 用 `{}` 调用 `tui_list_sessions`，按 `session_id` 选择窗口。别名可以重复。
+2. 用该 ID 调用 `tui_connect`，首次返回核对短码。在选中窗口按 **F6**，检查短码、环境和只读查询权限后按 **F7** 批准。
+   再次调用 `tui_connect` 确认配对状态。按 **F8** 拒绝请求或撤销授权。
+3. 用同一 ID 调用 `tui_list_commands`，可指定 `command` 获取参数 Schema。当前 TUI 返回空列表，配对不会自动开放 `cluster.list`。
+
+## 查询流程
+
+| 工具 | 用法 |
+| --- | --- |
+| `tui_execute` | 使用 `session_id`、`command`、`params` 和唯一的 `request_key` 提交窗口已开放的只读查询。 |
+| `tui_get_result` | 在同一连接内按 `execution_id` 或 `request_key` 二选一查询回执。可传 `after_seq` 等待状态变化，包括稍后到达的绘制确认。 |
+| `tui_cancel` | 按 `execution_id` 显式停止本连接的查询。取消 MCP 请求只结束本次等待。 |
+
+支持 `wait_ms` 的工具默认等待 10,000 毫秒，最大 20,000 毫秒。设为 0 只取首次回执，跳过重试和轮询。
+查询在遇到 `BUSY`、`USER_BUSY` 后的重试与结果轮询共用一次等待预算。受理后仅按执行编号轮询。
+等待到期时保留最近一次回执。收到 `ADMISSION_UNKNOWN` 时应在同一连接上按原键查询，切勿换键重发。
+
+文本 JSON 与 `structuredContent` 一致。工具调用失败时返回 `isError` 和稳定错误码。
+成功读取失败的执行时，查询本身成功，状态为 `failed`。重启窗口或关闭适配器后授权失效，需要重新发现并配对。

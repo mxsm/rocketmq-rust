@@ -66,6 +66,35 @@ async fn split_server_keeps_a_partial_call_while_sending_a_receipt() -> io::Resu
 }
 
 #[tokio::test]
+async fn split_client_keeps_a_partial_receipt_while_pipelining_a_call() -> io::Result<()> {
+    let id = SessionId::from_bytes([43; 16]);
+    let (mut server, client) = tokio::io::duplex(4096);
+    let hello = frame::encode(&Hello::new(id.clone())).unwrap();
+    server.write_all(&hello).await?;
+    let (mut reader, mut writer) = Client::handshake(client, &id).await?.split();
+    let mut received = vec![0; hello.len()];
+    server.read_exact(&mut received).await?;
+    assert_eq!(received, hello);
+    let encoded = frame::encode(&reply()).unwrap();
+    server.write_all(&encoded[..6]).await?;
+    let receive = reader.receive();
+    let next = Call { call_id: 28, ..call() };
+    tokio::pin!(receive);
+    tokio::select! {
+        biased;
+        _ = &mut receive => panic!("a partial payload cannot complete a receipt"),
+        sent = writer.send(&next) => sent?,
+    }
+    let expected = frame::encode(&next).unwrap();
+    let mut received = vec![0; expected.len()];
+    server.read_exact(&mut received).await?;
+    assert_eq!(received, expected);
+    server.write_all(&encoded[6..]).await?;
+    assert_eq!(receive.await?, reply());
+    Ok(())
+}
+
+#[tokio::test]
 async fn real_windows_with_the_same_alias_are_independent() -> io::Result<()> {
     let first = Listener::bind("transport-test")?;
     let second = Listener::bind("transport-test")?;
