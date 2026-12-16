@@ -459,9 +459,10 @@ pub struct DecodedBatch {
     pub unread: usize,
 }
 
-/// Decodes like [`decode_batch_with_policy`], but reports a complete record that fails to decode,
-/// for example a body that cannot be decompressed, in [`DecodedBatch::skipped`] and keeps the others.
-/// Retrying such a record can never succeed, so a consumer must not stop on it.
+/// Decodes complete records using the supplied [`ReadPolicy`]. If a record fails
+/// to decode under that policy, records the failure in [`DecodedBatch::skipped`]
+/// and continues with the next complete record. A body that fails decompression
+/// may still be readable as stored bytes when decompression is disabled.
 ///
 /// # Errors
 ///
