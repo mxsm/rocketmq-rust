@@ -29,10 +29,10 @@ use rocketmq_model::common::message::message_queue::MessageQueue;
 ///
 /// # Examples
 ///
-/// ```ignore
+/// ```rust
 /// use std::collections::HashSet;
 /// use rocketmq_model::common::message::message_queue::MessageQueue;
-/// use crate::consumer::message_queue_listener::MessageQueueListener;
+/// use rocketmq_client_rust::MessageQueueListener;
 ///
 /// struct MyQueueListener;
 ///
@@ -76,9 +76,9 @@ pub trait MessageQueueListener: Send + Sync {
 ///
 /// # Examples
 ///
-/// ```ignore
+/// ```rust
 /// use std::sync::Arc;
-/// use crate::consumer::message_queue_listener::{MessageQueueListener, ArcMessageQueueListener};
+/// use rocketmq_client_rust::{ArcMessageQueueListener, MessageQueueListener};
 ///
 /// struct MyListener;
 /// impl MessageQueueListener for MyListener {
