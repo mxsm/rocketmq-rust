@@ -279,6 +279,8 @@ pub struct ResultView {
     body: ResultBody,
     /// The displayed result can outlive its execution, e.g. during another command's confirmation.
     pub(crate) unverified_target: bool,
+    #[cfg(feature = "agent-control")]
+    pub(crate) agent_snapshot: Option<crate::agent::admission::Snapshot>,
     /// First visible row: a grid row or a rendered line row.
     top: usize,
     /// Selected grid row.
@@ -356,6 +358,8 @@ impl ResultView {
             tone,
             body,
             unverified_target: execution.is_some_and(|(id, _)| lacks_target_check(id)),
+            #[cfg(feature = "agent-control")]
+            agent_snapshot: None,
             top: 0,
             cursor: 0,
             column: 0,

@@ -80,6 +80,17 @@ pub(super) fn paint_status(frame: &mut Frame, area: Rect, panel: &Panel, can_ope
     }
 }
 
+/// A completed query can be hidden behind the operator's current pane.
+/// Leave focus alone and reserve the existing pairing and revoke controls.
+pub(super) fn paint_result_hint(frame: &mut Frame, area: Rect) {
+    let line = Line::from(vec![
+        Span::styled("Agent result ready ", theme::accent()),
+        widgets::keycap("r"),
+        Span::styled(" Show", theme::text()),
+    ]);
+    frame.render_widget(line, area);
+}
+
 fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
     let mut lines = vec![
         Line::from(vec![

@@ -15,6 +15,9 @@
 //! Cluster List keeps the eight original cells alongside the values for the broker map.
 
 use rocketmq_admin_core::client_adapter::services::cluster::ClusterBaseInfoRow;
+#[cfg(feature = "agent-control")]
+use rocketmq_admin_core::client_adapter::services::cluster::ClusterListSnapshot;
+use rocketmq_admin_core::client_adapter::services::cluster::ClusterStatsRead;
 
 use super::TableMetrics;
 use super::TableViewModel;
@@ -48,6 +51,19 @@ pub(crate) struct BrokerMetric {
 
 impl TableViewModel {
     pub(super) fn cluster_base(title: String, data: &[ClusterBaseInfoRow]) -> Self {
+        // Operator results have no separate read status. Keep all their source cells.
+        Self::cluster_rows(title, data.iter().map(|row| (row, ClusterStatsRead::Available)))
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn cluster_snapshot(title: String, snapshot: &ClusterListSnapshot) -> Self {
+        Self::cluster_rows(title, snapshot.base_rows())
+    }
+
+    fn cluster_rows<'a>(
+        title: String,
+        data: impl ExactSizeIterator<Item = (&'a ClusterBaseInfoRow, ClusterStatsRead)>,
+    ) -> Self {
         let headers = [
             "Cluster",
             "Broker",
@@ -60,24 +76,34 @@ impl TableViewModel {
         ];
         let mut rows = Vec::with_capacity(data.len());
         let mut metrics = Vec::with_capacity(data.len());
-        for (row_index, row) in data.iter().enumerate() {
+        for (row_index, (row, read)) in data.enumerate() {
+            // A failed read says nothing about activity or a measured zero rate.
+            let (version, input, output, active) = match read {
+                ClusterStatsRead::Available => (
+                    row.version.as_str(),
+                    row.in_tps.as_str(),
+                    row.out_tps.as_str(),
+                    row.broker_active.to_string(),
+                ),
+                ClusterStatsRead::Missing => ("—", "—", "—", "—".to_owned()),
+            };
             rows.push(vec![
                 row.cluster_name.clone(),
                 row.broker_name.clone(),
                 row.broker_id.to_string(),
                 row.broker_addr.to_string(),
-                row.version.clone(),
-                row.in_tps.clone(),
-                row.out_tps.clone(),
-                row.broker_active.to_string(),
+                version.to_owned(),
+                input.to_owned(),
+                output.to_owned(),
+                active,
             ]);
             metrics.push(BrokerMetric {
                 row_index,
                 cluster: row.cluster_name.clone(),
                 broker: row.broker_name.clone(),
                 broker_id: row.broker_id,
-                input: Rate::parse(&row.in_tps),
-                output: Rate::parse(&row.out_tps),
+                input: Rate::parse(input),
+                output: Rate::parse(output),
             });
         }
         Self {

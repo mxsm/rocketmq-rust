@@ -217,6 +217,51 @@ pub struct ClusterListQueryResult {
     pub more_stats_rows: Vec<ClusterMoreStatsRow>,
 }
 
+/// Outcome of reading one instance's runtime statistics. A successful reply
+/// can omit the version or any other metric. Neither outcome conveys health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterStatsRead {
+    Available,
+    Missing,
+}
+
+/// One cluster discovery and its per-instance reads. Keep read outcomes next
+/// to the result without changing the public rows or their serialized shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusterListSnapshot {
+    result: ClusterListQueryResult,
+    reads: Vec<ClusterStatsRead>,
+}
+
+impl ClusterListSnapshot {
+    /// Pair each base row with the outcome of its own statistics request.
+    pub fn from_base_rows(rows: impl IntoIterator<Item = (ClusterBaseInfoRow, ClusterStatsRead)>) -> Self {
+        let (base_rows, reads) = rows.into_iter().unzip();
+        Self {
+            result: ClusterListQueryResult {
+                mode: ClusterListMode::Base,
+                base_rows,
+                more_stats_rows: Vec::new(),
+            },
+            reads,
+        }
+    }
+
+    fn push_base_row(&mut self, (row, read): (ClusterBaseInfoRow, ClusterStatsRead)) {
+        self.result.base_rows.push(row);
+        self.reads.push(read);
+    }
+
+    pub fn result(&self) -> &ClusterListQueryResult {
+        &self.result
+    }
+
+    /// Rows in display order, empty in [`ClusterListMode::MoreStats`] mode.
+    pub fn base_rows(&self) -> impl ExactSizeIterator<Item = (&ClusterBaseInfoRow, ClusterStatsRead)> {
+        self.result.base_rows.iter().zip(self.reads.iter().copied())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterBrokerNameQueryResult {
     pub broker_names_by_cluster: BTreeMap<String, Vec<String>>,
@@ -287,14 +332,16 @@ impl ClusterService {
     ) -> CanonicalResult<ClusterListQueryResult> {
         let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
         let target = ClusterListTarget::Requested(request.cluster_name());
-        Self::query_cluster_list(builder, request.mode(), target).await
+        Self::query_cluster_list(builder, request.mode(), target)
+            .await
+            .map(|snapshot| snapshot.result)
     }
 
     async fn query_cluster_list(
         builder: AdminBuilder,
         mode: ClusterListMode,
         target: ClusterListTarget<'_>,
-    ) -> CanonicalResult<ClusterListQueryResult> {
+    ) -> CanonicalResult<ClusterListSnapshot> {
         let mut admin = builder.build_and_start().await?;
         let result = Self::query_cluster_list_with_admin(&*admin, mode, target).await;
         admin.shutdown().await;
@@ -305,30 +352,28 @@ impl ClusterService {
         admin: &impl ClusterListReads,
         mode: ClusterListMode,
         target: ClusterListTarget<'_>,
-    ) -> CanonicalResult<ClusterListQueryResult> {
+    ) -> CanonicalResult<ClusterListSnapshot> {
         let cluster_info = admin.discovery().await?;
         let cluster_names = match target {
             ClusterListTarget::Requested(name) => target_cluster_names(name, &cluster_info),
             ClusterListTarget::Scoped(scope) => scoped::verified_cluster_names(scope, &cluster_info)?,
         };
 
-        let mut result = ClusterListQueryResult {
-            mode,
-            base_rows: Vec::new(),
-            more_stats_rows: Vec::new(),
+        let snapshot = match mode {
+            ClusterListMode::Base => collect_cluster_base_rows(&cluster_names, admin, &cluster_info).await?,
+            ClusterListMode::MoreStats => ClusterListSnapshot {
+                result: ClusterListQueryResult {
+                    mode,
+                    base_rows: Vec::new(),
+                    more_stats_rows: collect_cluster_more_stats_rows(&cluster_names, admin, &cluster_info).await?,
+                },
+                reads: Vec::new(),
+            },
         };
 
-        match mode {
-            ClusterListMode::Base => {
-                result.base_rows = collect_cluster_base_rows(&cluster_names, admin, &cluster_info).await?;
-            }
-            ClusterListMode::MoreStats => {
-                result.more_stats_rows = collect_cluster_more_stats_rows(&cluster_names, admin, &cluster_info).await?;
-            }
-        }
-
+        let result = snapshot.result();
         crate::client_adapter::security::record_aggregate_size(result.base_rows.len() + result.more_stats_rows.len());
-        Ok(result)
+        Ok(snapshot)
     }
 
     pub async fn query_cluster_broker_names_by_request_with_credentials(
@@ -568,15 +613,15 @@ async fn collect_cluster_base_rows(
     cluster_names: &BTreeSet<String>,
     admin: &impl ClusterListReads,
     cluster_info: &ClusterInfo,
-) -> CanonicalResult<Vec<ClusterBaseInfoRow>> {
+) -> CanonicalResult<ClusterListSnapshot> {
+    let mut snapshot = ClusterListSnapshot::from_base_rows([]);
     let Some(cluster_addr_table) = cluster_info.cluster_addr_table.as_ref() else {
-        return Ok(Vec::new());
+        return Ok(snapshot);
     };
     let Some(broker_addr_table) = cluster_info.broker_addr_table.as_ref() else {
-        return Ok(Vec::new());
+        return Ok(snapshot);
     };
 
-    let mut rows = Vec::new();
     for cluster_name in cluster_names {
         let broker_names: BTreeSet<String> = match cluster_addr_table.get(cluster_name.as_str()) {
             Some(names) => names.iter().map(ToString::to_string).collect(),
@@ -589,7 +634,7 @@ async fn collect_cluster_base_rows(
             };
 
             for (broker_id, addr) in broker_data.broker_addrs() {
-                rows.push(build_cluster_base_row(
+                snapshot.push_base_row(build_cluster_base_row(
                     cluster_name.clone(),
                     broker_name.clone(),
                     *broker_id,
@@ -600,7 +645,7 @@ async fn collect_cluster_base_rows(
         }
     }
 
-    Ok(rows)
+    Ok(snapshot)
 }
 
 fn build_cluster_base_row(
@@ -609,7 +654,7 @@ fn build_cluster_base_row(
     broker_id: u64,
     broker_addr: CheetahString,
     kv_table: Option<KVTable>,
-) -> ClusterBaseInfoRow {
+) -> (ClusterBaseInfoRow, ClusterStatsRead) {
     let mut in_tps: f64 = 0.0;
     let mut out_tps: f64 = 0.0;
     let mut version = String::new();
@@ -629,7 +674,7 @@ fn build_cluster_base_row(
     let mut timer_dequeue_tps: f32 = 0.0;
     let mut broker_active = false;
 
-    if let Some(kv_table) = kv_table.as_ref() {
+    let read = if let Some(kv_table) = kv_table.as_ref() {
         broker_active = get_kv_str(kv_table, "brokerActive")
             .map(|value| value == "true")
             .unwrap_or(false);
@@ -685,7 +730,10 @@ fn build_cluster_base_row(
         version = get_kv_str(kv_table, "brokerVersionDesc")
             .unwrap_or_default()
             .to_string();
-    }
+        ClusterStatsRead::Available
+    } else {
+        ClusterStatsRead::Missing
+    };
 
     let mut hour: f64 = 0.0;
     let mut space: f64 = 0.0;
@@ -701,7 +749,7 @@ fn build_cluster_base_row(
         space = commit_log_disk_ratio.parse::<f64>().unwrap_or(0.0);
     }
 
-    ClusterBaseInfoRow {
+    let row = ClusterBaseInfoRow {
         cluster_name,
         broker_name,
         broker_id,
@@ -731,7 +779,8 @@ fn build_cluster_base_row(
         hour: format!("{:.2}", hour),
         space: format!("{:.4}", space),
         broker_active,
-    }
+    };
+    (row, read)
 }
 
 fn parse_i64(kv_table: &KVTable, key: &str) -> i64 {

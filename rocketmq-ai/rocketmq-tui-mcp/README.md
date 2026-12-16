@@ -36,7 +36,26 @@ directory and add `.exe` on Windows. Keep the process alive across calls.
    window press **F6**, check the code, context and query-only permission, then press **F7** to
    approve. Call `tui_connect` again for the paired status. **F8** rejects or revokes access.
 3. Call `tui_list_commands` with the same ID. Specify `command` to request its parameter schema.
-   The current TUI returns an empty list. Pairing alone does not enable `cluster.list`.
+   Only `cluster.list` in base mode is available. The window checks the target again on each query.
+
+Call `tui_execute` with the selected ID and a new key for each distinct query. Empty parameters
+select the paired cluster. A different `cluster_name` returns `OUT_OF_SCOPE` and `more_stats` returns
+`INVALID_ARGUMENT`. Submitting a command such as `topic.delete` through `tui_execute` returns `NOT_ALLOWED`.
+
+```json
+{
+  "session_id": "<selected session_id>",
+  "command": "cluster.list",
+  "params": {},
+  "request_key": "topology-1"
+}
+```
+
+The result's `summary` contains `brokers`, `instances` and `missing_stats`. An instance with
+unavailable runtime statistics still counts. On a narrow terminal the operator may be looking
+at the command tree when the query completes. Use `tui_get_result` with the execution ID and
+`after_seq` set to the latest `seq` to follow the draw. When `rendered_seq == result_seq > 0`,
+the terminal has received the result in the reported `view`. This does not confirm a human read it.
 
 ## Query lifecycle
 

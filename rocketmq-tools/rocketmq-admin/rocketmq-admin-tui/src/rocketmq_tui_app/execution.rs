@@ -188,16 +188,32 @@ impl RocketmqTuiApp {
             }
         };
         let client_runtime = facade.client_runtime();
+        #[cfg(feature = "agent-control")]
+        if let Origin::Agent { grant, cluster } = origin {
+            let operation = async move {
+                grant
+                    .check(tokio::time::Instant::now())
+                    .map_err(|_| crate::errors::invariant_violated("agent session ended"))?;
+                crate::commands::execute_agent_cluster_list(&facade, &command, &cluster).await
+            };
+            self.spawn_command_worker(
+                execution_id,
+                command_id,
+                client_runtime,
+                operation,
+                |execution_id, command_id, (result, summary)| Action::AgentQuerySucceeded {
+                    execution_id,
+                    command_id,
+                    result,
+                    summary,
+                },
+            );
+            return;
+        }
         let progress_tx = self.action_tx.clone();
         let progress_diagnostics = Arc::clone(&self.action_queue_diagnostics);
         let updates = (command.id == monitoring::COMMAND).then(|| self.monitoring_channel(execution_id));
         let operation = async move {
-            #[cfg(feature = "agent-control")]
-            if let Origin::Agent { grant, .. } = &origin {
-                grant
-                    .check(tokio::time::Instant::now())
-                    .map_err(|_| crate::errors::invariant_violated("agent session ended"))?;
-            }
             execute_command_with_progress(&facade, &command, &form, updates, move |progress| {
                 try_send_progress(&progress_tx, &progress_diagnostics, execution_id, progress);
             })

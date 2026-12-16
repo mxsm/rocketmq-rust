@@ -338,7 +338,10 @@ impl RocketmqTuiApp {
                     self.refresh_monitoring();
                     self.state.advance_animation();
                     if self.take_frame_due() {
-                        crate::terminal::draw(terminal, &mut self.view, |frame, view| crate::ui::render(frame, &mut self.state, view))?;
+                        let written = crate::terminal::draw(terminal, &mut self.view, |frame, view| crate::ui::render(frame, &mut self.state, view));
+                        #[cfg(feature = "agent-control")]
+                        let written = self.finish_agent_frame(written);
+                        written?;
                     }
                 },
                 Some(Ok(event)) = events.next() => {
@@ -411,7 +414,10 @@ impl RocketmqTuiApp {
         #[cfg(feature = "agent-control")]
         if matches!(
             action,
-            Action::CommandSucceeded { .. } | Action::CommandFailed { .. } | Action::ProgressUpdated { .. }
+            Action::CommandSucceeded { .. }
+                | Action::AgentQuerySucceeded { .. }
+                | Action::CommandFailed { .. }
+                | Action::ProgressUpdated { .. }
         ) {
             self.check_agent_lifetime();
         }
@@ -473,17 +479,22 @@ impl RocketmqTuiApp {
                 result,
             } => {
                 if self.is_current_running_execution(execution_id) {
-                    self.clear_running_task(execution_id);
-                    self.monitoring = None;
-                    #[cfg(feature = "agent-control")]
-                    self.agent.finish(execution_id, Outcome::Succeeded);
-                    self.state.set_result(result, ResultTone::Normal);
-                    self.state.progress_message = Some(format!("finished {command_id}"));
-                    self.state.mark_run_finished();
-                    self.state.execution = CommandExecutionState::Succeeded {
-                        execution_id,
-                        command_id,
-                    };
+                    self.show_completed_result(execution_id, command_id, result);
+                }
+            }
+            #[cfg(feature = "agent-control")]
+            Action::AgentQuerySucceeded {
+                execution_id,
+                command_id,
+                result,
+                summary,
+            } => {
+                if self.is_current_running_execution(execution_id) {
+                    let snapshot = self.agent.finish(execution_id, Outcome::Succeeded(summary));
+                    self.show_completed_result(execution_id, command_id, result);
+                    if let Some(view) = self.state.result_mut() {
+                        view.agent_snapshot = snapshot;
+                    }
                 }
             }
             Action::CommandFailed {
@@ -613,6 +624,18 @@ impl RocketmqTuiApp {
         });
     }
 
+    fn show_completed_result(&mut self, execution_id: u64, command_id: String, result: CommandResultViewModel) {
+        self.clear_running_task(execution_id);
+        self.monitoring = None;
+        self.state.set_result(result, ResultTone::Normal);
+        self.state.progress_message = Some(format!("finished {command_id}"));
+        self.state.mark_run_finished();
+        self.state.execution = CommandExecutionState::Succeeded {
+            execution_id,
+            command_id,
+        };
+    }
+
     fn monitoring_channel(&mut self, execution_id: u64) -> monitoring::Publisher {
         let (sender, reader) = monitoring::Reader::channel(execution_id);
         self.monitoring = Some(reader);
@@ -633,6 +656,32 @@ impl RocketmqTuiApp {
         operation: F,
     ) where
         F: Future<Output = CanonicalResult<CommandResultViewModel>> + Send + 'static,
+    {
+        self.spawn_command_worker(
+            execution_id,
+            command_id,
+            client_runtime,
+            operation,
+            |execution_id, command_id, result| Action::CommandSucceeded {
+                execution_id,
+                command_id,
+                result,
+            },
+        );
+    }
+
+    // Both entrypoints settle on the UI thread only after the same isolated
+    // client cleanup. Carry the typed projection with the completed view.
+    fn spawn_command_worker<F, T>(
+        &mut self,
+        execution_id: u64,
+        command_id: String,
+        client_runtime: Arc<ClientRuntime>,
+        operation: F,
+        success: fn(u64, String, T) -> Action,
+    ) where
+        F: Future<Output = CanonicalResult<T>> + Send + 'static,
+        T: Send + 'static,
     {
         let (stop_on_drop, mut stopped) = oneshot::channel::<()>();
         let (completion_tx, completion_rx) = oneshot::channel();
@@ -665,11 +714,7 @@ impl RocketmqTuiApp {
                 )),
             };
             let _ = completion_tx.send(Some(match result {
-                Ok(result) => Action::CommandSucceeded {
-                    execution_id,
-                    command_id,
-                    result,
-                },
+                Ok(result) => success(execution_id, command_id, result),
                 Err(error) => Action::CommandFailed {
                     execution_id,
                     command_id,

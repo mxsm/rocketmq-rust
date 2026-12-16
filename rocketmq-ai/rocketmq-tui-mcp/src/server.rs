@@ -24,7 +24,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use rocketmq_runtime::ChildServiceContext;
-use rocketmq_tui_protocol::{ErrorCode, ExecutionStatus, Failure, Reply, Request, Tool as SessionTool};
+use rocketmq_tui_protocol::{CommandId, ErrorCode, ExecutionStatus, Failure, Reply, Request, Tool as SessionTool};
 use serde_json::{json, Value};
 
 use crate::failure;
@@ -117,11 +117,20 @@ impl ServerHandler for Adapter {
         if !self.tools.iter().any(|tool| tool.name == params.name) {
             return Err(ErrorData::invalid_params("Unknown TUI tool", None));
         }
+        let arguments = params.arguments.unwrap_or_default();
+        // Execute is a closed tagged enum. Distinguish unsupported command IDs
+        // from malformed arguments without forwarding either over IPC.
+        let unsupported_command = params.name == "tui_execute"
+            && arguments
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|tag| tag != "cluster.list" && CommandId::try_from(tag.to_owned()).is_ok());
         let input = Value::Object(serde_json::Map::from_iter([
             ("name".into(), Value::String(params.name.into_owned())),
-            ("arguments".into(), Value::Object(params.arguments.unwrap_or_default())),
+            ("arguments".into(), Value::Object(arguments)),
         ]));
         let result = match serde_json::from_value::<Request>(input) {
+            Err(_) if unsupported_command => Err(failure(ErrorCode::NotAllowed)),
             Err(_) => Err(failure(ErrorCode::InvalidArgument)),
             Ok(request) => tokio::select! {
                 biased;

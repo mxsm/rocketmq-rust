@@ -16,7 +16,7 @@
 //! carries no permission to launch until the UI revalidates its live grant.
 
 use crate::action::Action;
-use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome};
+use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome, Snapshot};
 use crate::agent::session::{Grant, Panel};
 use crate::agent::transport::{Envelope, Inbox, Window};
 use crate::state::{CommandExecutionState, Overlay};
@@ -77,17 +77,33 @@ impl Controller {
         }
     }
 
-    pub(super) fn finish(&mut self, id: u64, outcome: Outcome) {
-        if let Some(book) = &mut self.connection {
-            if book.running.as_ref().is_some_and(|r| r.id == id) {
-                book.running = None;
-                book.ledger.finish(id, outcome, Instant::now());
-            }
+    pub(super) fn finish(&mut self, id: u64, outcome: Outcome) -> Option<Snapshot> {
+        let book = self.connection.as_mut()?;
+        if book.running.as_ref()?.id != id {
+            return None;
         }
+        book.running = None;
+        let result = book.ledger.finish(id, outcome, Instant::now())?;
+        result.summary.map(|summary| Snapshot {
+            local_id: id,
+            result_seq: result.result_seq,
+            summary,
+        })
     }
 }
 
 impl RocketmqTuiApp {
+    /// The terminal includes the graphics flush and synchronized-update
+    /// terminator in its result. Discard any candidate even on write failure.
+    pub(super) fn finish_agent_frame(&mut self, written: std::io::Result<()>) -> std::io::Result<()> {
+        let candidate = self.view.drawn_query.take();
+        written?;
+        if let (Some(book), Some(drawn)) = (&mut self.agent.connection, candidate) {
+            book.ledger.rendered(drawn);
+        }
+        Ok(())
+    }
+
     pub(crate) fn with_agent(mut self, window: Option<Window>) -> Self {
         if let Some(Window { session, inbox }) = window {
             self.agent.inbox = inbox;
@@ -149,14 +165,12 @@ impl RocketmqTuiApp {
 
     pub(super) fn receive_agent(&mut self, envelope: Envelope) {
         let Envelope { grant, request, reply } = envelope;
-        let response = self
-            .admit(grant, request, crate::agent::EXPOSED_QUERIES)
-            .unwrap_or_else(Reply::Error);
+        let response = self.admit(grant, request).unwrap_or_else(Reply::Error);
         // Losing a receipt does not cancel or repeat an admitted execution.
         let _ = reply.send(response);
     }
 
-    fn admit(&mut self, grant: Grant, request: Request, exposed: &[&str]) -> Result<Reply, Failure> {
+    fn admit(&mut self, grant: Grant, request: Request) -> Result<Reply, Failure> {
         self.refresh_agent();
         let now = Instant::now();
         grant.check(now).map_err(failure)?;
@@ -180,7 +194,7 @@ impl RocketmqTuiApp {
         }
         self.agent.bind(&grant)?;
         match request {
-            Request::TuiExecute(request) => self.admit_query(request, exposed, now).map(Reply::TuiExecute),
+            Request::TuiExecute(request) => self.admit_query(request, now).map(Reply::TuiExecute),
             Request::TuiGetResult(query) => self
                 .agent
                 .ledger()?
@@ -203,7 +217,7 @@ impl RocketmqTuiApp {
         self.agent.ledger()?.by_id(id, now).map_err(failure)
     }
 
-    fn admit_query(&mut self, mut request: Execute, exposed: &[&str], now: Instant) -> Result<Execution, Failure> {
+    fn admit_query(&mut self, mut request: Execute, now: Instant) -> Result<Execution, Failure> {
         let expected = self
             .admin_facade
             .context_cluster()
@@ -212,7 +226,8 @@ impl RocketmqTuiApp {
         if let Some(original) = self.agent.ledger()?.retry(&request, now).map_err(failure)? {
             return Ok(original);
         }
-        let (command, form) = prepare(&request, self.state.commands(), exposed).map_err(failure)?;
+        let (command, form) =
+            prepare(&request, self.state.commands(), crate::agent::EXPOSED_QUERIES).map_err(failure)?;
         if cluster.as_str() != expected {
             return Err(failure(ErrorCode::OutOfScope));
         }

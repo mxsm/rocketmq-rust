@@ -105,6 +105,10 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             tool("tui_connect", json!({"session_id": id, "wait_ms": 20001})),
             tool(
                 "tui_execute",
+                json!({"session_id":id, "request_key":"k", "command":"not a command", "params":{}}),
+            ),
+            tool(
+                "tui_execute",
                 json!({
                     "session_id": id, "request_key": "k", "command": "cluster.list", "params": {"more_stats": true}
                 }),
@@ -117,6 +121,14 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             let failure = invoke(client, invalid).await.unwrap_err();
             assert_eq!(json!(failure), json!({"code": "INVALID_ARGUMENT"}));
         }
+        let denied = tool(
+            "tui_execute",
+            json!({
+                "session_id": id, "request_key": "k", "command": "topic.delete", "params": {"topic": "do-not-echo"}
+            }),
+        );
+        let failure = invoke(client, denied).await.unwrap_err();
+        assert_eq!(json!(failure), json!({"code": "NOT_ALLOWED"}));
         let unknown = client.call_tool(tool("tui_propose_change", json!({}))).await;
         assert!(matches!(unknown, Err(ServiceError::McpError(_))));
     })

@@ -21,7 +21,7 @@ use rocketmq_protocol::protocol::body::kv_table::KVTable;
 use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
 
 use super::*;
-use crate::client_adapter::services::cluster::{ClusterListMode, ClusterListReads};
+use crate::client_adapter::services::cluster::{ClusterListMode, ClusterListReads, ClusterStatsRead};
 use crate::client_adapter::services::AdminErrorView;
 
 fn scope() -> DoctorRequest {
@@ -87,14 +87,16 @@ impl ClusterListReads for Source {
         if address.as_str() == "beta:10911" {
             return Err(self.missing_sample.clone());
         }
-        Ok(KVTable {
-            table: HashMap::from([
-                ("brokerVersionDesc".into(), "test".into()),
-                ("msgPutTotalYesterdayMorning".into(), "1".into()),
-                ("msgPutTotalTodayMorning".into(), "3".into()),
-                ("msgPutTotalTodayNow".into(), "6".into()),
-            ]),
-        })
+        let mut table = HashMap::from([
+            ("msgPutTotalYesterdayMorning".into(), "1".into()),
+            ("msgPutTotalTodayMorning".into(), "3".into()),
+            ("msgPutTotalTodayNow".into(), "6".into()),
+        ]);
+        // A successful reply without version information is still a sample.
+        if address.as_str() != "replica:10911" {
+            table.insert("brokerVersionDesc".into(), "test".into());
+        }
+        Ok(KVTable { table })
     }
 }
 
@@ -103,7 +105,7 @@ impl Source {
         self.info.broker_addr_table.as_mut().unwrap().get_mut(name).unwrap()
     }
 
-    async fn run(&self, request: ClusterListQueryRequest) -> CanonicalResult<ClusterListQueryResult> {
+    async fn run(&self, request: ClusterListQueryRequest) -> CanonicalResult<ClusterListSnapshot> {
         let scope = scope();
         let target = scoped_target(&request, &scope)?;
         ClusterService::query_cluster_list_with_admin(self, request.mode(), target).await
@@ -168,8 +170,17 @@ async fn scoped_cluster_list_fails_closed_on_transport_errors_but_keeps_broker_r
                 missing_sample,
                 ..Source::default()
             };
-            let result = with_verified_tls(source.run(request.clone())).await.unwrap();
+            let snapshot = with_verified_tls(source.run(request.clone())).await.unwrap();
+            let result = snapshot.result();
             assert_eq!(result.base_rows.len() + result.more_stats_rows.len(), 3);
+            if !more {
+                let missing: Vec<_> = snapshot
+                    .base_rows()
+                    .filter(|(_, read)| *read == ClusterStatsRead::Missing)
+                    .map(|(row, _)| row.broker_name.as_str())
+                    .collect();
+                assert_eq!(missing, ["b"]);
+            }
         }
     }
 }
@@ -180,7 +191,8 @@ async fn scoped_cluster_list_uses_one_snapshot_and_only_selected_instances_in_bo
         let source = Source::default();
         let request = ClusterListQueryRequest::new(more, more.then(|| "east".into()))
             .with_optional_namesrv_addr(Some("NS:9876".into()));
-        let result = source.run(request).await.unwrap();
+        let snapshot = source.run(request).await.unwrap();
+        let result = snapshot.result();
         assert_eq!(source.discoveries.get(), 1);
         let mut reads = source.reads.into_inner();
         reads.sort();
@@ -188,8 +200,9 @@ async fn scoped_cluster_list_uses_one_snapshot_and_only_selected_instances_in_bo
         if more {
             assert_eq!(result.mode, ClusterListMode::MoreStats);
             assert!(result.base_rows.is_empty());
+            assert_eq!(snapshot.base_rows().len(), 0);
             assert_eq!(result.more_stats_rows.len(), 3);
-            for row in result.more_stats_rows {
+            for row in &result.more_stats_rows {
                 assert_eq!(row.cluster_name, "east");
                 assert_eq!(row.in_total_today, if row.broker_name == "a" { 3 } else { 0 });
             }
@@ -197,9 +210,16 @@ async fn scoped_cluster_list_uses_one_snapshot_and_only_selected_instances_in_bo
             assert_eq!(result.mode, ClusterListMode::Base);
             assert!(result.more_stats_rows.is_empty());
             assert_eq!(result.base_rows.len(), 3);
-            for row in result.base_rows {
+            assert_eq!(snapshot.base_rows().len(), result.base_rows.len());
+            for (row, read) in snapshot.base_rows() {
                 assert_eq!(row.cluster_name, "east");
-                assert_eq!(row.version, if row.broker_name == "a" { "test" } else { "" });
+                let expected = match row.broker_addr.as_str() {
+                    "alpha:10911" => ("test", ClusterStatsRead::Available),
+                    "replica:10911" => ("", ClusterStatsRead::Available),
+                    "beta:10911" => ("", ClusterStatsRead::Missing),
+                    _ => panic!("unexpected broker outside the selected scope"),
+                };
+                assert_eq!((row.version.as_str(), read), expected);
             }
         }
     }
@@ -208,7 +228,7 @@ async fn scoped_cluster_list_uses_one_snapshot_and_only_selected_instances_in_bo
 #[tokio::test]
 async fn unscoped_cluster_list_can_still_query_all_clusters() {
     let source = Source::default();
-    let result = ClusterService::query_cluster_list_with_admin(
+    let snapshot = ClusterService::query_cluster_list_with_admin(
         &source,
         ClusterListMode::Base,
         ClusterListTarget::Requested(None),
@@ -217,7 +237,7 @@ async fn unscoped_cluster_list_can_still_query_all_clusters() {
     .unwrap();
     assert_eq!(source.discoveries.get(), 1);
     assert_eq!(source.reads.borrow().len(), 4);
-    assert!(result.base_rows.iter().any(|row| row.cluster_name == "west"));
+    assert!(snapshot.result().base_rows.iter().any(|row| row.cluster_name == "west"));
 }
 
 #[tokio::test]

@@ -25,9 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
-// Exercise the admission path without publishing an executor to adapters.
-// The product allowlist stays empty until the typed projection is available.
-const SCOPED_QUERY: &[&str] = &["cluster.list"];
+mod rendering;
 
 async fn paired(facade: TuiAdminFacade, test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId)) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -138,11 +136,11 @@ fn pipelined_retries_and_a_lost_receipt_do_not_run_a_second_query_or_touch_a_dra
             app.state.set_focus(FocusArea::Args);
             let draft = app.state.form.clone();
 
-            let denied = enqueue(&mut app, &mut client, query(&id, "blocked", None)).await;
+            let denied = enqueue(&mut app, &mut client, query(&id, "blocked", Some("Other"))).await;
             app.receive_agent(denied);
             assert_eq!(
                 client.receive().await.unwrap().reply,
-                Reply::Error(failure(ErrorCode::NotAllowed))
+                Reply::Error(failure(ErrorCode::OutOfScope))
             );
             assert!(app.command_tasks.is_empty());
 
@@ -158,31 +156,29 @@ fn pipelined_retries_and_a_lost_receipt_do_not_run_a_second_query_or_touch_a_dra
             let first = app.agent.inbox.recv().await.unwrap();
             let second = app.agent.inbox.recv().await.unwrap();
             let grant = first.grant.clone();
-            let accepted = outcome(app.admit(first.grant, first.request, SCOPED_QUERY).unwrap());
+            let accepted = outcome(app.admit(first.grant, first.request).unwrap());
             drop(first.reply);
             assert_eq!(
                 client.receive().await.unwrap().reply,
                 Reply::Error(failure(ErrorCode::AdmissionUnknown))
             );
             app.agent.record_input();
-            let replay = app.admit(second.grant, second.request, SCOPED_QUERY).unwrap();
+            let replay = app.admit(second.grant, second.request).unwrap();
             second.reply.send(replay).unwrap();
             assert_eq!(outcome(client.receive().await.unwrap().reply), accepted);
             let find = enqueue(&mut app, &mut client, lookup(&id, "once")).await;
             app.receive_agent(find);
             assert_eq!(outcome(client.receive().await.unwrap().reply), accepted);
             assert_eq!(
-                app.admit(grant.clone(), query(&id, "once", Some("Other")), SCOPED_QUERY),
+                app.admit(grant.clone(), query(&id, "once", Some("Other"))),
                 Err(failure(ErrorCode::KeyConflict))
             );
             assert_eq!(
-                app.admit(grant.clone(), query(&id, "other", Some("Other")), SCOPED_QUERY),
+                app.admit(grant.clone(), query(&id, "other", Some("Other"))),
                 Err(failure(ErrorCode::OutOfScope))
             );
             assert_eq!(
-                app.admit(grant.clone(), query(&id, "other", None), SCOPED_QUERY)
-                    .unwrap_err()
-                    .code,
+                app.admit(grant.clone(), query(&id, "other", None)).unwrap_err().code,
                 ErrorCode::Busy
             );
             assert_eq!(app.command_tasks.len(), 1);
@@ -197,17 +193,13 @@ fn pipelined_retries_and_a_lost_receipt_do_not_run_a_second_query_or_touch_a_dra
             app.apply_action(Action::ExecuteRequested);
             assert!(matches!(app.state.execution, CommandExecutionState::Confirming { .. }));
             assert_eq!(
-                app.admit(grant.clone(), query(&id, "other", None), SCOPED_QUERY)
-                    .unwrap_err()
-                    .code,
+                app.admit(grant.clone(), query(&id, "other", None)).unwrap_err().code,
                 ErrorCode::UserBusy
             );
             app.handle_key_event(KeyEvent::from(KeyCode::Esc));
             assert!(app.running_task.is_none());
             assert_eq!(
-                app.admit(grant.clone(), query(&id, "other", None), SCOPED_QUERY)
-                    .unwrap_err()
-                    .code,
+                app.admit(grant.clone(), query(&id, "other", None)).unwrap_err().code,
                 ErrorCode::Busy
             );
             app.apply_action(Action::ProgressUpdated {
@@ -223,13 +215,10 @@ fn pipelined_retries_and_a_lost_receipt_do_not_run_a_second_query_or_touch_a_dra
             app.shutdown_commands().await;
             assert!(app.state.result().is_none());
             assert_ne!(app.state.progress_message.as_deref(), Some("late"));
-            let done = outcome(app.admit(grant.clone(), cancel(&id, &accepted), SCOPED_QUERY).unwrap());
+            let done = outcome(app.admit(grant.clone(), cancel(&id, &accepted)).unwrap());
             assert_eq!(done.reason, Some(CancellationReason::PreemptedByUser));
             assert_eq!(done.status, ExecutionStatus::Cancelled);
-            assert_eq!(
-                outcome(app.admit(grant, lookup(&id, "once"), SCOPED_QUERY).unwrap()),
-                done
-            );
+            assert_eq!(outcome(app.admit(grant, lookup(&id, "once")).unwrap()), done);
             assert_eq!(app.state.form, draft);
         })
         .await;
@@ -244,27 +233,23 @@ fn operator_execution_preempts_and_agent_cancel_never_stops_the_replacement() {
             let grant = grant(&mut app, &mut client, &id).await;
             app.apply_action(Action::SearchChanged("topic.list".into()));
             app.handle_key_event(KeyEvent::from(KeyCode::Tab));
-            let busy = app
-                .admit(grant.clone(), query(&id, "key", None), SCOPED_QUERY)
-                .unwrap_err();
+            let busy = app.admit(grant.clone(), query(&id, "key", None)).unwrap_err();
             assert_eq!(busy.code, ErrorCode::UserBusy);
             assert!(busy.retry_after_ms.is_some_and(|ms| ms > 0 && ms <= 3000));
             app.agent.last_input = Some(Instant::now() - rocketmq_tui_protocol::limits::USER_INPUT_GRACE);
             app.state.advance_animation();
-            let accepted = outcome(app.admit(grant.clone(), query(&id, "key", None), SCOPED_QUERY).unwrap());
+            let accepted = outcome(app.admit(grant.clone(), query(&id, "key", None)).unwrap());
             app.apply_action(Action::ExecuteRequested);
             assert!(
                 matches!(&app.state.execution,CommandExecutionState::Running{command_id,..} if command_id=="topic.list")
             );
             assert!(!app.state.showing_agent_result());
             let operator_id = app.state.execution.execution_id().unwrap();
-            let result = outcome(app.admit(grant.clone(), cancel(&id, &accepted), SCOPED_QUERY).unwrap());
+            let result = outcome(app.admit(grant.clone(), cancel(&id, &accepted)).unwrap());
             assert_eq!(result.reason, Some(CancellationReason::PreemptedByUser));
             assert!(app.is_current_running_execution(operator_id));
             assert_eq!(
-                app.admit(grant, query(&id, "next", None), SCOPED_QUERY)
-                    .unwrap_err()
-                    .code,
+                app.admit(grant, query(&id, "next", None)).unwrap_err().code,
                 ErrorCode::Busy
             );
             app.shutdown_commands().await;
@@ -279,35 +264,28 @@ fn timeout_cancel_and_revocation_are_terminal_and_recheck_queued_grants() {
         let (facade, _listener) = local().await;
         paired(facade, async |mut app, mut client, id| {
             let grant = grant(&mut app, &mut client, &id).await;
-            let accepted = outcome(
-                app.admit(grant.clone(), query(&id, "cancel", None), SCOPED_QUERY)
-                    .unwrap(),
-            );
-            let first = outcome(app.admit(grant.clone(), cancel(&id, &accepted), SCOPED_QUERY).unwrap());
+            let accepted = outcome(app.admit(grant.clone(), query(&id, "cancel", None)).unwrap());
+            let first = outcome(app.admit(grant.clone(), cancel(&id, &accepted)).unwrap());
             assert_eq!(first.reason, Some(CancellationReason::CancelledByAgent));
             assert_eq!(
                 first,
-                outcome(app.admit(grant.clone(), cancel(&id, &accepted), SCOPED_QUERY).unwrap())
+                outcome(app.admit(grant.clone(), cancel(&id, &accepted)).unwrap())
             );
             app.shutdown_commands().await;
-            let timed = outcome(
-                app.admit(grant.clone(), query(&id, "timeout", None), SCOPED_QUERY)
-                    .unwrap(),
-            );
+            let timed = outcome(app.admit(grant.clone(), query(&id, "timeout", None)).unwrap());
             let running = app.agent.connection.as_mut().unwrap().running.as_mut().unwrap();
             running.deadline = Instant::now();
             app.check_agent_lifetime();
             app.shutdown_commands().await;
             assert_eq!(
-                outcome(app.admit(grant.clone(), cancel(&id, &timed), SCOPED_QUERY).unwrap()).status,
+                outcome(app.admit(grant.clone(), cancel(&id, &timed)).unwrap()).status,
                 ExecutionStatus::TimedOut
             );
-            app.admit(grant.clone(), query(&id, "active", None), SCOPED_QUERY)
-                .unwrap();
+            app.admit(grant.clone(), query(&id, "active", None)).unwrap();
             let queued = enqueue(&mut app, &mut client, query(&id, "stale", None)).await;
             app.state.agent.as_mut().unwrap().revoke();
             assert_eq!(
-                app.admit(queued.grant, queued.request, SCOPED_QUERY),
+                app.admit(queued.grant, queued.request),
                 Err(failure(ErrorCode::NotPaired))
             );
             assert!(app.agent.connection.is_none());
@@ -328,16 +306,10 @@ fn startup_failure_is_recoverable_by_key_without_restarting() {
             let closed = test_client_runtime();
             assert!(closed.shutdown().await.is_healthy());
             app.admin_facade = app.admin_facade.with_client_runtime(closed);
-            let failed = outcome(
-                app.admit(grant.clone(), query(&id, "closed", None), SCOPED_QUERY)
-                    .unwrap(),
-            );
+            let failed = outcome(app.admit(grant.clone(), query(&id, "closed", None)).unwrap());
             assert_eq!(failed.status, ExecutionStatus::Failed);
             assert_eq!(failed.code, Some(ErrorCode::RpcFailed));
-            assert_eq!(
-                outcome(app.admit(grant, lookup(&id, "closed"), SCOPED_QUERY).unwrap()),
-                failed
-            );
+            assert_eq!(outcome(app.admit(grant, lookup(&id, "closed")).unwrap()), failed);
             assert!(app.command_tasks.is_empty());
         })
         .await;
@@ -359,7 +331,7 @@ fn live_scoped_query_uses_the_verified_environment_and_preserves_the_operator_fo
             app.apply_action(Action::SearchChanged("topic.list".into()));
             let draft = app.state.form.clone();
             let request = enqueue(&mut app, &mut client, query(&id, "live", None)).await;
-            let active = outcome(app.admit(request.grant, request.request, SCOPED_QUERY).unwrap());
+            let active = outcome(app.admit(request.grant, request.request).unwrap());
             request.reply.send(Reply::TuiExecute(active.clone())).unwrap();
             assert_eq!(outcome(client.receive().await.unwrap().reply), active);
             let completion = app.command_tasks.join_next().await.unwrap();

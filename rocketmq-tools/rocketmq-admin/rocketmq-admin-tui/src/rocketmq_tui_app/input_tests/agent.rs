@@ -100,7 +100,12 @@ async fn only_a_complete_local_review_can_approve_one_live_connection() {
             context, permission: Permission::QueryOnly, expires_in_ms
         }) if context == "east" && expires_in_ms > 0)
             );
-            assert!(matches!(rpc(&mut first, list()).await, Reply::TuiListCommands(c) if c.commands.is_empty()));
+            let Reply::TuiListCommands(catalog) = rpc(&mut first, list()).await else {
+                panic!("an approved connection must see the scoped command");
+            };
+            assert_eq!(catalog.commands.len(), 1);
+            assert_eq!(catalog.commands[0].command.as_str(), "cluster.list");
+            assert!(catalog.commands[0].params_schema.is_none());
             assert_eq!(rpc(&mut second, list()).await, denied(ErrorCode::NotPaired));
             assert_eq!(rpc(&mut second, connect()).await, denied(ErrorCode::Busy));
             press(&mut app, KeyCode::F(8));

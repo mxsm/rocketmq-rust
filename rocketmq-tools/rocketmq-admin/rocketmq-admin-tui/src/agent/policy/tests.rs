@@ -50,16 +50,17 @@ fn every_catalog_command_has_exactly_one_classification_and_no_rule_is_orphaned(
 }
 
 #[test]
-fn classification_alone_never_exposes_a_query() {
+fn only_the_scoped_cluster_query_is_exposed() {
     for spec in command_catalog() {
+        let enabled = cfg!(feature = "agent-control") && spec.id == "cluster.list";
         assert_eq!(
             query_class(&spec, EXPOSED_QUERIES),
-            None,
-            "unexpectedly exposed {}",
+            enabled.then_some(DirectRead),
+            "{}",
             spec.id
         );
         #[cfg(feature = "agent-control")]
-        assert!(crate::agent::exposed_query(&spec).is_none());
+        assert_eq!(crate::agent::exposed_query(&spec, None).is_some(), enabled);
     }
 
     let enabled = ["cluster.list", "consumer.start_monitoring", "stats.all"];

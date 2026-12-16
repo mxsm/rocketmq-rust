@@ -1,0 +1,112 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A painted buffer is only a candidate. The terminal must finish writing
+//! before a client can observe a draw acknowledgement.
+
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
+use rocketmq_tui_protocol::View;
+
+use super::*;
+
+fn paint(app: &mut RocketmqTuiApp, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
+        .unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .chunks(width as usize)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn only_complete_visible_frames_acknowledge_the_matching_snapshot() {
+    run_local_test(async {
+        let (facade, _listener) = local().await;
+        paired(facade, async |mut app, mut client, id| {
+            let grant = grant(&mut app, &mut client, &id).await;
+            app.state.set_focus(FocusArea::CommandTree);
+            let accepted = outcome(app.admit(grant.clone(), query(&id, "map", None)).unwrap());
+            let execution_id = app.agent.connection.as_ref().unwrap().running.as_ref().unwrap().id;
+            let (result, summary) = crate::agent::projection::sample_cluster_list();
+            app.apply_action(Action::AgentQuerySucceeded {
+                execution_id,
+                command_id: "cluster.list".into(),
+                result,
+                summary,
+            });
+            app.shutdown_commands().await;
+            for _ in 0..90 {
+                app.state.advance_animation();
+            }
+            let read = |app: &mut RocketmqTuiApp| outcome(app.admit(grant.clone(), lookup(&id, "map")).unwrap());
+            let done = read(&mut app);
+            assert_eq!(done.execution_id, accepted.execution_id);
+            assert_eq!(done.summary, Some(summary));
+            assert_eq!((done.result_seq, done.rendered_seq, done.view), (1, 0, None));
+
+            let hidden = paint(&mut app, 80, 24);
+            assert!(hidden.contains("Agent result ready"));
+            assert_eq!(app.state.focus, FocusArea::CommandTree);
+            app.finish_agent_frame(Ok(())).unwrap();
+            assert_eq!(read(&mut app), done);
+
+            let wide = paint(&mut app, 160, 48);
+            assert!(wide.contains("Broker map") && wide.contains("3 brokers") && wide.contains("3 instances"));
+            assert!(wide.contains("Missing stats 1"));
+            assert!(app.view.drawn_query.is_some());
+            assert!(app
+                .finish_agent_frame(Err(std::io::ErrorKind::BrokenPipe.into()))
+                .is_err());
+            assert!(app.view.drawn_query.is_none());
+            paint(&mut app, 15, 6);
+            app.finish_agent_frame(Ok(())).unwrap();
+            assert_eq!(read(&mut app), done);
+
+            app.state.set_focus(FocusArea::Result);
+            let table = paint(&mut app, 80, 24);
+            for name in ["broker-a", "broker-b", "broker-c"] {
+                assert!(table.contains(name), "{table}");
+            }
+            assert!(!table.contains("Broker map"));
+            assert!(table.contains("3 brokers · 3 instances · Missing stats 1"));
+            app.finish_agent_frame(Ok(())).unwrap();
+            let shown = read(&mut app);
+            assert_eq!(shown.view, Some(View::Table));
+            assert_eq!(shown.seq, done.seq + 1);
+            assert!(shown.is_rendered());
+            assert_eq!(shown.summary, done.summary);
+
+            paint(&mut app, 160, 48);
+            app.finish_agent_frame(Ok(())).unwrap();
+            let chart = read(&mut app);
+            assert_eq!(chart.seq, shown.seq + 1);
+            assert_eq!(chart.view, Some(View::BrokerMap));
+            assert_eq!(chart.summary, done.summary);
+            paint(&mut app, 160, 48);
+            app.finish_agent_frame(Ok(())).unwrap();
+            assert_eq!(read(&mut app), chart);
+            let replay = outcome(app.admit(grant.clone(), query(&id, "map", Some("East"))).unwrap());
+            assert_eq!(replay, chart);
+            assert!(app.command_tasks.is_empty());
+        })
+        .await;
+    });
+}

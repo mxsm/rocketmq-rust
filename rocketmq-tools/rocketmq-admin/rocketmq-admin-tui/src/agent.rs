@@ -17,30 +17,41 @@
 #[cfg(feature = "agent-control")]
 use crate::commands::CommandSpec;
 #[cfg(feature = "agent-control")]
-use rocketmq_tui_protocol::{CommandId, CommandInfo, Tool};
+use rocketmq_tui_protocol::{ClusterListParams, CommandId, CommandInfo, Tool};
 
 #[cfg(feature = "agent-control")]
 pub(crate) mod admission;
 mod policy;
 #[cfg(feature = "agent-control")]
+pub(crate) mod projection;
+#[cfg(feature = "agent-control")]
 pub(crate) mod session;
 #[cfg(feature = "agent-control")]
 pub(crate) mod transport;
 
-// A query needs a scoped executor and a redacted projection before it can
-// appear here. The first such integration will be cluster.list.
+// A query needs both a scoped executor and a redacted projection.
+#[cfg(feature = "agent-control")]
+pub(crate) const EXPOSED_QUERIES: &[&str] = &["cluster.list"];
+#[cfg(not(feature = "agent-control"))]
 pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
 
 /// Shared by command discovery and admission. An approval-required result
 /// still needs a fresh decision from the user for each execution.
 #[cfg(feature = "agent-control")]
-pub(crate) fn exposed_query(command: &CommandSpec) -> Option<CommandInfo> {
+pub(crate) fn exposed_query(command: &CommandSpec, requested: Option<&CommandId>) -> Option<CommandInfo> {
+    if requested.is_some_and(|id| id.as_str() != command.id) {
+        return None;
+    }
     let class = policy::query_class(command, EXPOSED_QUERIES)?;
+    let params_schema = match command.id {
+        "cluster.list" => requested.map(|_| ClusterListParams::schema()),
+        _ => return None,
+    };
     Some(CommandInfo {
         command: CommandId::try_from(command.id.to_owned()).ok()?,
         purpose: command.description.to_owned(),
         tool: Tool::TuiExecute,
         needs_approval: class == policy::CommandClass::ApprovalRequired,
-        params_schema: None,
+        params_schema,
     })
 }
