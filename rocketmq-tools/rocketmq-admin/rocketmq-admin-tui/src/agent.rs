@@ -20,6 +20,8 @@ use crate::commands::CommandSpec;
 use rocketmq_tui_protocol::{CommandId, CommandInfo, Tool};
 
 mod policy;
+#[cfg(feature = "agent-control")]
+pub(crate) mod transport;
 
 // A query needs a scoped executor and a redacted projection before it can
 // appear here. The first such integration will be cluster.list.

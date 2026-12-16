@@ -28,7 +28,7 @@ description            = "A RocketMQ Rust terminal command management tool imple
 rust-version.workspace = true
 
 [features]
-agent-control = ["dep:rocketmq-tui-protocol"]
+agent-control = ["dep:rocketmq-tui-protocol", "dep:rocketmq-tui-transport"]
 tls = ["rocketmq-admin-core/tls"]
 
 [dependencies]
@@ -38,6 +38,7 @@ rocketmq-model      = { workspace = true }
 rocketmq-protocol   = { workspace = true }
 rocketmq-runtime    = { workspace = true }
 rocketmq-tui-protocol = { workspace = true, optional = true }
+rocketmq-tui-transport = { workspace = true, optional = true }
 ratatui             = { version = "0.30.1" }
 crossterm           = { version = "0.29", features = ["event-stream"] }
 

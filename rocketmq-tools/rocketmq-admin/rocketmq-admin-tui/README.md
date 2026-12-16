@@ -145,6 +145,28 @@ Other network commands display **Target unverified** in the result pane.
 Check the broker or cluster in the form before running them, especially on a
 shared NameServer. The context's TLS policy still applies.
 
+### Publish a local window
+
+Build with `agent-control` and provide a session alias and a named context.
+The window only starts listening after the context check succeeds. Omit
+`--agent-session` for an ordinary TUI with no listener or discovery record.
+
+```bash
+cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+```
+
+Use a short display label of 1–64 ASCII letters, digits, dots, underscores or
+hyphens, starting with a letter or digit. Keep secrets and addresses out of
+the label. Each launch generates a fresh instance ID, even for the same alias.
+The [local transport](../rocketmq-tui-transport) lists only the alias, instance
+ID, protocol version and pairing availability. It derives a local Windows named
+pipe or Unix socket from the ID and checks the peer's OS account.
+
+This build supports discovery and a versioned handshake. Windows are marked
+unavailable for pairing and calls return `NOT_PAIRED`. No Admin commands are
+enabled. Other processes running as your OS user can also see these records.
+Closing the TUI normally removes its own record and endpoint.
+
 ### Keyboard shortcuts
 
 Single-letter shortcuts work in **Commands** and **Result**. Text fields
@@ -399,11 +421,12 @@ When adding a command, assign it exactly one class in
 [`agent/policy.rs`](src/agent/policy.rs). The default catalog tests check
 for missing, duplicate and obsolete entries. Classification does not grant
 access. The optional `agent-control` feature builds the
-[local protocol](../rocketmq-tui-protocol) and the command policy. It currently
-opens no listener and advertises no commands.
+[local protocol](../rocketmq-tui-protocol), transport and command policy.
+Listening also requires [explicit startup options](#publish-a-local-window).
 
 ```bash
 cargo test -p rocketmq-tui-protocol
+cargo test -p rocketmq-tui-transport
 cargo test -p rocketmq-admin-tui --features agent-control
 ```
 

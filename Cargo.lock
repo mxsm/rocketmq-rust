@@ -4400,6 +4400,7 @@ dependencies = [
  "rocketmq-protocol",
  "rocketmq-runtime",
  "rocketmq-tui-protocol",
+ "rocketmq-tui-transport",
  "serde",
  "serde_json",
  "strum",
@@ -5130,6 +5131,19 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rocketmq-tui-transport"
+version = "1.2.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rocketmq-tui-protocol",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
