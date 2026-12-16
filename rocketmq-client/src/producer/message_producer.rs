@@ -146,8 +146,8 @@ pub(crate) trait MessageProducer {
     ///
     /// # Returns
     ///
-    /// * `crate::ClientResult<SendResult>` - A result containing the send result or an
-    ///   error.
+    /// * `crate::ClientResult<Option<SendResult>>` - An optional send result on
+    ///   success, or an error if the send fails.
     async fn send_with_timeout<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Option<SendResult>>
     where
         M: Into<Outgoing> + Send + Sync;
