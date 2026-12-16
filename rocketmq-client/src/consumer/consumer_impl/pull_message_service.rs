@@ -672,13 +672,18 @@ impl PullMessageService {
         pull_request_shard_index(client_id, pull_request, self.shard_count)
     }
 
-    /// Starts the pull message service
+    /// Starts the pull message service for `instance`.
+    ///
+    /// If the service is already running, logs a warning and returns `Ok(())`
+    /// without starting additional workers.
     ///
     /// # Arguments
     /// * `instance` - MQClientInstance for message processing
     ///
     /// # Errors
-    /// Returns error if service is already started
+    ///
+    /// Returns an error if a request queue cannot be created or if the main loop
+    /// or a shard worker cannot be started.
     pub async fn start(&self, instance: Arc<MQClientInstance>) -> Result<(), ClientError> {
         let _transition = self.lifecycle_transition.lock().await;
         if self

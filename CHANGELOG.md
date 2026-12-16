@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Correct the `PullMessageService::start` Rustdoc: a repeated start logs a warning and returns `Ok(())` without starting more workers, and the `Errors` section lists only queue creation and main loop or shard worker startup failures ([#14735](https://github.com/mxsm/rocketmq-rust/issues/14735)).
 - **docs(protocol):** Qualify the `decode_batch_skipping_invalid` retry claim by the selected read policy: a body that fails decompression may still be readable as stored bytes when decompression is disabled ([#14729](https://github.com/mxsm/rocketmq-rust/issues/14729)).
 - **perf(store):** Flush the index file being written every `flushIntervalIndex` milliseconds (default 10,000; `0` turns it off) and record how far it is flushed in unused bytes of the checkpoint file, which Java and older versions do not read. After a crash, recovery keeps the flushed part of the file and indexes only the messages after it again, instead of deleting the file and indexing everything in it again. The index file layout does not change ([#14638](https://github.com/mxsm/rocketmq-rust/issues/14638)).
 - **docs(model):** Correct the message ID prefix comment: the last component is the Java string hash of `MessageClientIDSetter`, not a class-loader hash, and describe the timestamp fallback for the IP ([#14629](https://github.com/mxsm/rocketmq-rust/issues/14629)).
