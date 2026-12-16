@@ -67,11 +67,10 @@ pub struct ConsumeMessageConcurrentlyService {
     pub(crate) consumer_config: Arc<ConsumerConfig>,
     pub(crate) consumer_group: CheetahString,
     pub(crate) message_listener: ArcMessageListenerConcurrently,
-    /// Semaphore used for two purposes:
-    ///   1. Backpressure: limits the number of concurrently executing consume tasks to the
-    ///      Java-equivalent core pool size. New tasks that cannot acquire a permit are retried
-    ///      after 5 s.
-    ///   2. Permit ownership: each tracked consume task holds a permit until its future exits.
+    /// Limits concurrent consume attempts using permits based on the core pool size.
+    /// Workers wait for a permit or shutdown. Each worker releases its permit
+    /// when the attempt finishes, before scheduling any local retry.
+    /// The five-second delay applies to messages left for retry after result processing.
     consume_semaphore: Arc<Semaphore>,
     max_concurrency: Arc<AtomicUsize>,
     /// Token cancelled by `shutdown()` to prevent new task submissions.
