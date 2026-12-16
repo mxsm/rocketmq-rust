@@ -17,7 +17,7 @@ use rocketmq_tui_protocol::frame::{decode, decode_payload, encode, FrameError};
 use rocketmq_tui_protocol::limits::{DEFAULT_WAIT_MS, MAX_WAIT_MS};
 use rocketmq_tui_protocol::{
     ClusterListParams, ErrorCode, Execute, ExecutionStatus, GetResult, Hello, MonitoringParams, Reply, Request,
-    RequestKey, SessionId, Tool, WaitMs, PROTOCOL_VERSION,
+    RequestKey, SessionId, SetView, Tool, View, ViewMode, WaitMs, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -65,7 +65,7 @@ fn handshake_is_bound_to_version_and_instance() {
 }
 
 #[test]
-fn six_typed_calls_reject_unknown_fields_and_positional_arguments() {
+fn seven_typed_calls_reject_unknown_fields_and_positional_arguments() {
     for (name, args) in [
         ("tui_list_sessions", json!({})),
         ("tui_connect", json!({"session_id":SESSION})),
@@ -76,6 +76,10 @@ fn six_typed_calls_reject_unknown_fields_and_positional_arguments() {
         ("tui_execute", execute()),
         ("tui_get_result", json!({"session_id":SESSION,"execution_id":"e_42"})),
         ("tui_cancel", json!({"session_id":SESSION,"execution_id":"e_42"})),
+        (
+            "tui_set_view",
+            json!({"session_id":SESSION,"execution_id":"e_42","view":"chart"}),
+        ),
     ] {
         let tool: Tool = serde_json::from_value(json!(name)).unwrap();
         let call = request(name, &args).unwrap();
@@ -93,6 +97,71 @@ fn six_typed_calls_reject_unknown_fields_and_positional_arguments() {
     assert!(request("tui_list_commands", &json!({"session_id":SESSION,"command":null})).is_err());
     assert!(decode_payload::<Request>(br#"{"name":"tui_list_sessions","arguments":{},"extra":1}"#).is_err());
     assert!(decode_payload::<Request>(br#"{"name":"tui_list_sessions","arguments":{},"name":"tui_connect"}"#).is_err());
+}
+
+#[test]
+fn set_view_requires_an_execution_and_a_generic_view_mode() {
+    let mut args = json!({"session_id":SESSION,"execution_id":"e_42"});
+    assert!(request("tui_set_view", &args).is_err());
+    for (name, mode) in [("chart", ViewMode::Chart), ("table", ViewMode::Table)] {
+        args["view"] = json!(name);
+        let expected = Request::TuiSetView(SetView {
+            session_id: SESSION.to_owned().try_into().unwrap(),
+            execution_id: "e_42".to_owned().try_into().unwrap(),
+            view: mode,
+        });
+        assert_eq!(request("tui_set_view", &args).unwrap(), expected);
+        assert_eq!(json!(expected)["arguments"], args);
+    }
+    for bad in [
+        json!("broker_map"),
+        json!("queue_lag"),
+        json!("lag_history"),
+        json!("Chart"),
+        json!(" chart "),
+        json!(0),
+        json!(null),
+        json!({"chart":null}),
+    ] {
+        args["view"] = bad;
+        assert!(request("tui_set_view", &args).is_err());
+        assert!(serde_json::from_value::<Request>(json!({"name":"tui_set_view","arguments":args})).is_err());
+    }
+    for invalid in [
+        json!({"session_id":SESSION,"request_key":"q","view":"chart"}),
+        json!({"session_id":SESSION,"execution_id":"e_42","view":"table","wait_ms":0}),
+        json!({"session_id":SESSION,"execution_id":"e_42","view":"chart","after_seq":1}),
+        json!([SESSION, "e_42", "chart"]),
+    ] {
+        assert!(request("tui_set_view", &invalid).is_err());
+    }
+    let input = json!(Tool::TuiSetView.input_schema());
+    assert_eq!(input["additionalProperties"], false);
+    assert_eq!(input["$defs"]["ViewMode"]["enum"], json!(["chart", "table"]));
+    let required = input["required"].as_array().unwrap();
+    assert_eq!(required.len(), 3);
+    for name in ["session_id", "execution_id", "view"] {
+        assert!(required.contains(&json!(name)));
+    }
+}
+
+#[test]
+fn set_view_success_reports_a_concrete_view_even_on_table_fallback() {
+    let schema = json!(Tool::TuiSetView.output_schema());
+    assert!(schema["required"].as_array().unwrap().contains(&json!("view")));
+    let mut receipt = json!({"name":"tui_set_view","result":{
+        "execution_id":"e_42", "status":"succeeded", "seq":3, "result_seq":1, "rendered_seq":1
+    }});
+    for view in [View::BrokerMap, View::QueueLag, View::LagHistory, View::Table] {
+        receipt["result"]["view"] = json!(view);
+        let Reply::TuiSetView(result) = decode::<Reply>(&encode(&receipt).unwrap()).unwrap() else {
+            panic!("wrong tool")
+        };
+        assert!(result.is_rendered());
+        assert_eq!(result.view, Some(view));
+    }
+    receipt["result"]["view"] = json!("chart");
+    assert!(decode::<Reply>(&encode(&receipt).unwrap()).is_err());
 }
 
 #[test]
@@ -345,7 +414,7 @@ fn monitoring_summary_accepts_only_progress_counts_and_the_truncation_flag() {
 
 #[test]
 fn progress_output_schema_requires_the_aggregate_keys_and_accepts_explicit_null() {
-    for tool in [Tool::TuiExecute, Tool::TuiGetResult, Tool::TuiCancel] {
+    for tool in [Tool::TuiExecute, Tool::TuiGetResult, Tool::TuiCancel, Tool::TuiSetView] {
         let schema = json!(tool.output_schema());
         let summary = &schema["$defs"]["ConsumerProgressSummary"];
         for key in ["diff_total", "max_diff", "max_diff_queue"] {

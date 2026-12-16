@@ -996,6 +996,18 @@ impl AppState {
         self.result.as_mut()
     }
 
+    /// A running agent monitor can already have a complete, versioned table.
+    /// Other live commands keep their existing progress presentation.
+    pub(crate) fn displayed_result(&self) -> Option<&ResultView> {
+        if self.execution.phase() == ExecutionPhase::Running {
+            #[cfg(feature = "agent-control")]
+            self.agent_snapshot()?;
+            #[cfg(not(feature = "agent-control"))]
+            return None;
+        }
+        self.result()
+    }
+
     pub(crate) fn lag_history(&self) -> Option<&monitoring::History> {
         match &self.execution {
             // Opening or dismissing a confirmation can replace the status
@@ -1059,8 +1071,21 @@ impl AppState {
         } else {
             self.detail = None;
         }
+        // The Core event list grows by appending rows until the retention
+        // limit. Keep the user's place when a round or the final result lands.
+        #[cfg(feature = "agent-control")]
+        let viewport = self
+            .displayed_result()
+            .filter(|_| monitoring.is_some())
+            .map(|result| (result.top(), result.cursor(), result.column()));
         self.monitoring = monitoring;
         self.result = Some(ResultView::new(result, tone, execution));
+        #[cfg(feature = "agent-control")]
+        if let (Some((top, cursor, column)), Some(result)) = (viewport, self.result.as_mut()) {
+            result.scroll_viewport(top as isize, 1);
+            result.select_row(cursor);
+            result.move_columns(column as isize);
+        }
     }
 
     pub fn clear_result(&mut self) {

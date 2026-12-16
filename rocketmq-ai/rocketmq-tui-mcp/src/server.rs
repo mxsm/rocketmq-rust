@@ -47,6 +47,7 @@ impl Adapter {
             TuiExecute,
             TuiGetResult,
             TuiCancel,
+            TuiSetView,
         ]
         .into_iter()
         .map(describe)
@@ -67,6 +68,7 @@ fn describe(tool: SessionTool) -> Tool {
         TuiExecute => ("tui_execute", "Submit a read-only query once per request_key. Monitoring requires approval in the TUI. Use tui_get_result to follow progress or recover an uncertain receipt.", true),
         TuiGetResult => ("tui_get_result", "Read a snapshot by execution_id or request_key. Supply after_seq to wait for a change.", true),
         TuiCancel => ("tui_cancel", "Stop a query owned by this connection. Cancelling an MCP wait alone leaves the query running.", false),
+        TuiSetView => ("tui_set_view", "Switch this connection's visible result to a chart or table. Returns the actual view, which may be a table on a narrow screen.", false),
     };
     let mut descriptor = Tool::new(name, description, tool.input_schema().ensure_object().clone())
         .with_annotations(ToolAnnotations::new().read_only(read_only));
@@ -172,7 +174,9 @@ fn tool_result(result: Result<Reply, Failure>) -> CallToolResult {
                 | ExecutionStatus::Cancelled => json!(execution),
             }
         }
-        Ok(Reply::TuiGetResult(execution) | Reply::TuiCancel(execution)) => json!(execution),
+        Ok(Reply::TuiGetResult(execution) | Reply::TuiCancel(execution) | Reply::TuiSetView(execution)) => {
+            json!(execution)
+        }
     };
     CallToolResult::structured(value)
 }

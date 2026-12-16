@@ -19,7 +19,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use rocketmq_tui_protocol::{
-    Connection, ErrorCode, Execution, ExecutionStatus, Failure, GetResult, Reply, Request, SessionId,
+    Connection, ErrorCode, Execution, ExecutionStatus, Failure, GetResult, Reply, Request, SessionId, View, ViewMode,
 };
 use tokio::time::{sleep_until, timeout_at, Instant};
 
@@ -46,7 +46,7 @@ pub(crate) async fn dispatch(wire: &(impl Wire + Sync), request: Request) -> Res
         Request::TuiGetResult(GetResult::ByExecution { wait_ms, .. } | GetResult::ByRequest { wait_ms, .. }) => {
             wait_ms.get()
         }
-        Request::TuiListSessions(_) | Request::TuiListCommands(_) | Request::TuiCancel(_) => 0,
+        Request::TuiListSessions(_) | Request::TuiListCommands(_) | Request::TuiCancel(_) | Request::TuiSetView(_) => 0,
     };
     let mut budget = Budget::new(wait_ms);
     let receipt = budget.receipt(wire, &request).await?;
@@ -55,6 +55,18 @@ pub(crate) async fn dispatch(wire: &(impl Wire + Sync), request: Request) -> Res
         | (Request::TuiListCommands(_), reply @ Reply::TuiListCommands(_)) => Ok(reply),
         (Request::TuiCancel(cancel), Reply::TuiCancel(execution)) if cancel.execution_id == execution.execution_id => {
             Ok(Reply::TuiCancel(execution))
+        }
+        (Request::TuiSetView(change), Reply::TuiSetView(execution)) => {
+            // A chart can fall back to a table. The window must acknowledge
+            // the actual frame, including when the requested view was already visible.
+            let displayed = match change.view {
+                ViewMode::Chart => execution.view.is_some(),
+                ViewMode::Table => execution.view == Some(View::Table),
+            };
+            if change.execution_id != execution.execution_id || !execution.is_rendered() || !displayed {
+                return Err(failure(ErrorCode::RpcFailed));
+            }
+            Ok(Reply::TuiSetView(execution))
         }
         (Request::TuiConnect(connect), Reply::TuiConnect(mut connection)) => {
             if follow_pairing {

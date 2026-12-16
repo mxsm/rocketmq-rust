@@ -260,6 +260,25 @@ fn paint_help(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, view: 
     } else {
         vec![column(&HELP)]
     };
+    #[cfg(feature = "agent-control")]
+    let columns = {
+        let mut columns = columns;
+        if ctx.state.agent.is_some() {
+            let shortcuts: HelpSection = (
+                "Agent control",
+                &[
+                    ("F6", "review pairing or scan"),
+                    ("F7  F9", "approve or reject a scan"),
+                    ("F8", "disconnect the agent"),
+                    ("F10", "restore result and pause"),
+                    ("F4", "allow new agent queries"),
+                ],
+            );
+            columns[0].push(Line::default());
+            columns[0].extend(column(&[shortcuts]));
+        }
+        columns
+    };
     let total = columns.iter().map(Vec::len).max().unwrap_or(0);
 
     let width = HELP_COLUMN_WIDTH * columns.len() as u16 + 4;

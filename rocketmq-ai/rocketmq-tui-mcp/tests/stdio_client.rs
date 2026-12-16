@@ -22,7 +22,7 @@ use rmcp::service::{PeerRequestOptions, RunningService};
 use rmcp::{RoleClient, ServiceError, ServiceExt};
 use rocketmq_tui_protocol::{
     Commands, Connection, ErrorCode, Execute, Execution, ExecutionStatus, Failure, GetResult, MonitoringParams,
-    MonitoringSummary, Permission, QuerySummary, Reply, Request, Response, SessionId, Sessions, Tool, View,
+    MonitoringSummary, Permission, QuerySummary, Reply, Request, Response, SessionId, Sessions, Tool, View, ViewMode,
 };
 use rocketmq_tui_transport::{Listener, Server};
 use serde_json::{json, Value};
@@ -86,6 +86,7 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             "tui_execute",
             "tui_get_result",
             "tui_cancel",
+            "tui_set_view",
         ];
         assert_eq!(tools.len(), expected.len());
         for name in expected {
@@ -96,6 +97,9 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             assert_eq!(json!(remote.output_schema.as_deref()), json!(protocol.output_schema()));
             if name == "tui_execute" {
                 assert_eq!(remote.annotations.as_ref().unwrap().read_only_hint, Some(true));
+            }
+            if name == "tui_set_view" {
+                assert_eq!(remote.annotations.as_ref().unwrap().read_only_hint, Some(false));
             }
         }
 
@@ -141,6 +145,18 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             tool(
                 "tui_get_result",
                 json!({"session_id": id, "execution_id": "e_a", "request_key": "k"}),
+            ),
+            tool(
+                "tui_set_view",
+                json!({"session_id": id, "execution_id":"e_a", "view":"queue_lag"}),
+            ),
+            tool(
+                "tui_set_view",
+                json!({"session_id": id, "execution_id":"e_a", "view":{"chart":null}}),
+            ),
+            tool(
+                "tui_set_view",
+                json!({"session_id": id, "request_key":"k", "view":"table"}),
             ),
         ] {
             let failure = invoke(client, invalid).await.unwrap_err();
@@ -364,6 +380,66 @@ async fn monitoring_returns_the_approval_receipt_then_follows_progress_and_compl
             assert_eq!(result.unwrap(), json!(next));
             last = next;
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn view_changes_use_the_selected_connection_once_and_report_the_actual_layout() {
+    with_adapter(async |client| {
+        let listener = Listener::bind("stdio-view").unwrap();
+        listener.set_pairable(true).unwrap();
+        let id = listener.info().session_id.clone();
+        let change = |view| {
+            tool(
+                "tui_set_view",
+                json!({"session_id":id,"execution_id":"e_lag","view":view}),
+            )
+        };
+        let chart = ViewMode::Chart;
+        assert_eq!(
+            invoke(client, change(chart)).await.unwrap_err().code,
+            ErrorCode::NotPaired
+        );
+        let mut window = pair(client, &listener).await;
+        for (mode, actual, seq) in [
+            (chart, View::QueueLag, 4),
+            (ViewMode::Table, View::Table, 5),
+            (chart, View::Table, 5),
+        ] {
+            let receipt = Execution {
+                view: Some(actual),
+                result_seq: 1,
+                rendered_seq: 1,
+                ..execution("e_lag", ExecutionStatus::Succeeded, seq)
+            };
+            let (result, request) = tokio::join!(
+                invoke(client, change(mode)),
+                reply(&mut window, Reply::TuiSetView(receipt.clone()))
+            );
+            assert!(matches!(request, Request::TuiSetView(change)
+                if change.session_id == id && change.execution_id.as_str() == "e_lag" && change.view == mode));
+            assert_eq!(result.unwrap(), json!(receipt));
+        }
+
+        // After a local takeover the adapter must propagate the refusal without
+        // attempting another call to reveal or execute the hidden query.
+        let denied = Failure {
+            code: ErrorCode::NotAllowed,
+            retry_after_ms: None,
+        };
+        let (result, request) = tokio::join!(
+            invoke(client, change(chart)),
+            reply(&mut window, Reply::Error(denied.clone()))
+        );
+        assert!(matches!(request, Request::TuiSetView(_)));
+        assert_eq!(result.unwrap_err(), denied);
+        drop(window);
+        drop(listener);
+        assert_eq!(
+            invoke(client, change(chart)).await.unwrap_err().code,
+            ErrorCode::SessionGone
+        );
     })
     .await;
 }

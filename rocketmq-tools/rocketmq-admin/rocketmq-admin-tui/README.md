@@ -205,6 +205,17 @@ All three queries leave the current form and focus in place. If the command tree
 the window, press **r** to see the result, then **z** to zoom. The client can
 follow the draw with `tui_get_result` without starting another query.
 
+The paired client can use `tui_set_view` to switch its visible result between a chart
+and the table. This includes the events collected so far during monitoring. The
+window reports the view it actually drew. A chart request can show a table when
+space or data is limited. The client cannot move focus, zoom, dismiss a panel or
+bring back a hidden result.
+
+With the panels closed, press **F10** to return to your previous result. This keeps
+your selection, stops an active agent query and pauses new queries on that connection.
+Press **F4** to allow new queries. Earlier calls stay stopped. **F8** disconnects
+the client, and a new connection requires pairing. **F1** lists the shortcuts.
+
 The UI checks each queued request against the current connection and context.
 For a scoped query, an open panel or input in the last three seconds
 returns `USER_BUSY`. A draft alone does not block a query. A running command

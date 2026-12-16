@@ -58,6 +58,7 @@ pub enum Tool {
     TuiExecute,
     TuiGetResult,
     TuiCancel,
+    TuiSetView,
 }
 
 impl Tool {
@@ -70,6 +71,7 @@ impl Tool {
             Self::TuiExecute => schema_for!(Execute),
             Self::TuiGetResult => schema_for!(GetResult),
             Self::TuiCancel => schema_for!(Cancel),
+            Self::TuiSetView => schema_for!(SetView),
         }
     }
 
@@ -81,6 +83,13 @@ impl Tool {
             Self::TuiConnect => schema_for!(Connection),
             Self::TuiListCommands => schema_for!(Commands),
             Self::TuiExecute | Self::TuiGetResult | Self::TuiCancel => schema_for!(Execution),
+            Self::TuiSetView => {
+                let mut schema = schema_for!(Execution);
+                if let Some(required) = schema.get_mut("required").and_then(serde_json::Value::as_array_mut) {
+                    required.push("view".into());
+                }
+                schema
+            }
         }
     }
 }
@@ -95,6 +104,7 @@ pub enum Request {
     TuiExecute(#[serde(deserialize_with = "object")] Execute),
     TuiGetResult(#[serde(deserialize_with = "object")] GetResult),
     TuiCancel(#[serde(deserialize_with = "object")] Cancel),
+    TuiSetView(#[serde(deserialize_with = "object")] SetView),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -263,4 +273,30 @@ pub enum GetResult {
 pub struct Cancel {
     pub session_id: SessionId,
     pub execution_id: ExecutionId,
+}
+
+/// Switch only the result currently visible on this connection. The window
+/// chooses the concrete [`crate::View`] supported by the data and layout.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetView {
+    pub session_id: SessionId,
+    pub execution_id: ExecutionId,
+    #[serde(deserialize_with = "view_mode")]
+    pub view: ViewMode,
+}
+
+/// A chart request may produce a table if the chart does not fit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    Chart,
+    Table,
+}
+
+// MCP arguments can arrive as a JSON map without passing through the frame
+// decoder. Reject Serde's alternate object and numeric enum representations.
+fn view_mode<'de, D: Deserializer<'de>>(d: D) -> Result<ViewMode, D::Error> {
+    use serde::de::IntoDeserializer;
+    ViewMode::deserialize(String::deserialize(d)?.into_deserializer())
 }

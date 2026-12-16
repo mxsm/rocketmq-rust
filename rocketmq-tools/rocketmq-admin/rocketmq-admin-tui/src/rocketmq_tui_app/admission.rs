@@ -127,12 +127,14 @@ impl RocketmqTuiApp {
     /// terminator in its result. Discard any candidate even on write failure.
     pub(super) fn finish_agent_frame(&mut self, written: std::io::Result<()>) -> std::io::Result<()> {
         let candidate = self.view.drawn_query.take();
+        self.view.visible_query = None;
         let drawn = self.view.drawn_approval.take().filter(|_| written.is_ok());
         if self.agent.reviewed.map(|(id, _)| id) != drawn {
             self.agent.reviewed = drawn.map(|id| (id, Instant::now()));
         }
         written?;
         if let (Some(book), Some(drawn)) = (&mut self.agent.connection, candidate) {
+            self.view.visible_query = Some(drawn.snapshot.clone());
             book.ledger.rendered(drawn);
         }
         Ok(())
@@ -255,14 +257,30 @@ impl RocketmqTuiApp {
         }
     }
 
-    pub(super) fn receive_agent(&mut self, envelope: Envelope) {
+    pub(super) fn receive_agent(
+        &mut self,
+        envelope: Envelope,
+        draw: impl FnOnce(&mut Self) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         let Envelope { grant, request, reply } = envelope;
-        let response = self.admit(grant, request).unwrap_or_else(Reply::Error);
+        let mut written = Ok(());
+        let response = self
+            .admit_with_draw(grant, request, |app| {
+                written = draw(app);
+                written.as_ref().map(|_| ()).map_err(|_| failure(ErrorCode::RpcFailed))
+            })
+            .unwrap_or_else(Reply::Error);
         // Losing a receipt does not cancel or repeat an admitted execution.
         let _ = reply.send(response);
+        written
     }
 
-    fn admit(&mut self, grant: Grant, request: Request) -> Result<Reply, Failure> {
+    fn admit_with_draw(
+        &mut self,
+        grant: Grant,
+        request: Request,
+        draw: impl FnOnce(&mut Self) -> Result<(), Failure>,
+    ) -> Result<Reply, Failure> {
         self.refresh_agent();
         let now = Instant::now();
         grant.check(now).map_err(failure)?;
@@ -272,6 +290,7 @@ impl RocketmqTuiApp {
                 GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. },
             ) => session_id,
             Request::TuiCancel(cancel) => &cancel.session_id,
+            Request::TuiSetView(change) => &change.session_id,
             Request::TuiListSessions(_) | Request::TuiConnect(_) | Request::TuiListCommands(_) => {
                 return Err(failure(ErrorCode::NotAllowed))
             }
@@ -294,10 +313,40 @@ impl RocketmqTuiApp {
                 .map(Reply::TuiGetResult)
                 .map_err(failure),
             Request::TuiCancel(cancel) => self.cancel_agent(&cancel.execution_id, now).map(Reply::TuiCancel),
+            Request::TuiSetView(change) => {
+                self.visible_execution(&change.execution_id)?;
+                let table = match change.view {
+                    rocketmq_tui_protocol::ViewMode::Chart => false,
+                    rocketmq_tui_protocol::ViewMode::Table => true,
+                };
+                let previous = self.state.replace_agent_table_only(table);
+                // A resize can hide the pane during this very draw. Keep the
+                // preference only if the terminal confirmed a visible result.
+                let receipt = draw(self).and_then(|()| {
+                    grant.check(Instant::now()).map_err(failure)?;
+                    self.visible_execution(&change.execution_id)
+                });
+                if let Some(original) = previous.filter(|_| receipt.is_err()) {
+                    self.state.replace_agent_table_only(original);
+                    self.redraw = true;
+                }
+                receipt.map(Reply::TuiSetView)
+            }
             Request::TuiListSessions(_) | Request::TuiConnect(_) | Request::TuiListCommands(_) => {
                 Err(failure(ErrorCode::NotAllowed))
             }
         }
+    }
+
+    fn visible_execution(&mut self, id: &ExecutionId) -> Result<Execution, Failure> {
+        if self.state.overlay() != Overlay::None || self.state.agent.as_ref().is_some_and(|p| p.open) {
+            return Err(failure(ErrorCode::UserBusy));
+        }
+        let visible = self.view.visible_agent_snapshot(&self.state);
+        self.agent
+            .ledger()?
+            .visible(id, visible, Instant::now())
+            .map_err(failure)
     }
 
     fn cancel_agent(&mut self, id: &ExecutionId, now: Instant) -> Result<Execution, Failure> {
@@ -320,6 +369,9 @@ impl RocketmqTuiApp {
         let cluster = normalize(&mut request, expected).map_err(failure)?;
         if let Some(original) = self.agent.ledger()?.retry(&request, now).map_err(failure)? {
             return Ok(original);
+        }
+        if self.state.agent.as_ref().is_some_and(|panel| panel.paused) {
+            return Err(failure(ErrorCode::UserBusy));
         }
         let (command, form, query) =
             prepare(&request, self.state.commands(), crate::agent::EXPOSED_QUERIES).map_err(failure)?;

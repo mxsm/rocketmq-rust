@@ -213,6 +213,7 @@ fn dispatch(peer: &Peer, requests: &mut Requests, call: Call, now: Instant) -> R
             session_id
         }
         Request::TuiCancel(cancel) => &cancel.session_id,
+        Request::TuiSetView(change) => &change.session_id,
     };
     peer.authorize(id, now).map_err(refusal)?;
     // Pairing alone never enables an executor. Only the explicit query

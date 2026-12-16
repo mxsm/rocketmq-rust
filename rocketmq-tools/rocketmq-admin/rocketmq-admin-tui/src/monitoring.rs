@@ -27,6 +27,7 @@ mod trend;
 
 pub(crate) use live::Publisher;
 pub(crate) use live::Reader;
+pub(crate) use live::Update;
 pub(crate) use trend::Samples;
 pub(crate) use trend::TrendCursor;
 

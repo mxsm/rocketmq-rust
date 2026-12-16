@@ -93,6 +93,25 @@ cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --conte
 中间轮次可能合并。最终 `summary` 返回 `rounds_completed`、`error_count` 和 `truncated`，
 不包含消费组名称或原始事件。实际视图为 `lag_history` 或 `table`。
 
+## 切换当前可见的结果
+
+在产生结果的连接上调用 `tui_set_view`，使用回执中的执行编号。`view` 只接受 `chart` 或 `table`。
+
+```json
+{
+  "session_id": "<selected session_id>",
+  "execution_id": "e_1",
+  "view": "chart"
+}
+```
+
+返回回执中的 `view` 表示实际绘制的视图，可能为 `broker_map`、`queue_lag`、`lag_history` 或 `table`。
+空间或数据不足时，请求图表会回退到表格。切换视图不会重新查询集群。结果隐藏、已被替换或已清除时，
+窗口返回 `NOT_ALLOWED`，请等待用户自行显示结果。面板打开时返回 `USER_BUSY`。
+
+用户按 **F10** 恢复上一次人工结果并暂停新查询，按 **F4** 允许新查询。正在运行的监控会被取消。
+按 **F8** 断开客户端。新连接需要重新配对，不能访问旧连接的回执。
+
 ## 查询流程
 
 | 工具 | 用法 |
@@ -100,6 +119,7 @@ cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --conte
 | `tui_execute` | 使用 `session_id`、`command`、`params` 和唯一的 `request_key` 提交窗口已开放的只读查询。 |
 | `tui_get_result` | 在同一连接内按 `execution_id` 或 `request_key` 二选一查询回执。可传 `after_seq` 等待状态变化，包括稍后到达的绘制确认。 |
 | `tui_cancel` | 按 `execution_id` 显式停止本连接的查询。取消 MCP 请求只结束本次等待。 |
+| `tui_set_view` | 使用 `session_id`、`execution_id` 和 `view` 切换本连接当前可见的结果。 |
 
 支持 `wait_ms` 的工具默认等待 10,000 毫秒，最大 20,000 毫秒。设为 0 只取首次回执，跳过重试和轮询。
 查询在遇到 `BUSY`、`USER_BUSY` 后的重试与结果轮询共用一次等待预算。受理后仅按执行编号轮询。

@@ -104,6 +104,29 @@ with `tui_get_result` and the last `seq` as `after_seq`. Intermediate rounds may
 combined. The final `summary` reports `rounds_completed`, `error_count` and `truncated`
 without group names or raw events. The displayed view is `lag_history` or `table`.
 
+## Switch the visible result
+
+Call `tui_set_view` on the connection that produced the result. Use the execution ID
+from the receipt. The only accepted preferences are `chart` and `table`.
+
+```json
+{
+  "session_id": "<selected session_id>",
+  "execution_id": "e_1",
+  "view": "chart"
+}
+```
+
+Read the actual `view` in the returned execution receipt. The window can draw
+`broker_map`, `queue_lag`, `lag_history` or `table`. A chart request falls back to
+the table when space or data is limited. Switching does not run another query.
+A hidden, replaced or cleared result returns `NOT_ALLOWED`. Wait for the operator to
+show the pane before trying again. An open panel returns `USER_BUSY`.
+
+**F10** restores the operator's previous result and pauses new queries until the
+operator presses **F4**. An active scan is cancelled. **F8** disconnects the
+client. Pair again to start a new session without access to the old receipts.
+
 ## Query lifecycle
 
 | Tool | When to use it |
@@ -111,6 +134,7 @@ without group names or raw events. The displayed view is `lag_history` or `table
 | `tui_execute` | Submit a listed read-only command with `session_id`, `command`, `params` and a unique `request_key`. |
 | `tui_get_result` | Look up a receipt on this connection using either `execution_id` or `request_key`. Add `after_seq` to wait for a change, including a later draw acknowledgement. |
 | `tui_cancel` | Explicitly stop this connection's query by `execution_id`. Cancelling an MCP request ends only that wait. |
+| `tui_set_view` | Change this connection's visible result using `session_id`, `execution_id` and `view`. |
 
 For tools that accept `wait_ms`, the default is 10,000 ms and the maximum is 20,000 ms.
 Zero requests an immediate receipt without retries or polling. A query shares one budget

@@ -34,6 +34,8 @@ pub(crate) struct MonitorReview {
 }
 
 pub(crate) struct Panel {
+    /// The operator took the result pane back from this particular peer.
+    pub(crate) paused: bool,
     pub(crate) monitoring: Option<MonitorReview>,
     pub(crate) alias: String,
     pub(crate) context: String,
@@ -55,6 +57,7 @@ impl fmt::Debug for Panel {
 impl Panel {
     pub(crate) fn new(session: Session, namesrv: &str) -> Self {
         Self {
+            paused: false,
             monitoring: None,
             alias: session.0.alias.clone(),
             context: session.0.context.clone(),
@@ -88,6 +91,7 @@ impl Panel {
         }
         self.reviewed = slot.owner().cloned();
         self.status = next;
+        self.paused = false;
         self.monitoring = None;
         self.open = false;
         true
