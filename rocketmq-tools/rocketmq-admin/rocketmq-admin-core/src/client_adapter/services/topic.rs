@@ -27,12 +27,14 @@
 
 mod deletion;
 pub mod operations;
+mod report;
 mod scoped;
 pub mod types;
 
 // Re-export all public items from submodules
 pub use self::operations::TopicOperations;
 pub use self::operations::TopicService;
+pub use self::report::TopicUpdateTracker;
 pub use self::scoped::{ScopedTopicBroker, ScopedTopicRequest, ScopedTopicRoute};
 pub use self::types::AllocateMqQueryRequest;
 pub use self::types::AllocatedMqQueryResult;
@@ -61,5 +63,8 @@ pub use self::types::UpdateTopicPermRequest;
 pub use self::types::UpdateTopicPermResult;
 pub use self::types::UpdateTopicRequest;
 pub use self::types::UpdateTopicResult;
+pub use crate::core::topic::{
+    TopicBrokerResult, TopicUpdateOutcome, TopicUpdateReport, TopicUpdateStatus, TopicUpdateStep,
+};
 pub use rocketmq_protocol::protocol::admin::topic_stats_table::TopicStatsTable;
 pub use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;

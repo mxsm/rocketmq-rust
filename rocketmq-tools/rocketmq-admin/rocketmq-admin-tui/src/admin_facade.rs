@@ -16,6 +16,7 @@ use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 use std::sync::Arc;
 
 use rocketmq_admin_core::client_adapter::services::error_view::with_aggregate_permission_check;
+use rocketmq_admin_core::client_adapter::services::topic::TopicUpdateTracker;
 use rocketmq_admin_core::client_adapter::AdminBuilder;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::core::security::AdminCredentials;
@@ -36,6 +37,7 @@ pub struct TuiAdminFacade {
     namesrv_addr: Option<String>,
     credentials: Option<AdminCredentials>,
     pub(crate) inspection: Option<crate::inspection::Prompt>,
+    pub(crate) topic_update: Option<TopicUpdateTracker>,
 }
 
 impl std::fmt::Debug for TuiAdminFacade {
@@ -64,6 +66,7 @@ impl TuiAdminFacade {
             namesrv_addr: None,
             credentials: None,
             inspection: None,
+            topic_update: None,
         }
     }
 

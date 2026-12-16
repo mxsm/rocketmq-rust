@@ -23,6 +23,8 @@ use super::*;
 use crate::admin_facade::test_client_runtime;
 use crate::commands::{execute_command_with_progress, CommandOutput};
 
+mod topic_update;
+
 pub(super) fn run_local_test(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

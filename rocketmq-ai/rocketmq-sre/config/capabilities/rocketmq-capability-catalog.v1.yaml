@@ -2,7 +2,7 @@
 schema_version: "rocketmq-sre.capability-catalog.v1"
 source:
   path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
-  revision: "sha256:3c74deb8906d0a3656f8f949984cd7e97470a057bfa5cf13fa2ed5cbf0d83c37"
+  revision: "sha256:d8933176cc540d44a8a9b38d625653fec1e3b2b27787be1e0f54182ce642de79"
   domains: 18
   actions: 105
   component_surfaces: 14

@@ -27,6 +27,7 @@ use std::time::Instant;
 
 use crossterm::event::EventStream;
 use ratatui::DefaultTerminal;
+use rocketmq_admin_core::client_adapter::services::topic::{TopicUpdateReport, TopicUpdateTracker};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_runtime::TaskKind;
@@ -54,6 +55,7 @@ use crate::state::ToastLevel;
 use crate::ui::ColorDepth;
 use crate::ui::ViewCache;
 use crate::view_model::CommandResultViewModel;
+use crate::view_model::TopicUpdateStatus;
 
 #[cfg(feature = "agent-control")]
 mod admission;
@@ -130,6 +132,7 @@ pub struct ActionQueueSnapshot {
 /// command still drains the client scope the command used.
 struct RunningCommandTask {
     execution_id: u64,
+    topic_update: Option<TopicUpdateTracker>,
     /// Nothing is ever sent: the command's task observes this sender being dropped.
     _stop_on_drop: oneshot::Sender<()>,
 }
@@ -542,21 +545,12 @@ impl RocketmqTuiApp {
                 error,
             } => {
                 if self.is_current_running_execution(execution_id) {
+                    let (result, message) = self.failure_view(execution_id, &error);
                     self.clear_running_task(execution_id);
                     self.monitoring = None;
                     #[cfg(feature = "agent-control")]
                     self.agent.finish(execution_id, Outcome::Failed(error.code()));
-                    self.state.last_error = Some(error.message().to_owned());
-                    self.state.progress_message = Some(format!("failed {command_id}"));
-                    self.state.set_result(
-                        CommandResultViewModel::error("Command Failed", error.message()),
-                        ResultTone::Failure,
-                    );
-                    self.state.mark_run_finished();
-                    self.state.execution = CommandExecutionState::Failed {
-                        execution_id,
-                        command_id,
-                    };
+                    self.show_failed_result(execution_id, command_id, result, message);
                 }
             }
             Action::CancelExecution {
@@ -570,11 +564,7 @@ impl RocketmqTuiApp {
                 {
                     self.confirmation = None;
                     let was_running = self.is_current_running_execution(execution_id);
-                    self.abort_running_task_if_matches(execution_id);
-                    self.state.execution = CommandExecutionState::Cancelled {
-                        execution_id,
-                        command_id,
-                    };
+                    let report = self.abort_running_task_if_matches(execution_id);
                     self.state.confirm_input.clear();
                     if was_running {
                         #[cfg(feature = "agent-control")]
@@ -583,19 +573,16 @@ impl RocketmqTuiApp {
                             Outcome::Cancelled(rocketmq_tui_protocol::CancellationReason::PreemptedByUser),
                         );
                         self.monitoring = None;
-                        self.state.clear_result();
-                        self.state.mark_run_finished();
-                        self.state.progress_message =
-                            Some("cancelled locally; late result will be ignored".to_string());
-                        self.state.notify(
-                            ToastLevel::Warning,
-                            "Cancelled locally. A request the server accepted is not undone.",
-                        );
+                        self.show_stopped_result(&command_id, report);
                     } else {
                         self.state.clear_run_timing();
                         self.state
                             .notify(ToastLevel::Info, "Confirmation cancelled. Nothing was sent.");
                     }
+                    self.state.execution = CommandExecutionState::Cancelled {
+                        execution_id,
+                        command_id,
+                    };
                 }
             }
             Action::HelpToggled => {
@@ -666,6 +653,19 @@ impl RocketmqTuiApp {
     fn show_completed_result(&mut self, execution_id: u64, command_id: String, result: CommandResultViewModel) {
         self.clear_running_task(execution_id);
         self.monitoring = None;
+        // A completed RPC batch can still leave targets failed or uncertain.
+        if let Some(status) = result
+            .topic_update_status()
+            .filter(|status| *status != TopicUpdateStatus::Succeeded)
+        {
+            self.show_failed_result(
+                execution_id,
+                command_id,
+                result,
+                format!("Topic update · {}", status.as_str()),
+            );
+            return;
+        }
         self.state.set_result(result, ResultTone::Normal);
         self.state.progress_message = Some(format!("finished {command_id}"));
         self.state.mark_run_finished();
@@ -806,6 +806,7 @@ impl RocketmqTuiApp {
         });
         self.running_task = Some(RunningCommandTask {
             execution_id,
+            topic_update: None,
             _stop_on_drop: stop_on_drop,
         });
     }
@@ -846,23 +847,31 @@ impl RocketmqTuiApp {
         }
     }
 
-    fn abort_running_task(&mut self) {
+    fn abort_running_task(&mut self) -> Option<TopicUpdateReport> {
         self.state.inspection = None;
-        // Dropping the handle is what stops the command.
+        // Close the write gate and capture evidence before dropping the stop
+        // sender. The worker can still be polling a request on another thread.
+        let report = self
+            .running_task
+            .as_ref()
+            .and_then(|task| task.topic_update.as_ref())
+            .and_then(TopicUpdateTracker::cancel);
         self.running_task = None;
         if self.monitoring.take().is_some() {
             self.state.monitoring = None;
         }
+        report
     }
 
-    fn abort_running_task_if_matches(&mut self, execution_id: u64) {
+    fn abort_running_task_if_matches(&mut self, execution_id: u64) -> Option<TopicUpdateReport> {
         if self
             .running_task
             .as_ref()
             .is_some_and(|task| task.execution_id == execution_id)
         {
-            self.abort_running_task();
+            return self.abort_running_task();
         }
+        None
     }
 
     fn clear_running_task(&mut self, execution_id: u64) {

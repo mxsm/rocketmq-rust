@@ -276,21 +276,18 @@ where
 {
     match spec.id {
         "topic.update" => Box::pin(async move {
-            let result = {
-                let request = facade.update_topic_request(
-                    form.required_string("topic")?,
-                    topic_target(form)?,
-                    form.number_u32("read_queue_nums")?,
-                    form.number_u32("write_queue_nums")?,
-                    form.optional_u32("perm")?,
-                    Some(form.bool_value("order")?),
-                    Some(form.bool_value("unit")?),
-                    Some(form.bool_value("has_unit_sub")?),
-                )?;
-                let result = facade.create_or_update_topic(request).await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
+            let request = facade.update_topic_request(
+                form.required_string("topic")?,
+                topic_target(form)?,
+                form.number_u32("read_queue_nums")?,
+                form.number_u32("write_queue_nums")?,
+                form.optional_u32("perm")?,
+                Some(form.bool_value("order")?),
+                Some(form.bool_value("unit")?),
+                Some(form.bool_value("has_unit_sub")?),
+            )?;
+            let report = facade.create_or_update_topic(request).await?;
+            Ok(CommandResultViewModel::topic_update(report, None))
         }),
         "topic.update_perm" => Box::pin(async move {
             let result = {

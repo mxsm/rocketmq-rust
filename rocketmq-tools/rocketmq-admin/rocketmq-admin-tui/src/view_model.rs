@@ -26,6 +26,7 @@ pub(crate) enum TableMetrics {
     Brokers(Vec<BrokerMetric>),
     Monitoring(std::sync::Arc<crate::monitoring::History>),
     Rewind(Box<RewindDraft>),
+    TopicUpdate(TopicUpdateStatus),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,7 @@ impl TableMetrics {
         match self {
             Self::Queues(metrics) => metrics.retained_bytes(),
             Self::Monitoring(history) => history.retained_bytes(),
+            Self::TopicUpdate(_) => 0,
             Self::Rewind(draft) => size_of::<RewindDraft>()
                 .saturating_add(draft.context.capacity())
                 .saturating_add(draft.group.capacity())
@@ -128,10 +130,12 @@ mod consumer_progress;
 mod conversions;
 mod diagnostics;
 mod output;
+mod topic_update;
 
 pub(crate) use cluster_list::BrokerMetric;
 pub(crate) use cluster_list::Rate;
 pub(crate) use consumer_progress::QueueMetrics;
+pub(crate) use rocketmq_admin_core::client_adapter::services::topic::TopicUpdateStatus;
 
 #[cfg(test)]
 mod tests;

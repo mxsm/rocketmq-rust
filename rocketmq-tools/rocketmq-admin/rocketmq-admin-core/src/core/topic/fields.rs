@@ -151,6 +151,28 @@ impl TopicConfigFieldsPatchRequest {
     }
 }
 
+// After dispatch, only a definite rejection proves the write did not take effect.
+#[cfg(any(feature = "mutation-client-adapter", test))]
+pub(crate) fn write_outcome_unknown(condition: rocketmq_error::CanonicalCondition) -> bool {
+    use rocketmq_error::CanonicalCondition;
+    match condition {
+        CanonicalCondition::InvalidArgument
+        | CanonicalCondition::NotFound
+        | CanonicalCondition::AlreadyExists
+        | CanonicalCondition::Unauthenticated
+        | CanonicalCondition::PermissionDenied
+        | CanonicalCondition::FailedPrecondition
+        | CanonicalCondition::Unimplemented => false,
+        CanonicalCondition::ResourceExhausted
+        | CanonicalCondition::Aborted
+        | CanonicalCondition::Unavailable
+        | CanonicalCondition::DeadlineExceeded
+        | CanonicalCondition::DataLoss
+        | CanonicalCondition::Cancelled
+        | CanonicalCondition::Internal => true,
+    }
+}
+
 /// Absent configurations retain absence rather than inventing a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicConfigFieldsState {
@@ -310,24 +332,8 @@ pub(crate) async fn execute_fields_patch(
                 }
             }
             Err(error) => {
-                use rocketmq_error::CanonicalCondition;
                 outcome.failure = Some(MutationFailureCode::Unavailable);
-                outcome.outcome_unknown = match error.condition() {
-                    CanonicalCondition::InvalidArgument
-                    | CanonicalCondition::NotFound
-                    | CanonicalCondition::AlreadyExists
-                    | CanonicalCondition::Unauthenticated
-                    | CanonicalCondition::PermissionDenied
-                    | CanonicalCondition::FailedPrecondition
-                    | CanonicalCondition::Unimplemented => false,
-                    CanonicalCondition::ResourceExhausted
-                    | CanonicalCondition::Aborted
-                    | CanonicalCondition::Unavailable
-                    | CanonicalCondition::DeadlineExceeded
-                    | CanonicalCondition::DataLoss
-                    | CanonicalCondition::Cancelled
-                    | CanonicalCondition::Internal => true,
-                };
+                outcome.outcome_unknown = write_outcome_unknown(error.condition());
             }
         }
     }

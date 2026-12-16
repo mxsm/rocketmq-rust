@@ -21,7 +21,15 @@ use rocketmq_protocol::protocol::{EncodedFrame, RemotingCommand};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-pub(crate) async fn serve(listener: &TcpListener, respond: impl FnMut(&RemotingCommand) -> RemotingCommand) {
+pub(crate) async fn serve(listener: &TcpListener, mut respond: impl FnMut(&RemotingCommand) -> RemotingCommand) {
+    serve_optional(listener, |command| Some(respond(command))).await;
+}
+
+/// Returning None simulates a lost reply while the peer stays connected.
+pub(crate) async fn serve_optional(
+    listener: &TcpListener,
+    respond: impl FnMut(&RemotingCommand) -> Option<RemotingCommand>,
+) {
     use futures::stream::{FuturesUnordered, StreamExt};
     // The SDK may connect an idle channel before opening the request channel.
     // Scope both connections to this future, including when the test is cancelled.
@@ -36,7 +44,8 @@ pub(crate) async fn serve(listener: &TcpListener, respond: impl FnMut(&RemotingC
                     let mut input = BytesMut::new();
                     while stream.read_buf(&mut input).await.unwrap() != 0 {
                         while let Some(command) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
-                            let response = responder.borrow_mut()(&command).set_opaque(command.opaque()).set_remark("remote-secret-marker");
+                            let Some(response) = responder.borrow_mut()(&command) else {continue};
+                            let response = response.set_opaque(command.opaque()).set_remark("remote-secret-marker");
                             stream.write_all(&EncodedFrame::from_command(response).unwrap().into_bytes()).await.unwrap();
                         }
                     }

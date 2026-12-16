@@ -15,12 +15,14 @@
 //! Commands use the immutable inputs the operator confirmed or the UI admitted.
 
 use super::{try_send_progress, RocketmqTuiApp};
-use crate::action::Action;
+use crate::action::{Action, CommandFailure};
 use crate::admin_facade::TuiAdminFacade;
 use crate::commands::{execute_command_with_progress, CommandSpec};
 use crate::monitoring;
+use crate::result_view::ResultTone;
 use crate::state::{CommandExecutionState, CommandFormState, FocusArea, ToastLevel};
 use crate::view_model::CommandResultViewModel;
+use rocketmq_admin_core::client_adapter::services::topic::{TopicUpdateReport, TopicUpdateTracker};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_error::Result as CanonicalResult;
@@ -65,6 +67,71 @@ impl TuiAdminFacade {
 }
 
 impl RocketmqTuiApp {
+    pub(super) fn failure_view(&self, id: u64, error: &CommandFailure) -> (CommandResultViewModel, String) {
+        let snapshot = self
+            .running_task
+            .as_ref()
+            .filter(|task| task.execution_id == id)
+            .and_then(|task| task.topic_update.as_ref())
+            .and_then(TopicUpdateTracker::snapshot);
+        if let Some(report) = snapshot {
+            // A local error cannot undo or reclassify an acknowledged write.
+            let message = match error {
+                CommandFailure::Cleanup(_) => "Client cleanup failed",
+                _ => "Topic update interrupted",
+            };
+            return (
+                CommandResultViewModel::topic_update(report, Some(message)),
+                message.into(),
+            );
+        }
+        (
+            CommandResultViewModel::error("Command Failed", error.message()),
+            error.message().into(),
+        )
+    }
+
+    pub(super) fn show_failed_result(
+        &mut self,
+        execution_id: u64,
+        command_id: String,
+        result: CommandResultViewModel,
+        message: String,
+    ) {
+        self.state.progress_message = Some(if result.topic_update_status().is_some() {
+            message.clone()
+        } else {
+            format!("failed {command_id}")
+        });
+        self.state.last_error = Some(message);
+        self.state.set_result(result, ResultTone::Failure);
+        self.state.mark_run_finished();
+        self.state.execution = CommandExecutionState::Failed {
+            execution_id,
+            command_id,
+        };
+    }
+
+    pub(super) fn show_stopped_result(&mut self, command_id: &str, report: Option<TopicUpdateReport>) {
+        self.state.mark_run_finished();
+        if let Some(report) = report {
+            self.state.progress_message = Some(format!("stopped {command_id} · {}", report.status().as_str()));
+            self.state
+                .set_result(CommandResultViewModel::topic_update(report, None), ResultTone::Failure);
+            self.state
+                .notify(ToastLevel::Warning, "Stopped locally. Review the recorded writes.");
+        } else {
+            self.state.clear_result();
+            self.state.progress_message = Some("cancelled locally; late result will be ignored".to_string());
+            let notice = if command_id == "topic.update" {
+                "Topic update cancelled before any write."
+            } else {
+                "Cancelled locally. A request the server accepted is not undone."
+            };
+            self.state.notify(ToastLevel::Warning, notice);
+        }
+    }
+
     pub(super) fn prepare_execution(&mut self) {
         if crate::commands::is_diagnostic(self.state.selected_command().id)
             && self.admin_facade.context_name().is_none()
@@ -233,6 +300,10 @@ impl RocketmqTuiApp {
             );
             return;
         }
+        // Only the confirmed operator command owns a write tracker. The
+        // long-lived facade and subsequent commands must never inherit it.
+        let tracker = (command.id == "topic.update").then(TopicUpdateTracker::default);
+        facade.topic_update = tracker.clone();
         let progress_tx = self.action_tx.clone();
         let progress_diagnostics = Arc::clone(&self.action_queue_diagnostics);
         let operation = async move {
@@ -243,5 +314,12 @@ impl RocketmqTuiApp {
             .map(|output| CommandResultViewModel::from_output(command.title, output))
         };
         self.spawn_command_task(execution_id, command_id, client_runtime, operation);
+        if let Some(task) = self
+            .running_task
+            .as_mut()
+            .filter(|task| task.execution_id == execution_id)
+        {
+            task.topic_update = tracker;
+        }
     }
 }
