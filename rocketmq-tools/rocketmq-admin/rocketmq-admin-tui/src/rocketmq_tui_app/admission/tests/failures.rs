@@ -152,9 +152,7 @@ struct FakeAdmin {
 }
 
 impl FakeAdmin {
-    // A matching discovery followed by an absent retry topic is a successful
-    // empty query. No outbound broker connection is needed for this fixture.
-    async fn serve(&self, group: &str) {
+    async fn serve(&self, topic: &str, route: Option<&[u8]>) {
         loop {
             let (mut peer, _) = self.listener.accept().await.unwrap();
             let mut input = Default::default();
@@ -173,8 +171,13 @@ impl FakeAdmin {
                                 .unwrap(),
                             ),
                         RequestCode::GetRouteinfoByTopic => {
-                            assert_eq!(command.ext_field("topic").unwrap(), format!("%RETRY%{group}"));
-                            RemotingCommand::create_response_command_with_code(ResponseCode::TopicNotExist)
+                            assert_eq!(command.ext_field("topic").unwrap(), topic);
+                            match route {
+                                Some(body) => {
+                                    RemotingCommand::create_success_response_command().set_body(body.to_vec())
+                                }
+                                None => RemotingCommand::create_response_command_with_code(ResponseCode::TopicNotExist),
+                            }
                         }
                         _ => panic!("unexpected management RPC"),
                     }
@@ -187,18 +190,87 @@ impl FakeAdmin {
         }
     }
 
-    async fn completion(&self, app: &mut RocketmqTuiApp, group: &str) -> Action {
+    async fn respond(&self, app: &mut RocketmqTuiApp, topic: &str, route: Option<&[u8]>) -> Action {
         // The client can open an idle channel alongside the request channel.
         // Both peers stay scoped to this poll, with no detached server tasks.
-        let action = tokio::select! {
+        tokio::select! {
             biased;
-            _ = self.serve(group) => unreachable!(),
-            _ = self.serve(group) => unreachable!(),
+            _ = self.serve(topic, route) => unreachable!(),
+            _ = self.serve(topic, route) => unreachable!(),
             done = app.command_tasks.join_next() => done.unwrap().unwrap().unwrap(),
-        };
+        }
+    }
+
+    async fn completion(&self, app: &mut RocketmqTuiApp, group: &str) -> Action {
+        // An absent retry topic is a successful empty consumer query.
+        let action = self.respond(app, &format!("%RETRY%{group}"), None).await;
         assert!(matches!(action, Action::AgentQuerySucceeded { .. }));
         action
     }
+}
+
+#[test]
+fn paired_topic_queries_verify_before_rendering_and_replay_without_new_lookups() {
+    use rocketmq_tui_protocol::{TopicClusterSummary, TopicParams, TopicRouteSummary};
+    use RequestCode::{GetBrokerClusterInfo, GetRouteinfoByTopic};
+    run_local_test(async {
+        let (facade, listener) = local().await;
+        let admin = FakeAdmin {
+            listener,
+            calls: RefCell::default(),
+        };
+        paired(facade, async |mut app, mut client, id| {
+            let grant = grant(&mut app, &mut client, &id).await;
+            for (key, drift) in [("route", false), ("cluster", false), ("route-moved", true), ("cluster-moved", true)] {
+                let params = TopicParams::try_new(" Orders ").unwrap();
+                let request_key = key.to_owned().try_into().unwrap();
+                let session_id = id.clone();
+                let wait_ms = WaitMs::try_from(0).unwrap();
+                let (command, expected) = if key.starts_with("route") {
+                    (Execute::TopicRoute { session_id, request_key, params, wait_ms },
+                     QuerySummary::TopicRoute(TopicRouteSummary { brokers: 1, read_queues: 4, write_queues: 2 }))
+                } else {
+                    (Execute::TopicCluster { session_id, request_key, params, wait_ms },
+                     QuerySummary::TopicCluster(TopicClusterSummary { clusters: 1 }))
+                };
+                let request = Request::TuiExecute(command);
+                let accepted = outcome(app.admit(grant.clone(), request.clone()).unwrap());
+                let address = if drift { "moved.test:10911" } else { "broker.example.test:10911" };
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "brokerDatas":[{"brokerName":"master","cluster":"East","brokerAddrs":{"0":address},"enableActingMaster":false}],
+                    "queueDatas":[{"brokerName":"master","readQueueNums":4,"writeQueueNums":2,"perm":6,"topicSysFlag":0}],
+                    "filterServerTable":{}
+                })).unwrap();
+                let action = admin.respond(&mut app,"Orders",Some(&body)).await;
+                app.apply_action(action);
+                let done = outcome(app.admit(grant.clone(),lookup(&id,key)).unwrap());
+                assert_eq!(done.execution_id, accepted.execution_id);
+                if drift {
+                    assert_eq!(done.status, ExecutionStatus::Failed);
+                    assert_eq!(done.code, Some(ErrorCode::OutOfScope));
+                    assert_eq!(done.summary, None);
+                } else {
+                    assert_eq!(done.status, ExecutionStatus::Succeeded);
+                    assert_eq!(done.summary, Some(expected));
+                    app.state.set_focus(FocusArea::Result);
+                    let wide = paint(&mut app,160,48);
+                    assert!(wide.contains("Orders") && !wide.contains("Target unverified") && !wide.contains(address));
+                    app.finish_agent_frame(Ok(())).unwrap();
+                }
+                let drawn = outcome(app.admit(grant.clone(),lookup(&id,key)).unwrap());
+                assert_eq!(outcome(app.admit(grant.clone(), request).unwrap()), drawn);
+                assert!(app.command_tasks.is_empty());
+                if !drift {
+                    assert_eq!(drawn.view, Some(View::Table));
+                }
+            }
+            app.shutdown_commands().await;
+        }).await;
+        assert_eq!(
+            admin.calls.into_inner(),
+            [GetBrokerClusterInfo, GetRouteinfoByTopic].repeat(4)
+        );
+    });
 }
 
 #[test]

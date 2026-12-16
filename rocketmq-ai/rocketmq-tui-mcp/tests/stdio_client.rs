@@ -30,6 +30,9 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+#[path = "stdio_client/proposals.rs"]
+mod proposals;
+
 type Client = RunningService<RoleClient, ClientConfig>;
 
 async fn with_adapter(scenario: impl AsyncFnOnce(&Client)) {
@@ -91,6 +94,7 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             "tui_get_result",
             "tui_cancel",
             "tui_set_view",
+            "tui_propose_change",
         ];
         assert_eq!(tools.len(), expected.len());
         for name in expected {
@@ -102,12 +106,47 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             if name == "tui_execute" {
                 assert_eq!(remote.annotations.as_ref().unwrap().read_only_hint, Some(true));
             }
-            if name == "tui_set_view" {
+            if matches!(name, "tui_set_view" | "tui_propose_change") {
                 assert_eq!(remote.annotations.as_ref().unwrap().read_only_hint, Some(false));
             }
         }
 
         let id = SessionId::from_bytes([1; 16]);
+        for (command, params) in [
+            ("topic.route", json!({"topic":"do-not-echo*"})),
+            ("topic.route", json!({"topic":"do-not-echo","namesrv_addr":"other"})),
+            ("topic.cluster", json!({"topic":["do-not-echo"]})),
+            ("topic.cluster", json!({"topic":"do-not-echo","cluster":"other"})),
+            ("doctor", json!({"context":"other"})),
+            (
+                "diagnose.lag",
+                json!({"group":"private","topic":"orders","save":"do-not-echo"}),
+            ),
+            ("watch.lag", json!({"group":"private","topic":"orders","rounds":13})),
+            (
+                "plan.offset",
+                json!({"group":"private","topic":"Orders","rewind_to":"2026-08-09T12:30:00Z","save":"do-not-echo"}),
+            ),
+            (
+                "inspect.message",
+                json!({"topic":"Orders","key":"do-not-echo","selected":1}),
+            ),
+            (
+                "inspect.message",
+                json!({"topic":"Orders","unique_id":"do-not-echo","body":true}),
+            ),
+        ] {
+            let invalid = tool(
+                "tui_execute",
+                json!({
+                    "session_id":id,"request_key":"k","command":command,"params":params
+                }),
+            );
+            assert_eq!(
+                json!(invoke(client, invalid).await.unwrap_err()),
+                json!({"code":"INVALID_ARGUMENT"})
+            );
+        }
         for params in [
             json!({}),
             json!({"consumer_group":"   "}),
@@ -174,7 +213,7 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
         );
         let failure = invoke(client, denied).await.unwrap_err();
         assert_eq!(json!(failure), json!({"code": "NOT_ALLOWED"}));
-        let unknown = client.call_tool(tool("tui_propose_change", json!({}))).await;
+        let unknown = client.call_tool(tool("tui_apply_change", json!({}))).await;
         assert!(matches!(unknown, Err(ServiceError::McpError(_))));
     })
     .await;
@@ -191,20 +230,26 @@ async fn respond(window: &mut Server, call_id: u64, reply: Reply) {
 }
 
 async fn pair(client: &Client, listener: &Listener) -> Server {
+    pair_with_permission(client, listener, Permission::QueryOnly).await
+}
+
+async fn pair_with_permission(client: &Client, listener: &Listener, permission: Permission) -> Server {
     let id = &listener.info().session_id;
     let connect = invoke(client, tool("tui_connect", json!({"session_id": id})));
     let (result, window) = tokio::join!(connect, async {
         let mut window = listener.accept().await.unwrap().handshake().await.unwrap();
         let paired = Connection::Paired {
             context: "test".to_owned(),
-            permission: Permission::QueryOnly,
+            permission,
             expires_in_ms: 60_000,
         };
         let request = reply(&mut window, Reply::TuiConnect(paired)).await;
         assert!(matches!(request, Request::TuiConnect(c) if c.session_id == *id));
         window
     });
-    assert_eq!(result.unwrap()["status"], "paired");
+    let receipt = result.unwrap();
+    assert_eq!(receipt["status"], "paired");
+    assert_eq!(receipt["permission"], json!(permission));
     window
 }
 
@@ -228,6 +273,7 @@ fn execution(id: &str, status: ExecutionStatus, seq: u64) -> Execution {
         reason: None,
         code: (status == ExecutionStatus::Failed).then_some(ErrorCode::RpcFailed),
         summary: None,
+        proposal: None,
     }
 }
 
@@ -327,6 +373,179 @@ async fn selected_window_retries_busy_and_returns_a_terminal_result_or_resumable
         );
         assert!(matches!(request, Request::TuiGetResult(_)));
         assert_eq!(result.unwrap(), json!(failed));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn topic_reads_require_pairing_and_honor_window_refusals() {
+    with_adapter(async |client| {
+        let listener = Listener::bind("stdio-topics").unwrap();
+        listener.set_pairable(true).unwrap();
+        let id = &listener.info().session_id;
+        let submit = |command: &str| {
+            tool(
+                "tui_execute",
+                json!({"session_id":id, "command":command, "request_key":"read",
+                    "params":{"topic":"  private|Orders  "}}),
+            )
+        };
+        for command in ["topic.route", "topic.cluster"] {
+            let unpaired = invoke(client, submit(command)).await;
+            assert_eq!(unpaired.unwrap_err().code, ErrorCode::NotPaired);
+        }
+        let mut window = pair(client, &listener).await;
+        for command in ["topic.route", "topic.cluster"] {
+            let (result, ()) = tokio::join!(invoke(client, submit(command)), async {
+                let busy = Reply::Error(Failure {
+                    code: ErrorCode::Busy,
+                    retry_after_ms: Some(1),
+                });
+                let first = reply(&mut window, busy).await;
+                assert_eq!(json!(first)["arguments"]["params"], json!({"topic":"private|Orders"}));
+                let denied = Reply::Error(Failure {
+                    code: ErrorCode::OutOfScope,
+                    retry_after_ms: None,
+                });
+                assert_eq!(reply(&mut window, denied).await, first);
+            });
+            assert_eq!(json!(result.unwrap_err()), json!({"code":"OUT_OF_SCOPE"}));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paired_reads_forward_the_selected_schema_and_only_aggregate_evidence() {
+    use rocketmq_tui_protocol::{
+        CommandInfo, DiagnoseLagParams, DoctorParams, InspectMessageParams, PlanOffsetParams, TopicParams,
+        WatchLagParams,
+    };
+
+    with_adapter(async |client| {
+        let listener = Listener::bind("stdio-diagnostics").unwrap();
+        listener.set_pairable(true).unwrap();
+        let id = &listener.info().session_id;
+        let submit = |command: &str, key: &str, params: &Value| {
+            tool(
+                "tui_execute",
+                json!({"session_id":id, "command":command, "request_key":key, "params":params}),
+            )
+        };
+        let unpaired = invoke(client, submit("doctor", "check", &json!({}))).await;
+        assert_eq!(unpaired.unwrap_err().code, ErrorCode::NotPaired);
+        let mut window = pair(client, &listener).await;
+        for (command, key, params, schema, summary) in [
+            (
+                "topic.route",
+                "route",
+                json!({"topic":"private|Orders"}),
+                TopicParams::schema(),
+                json!({"brokers":2,"read_queues":4294967296_u64,"write_queues":9}),
+            ),
+            (
+                "topic.cluster",
+                "cluster",
+                json!({"topic":"private|Orders"}),
+                TopicParams::schema(),
+                json!({"clusters":1}),
+            ),
+            (
+                "doctor",
+                "check",
+                json!({}),
+                DoctorParams::schema(),
+                json!({
+                    "status":"complete", "identity":"passed", "route":"passed",
+                    "expected_masters":2, "passed_masters":2
+                }),
+            ),
+            (
+                "diagnose.lag",
+                "diag",
+                json!({"group":"private", "topic":"Orders", "interval_seconds":1}),
+                DiagnoseLagParams::schema(),
+                json!({
+                    "status":"partial", "samples":2, "first_total_lag":"0", "total_lag":null,
+                    "observed_lag":"9007199254740993", "lag_delta":null, "truncated":true
+                }),
+            ),
+            (
+                "watch.lag",
+                "track",
+                json!({"group":"private", "topic":"Orders", "interval_seconds":1, "rounds":12}),
+                WatchLagParams::schema(),
+                json!({
+                    "status":"partial", "rounds":12, "recorded_rounds":12, "complete_rounds":11,
+                    "missing_rounds":1, "first_total_lag":"7", "total_lag":"11", "lag_delta":null, "trend":null
+                }),
+            ),
+            (
+                "plan.offset",
+                "preview",
+                json!({"group":"private","topic":"Orders","rewind_to":"2026-08-09T12:30:00.051+02:00"}),
+                PlanOffsetParams::schema(),
+                json!({
+                    "status":"planned","eligible":true,"rewind_queues":2,"skipped_queues":1,
+                    "blocked_queues":0,"impact_offsets":"9007199254740993","remote_writes":0
+                }),
+            ),
+            (
+                "inspect.message",
+                "inspect",
+                json!({"topic":"Orders","key":"private-marker","group":"private","since_seconds":1800}),
+                InspectMessageParams::schema(),
+                json!({
+                    "status":"complete","candidates":2,"selected":1,"lookup_truncated":false,
+                    "passed":false,"gap":"0","trace_records":1,"trace_truncated":false
+                }),
+            ),
+        ] {
+            let detail = tool("tui_list_commands", json!({"session_id":id, "command":command}));
+            let commands = Commands {
+                commands: vec![CommandInfo {
+                    command: command.to_owned().try_into().unwrap(),
+                    purpose: "Read the selected context".into(),
+                    tool: Tool::TuiExecute,
+                    needs_approval: false,
+                    params_schema: Some(schema),
+                }],
+            };
+            let expected = json!(commands);
+            let (listed, request) = tokio::join!(
+                invoke(client, detail),
+                reply(&mut window, Reply::TuiListCommands(commands))
+            );
+            assert!(
+                matches!(request, Request::TuiListCommands(list) if list.session_id == *id
+                && list.command.as_ref().is_some_and(|filter| filter.as_str() == command))
+            );
+            assert_eq!(listed.unwrap(), expected);
+
+            let mut done = execution(&format!("e_{key}"), ExecutionStatus::Succeeded, 2);
+            done.summary = Some(serde_json::from_value(summary.clone()).unwrap());
+            done.result_seq = 1;
+            done.rendered_seq = 1;
+            done.view = Some(View::Table);
+            let (receipt, request) = tokio::join!(
+                invoke(client, submit(command, key, &params)),
+                reply(&mut window, Reply::TuiExecute(done))
+            );
+            let Request::TuiExecute(query) = request else {
+                panic!("expected a direct read")
+            };
+            assert_eq!(query.session_id(), id);
+            assert_eq!(query.request_key().as_str(), key);
+            assert_eq!(json!(query)["command"], command);
+            assert_eq!(json!(query)["params"], params);
+            assert!(!format!("{query:?}").contains("private"));
+            let body = receipt.unwrap();
+            assert_eq!(body["summary"], summary);
+            assert_eq!(body["view"], "table");
+            for local in ["private", "Orders", "2026-08-09"] {
+                assert!(!body.to_string().contains(local));
+            }
+        }
     })
     .await;
 }

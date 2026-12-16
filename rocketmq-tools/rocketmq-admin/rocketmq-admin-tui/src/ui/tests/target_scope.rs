@@ -27,11 +27,18 @@ fn only_unchecked_network_requests_in_named_contexts_show_a_target_warning() {
     for (named, command, warn) in [
         (false, "topic.list", false),
         (true, "cluster.list", false),
+        (true, "doctor", false),
+        (true, "diagnose.lag", false),
+        (true, "watch.lag", false),
+        (true, "plan.offset", false),
+        (true, "inspect.message", false),
         (true, "message.decode_id", false),
         (true, "message.dump_compaction_log", false),
         (true, "export.metadata_rocksdb", false),
         (true, "export.metadata_rocksdb_rpc", true),
         (true, "topic.list", true),
+        (true, "topic.cluster", true),
+        (true, "topic.route", true),
     ] {
         let mut state = settled();
         state.context_name = named.then(|| "east-test".into());

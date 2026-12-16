@@ -51,6 +51,7 @@ use crate::state::Pane;
 use crate::text::display_width;
 use crate::text::slice_columns;
 use crate::text::truncate;
+use crate::view_model::TopicUpdateStatus;
 
 /// Ticks the border keeps the outcome color after a command finished.
 const FLASH_TICKS: u64 = 36;
@@ -225,8 +226,21 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
     let warning = target_warning(state);
     #[cfg(feature = "agent-control")]
     let warning = warning.or_else(|| agent::footer(layout, result?.agent_snapshot.as_ref()?));
-    let reserved = warning.is_some();
+    let unknown = result.is_some_and(|view| view.topic_update == Some(TopicUpdateStatus::Unknown));
+    let reserved = warning.is_some() || unknown;
     let mut footer = warning.unwrap_or_default();
+    if unknown {
+        // Keep the recovery instruction visible after toasts expire and when
+        // the row with the unconfirmed write has scrolled out of view.
+        let available = usize::from(layout.area.width).saturating_sub(footer.width() + 2);
+        let advice = " Check current state first. Do not retry. ";
+        let compact = if available >= advice.len() {
+            advice
+        } else {
+            " Check first. No retry. "
+        };
+        footer.push_span(Span::styled(compact, theme::bold(theme::WARNING)));
+    }
     if let Some(result) = result {
         if matches!(result.body(), ResultBody::Lines(_)) {
             let wrap = if result.wraps() { " wrap on " } else { " wrap off " };
@@ -281,16 +295,22 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 /// Use the request that produced the pane, even if the operator has moved the selection.
 fn target_warning(state: &AppState) -> Option<Line<'static>> {
     state.context_name.as_ref()?;
-    // Only the scoped agent paths verify every consumer target before the read.
+    // Manual consumer and topic commands can still use unscoped APIs.
     #[cfg(feature = "agent-control")]
     if matches!(
         state.agent_result_details(),
-        Some(("consumer.progress" | crate::monitoring::COMMAND, _))
+        Some((
+            "consumer.progress" | crate::monitoring::COMMAND | "topic.route" | "topic.cluster",
+            _
+        ))
     ) {
         return None;
     }
     let unverified = match &state.execution {
-        CommandExecutionState::Running { command_id, .. } => lacks_target_check(command_id),
+        CommandExecutionState::Running {
+            execution_id,
+            command_id,
+        } => state.reviewed_execution != Some(*execution_id) && lacks_target_check(command_id),
         _ => state.result().is_some_and(|result| result.unverified_target),
     };
     unverified.then(|| Line::styled(" Target unverified ", theme::bold(theme::WARNING)))
@@ -312,6 +332,10 @@ fn status(ctx: &Ctx<'_>, available: usize) -> Option<Line<'static>> {
             duration.unwrap_or_else(|| "done".to_string()),
             theme::SUCCESS,
         ),
+        // The table title already identifies the exact batch status.
+        ExecutionPhase::Failed if state.displayed_result().is_some_and(|view| view.topic_update.is_some()) => {
+            return None
+        }
         ExecutionPhase::Failed => (theme::GLYPH_FAIL, "failed".to_string(), theme::DANGER),
         ExecutionPhase::Cancelled => (theme::GLYPH_STOP, "cancelled".to_string(), theme::WARNING),
     };

@@ -13,15 +13,25 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
+use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::MessageQueue;
 use rocketmq_model::result::PullResponse;
 use rocketmq_model::result::PullStatus;
 use rocketmq_model::result::QueryResult;
 use rocketmq_model::result::SendResult;
 use rocketmq_model::result::SendStatus;
+use rocketmq_model::topic::is_system_topic;
 use rocketmq_model::topic::TopicConfig;
 use rocketmq_model::topic::TopicFilterType;
 use serde::Deserialize;
+
+#[test]
+fn auto_create_topic_is_a_system_topic_in_both_classifiers() {
+    for (topic, expected) in [("TBW102", true), ("TBW102-orders", false), ("tbw102", false)] {
+        assert_eq!(TopicValidator::is_system_topic(topic), expected, "{topic}");
+        assert_eq!(is_system_topic(topic), expected, "{topic}");
+    }
+}
 
 #[test]
 fn unknown_topic_filter_preserves_the_owned_string_error_position() {

@@ -48,6 +48,7 @@ impl Adapter {
             TuiGetResult,
             TuiCancel,
             TuiSetView,
+            TuiProposeChange,
         ]
         .into_iter()
         .map(describe)
@@ -64,10 +65,11 @@ fn describe(tool: SessionTool) -> Tool {
     let (name, description, read_only) = match tool {
         TuiListSessions => ("tui_list_sessions", "Discover local TUI windows. Select by session_id, never by alias.", true),
         TuiConnect => ("tui_connect", "Request pairing. Compare the short code in the selected window, then call again after approval.", false),
-        TuiListCommands => ("tui_list_commands", "List queries allowed by this window or request the parameter schema for one command.", true),
-        TuiExecute => ("tui_execute", "Submit a read-only query once per request_key. Monitoring requires approval in the TUI. Use tui_get_result to follow progress or recover an uncertain receipt.", true),
-        TuiGetResult => ("tui_get_result", "Read a snapshot by execution_id or request_key. Supply after_seq to wait for a change.", true),
-        TuiCancel => ("tui_cancel", "Stop a query owned by this connection. Cancelling an MCP wait alone leaves the query running.", false),
+        TuiListCommands => ("tui_list_commands", "List allowed commands and their tools or request the parameter schema for one command.", true),
+        TuiExecute => ("tui_execute", "Submit a read-only query once per request_key. The user approves monitoring and chooses among message matches in the TUI. Offset previews never apply changes. Use tui_get_result to follow progress or recover an uncertain receipt.", true),
+        TuiGetResult => ("tui_get_result", "Read a query or proposal by execution_id or request_key. Supply after_seq to wait for a change. For unknown writes, check actual state before another change.", true),
+        TuiCancel => ("tui_cancel", "Stop this connection's query or withdraw a pending draft. Cannot stop the operator's execution. Cancelling an MCP wait does neither.", false),
+        TuiProposeChange => ("tui_propose_change", "Submit one topic.update draft for local review. Requires propose_change permission. Only the operator can execute it. Follow with tui_get_result and never resubmit an uncertain write.", false),
         TuiSetView => ("tui_set_view", "Switch this connection's visible result to a chart or table. Returns the actual view, which may be a table on a narrow screen.", false),
     };
     let mut descriptor = Tool::new(name, description, tool.input_schema().ensure_object().clone())
@@ -120,13 +122,27 @@ impl ServerHandler for Adapter {
             return Err(ErrorData::invalid_params("Unknown TUI tool", None));
         }
         let arguments = params.arguments.unwrap_or_default();
-        // Execute is a closed tagged enum. Distinguish unsupported command IDs
-        // from malformed arguments without forwarding either over IPC.
-        let unsupported_command = params.name == "tui_execute"
-            && arguments.get("command").and_then(Value::as_str).is_some_and(|tag| {
-                !matches!(tag, "cluster.list" | "consumer.progress" | "consumer.start_monitoring")
-                    && CommandId::try_from(tag.to_owned()).is_ok()
-            });
+        // Keep unsupported command IDs distinct from malformed arguments.
+        let unsupported_command = arguments.get("command").and_then(Value::as_str).is_some_and(|tag| {
+            let unsupported = match params.name.as_ref() {
+                "tui_propose_change" => tag != "topic.update",
+                "tui_execute" => !matches!(
+                    tag,
+                    "cluster.list"
+                        | "topic.route"
+                        | "topic.cluster"
+                        | "consumer.progress"
+                        | "consumer.start_monitoring"
+                        | "doctor"
+                        | "diagnose.lag"
+                        | "watch.lag"
+                        | "plan.offset"
+                        | "inspect.message"
+                ),
+                _ => false,
+            };
+            unsupported && CommandId::try_from(tag.to_owned()).is_ok()
+        });
         let input = Value::Object(serde_json::Map::from_iter([
             ("name".into(), Value::String(params.name.into_owned())),
             ("arguments".into(), Value::Object(arguments)),
@@ -165,6 +181,12 @@ fn tool_result(result: Result<Reply, Failure>) -> CallToolResult {
                         });
                     return CallToolResult::structured_error(json!(execution));
                 }
+                ExecutionStatus::Proposed
+                | ExecutionStatus::Withdrawn
+                | ExecutionStatus::Partial
+                | ExecutionStatus::Unknown => {
+                    return CallToolResult::structured_error(json!(failure(ErrorCode::RpcFailed)));
+                }
                 ExecutionStatus::Accepted
                 | ExecutionStatus::Running
                 | ExecutionStatus::AwaitingApproval
@@ -174,7 +196,12 @@ fn tool_result(result: Result<Reply, Failure>) -> CallToolResult {
                 | ExecutionStatus::Cancelled => json!(execution),
             }
         }
-        Ok(Reply::TuiGetResult(execution) | Reply::TuiCancel(execution) | Reply::TuiSetView(execution)) => {
+        Ok(
+            Reply::TuiGetResult(execution)
+            | Reply::TuiCancel(execution)
+            | Reply::TuiSetView(execution)
+            | Reply::TuiProposeChange(execution),
+        ) => {
             json!(execution)
         }
     };

@@ -236,8 +236,9 @@ pub struct AsyncTraceDispatcher {
 impl AsyncTraceDispatcher {
     /// Creates a new async trace dispatcher.
     ///
-    /// The dispatcher is created in a stopped state and must be started via
-    /// [`start`](Self::start) before it can process trace contexts.
+    /// A new dispatcher reports `false` from both `is_started()` and `is_stopped()`.
+    /// It can queue trace contexts before startup. Call [`start`](Self::start)
+    /// to begin processing them.
     ///
     /// # Arguments
     ///

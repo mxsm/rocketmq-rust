@@ -54,7 +54,7 @@ enum TlsPolicy {
     Disabled,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct References {
     access_key_env: String,
@@ -89,6 +89,7 @@ impl References {
 
 /// A validated destination from an owner-only contexts.toml file.
 /// Deliberately has no Debug or Serialize implementation.
+#[derive(Clone)]
 pub struct NamedContext {
     name: String,
     request: DoctorRequest,
@@ -234,31 +235,44 @@ impl NamedContext {
         if self.requires_tls() && !cfg!(feature = "tls") {
             return Err(ContextOpenError::TlsUnavailable);
         }
+        let credentials = self
+            .credentials
+            .as_ref()
+            .map(|references| references.resolve().ok_or(ContextOpenError::MissingCredential))
+            .transpose()?;
+        let session = Self::open_pinned(runtime, &self.request, self.requires_tls(), credentials.clone()).await?;
+        Ok((session, credentials))
+    }
+
+    pub(crate) async fn open_pinned(
+        runtime: Arc<ClientRuntime>,
+        request: &DoctorRequest,
+        requires_tls: bool,
+        credentials: Option<AdminCredentials>,
+    ) -> Result<ReadAdminSession, ContextOpenError> {
+        if requires_tls && !cfg!(feature = "tls") {
+            return Err(ContextOpenError::TlsUnavailable);
+        }
         // A unique instance prevents the SDK pool from sharing an authenticated
         // connection with a different context in an embedded process.
         let id = SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let mut builder = ReadAdminBuilder::new(runtime)
-            .namesrv_addr(self.request.nameserver())
+            .namesrv_addr(request.nameserver())
             .instance_name(format!("admin-doctor-{id}"))
             .admin_group(format!("admin-doctor-{id}"))
             .vip_channel_enabled(false)
             .timeout_millis(2_000);
-        builder = match self.tls {
-            TlsPolicy::Disabled => builder.use_tls(false),
-            TlsPolicy::Required => builder.require_verified_tls(),
+        builder = if requires_tls {
+            builder.require_verified_tls()
+        } else {
+            builder.use_tls(false)
         };
-        let credentials = match &self.credentials {
-            Some(references) => {
-                let credentials = references.resolve().ok_or(ContextOpenError::MissingCredential)?;
-                builder = builder.credentials(credentials.clone());
-                Some(credentials)
-            }
-            None => None,
-        };
-        let session = builder
+        if let Some(credentials) = credentials {
+            builder = builder.credentials(credentials);
+        }
+        builder
             .build_and_start()
             .await
-            .map_err(|_| ContextOpenError::SessionFailed)?;
-        Ok((session, credentials))
+            .map_err(|_| ContextOpenError::SessionFailed)
     }
 }

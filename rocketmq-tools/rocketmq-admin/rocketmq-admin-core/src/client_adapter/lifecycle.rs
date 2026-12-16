@@ -66,6 +66,11 @@ impl AdminBuilder {
         }
     }
 
+    #[cfg(feature = "client-adapter")]
+    pub(crate) fn configured_nameserver(&self) -> Option<&str> {
+        self.config.configured_namesrv_addr()
+    }
+
     pub fn namesrv_addr(mut self, addr: impl Into<String>) -> Self {
         self.config = self.config.namesrv_addr(addr);
         self
@@ -267,9 +272,28 @@ impl DerefMut for AdminGuard {
 
 impl AdminBuilder {
     pub async fn build_and_start(self) -> AdminResult<AdminSession> {
+        let hook = self
+            .credentials
+            .as_ref()
+            .map(|credentials| Arc::new(admin_acl_rpc_hook(credentials)) as Arc<dyn rocketmq_transport::api::RPCHook>);
+        self.start_with_hook(hook).await
+    }
+
+    #[cfg(feature = "client-adapter")]
+    pub(crate) async fn start_topic_review(
+        self,
+        tracker: &crate::client_adapter::services::topic::TopicUpdateTracker,
+    ) -> AdminResult<AdminSession> {
+        let hook = tracker.hook(self.credentials.as_ref());
+        self.start_with_hook(Some(hook)).await
+    }
+
+    async fn start_with_hook(
+        self,
+        request_signing_hook: Option<Arc<dyn rocketmq_transport::api::RPCHook>>,
+    ) -> AdminResult<AdminSession> {
         let client_runtime = self.client_runtime;
         let config = self.config;
-        let credentials = self.credentials;
         let clock = config.configured_clock();
         let now_millis = clock.now_millis();
         let admin_group = config
@@ -277,9 +301,6 @@ impl AdminBuilder {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("tools-admin-{now_millis}"));
         let timeout = Duration::from_millis(config.configured_timeout_millis());
-        let request_signing_hook = credentials
-            .as_ref()
-            .map(|credentials| Arc::new(admin_acl_rpc_hook(credentials)) as Arc<dyn rocketmq_transport::api::RPCHook>);
         let mut admin = match request_signing_hook.clone() {
             Some(hook) => DefaultMQAdminExt::with_admin_ext_group_rpc_hook_and_timeout(
                 client_runtime.clone(),

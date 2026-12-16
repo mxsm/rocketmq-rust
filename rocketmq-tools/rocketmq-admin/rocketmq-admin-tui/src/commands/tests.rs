@@ -122,6 +122,79 @@ fn command_ids_are_unique() {
 }
 
 #[test]
+fn diagnostic_forms_have_no_destination_or_candidate_override() {
+    let catalog = command_catalog();
+    for (id, fields) in [
+        ("plan.offset", &["group", "topic", "rewind_to"][..]),
+        (
+            "inspect.message",
+            &["topic", "key", "unique_id", "physical_id", "group", "since_seconds"][..],
+        ),
+    ] {
+        let command = catalog.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(command.category, CommandCategory::Diagnostics);
+        assert_eq!(command.risk_level, RiskLevel::Safe);
+        assert_eq!(command.args.iter().map(|a| a.name).collect::<Vec<_>>(), fields);
+        let mut form = CommandFormState::for_command(command);
+        form.set_value("topic", "Orders".into());
+        assert!(!form.validate_for(command));
+        if id == "plan.offset" {
+            form.set_value("group", "orders".into());
+            form.set_value("rewind_to", "2026-01-02T03:04:05Z".into());
+        } else {
+            assert_eq!(form.raw_value("since_seconds"), Some("1800"));
+            form.set_value("key", "one".into());
+            form.set_value("unique_id", "two".into());
+            assert!(!form.validate_for(command));
+            form.set_value("key", String::new());
+            form.set_value("since_seconds", "86401".into());
+            assert!(!form.validate_for(command));
+            form.set_value("since_seconds", "86400".into());
+        }
+        assert!(form.validate_for(command));
+    }
+}
+
+#[test]
+fn diagnostics_pin_the_environment_and_bound_the_sampling_window() {
+    let catalog = command_catalog();
+    for (id, fields) in [
+        ("doctor", &[][..]),
+        ("diagnose.lag", &["group", "topic", "interval_seconds"][..]),
+        ("watch.lag", &["group", "topic", "rounds", "interval_seconds"][..]),
+    ] {
+        let spec = catalog.iter().find(|spec| spec.id == id).unwrap();
+        assert_eq!(spec.category, CommandCategory::Diagnostics);
+        assert_eq!(spec.risk_level, RiskLevel::Safe);
+        assert_eq!(spec.args.iter().map(|arg| arg.name).collect::<Vec<_>>(), fields);
+        let mut form = CommandFormState::for_command(spec);
+        assert_eq!(form.validate_for(spec), id == "doctor");
+        if id == "doctor" {
+            continue;
+        }
+        form.set_value("group", "*".into());
+        form.set_value("topic", "%RETRY%Orders".into());
+        assert!(!form.validate_for(spec));
+        assert_eq!(form.validation_errors().len(), 2);
+        form.set_value("group", "service".into());
+        form.set_value("topic", "Orders".into());
+        assert!(form.validate_for(spec));
+        form.set_value("interval_seconds", "61".into());
+        assert!(!form.validate_for(spec));
+        form.set_value("interval_seconds", "60".into());
+        assert!(form.validate_for(spec));
+        if id == "watch.lag" {
+            form.set_value("rounds", "12".into());
+            assert!(!form.validate_for(spec));
+            form.set_value("interval_seconds", "1".into());
+            assert!(form.validate_for(spec));
+            form.set_value("rounds", "13".into());
+            assert!(!form.validate_for(spec));
+        }
+    }
+}
+
+#[test]
 fn executor_dispatch_future_stays_boxed_to_avoid_stack_growth() {
     let catalog = command_catalog();
     let command = catalog.iter().find(|command| command.id == "topic.list").unwrap();
@@ -144,7 +217,7 @@ fn phase_six_command_catalog_category_snapshot() {
         assert!(!command.description.trim().is_empty());
     }
 
-    assert_eq!(catalog.len(), 100);
+    assert_eq!(catalog.len(), 105);
     assert_eq!(
         counts,
         BTreeMap::from([
@@ -154,6 +227,7 @@ fn phase_six_command_catalog_category_snapshot() {
             (CommandCategory::Connection, 2),
             (CommandCategory::Consumer, 8),
             (CommandCategory::Controller, 5),
+            (CommandCategory::Diagnostics, 5),
             (CommandCategory::Export, 6),
             (CommandCategory::Ha, 2),
             (CommandCategory::Lite, 6),
@@ -174,7 +248,7 @@ fn command_catalog_risk_counts() {
     let catalog = command_catalog();
     let count = |risk| catalog.iter().filter(|command| command.risk_level == risk).count();
 
-    assert_eq!(count(RiskLevel::Safe), 53);
+    assert_eq!(count(RiskLevel::Safe), 58);
     assert_eq!(count(RiskLevel::Mutating), 29);
     assert_eq!(count(RiskLevel::Dangerous), 18);
 }

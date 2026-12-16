@@ -17,14 +17,12 @@
 
 use std::collections::BTreeSet;
 
-use self::Entry::{Excluded, Mapped, Planned, TuiOnly};
+use self::Entry::{Excluded, Mapped, TuiOnly};
 
 enum Entry {
     /// Canonical CLI path and all its current TUI actions. Different CLI
     /// paths can share an action, but each path must have a single entry.
     Mapped(&'static str, &'static [&'static str]),
-    /// Reserved TUI ID. Move this row to Mapped when the action ships.
-    Planned(&'static str, &'static str),
     /// CLI path and the reason it has no TUI equivalent.
     Excluded(&'static str, &'static str),
     /// TUI action and the reason it has no standalone CLI equivalent.
@@ -93,8 +91,8 @@ const INVENTORY: &[Entry] = &[
     Mapped("controller getControllerConfig", &["controller.config.query"]),
     Mapped("controller getControllerMetaData", &["controller.metadata.query"]),
     Mapped("controller updateControllerConfig", &["controller.config.update"]),
-    Planned("diagnose lag", "diagnose.lag"),
-    Planned("doctor", "doctor"),
+    Mapped("diagnose lag", &["diagnose.lag"]),
+    Mapped("doctor", &["doctor"]),
     Excluded(
         "explain",
         "Describes CLI flags and their effects, which are specific to the CLI.",
@@ -111,7 +109,7 @@ const INVENTORY: &[Entry] = &[
     Excluded("find", "The TUI provides its own command search."),
     Mapped("ha getSyncStateSet", &["ha.sync_state_set"]),
     Mapped("ha haStatus", &["ha.status"]),
-    Planned("inspect message", "inspect.message"),
+    Mapped("inspect message", &["inspect.message"]),
     Mapped("lite getBrokerLiteInfo", &["lite.broker_info"]),
     Mapped("lite getLiteClientInfo", &["lite.client_info"]),
     Mapped("lite getLiteGroupInfo", &["lite.group_info"]),
@@ -144,7 +142,7 @@ const INVENTORY: &[Entry] = &[
     Mapped("offset resetOffsetByTime", &["offset.reset_by_time"]),
     Mapped("offset resetOffsetByTimeOld", &["offset.reset_by_time_old"]),
     Mapped("offset skipAccumulatedMessage", &["offset.skip_accumulated"]),
-    Planned("plan offset", "plan.offset"),
+    Mapped("plan offset", &["plan.offset"]),
     Mapped("producer producer", &["producer.info"]),
     Mapped("queue checkRocksdbCqWriteProgress", &["queue.rocksdb_cq_progress"]),
     Mapped("queue queryCq", &["queue.consume_queue"]),
@@ -183,7 +181,7 @@ const INVENTORY: &[Entry] = &[
         "Bulk changes from JSON or YAML files have no TUI batch form.",
     ),
     Mapped("topic updateTopicPerm", &["topic.update_perm"]),
-    Planned("watch lag", "watch.lag"),
+    Mapped("watch lag", &["watch.lag"]),
     TuiOnly(
         "cluster.broker_names",
         "Lists broker names without requesting runtime statistics or sending probes.",
@@ -235,7 +233,6 @@ pub(super) fn inventory() -> Inventory {
         tui: Catalog::new("TUI"),
     };
     let mut standalone = BTreeSet::new();
-    let mut planned = BTreeSet::new();
     for entry in INVENTORY {
         let path = match *entry {
             Mapped(path, ids) => {
@@ -245,11 +242,6 @@ pub(super) fn inventory() -> Inventory {
                     assert!(targets.insert(id), "duplicate TUI mapping for {path}: {id}");
                     inventory.tui.expected.insert(id);
                 }
-                path
-            }
-            Planned(path, id) => {
-                assert!(!id.trim().is_empty(), "missing planned TUI ID for {path}");
-                planned.insert(id);
                 path
             }
             Excluded(path, reason) => {
@@ -268,12 +260,6 @@ pub(super) fn inventory() -> Inventory {
         assert!(
             inventory.tui.expected.insert(id),
             "mapped TUI command also declared TUI-only: {id}"
-        );
-    }
-    for id in planned {
-        assert!(
-            !inventory.tui.expected.contains(id),
-            "implemented TUI command still declared planned: {id}"
         );
     }
     inventory

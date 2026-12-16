@@ -5,8 +5,8 @@
 `rocketmq-admin-tui` 是 RocketMQ Rust 的交互式终端管理面板。它使用 Ratatui 和 crossterm 构建终端体验，所有 RocketMQ 管理能力都通过
 `TuiAdminFacade` 委托给 `rocketmq-admin-core`。
 
-该 crate 面向希望通过可搜索、键盘驱动界面管理 RocketMQ 的运维和开发用户，同时避免重复实现 CLI 解析或 RocketMQ RPC 逻辑。当前命令目录包含 17 个
-RocketMQ 管理域，共 100 个 facade-backed 管理命令。
+该 crate 面向希望通过可搜索、键盘驱动界面管理 RocketMQ 的运维和开发用户，同时避免重复实现 CLI 解析或 RocketMQ RPC 逻辑。当前命令目录包含 18 个
+RocketMQ 管理域，共 105 个 facade-backed 管理命令。
 
 [English](README.md)
 
@@ -35,8 +35,8 @@ TUI 负责交互、状态、布局和渲染。核心管理请求、校验、RPC 
 - 键盘与鼠标并用：每个操作都有按键；点击可聚焦面板、选择命令、切换选项或按下 Run，滚轮滚动指针所在的区域。`F2` 把鼠标交还给终端，用于选择文本。
 - 类型化参数模型，支持 string、optional string、number、boolean、enum、key/value map 和毫秒时间戳。文本框支持光标处编辑，选项用方向键或 `Space` 切换，凭据类参数以掩码显示，每条命令会记住自己的表单。
 - 命令执行前执行表单级校验，焦点会落到第一个不合法的字段上。
-- 100 个命令按风险分为三级。
-  - **Safe（53 个）** 直接执行。
+- 105 个命令按风险分为三级。
+  - **Safe（58 个）** 直接执行。
   - **Mutating（29 个）** 需要输入 `confirm`。
   - **Dangerous（18 个）** 有目标值时需要输入该值。
 - `cluster.send_message_rt` 和 `producer.check_message_send_rt` 都会实际发送消息，执行前需要确认。
@@ -90,34 +90,183 @@ NameServer 查询拓扑，核对主节点和从节点归属，只向这份拓扑
 如果指定了其他集群、主节点发生变化或节点归属不明，TUI 会在访问任何 Broker 前返回
 `OUT_OF_SCOPE`。请核对环境文件后重启。
 
-其他联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
+**Diagnostics** 下的命令沿用启动时核验的具名环境、TLS 策略和凭据。按 **Ctrl+F** 搜索命令 ID。
+未开启窗口共享时也可手动执行。
+
+| 命令 | 表格证据 |
+| --- | --- |
+| `doctor` | 环境身份、路由、各主节点的读取检查和请求次数。写权限保持未测试。 |
+| `diagnose.lag` | 两次采样的来源与队列覆盖、位点、提交值和积压变化。 |
+| `watch.lag` | 2–12 轮（默认 6 轮）的缺测、最多三个队列的积压序列和整个窗口的趋势。 |
+| `plan.offset` | 各队列的凭据、当前和生效位点、回退影响及阻断原因。 |
+| `inspect.message` | 脱敏候选、可用的消费进度和轨迹覆盖情况。 |
+
+两条积压命令都需要一个消费组和一个业务 Topic。间隔为 1–60 整秒，默认 10 秒。
+整个计划包含最后一轮的 8 秒采样预算，最长 10 分钟。CLI 仍支持最多 60 轮。
+先查看 **Status**。部分采样可能有已观测小计，总积压仍为 `unknown`。缺失的提交位点或轮次不能按零积压处理。
+
+在 **Plan Offset** 中输入消费组、业务 Topic 和含时区的 RFC 3339 时间，小数秒最多三位。
+先检查 **Status**、**Eligible** 和队列明细。计划被阻断时无法转填。预览符合条件后，
+按 **r** 聚焦结果，再按 **Shift+P** 将消费组、Topic 和毫秒时间戳填入 `offset.reset_by_time`。
+已有草稿会保留。如需替换，先在重置命令的参数区按 **Ctrl+D** 清空草稿。
+重置仍需单独发起并输入确认内容，执行前请再次核对目标。预览本身不写入位点、不保存文件。
+
+在 **Inspect Message** 中输入 Topic，从消息 Key、生产者唯一 ID、物理 ID 中选填一项。
+消费组可选，回溯范围为 1–86400 秒，默认 1800 秒。多条匹配时，在窗口用 **↑/↓** 移动，
+按 **Enter** 选择或 **Esc** 取消，选择时间计入 60 秒任务预算。检查不会投递消息。
+提交位点越过该消息不能证明业务处理成功。缺失的进度和轨迹证据保持未知。
+
+未核对目标身份的联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
 Broker 或集群，多个集群共用 NameServer 时尤其需要注意。环境的 TLS 策略仍然生效。
+
+### 查看人工 Topic 更新结果
+
+选择 `topic.update`，核对完整配置和目标，在窗口中确认。配对 Agent 无权执行此命令。
+CLI 仍在遇到第一个错误时停止。
+
+更新集群时，TUI 按 Broker 名称排序，单个目标失败后继续处理其他目标。逐行查看 **Status**
+和 **Detail**。全量配置接口收到成功回包就记为 `applied`，即使原配置已经相同。
+只有明确的比对证据才能判定 `unchanged` 或版本 `conflict`。
+
+| 汇总状态 | 含义及后续操作 |
+| --- | --- |
+| `succeeded` | 所有步骤均已确认，或原本就符合目标。 |
+| `partial` | 部分写入成功，逐个核对失败目标。 |
+| `failed` | 没有写入成功，检查拒绝原因，遇到冲突时刷新版本。 |
+| `unknown` | 请求可能已生效，再次写入前先查询现状。 |
+
+结果未知时优先显示 `unknown`。确认前按 **Esc** 不会发出写请求。开始发送后停止，
+已确认的结果会保留，等待回复的目标记为 `unknown`，尚未发送的目标会明确标注。
+系统不会自动重试或回滚。顺序 Topic 仅在所有 Broker 确认后提交 **NameServer order**，
+该步骤的结果单独展示，各 Broker 的回执仍然保留。
+
+### 人工变更前核对差异
+
+按 **F5** 读取目标主节点的状态。用 **PgUp/PgDn** 查看 **Current -> proposed**（当前值与目标值）
+及完整表单。按提示输入确认内容，再按 **Enter** 执行本次预检的计划。按 **Esc** 可取消，不会写入。
+预检失败时无法提交。
+
+| 命令 | 核对内容 |
+| --- | --- |
+| `consumer.update_subscription_group` | 全量替换 11 项设置，表单默认值可能覆盖已有值。 |
+| `offset.reset_by_time` | 逐队列显示已提交位点和目标位点。非强制重置只允许回退。缺少已提交位点或不支持条件重置时阻止提交。 |
+| `broker.config.update_apply` | 逐节点对比本次修改的配置。受监督更新保留成功的写入，即使勾选了 **Rollback Enabled** 也不会自动回滚。 |
+| `consumer.set_consume_mode` | 核对 Topic 和消费组的 PULL 或 POP 模式及共享队列数。 |
+
+支持对比的配置键为 `autoCreateTopicEnable`、`autoCreateSubscriptionGroup`、`brokerPermission`、
+`defaultTopicQueueNums`、`messageIndexEnable` 和 `traceTopicEnable`。含其他键时，整批沿用原人工流程。
+该流程、批量更新消费组和旧版位点重置会标明 **No before/after comparison**（无前后对比），
+确认前请仔细核对参数。人工 Topic 更新仍沿用全量配置流程。
+
+请使用具名环境或明确指定 NameServer。具名环境会核对集群及其主节点。未指定环境时，位点重置要求
+Topic 路由只能对应一个集群。提交时会再次核对目标和预检状态。发现冲突就跳过对应 Broker，
+在结果中展示刷新的差异，并继续处理其他节点。位点按队列分别执行条件写入，后续队列发生竞态时，
+已经确认的写入仍然有效。结果为 `unknown` 时请先查询现状。上述操作仅限本机用户，Agent 仍只能提议
+`topic.update`。
 
 ### 发布本机窗口
 
-编译时开启 `agent-control`，启动时同时指定会话别名和具名环境。环境校验通过后，
-窗口才开始监听。省略 `--agent-session` 时按普通 TUI 启动，不监听，也不发布发现记录。
+`agent-control` 默认关闭。准备一个可信的本机 MCP 宿主和已有查询权限的集群。
+初次试用建议选择测试集群，给窗口起一个不重名的别名。
+
+**共享查询窗口使用只读账号。** 配对和批准能减少误操作，无法隔离同一系统账户下有 shell 权限的宿主。
+宿主能读取你有权访问的文件，也能直接运行 `rocketmq-admin-cli` 并加上 `--yes`。
+请在集群端限制权限。写权限凭据只放在独立的人工操作终端，勿放入宿主、Agent 的 shell、项目文件
+或用户级环境变量。结果里的名称即使看起来像指令，也只作为数据处理。
+
+#### 构建并选择环境
+
+在仓库根目录构建 TUI 和独立适配器。
 
 ```bash
-cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+cargo build --locked -p rocketmq-admin-tui --features agent-control,tls
+cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 ```
 
-别名由 1 至 64 个 ASCII 字母、数字、点、下划线或连字符组成，以字母或数字开头。
-请勿在别名中填写凭据或地址。即使别名相同，每次启动也会生成新的实例 ID。
-[本机传输库](../rocketmq-tui-transport)只列出别名、实例 ID、协议版本和可配对状态，
-根据 ID 推导 Windows 命名管道或 Unix 套接字，并核对对端的系统账户。
+将以下示例加入[私有环境文件](#使用具名环境启动)，用独立核对过的名称和地址替换示例值。
+按逻辑 Broker 名列出全部主节点及其公布的地址，选用路由覆盖这些主节点的已有 Topic。
+在 Docker 中运行集群时也要确保 TUI 能访问这些地址。
 
-客户端申请配对时，状态栏显示 **Agent pending**，输入焦点保持不变。请在两分钟内按 **F6**
-查看会话别名、环境和 **Query only**（仅查询）权限，并将六位短码与客户端显示的短码逐位比对。
-全部一致时才按 **F7** 批准。**Esc** 仅关闭面板，**F8** 拒绝申请或撤销已有授权。
+```toml
+[contexts.east-test]
+expected_cluster = "EastTestCluster"
+nameserver = "ns-a.example.test:9876"
+route_topic = "OrderCreated"
+tls = "required"
+expected_masters = { broker-a = "a.example.test:10911" }
 
-每个窗口一次只接受一条连接申请或授权。其他连接申请配对会收到 `BUSY`，未经批准的调用返回
-`NOT_PAIRED`。连接断开、环境变化、空闲 30 分钟或授权满 4 小时都会使授权失效。
+[contexts.east-test.credentials]
+access_key_env = "EAST_TEST_ACCESS_KEY"
+secret_key_env = "EAST_TEST_SECRET_KEY"
+```
+
+文件中只写凭据的**变量名**。Unix 文件权限设为 `0600`。Windows 文件属主应为当前用户，
+仅允许本人、SYSTEM 和 Administrators 访问，同时检查继承权限。只在 TUI 终端注入引用的只读凭据。
+若隔离的测试集群允许匿名读取，可省略整个凭据表。只有集群明确允许明文时才使用 `tls = "disabled"`。
+
+在仓库根目录启动窗口。Windows 下程序名加 `.exe` 后缀。若设置了 `CARGO_TARGET_DIR`，请调整程序路径。
+环境文件不在默认位置时，本次启动和后续重启均需加上 `--context-file` 及文件的绝对路径。
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test --agent-session demo
+```
+
+核对顶部的 `east-test` 和状态栏的 **Agent listening**。启动检查通过后，窗口才开始监听。
+`demo` 是窗口别名，与环境名分开设置。别名由 1 至 64 个 ASCII 字母、数字、点、下划线或连字符组成，
+以字母或数字开头。请勿在别名中填写凭据或地址。
+
+#### 配对并核对首次查询
+
+1. 在同一系统账户下的宿主中[注册适配器并按示例调用工具](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#配置宿主)。
+   调用 `tui_list_sessions`，选取 `demo` 的完整 `session_id`。别名可能重复，每次启动都会生成新 ID。
+2. 调用 `tui_connect`。确认目标窗口出现 **Agent pending**，两分钟内按 **F6** 核对别名、环境、
+   **Query only**（仅查询）权限，并与宿主逐位比对六位短码。显示不全时放大终端。全部一致才按 **F7** 批准。
+   **Esc** 仅关闭面板，**F8** 拒绝申请。
+3. 查看 **Agent paired**，再次调用 `tui_connect` 确认 `paired`、`east-test` 和 `query_only`。
+   调用 `tui_list_commands`，关闭弹层并停止键入 3 秒。
+   请宿主[用空参数执行 `cluster.list`](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#首次查询)，
+   将 Broker 数、实例数和统计缺失数与本窗口的结果核对。首次试用到这里即可[停止共享](#停止共享)。
+
+每个窗口一次只接受一条连接申请或授权。连接断开、环境变化、空闲 30 分钟或授权满 4 小时都会使授权失效。
 重新连接需要重新批准。
 
-[本机 MCP 适配器](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md) 在配对环境中支持三种只读查询。
-基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和返回给宿主的三个计数。
+#### 复核 Topic 变更提议
+
+需要执行变更时，另开一个窗口，只在该终端配置必要的写权限。需要服务端审计时使用 Control MCP。
+配对时按 **F6**，再按 **P** 切换权限，核对 **Queries + topic proposals** 和短码后按 **F7**。
+`propose_change` 只对本次连接有效。已配对的只读连接需要重新配对才能增加权限。
+
+1. 让宿主[提议变更 Topic](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#提议变更-topic)。
+   当前仅支持 `topic.update`。最多有 3 条待审提议，每条有效期为 10 分钟。
+   状态栏显示数量，输入焦点保持不变。按 **F12** 打开复核面板，**F6** 切换，**F9** 拒绝当前提议。
+   关闭面板或切换提议会丢弃本地编辑和预检结果。
+2. 核对窗口、环境和 Agent 提供的理由。理由仅作纯文本展示。按 **Tab** 或 **Shift+Tab** 切换字段，
+   **Enter** 编辑和保存，**Ctrl+U** 清空。目标填写环境内的集群名或 Broker 逻辑名。
+   提议不接受密码、路径、`unit` 或 `has_unit_sub`。
+3. 按 **F5** 只读预检，用 **PgUp** 和 **PgDn** 浏览全部参数和每个 Broker 的当前值与目标值。
+   人工确认面板也支持这两个滚动键。修改参数后需重新预检。已有 Topic 保留各 Broker 未指定字段的原值，
+   Broker 可能将隐含的默认消息类型显式记录为 `NORMAL`。新建时面板列出默认值。
+   若仅部分节点存在该 Topic，请按 Broker 分别复核。
+4. 按 **F7**，输入完整的 Topic 名称，再按 **Enter**。在此之前不会发出写请求。
+   窗口会重新核对范围和版本，跳过冲突节点，能重新读取时会展示最新差异。
+   Agent 可以撤回待审提议，无法发起或取消用户的写入。按 **F8** 可撤销其访问权限。
+
+使用原执行编号查看最终参数、用户是否修改、各节点结果和单独的 NameServer 顺序配置结果。
+回包中断时，即使写入已经生效，结果也可能为 `unknown`。先查询涉及的节点再决定后续操作。
+系统不会自动重试或回滚。
+
+#### 查看查询结果
+
+配对后可直接执行[五条诊断命令](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#运行诊断)，无需逐次批准。
+窗口显示证据表，适配器只接收限定字段的摘要。本机 IPC 已升级到 v3，请同时更新窗口和适配器。
+
+基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和计数。
 统计缺失的实例仍会显示，缺测值用破折号标记。仅凭缺测无法判断 Broker 是否健康。
+
+用 [`topic.route` 或 `topic.cluster`](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#核对单个-topic)
+核对一个确切的 Topic。窗口从环境指定的 NameServer 读取拓扑和完整路由，核验通过后只显示本集群的
+Broker、读写队列数和权限值，或显示所属集群名。宿主只收到计数。路由仅属于其他集群、主节点地址变化
+或存在静态映射时，查询返回 `OUT_OF_SCOPE`。
 
 `consumer.progress` 必须指定一个 `consumer_group`，可选填 `topic_name`。窗口将消费组重试路由与
 环境中的主节点逐一核对，只向匹配的 Broker 读取统计。队列积压图、表格和摘要共用同一份数据，
@@ -133,26 +282,57 @@ cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-t
 保留上限只影响历史记录，每轮仍会扫描全部消费组。120 秒执行时限从批准开始，包含网络请求耗时。
 宿主只收到统计数字和截断标记，消费组名称留在窗口内。
 
-三种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
+十种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
 客户端可通过 `tui_get_result` 等待绘制回执，无需再次发起查询。
 
 配对客户端可用 `tui_set_view` 切换本连接当前可见结果的图表和表格，监控期间也可查看已采集的事件。
 窗口返回实际绘制的视图。空间或数据不足时，请求图表也可能显示表格。客户端不能移动焦点、放大窗口、
 关闭面板或调回已隐藏的结果。
 
-关闭面板后按 **F10** 切回上一次人工结果，保留原有选择，停止正在运行的 Agent 查询并暂停本连接的新查询。
+Agent 结果可见且面板已关闭时，按 **F10** 切回上一次人工结果，保留原有选择，停止正在运行的 Agent 查询并暂停本连接的新查询。
 按 **F4** 允许新查询，已停止的查询不会恢复。按 **F8** 断开客户端，重新连接需要再次配对。
 按 **F1** 查看快捷键。
-
-主循环会重新核对队列中每个请求的连接和环境。执行限定范围的查询时，面板打开或最近
-3 秒内有输入会返回 `USER_BUSY`，仅保留草稿不影响受理。命令执行或清理期间返回 `BUSY`。
-同一连接用原键重试可以取回原回执，改变等待时间不影响结果。用同一个键更改参数会返回
-`KEY_CONFLICT`。
 
 手动执行命令或打开执行确认面板会停止当前查询。按 Esc 放弃确认也不会恢复旧查询。
 取消只停止本机等待，Broker 可能已经收到请求。
 
-同一系统账户下的其他进程也可以看到这些记录。正常退出 TUI 时只会删除本窗口的记录和端点。
+#### 排错
+
+| 现象 | 检查方法 |
+| --- | --- |
+| 启动失败 | 核对文件属主、引用的变量、TLS 信任根和主节点公布的地址。缺少 TLS 特性或握手失败时无法启动要求 TLS 的环境。 |
+| 宿主找不到窗口 | 检查 **Agent listening**、两个启动参数和[本机传输](../rocketmq-tui-transport)。同一系统用户还需能访问同一条本地管道或套接字。 |
+| `NOT_PAIRED` 或 `BUSY` | 确认已批准正确的申请。其他连接、正在执行的命令或尚未完成的清理都可能占用窗口。 |
+| `USER_BUSY` | 关闭弹层，若已暂停则按 **F4**，停止键入 3 秒。仅保留草稿不影响受理。 |
+| `KEY_CONFLICT` | 只有参数相同时才复用原键，参见[回执排错](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#排错)。 |
+| `OUT_OF_SCOPE` | 停止操作，对照当前拓扑核查所选集群和主节点。查询积压时也要检查消费组路由。 |
+
+### 停止共享
+
+一旦出现越权或越界查询、误停人工命令、结果显示在错误窗口或误批准，立即停止共享。
+关闭会话无法撤销已由人工发出的变更，继续操作前请先核实当前状态。
+
+1. 按 **F8** 撤销授权。此时 **Agent listening** 表示窗口仍可接受新的配对申请。
+   关闭弹层，按 **Ctrl+Q** 退出这个 TUI。
+2. 趁适配器仍在运行，用 `{}` 调用 `tui_list_sessions`，确认原 `session_id` 已消失，
+   并按下方路径核对本实例的端点和记录。移除宿主中的适配器配置，停止适配器进程。
+3. 保留原环境，去掉 `--agent-session` 重启。普通 TUI 没有 Agent 标记，不监听，也不生成发现记录。
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test
+```
+
+4. 按 **Ctrl+F**，输入 `cluster.list`，按 **Enter**。核对命令为 **Cluster List**，
+   **Cluster** 留空（`DefaultCluster` 是占位提示），**More Stats** 保持 `false`。
+   按 **F5** 或 **Ctrl+R** 执行，确认预期集群可见、旧会话没有重新出现。
+
+同一系统账户下的其他进程也能看到发现记录。只检查原实例 ID，父目录可以保留。
+
+- Windows 的记录为 `%LOCALAPPDATA%\rocketmq-tui-sessions\<session_id>.json`，命名管道为
+  `\\.\pipe\rocketmq-admin-tui-<session_id>`。
+- Linux 检查 `/tmp/rocketmq-tui-<uid>/`，macOS 检查 `/private/tmp/rocketmq-tui-<uid>/`。
+  正常退出会清除该 ID 的 `.json`、`.sock` 和 `.lease`。异常退出后，再次发现或按 ID 选择时会回收
+  可核实的遗留记录。请保留其他窗口的文件。
 
 ### 快捷键
 
@@ -266,6 +446,7 @@ cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-t
 | Connection | 2 | consumer 和 producer connection 检查。 |
 | Consumer | 8 | config、running info、progress、monitoring、subscription group、consume mode。 |
 | Controller | 5 | config、metadata、elect master、clean metadata。 |
+| Diagnostics | 5 | 环境核对、两次积压采样、固定窗口积压趋势、位点预览和消息检查。 |
 | Export | 6 | configs、metrics、metadata、RocksDB metadata、RocksDB RPC export、POP records。 |
 | HA | 2 | HA status 和 sync-state-set query。 |
 | Lite | 6 | broker、parent topic、lite topic、group、client、dispatch。 |

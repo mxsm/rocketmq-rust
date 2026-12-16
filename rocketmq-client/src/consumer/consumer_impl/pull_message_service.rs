@@ -997,7 +997,8 @@ impl PullMessageService {
     ///
     /// # Behavior
     /// - Returns immediately if service is stopped
-    /// - Spawns a tokio task that sleeps then sends the request
+    /// - Tries to enqueue the pull request with the service's shared scheduler.
+    ///   One scheduler task handles the deadlines of queued requests.
     pub fn execute_pull_request_later(&self, pull_request: PullRequest, time_delay: u64) {
         if self.is_stopped() {
             warn!("{} has shutdown, cannot execute later task", self.get_service_name());

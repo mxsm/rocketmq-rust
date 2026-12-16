@@ -49,7 +49,7 @@ struct Pending {
     call_id: u64,
     deadline: Instant,
     reply: Option<oneshot::Sender<Reply>>,
-    execute: bool,
+    admits: bool,
     // Keep the slot until the receipt arrives, even for abandoned waits.
     _slot: OwnedSemaphorePermit,
 }
@@ -66,7 +66,7 @@ impl Drop for Pending {
     fn drop(&mut self) {
         // A write may have reached the window before disconnect or shutdown.
         // Queued submissions that never began a write just lose their sender.
-        if self.execute && self.reply.is_some() {
+        if self.admits && self.reply.is_some() {
             self.deliver(Reply::Error(failure(ErrorCode::AdmissionUnknown)));
         }
     }
@@ -137,7 +137,7 @@ async fn transmit<S: AsyncWrite + Unpin>(
             call_id,
             deadline,
             reply: Some(reply),
-            execute: matches!(request, Request::TuiExecute(_)),
+            admits: matches!(request, Request::TuiExecute(_) | Request::TuiProposeChange(_)),
             _slot: slot,
         };
         if sent.try_send(receipt).is_err() {

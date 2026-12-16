@@ -14,6 +14,11 @@
 
 //! Keep the operator's local detail and the agent's summary on one typed snapshot.
 
+mod diagnostics;
+mod topic;
+pub(crate) use diagnostics::diagnostic;
+pub(crate) use topic::{topic_cluster, topic_route};
+
 use std::collections::HashSet;
 
 use rocketmq_admin_core::client_adapter::services::cluster::{ClusterListMode, ClusterListSnapshot, ClusterStatsRead};

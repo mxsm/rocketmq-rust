@@ -84,6 +84,7 @@ fn snapshot(status: ExecutionStatus, seq: u64) -> Execution {
         reason: None,
         code: None,
         summary: None,
+        proposal: None,
     }
 }
 

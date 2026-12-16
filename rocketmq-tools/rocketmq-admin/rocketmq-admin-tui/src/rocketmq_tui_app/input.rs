@@ -51,11 +51,15 @@ impl RocketmqTuiApp {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key_event(*key),
             #[cfg(feature = "agent-control")]
             Event::Key(key) if key.kind == KeyEventKind::Repeat => self.agent.record_input(),
+            Event::Mouse(_) | Event::Paste(_) if self.state.inspection.is_some() || self.view.showing_candidates => {}
             Event::Mouse(mouse) => self.handle_mouse_event(*mouse),
             Event::Paste(text) => self.handle_paste(text),
             Event::Resize(..) => {
                 #[cfg(feature = "agent-control")]
                 self.agent.clear_review();
+                if let Some(picker) = &mut self.state.inspection {
+                    picker.drawn = false;
+                }
                 self.view.icons.invalidate();
                 self.view.invalidate_layout();
             }
@@ -72,8 +76,20 @@ impl RocketmqTuiApp {
         // The pointer highlight belongs to the mouse; typing hides it.
         self.view.set_hover(None);
 
+        // Revocation can dismiss a picker during refresh. A queued Enter
+        // from the last frame must never run the form underneath.
+        let inspecting = self.view.showing_candidates || self.state.inspection.is_some();
         #[cfg(feature = "agent-control")]
         if self.handle_agent_key(key, reviewed) {
+            return;
+        }
+
+        if self.state.overlay() == Overlay::None
+            && inspecting
+            && !is_ctrl(&key, 'q')
+            && (!is_ctrl(&key, 'c') || self.state.inspection.is_none())
+        {
+            crate::inspection::handle_key(&mut self.state.inspection, key);
             return;
         }
 
@@ -105,9 +121,38 @@ impl RocketmqTuiApp {
         let Some(panel) = &mut self.state.agent else {
             return false;
         };
+        // A withdrawal can close a review between frames. In particular, an
+        // F5 intended for preflight must not run the underlying manual form.
+        if self.view.drawn_proposal.is_some()
+            && panel.proposal.is_none()
+            && !matches!(key.code, KeyCode::F(8) | KeyCode::Esc)
+            && !is_ctrl(&key, 'q')
+        {
+            return true;
+        }
+        if panel.proposal.is_some() && key.code != KeyCode::F(8) {
+            if is_ctrl(&key, 'q') {
+                return false;
+            }
+            if key.kind == KeyEventKind::Press {
+                self.handle_proposal_key(key);
+            }
+            return true;
+        }
         if key.modifiers.is_empty() && key.kind == KeyEventKind::Press {
             match key.code {
                 KeyCode::F(8) => panel.revoke(),
+                KeyCode::F(12) if unblocked && !panel.open && self.state.inspection.is_none() => {
+                    self.open_proposal(None);
+                    return true;
+                }
+                KeyCode::Char('p' | 'P') if unblocked && panel.open && self.view.agent_review_drawn => {
+                    use rocketmq_tui_protocol::Permission;
+                    panel.permission = match panel.permission {
+                        Permission::QueryOnly => Permission::ProposeChange,
+                        Permission::ProposeChange => Permission::QueryOnly,
+                    };
+                }
                 // Some terminals report held keys as repeated Press events.
                 // Returning the pane must never also re-enable agent queries.
                 KeyCode::F(4) if unblocked && !panel.open && panel.paused => {
@@ -125,6 +170,9 @@ impl RocketmqTuiApp {
                         .as_mut()
                         .is_some_and(|review| std::mem::take(&mut review.paused));
                     panel.open = paused || !panel.open;
+                    if matches!(panel.status, crate::agent::session::Status::Pairing { .. }) {
+                        panel.permission = rocketmq_tui_protocol::Permission::QueryOnly;
+                    }
                 }
                 KeyCode::Esc if panel.open => panel.open = false,
                 KeyCode::F(9) if unblocked && panel.open && panel.monitoring.is_some() => {
@@ -241,6 +289,11 @@ impl RocketmqTuiApp {
             '/' => self.apply_action(Action::FocusSearch),
             's' if in_tree => self.apply_action(Action::FocusSearch),
             'c' => self.state.set_focus(FocusArea::CommandTree),
+            'P' if !in_tree => {
+                if let Some(id) = self.view.visible_rewind {
+                    self.state.copy_rewind(id);
+                }
+            }
             'p' => self.state.set_focus(FocusArea::Args),
             'r' => self.state.set_focus(FocusArea::Result),
             'j' => self.move_rows(1),
@@ -299,6 +352,13 @@ impl RocketmqTuiApp {
     }
 
     fn handle_confirmation_key(&mut self, key: KeyEvent) {
+        if matches!(
+            key.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+        ) {
+            self.scroll_overlay_with(key);
+            return;
+        }
         let CommandExecutionState::Confirming {
             execution_id,
             command_id,
@@ -312,14 +372,14 @@ impl RocketmqTuiApp {
                 execution_id,
                 command_id,
             });
-        } else if key.code == KeyCode::Enter {
+        } else if key.code == KeyCode::Enter && !self.state.change_preview.blocked() {
             if self.state.confirm_input.trim() == expected {
                 self.confirm_execution(execution_id, &command_id);
             } else {
                 self.state.last_error = Some(format!("confirmation must match '{expected}'"));
                 self.state.flag_invalid();
             }
-        } else {
+        } else if !self.state.change_preview.blocked() {
             self.handle_text_key(key);
         }
     }
@@ -774,8 +834,7 @@ impl RocketmqTuiApp {
     fn handle_wheel(&mut self, target: Option<HitTarget>, direction: isize, modifiers: KeyModifiers) {
         match self.state.overlay() {
             Overlay::None => {}
-            Overlay::Help | Overlay::Detail => return self.scroll_overlay(direction * WHEEL_ROWS),
-            Overlay::Confirm => return,
+            Overlay::Help | Overlay::Detail | Overlay::Confirm => return self.scroll_overlay(direction * WHEEL_ROWS),
         }
         match target {
             Some(HitTarget::Search | HitTarget::Tree | HitTarget::TreeRow(_)) => {

@@ -74,6 +74,19 @@ pub(super) fn paint_status(frame: &mut Frame, area: Rect, panel: &Panel, can_ope
             ));
         }
     }
+    if panel.pending_changes > 0 {
+        let mut pending = Line::from(vec![
+            widgets::keycap("F12"),
+            Span::styled(
+                format!(" Proposals ({}) ", panel.pending_changes),
+                theme::bold(theme::WARNING),
+            ),
+        ]);
+        if pending.width() + line.width() + stop_hint(&panel.status).width() <= usize::from(area.width) {
+            pending.spans.extend(line.spans);
+        }
+        line = pending;
+    }
     let stop = stop_hint(&panel.status);
     if line.width() + stop.width() > usize::from(area.width) && !stop.spans.is_empty() {
         line = stop;
@@ -116,7 +129,12 @@ fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
         ]),
         Line::from(vec![
             Span::styled("Access  ", theme::muted()),
-            Span::styled("Query only", theme::bold(theme::SUCCESS)),
+            match panel.permission {
+                rocketmq_tui_protocol::Permission::QueryOnly => Span::styled("Query only", theme::bold(theme::SUCCESS)),
+                rocketmq_tui_protocol::Permission::ProposeChange => {
+                    Span::styled("Queries + topic proposals", theme::bold(theme::WARNING))
+                }
+            },
             Span::styled("   No writes", theme::text()),
         ]),
         Line::default(),
@@ -132,6 +150,8 @@ fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
             let mut actions = Line::from(vec![
                 widgets::keycap("F7"),
                 Span::styled(" Approve   ", theme::bright()),
+                widgets::keycap("P"),
+                Span::styled(" Toggle proposals   ", theme::text()),
             ]);
             actions.spans.extend(stop_hint(&panel.status).spans);
             lines.push(actions);
@@ -190,6 +210,9 @@ fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
 }
 
 pub(super) fn paint_panel(frame: &mut Frame, area: Rect, panel: &Panel, view: &mut ViewCache) {
+    if let Some(proposal) = &panel.proposal {
+        return overlay::paint_proposal(frame, area, proposal, view);
+    }
     let lines = review_lines(panel);
     let width = lines.iter().map(Line::width).max().unwrap_or_default();
     let rect = overlay::modal(area, (width as u16).max(44) + 4, lines.len() as u16 + 4, 1.0);

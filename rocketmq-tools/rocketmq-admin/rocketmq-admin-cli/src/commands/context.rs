@@ -16,9 +16,10 @@
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
+use rocketmq_admin_core::diagnostics::Target;
 use rocketmq_admin_core::named_context::NamedContext;
 
-use super::task::{ContextReport, Data, Operation, Report, Status, TaskOutput};
+use super::task::{Data, Operation, Report, Status, TaskOutput};
 
 mod doctor;
 
@@ -65,34 +66,16 @@ impl ContextSelection {
 }
 
 impl Selected {
-    fn context(&self) -> ContextReport {
-        let request = self.target.request();
-        let display_source = if self.explicit {
-            "Explicit --context-file (path hidden)"
-        } else if cfg!(windows) {
-            r"%USERPROFILE%\.config\rocketmq\contexts.toml"
-        } else {
-            "~/.config/rocketmq/contexts.toml"
-        };
-        ContextReport {
-            source: if self.explicit { "explicit" } else { "profile" },
-            display_source,
-            expected_cluster: request.cluster().to_owned(),
-            nameserver: request.nameserver().to_owned(),
-            route_topic: request.topic().to_owned(),
-            expected_masters: request.masters().map(str::to_owned).collect(),
-            tls: if self.target.requires_tls() {
-                "required"
-            } else {
-                "disabled"
-            },
-            environment_references_configured: self.target.has_references(),
-            request_limit: request.request_limit(),
-        }
+    pub(super) fn diagnostics(&self) -> Target {
+        Target::selected(&self.target, self.explicit, cfg!(feature = "tls"))
     }
 
     pub(super) fn show(self) -> Report {
-        let mut report = Report::new(Operation::ContextShow, Status::Local, Data::Context(self.context()));
+        let mut report = Report::new(
+            Operation::ContextShow,
+            Status::Local,
+            Data::Context(self.diagnostics().context()),
+        );
         report.scope.context = Some(self.target.name().to_owned());
         report
     }

@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::Weak;
@@ -58,8 +60,15 @@ static UNLOCK_DELAY_TIME_MILLS: LazyLock<u64> = LazyLock::new(|| {
         .unwrap_or(20000)
 });
 
+// Brokers replace a topic's filter only for a strictly newer version, even within one millisecond.
+fn next_subscription_version(previous: i64) -> i64 {
+    let now = i64::try_from(current_millis()).unwrap_or(i64::MAX);
+    now.max(previous.saturating_add(1))
+}
+
 pub struct RebalancePushImpl {
     client_config: ArcSwap<ClientConfig>,
+    last_removed_version: AtomicI64,
     pub(crate) consumer_config: ArcSwap<ConsumerConfig>,
     pub(crate) rebalance_impl_inner: RebalanceImpl<RebalancePushImpl>,
     default_mqpush_consumer_impl: OnceLock<Weak<DefaultMQPushConsumerImpl>>,
@@ -69,6 +78,7 @@ impl RebalancePushImpl {
     pub fn new(client_config: ClientConfig, consumer_config: ConsumerConfig) -> Self {
         RebalancePushImpl {
             client_config: ArcSwap::from_pointee(client_config),
+            last_removed_version: AtomicI64::new(0),
             consumer_config: ArcSwap::from_pointee(consumer_config),
             rebalance_impl_inner: RebalanceImpl::new(None, None, None, None),
             default_mqpush_consumer_impl: OnceLock::new(),
@@ -129,11 +139,29 @@ impl RebalancePushImpl {
         self.rebalance_impl_inner.set_mq_client_factory(client_instance);
     }
 
-    #[inline]
-    pub fn put_subscription_data(&self, topic: CheetahString, subscription_data: SubscriptionData) {
+    pub fn put_subscription_data(&self, topic: CheetahString, mut subscription_data: SubscriptionData) -> bool {
+        let mut current = self.rebalance_impl_inner.subscription_inner.entry(topic).or_default();
+        subscription_data.sub_version = current.sub_version;
+        if subscription_data == *current {
+            return false;
+        }
+
+        let previous = current
+            .sub_version
+            .max(self.last_removed_version.load(Ordering::Relaxed));
+        subscription_data.sub_version = next_subscription_version(previous);
+        *current = subscription_data;
+        true
+    }
+
+    pub fn remove_subscription_data(&self, topic: &str) {
+        // A broker may still have this version if we resubscribe before the next heartbeat.
         self.rebalance_impl_inner
             .subscription_inner
-            .insert(topic, subscription_data);
+            .remove_if(topic, |_, data| {
+                self.last_removed_version.fetch_max(data.sub_version, Ordering::Relaxed);
+                true
+            });
     }
 
     pub fn set_rebalance_impl(&self, rebalance_impl: Weak<RebalancePushImpl>) {
@@ -190,7 +218,7 @@ impl Rebalance for RebalancePushImpl {
                 warn!("Subscription data not found for topic: {}", topic);
                 return;
             };
-            let new_version = current_millis() as i64;
+            let new_version = next_subscription_version(subscription_data.sub_version);
             info!(
                 "{} Rebalance changed, also update version: {}, {}",
                 topic, subscription_data.sub_version, new_version
@@ -825,6 +853,38 @@ mod tests {
         source.client_rebalance = true;
 
         assert!(!rebalance.consumer_config.load_full().client_rebalance);
+    }
+
+    #[tokio::test]
+    async fn replacement_and_rebalance_advance_past_a_newer_stored_version() {
+        let rebalance = RebalancePushImpl::new(ClientConfig::default(), ConsumerConfig::default());
+        let topic = CheetahString::from_static_str("orders");
+        let subscriptions = rebalance.get_subscription_inner();
+        let previous = i64::MAX - 10;
+        subscriptions.insert(
+            topic.clone(),
+            SubscriptionData {
+                topic: topic.clone(),
+                sub_string: "red".into(),
+                sub_version: previous,
+                ..Default::default()
+            },
+        );
+
+        rebalance.put_subscription_data(
+            topic.clone(),
+            SubscriptionData {
+                topic: topic.clone(),
+                sub_string: "blue".into(),
+                ..Default::default()
+            },
+        );
+        let changed = subscriptions.get(&topic).unwrap().sub_version;
+        assert!(changed > previous);
+        rebalance
+            .message_queue_changed(&topic, &HashSet::new(), &HashSet::new())
+            .await;
+        assert!(subscriptions.get(&topic).unwrap().sub_version > changed);
     }
 
     #[tokio::test]

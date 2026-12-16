@@ -27,6 +27,7 @@ use crate::text::display_width;
 use crate::text::wrap;
 use crate::view_model::CommandResultViewModel;
 use crate::view_model::TableMetrics;
+use crate::view_model::TopicUpdateStatus;
 
 const MIN_COLUMN_WIDTH: usize = 3;
 const MAX_COLUMN_WIDTH: usize = 48;
@@ -266,10 +267,11 @@ struct WrapLayout {
     rows: Vec<RowSpan>,
 }
 
-/// For manual network commands only cluster.list verifies every target.
-/// Agent progress checks its own targets before displaying the result.
+/// Each diagnostic reports the outcome of its own target checks.
 pub(crate) fn lacks_target_check(command_id: &str) -> bool {
-    command_id != "cluster.list" && !crate::commands::is_local_command(command_id)
+    command_id != "cluster.list"
+        && !crate::commands::is_local_command(command_id)
+        && !crate::commands::is_diagnostic(command_id)
 }
 
 /// A command result prepared for rendering, together with its viewport.
@@ -280,6 +282,8 @@ pub struct ResultView {
     body: ResultBody,
     /// The displayed result can outlive its execution, e.g. during another command's confirmation.
     pub(crate) unverified_target: bool,
+    pub(crate) topic_update: Option<TopicUpdateStatus>,
+    pub(crate) rewind: Option<(u64, Box<crate::view_model::RewindDraft>)>,
     #[cfg(feature = "agent-control")]
     pub(crate) agent_snapshot: Option<crate::agent::admission::Snapshot>,
     /// First visible row: a grid row or a rendered line row.
@@ -298,11 +302,18 @@ pub struct ResultView {
 impl ResultView {
     pub fn new(model: CommandResultViewModel, tone: ResultTone, execution: Option<(&str, u64)>) -> Self {
         let title = model.title().to_string();
+        let topic_update = model.topic_update_status();
         let mut wrap = true;
+        let mut rewind = None;
         let body = match model {
             CommandResultViewModel::Table(table) if !table.headers.is_empty() => {
                 let mut grid = Grid::new(table.headers, table.rows);
-                grid.chart = Chart::prepare(table.metrics, execution, &grid);
+                match (table.metrics, execution, tone) {
+                    (Some(TableMetrics::Rewind(draft)), Some(("plan.offset", id)), ResultTone::Normal) => {
+                        rewind = Some((id, draft));
+                    }
+                    (metrics, _, _) => grid.chart = Chart::prepare(metrics, execution, &grid),
+                }
                 ResultBody::Grid(grid)
             }
             CommandResultViewModel::Table(table) => ResultBody::Lines(
@@ -358,7 +369,9 @@ impl ResultView {
             title,
             tone,
             body,
+            rewind,
             unverified_target: execution.is_some_and(|(id, _)| lacks_target_check(id)),
+            topic_update,
             #[cfg(feature = "agent-control")]
             agent_snapshot: None,
             top: 0,

@@ -130,14 +130,24 @@ async fn abandoned_waits_keep_their_slots_and_drain_without_issuing_a_cancel() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn disconnect_marks_only_an_unacknowledged_execution_as_uncertain() {
+async fn disconnect_marks_only_unacknowledged_admissions_as_uncertain() {
     let (owner, mut window, link) = setup().await;
-    let (query, lookup, ()) = tokio::join!(link.call(execute()), link.call(list()), async move {
-        window.receive().await.unwrap();
-        window.receive().await.unwrap();
-        drop(window);
+    let draft = Request::TuiProposeChange(rocketmq_tui_protocol::ProposeChange {
+        session_id: id(),
+        request_key: "draft".to_owned().try_into().unwrap(),
+        command: rocketmq_tui_protocol::ProposalCommand::TopicUpdate,
+        params: Default::default(),
+        reason: "review".into(),
     });
+    let (query, lookup, proposal, ()) =
+        tokio::join!(link.call(execute()), link.call(list()), link.call(draft), async move {
+            window.receive().await.unwrap();
+            window.receive().await.unwrap();
+            window.receive().await.unwrap();
+            drop(window);
+        });
     assert_eq!(query, Err(failure(ErrorCode::AdmissionUnknown)));
+    assert_eq!(proposal, Err(failure(ErrorCode::AdmissionUnknown)));
     assert_eq!(lookup, Err(failure(ErrorCode::SessionGone)));
     assert!(link.is_closed());
     assert_eq!(link.call(execute()).await, Err(failure(ErrorCode::SessionGone)));

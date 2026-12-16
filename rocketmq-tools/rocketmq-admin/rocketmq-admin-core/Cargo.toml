@@ -59,9 +59,10 @@ client-adapter = [
   "dep:trait-variant",
 ]
 rocksdb-export = ["dep:rocksdb"]
-named-context = ["read-client-adapter", "dep:toml", "dep:rustix", "dep:windows-sys"]
+named-context = ["read-client-adapter", "dep:chrono", "dep:toml", "dep:rustix", "dep:windows-sys"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 hmac = { version = "0.13", optional = true }
 sha2 = { version = "0.11", optional = true }
 rocketmq-model        = { workspace = true }

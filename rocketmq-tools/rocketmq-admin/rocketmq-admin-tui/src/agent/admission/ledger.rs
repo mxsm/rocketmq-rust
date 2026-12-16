@@ -14,6 +14,8 @@
 
 //! The UI loop serializes admission and owns one ledger per approved connection.
 
+mod proposals;
+
 use std::collections::{HashMap, VecDeque};
 
 use rocketmq_tui_protocol::limits::{MAX_REQUEST_KEYS, MAX_RESULTS, RESULT_TTL};
@@ -28,15 +30,21 @@ pub(crate) struct Ledger {
     // Keep only this mapping after eviction. A lost receipt must never turn
     // a retry into a second execution, even after its result has expired.
     keys: HashMap<RequestKey, ExecutionId>,
-    // Completion order, with at most one running entry at the back.
+    // Completed entries are moved to the back in completion order. Pending
+    // proposals may overlap a query and are never evicted by result churn.
     entries: VecDeque<Entry>,
 }
 
 struct Entry {
     local_id: u64,
-    request: Execute,
+    request: Operation,
     execution: Execution,
     finished_at: Option<Instant>,
+}
+
+enum Operation {
+    Query(Execute),
+    Change(Box<proposals::Change>),
 }
 
 /// Identifies the immutable content in a result pane, even after focus or
@@ -76,7 +84,7 @@ impl Ledger {
             };
         };
         let entry = self.lookup(id)?;
-        if !entry.request.same_request(request) {
+        if !matches!(&entry.request, Operation::Query(query) if query.same_request(request)) {
             return Err(ErrorCode::KeyConflict);
         }
         Ok(Some(entry.execution.clone()))
@@ -88,7 +96,11 @@ impl Ledger {
         if let Some(existing) = self.retry(&request, now)? {
             return Ok(existing);
         }
-        if self.entries.back().is_some_and(|last| last.finished_at.is_none()) {
+        if self
+            .entries
+            .iter()
+            .any(|e| e.finished_at.is_none() && matches!(e.request, Operation::Query(_)))
+        {
             return Err(ErrorCode::Busy);
         }
         let execution_id = ExecutionId::try_from(format!("e_{local_id}"))?;
@@ -110,10 +122,11 @@ impl Ledger {
             reason: None,
             code: None,
             summary: None,
+            proposal: None,
         };
         self.entries.push_back(Entry {
             local_id,
-            request,
+            request: Operation::Query(request),
             execution: execution.clone(),
             finished_at: None,
         });
@@ -157,8 +170,8 @@ impl Ledger {
     pub(crate) fn approve(&mut self, local_id: u64) -> bool {
         let Some(entry) = self
             .entries
-            .back_mut()
-            .filter(|e| e.local_id == local_id && e.execution.status == ExecutionStatus::AwaitingApproval)
+            .iter_mut()
+            .find(|e| e.local_id == local_id && e.execution.status == ExecutionStatus::AwaitingApproval)
         else {
             return false;
         };
@@ -170,8 +183,8 @@ impl Ledger {
     pub(crate) fn progress(&mut self, local_id: u64) {
         if let Some(entry) = self
             .entries
-            .back_mut()
-            .filter(|e| e.local_id == local_id && e.execution.status == ExecutionStatus::Running)
+            .iter_mut()
+            .find(|e| e.local_id == local_id && e.execution.status == ExecutionStatus::Running)
         {
             entry.execution.seq += 1;
         }
@@ -182,10 +195,10 @@ impl Ledger {
         local_id: u64,
         summary: rocketmq_tui_protocol::MonitoringSummary,
     ) -> Option<Snapshot> {
-        let entry = self.entries.back_mut().filter(|e| {
+        let entry = self.entries.iter_mut().find(|e| {
             e.local_id == local_id
                 && e.execution.status == ExecutionStatus::Running
-                && matches!(e.request, Execute::ConsumerStartMonitoring { .. })
+                && matches!(e.request, Operation::Query(Execute::ConsumerStartMonitoring { .. }))
         })?;
         let execution = &mut entry.execution;
         execution.seq += 1;
@@ -203,13 +216,14 @@ impl Ledger {
     /// read that decision but cannot change it or extend its lifetime.
     pub(crate) fn finish(&mut self, local_id: u64, outcome: Outcome, now: Instant) -> Option<Execution> {
         self.expire(now);
-        let entry = self.entries.iter_mut().find(|e| e.local_id == local_id)?;
-        let execution = &mut entry.execution;
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.local_id == local_id && matches!(e.request, Operation::Query(_)))?;
         if entry.finished_at.is_some() {
-            return Some(execution.clone());
+            return Some(entry.execution.clone());
         }
-        entry.finished_at = Some(now);
-        execution.seq += 1;
+        let execution = &mut entry.execution;
         execution.status = match outcome {
             Outcome::Rejected => ExecutionStatus::Rejected,
             Outcome::Expired => ExecutionStatus::Expired,
@@ -231,9 +245,23 @@ impl Ledger {
                 ExecutionStatus::Cancelled
             }
         };
-        let result = execution.clone();
-        if self.entries.len() > MAX_RESULTS {
-            self.entries.pop_front();
+        self.complete(local_id, now)
+    }
+
+    fn complete(&mut self, id: u64, now: Instant) -> Option<Execution> {
+        let index = self
+            .entries
+            .iter()
+            .position(|e| e.local_id == id && e.finished_at.is_none())?;
+        let mut entry = self.entries.remove(index)?;
+        entry.execution.seq += 1;
+        entry.finished_at = Some(now);
+        let result = entry.execution.clone();
+        self.entries.push_back(entry);
+        if self.entries.iter().filter(|e| e.finished_at.is_some()).count() > MAX_RESULTS {
+            if let Some(oldest) = self.entries.iter().position(|e| e.finished_at.is_some()) {
+                self.entries.remove(oldest);
+            }
         }
         Some(result)
     }
@@ -264,14 +292,8 @@ impl Ledger {
     }
 
     fn expire(&mut self, now: Instant) {
-        while self
-            .entries
-            .front()
-            .and_then(|e| e.finished_at)
-            .is_some_and(|at| now.duration_since(at) >= RESULT_TTL)
-        {
-            self.entries.pop_front();
-        }
+        self.entries
+            .retain(|entry| entry.finished_at.is_none_or(|at| now.duration_since(at) < RESULT_TTL));
     }
 
     fn lookup(&self, id: &ExecutionId) -> Result<&Entry, ErrorCode> {

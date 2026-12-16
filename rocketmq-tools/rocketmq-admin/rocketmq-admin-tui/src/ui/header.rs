@@ -35,6 +35,7 @@ use crate::state::InputTarget;
 use crate::text::display_width;
 use crate::text::slice_columns;
 use crate::text::truncate;
+use crate::view_model::TopicUpdateStatus;
 
 const BRAND: &str = "RocketMQ-Rust";
 const NAMESRV_LABEL: &str = "NameServer";
@@ -297,10 +298,32 @@ fn status_line(ctx: &Ctx<'_>, width: usize) -> Line<'static> {
         CommandExecutionState::Cancelled { .. } => (theme::GLYPH_STOP, theme::WARNING, false),
     };
     let mut status = Line::from(Span::styled(format!(" {glyph} "), theme::bold(color)));
-    let mut label = if state.execution == CommandExecutionState::Idle {
-        "ready".to_string()
-    } else {
-        state.execution.label()
+    let mut label = match (
+        &state.execution,
+        state.displayed_result().and_then(|view| view.topic_update),
+    ) {
+        (CommandExecutionState::Idle, _) => "ready".to_string(),
+        (
+            CommandExecutionState::Cancelled {
+                command_id,
+                execution_id,
+            },
+            Some(status),
+        ) if command_id == "topic.update" || state.reviewed_execution == Some(*execution_id) => {
+            // On narrow terminals only the first word survives. Preserve
+            // uncertainty even when the operator has stopped the local task.
+            format!("{} {command_id} · cancelled", status.as_str())
+        }
+        (CommandExecutionState::Failed { command_id, .. }, Some(TopicUpdateStatus::Succeeded)) => {
+            format!("local error · {command_id}")
+        }
+        (
+            CommandExecutionState::Failed { command_id, .. },
+            Some(status @ (TopicUpdateStatus::Partial | TopicUpdateStatus::Unknown)),
+        ) => {
+            format!("{} {command_id}", status.as_str())
+        }
+        _ => state.execution.label(),
     };
     if status.width() + display_width(&label) > width {
         if let Some(space) = label.find(' ') {

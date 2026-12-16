@@ -16,6 +16,7 @@
 
 mod deletion;
 mod fields;
+mod update;
 #[cfg(feature = "client-adapter")]
 pub(crate) use deletion::execute_deletion;
 pub use deletion::DeleteTopicRequest;
@@ -26,6 +27,7 @@ pub use deletion::TopicOperationFailure;
 pub use fields::*;
 #[cfg(feature = "mutation-client-adapter")]
 pub(crate) use fields::{execute_fields_patch, TopicConfigFieldsPatchOperations, TopicFieldsWriteResult};
+pub use update::{TopicBrokerResult, TopicUpdateOutcome, TopicUpdateReport, TopicUpdateStatus, TopicUpdateStep};
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;

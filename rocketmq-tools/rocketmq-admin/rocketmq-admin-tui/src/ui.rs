@@ -24,6 +24,7 @@ mod agent;
 mod effects;
 mod footer;
 mod header;
+mod inspection;
 mod overlay;
 mod result;
 mod sidebar;
@@ -115,11 +116,18 @@ pub(crate) struct ViewCache {
     /// Data rows available below the optional chart and table header.
     pub(crate) result_rows: usize,
     pub(crate) chart_available: bool,
+    /// Keep input bound to the last frame even if a worker finishes before redraw.
+    pub(crate) showing_candidates: bool,
+    pub(crate) visible_rewind: Option<u64>,
+    /// The last confirmation frame that actually showed a supervised diff.
+    pub(crate) visible_change: Option<u64>,
     /// Approval requires a complete review in the most recent frame.
     #[cfg(feature = "agent-control")]
     pub(crate) agent_review_drawn: bool,
     #[cfg(feature = "agent-control")]
     pub(crate) drawn_approval: Option<u64>,
+    #[cfg(feature = "agent-control")]
+    pub(crate) drawn_proposal: Option<crate::agent::proposal_panel::DrawnProposal>,
     /// Pending until the terminal confirms the entire frame was written.
     #[cfg(feature = "agent-control")]
     pub(crate) drawn_query: Option<crate::agent::admission::Drawn>,
@@ -156,6 +164,8 @@ impl ViewCache {
 
     /// A resize can be followed by input before the next frame is drawn.
     pub(crate) fn invalidate_layout(&mut self) {
+        self.visible_rewind = None;
+        self.visible_change = None;
         self.hits.clear();
         self.terminal_area = None;
         self.result_rows = 0;
@@ -164,6 +174,7 @@ impl ViewCache {
         {
             self.agent_review_drawn = false;
             self.drawn_approval = None;
+            self.drawn_proposal = None;
             self.drawn_query = None;
             self.visible_query = None;
         }
@@ -377,6 +388,10 @@ impl<'a> Ctx<'a> {
 pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCache) {
     let area = frame.area();
     view.invalidate_layout();
+    view.showing_candidates = false;
+    if let Some(picker) = &mut state.inspection {
+        picker.drawn = false;
+    }
     view.icons.begin_frame(area);
     frame
         .buffer_mut()
@@ -406,6 +421,26 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
         return;
     }
 
+    if state.overlay() == Overlay::None && state.inspection.is_some() {
+        #[cfg(feature = "agent-control")]
+        let area = match &state.agent {
+            Some(panel) => {
+                agent::paint_status(frame, area, panel, false, state.showing_agent_result());
+                Rect {
+                    height: area.height.saturating_sub(1),
+                    ..area
+                }
+            }
+            None => area,
+        };
+        if let Some(picker) = &mut state.inspection {
+            inspection::paint(frame, area, picker);
+            view.showing_candidates = true;
+        }
+        finish(frame, view);
+        return;
+    }
+
     view.terminal_area = Some(area);
     let frames = frames(area, state);
     let result_layout = view.layout_result(state, &frames);
@@ -423,6 +458,12 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     }
     if let Some(layout) = result_layout {
         result::paint(frame, &ctx, layout, view);
+        if state.overlay() == Overlay::None {
+            view.visible_rewind = state
+                .displayed_result()
+                .and_then(|result| result.rewind.as_ref())
+                .map(|(id, _)| *id);
+        }
     }
     // The connection and stop key stay visible even during the startup fade.
     #[cfg(feature = "agent-control")]

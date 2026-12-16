@@ -33,6 +33,7 @@ pub enum CommandCategory {
     Message,
     Export,
     StaticTopic,
+    Diagnostics,
 }
 
 impl CommandCategory {
@@ -55,6 +56,7 @@ impl CommandCategory {
             Self::Message => "Message",
             Self::Export => "Export",
             Self::StaticTopic => "Static Topic",
+            Self::Diagnostics => "Diagnostics",
         }
     }
 }
@@ -225,13 +227,22 @@ pub(crate) fn is_local_command(id: &str) -> bool {
     )
 }
 
+pub(crate) fn is_diagnostic(id: &str) -> bool {
+    matches!(
+        id,
+        "doctor" | "diagnose.lag" | "watch.lag" | "plan.offset" | "inspect.message"
+    )
+}
+
 mod catalog;
 mod executor;
+mod output;
 
 pub use catalog::command_catalog;
 #[cfg(feature = "agent-control")]
 pub(crate) use executor::execute_agent_query;
-pub use executor::execute_command_with_progress;
+pub(crate) use executor::execute_command_with_progress;
+pub(crate) use output::CommandOutput;
 
 #[cfg(test)]
 mod tests;

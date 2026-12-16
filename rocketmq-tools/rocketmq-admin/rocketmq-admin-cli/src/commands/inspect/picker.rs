@@ -17,14 +17,12 @@
 use std::io;
 use std::time::Duration;
 
+use super::CandidateOutput;
 use crate::commands::task;
 use crate::rocketmq_cli::write_local_output;
-use rocketmq_admin_core::read_client_adapter::{
-    ClientRuntime,
-    inspect::{Candidate, Choice},
-};
+use rocketmq_admin_core::read_client_adapter::{ClientRuntime, inspect::Choice};
 
-pub(super) async fn choose(runtime: &ClientRuntime, candidates: Vec<Candidate>, since: u64) -> Choice {
+pub(super) async fn choose(runtime: &ClientRuntime, candidates: Vec<CandidateOutput>, since: u64) -> Choice {
     let count = candidates.len();
     let lane = runtime.service_context().storage_io();
     let shown = lane

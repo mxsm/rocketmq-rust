@@ -28,6 +28,7 @@ use tokio::net::TcpListener;
 mod failures;
 mod live_table;
 mod monitoring;
+mod proposals;
 mod rendering;
 mod views;
 
@@ -38,6 +39,14 @@ impl RocketmqTuiApp {
 }
 
 async fn paired(facade: TuiAdminFacade, test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId)) {
+    paired_with(facade, rocketmq_tui_protocol::Permission::QueryOnly, test).await;
+}
+
+async fn paired_with(
+    facade: TuiAdminFacade,
+    permission: rocketmq_tui_protocol::Permission,
+    test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId),
+) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let alias = format!(
         "admission-{}-{}",
@@ -66,7 +75,15 @@ async fn paired(facade: TuiAdminFacade, test: impl AsyncFnOnce(RocketmqTuiApp, C
         app.refresh_agent();
         let panel = app.state.agent.as_mut().unwrap();
         panel.open = true;
-        panel.approve();
+        if permission == rocketmq_tui_protocol::Permission::ProposeChange {
+            assert!(rendering::paint(&mut app, 120, 30).contains("Query only"));
+            app.handle_key_event(KeyCode::Char('p').into());
+            app.handle_key_event(KeyCode::F(7).into());
+            assert!(rendering::paint(&mut app, 120, 30).contains("Queries + topic proposals"));
+            app.handle_key_event(KeyCode::F(7).into());
+        } else {
+            panel.approve();
+        }
         app.refresh_agent();
         test(app, client, id).await;
         Ok::<_, std::io::Error>(())
@@ -115,7 +132,7 @@ fn cancel(id: &SessionId, execution: &Execution) -> Request {
 
 fn outcome(reply: Reply) -> Execution {
     match reply {
-        Reply::TuiExecute(e) | Reply::TuiGetResult(e) | Reply::TuiCancel(e) => e,
+        Reply::TuiExecute(e) | Reply::TuiGetResult(e) | Reply::TuiCancel(e) | Reply::TuiProposeChange(e) => e,
         _ => panic!("expected a receipt"),
     }
 }
@@ -263,6 +280,47 @@ fn operator_execution_preempts_and_agent_cancel_never_stops_the_replacement() {
                 ErrorCode::Busy
             );
             app.shutdown_commands().await;
+        })
+        .await;
+    });
+}
+
+#[test]
+fn watch_uses_the_core_window_without_approval_and_cancels_the_scoped_client() {
+    run_local_test(async {
+        let (facade, listener) = local().await;
+        paired(facade, async |mut app, mut client, id| {
+            let grant = grant(&mut app, &mut client, &id).await;
+            app.apply_action(Action::SearchChanged("watch.lag".into()));
+            app.state.form.set_value("group", "operator".into());
+            let draft = app.state.form.clone();
+            let watch = |rounds| {
+                Request::TuiExecute(Execute::WatchLag {
+                    session_id: id.clone(),
+                    request_key: "window".to_string().try_into().unwrap(),
+                    params: rocketmq_tui_protocol::WatchLagParams::try_new("billing", "Orders", 10, rounds).unwrap(),
+                    wait_ms: WaitMs::try_from(0).unwrap(),
+                })
+            };
+            let start = Instant::now();
+            let receipt = outcome(app.admit(grant.clone(), watch(12)).unwrap());
+            assert_eq!(receipt.status, ExecutionStatus::Running);
+            let running = app.agent.connection.as_ref().unwrap().running.as_ref().unwrap();
+            assert!(running.deadline >= start + std::time::Duration::from_secs(118));
+            assert!(running.pending.is_none());
+            assert_eq!(outcome(app.admit(grant.clone(), watch(12)).unwrap()), receipt);
+            assert_eq!(
+                app.admit(grant.clone(), watch(11)),
+                Err(failure(ErrorCode::KeyConflict))
+            );
+            // The client can open a standby connection before the first read.
+            // Cancel as soon as a connection exists, regardless of which carries the RPC.
+            let (_peer, _) = listener.accept().await.unwrap();
+            let stopped = outcome(app.admit(grant, cancel(&id, &receipt)).unwrap());
+            assert_eq!(stopped.reason, Some(CancellationReason::CancelledByAgent));
+            app.shutdown_commands().await;
+            assert!(app.command_tasks.is_empty());
+            assert_eq!(app.state.form, draft);
         })
         .await;
     });

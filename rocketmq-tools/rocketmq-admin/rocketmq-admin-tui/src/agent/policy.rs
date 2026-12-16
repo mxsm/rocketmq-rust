@@ -75,6 +75,8 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
     ("controller.elect_master", UserOnly),
     ("controller.metadata.clean", UserOnly),
     ("controller.metadata.query", DirectRead),
+    ("diagnose.lag", DirectRead),
+    ("doctor", DirectRead),
     ("export.configs", UserOnly),
     ("export.metadata", UserOnly),
     ("export.metadata_rocksdb", UserOnly),
@@ -83,6 +85,7 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
     ("export.pop_record", UserOnly),
     ("ha.status", DirectRead),
     ("ha.sync_state_set", DirectRead),
+    ("inspect.message", DirectRead),
     ("lite.broker_info", DirectRead),
     ("lite.client_info", PendingRedaction),
     ("lite.group_info", DirectRead),
@@ -112,6 +115,7 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
     ("offset.reset_by_time", UserOnly),
     ("offset.reset_by_time_old", UserOnly),
     ("offset.skip_accumulated", UserOnly),
+    ("plan.offset", DirectRead),
     ("producer.check_message_send_rt", UserOnly),
     ("producer.info", PendingRedaction),
     ("producer.send_message", UserOnly),
@@ -129,8 +133,16 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
     ("topic.route", DirectRead),
     ("topic.status", DirectRead),
     ("topic.update", UserOnly),
+    ("watch.lag", DirectRead),
     ("topic.update_perm", UserOnly),
 ];
+
+#[cfg(feature = "agent-control")]
+pub(crate) fn can_propose(command: &CommandSpec) -> bool {
+    command.id == "topic.update"
+        && command.risk_level == RiskLevel::Mutating
+        && classify(command.id, CLASSIFICATIONS) == Some(UserOnly)
+}
 
 fn classify(id: &str, rules: &[(&str, CommandClass)]) -> Option<CommandClass> {
     let mut matches = rules.iter().filter(|(candidate, _)| *candidate == id);

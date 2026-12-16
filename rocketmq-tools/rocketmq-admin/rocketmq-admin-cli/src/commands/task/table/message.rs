@@ -15,11 +15,9 @@
 //! The picker and final result share exactly the same ordering and labels.
 use super::{Report, Status, Table};
 use crate::commands::inspect::{CandidateOutput, MessageOutput};
-use rocketmq_admin_core::read_client_adapter::inspect::Candidate;
 
-pub(in crate::commands) fn picker(candidates: Vec<Candidate>, since: u64) -> String {
+pub(in crate::commands) fn picker(rows: Vec<CandidateOutput>, since: u64) -> String {
     let mut table = Table::new(false);
-    let rows = CandidateOutput::list(candidates);
     table.candidates(&rows, since);
     table.line("Only the selected message gets follow-up reads.");
     table.text.push_str(&format!("Select a message [1-{}] > ", rows.len()));

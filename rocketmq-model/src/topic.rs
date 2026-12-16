@@ -42,6 +42,7 @@ pub const SYSTEM_TOPICS: &[&str] = &[
     "SELF_TEST_TOPIC",
     "OFFSET_MOVED_EVENT",
     "CHECKPOINT_TOPIC",
+    crate::common::topic::TopicValidator::AUTO_CREATE_TOPIC_KEY_TOPIC,
 ];
 
 /// Returns whether a topic belongs to the stable RocketMQ system-topic set.

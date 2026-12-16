@@ -211,6 +211,7 @@ fn dispatch(peer: &Peer, requests: &mut Requests, call: Call, now: Instant) -> R
         Request::TuiListSessions(_) => return Err(refusal(ErrorCode::NotAllowed)),
         Request::TuiListCommands(list) => &list.session_id,
         Request::TuiExecute(query) => query.session_id(),
+        Request::TuiProposeChange(change) => &change.session_id,
         Request::TuiGetResult(GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. }) => {
             session_id
         }
@@ -218,18 +219,27 @@ fn dispatch(peer: &Peer, requests: &mut Requests, call: Call, now: Instant) -> R
         Request::TuiSetView(change) => &change.session_id,
     };
     peer.authorize(id, now).map_err(refusal)?;
-    // Pairing alone never enables an executor. Only the explicit query
-    // allowlist can contribute entries to the catalogue.
+    let grant = peer.grant();
     if let Request::TuiListCommands(list) = &call.request {
         requests.charge(now)?;
+        let proposals = grant.can_propose(now);
         let commands = crate::commands::command_catalog()
             .iter()
-            .filter_map(|spec| super::exposed_query(spec, list.command.as_ref()))
+            .filter_map(|spec| {
+                let requested = list.command.as_ref();
+                super::exposed_query(spec, requested).or_else(|| {
+                    if proposals {
+                        super::exposed_proposal(spec, requested)
+                    } else {
+                        None
+                    }
+                })
+            })
             .collect();
         return Ok(Some(Reply::TuiListCommands(Commands { commands })));
     }
     // A queued call receives a correlated response from the UI later.
-    requests.submit(peer.grant(), call, now)?;
+    requests.submit(grant, call, now)?;
     Ok(None)
 }
 

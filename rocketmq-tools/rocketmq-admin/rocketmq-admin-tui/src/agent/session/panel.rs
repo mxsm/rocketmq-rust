@@ -15,7 +15,8 @@
 //! UI-owned display state. The peer task cannot open this panel or decide.
 use std::fmt;
 
-use super::{Owner, Session, Slot};
+use super::{Owner, Permission, Session, Slot};
+use crate::agent::proposal_panel::ProposalPanel;
 use tokio::time::Instant;
 
 #[derive(PartialEq, Eq)]
@@ -36,6 +37,9 @@ pub(crate) struct MonitorReview {
 pub(crate) struct Panel {
     /// The operator took the result pane back from this particular peer.
     pub(crate) paused: bool,
+    pub(crate) permission: Permission,
+    pub(crate) pending_changes: usize,
+    pub(crate) proposal: Option<ProposalPanel>,
     pub(crate) monitoring: Option<MonitorReview>,
     pub(crate) alias: String,
     pub(crate) context: String,
@@ -58,6 +62,9 @@ impl Panel {
     pub(crate) fn new(session: Session, namesrv: &str) -> Self {
         Self {
             paused: false,
+            permission: Permission::QueryOnly,
+            pending_changes: 0,
+            proposal: None,
             monitoring: None,
             alias: session.0.alias.clone(),
             context: session.0.context.clone(),
@@ -90,7 +97,13 @@ impl Panel {
             return false;
         }
         self.reviewed = slot.owner().cloned();
+        self.permission = match &*slot {
+            Slot::Paired { permission, .. } => *permission,
+            _ => Permission::QueryOnly,
+        };
         self.status = next;
+        self.proposal = None;
+        self.pending_changes = 0;
         self.paused = false;
         self.monitoring = None;
         self.open = false;
@@ -100,7 +113,7 @@ impl Panel {
     pub(crate) fn approve(&mut self) {
         if self.open && matches!(self.status, Status::Pairing { .. }) {
             if let Some(owner) = &self.reviewed {
-                self.session.approve(owner, Instant::now());
+                self.session.approve(owner, Instant::now(), self.permission);
             }
             self.open = false;
         }

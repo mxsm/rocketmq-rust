@@ -99,7 +99,9 @@ async fn verified_tls_reaches_admin_consume_and_producer_in_the_command_runtime(
                                 .map(|(view, _)| view);
                         }
                     }
-                    execute_command_with_progress(&facade, &command, &form, None, |_| {}).await
+                    execute_command_with_progress(&facade, &command, &form, None, |_| {})
+                        .await
+                        .map(|output| crate::view_model::CommandResultViewModel::from_output(command.title, output))
                 };
                 let outcome = timeout(Duration::from_secs(12), operation).await;
                 let report = facade.client_runtime().shutdown().await;

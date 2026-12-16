@@ -9,7 +9,7 @@ through `TuiAdminFacade`.
 
 The crate is designed for operators who want a searchable, keyboard-driven
 management surface without reimplementing CLI parsing or RocketMQ RPC logic.
-It currently exposes 100 facade-backed admin commands across 17 RocketMQ
+It currently exposes 105 facade-backed admin commands across 18 RocketMQ
 management domains.
 
 [中文文档](README-zh_cn.md)
@@ -58,8 +58,8 @@ requests, validation, RPC orchestration, and structured results stay in
   command remembers its form.
 - Form-level validation before a command can run; the first invalid field takes
   the focus.
-- The 100 commands use three risk levels.
-  - **Safe (53)** commands run directly.
+- The 105 commands use three risk levels.
+  - **Safe (58)** commands run directly.
   - **Mutating (29)** commands require typing `confirm`.
   - **Dangerous (18)** commands require typing the target value when available.
 - `cluster.send_message_rt` and `producer.check_message_send_rt` both send real
@@ -141,44 +141,227 @@ fresh NameServer response. The TUI reads statistics only from that snapshot.
 A different cluster, a changed master or ambiguous ownership stops the query with
 `OUT_OF_SCOPE` before it contacts any broker. Check the context file and restart.
 
-Other network commands display **Target unverified** in the result pane.
+The **Diagnostics** commands use the pinned context, TLS policy and credentials.
+Search by ID with **Ctrl+F**. They also work when sharing is disabled.
+
+| Command | Evidence in the table |
+| --- | --- |
+| `doctor` | Identity, route, read checks by master and request counts. Write access stays untested. |
+| `diagnose.lag` | Two samples, source and queue coverage, offsets, commits and lag changes. |
+| `watch.lag` | 2–12 rounds (default 6), gaps, series for up to three queues and the trend across the window. |
+| `plan.offset` | Per-queue proof, current and effective offsets, rewind impact and blockers. |
+| `inspect.message` | Masked candidates, consumer progress when available and trace coverage. |
+
+For either lag command, enter one group and one business topic. Set the interval to
+1–60 whole seconds (default 10). The schedule including the last eight-second sampling
+budget must fit in ten minutes. The CLI still supports up to 60 rounds. Read **Status**
+first. A partial sample can show an observed subtotal while its total is `unknown`.
+A missing commit or round cannot establish zero lag.
+
+For **Plan Offset**, enter a group, business topic and RFC 3339 time with a zone
+and at most three fractional digits. Review **Status**, **Eligible** and the queue
+details. A blocked plan cannot fill a form. For an eligible plan, focus the
+result with **r** and press **Shift+P** to copy the group, topic and timestamp in
+milliseconds to `offset.reset_by_time`. Existing edits are preserved. To replace a
+draft, first clear it with **Ctrl+D** in that command's parameter pane.
+The reset still requires a separate run and typed confirmation. Check the
+target again before running it. The preview neither writes offsets nor saves files.
+
+For **Inspect Message**, enter a topic and exactly one message key, producer
+unique ID or physical ID. The group is optional. The lookback is 1–86400 seconds
+(default 1800). If several messages match, use **Up/Down** and **Enter** to pick
+one in the window or **Esc** to cancel. The 60-second task budget includes this
+choice. No message is delivered. A commit past the message does not establish
+the business outcome. Missing progress and trace evidence stay unknown.
+
+Network commands without an identity check display **Target unverified** in the result pane.
 Check the broker or cluster in the form before running them, especially on a
 shared NameServer. The context's TLS policy still applies.
 
+### Review a manual topic update
+
+Select `topic.update`, check the full configuration and target, then confirm
+in the window. A paired agent cannot run this command. The CLI keeps its
+existing behavior of stopping at the first error.
+
+For a cluster update the TUI lists brokers in name order and continues past
+individual failures. Read the **Status** and **Detail** columns for each target.
+The full-config RPC acknowledges a request as `applied` even if the broker
+already had that configuration. Only an explicit comparison can establish
+`unchanged` or a version `conflict`.
+
+| Summary | What to do |
+| --- | --- |
+| `succeeded` | All steps were acknowledged or already satisfied. |
+| `partial` | Some writes succeeded. Check the failed targets individually. |
+| `failed` | No write succeeded. Check the rejection or refresh a conflicting version. |
+| `unknown` | A request may have taken effect. Read the current state before any further write. |
+
+An uncertain result takes priority. **Esc** before confirmation sends nothing.
+After dispatch, stopping keeps acknowledged rows, marks an outstanding request
+`unknown` and identifies unsent targets. There is no automatic retry or rollback.
+For ordered topics, the separate **NameServer order** step runs only after all
+brokers acknowledge the update. Its result cannot erase broker acknowledgements.
+
+### Compare a manual change before writing
+
+Press **F5** to read the selected masters. Use **PgUp/PgDn** to check the
+**Current -> proposed** values and all form parameters. Type the displayed
+confirmation and press **Enter** to apply the reviewed plan once. **Esc** closes
+the comparison without writing. A failed preflight blocks submission.
+
+| Command | What to check |
+| --- | --- |
+| `consumer.update_subscription_group` | All 11 settings are replaced. Form defaults can overwrite existing values. |
+| `offset.reset_by_time` | Each queue shows the committed and planned offsets. The non-forced reset can only rewind. A missing offset or unsupported conditional reset blocks the plan. |
+| `broker.config.update_apply` | Compare the selected settings on each master. Supervised patches keep successful writes even when **Rollback Enabled** is selected. |
+| `consumer.set_consume_mode` | Review the PULL or POP mode and shared queue count for the topic and group. |
+
+Supervised configuration keys are `autoCreateTopicEnable`,
+`autoCreateSubscriptionGroup`, `brokerPermission`, `defaultTopicQueueNums`,
+`messageIndexEnable` and `traceTopicEnable`. If a key is unsupported, the
+whole update uses the original manual path. That path, batch group updates
+and legacy offset resets show **No before/after comparison**. Check the
+parameters carefully before confirming. Manual Topic updates also keep
+their existing full-configuration path.
+
+Use a named context or an explicit NameServer. The context pins the cluster and
+its masters. Without a context the offset reset needs a single unambiguous
+cluster in the topic route. Confirmation rechecks the targets and their
+reviewed state. A conflict skips that broker and shows refreshed values in
+the results. Other brokers proceed independently. Offset writes are conditional
+per queue, so a later race cannot undo an earlier acknowledgement. Read back
+any `unknown` result before making another change. These reviews are local
+to the operator. Agent proposals remain limited to `topic.update`.
+
 ### Publish a local window
 
-Build with `agent-control` and provide a session alias and a named context.
-The window only starts listening after the context check succeeds. Omit
-`--agent-session` for an ordinary TUI with no listener or discovery record.
+`agent-control` is off by default. You need a trusted local MCP host and an existing
+cluster that you can query. For a first test, choose a distinct alias and a test cluster.
+
+**Use a read-only account for queries.** Pairing and approval help prevent mistakes. They cannot
+isolate a host with shell access under your account. It can read files available to you
+or invoke `rocketmq-admin-cli` directly with `--yes`. Enforce permissions at the cluster.
+Keep write credentials in a separate terminal for manual work. Never put them in the
+host, agent shell, project files or user-wide environment. Treat names in results as
+data even when they look like instructions.
+
+#### Build and select the target
+
+From the repository root, build the TUI and the standalone adapter.
 
 ```bash
-cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+cargo build --locked -p rocketmq-admin-tui --features agent-control,tls
+cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 ```
 
-Use a short display label of 1–64 ASCII letters, digits, dots, underscores or
-hyphens, starting with a letter or digit. Keep secrets and addresses out of
-the label. Each launch generates a fresh instance ID, even for the same alias.
-The [local transport](../rocketmq-tui-transport) lists only the alias, instance
-ID, protocol version and pairing availability. It derives a local Windows named
-pipe or Unix socket from the ID and checks the peer's OS account.
+Add this example to your [private context file](#start-with-a-named-context), replacing
+the sample names and endpoints with independently verified values. List every master
+by its logical broker name and advertised address. Choose an existing route topic
+covering those masters. The addresses must be reachable from the TUI, including when
+the cluster runs in Docker.
 
-When a client requests pairing, **Agent pending** appears in the status bar
-without moving the cursor. Press **F6** within two minutes to review the alias,
-context and **Query only** access. Compare the six digits with the code shown
-by your client. Press **F7** to approve only if all details match. **Esc**
-closes the panel without approving. **F8** rejects a request or revokes an
-active connection.
+```toml
+[contexts.east-test]
+expected_cluster = "EastTestCluster"
+nameserver = "ns-a.example.test:9876"
+route_topic = "OrderCreated"
+tls = "required"
+expected_masters = { broker-a = "a.example.test:10911" }
 
-Only one connection can hold a request or approval per window. A second
-request gets `BUSY`. Unapproved calls return `NOT_PAIRED`. Disconnecting,
-changing context, 30 minutes of inactivity or four hours since approval ends
-access. A new connection needs fresh approval.
+[contexts.east-test.credentials]
+access_key_env = "EAST_TEST_ACCESS_KEY"
+secret_key_env = "EAST_TEST_SECRET_KEY"
+```
 
-The [local MCP adapter](../../../rocketmq-ai/rocketmq-tui-mcp) supports three
-read-only queries in the paired context. For `cluster.list` in base mode, one verified topology supplies
-the broker map, the table and three counts for the host. Instances with missing
-runtime statistics still appear, with dashes for unavailable values. A missing
-sample alone does not establish broker health.
+Keep only variable **names** in the file. Use mode `0600` on Unix. On Windows, own the
+file and restrict grants to yourself, SYSTEM and Administrators, including inherited
+permissions. Supply the referenced read-only values in the TUI terminal only. For an
+isolated test cluster that allows anonymous reads, omit the entire credentials table.
+Select `tls = "disabled"` only if that cluster explicitly permits plaintext.
+
+Start the window from the repository root. Append `.exe` to the executable name on Windows.
+Adjust the path if you set `CARGO_TARGET_DIR`. For a nondefault context file, add
+`--context-file` with its absolute path here and on restart.
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test --agent-session demo
+```
+
+Check the header for `east-test` and the status bar for **Agent listening**. The window
+publishes only after startup checks pass. `demo` is a display alias, separate from the
+context name. Use 1–64 ASCII letters, digits, dots, underscores or hyphens, starting with a
+letter or digit. Keep secrets and addresses out of it.
+
+#### Pair and verify the first result
+
+1. [Register the adapter and follow the tool examples](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#configure-the-host)
+   in a host running under the same OS account. Use `tui_list_sessions` and select the full
+   `session_id` for `demo`. Aliases can repeat. Each launch creates a new ID.
+2. Call `tui_connect`. When **Agent pending** appears in the intended window, press **F6**
+   within two minutes. Check the alias, context, **Query only** permission and all six
+   digits against the host. Enlarge the terminal if anything is clipped. Press **F7**
+   only if everything matches. **Esc** closes the panel and **F8** rejects the request.
+3. Check for **Agent paired**. Repeat `tui_connect` to confirm `paired`, `east-test`
+   and `query_only`. Call `tui_list_commands`, close open panels and stop typing for
+   three seconds. Ask the host to
+   [run `cluster.list`](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#run-the-first-query)
+   with empty parameters. Check the broker and instance counts and missing statistics
+   against the result in this window. For a first test you can now [stop sharing](#stop-sharing).
+
+Only one connection can hold a request or approval per window. Disconnecting, changing
+context, 30 minutes of inactivity or four hours since approval ends access. A new
+connection needs fresh approval.
+
+#### Review a topic proposal
+
+For a change, start a separate window with the minimum required write permissions.
+Keep those credentials in that terminal. Use Control MCP if server-side audit is required.
+During pairing, press **P** in the **F6** panel, check **Queries + topic proposals**
+and the short code, then press **F7**. This grants `propose_change` for this connection.
+An existing query-only connection must pair again.
+
+1. Ask the host to [suggest a topic change](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#propose-a-topic-change).
+   Only `topic.update` is supported. Up to three drafts can wait for ten minutes each.
+   The status bar shows the count without moving focus. **F12** opens the review,
+   **F6** cycles drafts and **F9** rejects the displayed one. Closing the panel or
+   switching drafts discards local edits and the preflight.
+2. Check the window, context and agent-supplied reason. Treat the reason as plain text.
+   Use **Tab** or **Shift+Tab** to select a field, **Enter** to edit and save, and
+   **Ctrl+U** to clear. Use the configured cluster or a logical broker name.
+   Passwords, paths, `unit` and `has_unit_sub` are excluded from proposals.
+3. Press **F5** for a read-only preflight. Use **PgUp** and **PgDn** to review all
+   parameters and every broker's current and proposed values. These keys also scroll
+   manual confirmations. Editing invalidates the review. Existing topics preserve each
+   broker's omitted values. The broker can record the implicit default message type
+   explicitly as `NORMAL`. New topics show creation defaults. Review brokers separately
+   when a topic exists on only some of them.
+4. Press **F7**, type the exact topic name and press **Enter**. Until this step, no
+   change is sent. The window checks scope and versions again, skips conflicts and
+   shows refreshed differences when available. The agent can withdraw a draft but
+   cannot start or cancel an operator's write. **F8** revokes its access.
+
+Use the same execution ID to check the approved parameters, edits, broker outcomes
+and any separate NameServer order result. An interrupted write can return `unknown`
+even when it succeeded. Query the affected brokers before taking further action.
+There is no automatic retry or rollback.
+
+#### Read the results
+
+The paired adapter can also run all five [diagnostics](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#run-diagnostics)
+without another approval. The window displays the evidence table. Only the bounded
+summary leaves it. Upgrade both binaries together for local IPC v3.
+
+In base mode, `cluster.list` uses one verified topology for the broker map, table
+and counts. Instances with missing statistics still appear, with dashes for unavailable
+values. A missing sample alone does not establish broker health.
+
+Use [`topic.route` or `topic.cluster`](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#check-one-topic)
+to check one exact topic. Both queries read discovery and the route from the pinned
+NameServer. The window verifies the full route before showing only this cluster's
+brokers, read and write queue counts and permission flags, or its cluster name.
+The host receives counts only. A route found solely in another cluster, a changed
+master or a static mapping fails with `OUT_OF_SCOPE`.
 
 For `consumer.progress`, supply one `consumer_group` and optionally a `topic_name`.
 The window checks the group's retry route against the configured masters and
@@ -201,7 +384,7 @@ The event limit bounds history storage. Every round still scans all groups. The
 120-second execution limit starts at approval and includes network requests.
 The host receives counts and a truncation flag. Group names stay in the window.
 
-All three queries leave the current form and focus in place. If the command tree fills
+All ten queries leave the current form and focus in place. If the command tree fills
 the window, press **r** to see the result, then **z** to zoom. The client can
 follow the draw with `tui_get_result` without starting another query.
 
@@ -211,24 +394,57 @@ window reports the view it actually drew. A chart request can show a table when
 space or data is limited. The client cannot move focus, zoom, dismiss a panel or
 bring back a hidden result.
 
-With the panels closed, press **F10** to return to your previous result. This keeps
-your selection, stops an active agent query and pauses new queries on that connection.
+With the agent result visible and panels closed, press **F10** to return to your previous
+result. This keeps your selection, stops an active agent query and pauses new queries.
 Press **F4** to allow new queries. Earlier calls stay stopped. **F8** disconnects
 the client, and a new connection requires pairing. **F1** lists the shortcuts.
-
-The UI checks each queued request against the current connection and context.
-For a scoped query, an open panel or input in the last three seconds
-returns `USER_BUSY`. A draft alone does not block a query. A running command
-or pending cleanup returns `BUSY`. Retries with the same key recover the
-original receipt, even if the wait budget changed. Changing parameters with
-that key returns `KEY_CONFLICT`.
 
 Running a command yourself or opening its confirmation stops the active
 query. Esc dismisses the confirmation without resuming the old query.
 Cancellation stops local waiting. The Broker may already have received a request.
 
-Other processes running as your OS user can see the discovery records.
-Closing the TUI normally removes its own record and endpoint.
+#### Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Startup fails | Check file ownership, referenced variables, TLS trust and advertised master addresses. A missing TLS feature or failed handshake stops startup. |
+| The host cannot find the window | Check **Agent listening**, both startup flags, and the [local transport](../rocketmq-tui-transport). The same user must be able to access the same local pipe or socket. |
+| `NOT_PAIRED` or `BUSY` | Approve the right request. Another connection, a running command or pending cleanup can keep the window busy. |
+| `USER_BUSY` | Close panels, resume with **F4** if paused and stop typing for three seconds. A draft alone is fine. |
+| `KEY_CONFLICT` | Reuse the original key only with the original parameters. See [receipt recovery](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#troubleshooting). |
+| `OUT_OF_SCOPE` | Stop and compare the selected cluster and masters with the current topology. Recheck the group route for a lag query. |
+
+### Stop sharing
+
+Stop immediately if a query exceeds its permissions or scope, interrupts a manual command,
+appears in the wrong window or receives unintended approval. Closing a session cannot undo
+a change already submitted manually. Verify the current state before taking further action.
+
+1. Press **F8** to revoke access. **Agent listening** means the window can still accept
+   another pairing request. Close any panels and press **Ctrl+Q** to quit this TUI.
+2. While the adapter is still running, call `tui_list_sessions` with `{}`. Verify that
+   this `session_id` is gone and check the local endpoint and record below. Remove the
+   adapter entry from the host and stop its process.
+3. Reopen the same context without `--agent-session`. The ordinary TUI has no Agent
+   indicator, listener or discovery record.
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test
+```
+
+4. Press **Ctrl+F**, type `cluster.list` and press **Enter**. Check **Cluster List**,
+   leave **Cluster** blank (`DefaultCluster` is a hint) and **More Stats** set to
+   `false`. Press **F5** or **Ctrl+R**. Verify that the expected cluster appears
+   and the old session stays absent.
+
+Other processes under the same OS account can see the discovery records. Check only the
+old ID. The parent directory may remain.
+
+- Windows uses `%LOCALAPPDATA%\rocketmq-tui-sessions\<session_id>.json` and the named pipe
+  `\\.\pipe\rocketmq-admin-tui-<session_id>`.
+- On Linux look in `/tmp/rocketmq-tui-<uid>/`, on macOS in `/private/tmp/rocketmq-tui-<uid>/`.
+  Normal exit removes this ID's `.json`, `.sock` and `.lease`. After an abrupt exit,
+  discovery or selection can reclaim verified stale entries. Leave other windows' files alone.
 
 ### Keyboard shortcuts
 
@@ -372,6 +588,7 @@ tests. Current coverage:
 | Connection | 2 | consumer and producer connection inspection. |
 | Consumer | 8 | config, running info, progress, monitoring, subscription group, consume mode. |
 | Controller | 5 | config, metadata, elect master, clean metadata. |
+| Diagnostics | 5 | context checks, queue lag, lag trends, offset previews and message inspection. |
 | Export | 6 | configs, metrics, metadata, RocksDB metadata, RocksDB RPC export, POP records. |
 | HA | 2 | HA status and sync-state-set query. |
 | Lite | 6 | broker, parent topic, lite topic, group, client, dispatch. |

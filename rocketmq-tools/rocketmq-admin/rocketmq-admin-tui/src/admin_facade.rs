@@ -16,6 +16,7 @@ use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 use std::sync::Arc;
 
 use rocketmq_admin_core::client_adapter::services::error_view::with_aggregate_permission_check;
+use rocketmq_admin_core::client_adapter::services::topic::TopicUpdateTracker;
 use rocketmq_admin_core::client_adapter::AdminBuilder;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::core::security::AdminCredentials;
@@ -35,6 +36,8 @@ pub struct TuiAdminFacade {
     context: Option<Arc<CommandContext>>,
     namesrv_addr: Option<String>,
     credentials: Option<AdminCredentials>,
+    pub(crate) inspection: Option<crate::inspection::Prompt>,
+    pub(crate) topic_update: Option<TopicUpdateTracker>,
 }
 
 impl std::fmt::Debug for TuiAdminFacade {
@@ -62,6 +65,8 @@ impl TuiAdminFacade {
             context: None,
             namesrv_addr: None,
             credentials: None,
+            inspection: None,
+            topic_update: None,
         }
     }
 
@@ -121,9 +126,33 @@ impl TuiAdminFacade {
         self.context.as_ref().map(|context| context.name.as_str())
     }
 
-    #[cfg(feature = "agent-control")]
-    pub(crate) fn context_cluster(&self) -> Option<&str> {
-        self.context.as_ref().map(|context| context.scope.cluster())
+    pub(crate) fn context_scope(&self) -> Option<&DoctorRequest> {
+        self.context.as_ref().map(|context| &context.scope)
+    }
+
+    pub(crate) async fn run_diagnostic(
+        &self,
+        task: rocketmq_admin_core::diagnostics::Task,
+    ) -> rocketmq_error::Result<rocketmq_admin_core::diagnostics::Report> {
+        let ctx = self
+            .context
+            .as_ref()
+            .ok_or_else(|| crate::errors::argument_invalid("missing named context"))?;
+        let target = rocketmq_admin_core::diagnostics::Target::verified(
+            &ctx.name,
+            &ctx.scope,
+            ctx.requires_tls,
+            self.credentials.clone(),
+        );
+        // The command worker owns cancellation and drains the per-execution client runtime.
+        Ok(target
+            .run_observed(
+                self.client_runtime(),
+                task,
+                std::future::pending(),
+                crate::inspection::Observer(self.inspection.clone()),
+            )
+            .await)
     }
 
     pub(crate) fn requires_tls(&self) -> bool {
@@ -314,6 +343,9 @@ pub(crate) fn test_client_runtime() -> Arc<ClientRuntime> {
 }
 
 mod operations;
+#[cfg(feature = "agent-control")]
+pub(crate) mod proposal;
+pub(crate) mod supervised;
 
 #[cfg(test)]
 mod tests;
