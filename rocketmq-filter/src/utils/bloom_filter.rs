@@ -243,7 +243,23 @@ impl BloomFilter {
         Ok(())
     }
 
-    /// Validate BloomFilterData belongs to this filter.
+    /// Checks whether the data matches this filter's dimensions.
+    ///
+    /// Returns `true` only when the bit count is `m` and the nonempty position
+    /// list has exactly `k` entries. Returns `false` for `None`. The position
+    /// values and the identity of the filter that produced them aren't checked.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_filter::utils::bloom_filter::BloomFilter;
+    /// use rocketmq_filter::utils::bloom_filter_data::BloomFilterData;
+    ///
+    /// let filter = BloomFilter::create_by_fn(10, 100).unwrap();
+    /// let data = BloomFilterData::new(vec![0; filter.k() as usize], filter.m() as u32);
+    /// assert!(filter.is_valid(Some(&data)));
+    /// assert!(!filter.is_valid(None));
+    /// ```
     pub fn is_valid(&self, filter_data: Option<&BloomFilterData>) -> bool {
         match filter_data {
             Some(data) => {
