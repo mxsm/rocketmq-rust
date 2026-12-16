@@ -95,28 +95,73 @@ Broker 或集群，多个集群共用 NameServer 时尤其需要注意。环境�
 
 ### 发布本机窗口
 
-编译时开启 `agent-control`，启动时同时指定会话别名和具名环境。环境校验通过后，
-窗口才开始监听。省略 `--agent-session` 时按普通 TUI 启动，不监听，也不发布发现记录。
+`agent-control` 默认关闭。准备一个可信的本机 MCP 宿主和已有查询权限的集群。
+初次试用建议选择测试集群，给窗口起一个不重名的别名。
+
+**共享窗口使用只读账号。** 配对和批准能减少误操作，无法隔离同一系统账户下有 shell 权限的宿主。
+宿主能读取你有权访问的文件，也能直接运行 `rocketmq-admin-cli` 并加上 `--yes`。
+请在集群端限制权限。写权限凭据只放在独立的人工操作终端，勿放入宿主、Agent 的 shell、项目文件
+或用户级环境变量。结果里的名称即使看起来像指令，也只作为数据处理。
+
+#### 构建并选择环境
+
+在仓库根目录构建 TUI 和独立适配器。
 
 ```bash
-cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+cargo build --locked -p rocketmq-admin-tui --features agent-control,tls
+cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 ```
 
-别名由 1 至 64 个 ASCII 字母、数字、点、下划线或连字符组成，以字母或数字开头。
-请勿在别名中填写凭据或地址。即使别名相同，每次启动也会生成新的实例 ID。
-[本机传输库](../rocketmq-tui-transport)只列出别名、实例 ID、协议版本和可配对状态，
-根据 ID 推导 Windows 命名管道或 Unix 套接字，并核对对端的系统账户。
+将以下示例加入[私有环境文件](#使用具名环境启动)，用独立核对过的名称和地址替换示例值。
+按逻辑 Broker 名列出全部主节点及其公布的地址，选用路由覆盖这些主节点的已有 Topic。
+在 Docker 中运行集群时也要确保 TUI 能访问这些地址。
 
-客户端申请配对时，状态栏显示 **Agent pending**，输入焦点保持不变。请在两分钟内按 **F6**
-查看会话别名、环境和 **Query only**（仅查询）权限，并将六位短码与客户端显示的短码逐位比对。
-全部一致时才按 **F7** 批准。**Esc** 仅关闭面板，**F8** 拒绝申请或撤销已有授权。
+```toml
+[contexts.east-test]
+expected_cluster = "EastTestCluster"
+nameserver = "ns-a.example.test:9876"
+route_topic = "OrderCreated"
+tls = "required"
+expected_masters = { broker-a = "a.example.test:10911" }
 
-每个窗口一次只接受一条连接申请或授权。其他连接申请配对会收到 `BUSY`，未经批准的调用返回
-`NOT_PAIRED`。连接断开、环境变化、空闲 30 分钟或授权满 4 小时都会使授权失效。
+[contexts.east-test.credentials]
+access_key_env = "EAST_TEST_ACCESS_KEY"
+secret_key_env = "EAST_TEST_SECRET_KEY"
+```
+
+文件中只写凭据的**变量名**。Unix 文件权限设为 `0600`。Windows 文件属主应为当前用户，
+仅允许本人、SYSTEM 和 Administrators 访问，同时检查继承权限。只在 TUI 终端注入引用的只读凭据。
+若隔离的测试集群允许匿名读取，可省略整个凭据表。只有集群明确允许明文时才使用 `tls = "disabled"`。
+
+在仓库根目录启动窗口。Windows 下程序名加 `.exe` 后缀。若设置了 `CARGO_TARGET_DIR`，请调整程序路径。
+环境文件不在默认位置时，本次启动和后续重启均需加上 `--context-file` 及文件的绝对路径。
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test --agent-session demo
+```
+
+核对顶部的 `east-test` 和状态栏的 **Agent listening**。启动检查通过后，窗口才开始监听。
+`demo` 是窗口别名，与环境名分开设置。别名由 1 至 64 个 ASCII 字母、数字、点、下划线或连字符组成，
+以字母或数字开头。请勿在别名中填写凭据或地址。
+
+#### 配对并核对首次查询
+
+1. 在同一系统账户下的宿主中[注册适配器并按示例调用工具](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#配置宿主)。
+   调用 `tui_list_sessions`，选取 `demo` 的完整 `session_id`。别名可能重复，每次启动都会生成新 ID。
+2. 调用 `tui_connect`。确认目标窗口出现 **Agent pending**，两分钟内按 **F6** 核对别名、环境、
+   **Query only**（仅查询）权限，并与宿主逐位比对六位短码。显示不全时放大终端。全部一致才按 **F7** 批准。
+   **Esc** 仅关闭面板，**F8** 拒绝申请。
+3. 查看 **Agent paired**，再次调用 `tui_connect` 确认 `paired`、`east-test` 和 `query_only`。
+   调用 `tui_list_commands`，关闭弹层并停止键入 3 秒。
+   请宿主[用空参数执行 `cluster.list`](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#首次查询)，
+   将 Broker 数、实例数和统计缺失数与本窗口的结果核对。首次试用到这里即可[停止共享](#停止共享)。
+
+每个窗口一次只接受一条连接申请或授权。连接断开、环境变化、空闲 30 分钟或授权满 4 小时都会使授权失效。
 重新连接需要重新批准。
 
-[本机 MCP 适配器](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md) 在配对环境中支持三种只读查询。
-基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和返回给宿主的三个计数。
+#### 查看三种查询的结果
+
+基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和计数。
 统计缺失的实例仍会显示，缺测值用破折号标记。仅凭缺测无法判断 Broker 是否健康。
 
 `consumer.progress` 必须指定一个 `consumer_group`，可选填 `topic_name`。窗口将消费组重试路由与
@@ -140,19 +185,50 @@ cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-t
 窗口返回实际绘制的视图。空间或数据不足时，请求图表也可能显示表格。客户端不能移动焦点、放大窗口、
 关闭面板或调回已隐藏的结果。
 
-关闭面板后按 **F10** 切回上一次人工结果，保留原有选择，停止正在运行的 Agent 查询并暂停本连接的新查询。
+Agent 结果可见且面板已关闭时，按 **F10** 切回上一次人工结果，保留原有选择，停止正在运行的 Agent 查询并暂停本连接的新查询。
 按 **F4** 允许新查询，已停止的查询不会恢复。按 **F8** 断开客户端，重新连接需要再次配对。
 按 **F1** 查看快捷键。
-
-主循环会重新核对队列中每个请求的连接和环境。执行限定范围的查询时，面板打开或最近
-3 秒内有输入会返回 `USER_BUSY`，仅保留草稿不影响受理。命令执行或清理期间返回 `BUSY`。
-同一连接用原键重试可以取回原回执，改变等待时间不影响结果。用同一个键更改参数会返回
-`KEY_CONFLICT`。
 
 手动执行命令或打开执行确认面板会停止当前查询。按 Esc 放弃确认也不会恢复旧查询。
 取消只停止本机等待，Broker 可能已经收到请求。
 
-同一系统账户下的其他进程也可以看到这些记录。正常退出 TUI 时只会删除本窗口的记录和端点。
+#### 排错
+
+| 现象 | 检查方法 |
+| --- | --- |
+| 启动失败 | 核对文件属主、引用的变量、TLS 信任根和主节点公布的地址。缺少 TLS 特性或握手失败时无法启动要求 TLS 的环境。 |
+| 宿主找不到窗口 | 检查 **Agent listening**、两个启动参数和[本机传输](../rocketmq-tui-transport)。同一系统用户还需能访问同一条本地管道或套接字。 |
+| `NOT_PAIRED` 或 `BUSY` | 确认已批准正确的申请。其他连接、正在执行的命令或尚未完成的清理都可能占用窗口。 |
+| `USER_BUSY` | 关闭弹层，若已暂停则按 **F4**，停止键入 3 秒。仅保留草稿不影响受理。 |
+| `KEY_CONFLICT` | 只有参数相同时才复用原键，参见[回执排错](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#排错)。 |
+| `OUT_OF_SCOPE` | 停止操作，对照当前拓扑核查所选集群和主节点。查询积压时也要检查消费组路由。 |
+
+### 停止共享
+
+一旦出现越权或越界查询、误停人工命令、结果显示在错误窗口或误批准，立即停止共享。
+关闭会话无法撤销已由人工发出的变更，继续操作前请先核实当前状态。
+
+1. 按 **F8** 撤销授权。此时 **Agent listening** 表示窗口仍可接受新的配对申请。
+   关闭弹层，按 **Ctrl+Q** 退出这个 TUI。
+2. 趁适配器仍在运行，用 `{}` 调用 `tui_list_sessions`，确认原 `session_id` 已消失，
+   并按下方路径核对本实例的端点和记录。移除宿主中的适配器配置，停止适配器进程。
+3. 保留原环境，去掉 `--agent-session` 重启。普通 TUI 没有 Agent 标记，不监听，也不生成发现记录。
+
+```bash
+./target/debug/rocketmq-admin-tui --context east-test
+```
+
+4. 按 **Ctrl+F**，输入 `cluster.list`，按 **Enter**。核对命令为 **Cluster List**，
+   **Cluster** 留空（`DefaultCluster` 是占位提示），**More Stats** 保持 `false`。
+   按 **F5** 或 **Ctrl+R** 执行，确认预期集群可见、旧会话没有重新出现。
+
+同一系统账户下的其他进程也能看到发现记录。只检查原实例 ID，父目录可以保留。
+
+- Windows 的记录为 `%LOCALAPPDATA%\rocketmq-tui-sessions\<session_id>.json`，命名管道为
+  `\\.\pipe\rocketmq-admin-tui-<session_id>`。
+- Linux 检查 `/tmp/rocketmq-tui-<uid>/`，macOS 检查 `/private/tmp/rocketmq-tui-<uid>/`。
+  正常退出会清除该 ID 的 `.json`、`.sock` 和 `.lease`。异常退出后，再次发现或按 ID 选择时会回收
+  可核实的遗留记录。请保留其他窗口的文件。
 
 ### 快捷键
 
