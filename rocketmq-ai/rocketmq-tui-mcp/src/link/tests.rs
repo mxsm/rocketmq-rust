@@ -157,6 +157,25 @@ async fn unknown_receipt_id_closes_the_connection_instead_of_guessing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn replayed_receipt_never_settles_a_different_in_flight_call() {
+    let (owner, mut window, link) = setup().await;
+    let (first, second, ()) = tokio::join!(biased; link.call(list()), link.call(execute()), async {
+        let first = window.receive().await.unwrap();
+        let second = window.receive().await.unwrap();
+        assert_eq!(first.request, list());
+        assert_eq!(second.request, execute());
+        assert_ne!(first.call_id, second.call_id);
+        for _ in 0..2 {
+            respond(&mut window, first.call_id, Reply::Error(failure(ErrorCode::Busy))).await;
+        }
+    });
+    assert_eq!(first, Err(failure(ErrorCode::Busy)));
+    assert_eq!(second, Err(failure(ErrorCode::AdmissionUnknown)));
+    assert!(link.is_closed());
+    assert!(owner.shutdown_tasks(RECEIPT_TIMEOUT).await.is_healthy());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_silent_window_expires_outstanding_receipts_but_not_an_idle_link() {
     let (owner, mut window, link) = setup().await;
     tokio::time::advance(RECEIPT_TIMEOUT * 2).await;

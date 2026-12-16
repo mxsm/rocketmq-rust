@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::fs::{self, DirBuilder, File, Metadata, Permissions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener as StdListener;
 use std::path::{Path, PathBuf};
@@ -70,8 +70,7 @@ pub(crate) fn directory(create: bool) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-// Both the record and the listener keep their handles alive through unlink.
-// A restart or replacement at the same name must survive this instance's exit.
+// Replacements at the same name must survive both exit and later discovery.
 struct OwnedPath {
     path: PathBuf,
     dev: u64,
@@ -98,21 +97,43 @@ impl Drop for OwnedPath {
 
 pub(crate) struct Record {
     _name: OwnedPath,
+    _lease: Option<OwnedPath>,
     pub(super) file: File,
 }
 
-pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<Record> {
-    private_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    let stage = path.with_extension("pending");
-    let mut file = File::options().create_new(true).write(true).mode(0o600).open(&stage)?;
-    let meta = file.metadata()?;
-    let stage = OwnedPath::new(stage, &meta);
+fn create_private(path: &Path) -> io::Result<(OwnedPath, File)> {
+    let file = File::options().create_new(true).write(true).mode(0o600).open(path)?;
+    let name = OwnedPath::new(path.to_owned(), &file.metadata()?);
     file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok((name, file))
+}
+
+#[cfg(test)]
+pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<Record> {
+    publish_record(path, bytes, None)
+}
+
+fn publish_record(path: &Path, bytes: &[u8], socket: Option<&OwnedPath>) -> io::Result<Record> {
+    private_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let (stage, mut file) = create_private(&path.with_extension("pending"))?;
+    // Take the lock before publication. The kernel releases it even on SIGKILL.
+    file.try_lock()?;
     file.write_all(bytes)?;
+    // A discoverable record must already have its complete lease.
+    let lease = if let Some(socket) = socket {
+        let (name, lease) = create_private(&path.with_extension("lease"))?;
+        let identity = [stage.dev, stage.ino, socket.dev, socket.ino];
+        serde_json::to_writer(lease, &identity).map_err(io::Error::other)?;
+        Some(name)
+    } else {
+        None
+    };
+    let meta = file.metadata()?;
     // Publish complete bytes without overwriting a pre-existing record or link.
     fs::hard_link(&stage.path, path)?;
     Ok(Record {
         _name: OwnedPath::new(path.to_owned(), &meta),
+        _lease: lease,
         file,
     })
 }
@@ -151,7 +172,57 @@ pub(crate) struct Listener {
     socket: UnixListener,
 }
 
+// The discovery JSON must stay readable by older adapters. Keep the two
+// device/inode pairs in a separate private file, never a PID or a path.
+// Records from versions without leases are left alone, even if unlocked.
+pub(super) fn check_publisher(path: &Path, file: &File) -> io::Result<()> {
+    match file.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        Ok(()) => {}
+    }
+    let lease_path = path.with_extension("lease");
+    let meta = file.metadata()?;
+    let lease = match open_record(&lease_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // An older publisher, or a concurrent reader already retired it.
+            let current = fs::symlink_metadata(path)?;
+            return if (current.dev(), current.ino()) == (meta.dev(), meta.ino()) {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            };
+        }
+        result => result?,
+    };
+    let mut bytes = Vec::new();
+    (&lease).take(128).read_to_end(&mut bytes)?;
+    let [dev, ino, socket_dev, socket_ino]: [u64; 4] =
+        serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    if (dev, ino) != (meta.dev(), meta.ino()) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // Reuse the same identity checks as a normal shutdown. Even if the
+    // socket has been replaced, it no longer belongs to this record.
+    let _lease = OwnedPath::new(lease_path, &lease.metadata()?);
+    let socket = path.with_extension("sock");
+    if let Ok(current) = fs::symlink_metadata(&socket) {
+        if check_socket(&current).is_ok()
+            && current.mode() & 0o7777 == 0o600
+            && (current.dev(), current.ino()) == (socket_dev, socket_ino)
+        {
+            drop(OwnedPath::new(socket, &current));
+        }
+    }
+    let _record = OwnedPath::new(path.to_owned(), &meta);
+    Err(io::ErrorKind::NotFound.into())
+}
+
 impl Listener {
+    pub(super) fn publish(&self, path: &Path, bytes: &[u8]) -> io::Result<Record> {
+        publish_record(path, bytes, Some(&self._name))
+    }
+
     pub(crate) fn bind(dir: &Path, id: &SessionId) -> io::Result<Self> {
         private_directory(dir)?;
         let path = socket_path(dir, id);

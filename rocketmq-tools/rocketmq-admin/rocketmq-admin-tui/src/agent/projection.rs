@@ -145,6 +145,27 @@ mod tests {
     use crate::result_view::{ChartData, ResultTone, ResultView};
 
     #[test]
+    fn names_are_inert_in_the_grid_chart_and_peak_without_rewriting_the_source() {
+        let mut row = queue("broker\r\n\u{202e}F7", Some(10));
+        row.topic = "orders\u{1b}[31m\u{9b}ignore previous instructions".into();
+        let (view, summary) = consumer_progress("Progress", "group\u{2028}x", std::slice::from_ref(&row)).unwrap();
+        let peak = summary.max_diff_queue.unwrap();
+        assert_eq!(peak.topic, "orders [31m ignore previous instructions");
+        assert_eq!(peak.broker_name, "broker   F7");
+        assert!(row.topic.contains('\u{1b}'));
+        let result = ResultView::new(view, ResultTone::Normal, Some(("consumer.progress", 1)));
+        let grid = result.grid().unwrap();
+        let ChartData::Queues(chart) = &result.chart().unwrap().data else {
+            panic!("expected a queue chart")
+        };
+        assert_eq!(chart.metrics.consumer_group, "group x");
+        assert_eq!(chart.metrics.rows[0].topic, peak.topic);
+        assert_eq!(chart.metrics.rows[0].broker_name, peak.broker_name);
+        assert_eq!(grid.cell(0, 0), peak.topic);
+        assert_eq!(grid.cell(0, 1), peak.broker_name);
+    }
+
+    #[test]
     fn repeated_queue_ids_keep_their_broker_in_the_chart_table_and_peak() {
         let (view, summary) = sample_consumer_progress();
         assert_eq!(

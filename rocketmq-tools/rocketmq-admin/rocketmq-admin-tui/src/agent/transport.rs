@@ -148,21 +148,23 @@ async fn listen(listener: Arc<Listener>, scope: ChildServiceContext, session: Se
 
 async fn serve(incoming: Incoming, session: Session, ingress: Ingress) -> io::Result<()> {
     let stream = incoming.handshake().await?;
+    // Locals drop in reverse order, including on cancellation. Revoke the
+    // peer before dropping reply receivers can wake a pending UI approval.
+    let mut requests = Requests::new(ingress);
     let peer = session.peer();
     tokio::select! {
         biased;
         _ = peer.closed() => Ok(()),
-        result = exchange(stream, &peer, ingress) => result,
+        result = exchange(stream, &peer, &mut requests) => result,
     }
 }
 
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream: Server<S>,
     peer: &Peer,
-    ingress: Ingress,
+    requests: &mut Requests,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.split();
-    let mut requests = Requests::new(ingress);
     loop {
         // Deliver out-of-order receipts without cancelling a partial read.
         // Continue polling for disconnect even if the UI has not replied.
@@ -180,7 +182,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             // A second in-flight call using the same ID makes replies ambiguous.
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let reply = match dispatch(peer, &mut requests, call, Instant::now()) {
+        let reply = match dispatch(peer, requests, call, Instant::now()) {
             Ok(None) => continue,
             Ok(Some(reply)) => reply,
             Err(error) => Reply::Error(error),

@@ -24,6 +24,95 @@ fn scratch_directory() -> PathBuf {
     dir
 }
 
+#[tokio::test]
+async fn abandoned_lease_retires_only_the_published_record_and_socket() -> io::Result<()> {
+    for replace_socket in [false, true] {
+        let dir = scratch_directory();
+        let id = SessionId::from_bytes([7; 16]);
+        let socket = socket_path(&dir, &id);
+        let path = socket.with_extension("json");
+        let lease = path.with_extension("lease");
+        let listener = Listener::bind(&dir, &id)?;
+        let record = listener.publish(&path, b"window")?;
+        assert_eq!(fs::symlink_metadata(&lease)?.mode() & 0o7777, 0o600);
+        check_publisher(&path, &open_record(&path)?)?;
+        let replacement = if replace_socket {
+            fs::remove_file(&socket)?;
+            Some(Listener::bind(&dir, &id)?)
+        } else {
+            None
+        };
+        // Model the kernel releasing the publisher's lock without running
+        // any destructors. The original files are still on disk.
+        let concurrent = open_record(&path)?;
+        record.file.unlock()?;
+        assert_eq!(
+            check_publisher(&path, &open_record(&path)?).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!path.try_exists()? && !lease.try_exists()?);
+        assert_eq!(
+            check_publisher(&path, &concurrent).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(socket.try_exists()?, replace_socket);
+        drop((record, listener, replacement));
+        fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn discovery_never_unlinks_a_regular_file_at_the_socket_path() -> io::Result<()> {
+    let dir = scratch_directory();
+    let id = SessionId::from_bytes([9; 16]);
+    let socket = socket_path(&dir, &id);
+    let path = socket.with_extension("json");
+    let listener = Listener::bind(&dir, &id)?;
+    let record = listener.publish(&path, b"window")?;
+    fs::remove_file(&socket)?;
+    fs::write(&socket, b"keep")?;
+    // Model device/inode reuse after an unclean shutdown.
+    let meta = fs::symlink_metadata(&socket)?;
+    fs::set_permissions(&socket, Permissions::from_mode(0o600))?;
+    let identity = [record._name.dev, record._name.ino, meta.dev(), meta.ino()];
+    fs::write(path.with_extension("lease"), serde_json::to_vec(&identity)?)?;
+    record.file.unlock()?;
+    assert_eq!(
+        check_publisher(&path, &open_record(&path)?).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(fs::read(&socket)?, b"keep");
+    drop((record, listener));
+    fs::remove_file(socket)?;
+    fs::remove_dir(dir)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unlocked_legacy_or_replaced_record_is_never_deleted() -> io::Result<()> {
+    let dir = scratch_directory();
+    let id = SessionId::from_bytes([8; 16]);
+    let socket = socket_path(&dir, &id);
+    let path = socket.with_extension("json");
+    let listener = Listener::bind(&dir, &id)?;
+    let original = publish(&path, b"legacy")?;
+    original.file.unlock()?;
+    check_publisher(&path, &open_record(&path)?)?;
+    assert_eq!(fs::read(&path)?, b"legacy");
+    drop(original);
+    let record = listener.publish(&path, b"window")?;
+    fs::remove_file(&path)?;
+    let replacement = publish(&path, b"replacement")?;
+    replacement.file.unlock()?;
+    assert!(check_publisher(&path, &open_record(&path)?).is_err());
+    assert_eq!(fs::read(&path)?, b"replacement");
+    assert!(socket.try_exists()?);
+    drop((record, listener, replacement));
+    fs::remove_dir(dir)?;
+    Ok(())
+}
+
 #[test]
 fn private_directory_rejects_links_loose_modes_and_other_users() {
     let dir = scratch_directory();

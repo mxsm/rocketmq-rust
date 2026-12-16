@@ -47,8 +47,8 @@ fn encode_record(info: &SessionInfo) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn publish(dir: &Path, info: &SessionInfo) -> io::Result<platform::Record> {
-    platform::publish(&record_path(dir, &info.session_id), &encode_record(info)?)
+pub(super) fn publish(dir: &Path, info: &SessionInfo, endpoint: &platform::Listener) -> io::Result<platform::Record> {
+    endpoint.publish(&record_path(dir, &info.session_id), &encode_record(info)?)
 }
 
 pub(super) fn update(record: &mut platform::Record, info: &SessionInfo) -> io::Result<()> {
@@ -59,10 +59,12 @@ pub(super) fn update(record: &mut platform::Record, info: &SessionInfo) -> io::R
 }
 
 fn read_record(dir: &Path, id: &SessionId) -> io::Result<SessionInfo> {
+    let path = record_path(dir, id);
+    let file = platform::open_record(&path)?;
+    #[cfg(unix)]
+    platform::check_publisher(&path, &file)?;
     let mut bytes = Vec::with_capacity(MAX_RECORD_BYTES as usize + 1);
-    platform::open_record(&record_path(dir, id))?
-        .take(MAX_RECORD_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_RECORD_BYTES as usize {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -75,6 +77,8 @@ fn read_record(dir: &Path, id: &SessionId) -> io::Result<SessionInfo> {
 
 /// List valid records without connecting to a window. A record may disappear
 /// between listing and selection. One unreadable record cannot hide the rest.
+/// On Unix, discovery also retires abandoned publications whose record and
+/// socket identities can be verified after an unclean shutdown.
 ///
 /// # Errors
 /// Fails if the private directory exists but cannot be safely enumerated.

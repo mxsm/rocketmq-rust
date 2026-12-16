@@ -52,17 +52,22 @@ pub(crate) struct BrokerMetric {
 impl TableViewModel {
     pub(super) fn cluster_base(title: String, data: &[ClusterBaseInfoRow]) -> Self {
         // Operator results have no separate read status. Keep all their source cells.
-        Self::cluster_rows(title, data.iter().map(|row| (row, ClusterStatsRead::Available)))
+        Self::cluster_rows(
+            title,
+            data.iter().map(|row| (row, ClusterStatsRead::Available)),
+            str::to_owned,
+        )
     }
 
     #[cfg(feature = "agent-control")]
     pub(crate) fn cluster_snapshot(title: String, snapshot: &ClusterListSnapshot) -> Self {
-        Self::cluster_rows(title, snapshot.base_rows())
+        Self::cluster_rows(title, snapshot.base_rows(), rocketmq_tui_protocol::display_name)
     }
 
     fn cluster_rows<'a>(
         title: String,
         data: impl ExactSizeIterator<Item = (&'a ClusterBaseInfoRow, ClusterStatsRead)>,
+        display: fn(&str) -> String,
     ) -> Self {
         let headers = [
             "Cluster",
@@ -88,19 +93,19 @@ impl TableViewModel {
                 ClusterStatsRead::Missing => ("—", "—", "—", "—".to_owned()),
             };
             rows.push(vec![
-                row.cluster_name.clone(),
-                row.broker_name.clone(),
+                display(&row.cluster_name),
+                display(&row.broker_name),
                 row.broker_id.to_string(),
                 row.broker_addr.to_string(),
-                version.to_owned(),
-                input.to_owned(),
-                output.to_owned(),
+                display(version),
+                display(input),
+                display(output),
                 active,
             ]);
             metrics.push(BrokerMetric {
                 row_index,
-                cluster: row.cluster_name.clone(),
-                broker: row.broker_name.clone(),
+                cluster: display(&row.cluster_name),
+                broker: display(&row.broker_name),
                 broker_id: row.broker_id,
                 input: Rate::parse(input),
                 output: Rate::parse(output),

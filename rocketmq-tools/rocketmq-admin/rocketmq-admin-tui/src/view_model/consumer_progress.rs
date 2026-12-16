@@ -44,16 +44,18 @@ pub(crate) struct QueueMetric {
 impl QueueMetrics {
     #[cfg(feature = "agent-control")]
     pub(crate) fn scoped(consumer_group: &str, rows: &[ScopedConsumerProgressRow]) -> Self {
+        use rocketmq_tui_protocol::display_name;
+
         Self {
-            consumer_group: consumer_group.to_owned(),
+            consumer_group: display_name(consumer_group),
             show_client_ip: false,
             rows: rows
                 .iter()
                 .enumerate()
                 .map(|(row_index, row)| QueueMetric {
                     row_index,
-                    topic: row.topic.to_string(),
-                    broker_name: row.broker_name.to_string(),
+                    topic: display_name(&row.topic),
+                    broker_name: display_name(&row.broker_name),
                     queue_id: row.queue_id,
                     broker_offset: row.broker_offset,
                     consumer_offset: row.consumer_offset,

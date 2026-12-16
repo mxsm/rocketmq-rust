@@ -22,6 +22,81 @@ use crate::admin_facade::test_client_runtime;
 use crate::agent::session::Panel;
 
 #[tokio::test]
+async fn a_hundred_real_disconnects_return_the_transport_to_its_idle_task_count() {
+    use rocketmq_runtime::RuntimeComponent;
+    use rocketmq_tui_protocol::Connection;
+
+    let runtime = test_client_runtime();
+    let parent = runtime.service_context();
+    let counts = || {
+        let view = parent.diagnostics_view_v1(RuntimeComponent::Other);
+        (view.task_group_count, view.task_count)
+    };
+    let before = counts();
+    let alias = format!("cycle-{}", std::process::id());
+    with_session(Some(&alias), Some("local"), parent, |window| async {
+        let Window { session, mut inbox } = window.unwrap();
+        let mut panel = Panel::new(session, "local");
+        let id = discover()?
+            .into_iter()
+            .find(|info| info.alias == alias)
+            .unwrap()
+            .session_id;
+        let target = Target::select(&id)?;
+        let idle = counts();
+        // The listener and discovery publisher live until the window closes.
+        assert_eq!(idle, (before.0 + 1, before.1 + 2));
+        for cycle in 0..100 {
+            let mut client = target.connect().await?;
+            client.send(&execute_call(&id, 1)).await?;
+            let response = tokio::select! {
+                _ = inbox.recv() => panic!("unpaired call reached the UI"),
+                response = client.receive() => response?,
+            };
+            assert_eq!(response.reply, Reply::Error(refusal(ErrorCode::NotPaired)));
+            client
+                .send(&Call {
+                    call_id: 2,
+                    request: Request::TuiConnect(Connect {
+                        session_id: id.clone(),
+                        wait_ms: Default::default(),
+                    }),
+                })
+                .await?;
+            assert!(matches!(
+                client.receive().await?.reply,
+                Reply::TuiConnect(Connection::Pairing { .. })
+            ));
+            panel.refresh(Some("local"), "local");
+            panel.open = true;
+            panel.approve();
+            panel.refresh(Some("local"), "local");
+            assert!(matches!(panel.status, crate::agent::session::Status::Paired));
+            assert_eq!(counts(), (idle.0, idle.1 + 1));
+            if cycle % 2 == 0 {
+                panel.revoke();
+                assert!(client.receive().await.is_err());
+            }
+            drop(client);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while counts() != idle {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("peer task must retire before the next connection");
+            panel.refresh(Some("local"), "local");
+            assert!(matches!(panel.status, crate::agent::session::Status::Listening));
+        }
+        Ok::<_, io::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(counts(), before);
+    assert!(runtime.shutdown().await.is_healthy());
+}
+
+#[tokio::test]
 async fn a_verified_handshake_cannot_execute_and_ui_failure_drains_all_peers() {
     let runtime = test_client_runtime();
     let alias = format!("test-transport-{}", std::process::id());
@@ -195,7 +270,7 @@ async fn saturated_inbox_still_delivers_cancellation_and_releases_grants_on_disc
     let (peer, id) = paired();
     let (server, mut client) = in_memory(&id).await?;
     let (tx, mut inbox) = inbox::channel();
-    let serve = async move { exchange(server, &peer, tx).await };
+    let serve = async move { exchange(server, &peer, &mut Requests::new(tx)).await };
     let exercise = async move {
         for call_id in 0..INBOX_CAPACITY as u64 {
             client.send(&execute_call(&id, call_id)).await?;
@@ -268,7 +343,7 @@ async fn duplicate_in_flight_call_ids_cannot_create_ambiguous_receipts() -> io::
     let call = execute_call(&id, 17);
     client.send(&call).await?;
     client.send(&call).await?;
-    let result = tokio::time::timeout(Duration::from_secs(3), exchange(server, &peer, tx)).await?;
+    let result = tokio::time::timeout(Duration::from_secs(3), exchange(server, &peer, &mut Requests::new(tx))).await?;
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
     assert_eq!(inbox.recv().await.unwrap().request, call.request);
     assert!(inbox.recv().await.is_none());
