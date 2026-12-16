@@ -208,7 +208,7 @@ brokers acknowledge the update. Its result cannot erase broker acknowledgements.
 `agent-control` is off by default. You need a trusted local MCP host and an existing
 cluster that you can query. For a first test, choose a distinct alias and a test cluster.
 
-**Use a read-only account.** Pairing and approval help prevent mistakes. They cannot
+**Use a read-only account for queries.** Pairing and approval help prevent mistakes. They cannot
 isolate a host with shell access under your account. It can read files available to you
 or invoke `rocketmq-admin-cli` directly with `--yes`. Enforce permissions at the cluster.
 Keep write credentials in a separate terminal for manual work. Never put them in the
@@ -282,11 +282,44 @@ Only one connection can hold a request or approval per window. Disconnecting, ch
 context, 30 minutes of inactivity or four hours since approval ends access. A new
 connection needs fresh approval.
 
+#### Review a topic proposal
+
+For a change, start a separate window with the minimum required write permissions.
+Keep those credentials in that terminal. Use Control MCP if server-side audit is required.
+During pairing, press **P** in the **F6** panel, check **Queries + topic proposals**
+and the short code, then press **F7**. This grants `propose_change` for this connection.
+An existing query-only connection must pair again.
+
+1. Ask the host to [suggest a topic change](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#propose-a-topic-change).
+   Only `topic.update` is supported. Up to three drafts can wait for ten minutes each.
+   The status bar shows the count without moving focus. **F12** opens the review,
+   **F6** cycles drafts and **F9** rejects the displayed one. Closing the panel or
+   switching drafts discards local edits and the preflight.
+2. Check the window, context and agent-supplied reason. Treat the reason as plain text.
+   Use **Tab** or **Shift+Tab** to select a field, **Enter** to edit and save, and
+   **Ctrl+U** to clear. Use the configured cluster or a logical broker name.
+   Passwords, paths, `unit` and `has_unit_sub` are excluded from proposals.
+3. Press **F5** for a read-only preflight. Use **PgUp** and **PgDn** to review all
+   parameters and every broker's current and proposed values. These keys also scroll
+   manual confirmations. Editing invalidates the review. Existing topics preserve each
+   broker's omitted values. The broker can record the implicit default message type
+   explicitly as `NORMAL`. New topics show creation defaults. Review brokers separately
+   when a topic exists on only some of them.
+4. Press **F7**, type the exact topic name and press **Enter**. Until this step, no
+   change is sent. The window checks scope and versions again, skips conflicts and
+   shows refreshed differences when available. The agent can withdraw a draft but
+   cannot start or cancel an operator's write. **F8** revokes its access.
+
+Use the same execution ID to check the approved parameters, edits, broker outcomes
+and any separate NameServer order result. An interrupted write can return `unknown`
+even when it succeeded. Query the affected brokers before taking further action.
+There is no automatic retry or rollback.
+
 #### Read the results
 
 The paired adapter can also run all five [diagnostics](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#run-diagnostics)
 without another approval. The window displays the evidence table. Only the bounded
-summary leaves it. Upgrade both binaries together for local IPC v2.
+summary leaves it. Upgrade both binaries together for local IPC v3.
 
 In base mode, `cluster.list` uses one verified topology for the broker map, table
 and counts. Instances with missing statistics still appear, with dashes for unavailable

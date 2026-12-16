@@ -41,7 +41,7 @@ struct State {
 pub struct TopicUpdateTracker(Arc<Mutex<State>>);
 
 #[derive(Clone, Copy)]
-pub(super) enum Destination {
+pub(crate) enum Destination {
     Broker(usize),
     Order,
 }
@@ -78,7 +78,7 @@ impl TopicUpdateTracker {
         }
     }
 
-    pub(super) fn install(&self, report: TopicUpdateReport) -> Result<()> {
+    pub(crate) fn install(&self, report: TopicUpdateReport) -> Result<()> {
         let mut state = self.state();
         if state.report.is_some() {
             return Err(admin_validation_failed(
@@ -90,7 +90,7 @@ impl TopicUpdateTracker {
         Ok(())
     }
 
-    pub(super) fn start(&self, target: Destination) -> bool {
+    pub(crate) fn start(&self, target: Destination) -> bool {
         let mut state = self.state();
         if state.cancelled {
             return false;
@@ -100,7 +100,7 @@ impl TopicUpdateTracker {
         true
     }
 
-    pub(super) fn hook(&self, credentials: Option<&AdminCredentials>) -> Arc<dyn RPCHook> {
+    pub(crate) fn hook(&self, credentials: Option<&AdminCredentials>) -> Arc<dyn RPCHook> {
         Arc::new(WriteObserver {
             tracker: self.clone(),
             signer: credentials.map(rpc_hook_from_credentials),
@@ -113,8 +113,11 @@ impl TopicUpdateTracker {
             return false;
         }
         let destination = match (state.active, code) {
-            (Some(key @ Destination::Broker(_)), RequestCode::UpdateAndCreateTopic) if state.attempts == 0 => key,
-            (Some(Destination::Order), RequestCode::PutKvConfig) => Destination::Order,
+            (
+                Some(key @ Destination::Broker(_)),
+                RequestCode::UpdateAndCreateTopic | RequestCode::UpdateTopicConfigStateCas,
+            ) if state.attempts == 0 => key,
+            (Some(Destination::Order), RequestCode::PutKvConfig | RequestCode::DeleteKvConfig) => Destination::Order,
             _ => return false,
         };
         let Some(step) = state.step(destination) else {
@@ -138,7 +141,7 @@ impl TopicUpdateTracker {
         }
     }
 
-    pub(super) fn record(&self, target: Destination, result: TopicUpdateStep) {
+    pub(crate) fn record(&self, target: Destination, result: TopicUpdateStep) {
         let mut state = self.state();
         state.active = None;
         if !state.cancelled {
@@ -148,7 +151,7 @@ impl TopicUpdateTracker {
         }
     }
 
-    pub(super) fn finish(&self) -> Result<TopicUpdateReport> {
+    pub(crate) fn finish(&self) -> Result<TopicUpdateReport> {
         self.state()
             .report
             .clone()
@@ -184,7 +187,13 @@ impl RPCHook for WriteObserver {
             signer.do_before_request(remote, request)?;
         }
         let code = RequestCode::from(request.code());
-        if matches!(code, RequestCode::UpdateAndCreateTopic | RequestCode::PutKvConfig) && !self.tracker.dispatch(code)
+        if matches!(
+            code,
+            RequestCode::UpdateAndCreateTopic
+                | RequestCode::UpdateTopicConfigStateCas
+                | RequestCode::PutKvConfig
+                | RequestCode::DeleteKvConfig
+        ) && !self.tracker.dispatch(code)
         {
             return Err(Arc::new(admin_validation_failed(
                 "execution",

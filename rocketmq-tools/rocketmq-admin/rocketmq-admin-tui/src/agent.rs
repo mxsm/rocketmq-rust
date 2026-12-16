@@ -26,7 +26,11 @@ use rocketmq_tui_protocol::{
 pub(crate) mod admission;
 mod policy;
 #[cfg(feature = "agent-control")]
+pub(crate) use policy::can_propose;
+#[cfg(feature = "agent-control")]
 pub(crate) mod projection;
+#[cfg(feature = "agent-control")]
+pub(crate) mod proposal_panel;
 #[cfg(feature = "agent-control")]
 pub(crate) mod session;
 #[cfg(feature = "agent-control")]
@@ -48,6 +52,20 @@ pub(crate) const EXPOSED_QUERIES: &[&str] = &[
 ];
 #[cfg(not(feature = "agent-control"))]
 pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
+
+#[cfg(feature = "agent-control")]
+fn exposed_proposal(command: &CommandSpec, requested: Option<&CommandId>) -> Option<CommandInfo> {
+    if !policy::can_propose(command) || requested.is_some_and(|id| id.as_str() != command.id) {
+        return None;
+    }
+    Some(CommandInfo {
+        command: CommandId::try_from(command.id.to_owned()).ok()?,
+        purpose: "Suggest a topic change for local review. Only the operator can run it.".into(),
+        tool: Tool::TuiProposeChange,
+        needs_approval: true,
+        params_schema: requested.map(|_| rocketmq_tui_protocol::TopicProposalParams::schema()),
+    })
+}
 
 /// Shared by command discovery and admission. An approval-required result
 /// still needs a fresh decision from the user for each execution.

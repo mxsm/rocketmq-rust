@@ -48,7 +48,7 @@ impl TopicConfigFieldsPatch {
     }
 
     #[cfg(any(feature = "mutation-client-adapter", test))]
-    fn apply(self, current: &TopicReplacement) -> TopicReplacement {
+    pub(crate) fn apply(self, current: &TopicReplacement) -> TopicReplacement {
         TopicReplacement {
             read_queue_nums: self.read_queue_nums.unwrap_or(current.read_queue_nums),
             write_queue_nums: self.write_queue_nums.unwrap_or(current.write_queue_nums),
@@ -260,28 +260,7 @@ pub(crate) async fn execute_fields_patch(
     let mut targets = Vec::new();
     let mut replacements = Vec::new();
     for target in request.targets() {
-        let mut outcome = TopicConfigFieldsTargetReport {
-            target: target.clone(),
-            applied: false,
-            failure: None,
-            retryable: false,
-            outcome_unknown: false,
-            latest: None,
-        };
-        let replacement = match patch_operations.state(request.topic(), target).await {
-            Ok(state) if state.version == Some(target.expected_version) && state.configuration.is_some() => {
-                state.configuration.as_ref().map(|config| request.patch().apply(config))
-            }
-            Ok(state) => {
-                outcome.failure = Some(MutationFailureCode::Conflict);
-                outcome.latest = Some(state);
-                None
-            }
-            Err(_) => {
-                outcome.failure = Some(MutationFailureCode::Unavailable);
-                None
-            }
-        };
+        let (outcome, replacement) = read_field_edit(patch_operations, request, target, None).await;
         targets.push(outcome);
         replacements.push(replacement);
     }
@@ -295,46 +274,9 @@ pub(crate) async fn execute_fields_patch(
     };
     for (outcome, replacement) in targets.iter_mut().zip(&replacements) {
         let Some(replacement) = replacement else { continue };
-        match patch_operations
-            .replace(request.topic(), &outcome.target, replacement)
-            .await
-        {
-            Ok(result) => {
-                outcome.applied = result.applied;
-                outcome.outcome_unknown = result.persistence == MutationPersistenceState::Unconfirmed;
-                // Dirty persistence rejects writes at the same version. Only
-                // a changed state without a persistence failure can be rebased.
-                outcome.failure = if matches!(
-                    result.persistence,
-                    MutationPersistenceState::Failed | MutationPersistenceState::Unconfirmed
-                ) {
-                    Some(MutationFailureCode::PersistenceFailed)
-                } else if !result.applied {
-                    Some(
-                        if result.persistence == MutationPersistenceState::NotRequired
-                            && result.version != Some(outcome.target.expected_version)
-                        {
-                            MutationFailureCode::Conflict
-                        } else {
-                            MutationFailureCode::Unavailable
-                        },
-                    )
-                } else {
-                    None
-                };
-                if outcome.failure == Some(MutationFailureCode::Conflict) {
-                    outcome.latest = patch_operations.state(request.topic(), &outcome.target).await.ok();
-                } else if result.applied {
-                    outcome.latest = Some(TopicConfigFieldsState {
-                        version: result.version,
-                        configuration: Some(replacement.clone()),
-                    });
-                }
-            }
-            Err(error) => {
-                outcome.failure = Some(MutationFailureCode::Unavailable);
-                outcome.outcome_unknown = write_outcome_unknown(error.condition());
-            }
+        if let Err(error) = write_field_edit(patch_operations, request.topic(), outcome, replacement).await {
+            outcome.failure = Some(MutationFailureCode::Unavailable);
+            outcome.outcome_unknown = write_outcome_unknown(error.condition());
         }
     }
     let order_reconciled = if let Some(original_order) = original_order {
@@ -378,8 +320,87 @@ pub(crate) async fn execute_fields_patch(
     })
 }
 
+// The scoped review and the dashboard share version validation and
+// persistence classification. Each owns its own NameServer order policy.
 #[cfg(any(feature = "mutation-client-adapter", test))]
-fn parse_order(value: Option<String>) -> AdminResult<BTreeMap<String, u32>> {
+pub(crate) async fn read_field_edit(
+    patch_operations: &mut impl TopicConfigFieldsPatchOperations,
+    request: &TopicConfigFieldsPatchRequest,
+    target: &TopicConfigFieldsTarget,
+    reviewed: Option<&TopicReplacement>,
+) -> (TopicConfigFieldsTargetReport, Option<TopicReplacement>) {
+    let mut outcome = TopicConfigFieldsTargetReport {
+        target: target.clone(),
+        applied: false,
+        failure: None,
+        retryable: false,
+        outcome_unknown: false,
+        latest: None,
+    };
+    let replacement = match patch_operations.state(request.topic(), target).await {
+        Ok(state)
+            if state.version == Some(target.expected_version)
+                && state.configuration.is_some()
+                && reviewed.is_none_or(|config| state.configuration.as_ref() == Some(config)) =>
+        {
+            state.configuration.as_ref().map(|config| request.patch().apply(config))
+        }
+        Ok(state) => {
+            outcome.failure = Some(MutationFailureCode::Conflict);
+            outcome.latest = Some(state);
+            None
+        }
+        Err(_) => {
+            outcome.failure = Some(MutationFailureCode::Unavailable);
+            None
+        }
+    };
+    (outcome, replacement)
+}
+
+#[cfg(any(feature = "mutation-client-adapter", test))]
+pub(crate) async fn write_field_edit(
+    patch_operations: &mut impl TopicConfigFieldsPatchOperations,
+    topic: &str,
+    outcome: &mut TopicConfigFieldsTargetReport,
+    replacement: &TopicReplacement,
+) -> AdminResult<()> {
+    let result = patch_operations.replace(topic, &outcome.target, replacement).await?;
+    outcome.applied = result.applied;
+    outcome.outcome_unknown = result.persistence == MutationPersistenceState::Unconfirmed;
+    // Dirty persistence rejects writes at the same version. Only
+    // a changed state without a persistence failure can be rebased.
+    outcome.failure = if matches!(
+        result.persistence,
+        MutationPersistenceState::Failed | MutationPersistenceState::Unconfirmed
+    ) {
+        Some(MutationFailureCode::PersistenceFailed)
+    } else if !result.applied {
+        Some(
+            if result.persistence == MutationPersistenceState::NotRequired
+                && result.version != Some(outcome.target.expected_version)
+            {
+                MutationFailureCode::Conflict
+            } else {
+                MutationFailureCode::Unavailable
+            },
+        )
+    } else {
+        None
+    };
+    if outcome.failure == Some(MutationFailureCode::Conflict) {
+        outcome.latest = patch_operations.state(topic, &outcome.target).await.ok();
+    } else if result.applied {
+        outcome.latest = Some(TopicConfigFieldsState {
+            version: result.version,
+            configuration: Some(replacement.clone()),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "mutation-client-adapter", test))]
+pub(crate) fn parse_order(value: Option<String>) -> AdminResult<BTreeMap<String, u32>> {
     let mut entries = BTreeMap::new();
     let Some(value) = value else { return Ok(entries) };
     for entry in value.split(';') {

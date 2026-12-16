@@ -33,7 +33,7 @@ fn window() -> (Session, SessionId) {
 fn pair(session: &Session, id: &SessionId, now: Instant) -> Peer {
     let peer = session.peer();
     assert!(matches!(peer.connect(id, now), Ok(Connection::Pairing { .. })));
-    session.approve(&peer.owner, now);
+    session.approve(&peer.owner, now, Permission::QueryOnly);
     peer
 }
 
@@ -57,7 +57,7 @@ fn only_the_approved_connection_to_this_instance_can_reach_protected_work() {
     assert_eq!(attempt(&first, &id, now), Err(ErrorCode::NotPaired));
     assert_eq!(other.connect(&id, now), Err(ErrorCode::Busy));
 
-    session.approve(&first.owner, now);
+    session.approve(&first.owner, now, Permission::QueryOnly);
     assert_eq!(other.connect(&id, now), Err(ErrorCode::Busy));
     assert_eq!(attempt(&other, &id, now), Err(ErrorCode::NotPaired));
     assert_eq!(attempt(&first, &stale, now), Err(ErrorCode::SessionGone));
@@ -88,7 +88,7 @@ fn repeated_pairing_keeps_the_code_and_cannot_extend_the_review_deadline() {
         if short_code.len() == 6 && short_code.bytes().all(|b| b.is_ascii_digit())));
     assert_eq!(peer.connect(&id, deadline - TICK).unwrap(), request);
 
-    session.approve(&peer.owner, deadline);
+    session.approve(&peer.owner, deadline, Permission::QueryOnly);
     assert_eq!(peer.authorize(&id, deadline), Err(ErrorCode::DeadlineExceeded));
     assert!(*session.availability().borrow());
     pair(&session, &id, deadline).authorize(&id, deadline).unwrap();
@@ -104,9 +104,9 @@ fn an_old_decision_or_late_disconnect_cannot_affect_a_replacement() {
     session.revoke(&first.owner);
     let next = session.peer();
     next.connect(&id, now).unwrap();
-    session.approve(&first.owner, now);
+    session.approve(&first.owner, now, Permission::QueryOnly);
     assert_eq!(next.authorize(&id, now), Err(ErrorCode::NotPaired));
-    session.approve(&next.owner, now);
+    session.approve(&next.owner, now, Permission::QueryOnly);
     session.revoke(&first.owner);
     drop(first);
     assert!(!*available.borrow());
@@ -150,7 +150,7 @@ fn owner_activity_renews_idle_time_only_until_the_absolute_limit_from_approval()
     let peer = session.peer();
     peer.connect(&id, start).unwrap();
     let approved = start + PAIRING_TIMEOUT - TICK;
-    session.approve(&peer.owner, approved);
+    session.approve(&peer.owner, approved, Permission::QueryOnly);
     let deadline = approved + AUTH_LIFETIME;
     let mut now = approved + AUTH_IDLE_TIMEOUT / 2;
     while now < deadline {

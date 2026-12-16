@@ -28,6 +28,7 @@ use tokio::net::TcpListener;
 mod failures;
 mod live_table;
 mod monitoring;
+mod proposals;
 mod rendering;
 mod views;
 
@@ -38,6 +39,14 @@ impl RocketmqTuiApp {
 }
 
 async fn paired(facade: TuiAdminFacade, test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId)) {
+    paired_with(facade, rocketmq_tui_protocol::Permission::QueryOnly, test).await;
+}
+
+async fn paired_with(
+    facade: TuiAdminFacade,
+    permission: rocketmq_tui_protocol::Permission,
+    test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId),
+) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let alias = format!(
         "admission-{}-{}",
@@ -66,7 +75,15 @@ async fn paired(facade: TuiAdminFacade, test: impl AsyncFnOnce(RocketmqTuiApp, C
         app.refresh_agent();
         let panel = app.state.agent.as_mut().unwrap();
         panel.open = true;
-        panel.approve();
+        if permission == rocketmq_tui_protocol::Permission::ProposeChange {
+            assert!(rendering::paint(&mut app, 120, 30).contains("Query only"));
+            app.handle_key_event(KeyCode::Char('p').into());
+            app.handle_key_event(KeyCode::F(7).into());
+            assert!(rendering::paint(&mut app, 120, 30).contains("Queries + topic proposals"));
+            app.handle_key_event(KeyCode::F(7).into());
+        } else {
+            panel.approve();
+        }
         app.refresh_agent();
         test(app, client, id).await;
         Ok::<_, std::io::Error>(())
@@ -115,7 +132,7 @@ fn cancel(id: &SessionId, execution: &Execution) -> Request {
 
 fn outcome(reply: Reply) -> Execution {
     match reply {
-        Reply::TuiExecute(e) | Reply::TuiGetResult(e) | Reply::TuiCancel(e) => e,
+        Reply::TuiExecute(e) | Reply::TuiGetResult(e) | Reply::TuiCancel(e) | Reply::TuiProposeChange(e) => e,
         _ => panic!("expected a receipt"),
     }
 }

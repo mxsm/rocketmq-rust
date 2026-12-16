@@ -24,6 +24,11 @@ mod operation;
 mod supervised;
 #[path = "mutation/topic_fields.rs"]
 mod topic_fields;
+#[cfg(feature = "client-adapter")]
+#[path = "mutation/topic_review.rs"]
+mod topic_review;
+#[cfg(feature = "client-adapter")]
+pub use topic_review::{ReviewedOrderEntry, ReviewedTopic, ReviewedTopicTarget, TopicReviewError};
 
 use std::collections::HashMap;
 use std::collections::HashSet;

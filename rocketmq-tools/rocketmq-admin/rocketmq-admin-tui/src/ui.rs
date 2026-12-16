@@ -124,6 +124,8 @@ pub(crate) struct ViewCache {
     pub(crate) agent_review_drawn: bool,
     #[cfg(feature = "agent-control")]
     pub(crate) drawn_approval: Option<u64>,
+    #[cfg(feature = "agent-control")]
+    pub(crate) drawn_proposal: Option<crate::agent::proposal_panel::DrawnProposal>,
     /// Pending until the terminal confirms the entire frame was written.
     #[cfg(feature = "agent-control")]
     pub(crate) drawn_query: Option<crate::agent::admission::Drawn>,
@@ -169,6 +171,7 @@ impl ViewCache {
         {
             self.agent_review_drawn = false;
             self.drawn_approval = None;
+            self.drawn_proposal = None;
             self.drawn_query = None;
             self.visible_query = None;
         }

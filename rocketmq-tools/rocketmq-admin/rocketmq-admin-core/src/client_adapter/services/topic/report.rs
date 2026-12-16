@@ -36,20 +36,20 @@ use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use crate::core::security::AdminCredentials;
 use crate::core::topic::write_outcome_unknown;
 use crate::IntoCanonicalError;
-use tracker::Destination;
+pub(crate) use tracker::Destination;
 pub use tracker::TopicUpdateTracker;
 
-const NOT_SENT: TopicUpdateStep = failed("Not sent");
-const ACKNOWLEDGED: TopicUpdateStep = TopicUpdateStep {
+pub(crate) const NOT_SENT: TopicUpdateStep = failed("Not sent");
+pub(crate) const ACKNOWLEDGED: TopicUpdateStep = TopicUpdateStep {
     outcome: TopicUpdateOutcome::Applied,
     detail: "Write acknowledged",
 };
-const UNCONFIRMED: TopicUpdateStep = TopicUpdateStep {
+pub(crate) const UNCONFIRMED: TopicUpdateStep = TopicUpdateStep {
     outcome: TopicUpdateOutcome::Unknown,
     detail: "Write unconfirmed",
 };
 
-const fn failed(detail: &'static str) -> TopicUpdateStep {
+pub(crate) const fn failed(detail: &'static str) -> TopicUpdateStep {
     TopicUpdateStep {
         outcome: TopicUpdateOutcome::Failed,
         detail,
@@ -253,7 +253,7 @@ async fn update(
     tracker.finish()
 }
 
-fn classify(error: &ClientError) -> TopicUpdateStep {
+pub(crate) fn classify(error: &ClientError) -> TopicUpdateStep {
     // MQClientException also wraps generic server failures as invalid
     // arguments. Check the typed wire code before the canonical condition.
     match mutation_response_code(error) {

@@ -492,6 +492,7 @@ impl RocketmqTuiApp {
                 expected,
             } => {
                 self.take_over();
+                self.state.overlay_scroll = 0;
                 self.state.confirm_input.clear();
                 self.state.last_error = None;
                 self.state.execution = CommandExecutionState::Confirming {
@@ -821,6 +822,10 @@ impl RocketmqTuiApp {
 
     async fn shutdown_commands(&mut self) {
         self.abort_running_task();
+        #[cfg(feature = "agent-control")]
+        if let Some(worker) = self.agent.change.take() {
+            worker.shutdown().await;
+        }
         while let Some(completion) = self.command_tasks.join_next().await {
             self.complete_command_task(completion);
         }
@@ -864,6 +869,10 @@ impl RocketmqTuiApp {
     }
 
     fn abort_running_task_if_matches(&mut self, execution_id: u64) -> Option<TopicUpdateReport> {
+        #[cfg(feature = "agent-control")]
+        if let Some(report) = self.stop_change(execution_id) {
+            return report;
+        }
         if self
             .running_task
             .as_ref()

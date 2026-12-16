@@ -35,7 +35,7 @@ impl TopicConfigFieldsMutationAdmin for MutationAdminSession {
 }
 
 /// SDK implementation of [`TopicConfigFieldsPatchOperations`].
-struct ClientTopicConfigFieldsPatchOperations<'a>(&'a rocketmq_client_rust::DefaultMQAdminExt);
+pub(super) struct ClientTopicConfigFieldsPatchOperations<'a>(pub(super) &'a rocketmq_client_rust::DefaultMQAdminExt);
 
 impl TopicConfigFieldsPatchOperations for ClientTopicConfigFieldsPatchOperations<'_> {
     fn validate_targets<'a>(&'a mut self, targets: &'a [TopicConfigFieldsTarget]) -> AdminFuture<'a, ()> {

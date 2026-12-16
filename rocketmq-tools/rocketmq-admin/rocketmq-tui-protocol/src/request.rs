@@ -23,7 +23,8 @@ use crate::response::{Commands, Connection, Execution, Sessions};
 use crate::types::RouteTopic;
 use crate::{
     ClusterName, CommandId, ConsumerGroup, DiagnoseLagParams, DoctorParams, ErrorCode, ExecutionId,
-    InspectMessageParams, MonitoringParams, PlanOffsetParams, RequestKey, SessionId, TopicName, WaitMs, WatchLagParams,
+    InspectMessageParams, MonitoringParams, PlanOffsetParams, ProposeChange, RequestKey, SessionId, TopicName, WaitMs,
+    WatchLagParams,
 };
 
 /// Accept only named fields, even for nested DTOs. Serde otherwise also
@@ -61,6 +62,7 @@ pub enum Tool {
     TuiGetResult,
     TuiCancel,
     TuiSetView,
+    TuiProposeChange,
 }
 
 impl Tool {
@@ -74,6 +76,7 @@ impl Tool {
             Self::TuiGetResult => schema_for!(GetResult),
             Self::TuiCancel => schema_for!(Cancel),
             Self::TuiSetView => schema_for!(SetView),
+            Self::TuiProposeChange => schema_for!(ProposeChange),
         }
     }
 
@@ -84,7 +87,7 @@ impl Tool {
             Self::TuiListSessions => schema_for!(Sessions),
             Self::TuiConnect => schema_for!(Connection),
             Self::TuiListCommands => schema_for!(Commands),
-            Self::TuiExecute | Self::TuiGetResult | Self::TuiCancel => schema_for!(Execution),
+            Self::TuiExecute | Self::TuiGetResult | Self::TuiCancel | Self::TuiProposeChange => schema_for!(Execution),
             Self::TuiSetView => {
                 let mut schema = schema_for!(Execution);
                 if let Some(required) = schema.get_mut("required").and_then(serde_json::Value::as_array_mut) {
@@ -107,6 +110,7 @@ pub enum Request {
     TuiGetResult(#[serde(deserialize_with = "object")] GetResult),
     TuiCancel(#[serde(deserialize_with = "object")] Cancel),
     TuiSetView(#[serde(deserialize_with = "object")] SetView),
+    TuiProposeChange(#[serde(deserialize_with = "object")] ProposeChange),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -401,7 +405,8 @@ pub enum GetResult {
     },
 }
 
-/// An explicit, idempotent stop. Cancelling an MCP wait never creates this request.
+/// Stop a query or withdraw a pending proposal. An operator's execution
+/// cannot be cancelled here. Cancelling an MCP wait never sends this request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cancel {
