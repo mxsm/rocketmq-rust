@@ -54,36 +54,42 @@ impl Attempts {
 struct AggregateReplies {
     codes: &'static [RequestCode],
     targets: Attempts,
+    connections: Attempts,
+    messages: Attempts,
+    preflight: Attempts,
     routes: Attempts,
     discovery: Attempts,
 }
 
 impl AggregateReplies {
     fn attempts(&self, code: RequestCode) -> Option<&Attempts> {
-        if self.codes.contains(&code) {
-            Some(&self.targets)
-        } else if code == RequestCode::GetRouteinfoByTopic {
-            Some(&self.routes)
-        } else if matches!(
-            code,
-            RequestCode::GetBrokerClusterInfo | RequestCode::GetAllTopicListFromNameserver
-        ) {
-            Some(&self.discovery)
-        } else {
-            None
+        use RequestCode::*;
+        match (self.codes, code) {
+            (codes, _) if codes.contains(&code) => Some(&self.targets),
+            ([ConsumeMessageDirectly], GetConsumerConnectionList) => Some(&self.connections),
+            ([ConsumeMessageDirectly], ViewMessageById) => Some(&self.messages),
+            ([ConsumeMessageDirectly], GetConsumerRunningInfo)
+            | ([UpdateBrokerConfig | PopRollback], GetBrokerConfig) => Some(&self.preflight),
+            (_, GetRouteinfoByTopic) => Some(&self.routes),
+            (_, GetBrokerClusterInfo | GetAllTopicListFromNameserver) => Some(&self.discovery),
+            _ => None,
         }
     }
 
     fn all_denied(&self) -> bool {
-        // If discovery itself was denied no data request could have been issued.
-        // A successful discovery must never mask a denial from every target.
-        if self.targets.count() != 0 {
-            self.targets.all_denied()
-        } else if self.routes.count() != 0 {
-            self.routes.all_denied()
-        } else {
-            self.discovery.all_denied()
-        }
+        // A preceding lookup can succeed even when every target rejects the
+        // operation. Use the last stage reached, keeping mixed replies intact.
+        [
+            &self.targets,
+            &self.connections,
+            &self.messages,
+            &self.preflight,
+            &self.routes,
+            &self.discovery,
+        ]
+        .into_iter()
+        .find(|stage| stage.count() != 0)
+        .is_some_and(Attempts::all_denied)
     }
 }
 
@@ -96,8 +102,9 @@ impl AggregateReplies {
 ///
 /// # Errors
 /// Returns permission denied when every attempted data request is explicitly
-/// denied, or when discovery alone is attempted and denied. Otherwise
-/// propagates the original error unchanged.
+/// denied. If there is no such request, checks the last prerequisite reached
+/// during direct consumption, configuration, POP export or discovery.
+/// Otherwise propagates the original error unchanged.
 pub async fn with_aggregate_permission_check<T>(
     requests: &'static [RequestCode],
     operation: impl Future<Output = CanonicalResult<T>>,
@@ -105,6 +112,9 @@ pub async fn with_aggregate_permission_check<T>(
     let replies = Arc::new(AggregateReplies {
         codes: requests,
         targets: Attempts::default(),
+        connections: Attempts::default(),
+        messages: Attempts::default(),
+        preflight: Attempts::default(),
         routes: Attempts::default(),
         discovery: Attempts::default(),
     });
@@ -296,5 +306,48 @@ mod tests {
         let (denied, clean) = tokio::join!(denied, clean);
         assert!(is_permission_denied(&denied.unwrap_err()));
         clean.unwrap();
+    }
+
+    #[tokio::test]
+    async fn signed_actions_distinguish_denied_prerequisites_from_denied_targets() {
+        use RequestCode::*;
+        let cases: &[(&'static [RequestCode], &[RequestCode])] = &[
+            (&[UpdateBrokerConfig], &[GetBrokerConfig]),
+            (&[PopRollback], &[GetBrokerConfig]),
+            (
+                &[ConsumeMessageDirectly],
+                &[GetConsumerRunningInfo, ViewMessageById, GetConsumerConnectionList],
+            ),
+        ];
+        for &(codes, prerequisites) in cases {
+            for denied_index in 0..=prerequisites.len() {
+                let result = with_aggregate_permission_check(codes, async {
+                    let hook = signer();
+                    reply(hook.as_ref(), GetRouteinfoByTopic, Some(ResponseCode::Success));
+                    for &code in &prerequisites[..denied_index] {
+                        reply(hook.as_ref(), code, Some(ResponseCode::Success));
+                    }
+                    let denied = prerequisites.get(denied_index).copied().unwrap_or(codes[0]);
+                    reply(hook.as_ref(), denied, Some(ResponseCode::NoPermission));
+                    Ok("per-target error")
+                })
+                .await;
+                assert!(is_permission_denied(&result.unwrap_err()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mixed_signed_write_keeps_its_outcome_after_a_successful_config_read() {
+        let result = with_aggregate_permission_check(&[RequestCode::UpdateBrokerConfig], async {
+            let hook = signer();
+            for response in [ResponseCode::Success, ResponseCode::NoPermission] {
+                reply(hook.as_ref(), RequestCode::GetBrokerConfig, Some(ResponseCode::Success));
+                reply(hook.as_ref(), RequestCode::UpdateBrokerConfig, Some(response));
+            }
+            Ok("partial")
+        })
+        .await;
+        assert_eq!(result.unwrap(), "partial");
     }
 }
