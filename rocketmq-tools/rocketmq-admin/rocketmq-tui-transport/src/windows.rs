@@ -40,7 +40,10 @@ use security::User;
 
 pub(crate) type ServerStream = NamedPipeServer;
 pub(crate) type ClientStream = NamedPipeClient;
-pub(crate) type Record = File;
+
+pub(crate) struct Record {
+    pub(super) file: File,
+}
 
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
@@ -221,7 +224,7 @@ pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<Record> {
     })?;
     owner.check_private(&file)?;
     file.write_all(bytes)?;
-    Ok(file)
+    Ok(Record { file })
 }
 
 #[cfg(test)]

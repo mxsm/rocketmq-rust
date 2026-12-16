@@ -21,6 +21,8 @@ use rocketmq_tui_protocol::{CommandId, CommandInfo, Tool};
 
 mod policy;
 #[cfg(feature = "agent-control")]
+pub(crate) mod session;
+#[cfg(feature = "agent-control")]
 pub(crate) mod transport;
 
 // A query needs a scoped executor and a redacted projection before it can
@@ -30,10 +32,6 @@ const EXPOSED_QUERIES: &[&str] = &[];
 /// Shared by command discovery and admission. An approval-required result
 /// still needs a fresh decision from the user for each execution.
 #[cfg(feature = "agent-control")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Agent discovery and admission are not yet connected to the TUI")
-)]
 pub(crate) fn exposed_query(command: &CommandSpec) -> Option<CommandInfo> {
     let class = policy::query_class(command, EXPOSED_QUERIES)?;
     Some(CommandInfo {

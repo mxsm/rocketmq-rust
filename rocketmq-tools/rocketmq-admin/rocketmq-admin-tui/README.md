@@ -162,9 +162,20 @@ The [local transport](../rocketmq-tui-transport) lists only the alias, instance
 ID, protocol version and pairing availability. It derives a local Windows named
 pipe or Unix socket from the ID and checks the peer's OS account.
 
-This build supports discovery and a versioned handshake. Windows are marked
-unavailable for pairing and calls return `NOT_PAIRED`. No Admin commands are
-enabled. Other processes running as your OS user can also see these records.
+When a client requests pairing, **Agent pending** appears in the status bar
+without moving the cursor. Press **F6** within two minutes to review the alias,
+context and **Query only** access. Compare the six digits with the code shown
+by your client. Press **F7** to approve only if all details match. **Esc**
+closes the panel without approving. **F8** rejects a request or revokes an
+active connection.
+
+Only one connection can hold a request or approval per window. A second
+request gets `BUSY`. Unapproved calls return `NOT_PAIRED`. Disconnecting,
+changing context, 30 minutes of inactivity or four hours since approval ends
+access. A new connection needs fresh approval. The command list is currently
+empty and no Admin commands can run through this connection.
+
+Other processes running as your OS user can see the discovery records.
 Closing the TUI normally removes its own record and endpoint.
 
 ### Keyboard shortcuts

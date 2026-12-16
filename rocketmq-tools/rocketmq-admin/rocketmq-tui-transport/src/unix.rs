@@ -98,7 +98,7 @@ impl Drop for OwnedPath {
 
 pub(crate) struct Record {
     _name: OwnedPath,
-    _file: File,
+    pub(super) file: File,
 }
 
 pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<Record> {
@@ -113,7 +113,7 @@ pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<Record> {
     fs::hard_link(&stage.path, path)?;
     Ok(Record {
         _name: OwnedPath::new(path.to_owned(), &meta),
-        _file: file,
+        file,
     })
 }
 

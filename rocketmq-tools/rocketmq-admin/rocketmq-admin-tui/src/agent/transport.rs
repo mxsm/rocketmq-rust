@@ -12,39 +12,63 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One component owns the listener and every accepted stream. The transport
-//! has neither a facade nor a handle to the UI's mutable state.
+//! One child component owns the listener and all accepted streams. The
+//! transport has neither a facade nor access to mutable UI state.
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rocketmq_runtime::ChildServiceContext;
-use rocketmq_tui_protocol::limits::{INBOX_CAPACITY, PAIRING_TIMEOUT};
-use rocketmq_tui_protocol::{ErrorCode, Failure, Reply, Response};
+use rocketmq_tui_protocol::limits::INBOX_CAPACITY;
+use rocketmq_tui_protocol::{Commands, ErrorCode, Execute, Failure, GetResult, Reply, Request, Response};
 use rocketmq_tui_transport::{Incoming, Listener};
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
-pub(crate) async fn with_session<E: From<io::Error>>(
+use super::session::{Peer, Session};
+
+pub(crate) async fn with_session<E, F>(
     alias: Option<&str>,
+    context: Option<&str>,
     parent: &ChildServiceContext,
-    ui: impl Future<Output = Result<(), E>>,
-) -> Result<(), E> {
+    ui: impl FnOnce(Option<Session>) -> F,
+) -> Result<(), E>
+where
+    E: From<io::Error>,
+    F: Future<Output = Result<(), E>>,
+{
     let Some(alias) = alias else {
-        return ui.await;
+        return ui(None).await;
     };
-    // The caller is the process startup boundary. Context verification has
-    // succeeded, but the terminal has not been put into raw mode yet.
+    // Only the process startup boundary can publish a verified context.
+    let context = context
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| io::Error::other("a verified context is required"))?;
     let listener = Arc::new(Listener::bind(alias)?);
+    let session = Session::new(listener.info(), context);
+    listener.set_pairable(true)?;
     let scope = parent.try_component("admin-tui-transport").map_err(io::Error::other)?;
-    scope
-        .spawn_cancellable_service("admin-tui-listen", listen(listener.clone(), scope.clone()))
-        .map_err(io::Error::other)?;
-    let result = ui.await;
+    let result = async {
+        let availability = session.availability();
+        scope
+            .spawn_service(
+                "admin-tui-discovery",
+                publish(listener.clone(), scope.clone(), session.clone(), availability),
+            )
+            .map_err(io::Error::other)?;
+        scope
+            .spawn_cancellable_service(
+                "admin-tui-listen",
+                listen(listener.clone(), scope.clone(), session.clone()),
+            )
+            .map_err(io::Error::other)?;
+        ui(Some(session.clone())).await
+    }
+    .await;
     // Also runs if entering, drawing or restoring the terminal failed.
+    session.disable();
     let report = scope.task_group().shutdown(Duration::from_secs(5)).await;
-    // Keep the last handle here so filesystem cleanup runs at the process
-    // boundary after the listener and all stream tasks have stopped.
     drop(listener);
     if !report.is_healthy() {
         return Err(io::Error::other("Admin TUI transport did not shut down cleanly").into());
@@ -52,15 +76,40 @@ pub(crate) async fn with_session<E: From<io::Error>>(
     result
 }
 
-async fn listen(listener: Arc<Listener>, scope: ChildServiceContext) {
-    // Bound pre-pairing work independently of any later admission queue.
+// Serialize and coalesce hints outside the UI and connection tasks. Drain
+// each admitted write before releasing the listener's last file handle.
+async fn publish(
+    listener: Arc<Listener>,
+    scope: ChildServiceContext,
+    session: Session,
+    mut available: tokio::sync::watch::Receiver<bool>,
+) {
+    let stop = scope.task_group().cancellation_token();
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => return,
+            changed = available.changed() => if changed.is_err() { return; },
+        }
+        let pairable = *available.borrow_and_update();
+        let record = listener.clone();
+        let result = scope
+            .metadata_io()
+            .spawn_io("admin-tui-pairable", move || record.set_pairable(pairable))
+            .await;
+        if !matches!(result, Ok(Ok(()))) {
+            session.disable();
+            return;
+        }
+    }
+}
+
+async fn listen(listener: Arc<Listener>, scope: ChildServiceContext, session: Session) {
     let slots = Arc::new(Semaphore::new(INBOX_CAPACITY));
     loop {
         let incoming = match listener.accept().await {
             Ok(peer) => peer,
             Err(_) => {
-                // A rejected or already disconnected peer is not fatal. Avoid
-                // spinning on a persistent OS resource error.
+                // A rejected or already disconnected peer is not fatal.
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
@@ -68,10 +117,11 @@ async fn listen(listener: Arc<Listener>, scope: ChildServiceContext) {
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
         };
+        let session = session.clone();
         if scope
             .spawn_cancellable_service("admin-tui-peer", async move {
                 let _slot = slot;
-                let _ = tokio::time::timeout(PAIRING_TIMEOUT, serve(incoming)).await;
+                let _ = serve(incoming, session).await;
             })
             .is_err()
         {
@@ -80,21 +130,49 @@ async fn listen(listener: Arc<Listener>, scope: ChildServiceContext) {
     }
 }
 
-// The handshake proves which instance answered, never user approval. Until
-// pairing is implemented every well-formed call receives a terminal refusal.
-async fn serve(incoming: Incoming) -> io::Result<()> {
-    let mut peer = incoming.handshake().await?;
-    loop {
-        let call = peer.receive().await?;
-        peer.send(&Response {
-            call_id: call.call_id,
-            reply: Reply::Error(Failure {
-                code: ErrorCode::NotPaired,
-                retry_after_ms: None,
-            }),
-        })
-        .await?;
+async fn serve(incoming: Incoming, session: Session) -> io::Result<()> {
+    let mut stream = incoming.handshake().await?;
+    let peer = session.peer();
+    tokio::select! {
+        biased;
+        _ = peer.closed() => Ok(()),
+        result = async {
+            loop {
+                let call = stream.receive().await?;
+                let reply = dispatch(&peer, call.request).unwrap_or_else(|code| Reply::Error(Failure {
+                    code, retry_after_ms: None,
+                }));
+                stream.send(&Response {call_id: call.call_id, reply}).await?;
+            }
+        } => result,
     }
+}
+
+fn dispatch(peer: &Peer, request: Request) -> Result<Reply, ErrorCode> {
+    let now = Instant::now();
+    let id = match &request {
+        Request::TuiConnect(connect) => return peer.connect(&connect.session_id, now).map(Reply::TuiConnect),
+        // Discovery is adapter-local and has no session identifier.
+        Request::TuiListSessions(_) => return Err(ErrorCode::NotAllowed),
+        Request::TuiListCommands(list) => &list.session_id,
+        Request::TuiExecute(Execute::ClusterList { session_id, .. })
+        | Request::TuiGetResult(GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. }) => {
+            session_id
+        }
+        Request::TuiCancel(cancel) => &cancel.session_id,
+    };
+    peer.authorize(id, now)?;
+    // Pairing alone never enables an executor. Only the explicit query
+    // allowlist can contribute entries to the catalogue.
+    if let Request::TuiListCommands(list) = request {
+        let commands = crate::commands::command_catalog()
+            .iter()
+            .filter_map(super::exposed_query)
+            .filter(|info| list.command.as_ref().is_none_or(|id| id == &info.command))
+            .collect();
+        return Ok(Reply::TuiListCommands(Commands { commands }));
+    }
+    Err(ErrorCode::NotAllowed)
 }
 
 #[cfg(test)]

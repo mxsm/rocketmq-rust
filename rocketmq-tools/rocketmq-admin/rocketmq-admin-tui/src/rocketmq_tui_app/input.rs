@@ -64,6 +64,11 @@ impl RocketmqTuiApp {
         // The pointer highlight belongs to the mouse; typing hides it.
         self.view.set_hover(None);
 
+        #[cfg(feature = "agent-control")]
+        if self.handle_agent_key(key) {
+            return;
+        }
+
         match self.state.overlay() {
             Overlay::Help => return self.handle_help_key(key),
             Overlay::Confirm => return self.handle_confirmation_key(key),
@@ -77,6 +82,33 @@ impl RocketmqTuiApp {
             return;
         }
         self.handle_navigation_key(key);
+    }
+
+    #[cfg(feature = "agent-control")]
+    fn handle_agent_key(&mut self, key: KeyEvent) -> bool {
+        // A key meant for a dismissed review must not operate the form
+        // underneath it or reject a different peer that just took the slot.
+        let was_open = self.state.agent.as_ref().is_some_and(|panel| panel.open);
+        if self.refresh_agent() && (was_open || key.code == KeyCode::F(8)) {
+            return !is_ctrl(&key, 'q');
+        }
+        let unblocked = self.state.overlay() == Overlay::None;
+        let Some(panel) = &mut self.state.agent else {
+            return false;
+        };
+        if key.modifiers.is_empty() && key.kind == KeyEventKind::Press {
+            match key.code {
+                KeyCode::F(8) => panel.revoke(),
+                KeyCode::F(6) if unblocked => panel.open = !panel.open,
+                KeyCode::Esc if panel.open => panel.open = false,
+                KeyCode::F(7) if unblocked && panel.open && self.view.agent_review_drawn => panel.approve(),
+                _ => return panel.open,
+            }
+            self.view.agent_review_drawn = false;
+            self.refresh_agent();
+            return true;
+        }
+        panel.open && !is_ctrl(&key, 'q')
     }
 
     /// Handles the keys that mean the same thing in every pane.
@@ -539,6 +571,10 @@ impl RocketmqTuiApp {
 
     /// Inserts pasted text into the active input as a single line.
     fn handle_paste(&mut self, pasted: &str) {
+        #[cfg(feature = "agent-control")]
+        if self.state.agent.as_ref().is_some_and(|panel| panel.open) {
+            return;
+        }
         self.state.touch();
         let Some(target) = self.state.active_input() else {
             return;
@@ -561,6 +597,10 @@ impl RocketmqTuiApp {
     }
 
     pub(super) fn handle_mouse_event(&mut self, mouse: MouseEvent) {
+        #[cfg(feature = "agent-control")]
+        if self.state.agent.as_ref().is_some_and(|panel| panel.open) {
+            return;
+        }
         // Events already queued by the terminal can arrive after F2.
         if !self.state.mouse_capture() {
             return;

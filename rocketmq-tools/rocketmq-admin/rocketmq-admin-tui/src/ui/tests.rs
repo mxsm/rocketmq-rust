@@ -25,6 +25,8 @@ use crate::view_model::CommandResultViewModel;
 use crate::view_model::OperationSummaryViewModel;
 use crate::view_model::TableViewModel;
 
+#[cfg(feature = "agent-control")]
+mod agent;
 mod pulse;
 mod target_scope;
 

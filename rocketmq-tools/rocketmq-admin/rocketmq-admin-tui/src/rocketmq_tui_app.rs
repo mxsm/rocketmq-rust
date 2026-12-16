@@ -185,6 +185,25 @@ impl RocketmqTuiApp {
         }
     }
 
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn with_agent(mut self, session: Option<crate::agent::session::Session>) -> Self {
+        self.state.agent = session.map(|session| crate::agent::session::Panel::new(session, &self.state.namesrv_addr));
+        self.refresh_agent();
+        self
+    }
+
+    #[cfg(feature = "agent-control")]
+    fn refresh_agent(&mut self) -> bool {
+        if let Some(panel) = &mut self.state.agent {
+            if panel.refresh(self.state.context_name.as_deref(), &self.state.namesrv_addr) {
+                self.view.agent_review_drawn = false;
+                self.redraw = true;
+                return true;
+            }
+        }
+        false
+    }
+
     #[allow(dead_code)]
     pub fn admin_facade(&self) -> &TuiAdminFacade {
         &self.admin_facade
@@ -195,6 +214,10 @@ impl RocketmqTuiApp {
     }
 
     pub fn quit(&mut self) {
+        #[cfg(feature = "agent-control")]
+        if let Some(panel) = &self.state.agent {
+            panel.disable();
+        }
         self.abort_running_task();
         self.should_quit = true;
     }
@@ -289,6 +312,10 @@ fn try_send_progress(
 impl RocketmqTuiApp {
     pub async fn run(mut self, mut terminal: DefaultTerminal) -> anyhow::Result<()> {
         let result = self.run_events(&mut terminal).await;
+        #[cfg(feature = "agent-control")]
+        if let Some(panel) = &self.state.agent {
+            panel.disable();
+        }
         self.shutdown_commands().await;
         result
     }
@@ -305,6 +332,8 @@ impl RocketmqTuiApp {
                         self.view.icons.invalidate();
                         self.redraw = true;
                     }
+                    #[cfg(feature = "agent-control")]
+                    self.refresh_agent();
                     self.refresh_monitoring();
                     self.state.advance_animation();
                     if self.take_frame_due() {
@@ -385,10 +414,20 @@ impl RocketmqTuiApp {
             Action::FocusSearch => self.state.set_focus(FocusArea::Search),
             Action::FocusNamesrv => self.state.set_focus(FocusArea::Namesrv),
             Action::SearchChanged(search) => self.state.set_search(search),
-            Action::NamesrvChanged(_) if self.admin_facade.context_name().is_some() => {}
+            Action::NamesrvChanged(_addr) if self.admin_facade.context_name().is_some() => {
+                #[cfg(feature = "agent-control")]
+                if _addr != self.state.namesrv_addr {
+                    if let Some(panel) = &self.state.agent {
+                        panel.disable();
+                    }
+                    self.refresh_agent();
+                }
+            }
             Action::NamesrvChanged(namesrv_addr) => {
                 self.admin_facade.set_namesrv_addr(Some(namesrv_addr.clone()));
                 self.state.namesrv_addr = namesrv_addr;
+                #[cfg(feature = "agent-control")]
+                self.refresh_agent();
             }
             Action::ExecuteRequested => self.prepare_execution(),
             Action::ConfirmRequested {

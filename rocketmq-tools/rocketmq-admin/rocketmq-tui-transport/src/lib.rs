@@ -32,18 +32,34 @@ use unix as platform;
 use windows as platform;
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 pub use discovery::{discover, valid_alias, Target};
 use rocketmq_tui_protocol::{SessionId, SessionInfo, PROTOCOL_VERSION};
 pub use wire::{in_memory, Client, Incoming, Server};
 
+/// Generate a fresh six-digit comparison label for a local pairing prompt.
+/// A code is display-only. It is never proof of identity or authorization.
+///
+/// # Errors
+/// Fails if OS randomness is unavailable.
+pub fn pairing_code() -> io::Result<String> {
+    let value = getrandom::u64().map_err(|_| io::Error::other("pairing randomness unavailable"))?;
+    Ok(format!("{:06}", value % 1_000_000))
+}
+
 /// An advertised window. Dropping the listener retires its own publication
 /// and endpoint. The owner must also stop any accepted connections.
 pub struct Listener {
     // Unpublish before releasing the last listening handle.
-    _record: platform::Record,
+    record: Mutex<platform::Record>,
     endpoint: platform::Listener,
-    info: SessionInfo,
+    // Both snapshots stay valid for the life of the listener. Reading the
+    // current one never waits for the filesystem or borrows a lock guard.
+    unavailable: SessionInfo,
+    available: SessionInfo,
+    pairable: AtomicBool,
 }
 
 impl Listener {
@@ -72,15 +88,44 @@ impl Listener {
         let endpoint = platform::Listener::bind(&dir, &info.session_id)?;
         let record = discovery::publish(&dir, &info)?;
         Ok(Self {
-            _record: record,
+            record: Mutex::new(record),
             endpoint,
-            info,
+            available: SessionInfo {
+                pairable: true,
+                ..info.clone()
+            },
+            unavailable: info,
+            pairable: AtomicBool::new(false),
         })
     }
 
-    /// The public record contains no endpoint address or context.
+    /// Snapshot of the last successful publication, without an endpoint or context.
     pub fn info(&self) -> &SessionInfo {
-        &self.info
+        self.snapshot(self.pairable.load(Ordering::Acquire))
+    }
+
+    fn snapshot(&self, pairable: bool) -> &SessionInfo {
+        if pairable {
+            &self.available
+        } else {
+            &self.unavailable
+        }
+    }
+
+    /// Advertise whether this window accepts pairing requests. This hint
+    /// grants no access. Call at startup or on a managed blocking lane.
+    ///
+    /// # Errors
+    /// Returns an error if the owned record cannot be updated. The local
+    /// snapshot advances only after a successful write.
+    pub fn set_pairable(&self, pairable: bool) -> io::Result<()> {
+        let mut record = self
+            .record
+            .lock()
+            .map_err(|_| io::Error::other("discovery record unavailable"))?;
+        discovery::update(&mut record, self.snapshot(pairable))?;
+        self.pairable.store(pairable, Ordering::Release);
+        Ok(())
     }
 
     /// Accept a local peer. Run the bounded handshake separately so a stalled
@@ -90,7 +135,7 @@ impl Listener {
     /// Returns a platform error if accepting or checking peer identity fails.
     pub async fn accept(&self) -> io::Result<Incoming> {
         let stream = self.endpoint.accept().await?;
-        Ok(Incoming::new(stream, self.info.session_id.clone()))
+        Ok(Incoming::new(stream, self.info().session_id.clone()))
     }
 }
 
