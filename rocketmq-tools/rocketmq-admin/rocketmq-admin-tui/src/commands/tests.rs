@@ -160,6 +160,16 @@ fn phase_six_command_catalog_category_snapshot() {
 }
 
 #[test]
+fn command_catalog_risk_counts() {
+    let catalog = command_catalog();
+    let count = |risk| catalog.iter().filter(|command| command.risk_level == risk).count();
+
+    assert_eq!(count(RiskLevel::Safe), 53);
+    assert_eq!(count(RiskLevel::Mutating), 29);
+    assert_eq!(count(RiskLevel::Dangerous), 18);
+}
+
+#[test]
 fn command_search_matches_category_id_title_and_description() {
     let catalog = command_catalog();
     let topic_list = catalog.iter().find(|command| command.id == "topic.list").unwrap();
@@ -186,10 +196,16 @@ fn dangerous_command_requires_target_confirmation() {
 #[test]
 fn mutating_command_requires_confirm_literal() {
     let catalog = command_catalog();
-    let command = catalog.iter().find(|command| command.id == "topic.update").unwrap();
-    let form = CommandFormState::for_command(command);
-
-    assert_eq!(command.expected_confirmation(&form), Some("confirm".to_string()));
+    for id in [
+        "topic.update",
+        "cluster.send_message_rt",
+        "producer.check_message_send_rt",
+    ] {
+        let command = catalog.iter().find(|command| command.id == id).unwrap();
+        let form = CommandFormState::for_command(command);
+        assert_eq!(command.risk_level, RiskLevel::Mutating, "{id}");
+        assert_eq!(command.expected_confirmation(&form).as_deref(), Some("confirm"), "{id}");
+    }
 }
 
 #[test]

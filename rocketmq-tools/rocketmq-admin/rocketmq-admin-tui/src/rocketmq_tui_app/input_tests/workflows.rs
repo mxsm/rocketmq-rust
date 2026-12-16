@@ -15,6 +15,7 @@
 //! End-to-end input sequences against the normal result and confirmation renderers.
 
 use super::*;
+use crate::commands::RiskLevel;
 use crate::result_view::ChartData;
 use crate::test_support;
 use crate::test_support::screen;
@@ -294,6 +295,36 @@ fn clearing_monitoring_results_removes_the_selected_event_and_its_hit_region() {
     press(&mut app, KeyCode::Enter);
     assert!(app.state.result().is_none());
     assert_eq!(app.state.overlay(), Overlay::None);
+}
+
+#[test]
+fn cluster_rt_shows_the_count_per_broker_and_cancels_before_dispatch() {
+    fn review_and_cancel(app: &mut RocketmqTuiApp, amount: &str) {
+        ctrl(app, 'r');
+        assert!(matches!(
+            &app.state.execution,
+            CommandExecutionState::Confirming { expected, .. } if expected == "confirm"
+        ));
+        let dialog = draw_sized(app, 48, 24);
+        locate(&dialog, "Confirm command");
+        locate(&dialog, &format!("Messages per broker  {amount}"));
+        assert!(app.command_tasks.is_empty());
+
+        press(app, KeyCode::Esc);
+        assert!(matches!(app.state.execution, CommandExecutionState::Cancelled { .. }));
+        assert!(app.running_task.is_none());
+        assert!(app.command_tasks.is_empty());
+    }
+
+    let mut app = app();
+    app.state.toggle_motion();
+    select(&mut app, "cluster.send_message_rt");
+    assert_eq!(app.state.selected_command().risk_level, RiskLevel::Mutating);
+    review_and_cancel(&mut app, "2");
+    let padded = "00000000000000000007";
+    app.state.form.set_value("amount", padded.into());
+    review_and_cancel(&mut app, "7");
+    assert_eq!(app.state.form.raw_value("amount"), Some(padded));
 }
 
 #[test]
