@@ -1497,6 +1497,7 @@ impl MessageService {
         admin: &DefaultMQAdminExt,
         request: &MessageTrackRequest,
     ) -> CanonicalResult<MessageTrackResult> {
+        crate::client_adapter::security::record_tracking_size(request.message_ids.len());
         let mut entries = Vec::with_capacity(request.message_ids.len());
         for message_id in &request.message_ids {
             let track_future = Self::track_single_message_by_id(admin, request, message_id);

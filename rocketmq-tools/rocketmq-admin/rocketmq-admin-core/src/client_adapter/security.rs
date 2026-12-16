@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod aggregate_permissions;
+pub(crate) use aggregate_permissions::record_tracking_size;
 pub use aggregate_permissions::with_aggregate_permission_check;
 
 use cheetah_string::CheetahString;

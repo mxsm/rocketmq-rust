@@ -2933,7 +2933,7 @@ impl TuiAdminFacade {
         timeout_millis: u64,
     ) -> CanonicalResult<MessageTrackResult> {
         self.signed_aggregate(
-            &[RequestCode::ViewMessageById],
+            &[RequestCode::QueryTopicConsumeByWho],
             MessageService::message_track_by_request_with_credentials(
                 self.message_track_request(message_ids, topic, cluster, timeout_millis)?,
                 self.credentials.clone(),
