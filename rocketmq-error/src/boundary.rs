@@ -58,7 +58,7 @@ pub enum RemotingResponseCode {
 
 impl RemotingResponseCode {
     #[inline]
-    /// Borrows this value as i32.
+    /// Returns the numeric remoting response code as an `i32`.
     pub const fn as_i32(self) -> i32 {
         self as i32
     }
@@ -232,7 +232,7 @@ impl HttpStatusCode {
     }
 
     #[inline]
-    /// Borrows this value as u16.
+    /// Returns the HTTP status code as a `u16`.
     pub const fn as_u16(self) -> u16 {
         self.0
     }
@@ -282,7 +282,7 @@ impl CliExitCode {
     }
 
     #[inline]
-    /// Borrows this value as i32.
+    /// Returns the process exit code as an `i32`.
     pub const fn as_i32(self) -> i32 {
         self.0
     }
