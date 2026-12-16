@@ -286,7 +286,7 @@ impl<'de> Visitor<'de> for JsonFieldTextVisitor<'_> {
     where
         E: serde::de::Error,
     {
-        self.append(&value.to_string())
+        self.append(itoa::Buffer::new().format(value))
     }
 
     #[inline]
@@ -294,7 +294,7 @@ impl<'de> Visitor<'de> for JsonFieldTextVisitor<'_> {
     where
         E: serde::de::Error,
     {
-        self.append(&value.to_string())
+        self.append(itoa::Buffer::new().format(value))
     }
 
     #[inline]
@@ -302,7 +302,7 @@ impl<'de> Visitor<'de> for JsonFieldTextVisitor<'_> {
     where
         E: serde::de::Error,
     {
-        self.append(&value.to_string())
+        self.append(itoa::Buffer::new().format(value))
     }
 
     #[inline]
@@ -310,7 +310,7 @@ impl<'de> Visitor<'de> for JsonFieldTextVisitor<'_> {
     where
         E: serde::de::Error,
     {
-        self.append(&value.to_string())
+        self.append(itoa::Buffer::new().format(value))
     }
 
     #[inline]
