@@ -620,7 +620,8 @@ pub(crate) trait MessageProducer {
     /// # Arguments
     ///
     /// * `msg` - The message to be sent.
-    /// * `request_callback` - The callback function to be executed after receiving the response.
+    /// * `request_callback` - Receives an optional reply and an optional error.
+    ///   The callback can run without a reply, including on a timeout or send failure.
     /// * `timeout` - The timeout duration in milliseconds.
     ///
     /// # Returns
@@ -677,7 +678,8 @@ pub(crate) trait MessageProducer {
     /// * `msg` - The message to be sent.
     /// * `selector` - The selector function to choose the message queue.
     /// * `arg` - The argument passed to the selector function.
-    /// * `request_callback` - The callback function to be executed after receiving the response.
+    /// * `request_callback` - Receives an optional reply and an optional error.
+    ///   The callback can run without a reply, including on a timeout or send failure.
     /// * `timeout` - The timeout duration in milliseconds.
     ///
     /// # Returns
@@ -725,7 +727,8 @@ pub(crate) trait MessageProducer {
     ///
     /// * `msg` - The message to be sent.
     /// * `mq` - The message queue to which the message will be sent.
-    /// * `request_callback` - The callback function to be executed after receiving the response.
+    /// * `request_callback` - Receives an optional reply and an optional error.
+    ///   The callback can run without a reply, including on a timeout or send failure.
     /// * `timeout` - The timeout duration in milliseconds.
     ///
     /// # Returns
