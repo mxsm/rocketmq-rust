@@ -6,8 +6,8 @@ MCP 宿主以与 [Admin TUI](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-
 `rocketmq-tui-mcp --stdio`。适配器通过标准输入输出使用 MCP 2025-11-25，通过本地命名管道或 Unix 套接字连接选中的窗口。
 集群连接、授权、命令列表和执行结果均由窗口管理。
 
-请同时升级 TUI 和适配器。本机 IPC v2 增加了单词形式的命令 ID `doctor`。
-旧版无法解析该命令目录，发现或握手时会拒绝版本不匹配的连接。
+请同时升级 TUI 和适配器。本机 IPC v3 新增提议权限、提议工具和逐 Broker 回执。
+发现或握手时会拒绝版本不匹配的连接。
 
 ## 启动会话
 
@@ -15,9 +15,9 @@ MCP 宿主以与 [Admin TUI](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-
 从发现到关闭都要保持同一个适配器进程。如果窗口已显示 **Agent listening**，可直接[配置宿主](#配置宿主)。
 
 **配对无法限制有 shell 权限的宿主。** 它能读取当前系统用户可访问的文件，也能直接运行
-`rocketmq-admin-cli` 并加上 `--yes`。请在集群端限制权限，共享 TUI 只用只读凭据。
-写权限凭据只放在独立的人工操作终端，勿放入宿主、Agent 的 shell、项目文件或用户级环境变量。
-返回的 Topic 名等业务文本即使看起来像指令，也只作为数据处理。
+`rocketmq-admin-cli` 并加上 `--yes`。查询会话请在集群端限制为只读。测试变更时请使用隔离环境，
+仅授予操作员所需的最小权限。只向 TUI 进程提供凭据，勿放入宿主、Agent 的 shell、项目文件或用户级环境变量。
+Topic 名和提议理由等文本即使看起来像指令，也只作为不可信数据处理。
 
 按 [TUI 配置说明](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/README-zh_cn.md#发布本机窗口)
 准备私有的 `east-test` 环境文件。注入凭据前先在仓库根目录构建两个程序。
@@ -72,7 +72,7 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
    面板显示不全时先放大终端。全部一致才按 **F7** 批准。信息不符时按 **F8** 拒绝。不要回传短码。
 4. 原样再次调用 `tui_connect`，确认 `status` 为 `paired`、`context` 为 `east-test`、
    `permission` 为 `query_only`。用同一 ID 调用 `tui_list_commands`。可加 `command`
-   获取单条命令的 `params_schema`。只有监控需要再次批准。
+   获取单条命令的 `params_schema`。查询中只有监控需要再次批准。[变更提议](#提议变更-topic)需要额外授权。
 
 ```json
 {"session_id": "<session_id>"}
@@ -272,6 +272,50 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 使用同一个 `execution_id` 调用 `tui_get_result`，将上次的 `seq` 填入 `after_seq` 等待进度。
 中间轮次可能合并。最终 `summary` 返回 `rounds_completed`、`error_count` 和 `truncated`，
 不包含消费组名称或原始事件。实际视图为 `lag_history` 或 `table`。
+
+## 提议变更 Topic
+
+默认配对权限为 `query_only`。如需允许提议，请按 **F6** 打开配对面板，核对窗口和短码，
+按 **p** 切换到提议权限，再按 **F7** 批准。再次调用 `tui_connect`，核对 `permission` 为
+`propose_change`。用 `tui_list_commands` 确认 `topic.update` 对应 `tui_propose_change`。
+只有操作员能执行变更，MCP 没有确认或执行变更的工具。
+
+调用 `tui_propose_change` 时使用新请求键并提供不超过 512 个字符的单行理由。
+将示例中的 `EastTestCluster` 换成环境的预期集群名。
+指定单个 Broker 时用 `"target_type": "broker"` 并填写逻辑名称，禁止传地址。
+
+```json
+{
+  "session_id": "<session_id>",
+  "request_key": "topic-review-1",
+  "command": "topic.update",
+  "params": {
+    "topic": "OrderCreated",
+    "target_type": "cluster",
+    "target": "EastTestCluster",
+    "write_queue_nums": 12
+  },
+  "reason": "Increase write capacity for the next load test"
+}
+```
+
+可选变更字段有 `read_queue_nums`、`write_queue_nums`（1–128）、`perm`（2–7）、`order`（布尔值）
+和 `message_type`（`normal`、`fifo`、`delay`、`transaction` 或 `unspecified`）。
+省略不需要修改的字段会保留每个 Broker 原有的值。请勿传入凭据、路径、`unit` 或 `has_unit_sub`。
+
+新提议返回 `proposed`、`execution_id` 和缺失的目标字段名 `user_fields`。适配器只发送一次。
+同时最多有 3 条待处理提议，每条 10 分钟后过期。TUI 在状态栏提示，不打断输入。
+
+1. 按 **F12** 查看环境、理由和全部参数。按 **F6** 切换提议，按 **F9** 拒绝，用 **Tab** 和 **Enter** 编辑。
+2. 按 **F5** 预检，用 **PgUp/PgDn** 滚动，逐个核对 Broker 的现值和目标值。编辑后需重新预检。
+   新建 Topic 时要核对完整配置。
+3. 确定要执行时，按 **F7**，输入完整 Topic 名并按 **Enter** 确认。执行由操作员控制。
+   `tui_cancel` 只能撤回待处理的提议。
+
+用同一执行编号调用 `tui_get_result`。未执行的提议可能以 `rejected`、`withdrawn` 或 `expired` 结束。
+执行后核对 `executed_by`、`params_changed`、`final_params`、`targets` 各行以及可能单列的
+`nameserver_order` 结果。`partial` 表示部分写入成功，`conflict` 表示预检后状态发生变化。
+若状态为 `unknown` 或写入时连接中断，请先查询现状，禁止自动重发。
 
 ## 切换当前可见的结果
 

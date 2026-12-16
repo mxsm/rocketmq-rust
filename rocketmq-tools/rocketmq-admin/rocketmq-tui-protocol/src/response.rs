@@ -21,10 +21,12 @@ use crate::request::{object, present};
 use crate::{CommandId, ExecutionId, SessionId, Tool};
 
 mod diagnostics;
+mod proposal;
 pub use diagnostics::{
     DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, InspectMessageSummary, LagTrend,
     PlanOffsetSummary, WatchLagSummary,
 };
+pub use proposal::{ProposalOutcome, ProposalReceipt, ProposalTargetResult};
 
 /// Stable public codes. Never carry the underlying transport or SDK diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +88,7 @@ pub enum Reply {
     TuiGetResult(#[serde(deserialize_with = "object")] Execution),
     TuiCancel(#[serde(deserialize_with = "object")] Execution),
     TuiSetView(#[serde(deserialize_with = "object")] Execution),
+    TuiProposeChange(#[serde(deserialize_with = "object")] Execution),
     Error(#[serde(deserialize_with = "object")] Failure),
 }
 
@@ -110,6 +113,8 @@ pub struct SessionInfo {
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
     QueryOnly,
+    /// May submit topic drafts. The human operator retains exclusive execution authority.
+    ProposeChange,
 }
 
 /// A short code is for comparison in the human window. It cannot grant access.
@@ -165,11 +170,16 @@ pub struct CommandInfo {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionStatus {
     AwaitingApproval,
+    Proposed,
+    Withdrawn,
     Rejected,
     Expired,
     Accepted,
     Running,
     Succeeded,
+    Partial,
+    /// The write may have taken effect. Check each target before another change.
+    Unknown,
     Failed,
     TimedOut,
     Cancelled,
@@ -181,6 +191,8 @@ pub enum CancellationReason {
     PreemptedByUser,
     CancelledByAgent,
     SessionRevoked,
+    /// Every proposed target changed after review. No write was accepted.
+    Conflict,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -330,7 +342,7 @@ fn nullable_queue<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Queue
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
 pub struct Execution {
     pub execution_id: ExecutionId,
     pub status: ExecutionStatus,
@@ -356,6 +368,10 @@ pub struct Execution {
     )]
     #[schemars(with = "QuerySummary")]
     pub summary: Option<QuerySummary>,
+    /// The strict proposal decoder also rejects any other unrecognized execution fields.
+    #[serde(flatten, deserialize_with = "proposal::read")]
+    #[schemars(with = "ProposalReceipt")]
+    pub proposal: Option<Box<ProposalReceipt>>,
 }
 
 fn optional_object<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {

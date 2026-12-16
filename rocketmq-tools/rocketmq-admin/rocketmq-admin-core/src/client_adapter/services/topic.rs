@@ -27,7 +27,7 @@
 
 mod deletion;
 pub mod operations;
-mod report;
+pub(crate) mod report;
 mod scoped;
 pub mod types;
 

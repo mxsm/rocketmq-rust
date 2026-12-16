@@ -35,7 +35,8 @@ use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
 
 mod scoped;
-pub(super) use scoped::{endpoint_key, out_of_scope, scoped_session, verify_cluster};
+pub(crate) use scoped::verify_cluster;
+pub(super) use scoped::{endpoint_key, out_of_scope, scoped_session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClusterListMode {

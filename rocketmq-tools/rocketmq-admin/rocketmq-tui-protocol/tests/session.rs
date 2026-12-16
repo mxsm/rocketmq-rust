@@ -46,13 +46,13 @@ fn handshake_is_bound_to_version_and_instance() {
     let id = SessionId::from_bytes(0x00112233445566778899aabbccddeeff_u128.to_be_bytes());
     assert_eq!(id.as_str(), SESSION);
     let mut hello = decode::<Hello>(&encode(&Hello::new(id.clone())).unwrap()).unwrap();
-    assert_eq!(hello.protocol_version, 2);
+    assert_eq!(hello.protocol_version, 3);
     assert_eq!(hello.verify(&id), Ok(()));
     assert_eq!(
         hello.verify(&SessionId::from_bytes([9; 16])),
         Err(ErrorCode::SessionGone)
     );
-    for incompatible in [1, PROTOCOL_VERSION + 1] {
+    for incompatible in [1, 2, PROTOCOL_VERSION + 1] {
         hello.protocol_version = incompatible;
         assert_eq!(hello.verify(&id), Err(ErrorCode::VersionMismatch));
     }
@@ -68,7 +68,7 @@ fn handshake_is_bound_to_version_and_instance() {
 }
 
 #[test]
-fn seven_typed_calls_reject_unknown_fields_and_positional_arguments() {
+fn eight_typed_calls_reject_unknown_fields_and_positional_arguments() {
     for (name, args) in [
         ("tui_list_sessions", json!({})),
         ("tui_connect", json!({"session_id":SESSION})),
@@ -77,6 +77,10 @@ fn seven_typed_calls_reject_unknown_fields_and_positional_arguments() {
             json!({"session_id":SESSION,"command":"cluster.list"}),
         ),
         ("tui_execute", execute()),
+        (
+            "tui_propose_change",
+            json!({"session_id":SESSION,"request_key":"c","command":"topic.update","params":{},"reason":"User review"}),
+        ),
         ("tui_get_result", json!({"session_id":SESSION,"execution_id":"e_42"})),
         ("tui_cancel", json!({"session_id":SESSION,"execution_id":"e_42"})),
         (

@@ -51,6 +51,7 @@ enum Slot {
         owner: Owner,
         idle: Instant,
         absolute: Instant,
+        permission: Permission,
     },
     Disabled,
 }
@@ -127,13 +128,14 @@ impl Session {
         self.retire(&mut self.lock(), ErrorCode::ContextChanged, Slot::Disabled);
     }
 
-    fn approve(&self, reviewed: &Owner, now: Instant) {
+    fn approve(&self, reviewed: &Owner, now: Instant, permission: Permission) {
         let mut slot = self.current(now);
         if matches!(&*slot, Slot::Pairing { owner, .. } if owner.same_channel(reviewed)) {
             *slot = Slot::Paired {
                 owner: reviewed.clone(),
                 idle: now + AUTH_IDLE_TIMEOUT,
                 absolute: now + AUTH_LIFETIME,
+                permission,
             };
         }
     }
@@ -172,6 +174,11 @@ impl Grant {
             Slot::Disabled => Err(ErrorCode::ContextChanged),
             Slot::Listening | Slot::Pairing { .. } | Slot::Paired { .. } => Err(ErrorCode::NotPaired),
         }
+    }
+
+    pub(crate) fn can_propose(&self, now: Instant) -> bool {
+        let slot = self.session.current(now);
+        matches!(&*slot, Slot::Paired { owner, permission: Permission::ProposeChange, .. } if owner.same_channel(&self.owner))
     }
 
     pub(crate) fn same_peer(&self, other: &Self) -> bool {
@@ -233,11 +240,16 @@ impl Peer {
             Slot::Pairing { owner, code, .. } if owner.same_channel(&self.owner) => Ok(Connection::Pairing {
                 short_code: code.clone(),
             }),
-            Slot::Paired { owner, idle, absolute } if owner.same_channel(&self.owner) => {
+            Slot::Paired {
+                owner,
+                idle,
+                absolute,
+                permission,
+            } if owner.same_channel(&self.owner) => {
                 let remaining = (*idle).min(*absolute).saturating_duration_since(now);
                 Ok(Connection::Paired {
                     context: self.session.0.context.clone(),
-                    permission: Permission::QueryOnly,
+                    permission: *permission,
                     expires_in_ms: u32::try_from(remaining.as_millis()).unwrap_or(u32::MAX),
                 })
             }

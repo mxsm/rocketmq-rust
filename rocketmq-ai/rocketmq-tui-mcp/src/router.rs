@@ -84,6 +84,7 @@ impl Router {
             ) => self.existing(session_id)?,
             Request::TuiCancel(cancel) => self.existing(&cancel.session_id)?,
             Request::TuiSetView(change) => self.existing(&change.session_id)?,
+            Request::TuiProposeChange(change) => self.existing(&change.session_id)?,
         };
         let window = slot.get().ok_or_else(|| failure(ErrorCode::NotPaired))?;
         let reply = wait::dispatch(window, request).await?;

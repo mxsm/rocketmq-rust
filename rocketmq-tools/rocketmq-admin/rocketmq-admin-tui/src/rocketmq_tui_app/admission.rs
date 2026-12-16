@@ -15,6 +15,8 @@
 //! Admission is serialized with keys and completion events. A queued envelope
 //! carries no permission to launch until the UI revalidates its live grant.
 
+mod proposals;
+
 use crate::action::Action;
 use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome, ScopedQuery, Snapshot};
 use crate::agent::session::{Grant, MonitorReview, Panel};
@@ -35,6 +37,8 @@ pub(super) struct Controller {
     last_input: Option<Instant>,
     reviewed: Option<(u64, Instant)>,
     connection: Option<Connection>,
+    // Once confirmed, the operation belongs to the operator, even after disconnect.
+    pub(super) change: Option<proposals::Worker>,
 }
 
 struct Connection {
@@ -126,6 +130,10 @@ impl RocketmqTuiApp {
     /// The terminal includes the graphics flush and synchronized-update
     /// terminator in its result. Discard any candidate even on write failure.
     pub(super) fn finish_agent_frame(&mut self, written: std::io::Result<()>) -> std::io::Result<()> {
+        if written.is_err() {
+            self.view.drawn_proposal = None;
+            self.view.agent_review_drawn = false;
+        }
         let candidate = self.view.drawn_query.take();
         self.view.visible_query = None;
         let drawn = self.view.drawn_approval.take().filter(|_| written.is_ok());
@@ -169,8 +177,10 @@ impl RocketmqTuiApp {
     // next animation tick. The first terminal decision retires the ID.
     pub(super) fn check_agent_lifetime(&mut self) {
         let now = Instant::now();
+        self.poll_proposals(now);
         let Some(book) = &self.agent.connection else { return };
         if book.grant.check(now).is_err() {
+            self.close_proposal();
             self.stop_agent(CancellationReason::SessionRevoked);
             self.agent.connection = None;
         } else if let Some(task) = book.running.as_ref().filter(|r| now >= r.deadline) {
@@ -194,7 +204,9 @@ impl RocketmqTuiApp {
     fn close_review(&mut self) {
         if let Some(panel) = &mut self.state.agent {
             panel.monitoring = None;
-            panel.open = false;
+            if panel.proposal.is_none() {
+                panel.open = false;
+            }
         }
         self.agent.clear_review();
         self.redraw = true;
@@ -286,6 +298,7 @@ impl RocketmqTuiApp {
         grant.check(now).map_err(failure)?;
         let target = match &request {
             Request::TuiExecute(query) => query.session_id(),
+            Request::TuiProposeChange(change) => &change.session_id,
             Request::TuiGetResult(
                 GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. },
             ) => session_id,
@@ -306,6 +319,7 @@ impl RocketmqTuiApp {
         self.agent.bind(&grant)?;
         match request {
             Request::TuiExecute(request) => self.admit_query(request, now).map(Reply::TuiExecute),
+            Request::TuiProposeChange(change) => self.admit_change(change, now).map(Reply::TuiProposeChange),
             Request::TuiGetResult(query) => self
                 .agent
                 .ledger()?
@@ -351,6 +365,11 @@ impl RocketmqTuiApp {
 
     fn cancel_agent(&mut self, id: &ExecutionId, now: Instant) -> Result<Execution, Failure> {
         let snapshot = self.agent.ledger()?.by_id(id, now).map_err(failure)?;
+        if snapshot.proposal.is_some() {
+            let receipt = self.agent.ledger()?.withdraw(id, now).map_err(failure)?;
+            self.sync_proposals();
+            return Ok(receipt);
+        }
         if !matches!(
             snapshot.status,
             ExecutionStatus::Running | ExecutionStatus::AwaitingApproval

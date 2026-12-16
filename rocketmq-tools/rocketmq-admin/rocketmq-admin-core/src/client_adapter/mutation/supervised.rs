@@ -279,8 +279,6 @@ async fn preflight_topic_with_targets<A: MQAdminMutationExt + ?Sized>(
         .mutation_cluster_info()
         .await
         .map_err(|source| promote_to_admin_error("mutation_cluster_info", source))?;
-    let mut targets = Vec::new();
-    let mut failures = Vec::new();
     let master_targets = master_targets_by_cluster_name(&cluster_info, &cluster)?;
     let master_targets = select_metadata_targets(master_targets, broker_names)?;
     let targeted_order_guard = if broker_names.is_some() {
@@ -298,6 +296,30 @@ async fn preflight_topic_with_targets<A: MQAdminMutationExt + ?Sized>(
     } else {
         None
     };
+    let request = TopicMutationPreflightRequest {
+        cluster,
+        topic,
+        replacement: request.replacement.clone(),
+    };
+    Ok(preflight_on_masters(admin, seal, request, master_targets, targeted_order_guard).await)
+}
+
+// An already verified scope must use its frozen addresses. A second lookup
+// here would allow a moved master to receive an unreviewed state request.
+pub(super) async fn preflight_on_masters<A: MQAdminMutationExt + ?Sized>(
+    admin: &A,
+    seal: Arc<MutationPlanSeal>,
+    request: TopicMutationPreflightRequest,
+    master_targets: Vec<(String, CheetahString)>,
+    targeted_order_guard: Option<TargetedTopicOrderGuard>,
+) -> TopicMutationPlan {
+    let TopicMutationPreflightRequest {
+        cluster,
+        topic,
+        replacement,
+    } = request;
+    let mut targets = Vec::new();
+    let mut failures = Vec::new();
     for (broker_name, broker_addr) in master_targets {
         match admin
             .mutation_topic_config_state(broker_addr.clone(), topic.clone().into())
@@ -312,15 +334,15 @@ async fn preflight_topic_with_targets<A: MQAdminMutationExt + ?Sized>(
             Err(error) => failures.push(client_failure(broker_name, None, &error)),
         }
     }
-    Ok(TopicMutationPlan {
+    TopicMutationPlan {
         seal,
         cluster,
         topic,
-        replacement: request.replacement.clone(),
+        replacement,
         targets,
         failures,
         targeted_order_guard,
-    })
+    }
 }
 
 async fn execute_topic_checked<A: MQAdminMutationExt + ?Sized>(
@@ -344,62 +366,10 @@ async fn execute_topic_checked<A: MQAdminMutationExt + ?Sized>(
         ..MetadataMutationReport::default()
     };
     for target in &plan.targets {
-        let expected_state = map_expected_state_to_client(target.state);
-        match admin
-            .replace_topic_config_if_state(
-                target.broker_addr.as_str().into(),
-                plan.topic.as_str().into(),
-                expected_state,
-                map_topic_replacement_to_client(&plan.replacement),
-            )
+        let row = replace_topic_target(admin, plan, target)
             .await
-        {
-            Ok(result) => {
-                // An unconfirmed write is verified like a definite failure:
-                // the post-read decides whether the change already reached the
-                // target, while `persistence` keeps the distinction.
-                let verification = if matches!(
-                    result.persistence,
-                    ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
-                ) {
-                    match admin
-                        .mutation_topic_config_state(target.broker_addr.as_str().into(), plan.topic.as_str().into())
-                        .await
-                    {
-                        Ok(observed)
-                            if observed.state == result.state
-                                && observed.config == Some(map_topic_replacement_to_client(&plan.replacement)) =>
-                        {
-                            MutationVerificationState::Verified
-                        }
-                        _ => MutationVerificationState::Failed,
-                    }
-                } else {
-                    MutationVerificationState::NotPerformed
-                };
-                outcome.targets.push(MetadataMutationTargetReport {
-                    broker_name: target.broker_name.clone(),
-                    expected_state: target.state,
-                    resulting_state: Some(map_client_expected_state(result.state)),
-                    applied: result.applied,
-                    changed: result.changed,
-                    persistence: map_client_persistence(result.persistence),
-                    verification,
-                    failure: if matches!(
-                        result.persistence,
-                        ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
-                    ) {
-                        Some(MutationFailureCode::PersistenceFailed)
-                    } else if !result.applied {
-                        Some(MutationFailureCode::Conflict)
-                    } else {
-                        None
-                    },
-                    retryable: false,
-                });
-            }
-            Err(error) => outcome.targets.push(metadata_client_failure(target, &error)),
-        }
+            .unwrap_or_else(|error| metadata_client_failure(target, &error));
+        outcome.targets.push(row);
     }
     if let Some(guard) = &plan.targeted_order_guard {
         let postread = admin
@@ -463,6 +433,66 @@ async fn execute_topic_checked<A: MQAdminMutationExt + ?Sized>(
         outcome.order_reconciled = Some(false);
     }
     Ok(outcome)
+}
+
+// The caller owns order-map reconciliation. Keep the conditional broker
+// write and its persistence verification identical for both entrypoints.
+pub(super) async fn replace_topic_target<A: MQAdminMutationExt + ?Sized>(
+    admin: &A,
+    plan: &TopicMutationPlan,
+    target: &ResolvedMetadataTarget<TopicReplacement>,
+) -> rocketmq_client_rust::ClientResult<MetadataMutationTargetReport> {
+    let expected_state = map_expected_state_to_client(target.state);
+    let result = admin
+        .replace_topic_config_if_state(
+            target.broker_addr.as_str().into(),
+            plan.topic.as_str().into(),
+            expected_state,
+            map_topic_replacement_to_client(&plan.replacement),
+        )
+        .await?;
+    // An unconfirmed write is verified like a definite failure:
+    // the post-read decides whether the change already reached the
+    // target, while `persistence` keeps the distinction.
+    let verification = if matches!(
+        result.persistence,
+        ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
+    ) {
+        match admin
+            .mutation_topic_config_state(target.broker_addr.as_str().into(), plan.topic.as_str().into())
+            .await
+        {
+            Ok(observed)
+                if observed.state == result.state
+                    && observed.config == Some(map_topic_replacement_to_client(&plan.replacement)) =>
+            {
+                MutationVerificationState::Verified
+            }
+            _ => MutationVerificationState::Failed,
+        }
+    } else {
+        MutationVerificationState::NotPerformed
+    };
+    Ok(MetadataMutationTargetReport {
+        broker_name: target.broker_name.clone(),
+        expected_state: target.state,
+        resulting_state: Some(map_client_expected_state(result.state)),
+        applied: result.applied,
+        changed: result.changed,
+        persistence: map_client_persistence(result.persistence),
+        verification,
+        failure: if matches!(
+            result.persistence,
+            ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
+        ) {
+            Some(MutationFailureCode::PersistenceFailed)
+        } else if !result.applied {
+            Some(MutationFailureCode::Conflict)
+        } else {
+            None
+        },
+        retryable: false,
+    })
 }
 
 fn parse_order_topic_config(value: Option<&str>) -> AdminResult<Option<BTreeMap<String, u32>>> {
@@ -1299,7 +1329,7 @@ async fn execute_offset_reset_checked<A: MQAdminMutationExt + ?Sized>(
     execute_offset_reset_with_admin(admin, plan).await
 }
 
-fn validate_supervised_topic(topic: &str) -> AdminResult<String> {
+pub(super) fn validate_supervised_topic(topic: &str) -> AdminResult<String> {
     let topic = require_non_empty("topic", topic)?;
     let validation = rocketmq_model::common::topic::TopicValidator::validate_topic(topic);
     if !validation.valid() || rocketmq_model::common::topic::TopicValidator::is_system_topic(topic) {
@@ -1348,7 +1378,7 @@ fn validate_supervised_group(group: &str) -> AdminResult<String> {
     Ok(group.to_owned())
 }
 
-fn validate_topic_replacement(replacement: &TopicReplacement) -> AdminResult<()> {
+pub(super) fn validate_topic_replacement(replacement: &TopicReplacement) -> AdminResult<()> {
     if !(1..=128).contains(&replacement.read_queue_nums) {
         return Err(AdminError::invalid_argument(
             "readQueueNums",

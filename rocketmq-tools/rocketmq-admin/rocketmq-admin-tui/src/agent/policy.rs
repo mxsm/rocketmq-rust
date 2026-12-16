@@ -137,6 +137,13 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
     ("topic.update_perm", UserOnly),
 ];
 
+#[cfg(feature = "agent-control")]
+pub(crate) fn can_propose(command: &CommandSpec) -> bool {
+    command.id == "topic.update"
+        && command.risk_level == RiskLevel::Mutating
+        && classify(command.id, CLASSIFICATIONS) == Some(UserOnly)
+}
+
 fn classify(id: &str, rules: &[(&str, CommandClass)]) -> Option<CommandClass> {
     let mut matches = rules.iter().filter(|(candidate, _)| *candidate == id);
     let &(_, class) = matches.next()?;

@@ -30,6 +30,9 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+#[path = "stdio_client/proposals.rs"]
+mod proposals;
+
 type Client = RunningService<RoleClient, ClientConfig>;
 
 async fn with_adapter(scenario: impl AsyncFnOnce(&Client)) {
@@ -91,6 +94,7 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             "tui_get_result",
             "tui_cancel",
             "tui_set_view",
+            "tui_propose_change",
         ];
         assert_eq!(tools.len(), expected.len());
         for name in expected {
@@ -102,7 +106,7 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
             if name == "tui_execute" {
                 assert_eq!(remote.annotations.as_ref().unwrap().read_only_hint, Some(true));
             }
-            if name == "tui_set_view" {
+            if matches!(name, "tui_set_view" | "tui_propose_change") {
                 assert_eq!(remote.annotations.as_ref().unwrap().read_only_hint, Some(false));
             }
         }
@@ -209,7 +213,7 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
         );
         let failure = invoke(client, denied).await.unwrap_err();
         assert_eq!(json!(failure), json!({"code": "NOT_ALLOWED"}));
-        let unknown = client.call_tool(tool("tui_propose_change", json!({}))).await;
+        let unknown = client.call_tool(tool("tui_apply_change", json!({}))).await;
         assert!(matches!(unknown, Err(ServiceError::McpError(_))));
     })
     .await;
@@ -226,20 +230,26 @@ async fn respond(window: &mut Server, call_id: u64, reply: Reply) {
 }
 
 async fn pair(client: &Client, listener: &Listener) -> Server {
+    pair_with_permission(client, listener, Permission::QueryOnly).await
+}
+
+async fn pair_with_permission(client: &Client, listener: &Listener, permission: Permission) -> Server {
     let id = &listener.info().session_id;
     let connect = invoke(client, tool("tui_connect", json!({"session_id": id})));
     let (result, window) = tokio::join!(connect, async {
         let mut window = listener.accept().await.unwrap().handshake().await.unwrap();
         let paired = Connection::Paired {
             context: "test".to_owned(),
-            permission: Permission::QueryOnly,
+            permission,
             expires_in_ms: 60_000,
         };
         let request = reply(&mut window, Reply::TuiConnect(paired)).await;
         assert!(matches!(request, Request::TuiConnect(c) if c.session_id == *id));
         window
     });
-    assert_eq!(result.unwrap()["status"], "paired");
+    let receipt = result.unwrap();
+    assert_eq!(receipt["status"], "paired");
+    assert_eq!(receipt["permission"], json!(permission));
     window
 }
 
@@ -263,6 +273,7 @@ fn execution(id: &str, status: ExecutionStatus, seq: u64) -> Execution {
         reason: None,
         code: (status == ExecutionStatus::Failed).then_some(ErrorCode::RpcFailed),
         summary: None,
+        proposal: None,
     }
 }
 

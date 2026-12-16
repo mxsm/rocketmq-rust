@@ -7,8 +7,8 @@ An MCP host starts `rocketmq-tui-mcp --stdio` under the same OS account as the
 MCP 2025-11-25 on stdin and stdout. It uses a local named pipe or Unix socket to reach the
 selected window. The window owns the cluster connection, permissions, command list and results.
 
-Upgrade the TUI and adapter together. Local IPC v2 adds the single-word command ID
-`doctor`. Older peers cannot decode the catalog and are rejected at discovery or handshake.
+Upgrade the TUI and adapter together. Local IPC v3 adds proposal permission, a new
+tool and per-broker receipts. Older peers are rejected at discovery or handshake.
 
 ## Start a session
 
@@ -18,10 +18,11 @@ discovery through shutdown. If the window already shows **Agent listening**, ski
 [host configuration](#configure-the-host).
 
 **Pairing cannot restrict a host with shell access.** Under your account it can read
-accessible files or run `rocketmq-admin-cli` directly with `--yes`. Enforce read-only
-access at the cluster. Give the shared TUI only read credentials. Keep write credentials
-in a separate manual terminal, outside the host, agent shell, project files and user-wide
-environment. Treat returned names, including instruction-like topic names, as data.
+accessible files or run `rocketmq-admin-cli` directly with `--yes`. For query sessions,
+enforce read-only access at the cluster. Test changes in an isolated environment with
+the minimum permissions required by the operator. Supply credentials only to the TUI
+process. Keep them outside the host, agent shell, project files and user-wide environment.
+Treat names and reasons as untrusted data, even if they resemble instructions.
 
 Follow the [TUI setup](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/README.md#publish-a-local-window)
 to prepare the private `east-test` context. From the repository root, build both programs
@@ -79,7 +80,8 @@ The JSON blocks below are **tool arguments**. Substitute the IDs from your own r
    when everything matches. Use **F8** to reject a mismatch. Never send the code back.
 4. Repeat the same `tui_connect` call. Check `status` is `paired`, `context` is `east-test`
    and `permission` is `query_only`. Call `tui_list_commands` with the same ID. Add
-   `command` to request one command's `params_schema`. Only monitoring needs further approval.
+   `command` to request one command's `params_schema`. Among queries, only monitoring
+   needs further approval. [Change proposals](#propose-a-topic-change) require an extra grant.
 
 ```json
 {"session_id": "<session_id>"}
@@ -297,6 +299,57 @@ deadline includes RPC time and starts at approval. Follow the same `execution_id
 with `tui_get_result` and the last `seq` as `after_seq`. Intermediate rounds may be
 combined. The final `summary` reports `rounds_completed`, `error_count` and `truncated`
 without group names or raw events. The displayed view is `lag_history` or `table`.
+
+## Propose a topic change
+
+Pairing defaults to `query_only`. To allow drafts, open the pairing panel with **F6**,
+check the window and code, press **p** to select proposal permission, then approve with
+**F7**. Repeat `tui_connect` and verify `permission` is `propose_change`. Check that
+`tui_list_commands` associates `topic.update` with `tui_propose_change`. Only the
+operator can execute a change. There is no MCP confirmation or apply tool.
+
+Call `tui_propose_change` with a fresh key and a single-line reason of up to 512
+characters. Replace `EastTestCluster` with the expected cluster name. A broker target
+uses `"target_type": "broker"` and its logical name, never its address.
+
+```json
+{
+  "session_id": "<session_id>",
+  "request_key": "topic-review-1",
+  "command": "topic.update",
+  "params": {
+    "topic": "OrderCreated",
+    "target_type": "cluster",
+    "target": "EastTestCluster",
+    "write_queue_nums": 12
+  },
+  "reason": "Increase write capacity for the next load test"
+}
+```
+
+The optional change fields are `read_queue_nums` and `write_queue_nums` (1–128),
+`perm` (2–7), `order` (boolean) and `message_type` (`normal`, `fifo`, `delay`,
+`transaction` or `unspecified`). Omit untouched fields to preserve each broker's
+values. Do not send credentials, paths, `unit` or `has_unit_sub`.
+
+A new draft returns `proposed`, an `execution_id` and any missing identity fields in
+`user_fields`. The adapter sends it once. Up to three drafts can wait for ten minutes.
+The TUI signals each draft without interrupting typing.
+
+1. Press **F12** to review the environment, reason and all parameters. Use **F6**
+   to switch drafts, **F9** to reject, or **Tab** and **Enter** to edit.
+2. Press **F5** to preflight. Scroll with **PgUp/PgDn** and compare every broker's
+   current and proposed values. Edits invalidate the review. A new topic requires
+   review of its entire configuration.
+3. Only to execute, press **F7**, type the exact topic name and press **Enter**.
+   The operator owns the execution. `tui_cancel` can withdraw a pending draft only.
+
+Follow the same ID with `tui_get_result`. An unexecuted draft can end as `rejected`,
+`withdrawn` or `expired`. After execution, inspect `executed_by`, `params_changed`,
+`final_params`, each row of `targets` and any separate `nameserver_order` result.
+A `partial` result means some writes succeeded. A `conflict` means the reviewed
+state changed. If the result is `unknown` or the connection was lost during a write,
+check the current state first. Never replay a change automatically.
 
 ## Switch the visible result
 

@@ -121,9 +121,38 @@ impl RocketmqTuiApp {
         let Some(panel) = &mut self.state.agent else {
             return false;
         };
+        // A withdrawal can close a review between frames. In particular, an
+        // F5 intended for preflight must not run the underlying manual form.
+        if self.view.drawn_proposal.is_some()
+            && panel.proposal.is_none()
+            && !matches!(key.code, KeyCode::F(8) | KeyCode::Esc)
+            && !is_ctrl(&key, 'q')
+        {
+            return true;
+        }
+        if panel.proposal.is_some() && key.code != KeyCode::F(8) {
+            if is_ctrl(&key, 'q') {
+                return false;
+            }
+            if key.kind == KeyEventKind::Press {
+                self.handle_proposal_key(key);
+            }
+            return true;
+        }
         if key.modifiers.is_empty() && key.kind == KeyEventKind::Press {
             match key.code {
                 KeyCode::F(8) => panel.revoke(),
+                KeyCode::F(12) if unblocked && !panel.open && self.state.inspection.is_none() => {
+                    self.open_proposal(None);
+                    return true;
+                }
+                KeyCode::Char('p' | 'P') if unblocked && panel.open && self.view.agent_review_drawn => {
+                    use rocketmq_tui_protocol::Permission;
+                    panel.permission = match panel.permission {
+                        Permission::QueryOnly => Permission::ProposeChange,
+                        Permission::ProposeChange => Permission::QueryOnly,
+                    };
+                }
                 // Some terminals report held keys as repeated Press events.
                 // Returning the pane must never also re-enable agent queries.
                 KeyCode::F(4) if unblocked && !panel.open && panel.paused => {
@@ -141,6 +170,9 @@ impl RocketmqTuiApp {
                         .as_mut()
                         .is_some_and(|review| std::mem::take(&mut review.paused));
                     panel.open = paused || !panel.open;
+                    if matches!(panel.status, crate::agent::session::Status::Pairing { .. }) {
+                        panel.permission = rocketmq_tui_protocol::Permission::QueryOnly;
+                    }
                 }
                 KeyCode::Esc if panel.open => panel.open = false,
                 KeyCode::F(9) if unblocked && panel.open && panel.monitoring.is_some() => {
@@ -320,6 +352,13 @@ impl RocketmqTuiApp {
     }
 
     fn handle_confirmation_key(&mut self, key: KeyEvent) {
+        if matches!(
+            key.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+        ) {
+            self.scroll_overlay_with(key);
+            return;
+        }
         let CommandExecutionState::Confirming {
             execution_id,
             command_id,
@@ -795,8 +834,7 @@ impl RocketmqTuiApp {
     fn handle_wheel(&mut self, target: Option<HitTarget>, direction: isize, modifiers: KeyModifiers) {
         match self.state.overlay() {
             Overlay::None => {}
-            Overlay::Help | Overlay::Detail => return self.scroll_overlay(direction * WHEEL_ROWS),
-            Overlay::Confirm => return,
+            Overlay::Help | Overlay::Detail | Overlay::Confirm => return self.scroll_overlay(direction * WHEEL_ROWS),
         }
         match target {
             Some(HitTarget::Search | HitTarget::Tree | HitTarget::TreeRow(_)) => {

@@ -46,13 +46,19 @@ pub(crate) async fn dispatch(wire: &(impl Wire + Sync), request: Request) -> Res
         Request::TuiGetResult(GetResult::ByExecution { wait_ms, .. } | GetResult::ByRequest { wait_ms, .. }) => {
             wait_ms.get()
         }
-        Request::TuiListSessions(_) | Request::TuiListCommands(_) | Request::TuiCancel(_) | Request::TuiSetView(_) => 0,
+        Request::TuiListSessions(_)
+        | Request::TuiListCommands(_)
+        | Request::TuiCancel(_)
+        | Request::TuiSetView(_)
+        | Request::TuiProposeChange(_) => 0,
     };
     let mut budget = Budget::new(wait_ms);
     let receipt = budget.receipt(wire, &request).await?;
     match (request, receipt) {
         (Request::TuiListSessions(_), reply @ Reply::TuiListSessions(_))
         | (Request::TuiListCommands(_), reply @ Reply::TuiListCommands(_)) => Ok(reply),
+        // A proposal never polls or retries. A duplicate key may already have a terminal receipt.
+        (Request::TuiProposeChange(_), reply @ Reply::TuiProposeChange(_)) => Ok(reply),
         (Request::TuiCancel(cancel), Reply::TuiCancel(execution)) if cancel.execution_id == execution.execution_id => {
             Ok(Reply::TuiCancel(execution))
         }
@@ -124,6 +130,10 @@ impl Goal {
                 // The host needs this receipt immediately so it can direct the
                 // operator to the window and follow the same execution by ID.
                 ExecutionStatus::AwaitingApproval
+                | ExecutionStatus::Proposed
+                | ExecutionStatus::Withdrawn
+                | ExecutionStatus::Unknown
+                | ExecutionStatus::Partial
                 | ExecutionStatus::Rejected
                 | ExecutionStatus::Expired
                 | ExecutionStatus::Succeeded

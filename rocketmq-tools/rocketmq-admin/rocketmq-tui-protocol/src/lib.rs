@@ -25,6 +25,7 @@ mod inspect;
 pub mod limits;
 mod monitoring;
 mod plan;
+mod proposal;
 mod request;
 mod response;
 mod types;
@@ -36,6 +37,7 @@ pub use diagnostics::{DiagnoseLagParams, DoctorParams, WatchLagParams};
 pub use inspect::{InspectMessageParams, MessageLookup};
 pub use monitoring::MonitoringParams;
 pub use plan::PlanOffsetParams;
+pub use proposal::{ProposalCommand, ProposalMessageType, ProposalTarget, ProposeChange, TopicProposalParams};
 pub use request::{
     Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
     Request, SetView, Tool, TopicParams, ViewMode,
@@ -43,14 +45,15 @@ pub use request::{
 pub use response::{
     display_name, CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary,
     DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, ErrorCode, Execution, ExecutionStatus, Failure,
-    InspectMessageSummary, LagTrend, MonitoringSummary, Permission, PlanOffsetSummary, QuerySummary, QueueIdentity,
-    Reply, SessionInfo, Sessions, TopicClusterSummary, TopicRouteSummary, View, WatchLagSummary,
+    InspectMessageSummary, LagTrend, MonitoringSummary, Permission, PlanOffsetSummary, ProposalOutcome,
+    ProposalReceipt, ProposalTargetResult, QuerySummary, QueueIdentity, Reply, SessionInfo, Sessions,
+    TopicClusterSummary, TopicRouteSummary, View, WatchLagSummary,
 };
 pub use types::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
 
-/// Version 2 adds diagnostics. Version 1 requires dotted command IDs and
-/// cannot decode a command list containing `doctor`. Reject it before pairing.
-pub const PROTOCOL_VERSION: u16 = 2;
+/// Version 3 adds proposal permission, tool and receipt variants. Earlier
+/// peers cannot represent these grants and must fail before pairing.
+pub const PROTOCOL_VERSION: u16 = 3;
 /// MCP version negotiated by the adapter with its host, independent of local framing.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 

@@ -343,6 +343,8 @@ pub(crate) fn test_client_runtime() -> Arc<ClientRuntime> {
 }
 
 mod operations;
+#[cfg(feature = "agent-control")]
+pub(crate) mod proposal;
 
 #[cfg(test)]
 mod tests;
