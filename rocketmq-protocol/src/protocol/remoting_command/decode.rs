@@ -41,7 +41,13 @@ impl RemotingCommand {
     ///
     /// # Errors
     ///
-    /// Returns a serialization error for a negative, overflowing, oversized, or malformed frame.
+    /// Negative, overflowing or oversized frame lengths cause a serialization error
+    /// without consuming input. So does a complete frame with fewer than four payload bytes.
+    ///
+    /// Once these checks pass, the decoder removes exactly one complete frame.
+    /// An invalid header length causes a serialization error. If the header length
+    /// is valid, an unknown serialization type returns `PROTOCOL_ENCODING_UNSUPPORTED`.
+    /// In both cases, any bytes after the frame remain in the buffer.
     #[inline]
     pub fn decode_with_max_frame_bytes(
         src: &mut BytesMut,
