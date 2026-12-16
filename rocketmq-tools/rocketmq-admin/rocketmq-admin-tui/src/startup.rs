@@ -25,12 +25,20 @@ use tokio::sync::oneshot;
 
 use crate::admin_facade::TuiAdminFacade;
 
+#[cfg(not(feature = "agent-control"))]
 pub(crate) const USAGE: &str = "Usage: rocketmq-admin-tui [--context NAME [--context-file ABSOLUTE_PATH]]";
+#[cfg(feature = "agent-control")]
+pub(crate) const USAGE: &str =
+    "Usage: rocketmq-admin-tui [--context NAME [--context-file ABSOLUTE_PATH] [--agent-session ALIAS]]";
 
 #[derive(Debug)]
 pub(crate) enum StartupError {
     Usage,
-    MissingContext,
+    MissingContext(&'static str),
+    #[cfg(not(feature = "agent-control"))]
+    AgentUnavailable,
+    #[cfg(feature = "agent-control")]
+    InvalidAlias,
     RelativePath,
     Acl(Option<&'static str>),
     File(ContextLoadError),
@@ -49,7 +57,12 @@ impl std::fmt::Display for StartupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Usage => USAGE,
-            Self::MissingContext => "--context-file requires --context NAME.",
+            Self::MissingContext(option) => return write!(f, "{option} requires --context NAME."),
+            #[cfg(not(feature = "agent-control"))]
+            Self::AgentUnavailable => "--agent-session requires a TUI built with --features agent-control.",
+            #[cfg(feature = "agent-control")]
+            Self::InvalidAlias => "--agent-session requires 1-64 ASCII letters, digits, dots, dashes or underscores. \
+                                   Start with a letter or digit.",
             Self::RelativePath => "--context-file requires an absolute path.",
             Self::Acl(Some("acl")) => "ROCKETMQ_ACL_ACCESS_KEY and ROCKETMQ_ACL_SECRET_KEY must be supplied together. ROCKETMQ_ACL_SECURITY_TOKEN is optional.",
             Self::Acl(Some(name)) => return write!(f, "{name} must contain valid Unicode"),
@@ -74,7 +87,11 @@ type StartupResult<T> = Result<T, StartupError>;
 
 pub(crate) enum Startup {
     Environment(Option<AdminCredentials>),
-    Named(NamedContext),
+    Named {
+        target: NamedContext,
+        #[cfg(feature = "agent-control")]
+        agent_session: Option<String>,
+    },
 }
 
 impl Startup {
@@ -90,18 +107,30 @@ impl Startup {
             }
             return Ok(None);
         }
-        let (name, file) = selection(std::iter::once(first).chain(args))?;
-        let target = NamedContext::load(&name, file.as_deref()).map_err(StartupError::File)?;
+        let selected = selection(std::iter::once(first).chain(args))?;
+        let target = NamedContext::load(&selected.name, selected.file.as_deref()).map_err(StartupError::File)?;
         if target.requires_tls() && !cfg!(feature = "tls") {
             return Err(StartupError::TlsRequired);
         }
-        Ok(Some(Self::Named(target)))
+        Ok(Some(Self::Named {
+            target,
+            #[cfg(feature = "agent-control")]
+            agent_session: selected.agent_session,
+        }))
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn agent_session(&self) -> Option<&str> {
+        match self {
+            Self::Environment(_) => None,
+            Self::Named { agent_session, .. } => agent_session.as_deref(),
+        }
     }
 
     pub(crate) async fn connect(self, runtime: Arc<ClientRuntime>) -> StartupResult<TuiAdminFacade> {
         let target = match self {
             Self::Environment(credentials) => return Ok(TuiAdminFacade::new(runtime).with_credentials(credentials)),
-            Self::Named(target) => target,
+            Self::Named { target, .. } => target,
         };
         // Keep the deep SDK call graph on the runtime's larger worker stack.
         // The parent client owns the task and drains it even on startup failure.
@@ -138,11 +167,24 @@ fn split_option(arg: &OsStr) -> StartupResult<(&str, Option<&OsStr>)> {
     }
 }
 
-fn selection(mut args: impl Iterator<Item = OsString>) -> StartupResult<(String, Option<PathBuf>)> {
+struct Selection {
+    name: String,
+    file: Option<PathBuf>,
+    #[cfg(feature = "agent-control")]
+    agent_session: Option<String>,
+}
+
+fn selection(mut args: impl Iterator<Item = OsString>) -> StartupResult<Selection> {
     let mut name = None;
     let mut file = None;
+    #[cfg(feature = "agent-control")]
+    let mut agent_session = None;
     while let Some(arg) = args.next() {
         let (key, inline) = split_option(&arg)?;
+        #[cfg(not(feature = "agent-control"))]
+        if key == "--agent-session" {
+            return Err(StartupError::AgentUnavailable);
+        }
         let value = inline
             .map(OsStr::to_owned)
             .or_else(|| args.next())
@@ -163,10 +205,27 @@ fn selection(mut args: impl Iterator<Item = OsString>) -> StartupResult<(String,
                 }
                 file = Some(path);
             }
+            #[cfg(feature = "agent-control")]
+            "--agent-session" if agent_session.is_none() => {
+                let alias = value.into_string().map_err(|_| StartupError::InvalidAlias)?;
+                if !rocketmq_tui_transport::valid_alias(&alias) {
+                    return Err(StartupError::InvalidAlias);
+                }
+                agent_session = Some(alias);
+            }
             _ => return Err(StartupError::Usage),
         }
     }
-    Ok((name.ok_or(StartupError::MissingContext)?, file))
+    #[cfg(feature = "agent-control")]
+    if agent_session.is_some() && name.is_none() {
+        return Err(StartupError::MissingContext("--agent-session"));
+    }
+    Ok(Selection {
+        name: name.ok_or(StartupError::MissingContext("--context-file"))?,
+        file,
+        #[cfg(feature = "agent-control")]
+        agent_session,
+    })
 }
 
 async fn verify(target: NamedContext, runtime: Arc<ClientRuntime>) -> StartupResult<TuiAdminFacade> {
@@ -203,9 +262,24 @@ fn context_file_preserves_non_unicode_paths_in_both_argument_forms() {
         vec![OsString::from("--context=east"), joined],
         vec![OsString::from("--context=east"), "--context-file".into(), path.clone()],
     ] {
-        assert_eq!(
-            selection(args.into_iter()).unwrap(),
-            ("east".into(), Some(path.clone().into()))
-        );
+        let selected = selection(args.into_iter()).unwrap();
+        assert_eq!(selected.name, "east");
+        assert_eq!(selected.file.as_deref(), Some(std::path::Path::new(&path)));
+    }
+}
+
+#[cfg(all(test, feature = "agent-control"))]
+#[test]
+fn agent_session_is_opt_in_and_independent_of_the_context_name() {
+    assert_eq!(Startup::Environment(None).agent_session(), None);
+    let select = |args: &[&str]| selection(args.iter().copied().map(OsString::from)).unwrap();
+    assert_eq!(select(&["--context=east"]).agent_session, None);
+    for args in [
+        &["--context=east", "--agent-session", "demo-2"][..],
+        &["--agent-session=demo-2", "--context", "east"],
+    ] {
+        let selected = select(args);
+        assert_eq!(selected.name, "east");
+        assert_eq!(selected.agent_session.as_deref(), Some("demo-2"));
     }
 }

@@ -1,0 +1,160 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::io;
+
+use rocketmq_tui_protocol::{frame, Call, ErrorCode, Failure, Hello, ListSessions, Reply, Request, Response};
+use tokio::io::AsyncWriteExt;
+
+use super::*;
+
+fn call() -> Call {
+    Call {
+        call_id: 27,
+        request: Request::TuiListSessions(ListSessions {}),
+    }
+}
+
+fn reply() -> Response {
+    Response {
+        call_id: 27,
+        reply: Reply::Error(Failure {
+            code: ErrorCode::NotPaired,
+            retry_after_ms: None,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn real_windows_with_the_same_alias_are_independent() -> io::Result<()> {
+    let first = Listener::bind("transport-test")?;
+    let second = Listener::bind("transport-test")?;
+    let old = first.info().clone();
+    let live = second.info().clone();
+    assert_ne!(old.session_id, live.session_id);
+    let listed = discover()?;
+    assert!(listed.contains(&old) && listed.contains(&live));
+    assert!(!old.pairable);
+    for listener in [&first, &second] {
+        let target = Target::select(&listener.info().session_id)?;
+        let (mut server, mut client) =
+            tokio::try_join!(async { listener.accept().await?.handshake().await }, target.connect())?;
+        client.send(&call()).await?;
+        assert_eq!(server.receive().await?, call());
+        server.send(&reply()).await?;
+        assert_eq!(client.receive().await?, reply());
+    }
+    let stale = Target::select(&old.session_id)?;
+    drop(first);
+    assert!(stale.connect().await.is_err());
+    assert!(Target::select(&old.session_id).is_err());
+    let remaining = discover()?;
+    assert!(!remaining.contains(&old));
+    assert!(remaining.contains(&live));
+    drop(second);
+    assert!(!discover()?.contains(&live));
+    Ok(())
+}
+
+#[tokio::test]
+async fn memory_transport_uses_the_same_typed_frames() -> io::Result<()> {
+    let (mut server, mut client) = in_memory(&SessionId::from_bytes([1; 16])).await?;
+    client.send(&call()).await?;
+    assert_eq!(server.receive().await?, call());
+    server.send(&reply()).await?;
+    assert_eq!(client.receive().await?, reply());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_bad_prefix_before_waiting_for_a_body_and_never_accepts_a_call_as_hello() {
+    let id = SessionId::from_bytes([2; 16]);
+    let mut incompatible = Hello::new(id.clone());
+    incompatible.protocol_version += 1;
+    let stale = Hello::new(SessionId::from_bytes([3; 16]));
+    let duplicate = format!(
+        r#"{{"protocol_version":1,"protocol_version":1,"session_id":"{}"}}"#,
+        id.as_str()
+    );
+    let mut duplicate_frame = (duplicate.len() as u32).to_be_bytes().to_vec();
+    duplicate_frame.extend_from_slice(duplicate.as_bytes());
+    for bytes in [
+        0_u32.to_be_bytes().to_vec(),
+        65_537_u32.to_be_bytes().to_vec(),
+        u32::MAX.to_be_bytes().to_vec(),
+        duplicate_frame,
+        frame::encode(&call()).unwrap(),
+        frame::encode(&incompatible).unwrap(),
+        frame::encode(&stale).unwrap(),
+    ] {
+        let (window, mut peer) = tokio::io::duplex(4096);
+        peer.write_all(&bytes).await.unwrap();
+        let error = Incoming::new(window, id.clone()).handshake().await.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[tokio::test]
+async fn malformed_calls_fail_after_a_valid_hello() {
+    let id = SessionId::from_bytes([5; 16]);
+    let duplicate = br#"{"call_id":1,"request":{"name":"tui_list_sessions","arguments":{},"arguments":{}}}"#;
+    let mut frame = (duplicate.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(duplicate);
+    for bytes in [frame, u32::MAX.to_be_bytes().to_vec()] {
+        let (window, mut peer) = tokio::io::duplex(4096);
+        peer.write_all(&frame::encode(&Hello::new(id.clone())).unwrap())
+            .await
+            .unwrap();
+        let mut server = Incoming::new(window, id.clone()).handshake().await.unwrap();
+        peer.write_all(&bytes).await.unwrap();
+        // Do not close the writer. Oversized prefixes must fail before a body read.
+        let error = tokio::time::timeout(std::time::Duration::from_secs(2), server.receive())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[tokio::test]
+async fn peer_cannot_substitute_another_window_in_the_hello_response() {
+    let (mut window, peer) = tokio::io::duplex(4096);
+    let wrong = Hello::new(SessionId::from_bytes([8; 16]));
+    window.write_all(&frame::encode(&wrong).unwrap()).await.unwrap();
+    let error = Client::handshake(peer, &SessionId::from_bytes([9; 16]))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn aliases_are_plain_labels() {
+    for invalid in [
+        "",
+        " ",
+        ".",
+        "..",
+        "../demo",
+        "hello world",
+        "-test",
+        "a\\b",
+        "a\x1b",
+        &"a".repeat(65),
+    ] {
+        assert!(!valid_alias(invalid));
+    }
+    assert!(valid_alias("east_1.a-b"));
+    assert!(valid_alias(&"a".repeat(64)));
+}

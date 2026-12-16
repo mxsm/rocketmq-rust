@@ -93,6 +93,23 @@ NameServer 查询拓扑，核对主节点和从节点归属，只向这份拓扑
 其他联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
 Broker 或集群，多个集群共用 NameServer 时尤其需要注意。环境的 TLS 策略仍然生效。
 
+### 发布本机窗口
+
+编译时开启 `agent-control`，启动时同时指定会话别名和具名环境。环境校验通过后，
+窗口才开始监听。省略 `--agent-session` 时按普通 TUI 启动，不监听，也不发布发现记录。
+
+```bash
+cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-test --agent-session demo
+```
+
+别名由 1 至 64 个 ASCII 字母、数字、点、下划线或连字符组成，以字母或数字开头。
+请勿在别名中填写凭据或地址。即使别名相同，每次启动也会生成新的实例 ID。
+[本机传输库](../rocketmq-tui-transport)只列出别名、实例 ID、协议版本和可配对状态，
+根据 ID 推导 Windows 命名管道或 Unix 套接字，并核对对端的系统账户。
+
+当前支持发现和版本握手。窗口标为不可配对，调用返回 `NOT_PAIRED`，尚未开放管理命令。
+同一系统账户下的其他进程也可以看到这些记录。正常退出 TUI 时只会删除本窗口的记录和端点。
+
 ### 快捷键
 
 单字母快捷键在 **Commands** 和 **Result** 中生效，在文本框中按字母键会输入对应字符。
@@ -298,11 +315,12 @@ cargo test -p rocketmq-admin-tui
 
 新增命令时，须在 [`agent/policy.rs`](src/agent/policy.rs) 中为它指定唯一的分级。
 默认目录测试会检查遗漏、重复和已失效的条目。命令分级不会自动授予访问权限。
-可选的 `agent-control` 功能会编译[本机协议](../rocketmq-tui-protocol)和命令分级规则。
-当前版本不开启监听，也不向 Agent 开放命令。
+可选的 `agent-control` 功能会编译[本机协议](../rocketmq-tui-protocol)、传输库和命令分级规则。
+监听还需[显式指定启动参数](#发布本机窗口)。
 
 ```bash
 cargo test -p rocketmq-tui-protocol
+cargo test -p rocketmq-tui-transport
 cargo test -p rocketmq-admin-tui --features agent-control
 ```
 

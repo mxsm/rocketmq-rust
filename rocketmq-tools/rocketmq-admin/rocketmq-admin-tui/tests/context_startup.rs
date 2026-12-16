@@ -171,6 +171,47 @@ async fn invalid_selections_fail_locally_without_falling_back_or_echoing_inputs(
     fixture.assert_idle();
 }
 
+#[cfg(not(feature = "agent-control"))]
+#[tokio::test]
+async fn agent_session_requires_the_feature_before_context_loading() {
+    let fixture = Fixture::new(false, "disabled");
+    for args in [
+        &["--agent-session"][..],
+        &["--agent-session", "demo-marker"],
+        &["--context=unknown-marker", "--agent-session=demo-marker"],
+    ] {
+        local_rejection(fixture.command().args(args), "--features agent-control").await;
+    }
+    fixture.assert_idle();
+}
+
+#[cfg(feature = "agent-control")]
+#[tokio::test]
+async fn agent_session_requires_a_named_context_and_one_valid_alias_before_discovery() {
+    let fixture = Fixture::new(false, "disabled");
+    local_rejection(
+        fixture.command().arg("--agent-session=demo-marker"),
+        "requires --context",
+    )
+    .await;
+    for args in [
+        &["--agent-session"][..],
+        &["--agent-session="],
+        &["--agent-session", "../marker"],
+        &["--agent-session=demo-marker", "--agent-session", "other-marker"],
+    ] {
+        local_rejection(fixture.command().arg("--context=east").args(args), "--agent-session").await;
+    }
+    local_rejection(
+        fixture
+            .command()
+            .args(["--agent-session=demo-marker", "--context=unknown-marker"]),
+        "Unknown context",
+    )
+    .await;
+    fixture.assert_idle();
+}
+
 #[tokio::test]
 async fn required_tls_checks_capability_and_credentials_before_connection() {
     let tls = Fixture::new(true, "required");
