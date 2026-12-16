@@ -27,9 +27,8 @@ use rocketmq_protocol::protocol::admin::offset_wrapper::OffsetWrapper;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 
-use super::{admin_builder_with_credentials, AdminBuilder, ConsumerService};
-use crate::client_adapter::services::admin::ServiceAdminSession;
-use crate::client_adapter::services::cluster::{out_of_scope, verify_cluster};
+use super::ConsumerService;
+use crate::client_adapter::services::cluster::{out_of_scope, scoped_session, verify_cluster};
 use crate::client_adapter::services::errors::admin_validation_failed;
 use crate::consumer_observation::sample::routing;
 use crate::core::security::AdminCredentials;
@@ -142,20 +141,6 @@ impl ConsumerService {
         admin.shutdown().await;
         result
     }
-}
-
-async fn scoped_session(
-    scope: &DoctorRequest,
-    credentials: Option<AdminCredentials>,
-    client_runtime: Arc<ClientRuntime>,
-) -> CanonicalResult<ServiceAdminSession> {
-    // A VIP port rewrite would change the pinned endpoint after validation.
-    let builder = AdminBuilder::new()
-        .namesrv_addr(scope.nameserver())
-        .vip_channel_enabled(false);
-    admin_builder_with_credentials(builder, credentials, client_runtime)
-        .build_and_start()
-        .await
 }
 
 async fn verified_discovery(admin: &DefaultMQAdminExt, scope: &DoctorRequest) -> CanonicalResult<ClusterInfo> {

@@ -20,9 +20,10 @@ use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::response::{Commands, Connection, Execution, Sessions};
+use crate::types::RouteTopic;
 use crate::{
-    ClusterName, CommandId, ConsumerGroup, DiagnoseLagParams, DoctorParams, ExecutionId, InspectMessageParams,
-    MonitoringParams, PlanOffsetParams, RequestKey, SessionId, TopicName, WaitMs, WatchLagParams,
+    ClusterName, CommandId, ConsumerGroup, DiagnoseLagParams, DoctorParams, ErrorCode, ExecutionId,
+    InspectMessageParams, MonitoringParams, PlanOffsetParams, RequestKey, SessionId, TopicName, WaitMs, WatchLagParams,
 };
 
 /// Accept only named fields, even for nested DTOs. Serde otherwise also
@@ -144,6 +145,22 @@ pub enum Execute {
         #[serde(default)]
         wait_ms: WaitMs,
     },
+    #[serde(rename = "topic.route")]
+    TopicRoute {
+        session_id: SessionId,
+        request_key: RequestKey,
+        params: TopicParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
+    #[serde(rename = "topic.cluster")]
+    TopicCluster {
+        session_id: SessionId,
+        request_key: RequestKey,
+        params: TopicParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
     #[serde(rename = "consumer.progress")]
     ConsumerProgress {
         session_id: SessionId,
@@ -209,6 +226,8 @@ impl Execute {
     pub fn session_id(&self) -> &SessionId {
         match self {
             Self::ClusterList { session_id, .. }
+            | Self::TopicRoute { session_id, .. }
+            | Self::TopicCluster { session_id, .. }
             | Self::ConsumerProgress { session_id, .. }
             | Self::ConsumerStartMonitoring { session_id, .. }
             | Self::Doctor { session_id, .. }
@@ -222,6 +241,8 @@ impl Execute {
     pub fn request_key(&self) -> &RequestKey {
         match self {
             Self::ClusterList { request_key, .. }
+            | Self::TopicRoute { request_key, .. }
+            | Self::TopicCluster { request_key, .. }
             | Self::ConsumerProgress { request_key, .. }
             | Self::ConsumerStartMonitoring { request_key, .. }
             | Self::Doctor { request_key, .. }
@@ -235,6 +256,8 @@ impl Execute {
     pub fn wait_ms(&self) -> WaitMs {
         match self {
             Self::ClusterList { wait_ms, .. }
+            | Self::TopicRoute { wait_ms, .. }
+            | Self::TopicCluster { wait_ms, .. }
             | Self::ConsumerProgress { wait_ms, .. }
             | Self::ConsumerStartMonitoring { wait_ms, .. }
             | Self::Doctor { wait_ms, .. }
@@ -253,6 +276,8 @@ impl Execute {
         }
         match (self, other) {
             (Self::ClusterList { params, .. }, Self::ClusterList { params: other, .. }) => params == other,
+            (Self::TopicRoute { params, .. }, Self::TopicRoute { params: other, .. })
+            | (Self::TopicCluster { params, .. }, Self::TopicCluster { params: other, .. }) => params == other,
             (Self::ConsumerProgress { params, .. }, Self::ConsumerProgress { params: other, .. }) => params == other,
             (Self::ConsumerStartMonitoring { params, .. }, Self::ConsumerStartMonitoring { params: other, .. }) => {
                 params == other
@@ -264,6 +289,8 @@ impl Execute {
             (Self::InspectMessage { params, .. }, Self::InspectMessage { params: other, .. }) => params == other,
             (
                 Self::ClusterList { .. }
+                | Self::TopicRoute { .. }
+                | Self::TopicCluster { .. }
                 | Self::ConsumerProgress { .. }
                 | Self::ConsumerStartMonitoring { .. }
                 | Self::Doctor { .. }
@@ -290,6 +317,42 @@ pub struct ClusterListParams {
 impl ClusterListParams {
     /// Parameter object advertised when the paired client requests details
     /// for the base cluster query. Excludes all execution envelope fields.
+    pub fn schema() -> Schema {
+        schema_for!(Self)
+    }
+}
+
+/// One exact topic in the paired context for a route or cluster lookup.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+pub struct TopicParams(TopicFields);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+struct TopicFields {
+    topic: RouteTopic,
+}
+
+impl<'de> Deserialize<'de> for TopicParams {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        object(d).map(Self)
+    }
+}
+
+impl TopicParams {
+    /// # Errors
+    /// Rejects controls and invalid topic names. After trimming, the name must
+    /// be 1–127 ASCII letters, digits, percent signs, underscores, hyphens or pipes.
+    pub fn try_new(topic: &str) -> Result<Self, ErrorCode> {
+        Ok(Self(TopicFields {
+            topic: topic.to_owned().try_into()?,
+        }))
+    }
+
+    pub fn topic(&self) -> &str {
+        self.0.topic.as_str()
+    }
+
     pub fn schema() -> Schema {
         schema_for!(Self)
     }

@@ -281,11 +281,14 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 /// Use the request that produced the pane, even if the operator has moved the selection.
 fn target_warning(state: &AppState) -> Option<Line<'static>> {
     state.context_name.as_ref()?;
-    // Only the scoped agent paths verify every consumer target before the read.
+    // Manual consumer and topic commands can still use unscoped APIs.
     #[cfg(feature = "agent-control")]
     if matches!(
         state.agent_result_details(),
-        Some(("consumer.progress" | crate::monitoring::COMMAND, _))
+        Some((
+            "consumer.progress" | crate::monitoring::COMMAND | "topic.route" | "topic.cluster",
+            _
+        ))
     ) {
         return None;
     }

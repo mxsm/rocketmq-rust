@@ -17,6 +17,7 @@
 mod ledger;
 
 use rocketmq_admin_core::client_adapter::services::consumer::{ScopedConsumerProgressRequest, ScopedMonitoringRequest};
+use rocketmq_admin_core::client_adapter::services::topic::ScopedTopicRequest;
 use rocketmq_admin_core::diagnostics::Task;
 use rocketmq_tui_protocol::limits::USER_INPUT_GRACE;
 use rocketmq_tui_protocol::{ClusterName, ErrorCode, Execute, Failure};
@@ -72,6 +73,8 @@ pub(crate) fn normalize(request: &mut Execute, expected: &str) -> Result<Cluster
             Ok(cluster)
         }
         Execute::ConsumerProgress { .. }
+        | Execute::TopicRoute { .. }
+        | Execute::TopicCluster { .. }
         | Execute::ConsumerStartMonitoring { .. }
         | Execute::Doctor { .. }
         | Execute::DiagnoseLag { .. }
@@ -87,6 +90,8 @@ pub(crate) fn normalize(request: &mut Execute, expected: &str) -> Result<Cluster
 /// manual form with an empty group can never initiate an all-group scan.
 pub(crate) enum ScopedQuery {
     ClusterList(ClusterName),
+    TopicRoute(ScopedTopicRequest),
+    TopicCluster(ScopedTopicRequest),
     ConsumerProgress(ScopedConsumerProgressRequest),
     Monitoring(ScopedMonitoringRequest, crate::monitoring::MonitorOptions),
     Diagnostic(Task),
@@ -101,6 +106,8 @@ pub(crate) fn prepare(
     let cluster = pins.cluster();
     let (id, required) = match request {
         Execute::ClusterList { .. } => ("cluster.list", CommandClass::DirectRead),
+        Execute::TopicRoute { .. } => ("topic.route", CommandClass::DirectRead),
+        Execute::TopicCluster { .. } => ("topic.cluster", CommandClass::DirectRead),
         Execute::ConsumerProgress { .. } => ("consumer.progress", CommandClass::DirectRead),
         Execute::ConsumerStartMonitoring { .. } => (crate::monitoring::COMMAND, CommandClass::ApprovalRequired),
         Execute::Doctor { .. } => ("doctor", CommandClass::DirectRead),
@@ -124,6 +131,18 @@ pub(crate) fn prepare(
                 return Err(ErrorCode::NotAllowed);
             }
             ScopedQuery::ClusterList(cluster.clone())
+        }
+        Execute::TopicRoute { params, .. } | Execute::TopicCluster { params, .. } => {
+            let topic = ScopedTopicRequest::try_new(params.topic()).map_err(|_| ErrorCode::InvalidArgument)?;
+            form.set_value("topic", topic.topic().to_owned());
+            if form.raw_value("topic") != Some(topic.topic()) {
+                return Err(ErrorCode::NotAllowed);
+            }
+            if matches!(request, Execute::TopicRoute { .. }) {
+                ScopedQuery::TopicRoute(topic)
+            } else {
+                ScopedQuery::TopicCluster(topic)
+            }
         }
         Execute::ConsumerProgress { params, .. } => {
             let group = params.consumer_group.as_str();

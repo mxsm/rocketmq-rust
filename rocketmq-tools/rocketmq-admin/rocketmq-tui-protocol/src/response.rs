@@ -202,12 +202,30 @@ pub struct ClusterSummary {
     pub missing_stats: u32,
 }
 
+/// Aggregate counts only. Broker identities and addresses remain local to the window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicRouteSummary {
+    pub brokers: u32,
+    pub read_queues: u64,
+    pub write_queues: u64,
+}
+
+/// Cluster names stay in the window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicClusterSummary {
+    pub clusters: u32,
+}
+
 /// Preserve the original cluster summary object on the wire. Each variant
 /// has a disjoint set of required fields and rejects additional fields.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum QuerySummary {
     ClusterList(ClusterSummary),
+    TopicRoute(TopicRouteSummary),
+    TopicCluster(TopicClusterSummary),
     ConsumerProgress(ConsumerProgressSummary),
     Monitoring(MonitoringSummary),
     Doctor(DoctorSummary),

@@ -37,6 +37,8 @@ fn only_unchecked_network_requests_in_named_contexts_show_a_target_warning() {
         (true, "export.metadata_rocksdb", false),
         (true, "export.metadata_rocksdb_rpc", true),
         (true, "topic.list", true),
+        (true, "topic.cluster", true),
+        (true, "topic.route", true),
     ] {
         let mut state = settled();
         state.context_name = named.then(|| "east-test".into());

@@ -13,8 +13,11 @@
 // limitations under the License.
 
 use rocketmq_tui_protocol::frame::{decode, decode_payload, encode, FrameError};
-use rocketmq_tui_protocol::{display_name, Connection, QueueIdentity, Reply, Response};
-use serde_json::json;
+use rocketmq_tui_protocol::{
+    display_name, Connection, QuerySummary, QueueIdentity, Reply, Response, Tool, TopicClusterSummary,
+    TopicRouteSummary,
+};
+use serde_json::{json, Value};
 
 #[test]
 fn invalid_receipts_cannot_override_call_ids_or_hide_nested_fields() {
@@ -34,6 +37,59 @@ fn invalid_receipts_cannot_override_call_ids_or_hide_nested_fields() {
     let error = decode_payload::<Response>(extra).unwrap_err();
     assert_eq!(error, FrameError::InvalidMessage);
     assert!(!format!("{error:?} {error}").contains("do-not-echo"));
+}
+
+#[test]
+fn topic_summary_fields_are_required_numeric_counts_only() {
+    let receipt = |summary: &Value| {
+        let wire = json!({"name":"tui_get_result","result":{
+            "execution_id":"e_1","status":"succeeded","seq":2,"result_seq":1,"rendered_seq":1,
+            "view":"table","summary":summary
+        }});
+        decode::<Reply>(&encode(&wire).unwrap())
+    };
+    let schema = json!(Tool::TuiGetResult.output_schema());
+    let total = 32 * u64::from(u32::MAX);
+    for (kind, expected, counts) in [
+        (
+            "TopicRouteSummary",
+            QuerySummary::TopicRoute(TopicRouteSummary {
+                brokers: 32,
+                read_queues: total,
+                write_queues: 0,
+            }),
+            json!({"brokers":32,"read_queues":total,"write_queues":0}),
+        ),
+        (
+            "TopicClusterSummary",
+            QuerySummary::TopicCluster(TopicClusterSummary { clusters: 1 }),
+            json!({"clusters":1}),
+        ),
+    ] {
+        let received = receipt(&counts).unwrap();
+        assert_eq!(json!(received)["result"]["summary"], counts);
+        assert!(matches!(received, Reply::TuiGetResult(query) if query.summary == Some(expected)));
+        let fields = &schema["$defs"][kind];
+        assert_eq!(fields["additionalProperties"], false);
+        let keys = counts.as_object().unwrap();
+        assert_eq!(fields["properties"].as_object().unwrap().len(), keys.len());
+        for key in keys.keys() {
+            assert!(fields["required"].as_array().unwrap().contains(&json!(key)));
+            assert_eq!(fields["properties"][key]["type"], "integer");
+            let mut summary = counts.clone();
+            summary.as_object_mut().unwrap().remove(key);
+            assert!(receipt(&summary).is_err());
+            for bad in [json!("1"), json!(-1), json!(null)] {
+                summary[key] = bad;
+                assert!(receipt(&summary).is_err());
+            }
+        }
+        for field in ["topic", "broker_name", "broker_addr", "cluster_name", "route"] {
+            let mut summary = counts.clone();
+            summary[field] = json!("private");
+            assert!(receipt(&summary).is_err());
+        }
+    }
 }
 
 #[test]

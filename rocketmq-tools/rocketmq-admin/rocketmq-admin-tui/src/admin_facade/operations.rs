@@ -214,6 +214,8 @@ use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicPermRequest
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicPermResult;
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicRequest;
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicResult;
+#[cfg(feature = "agent-control")]
+use rocketmq_admin_core::client_adapter::services::topic::{ScopedTopicRequest, ScopedTopicRoute};
 use rocketmq_admin_core::core::topic::DeleteTopicRequest;
 use rocketmq_admin_core::core::topic::DeleteTopicResult;
 use rocketmq_error::Result as CanonicalResult;
@@ -2253,6 +2255,21 @@ impl TuiAdminFacade {
                 self.credentials.clone(),
                 self.client_runtime(),
             ),
+        )
+        .await
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) async fn query_agent_topic_route(
+        &self,
+        request: ScopedTopicRequest,
+    ) -> CanonicalResult<ScopedTopicRoute> {
+        let pins = self
+            .context_scope()
+            .ok_or_else(|| crate::errors::invariant_violated("agent query requires a verified context"))?;
+        self.signed_aggregate(
+            &[],
+            TopicService::query_scoped_topic_route(request, pins, self.credentials.clone(), self.client_runtime()),
         )
         .await
     }

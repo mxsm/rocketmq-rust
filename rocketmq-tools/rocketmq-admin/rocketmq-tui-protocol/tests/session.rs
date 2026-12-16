@@ -17,7 +17,7 @@ use rocketmq_tui_protocol::frame::{decode, decode_payload, encode, FrameError};
 use rocketmq_tui_protocol::limits::{DEFAULT_WAIT_MS, MAX_WAIT_MS};
 use rocketmq_tui_protocol::{
     ClusterListParams, ErrorCode, Execute, ExecutionStatus, GetResult, Hello, MonitoringParams, Reply, Request,
-    RequestKey, SessionId, SetView, Tool, View, ViewMode, WaitMs, PROTOCOL_VERSION,
+    RequestKey, SessionId, SetView, Tool, TopicParams, View, ViewMode, WaitMs, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -263,6 +263,91 @@ fn cluster_list_accepts_only_basic_mode_and_bounds_names_in_bytes() {
     ] {
         args["command"] = json!(bad);
         assert!(request("tui_execute", &args).is_err());
+    }
+}
+
+#[test]
+fn topic_reads_share_a_closed_schema_and_keep_distinct_request_identities() {
+    let input = json!(Tool::TuiExecute.input_schema());
+    let detail = json!(TopicParams::schema());
+    for schema in [&detail, &input["$defs"]["TopicParams"]] {
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["topic"]));
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+        let name = &schema["properties"]["topic"];
+        assert_eq!(name["type"], "string");
+        assert!(name["pattern"].as_str().unwrap().contains("{1,127}"));
+    }
+
+    let name = "private%Orders|A_0-v2";
+    let mut args = execute();
+    for (command, other) in [("topic.route", "topic.cluster"), ("topic.cluster", "topic.route")] {
+        args["command"] = json!(command);
+        args["params"] = json!({"topic":format!("  {name}  ")});
+        args["wait_ms"] = json!(0);
+        let original = query(&args);
+        let (Execute::TopicRoute { params, .. } | Execute::TopicCluster { params, .. }) = &original else {
+            panic!("expected a topic query")
+        };
+        assert_eq!(json!(original)["command"], command);
+        assert_eq!(params.topic(), name);
+        assert_eq!(params, &TopicParams::try_new(name).unwrap());
+        assert!(!format!("{original:?}").contains("private"));
+        args["params"] = json!({"topic":name});
+        args["wait_ms"] = json!(MAX_WAIT_MS);
+        assert!(original.same_request(&query(&args)));
+        args["command"] = json!(other);
+        assert!(!original.same_request(&query(&args)));
+        args["command"] = json!(command);
+        args["params"] = json!({"topic":name.to_ascii_lowercase()});
+        assert!(!original.same_request(&query(&args)));
+    }
+}
+
+#[test]
+fn topic_reads_reject_non_exact_names_and_target_overrides() {
+    let mut args = execute();
+    for command in ["topic.route", "topic.cluster"] {
+        args["command"] = json!(command);
+        for valid in ["A", "%RETRY%orders", &"t".repeat(127)] {
+            args["params"] = json!({"topic":valid});
+            assert!(request("tui_execute", &args).is_ok());
+        }
+        for invalid in [
+            "",
+            "  ",
+            "a b",
+            "a.b",
+            "a/b",
+            "a*",
+            "a?",
+            "a,b",
+            "主题",
+            "\torders",
+            "orders\n",
+            "a\u{7f}",
+            &"t".repeat(128),
+        ] {
+            assert_eq!(TopicParams::try_new(invalid), Err(ErrorCode::InvalidArgument));
+            args["params"] = json!({"topic":invalid});
+            assert_eq!(request("tui_execute", &args), Err(FrameError::InvalidMessage));
+        }
+        for bad in [
+            json!({}),
+            json!(null),
+            json!(["private"]),
+            json!({"topic":false}),
+            json!({"topic":null}),
+            json!({"topic":["private"]}),
+            json!({"topic_name":"private"}),
+            json!({"topic":"private","cluster":"other"}),
+            json!({"topic":"private","broker_addr":"other"}),
+            json!({"topic":"private","namesrv_addr":"other"}),
+        ] {
+            assert!(serde_json::from_value::<TopicParams>(bad.clone()).is_err());
+            args["params"] = bad;
+            assert_eq!(request("tui_execute", &args), Err(FrameError::InvalidMessage));
+        }
     }
 }
 

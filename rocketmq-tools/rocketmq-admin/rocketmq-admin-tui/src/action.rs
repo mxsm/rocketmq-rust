@@ -121,6 +121,8 @@ impl Action {
                 use rocketmq_tui_protocol::QuerySummary;
                 let retained = match summary {
                     QuerySummary::ClusterList(_)
+                    | QuerySummary::TopicRoute(_)
+                    | QuerySummary::TopicCluster(_)
                     | QuerySummary::Monitoring(_)
                     | QuerySummary::Doctor(_)
                     | QuerySummary::DiagnoseLag(_)

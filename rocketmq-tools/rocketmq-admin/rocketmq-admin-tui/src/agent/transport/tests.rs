@@ -206,6 +206,8 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
         Some("watch.lag"),
         Some("plan.offset"),
         Some("inspect.message"),
+        Some("topic.route"),
+        Some("topic.cluster"),
         Some("topic.list"),
     ]
     .into_iter()
@@ -229,7 +231,7 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             continue;
         }
         let Some(requested) = command else {
-            assert_eq!(result.commands.len(), 8);
+            assert_eq!(result.commands.len(), 10);
             assert!(result.commands.iter().all(|info| info.params_schema.is_none()));
             continue;
         };
@@ -246,6 +248,7 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             "watch.lag" => rocketmq_tui_protocol::WatchLagParams::schema(),
             "plan.offset" => rocketmq_tui_protocol::PlanOffsetParams::schema(),
             "inspect.message" => rocketmq_tui_protocol::InspectMessageParams::schema(),
+            "topic.route" | "topic.cluster" => rocketmq_tui_protocol::TopicParams::schema(),
             _ => panic!("unexpected command"),
         };
         assert_eq!(info.params_schema, Some(expected));
