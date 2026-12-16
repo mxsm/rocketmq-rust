@@ -24,6 +24,7 @@ use rocketmq_protocol::code::request_code::RequestCode;
 #[derive(Clone)]
 pub struct TuiAdminFacade {
     client_runtime: Arc<ClientRuntime>,
+    context_name: Option<String>,
     namesrv_addr: Option<String>,
     credentials: Option<AdminCredentials>,
 }
@@ -32,7 +33,8 @@ impl std::fmt::Debug for TuiAdminFacade {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("TuiAdminFacade")
-            .field("namesrv_addr", &self.namesrv_addr)
+            .field("context_name", &self.context_name)
+            .field("namesrv_configured", &self.namesrv_addr.is_some())
             .field("acl_configured", &self.acl_configured())
             .finish_non_exhaustive()
     }
@@ -49,6 +51,7 @@ impl TuiAdminFacade {
     pub fn new(client_runtime: Arc<ClientRuntime>) -> Self {
         Self {
             client_runtime,
+            context_name: None,
             namesrv_addr: None,
             credentials: None,
         }
@@ -67,14 +70,27 @@ impl TuiAdminFacade {
         self
     }
 
+    /// Install the verified selection and its credential snapshot together.
+    /// An anonymous context also replaces any previous signing identity.
+    pub(crate) fn with_context(mut self, name: String, namesrv: String, credentials: Option<AdminCredentials>) -> Self {
+        self.context_name = Some(name);
+        self.namesrv_addr = Some(namesrv);
+        self.credentials = credentials;
+        self
+    }
+
+    pub(crate) fn context_name(&self) -> Option<&str> {
+        self.context_name.as_deref()
+    }
+
     pub(crate) fn acl_configured(&self) -> bool {
         self.credentials.is_some()
     }
 
     // A diagnostic uses a producer independently of the discovery client.
-    // Do not let it sign for an address inherited from the process.
-    fn signed_diagnostic_namesrv(&self) -> rocketmq_error::Result<Option<&str>> {
-        if !self.acl_configured() {
+    // A named context (even anonymous) must not inherit a producer address.
+    fn diagnostic_namesrv(&self) -> rocketmq_error::Result<Option<&str>> {
+        if self.context_name.is_none() && !self.acl_configured() {
             return Ok(None);
         }
         self.namesrv_addr()
@@ -185,7 +201,9 @@ impl TuiAdminFacade {
     }
 
     pub fn set_namesrv_addr(&mut self, addr: Option<String>) {
-        self.namesrv_addr = addr.map(|addr| addr.trim().to_string()).filter(|addr| !addr.is_empty());
+        if self.context_name.is_none() {
+            self.namesrv_addr = addr.map(|addr| addr.trim().to_string()).filter(|addr| !addr.is_empty());
+        }
     }
 
     pub fn namesrv_addr(&self) -> Option<&str> {

@@ -54,7 +54,7 @@ TUI 负责交互、状态、布局和渲染。核心管理请求、校验、RPC 
 cargo run -p rocketmq-admin-tui
 ```
 
-TUI 启动时不强制要求 NameServer 地址。执行需要访问集群的命令前，可在 NameServer 焦点区域设置地址。
+未指定具名环境时，TUI 启动不要求 NameServer 地址。执行需要访问集群的命令前，可在 NameServer 焦点区域设置地址。
 
 访问启用 ACL 的集群时，在启动 TUI 的终端同时设置 `ROCKETMQ_ACL_ACCESS_KEY` 和 `ROCKETMQ_ACL_SECRET_KEY`。
 `ROCKETMQ_ACL_SECURITY_TOKEN` 可选，空白值按未设置处理。凭据不完整时，TUI 在进入终端界面前报错。
@@ -63,13 +63,34 @@ TUI 和 CLI 均由 Admin Core 使用 HMAC-SHA256 签名。请确认集群接受�
 使用签名账号执行网络命令前，请先在 TUI 中选择 NameServer。诊断用的 Producer 也会使用所选地址。清空地址后，需要重新选择地址才能运行签名网络命令。
 三个变量均未设置时，请求保持不签名。
 
+### 使用具名环境启动
+
+TUI 沿用 [CLI 的环境文件格式与权限要求](../rocketmq-admin-cli/README-zh_cn.md#核对环境与读取权限)。
+仅在集群明确允许明文连接时使用 `tls = "disabled"`。需要验证 TLS 的集群请保留 `tls = "required"`。
+即使构建时开启了 `tls` 特性，TUI 目前也会在连接前拒绝打开这类环境。
+
+```bash
+cargo run -p rocketmq-admin-tui -- --context east-test
+```
+
+Unix 默认读取 `~/.config/rocketmq/contexts.toml`，Windows 默认读取
+`%USERPROFILE%\.config\rocketmq\contexts.toml`。可用 `--context-file` 指定其他本地文件的绝对路径。
+
+TUI 只读取该环境引用的凭据变量。引用的变量缺失或为空时，启动会停止。
+未声明凭据引用的环境始终匿名连接，即使已设置全局 ACL 变量。
+进入界面前，TUI 只向 NameServer 查询一次，核对预期集群以及主节点的名称和地址。
+顶部显示环境别名，NameServer 地址固定，切换环境需重启。
+启动核验不限制每条命令的目标。执行前请核对表单中填写的 Broker 或集群。
+
+### 快捷键
+
 单字母快捷键在 **Commands** 和 **Result** 中生效，在文本框中按字母键会输入对应字符。
 
 | 按键 | 行为 |
 |---|---|
-| `Tab` / `Shift+Tab` | 在 NameServer、Search、Commands、Parameters、Result 之间移动焦点。 |
+| `Tab` / `Shift+Tab` | 在 NameServer、Search、Commands、Parameters、Result 之间移动焦点。使用具名环境时跳过 NameServer。 |
 | `/` 或 `Ctrl+F` | 搜索命令。`Ctrl+F` 在文本框内输入时同样可用。 |
-| `n` / `p` / `r` | 跳到 NameServer 输入框、参数表单或结果。 |
+| `n` / `p` / `r` | 跳到 NameServer 输入框、参数表单或结果。使用具名环境时，按 `n` 会提示地址固定的原因。 |
 | `↑` / `↓` | 在命令、字段或结果行之间移动。在 **Commands** 和 **Result** 中也可用 `k` / `j` 上下移动。 |
 | `PgUp` / `PgDn` / `Home` / `End` | 在命令或结果中翻页，或跳到首行、末行。 |
 | `Left` / `Right` | 折叠命令组、切换选项或横向滚动结果列。 |

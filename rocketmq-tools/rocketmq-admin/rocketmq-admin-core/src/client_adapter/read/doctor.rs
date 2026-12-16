@@ -216,6 +216,26 @@ impl ReadAdminSession {
         request: &DoctorRequest,
         cancelled: impl Future<Output = ()>,
     ) -> AdminResult<ControlFlow<DoctorReport, DoctorReport>> {
+        self.check_discovery_target(request)?;
+        Ok(check(self, request, Instant::now() + DEADLINE, cancelled).await)
+    }
+
+    /// Check the configured cluster and ID-zero master endpoints with just one
+    /// bounded NameServer read. Does not contact a broker or check a topic route.
+    /// Callers must shut down the session regardless of the result.
+    ///
+    /// # Errors
+    /// Rejects a closed session or mismatched NameServer before dispatch.
+    /// Discovery failures and contradictory evidence are typed status values.
+    #[cfg(feature = "named-context")]
+    pub async fn check_context_identity(&mut self, request: &DoctorRequest) -> AdminResult<DoctorStatus> {
+        self.check_discovery_target(request)?;
+        let mut report = DoctorReport::new(request);
+        collect_identity(self, request, Instant::now() + REQUEST_TIMEOUT, &mut report).await;
+        Ok(report.identity)
+    }
+
+    fn check_discovery_target(&self, request: &DoctorRequest) -> AdminResult<()> {
         self.ensure_open()?;
         if self.nameserver_endpoints.len() != 1 || self.nameserver_endpoints[0].as_str() != request.nameserver() {
             return Err(AdminError::invalid_argument(
@@ -223,7 +243,7 @@ impl ReadAdminSession {
                 "session endpoint does not match context",
             ));
         }
-        Ok(check(self, request, Instant::now() + DEADLINE, cancelled).await)
+        Ok(())
     }
 }
 
@@ -283,7 +303,7 @@ async fn check(
     }
 }
 
-async fn collect(
+async fn collect_identity(
     source: &mut impl PassiveReads,
     request: &DoctorRequest,
     deadline: Instant,
@@ -296,6 +316,15 @@ async fn collect(
         Ok(()) => DoctorStatus::Passed,
         Err(status) => status,
     };
+}
+
+async fn collect(
+    source: &mut impl PassiveReads,
+    request: &DoctorRequest,
+    deadline: Instant,
+    report: &mut DoctorReport,
+) {
+    collect_identity(source, request, deadline, report).await;
     if report.identity != DoctorStatus::Passed {
         return;
     }

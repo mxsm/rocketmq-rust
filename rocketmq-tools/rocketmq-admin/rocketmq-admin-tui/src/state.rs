@@ -650,6 +650,8 @@ pub struct AppState {
     collapsed_categories: BTreeSet<CommandCategory>,
     pub focus: FocusArea,
     pub namesrv_addr: String,
+    /// The startup context fixes the NameServer for the lifetime of the window.
+    pub(crate) context_name: Option<String>,
     pub(crate) acl_configured: bool,
     pub search: String,
     pub form: CommandFormState,
@@ -702,6 +704,7 @@ impl AppState {
             collapsed_categories: BTreeSet::new(),
             focus,
             namesrv_addr: namesrv_addr.unwrap_or_default().to_string(),
+            context_name: None,
             acl_configured: false,
             search: String::new(),
             form,
@@ -887,6 +890,10 @@ impl AppState {
 
     /// Moves focus, discarding per-focus transient state.
     pub fn set_focus(&mut self, focus: FocusArea) {
+        if focus == FocusArea::Namesrv && self.context_name.is_some() {
+            self.notify(ToastLevel::Info, "NameServer fixed by --context");
+            return;
+        }
         if self.focus == focus {
             return;
         }
@@ -911,7 +918,7 @@ impl AppState {
             Overlay::None => {}
         }
         match self.focus {
-            FocusArea::Namesrv => Some(InputTarget::Namesrv),
+            FocusArea::Namesrv => self.context_name.is_none().then_some(InputTarget::Namesrv),
             FocusArea::Search => Some(InputTarget::Search),
             FocusArea::Args => {
                 let arg = self.form.current_arg(self.selected_command())?;

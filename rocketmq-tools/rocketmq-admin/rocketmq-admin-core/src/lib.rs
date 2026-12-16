@@ -23,6 +23,11 @@
 
 pub mod core;
 
+#[cfg(feature = "named-context")]
+pub mod named_context;
+#[cfg(feature = "named-context")]
+pub mod private_file;
+
 #[cfg(any(feature = "read-client-adapter", feature = "mutation-client-adapter"))]
 #[path = "client_adapter/error_conversion.rs"]
 mod error_conversion;

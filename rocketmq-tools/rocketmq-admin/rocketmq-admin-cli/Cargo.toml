@@ -33,6 +33,7 @@ tls = ["rocketmq-admin-core/tls"]
 [dependencies]
 rocketmq-admin-core = { workspace = true, features = [
   "client-adapter",
+  "named-context",
   "rocksdb-export",
 ] }
 rocketmq-error      = { workspace = true }
@@ -59,7 +60,6 @@ serde_yaml = "0.9"
 tabled = { version = "0.22.0", features = ["derive"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
-toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["event", "fs", "process"] }

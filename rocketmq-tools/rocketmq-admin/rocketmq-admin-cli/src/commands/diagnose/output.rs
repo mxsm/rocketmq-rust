@@ -275,7 +275,7 @@ impl LagTask {
             }
         });
         let mut report = lag_report(Operation::DiagnoseLag, status, data, first, latest, comparison.as_ref());
-        report.scope.context = Some(self.selected.name.clone());
+        report.scope.context = Some(self.selected.target.name().to_owned());
         report
     }
 }

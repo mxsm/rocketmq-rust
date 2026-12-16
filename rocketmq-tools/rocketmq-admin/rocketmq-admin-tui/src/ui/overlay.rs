@@ -62,6 +62,7 @@ type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
 
 const RISK_SECTION: &str = "Risk levels";
 const CUE_SECTION: &str = "Pulse markers";
+const PANE_KEYS: &str = "n  p  r";
 
 const HELP: [HelpSection; 8] = [
     (
@@ -72,7 +73,7 @@ const HELP: [HelpSection; 8] = [
             ("PgUp  PgDn", "move a page"),
             ("Home End  g G", "first or last"),
             ("/  Ctrl+F", "search commands"),
-            ("n  p  r", "NameServer, form, result"),
+            (PANE_KEYS, "NameServer, form, result"),
             ("Esc", "back, clear, or cancel"),
         ],
     ),
@@ -219,7 +220,7 @@ fn close_hint() -> Line<'static> {
     ])
 }
 
-fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
+fn help_column(sections: &[HelpSection], named_context: bool) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for (title, keys) in sections {
         if !lines.is_empty() {
@@ -227,6 +228,11 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(Span::styled(*title, theme::accent())));
         for (index, (key, action)) in keys.iter().enumerate() {
+            let action = if named_context && *key == PANE_KEYS {
+                "server info, form, result"
+            } else {
+                *action
+            };
             let key_style = match (*title, index) {
                 (RISK_SECTION, 0) => theme::bold(theme::risk_color(RiskLevel::Safe)),
                 (RISK_SECTION, 1) => theme::bold(theme::risk_color(RiskLevel::Mutating)),
@@ -238,7 +244,7 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
             };
             lines.push(Line::from(vec![
                 Span::styled(format!("{key:<HELP_KEY_WIDTH$}"), key_style),
-                Span::styled(*action, theme::muted()),
+                Span::styled(action, theme::muted()),
             ]));
         }
     }
@@ -247,10 +253,11 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
 
 fn paint_help(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, view: &mut ViewCache) {
     let two_columns = area.width >= 2 * HELP_COLUMN_WIDTH + 10;
+    let column = |sections| help_column(sections, ctx.state.context_name.is_some());
     let columns = if two_columns {
-        vec![help_column(&HELP[..4]), help_column(&HELP[4..])]
+        vec![column(&HELP[..4]), column(&HELP[4..])]
     } else {
-        vec![help_column(&HELP)]
+        vec![column(&HELP)]
     };
     let total = columns.iter().map(Vec::len).max().unwrap_or(0);
 

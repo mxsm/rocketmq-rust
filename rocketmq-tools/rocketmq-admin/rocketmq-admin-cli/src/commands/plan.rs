@@ -88,7 +88,7 @@ pub(crate) struct PlanTask {
 
 impl PlanTask {
     pub(super) fn prepare(selected: Selected, args: PlanOffsetArgs) -> Result<Self, (Status, &'static str)> {
-        let cluster = selected.request.cluster();
+        let cluster = selected.target.request().cluster();
         if args.expected_cluster.as_deref().is_some_and(|v| v != cluster) {
             return Err((Status::Invalid, "expected_cluster"));
         }
@@ -148,7 +148,7 @@ impl PlanTask {
             }
         };
         let result = session
-            .preview_rewind(&self.selected.request, &self.request, stop.clone().map(drop))
+            .preview_rewind(self.selected.target.request(), &self.request, stop.clone().map(drop))
             .await;
         session.shutdown().await;
         if let Some(reason) = stop.clone().now_or_never() {
@@ -161,7 +161,7 @@ impl PlanTask {
         let mut report = output::report(self, &preview);
         if let Some(dest) = self.save.clone().filter(|_| preview.eligible()) {
             let review = match preview.review(
-                &self.selected.name,
+                self.selected.target.name(),
                 &self.original,
                 &self.utc,
                 Utc::now().timestamp_millis(),

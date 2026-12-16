@@ -102,7 +102,7 @@ impl InspectTask {
             _ => return None,
         };
         let request =
-            InspectionRequest::try_new(&selected.request, &args.topic, lookup, args.group, args.since).ok()?;
+            InspectionRequest::try_new(selected.target.request(), &args.topic, lookup, args.group, args.since).ok()?;
         Some(Self {
             selected,
             request,
@@ -142,7 +142,7 @@ impl InspectTask {
         let interactive = self.table && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
         let evidence = session
             .inspect_message(
-                &self.selected.request,
+                self.selected.target.request(),
                 &self.request,
                 |rows| async {
                     if interactive {

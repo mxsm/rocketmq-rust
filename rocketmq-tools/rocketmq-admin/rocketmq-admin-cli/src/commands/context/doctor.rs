@@ -15,64 +15,33 @@
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use rocketmq_admin_core::core::security::AdminCredentials;
-use rocketmq_admin_core::read_client_adapter::{
-    ClientRuntime, DoctorReport, DoctorStatus, ReadAdminBuilder, ReadAdminSession,
-};
+use rocketmq_admin_core::named_context::ContextOpenError;
+use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorReport, DoctorStatus, ReadAdminSession};
 
-use super::{References, Selected, TlsPolicy};
+use super::Selected;
 use crate::commands::task::{Data, DecimalCount, DoctorOutput, Operation, Report, Setup, Status};
-
-static SESSION_ID: AtomicU64 = AtomicU64::new(0);
-
-impl References {
-    fn resolve(&self) -> Option<AdminCredentials> {
-        let required = |key: &str| std::env::var(key).ok().filter(|value| !value.trim().is_empty());
-        let token = match &self.security_token_env {
-            Some(name) => Some(required(name)?),
-            None => None,
-        };
-        AdminCredentials::try_new(required(&self.access_key_env)?, required(&self.secret_key_env)?, token).ok()
-    }
-}
 
 impl Selected {
     pub(in crate::commands) async fn open(
         &self,
         runtime: Arc<ClientRuntime>,
     ) -> Result<(ReadAdminSession, Setup), (Setup, Status, &'static str)> {
-        if self.tls == TlsPolicy::Required && !cfg!(feature = "tls") {
+        // Another workspace dependency can enable Core TLS independently of the CLI.
+        if self.target.requires_tls() && !cfg!(feature = "tls") {
             return Err((Setup::TlsUnavailable, Status::Invalid, "tls"));
         }
-        // A unique instance prevents the SDK pool from sharing an authenticated
-        // connection with a different context in an embedded process.
-        let id = SESSION_ID.fetch_add(1, Ordering::Relaxed);
-        let mut builder = ReadAdminBuilder::new(runtime)
-            .namesrv_addr(self.request.nameserver())
-            .instance_name(format!("admin-doctor-{id}"))
-            .admin_group(format!("admin-doctor-{id}"))
-            .vip_channel_enabled(false)
-            .timeout_millis(2_000);
-        builder = match self.tls {
-            TlsPolicy::Disabled => builder.use_tls(false),
-            TlsPolicy::Required => builder.require_verified_tls(),
-        };
-        let setup = if let Some(references) = &self.credentials {
-            let Some(credentials) = references.resolve() else {
-                return Err((Setup::MissingCredential, Status::Invalid, "credentials"));
-            };
-            builder = builder.credentials(credentials);
+        let (session, credentials) = self.target.open(runtime).await.map_err(|error| match error {
+            ContextOpenError::TlsUnavailable => (Setup::TlsUnavailable, Status::Invalid, "tls"),
+            ContextOpenError::MissingCredential => (Setup::MissingCredential, Status::Invalid, "credentials"),
+            ContextOpenError::SessionFailed => (Setup::SessionFailed, Status::Failed, "session"),
+        })?;
+        let setup = if credentials.is_some() {
             Setup::ReferencesResolved
         } else {
             Setup::Anonymous
         };
-        builder
-            .build_and_start()
-            .await
-            .map(|session| (session, setup))
-            .map_err(|_| (Setup::SessionFailed, Status::Failed, "session"))
+        Ok((session, setup))
     }
 
     pub(crate) async fn doctor(&self, runtime: Arc<ClientRuntime>, cancelled: impl Future<Output = ()>) -> Report {
@@ -80,7 +49,7 @@ impl Selected {
             Ok(opened) => opened,
             Err((setup, status, stage)) => return self.preflight(setup, status, stage),
         };
-        let result = session.doctor_until(&self.request, cancelled).await;
+        let result = session.doctor_until(self.target.request(), cancelled).await;
         session.shutdown().await;
         match result {
             Ok(ControlFlow::Continue(observation)) => self.observed(setup, observation),
@@ -96,7 +65,8 @@ impl Selected {
             identity: DoctorStatus::NotChecked,
             route: DoctorStatus::NotChecked,
             masters: self
-                .request
+                .target
+                .request()
                 .masters()
                 .map(|name| (name.to_owned(), DoctorStatus::NotChecked))
                 .collect(),
@@ -110,8 +80,8 @@ impl Selected {
 
     pub(crate) fn preflight(&self, setup: Setup, status: Status, stage: &'static str) -> Report {
         let mut report = Report::new(Operation::Doctor, status, Data::Doctor(Box::new(self.output(setup))));
-        report.scope.context = Some(self.name.clone());
-        report.coverage.expected_sources = Some(self.request.masters().len());
+        report.scope.context = Some(self.target.name().to_owned());
+        report.coverage.expected_sources = Some(self.target.request().masters().len());
         report.record("task", stage, false);
         report
     }
@@ -128,7 +98,7 @@ impl Selected {
             diagnosis(&observation, passed)
         };
         let mut report = Report::new(Operation::Doctor, status, Data::Empty);
-        report.scope.context = Some(self.name.clone());
+        report.scope.context = Some(self.target.name().to_owned());
         report.coverage.expected_sources = Some(observation.masters.len());
         if setup != Setup::Cancelled || observation.route == DoctorStatus::Passed {
             report.coverage.observed_sources = Some(passed);

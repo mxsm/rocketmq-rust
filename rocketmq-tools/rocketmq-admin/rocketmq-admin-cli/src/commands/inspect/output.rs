@@ -172,7 +172,7 @@ pub(super) fn report(context: &Selected, request: &InspectionRequest, r: Inspect
     };
     let mut report = Report::new(Operation::InspectMessage, status, Data::Message(Box::new(message)));
     report.output_closed = matches!(r.choice, Some(Choice::OutputClosed));
-    report.scope.context = Some(context.name.clone());
+    report.scope.context = Some(context.target.name().to_owned());
     report.scope.topic = Some(request.topic().to_owned());
     report.scope.group = request.group().map(str::to_owned);
     report.coverage.expected_sources = r.expected;

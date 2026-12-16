@@ -1029,6 +1029,31 @@ fn facade_exposes_phase_one_read_only_service_futures_without_cli_types() {
 }
 
 #[test]
+fn named_commands_keep_the_selected_nameserver_even_without_an_identity() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    for signed in [false, true] {
+        let identity = AdminCredentials::try_new("canary-access", "canary-secret", None).unwrap();
+        let facade = TuiAdminFacade::new(test_client_runtime())
+            .with_credentials(Some(identity.clone()))
+            .with_context(
+                "east-test".into(),
+                "ns.example.test:9876".into(),
+                signed.then_some(identity.clone()),
+            );
+        let mut command = facade.with_client_runtime(test_client_runtime());
+        command.set_namesrv_addr(Some("unrelated.example.test:9876".into()));
+        command.set_namesrv_addr(None);
+        assert_eq!(command.context_name(), Some("east-test"));
+        assert_eq!(command.namesrv_addr(), Some("ns.example.test:9876"));
+        assert_eq!(command.diagnostic_namesrv().unwrap(), command.namesrv_addr());
+        assert_eq!(command.credentials, signed.then_some(identity));
+        let debug = format!("{command:?}");
+        assert!(!debug.contains("example.test") && !debug.contains("canary-"));
+    }
+}
+
+#[test]
 fn command_scoped_facade_keeps_credentials_without_exposing_them() {
     let credentials = rocketmq_admin_core::core::security::AdminCredentials::try_new(
         "canary-access",

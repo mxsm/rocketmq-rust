@@ -119,7 +119,7 @@ pub(super) struct Window {
 impl Window {
     pub(super) fn new(task: &WatchTask) -> Self {
         let mut report = Report::new(Operation::WatchLag, Status::Partial, Data::Empty);
-        report.scope.context = Some(task.selected.name.clone());
+        report.scope.context = Some(task.selected.target.name().to_owned());
         report.scope.group = Some(task.request.consumer_group().into());
         report.scope.topic = Some(task.request.topic().into());
         Self {
