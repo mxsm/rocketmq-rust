@@ -535,7 +535,10 @@ where
         self.mode
     }
 
-    /// Returns whether a prior socket write or flush failure poisoned this writer.
+    /// Returns whether this writer is poisoned. A write or flush error can poison it.
+    /// Dropping an in-progress [`Self::write_frame`] future after validation can also
+    /// poison it, even if no I/O error was returned. Subsequent frame writes fail
+    /// with `BrokenPipe`.
     #[inline]
     #[must_use]
     pub const fn is_poisoned(&self) -> bool {
