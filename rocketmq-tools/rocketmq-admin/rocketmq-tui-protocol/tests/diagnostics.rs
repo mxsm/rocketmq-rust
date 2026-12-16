@@ -14,7 +14,8 @@
 
 use rocketmq_tui_protocol::frame::{decode, encode, FrameError};
 use rocketmq_tui_protocol::{
-    CommandId, DiagnoseLagParams, DoctorParams, ErrorCode, Execute, QuerySummary, Reply, Request, Tool, WatchLagParams,
+    CommandId, DiagnoseLagParams, DoctorParams, ErrorCode, Execute, InspectMessageParams, MessageLookup,
+    PlanOffsetParams, QuerySummary, Reply, Request, Tool, WatchLagParams,
 };
 use serde_json::{json, Value};
 
@@ -216,6 +217,212 @@ fn detail_and_tool_schemas_advertise_the_same_closed_targets_and_windows() {
     }
 }
 
+const REWIND: &str = "2026-12-01T08:32:01.023-08:00";
+const PHYSICAL: &str = "7F00000100002A9F0000000000000001";
+
+#[test]
+fn preview_accepts_only_the_business_target_and_a_bounded_zoned_time() {
+    let request = json!({"topic":"Orders","group":"invoice-worker","rewind_to":REWIND});
+    let call = execute("plan.offset", request.clone(), 0).unwrap();
+    let Execute::PlanOffset { params, .. } = &call else {
+        panic!("expected a preview")
+    };
+    assert_eq!(
+        *params,
+        PlanOffsetParams::try_new("invoice-worker", "Orders", REWIND).unwrap()
+    );
+    assert_eq!(
+        (params.group(), params.topic(), params.rewind_to()),
+        ("invoice-worker", "Orders", REWIND)
+    );
+    assert!(call.same_request(&execute("plan.offset", request.clone(), 500).unwrap()));
+    for local in ["invoice-worker", "Orders", REWIND] {
+        assert!(!format!("{call:?}").contains(local));
+    }
+    for time in [
+        "2026-01-01T00:00:00Z",
+        "2026-01-01t00:00:00.1z",
+        "2026-12-01T08:32:01.02+05:30",
+    ] {
+        let mut other = request.clone();
+        other["rewind_to"] = json!(time);
+        assert!(!call.same_request(&execute("plan.offset", other, 0).unwrap()));
+    }
+    for group in [
+        "",
+        "invalid.group",
+        "bad|group",
+        "DEFAULT_CONSUMER",
+        "%SYS%worker",
+        "CID_RMQ_SYS_TRANS",
+        "CID_DefaultHeartBeatSyncerTopic",
+    ] {
+        assert!(PlanOffsetParams::try_new(group, "Orders", REWIND).is_err());
+    }
+    for topic in [
+        "%RETRY%a",
+        "%DLQ%a",
+        "TBW102",
+        "RMQ_SYS_TRACE_TOPIC",
+        "rmq_sys_private",
+        "bad.topic",
+    ] {
+        assert!(PlanOffsetParams::try_new("g", topic, REWIND).is_err());
+    }
+    for time in [
+        "2026-01-01 00:00:00Z",
+        "2026-01-01T00:00:00",
+        "2026-01-01T00:00:00-00:00",
+        "2026-01-01T00:00:00.0000Z",
+        "2026-01-01T00:00:00.Z",
+        "2026-01-01T00:00:60Z",
+        "2026-01-01T24:00:00Z",
+        "2026-01-01T00:00:00+24:00",
+        "2026-01-01T00:00:00+02:60",
+        "2026-01-01T00:00:00Z\n",
+        "2026-01-01T00:00:00中",
+    ] {
+        let mut bad = request.clone();
+        bad["rewind_to"] = json!(time);
+        assert!(execute("plan.offset", bad, 0).is_err(), "{time}");
+    }
+    for key in ["save", "force", "cluster", "expected_cluster", "timestamp", "apply"] {
+        let mut bad = request.clone();
+        bad[key] = json!(false);
+        assert!(execute("plan.offset", bad, 0).is_err());
+    }
+    assert!(execute("plan.offset", json!(["g", "t", REWIND]), 0).is_err());
+}
+
+#[test]
+fn inspection_preserves_lookup_kind_and_normalizes_only_the_default_window() {
+    let read = |params| execute("inspect.message", params, 0);
+    let key = read(json!({"topic":"Orders","key":PHYSICAL})).unwrap();
+    for (field, lookup) in [
+        ("key", MessageLookup::Key(PHYSICAL)),
+        ("unique_id", MessageLookup::UniqueId(PHYSICAL)),
+        ("physical_id", MessageLookup::PhysicalId(PHYSICAL)),
+    ] {
+        let args = json!({"topic":"Orders",field:PHYSICAL,"since_seconds":1800});
+        let call = execute("inspect.message", args.clone(), 1000).unwrap();
+        let Execute::InspectMessage { params, .. } = &call else {
+            panic!("expected a metadata lookup")
+        };
+        assert_eq!(
+            *params,
+            InspectMessageParams::try_new("Orders", lookup, None, 1800).unwrap()
+        );
+        assert_eq!(
+            (params.topic(), params.group(), params.since_seconds()),
+            ("Orders", None, 1800)
+        );
+        assert_eq!(params.lookup(), lookup);
+        assert_eq!(json!(params), args);
+        assert_eq!(key.same_request(&call), field == "key");
+        assert!(!format!("{call:?} {lookup:?}").contains(PHYSICAL));
+    }
+    let ipv6 = "20010db800000000000000000000000100002A9F7FFFFFFFFFFFFFFF";
+    let scoped = read(json!({"topic":"t","physical_id":ipv6,"group":"g.1","since_seconds":86400})).unwrap();
+    assert!(matches!(scoped, Execute::InspectMessage { params, .. }
+        if params.group() == Some("g.1") && params.lookup() == MessageLookup::PhysicalId(ipv6)));
+    for other in [
+        json!({"topic":"Orders","key":PHYSICAL,"group":"g"}),
+        json!({"topic":"Orders","key":PHYSICAL,"since_seconds":1}),
+        json!({"topic":"Orders","key":"different"}),
+    ] {
+        assert!(!key.same_request(&read(other).unwrap()));
+    }
+}
+
+#[test]
+fn inspection_rejects_ambiguous_lookups_selection_or_delivery_options_and_invalid_ids() {
+    for bad in [
+        json!({}),
+        json!(["t", "k"]),
+        json!({"topic":"t"}),
+        json!({"key":"k"}),
+        json!({"topic":"t","key":"k","unique_id":"u"}),
+        json!({"topic":"t","unique_id":"u","physical_id":PHYSICAL}),
+        json!({"topic":"t","physical_id":PHYSICAL,"key":"k"}),
+        json!({"topic":"t","key":"k","group":null}),
+        json!({"topic":"t","key":null,"unique_id":"u"}),
+        json!({"topic":"%RETRY%g","key":"k"}),
+        json!({"topic":"%DLQ%g","unique_id":"u"}),
+        json!({"topic":"t","key":"k","group":" "}),
+    ] {
+        assert!(execute("inspect.message", bad, 0).is_err());
+    }
+    for name in ["key", "unique_id"] {
+        for bad in ["", " x", "x ", "x y", "x\n", "x\u{85}", "x\u{7f}", &"界".repeat(86)] {
+            assert!(execute("inspect.message", json!({"topic":"t",name:bad}), 0).is_err());
+        }
+        execute("inspect.message", json!({"topic":"t",name:"界".repeat(85)}), 0).unwrap();
+    }
+    for id in [
+        "not-an-id",
+        "7F00000100002A9F000000000000000Z",
+        "7F00000100012A9F0000000000000000",
+        "7F00000100002A9F8000000000000000",
+    ] {
+        assert!(execute("inspect.message", json!({"topic":"t","physical_id":id}), 0).is_err());
+    }
+    for seconds in [json!(null), json!(0), json!(1.5), json!("1800"), json!(86401)] {
+        assert!(execute(
+            "inspect.message",
+            json!({"topic":"t","key":"k","since_seconds":seconds}),
+            0
+        )
+        .is_err());
+    }
+    for name in [
+        "choice",
+        "selected",
+        "cluster",
+        "save",
+        "body",
+        "deliver",
+        "broker",
+        "client_addr",
+    ] {
+        assert!(execute("inspect.message", json!({"topic":"t","key":"k",name:1}), 0).is_err());
+    }
+}
+
+#[test]
+fn preview_and_inspection_detail_schemas_match_the_execute_constraints() {
+    let tool = json!(Tool::TuiExecute.input_schema());
+    let plan = json!(PlanOffsetParams::schema());
+    for schema in [&plan, &tool["$defs"]["PlanOffsetParams"]] {
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"].as_array().unwrap().len(), 3);
+        let fields = &schema["properties"];
+        assert_eq!(fields.as_object().unwrap().len(), 3);
+        assert_eq!(fields["rewind_to"]["maxLength"], 29);
+        assert_eq!(fields["rewind_to"]["not"]["pattern"], "-00:00$");
+        assert!(fields["topic"]["not"].to_string().contains("RMQ_SYS_TRACE_TOPIC"));
+        assert!(fields["group"]["not"].to_string().contains("DEFAULT_CONSUMER"));
+    }
+    let inspect = json!(InspectMessageParams::schema());
+    for schema in [&inspect, &tool["$defs"]["InspectMessageParams"]] {
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["topic"]));
+        assert_eq!(
+            schema["oneOf"],
+            json!([
+                {"required":["key"]},{"required":["unique_id"]},{"required":["physical_id"]}
+            ])
+        );
+        let fields = &schema["properties"];
+        assert_eq!(fields.as_object().unwrap().len(), 6);
+        assert_eq!(fields["key"]["maxLength"], 255);
+        assert_eq!(fields["unique_id"]["maxLength"], 255);
+        assert!(fields["physical_id"]["pattern"].is_string());
+        assert_eq!(fields["since_seconds"]["default"], 1800);
+        assert_eq!(fields["since_seconds"]["minimum"], 1);
+        assert_eq!(fields["since_seconds"]["maximum"], 86400);
+    }
+}
+
 fn receipt(summary: &Value) -> Result<Reply, FrameError> {
     let wire = json!({"name":"tui_get_result","result":{
         "execution_id":"e_1","status":"succeeded","seq":3,"result_seq":1,"rendered_seq":1,"view":"table",
@@ -235,6 +442,10 @@ fn diagnostic_receipts_keep_exact_totals_and_explicit_missing_evidence() {
         "lag_delta":i128::MIN.to_string(),"truncated":false});
     let watch = json!({"status":"partial","rounds":3,"recorded_rounds":3,"complete_rounds":1,
         "missing_rounds":1,"first_total_lag":"0","total_lag":null,"lag_delta":null,"trend":null});
+    let plan = json!({"status":"blocked","eligible":false,"rewind_queues":1,"skipped_queues":1,
+        "blocked_queues":1,"impact_offsets":null,"remote_writes":0});
+    let inspect = json!({"status":"complete","candidates":2,"selected":null,"lookup_truncated":false,
+        "passed":null,"gap":null,"trace_records":0,"trace_truncated":false});
     let Reply::TuiGetResult(execution) = receipt(&diagnosis).unwrap() else {
         panic!("expected a receipt")
     };
@@ -244,6 +455,8 @@ fn diagnostic_receipts_keep_exact_totals_and_explicit_missing_evidence() {
         ("DoctorSummary", doctor),
         ("DiagnoseLagSummary", diagnosis),
         ("WatchLagSummary", watch),
+        ("PlanOffsetSummary", plan),
+        ("InspectMessageSummary", inspect),
     ] {
         receipt(&summary).unwrap();
         let schema = json!(Tool::TuiGetResult.output_schema());
@@ -262,11 +475,55 @@ fn diagnostic_receipts_keep_exact_totals_and_explicit_missing_evidence() {
             ("nameserver", json!("hidden")),
             ("group", json!("hidden")),
             ("raw", json!("hidden")),
+            ("body", json!("hidden")),
+            ("client_address", json!("hidden")),
+            ("physical_id", json!("hidden")),
+            ("key", json!("hidden")),
+            ("rewind_to", json!(REWIND)),
         ] {
             let mut invalid = summary.clone();
             invalid[key] = value;
             assert!(receipt(&invalid).is_err());
         }
+    }
+}
+
+#[test]
+fn preview_and_inspection_summaries_preserve_large_counts_and_reject_writes() {
+    let plan = json!({"status":"planned","eligible":true,"rewind_queues":2,"skipped_queues":1,
+        "blocked_queues":0,"impact_offsets":u128::MAX.to_string(),"remote_writes":0});
+    let inspect = json!({"status":"partial","candidates":32,"selected":2,"lookup_truncated":true,
+        "passed":false,"gap":u64::MAX.to_string(),"trace_records":128,"trace_truncated":true});
+    let Reply::TuiGetResult(preview) = receipt(&plan).unwrap() else {
+        panic!("expected a preview receipt")
+    };
+    let Some(QuerySummary::PlanOffset(mut data)) = preview.summary else {
+        panic!("expected a preview summary")
+    };
+    assert_eq!(data.impact_offsets, Some(u128::MAX));
+    data.remote_writes = 1;
+    assert!(encode(&data).is_err());
+    let Reply::TuiGetResult(metadata) = receipt(&inspect).unwrap() else {
+        panic!("expected an inspection receipt")
+    };
+    assert!(matches!(metadata.summary, Some(QuerySummary::InspectMessage(m))
+        if m.gap == Some(u64::MAX) && m.selected == Some(2) && m.passed == Some(false)));
+    for (summary, field, value) in [
+        (&plan, "remote_writes", json!(1)),
+        (&plan, "impact_offsets", json!("01")),
+        (&plan, "impact_offsets", json!(1)),
+        (&inspect, "gap", json!("-1")),
+        (&inspect, "gap", json!(0)),
+        (&inspect, "gap", json!(format!("{}0", u64::MAX))),
+        (&inspect, "passed", json!("true")),
+        (&inspect, "candidates", json!(33)),
+        (&inspect, "candidates", json!(1)),
+        (&inspect, "selected", json!(0)),
+        (&inspect, "trace_records", json!(129)),
+    ] {
+        let mut invalid = summary.clone();
+        invalid[field] = value;
+        assert!(receipt(&invalid).is_err());
     }
 }
 

@@ -6,7 +6,7 @@
 `TuiAdminFacade` 委托给 `rocketmq-admin-core`。
 
 该 crate 面向希望通过可搜索、键盘驱动界面管理 RocketMQ 的运维和开发用户，同时避免重复实现 CLI 解析或 RocketMQ RPC 逻辑。当前命令目录包含 18 个
-RocketMQ 管理域，共 103 个 facade-backed 管理命令。
+RocketMQ 管理域，共 105 个 facade-backed 管理命令。
 
 [English](README.md)
 
@@ -35,8 +35,8 @@ TUI 负责交互、状态、布局和渲染。核心管理请求、校验、RPC 
 - 键盘与鼠标并用：每个操作都有按键；点击可聚焦面板、选择命令、切换选项或按下 Run，滚轮滚动指针所在的区域。`F2` 把鼠标交还给终端，用于选择文本。
 - 类型化参数模型，支持 string、optional string、number、boolean、enum、key/value map 和毫秒时间戳。文本框支持光标处编辑，选项用方向键或 `Space` 切换，凭据类参数以掩码显示，每条命令会记住自己的表单。
 - 命令执行前执行表单级校验，焦点会落到第一个不合法的字段上。
-- 103 个命令按风险分为三级。
-  - **Safe（56 个）** 直接执行。
+- 105 个命令按风险分为三级。
+  - **Safe（58 个）** 直接执行。
   - **Mutating（29 个）** 需要输入 `confirm`。
   - **Dangerous（18 个）** 有目标值时需要输入该值。
 - `cluster.send_message_rt` 和 `producer.check_message_send_rt` 都会实际发送消息，执行前需要确认。
@@ -98,10 +98,23 @@ NameServer 查询拓扑，核对主节点和从节点归属，只向这份拓扑
 | `doctor` | 环境身份、路由、各主节点的读取检查和请求次数。写权限保持未测试。 |
 | `diagnose.lag` | 两次采样的来源与队列覆盖、位点、提交值和积压变化。 |
 | `watch.lag` | 2–12 轮（默认 6 轮）的缺测、最多三个队列的积压序列和整个窗口的趋势。 |
+| `plan.offset` | 各队列的凭据、当前和生效位点、回退影响及阻断原因。 |
+| `inspect.message` | 脱敏候选、可用的消费进度和轨迹覆盖情况。 |
 
 两条积压命令都需要一个消费组和一个业务 Topic。间隔为 1–60 整秒，默认 10 秒。
 整个计划包含最后一轮的 8 秒采样预算，最长 10 分钟。CLI 仍支持最多 60 轮。
 先查看 **Status**。部分采样可能有已观测小计，总积压仍为 `unknown`。缺失的提交位点或轮次不能按零积压处理。
+
+在 **Plan Offset** 中输入消费组、业务 Topic 和含时区的 RFC 3339 时间，小数秒最多三位。
+先检查 **Status**、**Eligible** 和队列明细。计划被阻断时无法转填。预览符合条件后，
+按 **r** 聚焦结果，再按 **Shift+P** 将消费组、Topic 和毫秒时间戳填入 `offset.reset_by_time`。
+已有草稿会保留。如需替换，先在重置命令的参数区按 **Ctrl+D** 清空草稿。
+重置仍需单独发起并输入确认内容，执行前请再次核对目标。预览本身不写入位点、不保存文件。
+
+在 **Inspect Message** 中输入 Topic，从消息 Key、生产者唯一 ID、物理 ID 中选填一项。
+消费组可选，回溯范围为 1–86400 秒，默认 1800 秒。多条匹配时，在窗口用 **↑/↓** 移动，
+按 **Enter** 选择或 **Esc** 取消，选择时间计入 60 秒任务预算。检查不会投递消息。
+提交位点越过该消息不能证明业务处理成功。缺失的进度和轨迹证据保持未知。
 
 其他联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
 Broker 或集群，多个集群共用 NameServer 时尤其需要注意。环境的 TLS 策略仍然生效。
@@ -174,7 +187,7 @@ secret_key_env = "EAST_TEST_SECRET_KEY"
 
 #### 查看查询结果
 
-配对后可直接执行[三条诊断命令](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#运行诊断)，无需逐次批准。
+配对后可直接执行[五条诊断命令](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#运行诊断)，无需逐次批准。
 窗口显示证据表，适配器只接收限定字段的摘要。本机 IPC 已升级到 v2，请同时更新窗口和适配器。
 
 基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和计数。
@@ -194,7 +207,7 @@ secret_key_env = "EAST_TEST_SECRET_KEY"
 保留上限只影响历史记录，每轮仍会扫描全部消费组。120 秒执行时限从批准开始，包含网络请求耗时。
 宿主只收到统计数字和截断标记，消费组名称留在窗口内。
 
-六种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
+八种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
 客户端可通过 `tui_get_result` 等待绘制回执，无需再次发起查询。
 
 配对客户端可用 `tui_set_view` 切换本连接当前可见结果的图表和表格，监控期间也可查看已采集的事件。
@@ -358,7 +371,7 @@ Agent 结果可见且面板已关闭时，按 **F10** 切回上一次人工结�
 | Connection | 2 | consumer 和 producer connection 检查。 |
 | Consumer | 8 | config、running info、progress、monitoring、subscription group、consume mode。 |
 | Controller | 5 | config、metadata、elect master、clean metadata。 |
-| Diagnostics | 3 | 环境核对、两次积压采样、固定窗口积压趋势。 |
+| Diagnostics | 5 | 环境核对、两次积压采样、固定窗口积压趋势、位点预览和消息检查。 |
 | Export | 6 | configs、metrics、metadata、RocksDB metadata、RocksDB RPC export、POP records。 |
 | HA | 2 | HA status 和 sync-state-set query。 |
 | Lite | 6 | broker、parent topic、lite topic、group、client、dispatch。 |

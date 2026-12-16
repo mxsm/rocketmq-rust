@@ -38,7 +38,11 @@ impl Stop {
     }
 
     pub(super) fn report(self) -> Report {
-        let mut report = Report::failure(self.status(), "sample");
+        self.report_at("sample")
+    }
+
+    pub(super) fn report_at(self, stage: &'static str) -> Report {
+        let mut report = Report::failure(self.status(), stage);
         report.output_closed = matches!(self, Self::Closed);
         report
     }

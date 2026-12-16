@@ -35,6 +35,7 @@ pub struct TuiAdminFacade {
     context: Option<Arc<CommandContext>>,
     namesrv_addr: Option<String>,
     credentials: Option<AdminCredentials>,
+    pub(crate) inspection: Option<crate::inspection::Prompt>,
 }
 
 impl std::fmt::Debug for TuiAdminFacade {
@@ -62,6 +63,7 @@ impl TuiAdminFacade {
             context: None,
             namesrv_addr: None,
             credentials: None,
+            inspection: None,
         }
     }
 
@@ -121,9 +123,10 @@ impl TuiAdminFacade {
         self.context.as_ref().map(|context| context.name.as_str())
     }
 
-    pub(crate) fn context_cluster(&self) -> Option<&str> {
-        self.context.as_ref().map(|context| context.scope.cluster())
+    pub(crate) fn context_scope(&self) -> Option<&DoctorRequest> {
+        self.context.as_ref().map(|context| &context.scope)
     }
+
     pub(crate) async fn run_diagnostic(
         &self,
         task: rocketmq_admin_core::diagnostics::Task,
@@ -139,7 +142,14 @@ impl TuiAdminFacade {
             self.credentials.clone(),
         );
         // The command worker owns cancellation and drains the per-execution client runtime.
-        Ok(target.run(self.client_runtime(), task, std::future::pending()).await)
+        Ok(target
+            .run_observed(
+                self.client_runtime(),
+                task,
+                std::future::pending(),
+                crate::inspection::Observer(self.inspection.clone()),
+            )
+            .await)
     }
 
     pub(crate) fn requires_tls(&self) -> bool {

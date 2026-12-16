@@ -30,6 +30,8 @@ use crate::core::security::AdminCredentials;
 use crate::read_client_adapter::{ClientRuntimeConfig, DoctorStatus, TelemetryHandle};
 use crate::test_server::serve;
 
+mod review;
+
 #[test]
 fn diagnostic_selections_are_bounded_before_client_startup() {
     let seconds = Duration::from_secs;

@@ -69,24 +69,9 @@ impl LagPlan {
         if self.request.cluster() != target.request().cluster() {
             return (Report::failure(Status::Invalid, "options"), None);
         }
-        if let Some(reason) = stop.clone().now_or_never() {
-            return (reason.report(), None);
-        }
-        let mut open = std::pin::pin!(target.open(runtime));
-        let opened = tokio::select! {
-            biased;
-            reason = stop.clone() => {
-                // Finish startup before releasing the client scope.
-                if let Ok((mut session, _)) = open.await {
-                    session.shutdown().await;
-                }
-                return (reason.report(), None);
-            }
-            result = &mut open => result,
-        };
-        let (mut session, _) = match opened {
-            Ok(opened) => opened,
-            Err((_, status, stage)) => return (Report::failure(status, stage), None),
+        let mut session = match target.open_until(runtime, &stop, "sample").await {
+            Ok(session) => session,
+            Err(report) => return (*report, None),
         };
         let (mut report, pending) = self.observe(target, &mut session, stop.clone(), mapping, capture).await;
         session.shutdown().await;

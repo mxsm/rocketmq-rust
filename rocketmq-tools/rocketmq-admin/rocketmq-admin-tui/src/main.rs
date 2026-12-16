@@ -23,6 +23,7 @@ mod agent;
 mod commands;
 mod errors;
 mod event;
+mod inspection;
 mod monitoring;
 mod motion;
 mod progress;

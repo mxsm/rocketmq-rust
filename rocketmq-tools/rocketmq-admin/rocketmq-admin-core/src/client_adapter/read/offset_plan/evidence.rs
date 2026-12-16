@@ -45,6 +45,22 @@ pub enum Blocker {
     UnverifiedMinimum,
 }
 
+impl Blocker {
+    /// Stable name shared by queue evidence and diagnostic failure stages.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingProof => "missing_proof",
+            Self::UnsupportedConditional => "unsupported_conditional",
+            Self::PendingReset => "pending_reset",
+            Self::Uncommitted => "uncommitted",
+            Self::InvalidOffset => "invalid_offset",
+            Self::OutsideRetention => "outside_retention",
+            Self::MissingBounds => "missing_bounds",
+            Self::UnverifiedMinimum => "unverified_minimum",
+        }
+    }
+}
+
 pub(super) struct Baseline {
     observed: Option<i64>,
     source: &'static str,

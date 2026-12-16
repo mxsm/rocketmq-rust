@@ -9,7 +9,7 @@ through `TuiAdminFacade`.
 
 The crate is designed for operators who want a searchable, keyboard-driven
 management surface without reimplementing CLI parsing or RocketMQ RPC logic.
-It currently exposes 103 facade-backed admin commands across 18 RocketMQ
+It currently exposes 105 facade-backed admin commands across 18 RocketMQ
 management domains.
 
 [中文文档](README-zh_cn.md)
@@ -58,8 +58,8 @@ requests, validation, RPC orchestration, and structured results stay in
   command remembers its form.
 - Form-level validation before a command can run; the first invalid field takes
   the focus.
-- The 103 commands use three risk levels.
-  - **Safe (56)** commands run directly.
+- The 105 commands use three risk levels.
+  - **Safe (58)** commands run directly.
   - **Mutating (29)** commands require typing `confirm`.
   - **Dangerous (18)** commands require typing the target value when available.
 - `cluster.send_message_rt` and `producer.check_message_send_rt` both send real
@@ -149,12 +149,30 @@ Search by ID with **Ctrl+F**. They also work when sharing is disabled.
 | `doctor` | Identity, route, read checks by master and request counts. Write access stays untested. |
 | `diagnose.lag` | Two samples, source and queue coverage, offsets, commits and lag changes. |
 | `watch.lag` | 2–12 rounds (default 6), gaps, series for up to three queues and the trend across the window. |
+| `plan.offset` | Per-queue proof, current and effective offsets, rewind impact and blockers. |
+| `inspect.message` | Masked candidates, consumer progress when available and trace coverage. |
 
 For either lag command, enter one group and one business topic. Set the interval to
 1–60 whole seconds (default 10). The schedule including the last eight-second sampling
 budget must fit in ten minutes. The CLI still supports up to 60 rounds. Read **Status**
 first. A partial sample can show an observed subtotal while its total is `unknown`.
 A missing commit or round cannot establish zero lag.
+
+For **Plan Offset**, enter a group, business topic and RFC 3339 time with a zone
+and at most three fractional digits. Review **Status**, **Eligible** and the queue
+details. A blocked plan cannot fill a form. For an eligible plan, focus the
+result with **r** and press **Shift+P** to copy the group, topic and timestamp in
+milliseconds to `offset.reset_by_time`. Existing edits are preserved. To replace a
+draft, first clear it with **Ctrl+D** in that command's parameter pane.
+The reset still requires a separate run and typed confirmation. Check the
+target again before running it. The preview neither writes offsets nor saves files.
+
+For **Inspect Message**, enter a topic and exactly one message key, producer
+unique ID or physical ID. The group is optional. The lookback is 1–86400 seconds
+(default 1800). If several messages match, use **Up/Down** and **Enter** to pick
+one in the window or **Esc** to cancel. The 60-second task budget includes this
+choice. No message is delivered. A commit past the message does not establish
+the business outcome. Missing progress and trace evidence stay unknown.
 
 Other network commands display **Target unverified** in the result pane.
 Check the broker or cluster in the form before running them, especially on a
@@ -241,7 +259,7 @@ connection needs fresh approval.
 
 #### Read the results
 
-The paired adapter can also run all three [diagnostics](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#run-diagnostics)
+The paired adapter can also run all five [diagnostics](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#run-diagnostics)
 without another approval. The window displays the evidence table. Only the bounded
 summary leaves it. Upgrade both binaries together for local IPC v2.
 
@@ -270,7 +288,7 @@ The event limit bounds history storage. Every round still scans all groups. The
 120-second execution limit starts at approval and includes network requests.
 The host receives counts and a truncation flag. Group names stay in the window.
 
-All six queries leave the current form and focus in place. If the command tree fills
+All eight queries leave the current form and focus in place. If the command tree fills
 the window, press **r** to see the result, then **z** to zoom. The client can
 follow the draw with `tui_get_result` without starting another query.
 
@@ -474,7 +492,7 @@ tests. Current coverage:
 | Connection | 2 | consumer and producer connection inspection. |
 | Consumer | 8 | config, running info, progress, monitoring, subscription group, consume mode. |
 | Controller | 5 | config, metadata, elect master, clean metadata. |
-| Diagnostics | 3 | context checks, two-sample queue lag, fixed-window lag trends. |
+| Diagnostics | 5 | context checks, queue lag, lag trends, offset previews and message inspection. |
 | Export | 6 | configs, metrics, metadata, RocksDB metadata, RocksDB RPC export, POP records. |
 | HA | 2 | HA status and sync-state-set query. |
 | Lite | 6 | broker, parent topic, lite topic, group, client, dispatch. |

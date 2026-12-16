@@ -31,6 +31,7 @@ use crate::view_model::TableViewModel;
 
 #[cfg(feature = "agent-control")]
 mod agent;
+mod inspection;
 mod monitoring;
 mod result_viewport;
 mod workflows;

@@ -47,6 +47,61 @@ fn row(report: &Report, name: &str) -> Vec<String> {
 }
 
 #[test]
+fn inspection_distinguishes_a_zero_gap_from_missing_progress_and_keeps_rows_local() {
+    use rocketmq_admin_core::diagnostics::{CandidateOutput, Progress};
+    let mut report = partial(Data::Message(Box::new(MessageOutput {
+        since_seconds: 1800,
+        candidates: vec![CandidateOutput {
+            number: 1,
+            label: "msg-01".into(),
+            broker: "private-master".into(),
+            queue: 3,
+            offset: "9007199254740993".into(),
+            stored_at: "2026-01-01T00:00:00Z".into(),
+        }],
+        selected: Some(1),
+        lookup_truncated: false,
+        progress: Some(Progress {
+            committed_offset: Some(9007199254740993),
+            commit: "recorded",
+            gap: Some(0),
+            passed: Some(false),
+            subscription: "offline",
+        }),
+        trace: None,
+        trace_records: 0,
+        trace_truncated: false,
+        business_result: "unknown",
+        prompted: false,
+    })));
+    assert_eq!(row(&report, "msg-01")[1], "Q3 @ 9007199254740993");
+    assert_eq!(row(&report, "Passed"), ["Passed", "false", "gap 0"]);
+    assert_eq!(row(&report, "Business result")[1], "unknown");
+    #[cfg(feature = "agent-control")]
+    {
+        let summary = crate::agent::projection::diagnostic("inspect.message", &report).unwrap();
+        let wire = serde_json::to_value(summary).unwrap();
+        assert_eq!(wire["passed"], false);
+        assert_eq!(wire["gap"], "0");
+        assert_eq!(wire["selected"], 1);
+        for private in ["private-", "9007199254740993", "msg-01", "2026-01-01"] {
+            assert!(!wire.to_string().contains(private));
+        }
+    }
+    let Data::Message(data) = &mut report.data else {
+        unreachable!()
+    };
+    data.progress = None;
+    assert_eq!(row(&report, "Progress")[1], "unknown");
+    #[cfg(feature = "agent-control")]
+    {
+        let summary = crate::agent::projection::diagnostic("inspect.message", &report).unwrap();
+        let wire = serde_json::to_value(summary).unwrap();
+        assert!(wire["passed"].is_null() && wire["gap"].is_null());
+    }
+}
+
+#[test]
 fn a_single_measurement_is_not_a_comparison() {
     let report = partial(Data::Lag(Box::new(LagOutput {
         first_observed_lag: Some(7),

@@ -193,6 +193,52 @@ and signed deltas are decimal strings. A measured zero is `"0"`. Missing evidenc
 counts missing rounds and reports the whole window's trend when available.
 The window keeps the detailed evidence in a table.
 
+### Preview a rewind or inspect a message
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "plan.offset",
+  "params": {
+    "group": "order-service",
+    "topic": "OrderCreated",
+    "rewind_to": "2026-01-02T03:04:05.123Z"
+  },
+  "request_key": "plan-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "inspect.message",
+  "params": {
+    "topic": "OrderCreated",
+    "key": "order-42",
+    "group": "order-service",
+    "since_seconds": 1800
+  },
+  "request_key": "inspect-1"
+}
+```
+
+Use an RFC 3339 time with a zone and up to millisecond precision. A plan reports
+`eligible`, queue counts, `impact_offsets` as a decimal string or `null`, and
+`remote_writes` of zero. Only the operator can press **Shift+P** in an eligible
+result to fill the reset form. Executing it still requires separate confirmation.
+
+Supply exactly one of `key`, `unique_id` or `physical_id`. The group is optional.
+`since_seconds` defaults to 1800 and accepts 1–86400. When multiple matches appear,
+the operator uses **Up/Down** and **Enter** or cancels with **Esc** in the TUI.
+Poll with `tui_get_result` while waiting. Pressing **Esc** returns the diagnostic
+status `cancelled` in the summary. The `tui_cancel` tool cancels the execution
+itself. The choice counts against the 60-second
+task budget. The caller receives a count and a one-based selection when available,
+progress and trace indicators, and truncation flags. Missing progress stays
+`null`. A commit cannot prove business success. Neither command accepts a save
+path, candidate selection, reset or delivery option. Summaries omit message
+identifiers, bodies and client addresses.
+
 ## Monitor consumer lag
 
 For three rounds with the default settings, call `tui_execute` with these arguments.

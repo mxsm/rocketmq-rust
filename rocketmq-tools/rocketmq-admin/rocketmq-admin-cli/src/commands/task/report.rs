@@ -100,6 +100,8 @@ impl Report {
             diagnostics::Data::Doctor(output) => Data::Doctor(output),
             diagnostics::Data::Lag(output) => Data::Lag(output),
             diagnostics::Data::Watch(output) => Data::Watch(output),
+            diagnostics::Data::Plan(output) => Data::Plan(output),
+            diagnostics::Data::Message(output) => Data::Message(output),
             diagnostics::Data::Empty => Data::Empty,
         };
         Self {

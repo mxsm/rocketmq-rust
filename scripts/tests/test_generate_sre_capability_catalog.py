@@ -36,7 +36,7 @@ class SreCapabilityCatalogGeneratorTest(unittest.TestCase):
 
         identifiers = {command.identifier for command in commands}
         domains = {command.domain for command in commands}
-        self.assertEqual(103, len(commands))
+        self.assertEqual(105, len(commands))
         self.assertEqual(18, len(domains))
         self.assertEqual(len(commands), len(identifiers))
         self.assertNotIn("container.add_broker", identifiers)
@@ -49,7 +49,7 @@ class SreCapabilityCatalogGeneratorTest(unittest.TestCase):
         )
         diagnostics = [cmd for cmd in commands if cmd.domain == "Diagnostics"]
         self.assertEqual(
-            {"doctor", "diagnose.lag", "watch.lag"},
+            {"doctor", "diagnose.lag", "watch.lag", "plan.offset", "inspect.message"},
             {cmd.identifier for cmd in diagnostics},
         )
         for command in diagnostics:

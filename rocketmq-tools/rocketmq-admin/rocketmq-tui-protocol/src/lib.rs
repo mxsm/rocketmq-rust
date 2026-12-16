@@ -21,8 +21,10 @@
 
 mod diagnostics;
 pub mod frame;
+mod inspect;
 pub mod limits;
 mod monitoring;
+mod plan;
 mod request;
 mod response;
 mod types;
@@ -31,7 +33,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use diagnostics::{DiagnoseLagParams, DoctorParams, WatchLagParams};
+pub use inspect::{InspectMessageParams, MessageLookup};
 pub use monitoring::MonitoringParams;
+pub use plan::PlanOffsetParams;
 pub use request::{
     Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
     Request, SetView, Tool, ViewMode,
@@ -39,8 +43,8 @@ pub use request::{
 pub use response::{
     display_name, CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary,
     DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, ErrorCode, Execution, ExecutionStatus, Failure,
-    LagTrend, MonitoringSummary, Permission, QuerySummary, QueueIdentity, Reply, SessionInfo, Sessions, View,
-    WatchLagSummary,
+    InspectMessageSummary, LagTrend, MonitoringSummary, Permission, PlanOffsetSummary, QuerySummary, QueueIdentity,
+    Reply, SessionInfo, Sessions, View, WatchLagSummary,
 };
 pub use types::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
 

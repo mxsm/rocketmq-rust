@@ -51,7 +51,7 @@ where
     F: FnMut(CommandProgress<'_>) + Send + 'a,
 {
     let operation: CommandExecutionFuture<'a, CommandOutput> = match spec.id {
-        "doctor" | "diagnose.lag" | "watch.lag" => Box::pin(async move {
+        "doctor" | "diagnose.lag" | "watch.lag" | "plan.offset" | "inspect.message" => Box::pin(async move {
             let task = diagnostic_task(facade, spec.id, form)?;
             let report = facade.run_diagnostic(task).await?;
             Ok(CommandOutput::Diagnostic(Box::new(report)))
@@ -1394,14 +1394,29 @@ fn diagnostic_task(
 ) -> CanonicalResult<rocketmq_admin_core::diagnostics::Task> {
     use rocketmq_admin_core::diagnostics::Task;
 
-    let cluster = facade
-        .context_cluster()
+    let scope = facade
+        .context_scope()
         .ok_or_else(|| crate::errors::argument_invalid("missing named context"))?;
     if id == "doctor" {
         return Ok(Task::Doctor);
     }
-    let group = form.required_string("group")?;
     let topic = form.required_string("topic")?;
+    if id == "inspect.message" {
+        return Task::inspect_message(
+            scope,
+            &topic,
+            form.message_lookup()?,
+            form.optional_string("group"),
+            std::time::Duration::from_secs(form.number_u64("since_seconds")?),
+        )
+        .map_err(|_| crate::errors::argument_invalid("invalid message identifier, scope or lookback"));
+    }
+    let cluster = scope.cluster();
+    let group = form.required_string("group")?;
+    if id == "plan.offset" {
+        return Task::plan_offset(cluster, &group, &topic, &form.required_string("rewind_to")?)
+            .map_err(|_| crate::errors::argument_invalid("invalid group, topic or RFC 3339 rewind time"));
+    }
     let interval = std::time::Duration::from_secs(form.number_u64("interval_seconds")?);
     match id {
         "diagnose.lag" => Task::diagnose_lag(cluster, &group, &topic, interval),

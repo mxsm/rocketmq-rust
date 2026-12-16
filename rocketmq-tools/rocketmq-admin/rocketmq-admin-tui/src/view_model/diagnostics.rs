@@ -16,9 +16,11 @@
 //! An absent value is never a measurement of zero.
 use std::fmt::Display;
 
-use rocketmq_admin_core::diagnostics::{Coverage, Data, DoctorOutput, LagOutput, Report, SampleStatus, WatchOutput};
+use rocketmq_admin_core::diagnostics::{
+    Coverage, Data, DoctorOutput, LagOutput, MessageOutput, PlanOutput, Report, SampleStatus, Status, WatchOutput,
+};
 
-use super::{CommandResultViewModel, TableViewModel};
+use super::{CommandResultViewModel, RewindDraft, TableMetrics, TableViewModel};
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +56,89 @@ impl Evidence {
     fn row(&mut self, field: impl ToString, value: impl ToString, detail: impl ToString) {
         self.0
             .push(vec![field.to_string(), value.to_string(), detail.to_string()]);
+    }
+
+    fn plan(&mut self, data: &PlanOutput) {
+        self.row("Rewind to", &data.rewind_to, &data.expected_cluster);
+        self.row("UTC", &data.utc, format!("{} ms", data.timestamp_millis));
+        self.row(
+            "Eligible",
+            data.eligible,
+            format!("remote writes {}", data.remote_writes),
+        );
+        self.row(
+            "Queues",
+            data.rewind_queues,
+            format!(
+                "rewind / skipped {} / blocked {}",
+                data.skipped_queues, data.blocked_queues
+            ),
+        );
+        self.row("Impact", value(data.impact_offsets.as_deref()), "offsets");
+        for q in &data.queues {
+            self.row(
+                format!("{} Q{}", q.broker, q.queue_id),
+                q.action,
+                q.blocker.map_or("", |b| b.as_str()),
+            );
+            self.row("Observed", value(q.observed), q.source);
+            self.row(
+                "Proof",
+                value(q.conditional),
+                format!("pending reset {}", value(q.pending_reset)),
+            );
+            self.row("Min / Max", value(q.minimum), value(q.maximum));
+            if let Some(timestamp) = q.minimum_timestamp_millis {
+                self.row("Minimum time", timestamp, "ms");
+            }
+            self.row(
+                "Candidate",
+                q.raw_candidate,
+                format!("forward blocked {}", q.forward_blocked),
+            );
+            self.row(
+                "Current → effective",
+                pair(q.current, q.effective),
+                format!("delta {}", value(q.delta)),
+            );
+        }
+    }
+
+    fn message(&mut self, data: &MessageOutput) {
+        self.row(
+            "Candidates",
+            data.candidates.len(),
+            format!("last {}s", data.since_seconds),
+        );
+        self.row(
+            "Selected",
+            value(data.selected),
+            if data.lookup_truncated { "lookup truncated" } else { "" },
+        );
+        for row in &data.candidates {
+            self.row(
+                &row.label,
+                format!("Q{} @ {}", row.queue, row.offset),
+                format!("{}  {}", row.stored_at, row.broker),
+            );
+        }
+        if let Some(progress) = &data.progress {
+            self.row("Committed", value(progress.committed_offset), progress.commit);
+            self.row("Passed", value(progress.passed), format!("gap {}", value(progress.gap)));
+            self.row("Subscription", progress.subscription, "");
+        } else {
+            self.row("Progress", UNKNOWN, "no group evidence");
+        }
+        self.row(
+            "Trace",
+            value(data.trace),
+            format!("{} records, truncated {}", data.trace_records, data.trace_truncated),
+        );
+        self.row(
+            "Business result",
+            data.business_result,
+            "commit does not prove processing",
+        );
     }
 
     fn doctor(&mut self, data: &DoctorOutput) {
@@ -224,6 +309,29 @@ impl Evidence {
     }
 }
 
+fn rewind_draft(report: &Report, data: &PlanOutput) -> Option<RewindDraft> {
+    if report.status != Status::Planned
+        || !data.eligible
+        || data.remote_writes != 0
+        || report.coverage.expected_sources.is_none()
+        || report.coverage.expected_sources != report.coverage.observed_sources
+        || data.queues.iter().any(|q| q.blocker.is_some())
+        || data.blocked_queues != 0
+        || data.queues.is_empty()
+        || report.coverage.truncated
+        || !report.failures.is_empty()
+        || data.saved_review.is_some()
+    {
+        return None;
+    }
+    Some(RewindDraft {
+        context: report.scope.context.clone()?,
+        group: report.scope.group.clone()?,
+        topic: report.scope.topic.clone()?,
+        timestamp: data.timestamp_millis.parse().ok()?,
+    })
+}
+
 impl CommandResultViewModel {
     pub(crate) fn diagnostic(title: &str, report: &Report) -> Self {
         let mut table = Evidence::default();
@@ -234,6 +342,8 @@ impl CommandResultViewModel {
         );
         if let (Some(group), Some(topic)) = (&report.scope.group, &report.scope.topic) {
             table.row("Group / Topic", group, topic);
+        } else if let Some(topic) = &report.scope.topic {
+            table.row("Topic", topic, "");
         }
         table.row(
             "Sources",
@@ -244,7 +354,20 @@ impl CommandResultViewModel {
                 "observed / expected"
             },
         );
+        let mut metrics = None;
         match &report.data {
+            Data::Plan(data) => {
+                if let Some(draft) = rewind_draft(report, data) {
+                    table.row(
+                        "Result key",
+                        "Shift+P",
+                        "Fill reset form only. Review and confirm separately.",
+                    );
+                    metrics = Some(TableMetrics::Rewind(Box::new(draft)));
+                }
+                table.plan(data);
+            }
+            Data::Message(data) => table.message(data),
             Data::Doctor(data) => table.doctor(data),
             Data::Lag(data) => table.lag(data),
             Data::Watch(data) => table.watch(data),
@@ -264,7 +387,7 @@ impl CommandResultViewModel {
             title: title.to_owned(),
             headers: vec!["Evidence".into(), "Value".into(), "Details".into()],
             rows: table.0,
-            metrics: None,
+            metrics,
         })
     }
 }

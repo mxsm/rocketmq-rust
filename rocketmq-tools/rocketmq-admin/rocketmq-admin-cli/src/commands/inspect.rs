@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A single read-only session owns discovery, selection and evidence.
-mod output;
+//! CLI options and terminal-only selection for masked message inspection.
 mod picker;
 
 use std::io::IsTerminal;
@@ -21,17 +20,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{ArgGroup, Args, Subcommand};
-use futures::FutureExt;
+pub(crate) use rocketmq_admin_core::diagnostics::{CandidateOutput, MessageOutput};
+use rocketmq_admin_core::diagnostics::{Observer, Target, Task};
 use rocketmq_admin_core::read_client_adapter::{
     ClientRuntime,
-    inspect::{Choice, InspectionRequest, Lookup},
+    inspect::{Choice, Lookup},
 };
-use tokio::time::Instant;
 
 use super::context::{ContextArgs, Selected};
-use super::diagnose::{Stop, wait_for_stop};
-use super::task::{Format, Operation, Report, Status};
-pub(crate) use output::{CandidateOutput, MessageOutput};
+use super::diagnose::output_closed;
+use super::task::{Format, Operation, Report};
 
 #[derive(Subcommand)]
 pub enum InspectCommands {
@@ -88,8 +86,9 @@ fn window(s: &str) -> Result<Duration, &'static str> {
 }
 
 pub(crate) struct InspectTask {
-    selected: Selected,
-    request: InspectionRequest,
+    target: Target,
+    task: Task,
+    since_seconds: u64,
     table: bool,
 }
 
@@ -101,11 +100,12 @@ impl InspectTask {
             (None, None, Some(id)) => Lookup::PhysicalId(id),
             _ => return None,
         };
-        let request =
-            InspectionRequest::try_new(selected.target.request(), &args.topic, lookup, args.group, args.since).ok()?;
+        let task =
+            Task::inspect_message(selected.target.request(), &args.topic, lookup, args.group, args.since).ok()?;
         Some(Self {
-            selected,
-            request,
+            target: selected.diagnostics(),
+            task,
+            since_seconds: args.since.as_secs(),
             table: args.context.output.output == Format::Table,
         })
     }
@@ -115,63 +115,35 @@ impl InspectTask {
         runtime: Arc<ClientRuntime>,
         cancel: impl Future<Output = ()> + Send + 'static,
     ) -> Report {
-        let stop = wait_for_stop(cancel, Instant::now() + Duration::from_secs(60)).shared();
-        let stopped = |reason: Stop| {
-            let mut report = Report::failure(Operation::InspectMessage, reason.status(), "setup");
-            report.output_closed = matches!(reason, Stop::Closed);
-            report
+        let picker = TerminalPicker {
+            runtime: runtime.clone(),
+            since_seconds: self.since_seconds,
+            table: self.table,
         };
-        if let Some(reason) = stop.clone().now_or_never() {
-            return stopped(reason);
-        }
-        let mut open = std::pin::pin!(self.selected.open(runtime.clone()));
-        let mut session = tokio::select! {
-            biased;
-            reason = stop.clone() => {
-                // SDK startup is not cancellation safe; finish taking ownership before shutdown.
-                if let Ok((mut session, _)) = open.await {
-                    session.shutdown().await;
-                }
-                return stopped(reason);
-            }
-            result = &mut open => match result {
-                Ok((session, _)) => session,
-                Err((_,status,stage)) => return Report::failure(Operation::InspectMessage,status,stage),
-            }
-        };
-        let interactive = self.table && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-        let evidence = session
-            .inspect_message(
-                self.selected.target.request(),
-                &self.request,
-                |rows| async {
-                    if interactive {
-                        picker::choose(&runtime, rows, self.request.since_seconds()).await
-                    } else {
-                        Choice::ListOnly
-                    }
-                },
-                stop.clone().map(drop),
-            )
+        let result = self
+            .target
+            .run_observed(runtime, self.task.clone(), cancel, picker)
             .await;
-        session.shutdown().await;
-        let mut report = match evidence {
-            Ok(result) => output::report(&self.selected, &self.request, result),
-            Err(_) => Report::failure(Operation::InspectMessage, Status::Failed, "session"),
-        };
-        if let Some(reason) = stop.now_or_never() {
-            report.status = reason.status();
-            report.output_closed |= matches!(reason, Stop::Closed);
-            if matches!(reason, Stop::Deadline) {
-                report.warnings.retain(|warning| *warning != "cancelled");
-                report.warnings.push("deadline");
-                for detail in &mut report.failures {
-                    if detail.display_reason == Some("cancelled") {
-                        detail.display_reason = Some("deadline");
-                    }
-                }
-            }
+        Report::diagnostic(Operation::InspectMessage, result)
+    }
+}
+
+struct TerminalPicker {
+    runtime: Arc<ClientRuntime>,
+    since_seconds: u64,
+    table: bool,
+}
+
+impl Observer for TerminalPicker {
+    fn is_closed(&self) -> bool {
+        output_closed()
+    }
+
+    async fn choose(&self, rows: Vec<CandidateOutput>) -> Choice {
+        if self.table && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            picker::choose(&self.runtime, rows, self.since_seconds).await
+        } else {
+            Choice::ListOnly
         }
-        report
     }
 }

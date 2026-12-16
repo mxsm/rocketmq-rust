@@ -68,6 +68,8 @@ pub struct RocketmqTuiApp {
     state: AppState,
     action_tx: mpsc::Sender<QueuedAction>,
     action_rx: mpsc::Receiver<QueuedAction>,
+    inspection_tx: mpsc::Sender<crate::inspection::Picker>,
+    inspection_rx: mpsc::Receiver<crate::inspection::Picker>,
     action_queue_diagnostics: Arc<ActionQueueDiagnostics>,
     running_task: Option<RunningCommandTask>,
     monitoring: Option<monitoring::Reader>,
@@ -173,6 +175,7 @@ impl RocketmqTuiApp {
 
     pub fn with_admin_facade(admin_facade: TuiAdminFacade) -> Self {
         let (action_tx, action_rx) = mpsc::channel(ACTION_QUEUE_CAPACITY);
+        let (inspection_tx, inspection_rx) = mpsc::channel(1);
         let mut state = AppState::new(admin_facade.namesrv_addr());
         state.context_name = admin_facade.context_name().map(str::to_owned);
         state.acl_configured = admin_facade.acl_configured();
@@ -185,6 +188,8 @@ impl RocketmqTuiApp {
             state,
             action_tx,
             action_rx,
+            inspection_tx,
+            inspection_rx,
             action_queue_diagnostics: Arc::new(ActionQueueDiagnostics::default()),
             running_task: None,
             monitoring: None,
@@ -336,6 +341,10 @@ impl RocketmqTuiApp {
                     #[cfg(feature = "agent-control")]
                     self.refresh_agent();
                     self.refresh_monitoring();
+                    if self.state.inspection.as_ref().is_some_and(|p| p.closed()) {
+                        self.state.inspection = None;
+                        self.redraw = true;
+                    }
                     self.state.advance_animation();
                     if self.take_frame_due() {
                         self.draw_frame(terminal)?;
@@ -347,6 +356,9 @@ impl RocketmqTuiApp {
                     if let Some(enabled) = self.pending_mouse_capture.take() {
                         crate::terminal::set_mouse_capture(terminal.backend_mut(), enabled)?;
                     }
+                },
+                Some(picker) = self.inspection_rx.recv() => {
+                    self.show_candidates(picker);
                 },
                 Some(queued) = self.action_rx.recv() => {
                     self.action_queue_diagnostics.dequeue(queued.id);
@@ -823,7 +835,19 @@ impl RocketmqTuiApp {
         )
     }
 
+    fn show_candidates(&mut self, picker: crate::inspection::Picker) {
+        if matches!(&self.state.execution,
+            CommandExecutionState::Running { execution_id, command_id }
+                if *execution_id == picker.execution_id && command_id == "inspect.message")
+            && !picker.closed()
+        {
+            self.state.inspection = Some(picker);
+            self.redraw = true;
+        }
+    }
+
     fn abort_running_task(&mut self) {
+        self.state.inspection = None;
         // Dropping the handle is what stops the command.
         self.running_task = None;
         if self.monitoring.take().is_some() {
@@ -842,6 +866,14 @@ impl RocketmqTuiApp {
     }
 
     fn clear_running_task(&mut self, execution_id: u64) {
+        if self
+            .state
+            .inspection
+            .as_ref()
+            .is_some_and(|p| p.execution_id == execution_id)
+        {
+            self.state.inspection = None;
+        }
         if self
             .running_task
             .as_ref()

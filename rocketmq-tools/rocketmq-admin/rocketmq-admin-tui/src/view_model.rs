@@ -25,6 +25,15 @@ pub(crate) enum TableMetrics {
     Queues(Box<QueueMetrics>),
     Brokers(Vec<BrokerMetric>),
     Monitoring(std::sync::Arc<crate::monitoring::History>),
+    Rewind(Box<RewindDraft>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RewindDraft {
+    pub context: String,
+    pub group: String,
+    pub topic: String,
+    pub timestamp: u64,
 }
 
 impl TableMetrics {
@@ -32,6 +41,10 @@ impl TableMetrics {
         match self {
             Self::Queues(metrics) => metrics.retained_bytes(),
             Self::Monitoring(history) => history.retained_bytes(),
+            Self::Rewind(draft) => size_of::<RewindDraft>()
+                .saturating_add(draft.context.capacity())
+                .saturating_add(draft.group.capacity())
+                .saturating_add(draft.topic.capacity()),
             Self::Brokers(rows) => rows.iter().fold(
                 rows.capacity().saturating_mul(size_of::<BrokerMetric>()),
                 |total, row| {

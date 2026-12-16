@@ -15,13 +15,17 @@
 //! The endpoint pins, transport policy and signing source travel together.
 //! A window reuses its startup credentials. A CLI invocation resolves only
 //! the selected context's references when it opens a session.
+use std::future::Future;
 use std::sync::Arc;
+
+use futures::future::Shared;
+use futures::FutureExt;
 
 use crate::core::security::AdminCredentials;
 use crate::named_context::{ContextOpenError, NamedContext};
 use crate::read_client_adapter::{ClientRuntime, DoctorRequest, ReadAdminSession};
 
-use super::{ContextReport, Setup, Status};
+use super::{ContextReport, Report, Setup, Status, Stop};
 
 #[derive(Clone)]
 enum Source {
@@ -107,6 +111,32 @@ impl Target {
             tls: if requires_tls { "required" } else { "disabled" },
             environment_references_configured: configured,
             request_limit: request.request_limit(),
+        }
+    }
+
+    /// SDK startup is not cancellation-safe. If the stop wins during startup,
+    /// take ownership and drain the session before returning to the caller.
+    pub(super) async fn open_until(
+        &self,
+        runtime: Arc<ClientRuntime>,
+        stop: &Shared<impl Future<Output = Stop>>,
+        stage: &'static str,
+    ) -> Result<ReadAdminSession, Box<Report>> {
+        if let Some(reason) = stop.clone().now_or_never() {
+            return Err(Box::new(reason.report_at(stage)));
+        }
+        let mut open = std::pin::pin!(self.open(runtime));
+        tokio::select! {
+            biased;
+            reason = stop.clone() => {
+                if let Ok((mut session, _)) = open.await {
+                    session.shutdown().await;
+                }
+                Err(Box::new(reason.report_at(stage)))
+            }
+            result = &mut open => result
+                .map(|(session, _)| session)
+                .map_err(|(_, status, stage)| Box::new(Report::failure(status, stage))),
         }
     }
 

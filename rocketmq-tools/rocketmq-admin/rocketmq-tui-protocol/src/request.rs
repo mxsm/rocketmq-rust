@@ -21,8 +21,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::response::{Commands, Connection, Execution, Sessions};
 use crate::{
-    ClusterName, CommandId, ConsumerGroup, DiagnoseLagParams, DoctorParams, ExecutionId, MonitoringParams, RequestKey,
-    SessionId, TopicName, WaitMs, WatchLagParams,
+    ClusterName, CommandId, ConsumerGroup, DiagnoseLagParams, DoctorParams, ExecutionId, InspectMessageParams,
+    MonitoringParams, PlanOffsetParams, RequestKey, SessionId, TopicName, WaitMs, WatchLagParams,
 };
 
 /// Accept only named fields, even for nested DTOs. Serde otherwise also
@@ -187,6 +187,22 @@ pub enum Execute {
         #[serde(default)]
         wait_ms: WaitMs,
     },
+    #[serde(rename = "plan.offset")]
+    PlanOffset {
+        session_id: SessionId,
+        request_key: RequestKey,
+        params: PlanOffsetParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
+    #[serde(rename = "inspect.message")]
+    InspectMessage {
+        session_id: SessionId,
+        request_key: RequestKey,
+        params: InspectMessageParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
 }
 
 impl Execute {
@@ -197,7 +213,9 @@ impl Execute {
             | Self::ConsumerStartMonitoring { session_id, .. }
             | Self::Doctor { session_id, .. }
             | Self::DiagnoseLag { session_id, .. }
-            | Self::WatchLag { session_id, .. } => session_id,
+            | Self::WatchLag { session_id, .. }
+            | Self::PlanOffset { session_id, .. }
+            | Self::InspectMessage { session_id, .. } => session_id,
         }
     }
 
@@ -208,7 +226,9 @@ impl Execute {
             | Self::ConsumerStartMonitoring { request_key, .. }
             | Self::Doctor { request_key, .. }
             | Self::DiagnoseLag { request_key, .. }
-            | Self::WatchLag { request_key, .. } => request_key,
+            | Self::WatchLag { request_key, .. }
+            | Self::PlanOffset { request_key, .. }
+            | Self::InspectMessage { request_key, .. } => request_key,
         }
     }
 
@@ -219,7 +239,9 @@ impl Execute {
             | Self::ConsumerStartMonitoring { wait_ms, .. }
             | Self::Doctor { wait_ms, .. }
             | Self::DiagnoseLag { wait_ms, .. }
-            | Self::WatchLag { wait_ms, .. } => *wait_ms,
+            | Self::WatchLag { wait_ms, .. }
+            | Self::PlanOffset { wait_ms, .. }
+            | Self::InspectMessage { wait_ms, .. } => *wait_ms,
         }
     }
 
@@ -238,13 +260,17 @@ impl Execute {
             (Self::Doctor { params, .. }, Self::Doctor { params: other, .. }) => params == other,
             (Self::DiagnoseLag { params, .. }, Self::DiagnoseLag { params: other, .. }) => params == other,
             (Self::WatchLag { params, .. }, Self::WatchLag { params: other, .. }) => params == other,
+            (Self::PlanOffset { params, .. }, Self::PlanOffset { params: other, .. }) => params == other,
+            (Self::InspectMessage { params, .. }, Self::InspectMessage { params: other, .. }) => params == other,
             (
                 Self::ClusterList { .. }
                 | Self::ConsumerProgress { .. }
                 | Self::ConsumerStartMonitoring { .. }
                 | Self::Doctor { .. }
                 | Self::DiagnoseLag { .. }
-                | Self::WatchLag { .. },
+                | Self::WatchLag { .. }
+                | Self::PlanOffset { .. }
+                | Self::InspectMessage { .. },
                 _,
             ) => false,
         }

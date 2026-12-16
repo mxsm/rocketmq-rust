@@ -281,6 +281,7 @@ pub struct ResultView {
     body: ResultBody,
     /// The displayed result can outlive its execution, e.g. during another command's confirmation.
     pub(crate) unverified_target: bool,
+    pub(crate) rewind: Option<(u64, Box<crate::view_model::RewindDraft>)>,
     #[cfg(feature = "agent-control")]
     pub(crate) agent_snapshot: Option<crate::agent::admission::Snapshot>,
     /// First visible row: a grid row or a rendered line row.
@@ -300,10 +301,16 @@ impl ResultView {
     pub fn new(model: CommandResultViewModel, tone: ResultTone, execution: Option<(&str, u64)>) -> Self {
         let title = model.title().to_string();
         let mut wrap = true;
+        let mut rewind = None;
         let body = match model {
             CommandResultViewModel::Table(table) if !table.headers.is_empty() => {
                 let mut grid = Grid::new(table.headers, table.rows);
-                grid.chart = Chart::prepare(table.metrics, execution, &grid);
+                match (table.metrics, execution, tone) {
+                    (Some(TableMetrics::Rewind(draft)), Some(("plan.offset", id)), ResultTone::Normal) => {
+                        rewind = Some((id, draft));
+                    }
+                    (metrics, _, _) => grid.chart = Chart::prepare(metrics, execution, &grid),
+                }
                 ResultBody::Grid(grid)
             }
             CommandResultViewModel::Table(table) => ResultBody::Lines(
@@ -359,6 +366,7 @@ impl ResultView {
             title,
             tone,
             body,
+            rewind,
             unverified_target: execution.is_some_and(|(id, _)| lacks_target_check(id)),
             #[cfg(feature = "agent-control")]
             agent_snapshot: None,

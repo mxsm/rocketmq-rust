@@ -188,7 +188,7 @@ impl RocketmqTuiApp {
             execution_id,
             command_id: command_id.clone(),
         });
-        let facade = match environment.for_execution(execution_id) {
+        let mut facade = match environment.for_execution(execution_id) {
             Ok(facade) => facade,
             Err(error) => {
                 self.apply_action(Action::CommandFailed {
@@ -199,6 +199,9 @@ impl RocketmqTuiApp {
                 return;
             }
         };
+        if command.id == "inspect.message" {
+            facade.inspection = Some(crate::inspection::Prompt::new(execution_id, self.inspection_tx.clone()));
+        }
         let client_runtime = facade.client_runtime();
         let updates = (command.id == monitoring::COMMAND).then(|| self.monitoring_channel(execution_id));
         #[cfg(feature = "agent-control")]
