@@ -145,6 +145,22 @@ query_name!(ClusterName);
 query_name!(ConsumerGroup);
 query_name!(TopicName);
 
+// Match TopicValidator for route and cluster reads without narrowing the
+// existing consumer.progress wire contract. Reject controls before trimming.
+identifier!(
+    #[schemars(inline)]
+    RouteTopic,
+    r"^[^\S\x00-\x1f\x7f-\x9f]*[a-zA-Z0-9_%|-]{1,127}[^\S\x00-\x1f\x7f-\x9f]*$",
+    |value: String| {
+        if value.contains(char::is_control) {
+            return None;
+        }
+        let topic = value.trim();
+        ((1..=127).contains(&topic.len()) && topic.bytes().all(|b| b.is_ascii_alphanumeric() || b"%_-|".contains(&b)))
+            .then(|| topic.to_owned())
+    }
+);
+
 /// Total wait budget, including busy retries. Zero requests an immediate reply.
 /// Ending the wait does not cancel the execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]

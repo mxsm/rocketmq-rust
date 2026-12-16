@@ -38,13 +38,13 @@ pub use monitoring::MonitoringParams;
 pub use plan::PlanOffsetParams;
 pub use request::{
     Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
-    Request, SetView, Tool, ViewMode,
+    Request, SetView, Tool, TopicParams, ViewMode,
 };
 pub use response::{
     display_name, CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary,
     DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, ErrorCode, Execution, ExecutionStatus, Failure,
     InspectMessageSummary, LagTrend, MonitoringSummary, Permission, PlanOffsetSummary, QuerySummary, QueueIdentity,
-    Reply, SessionInfo, Sessions, View, WatchLagSummary,
+    Reply, SessionInfo, Sessions, TopicClusterSummary, TopicRouteSummary, View, WatchLagSummary,
 };
 pub use types::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
 

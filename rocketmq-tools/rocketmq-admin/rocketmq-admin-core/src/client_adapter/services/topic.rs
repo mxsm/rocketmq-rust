@@ -27,11 +27,13 @@
 
 mod deletion;
 pub mod operations;
+mod scoped;
 pub mod types;
 
 // Re-export all public items from submodules
 pub use self::operations::TopicOperations;
 pub use self::operations::TopicService;
+pub use self::scoped::{ScopedTopicBroker, ScopedTopicRequest, ScopedTopicRoute};
 pub use self::types::AllocateMqQueryRequest;
 pub use self::types::AllocatedMqQueryResult;
 pub use self::types::BrokerData;

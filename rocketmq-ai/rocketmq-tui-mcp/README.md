@@ -116,6 +116,40 @@ tree. Press **r** there to display the result. `rendered_seq == result_seq > 0` 
 the terminal drew the reported `view`. It cannot confirm that someone read it.
 For a first test, you can now [close the session](#stop-a-query-or-close-the-session).
 
+## Check one topic
+
+Call `tui_execute` with an existing topic. Use a distinct request key for each command.
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "topic.route",
+  "params": {"topic": "OrderCreated"},
+  "request_key": "topic-route-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "topic.cluster",
+  "params": {"topic": "OrderCreated"},
+  "request_key": "topic-cluster-1"
+}
+```
+
+The only parameter is `topic`. It corresponds to `-t` / `--topic` in `topicRoute` and
+`topicClusterList`. After trimming, use 1–127 ASCII letters, digits or `_-%|`.
+Control characters and wildcards are rejected. The paired context fixes the
+NameServer. Omit `-n` and the CLI display option `-l` / `--listFormat`.
+
+The window checks the complete route against discovery, then selects only the
+paired cluster on a shared NameServer. `topic.route` returns `brokers`, `read_queues`
+and `write_queues` in `summary`. The window shows permission flags per broker.
+`topic.cluster` returns only `clusters` (1 on success). Neither reply includes names
+or addresses. A missing topic fails without a summary. Foreign-only, inconsistent
+or statically mapped routes fail with `OUT_OF_SCOPE`.
+
 ## Check one consumer group's lag
 
 Call `tui_execute` again. Substitute an existing group and topic in this context.

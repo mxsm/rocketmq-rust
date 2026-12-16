@@ -267,6 +267,13 @@ In base mode, `cluster.list` uses one verified topology for the broker map, tabl
 and counts. Instances with missing statistics still appear, with dashes for unavailable
 values. A missing sample alone does not establish broker health.
 
+Use [`topic.route` or `topic.cluster`](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#check-one-topic)
+to check one exact topic. Both queries read discovery and the route from the pinned
+NameServer. The window verifies the full route before showing only this cluster's
+brokers, read and write queue counts and permission flags, or its cluster name.
+The host receives counts only. A route found solely in another cluster, a changed
+master or a static mapping fails with `OUT_OF_SCOPE`.
+
 For `consumer.progress`, supply one `consumer_group` and optionally a `topic_name`.
 The window checks the group's retry route against the configured masters and
 reads each matching broker directly. The queue lag chart, table and summary
@@ -288,7 +295,7 @@ The event limit bounds history storage. Every round still scans all groups. The
 120-second execution limit starts at approval and includes network requests.
 The host receives counts and a truncation flag. Group names stay in the window.
 
-All eight queries leave the current form and focus in place. If the command tree fills
+All ten queries leave the current form and focus in place. If the command tree fills
 the window, press **r** to see the result, then **z** to zoom. The client can
 follow the draw with `tui_get_result` without starting another query.
 

@@ -54,7 +54,7 @@ fn only_the_scoped_queries_are_exposed_with_their_required_policy() {
     for spec in command_catalog() {
         let expected = match spec.id {
             "cluster.list" | "consumer.progress" | "doctor" | "diagnose.lag" | "watch.lag" | "plan.offset"
-            | "inspect.message" => Some(DirectRead),
+            | "inspect.message" | "topic.route" | "topic.cluster" => Some(DirectRead),
             "consumer.start_monitoring" => Some(ApprovalRequired),
             _ => None,
         }

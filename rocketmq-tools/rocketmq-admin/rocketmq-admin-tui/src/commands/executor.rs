@@ -1452,6 +1452,16 @@ pub(crate) fn execute_agent_query<'a>(
                     let (view, summary) = projection::cluster_list(spec.title, &snapshot)?;
                     Ok((view, QuerySummary::ClusterList(summary)))
                 }
+                ScopedQuery::TopicRoute(request) if spec.id == "topic.route" => {
+                    let route = facade.query_agent_topic_route(request).await?;
+                    let (view, summary) = projection::topic_route(spec.title, route)?;
+                    Ok((view, QuerySummary::TopicRoute(summary)))
+                }
+                ScopedQuery::TopicCluster(request) if spec.id == "topic.cluster" => {
+                    let route = facade.query_agent_topic_route(request).await?;
+                    let (view, summary) = projection::topic_cluster(spec.title, route)?;
+                    Ok((view, QuerySummary::TopicCluster(summary)))
+                }
                 ScopedQuery::ConsumerProgress(request) if spec.id == "consumer.progress" => {
                     let group = request.consumer_group().to_owned();
                     let rows = facade.query_agent_consumer_progress(request).await?;
@@ -1477,6 +1487,8 @@ pub(crate) fn execute_agent_query<'a>(
                 }
                 ScopedQuery::Diagnostic(_)
                 | ScopedQuery::ClusterList(_)
+                | ScopedQuery::TopicRoute(_)
+                | ScopedQuery::TopicCluster(_)
                 | ScopedQuery::ConsumerProgress(_)
                 | ScopedQuery::Monitoring(..) => Err(crate::errors::invariant_violated("unexpected agent command")),
             }

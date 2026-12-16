@@ -106,6 +106,39 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 在树中按 **r** 查看结果。`rendered_seq == result_seq > 0` 表示终端已绘制对应的 `view`，
 无法据此确认用户已阅读。首次试用到这里即可[关闭会话](#停止查询或关闭会话)。
 
+## 核对单个 Topic
+
+使用环境中已有的 Topic 调用 `tui_execute`，每条命令使用不同的请求键。
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "topic.route",
+  "params": {"topic": "OrderCreated"},
+  "request_key": "topic-route-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "topic.cluster",
+  "params": {"topic": "OrderCreated"},
+  "request_key": "topic-cluster-1"
+}
+```
+
+唯一参数 `topic` 对应 CLI 的 `topicRoute`、`topicClusterList` 的 `-t` / `--topic`。
+去除首尾空白后，名称长度为 1–127 个字符，只允许 ASCII 字母、数字和 `_-%|`。
+不接受控制字符和通配符。配对环境已指定 NameServer，不能传入 `-n` 或 CLI 的显示选项
+`-l` / `--listFormat`。
+
+窗口先根据拓扑核验完整路由，再从共享 NameServer 的结果中选出配对集群。
+`topic.route` 的 `summary` 只含 `brokers`、`read_queues` 和 `write_queues`，
+各 Broker 的权限值在窗口中显示。`topic.cluster` 只返回 `clusters`，成功时为 1。
+两条命令的回执都不含名称和地址。Topic 不存在时查询失败且没有摘要。
+路由仅属于其他集群、拓扑不一致或存在静态映射时返回 `OUT_OF_SCOPE`。
+
 ## 核对单个消费组的积压
 
 再次调用 `tui_execute`，将示例中的消费组和 Topic 换成该环境已有的名称。

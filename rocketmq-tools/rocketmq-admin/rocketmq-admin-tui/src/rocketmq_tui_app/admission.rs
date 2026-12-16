@@ -406,6 +406,8 @@ impl RocketmqTuiApp {
                 params: *params,
             }),
             Execute::ClusterList { .. }
+            | Execute::TopicRoute { .. }
+            | Execute::TopicCluster { .. }
             | Execute::ConsumerProgress { .. }
             | Execute::Doctor { .. }
             | Execute::DiagnoseLag { .. }
@@ -416,9 +418,11 @@ impl RocketmqTuiApp {
         let timeout = match &query {
             // Core enforces its sampling budget. Allow the session to open and close around it.
             ScopedQuery::Diagnostic(task) => task.timeout() + std::time::Duration::from_secs(5),
-            ScopedQuery::ClusterList(_) | ScopedQuery::ConsumerProgress(_) | ScopedQuery::Monitoring(..) => {
-                SNAPSHOT_TIMEOUT
-            }
+            ScopedQuery::ClusterList(_)
+            | ScopedQuery::TopicRoute(_)
+            | ScopedQuery::TopicCluster(_)
+            | ScopedQuery::ConsumerProgress(_)
+            | ScopedQuery::Monitoring(..) => SNAPSHOT_TIMEOUT,
         };
         let receipt = book.ledger.start(request, id, now).map_err(failure)?;
         let origin = Origin::Agent {

@@ -21,6 +21,7 @@ use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 
 use super::{admin_builder_with_credentials, AdminBuilder, ClusterListQueryRequest, ClusterListQueryResult};
 use super::{ClusterListSnapshot, ClusterListTarget, ClusterService};
+use crate::client_adapter::services::admin::ServiceAdminSession;
 use crate::core::broker::{canonical_remoting_endpoint, MAX_EXACT_BROKER_INSTANCES};
 use crate::core::security::AdminCredentials;
 use crate::read_client_adapter::DoctorRequest;
@@ -74,13 +75,31 @@ impl ClusterService {
         client_runtime: Arc<ClientRuntime>,
     ) -> CanonicalResult<ClusterListSnapshot> {
         let target = scoped_target(&request, scope)?;
-        // VIP routing would rewrite an endpoint after it has been checked.
-        let builder = AdminBuilder::new()
-            .namesrv_addr(scope.nameserver())
-            .vip_channel_enabled(false);
-        let builder = admin_builder_with_credentials(builder, credentials, client_runtime);
+        let builder = scoped_builder(scope, credentials, client_runtime);
         Self::query_cluster_list(builder, request.mode(), target).await
     }
+}
+
+fn scoped_builder(
+    scope: &DoctorRequest,
+    credentials: Option<AdminCredentials>,
+    client_runtime: Arc<ClientRuntime>,
+) -> AdminBuilder {
+    // VIP routing would rewrite an endpoint after it has been checked.
+    let builder = AdminBuilder::new()
+        .namesrv_addr(scope.nameserver())
+        .vip_channel_enabled(false);
+    admin_builder_with_credentials(builder, credentials, client_runtime)
+}
+
+pub(crate) async fn scoped_session(
+    scope: &DoctorRequest,
+    credentials: Option<AdminCredentials>,
+    client_runtime: Arc<ClientRuntime>,
+) -> CanonicalResult<ServiceAdminSession> {
+    scoped_builder(scope, credentials, client_runtime)
+        .build_and_start()
+        .await
 }
 
 pub(crate) fn out_of_scope() -> Error {

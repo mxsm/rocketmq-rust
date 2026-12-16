@@ -19,7 +19,7 @@ use crate::commands::CommandSpec;
 #[cfg(feature = "agent-control")]
 use rocketmq_tui_protocol::{
     ClusterListParams, CommandId, CommandInfo, ConsumerProgressParams, DiagnoseLagParams, DoctorParams,
-    InspectMessageParams, MonitoringParams, PlanOffsetParams, Tool, WatchLagParams,
+    InspectMessageParams, MonitoringParams, PlanOffsetParams, Tool, TopicParams, WatchLagParams,
 };
 
 #[cfg(feature = "agent-control")]
@@ -43,6 +43,8 @@ pub(crate) const EXPOSED_QUERIES: &[&str] = &[
     "watch.lag",
     "plan.offset",
     "inspect.message",
+    "topic.route",
+    "topic.cluster",
 ];
 #[cfg(not(feature = "agent-control"))]
 pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
@@ -64,11 +66,14 @@ pub(crate) fn exposed_query(command: &CommandSpec, requested: Option<&CommandId>
         "watch.lag" => requested.map(|_| WatchLagParams::schema()),
         "plan.offset" => requested.map(|_| PlanOffsetParams::schema()),
         "inspect.message" => requested.map(|_| InspectMessageParams::schema()),
+        "topic.route" | "topic.cluster" => requested.map(|_| TopicParams::schema()),
         _ => return None,
     };
     Some(CommandInfo {
         command: CommandId::try_from(command.id.to_owned()).ok()?,
         purpose: match command.id {
+            "topic.route" => "Count brokers and read/write queues for one topic in the verified cluster.",
+            "topic.cluster" => "Check whether one topic has a route in the verified cluster.",
             "consumer.progress" => "Query the queue lag of one consumer group, optionally for one topic.",
             crate::monitoring::COMMAND => "Scan consumer lag across the configured cluster after approval in the TUI.",
             _ => command.description,

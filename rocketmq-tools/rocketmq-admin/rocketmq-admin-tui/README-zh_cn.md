@@ -193,6 +193,11 @@ secret_key_env = "EAST_TEST_SECRET_KEY"
 基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和计数。
 统计缺失的实例仍会显示，缺测值用破折号标记。仅凭缺测无法判断 Broker 是否健康。
 
+用 [`topic.route` 或 `topic.cluster`](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#核对单个-topic)
+核对一个确切的 Topic。窗口从环境指定的 NameServer 读取拓扑和完整路由，核验通过后只显示本集群的
+Broker、读写队列数和权限值，或显示所属集群名。宿主只收到计数。路由仅属于其他集群、主节点地址变化
+或存在静态映射时，查询返回 `OUT_OF_SCOPE`。
+
 `consumer.progress` 必须指定一个 `consumer_group`，可选填 `topic_name`。窗口将消费组重试路由与
 环境中的主节点逐一核对，只向匹配的 Broker 读取统计。队列积压图、表格和摘要共用同一份数据，
 每条队列由 Topic、Broker 和队列 ID 共同标识。结果区底部会区分缺测、无行与零积压。
@@ -207,7 +212,7 @@ secret_key_env = "EAST_TEST_SECRET_KEY"
 保留上限只影响历史记录，每轮仍会扫描全部消费组。120 秒执行时限从批准开始，包含网络请求耗时。
 宿主只收到统计数字和截断标记，消费组名称留在窗口内。
 
-八种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
+十种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
 客户端可通过 `tui_get_result` 等待绘制回执，无需再次发起查询。
 
 配对客户端可用 `tui_set_view` 切换本连接当前可见结果的图表和表格，监控期间也可查看已采集的事件。

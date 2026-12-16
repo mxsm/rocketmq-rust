@@ -109,6 +109,10 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
 
         let id = SessionId::from_bytes([1; 16]);
         for (command, params) in [
+            ("topic.route", json!({"topic":"do-not-echo*"})),
+            ("topic.route", json!({"topic":"do-not-echo","namesrv_addr":"other"})),
+            ("topic.cluster", json!({"topic":["do-not-echo"]})),
+            ("topic.cluster", json!({"topic":"do-not-echo","cluster":"other"})),
             ("doctor", json!({"context":"other"})),
             (
                 "diagnose.lag",
@@ -363,9 +367,48 @@ async fn selected_window_retries_busy_and_returns_a_terminal_result_or_resumable
 }
 
 #[tokio::test]
-async fn paired_diagnostics_forward_the_selected_schema_and_only_aggregate_evidence() {
+async fn topic_reads_require_pairing_and_honor_window_refusals() {
+    with_adapter(async |client| {
+        let listener = Listener::bind("stdio-topics").unwrap();
+        listener.set_pairable(true).unwrap();
+        let id = &listener.info().session_id;
+        let submit = |command: &str| {
+            tool(
+                "tui_execute",
+                json!({"session_id":id, "command":command, "request_key":"read",
+                    "params":{"topic":"  private|Orders  "}}),
+            )
+        };
+        for command in ["topic.route", "topic.cluster"] {
+            let unpaired = invoke(client, submit(command)).await;
+            assert_eq!(unpaired.unwrap_err().code, ErrorCode::NotPaired);
+        }
+        let mut window = pair(client, &listener).await;
+        for command in ["topic.route", "topic.cluster"] {
+            let (result, ()) = tokio::join!(invoke(client, submit(command)), async {
+                let busy = Reply::Error(Failure {
+                    code: ErrorCode::Busy,
+                    retry_after_ms: Some(1),
+                });
+                let first = reply(&mut window, busy).await;
+                assert_eq!(json!(first)["arguments"]["params"], json!({"topic":"private|Orders"}));
+                let denied = Reply::Error(Failure {
+                    code: ErrorCode::OutOfScope,
+                    retry_after_ms: None,
+                });
+                assert_eq!(reply(&mut window, denied).await, first);
+            });
+            assert_eq!(json!(result.unwrap_err()), json!({"code":"OUT_OF_SCOPE"}));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paired_reads_forward_the_selected_schema_and_only_aggregate_evidence() {
     use rocketmq_tui_protocol::{
-        CommandInfo, DiagnoseLagParams, DoctorParams, InspectMessageParams, PlanOffsetParams, WatchLagParams,
+        CommandInfo, DiagnoseLagParams, DoctorParams, InspectMessageParams, PlanOffsetParams, TopicParams,
+        WatchLagParams,
     };
 
     with_adapter(async |client| {
@@ -382,6 +425,20 @@ async fn paired_diagnostics_forward_the_selected_schema_and_only_aggregate_evide
         assert_eq!(unpaired.unwrap_err().code, ErrorCode::NotPaired);
         let mut window = pair(client, &listener).await;
         for (command, key, params, schema, summary) in [
+            (
+                "topic.route",
+                "route",
+                json!({"topic":"private|Orders"}),
+                TopicParams::schema(),
+                json!({"brokers":2,"read_queues":4294967296_u64,"write_queues":9}),
+            ),
+            (
+                "topic.cluster",
+                "cluster",
+                json!({"topic":"private|Orders"}),
+                TopicParams::schema(),
+                json!({"clusters":1}),
+            ),
             (
                 "doctor",
                 "check",

@@ -127,6 +127,8 @@ impl ServerHandler for Adapter {
                 !matches!(
                     tag,
                     "cluster.list"
+                        | "topic.route"
+                        | "topic.cluster"
                         | "consumer.progress"
                         | "consumer.start_monitoring"
                         | "doctor"
