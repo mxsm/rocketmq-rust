@@ -19,7 +19,7 @@ use crate::commands::CommandSpec;
 #[cfg(feature = "agent-control")]
 use rocketmq_tui_protocol::{
     ClusterListParams, CommandId, CommandInfo, ConsumerProgressParams, DiagnoseLagParams, DoctorParams,
-    MonitoringParams, Tool, WatchLagParams,
+    InspectMessageParams, MonitoringParams, PlanOffsetParams, Tool, WatchLagParams,
 };
 
 #[cfg(feature = "agent-control")]
@@ -41,6 +41,8 @@ pub(crate) const EXPOSED_QUERIES: &[&str] = &[
     "doctor",
     "diagnose.lag",
     "watch.lag",
+    "plan.offset",
+    "inspect.message",
 ];
 #[cfg(not(feature = "agent-control"))]
 pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
@@ -60,6 +62,8 @@ pub(crate) fn exposed_query(command: &CommandSpec, requested: Option<&CommandId>
         "doctor" => requested.map(|_| DoctorParams::schema()),
         "diagnose.lag" => requested.map(|_| DiagnoseLagParams::schema()),
         "watch.lag" => requested.map(|_| WatchLagParams::schema()),
+        "plan.offset" => requested.map(|_| PlanOffsetParams::schema()),
+        "inspect.message" => requested.map(|_| InspectMessageParams::schema()),
         _ => return None,
     };
     Some(CommandInfo {

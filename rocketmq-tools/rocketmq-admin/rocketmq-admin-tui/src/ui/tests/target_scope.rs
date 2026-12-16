@@ -30,6 +30,8 @@ fn only_unchecked_network_requests_in_named_contexts_show_a_target_warning() {
         (true, "doctor", false),
         (true, "diagnose.lag", false),
         (true, "watch.lag", false),
+        (true, "plan.offset", false),
+        (true, "inspect.message", false),
         (true, "message.decode_id", false),
         (true, "message.dump_compaction_log", false),
         (true, "export.metadata_rocksdb", false),

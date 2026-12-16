@@ -12,22 +12,97 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Closed, body-free v1 projection shared by table and JSON.
-use crate::commands::{
-    context::Selected,
-    diagnose::decimal,
-    task::{Data, Failure, Operation, Report, Status},
-};
+//! Masked evidence for an inspection. An explicit selection can request
+//! additional reads inside the original session and deadline.
+use std::future::Future;
+use std::sync::Arc;
+
 use chrono::{DateTime, SecondsFormat};
-use rocketmq_admin_core::core::consumer_observation::SampleFailureKind as Kind;
-use rocketmq_admin_core::read_client_adapter::inspect::{
-    Candidate, Choice, Commit, Inspection, InspectionRequest, Subscription, Trace,
-};
+use futures::future::Shared;
+use futures::FutureExt;
 use serde::Serialize;
+
+use super::{decimal, Data, Failure, Observer, Report, Status, Stop, Target};
+use crate::core::consumer_observation::SampleFailureKind as Kind;
+use crate::core::AdminResult;
+use crate::read_client_adapter::inspect::{
+    Candidate, Choice, Commit, Inspection, InspectionRequest, Lookup, Subscription, Trace,
+};
+use crate::read_client_adapter::{ClientRuntime, DoctorRequest};
+
+/// Bind the lookup, including any physical ID, to the exact selection that
+/// authorized it. Neither identifiers nor message bodies appear in the report.
+pub struct MessageInspection {
+    pins: DoctorRequest,
+    request: InspectionRequest,
+}
+
+impl MessageInspection {
+    pub(super) fn try_new(
+        pins: &DoctorRequest,
+        topic: &str,
+        lookup: Lookup,
+        group: Option<String>,
+        since: std::time::Duration,
+    ) -> AdminResult<Self> {
+        Ok(Self {
+            request: InspectionRequest::try_new(pins, topic, lookup, group, since)?,
+            pins: pins.clone(),
+        })
+    }
+
+    pub(super) async fn execute(
+        &self,
+        target: &Target,
+        runtime: Arc<ClientRuntime>,
+        stop: Shared<impl Future<Output = Stop>>,
+        observer: &impl Observer,
+    ) -> Report {
+        let pins = target.request();
+        if pins.cluster() != self.pins.cluster()
+            || pins.nameserver() != self.pins.nameserver()
+            || pins.topic() != self.pins.topic()
+            || pins.pins() != self.pins.pins()
+        {
+            return Report::failure(Status::Invalid, "options");
+        }
+        let mut session = match target.open_until(runtime, &stop, "setup").await {
+            Ok(session) => session,
+            Err(report) => return *report,
+        };
+        let evidence = session
+            .inspect_message(
+                pins,
+                &self.request,
+                |rows| observer.choose(CandidateOutput::list(rows)),
+                stop.clone().map(drop),
+            )
+            .await;
+        session.shutdown().await;
+        let mut report = match evidence {
+            Ok(result) => report(target.name(), &self.request, result),
+            Err(_) => Report::failure(Status::Failed, "session"),
+        };
+        if let Some(reason) = stop.now_or_never() {
+            report.status = reason.status();
+            report.output_closed |= matches!(reason, Stop::Closed);
+            if matches!(reason, Stop::Deadline) {
+                report.warnings.retain(|warning| *warning != "cancelled");
+                report.warnings.push("deadline");
+                for detail in &mut report.failures {
+                    if detail.display_reason == Some("cancelled") {
+                        detail.display_reason = Some("deadline");
+                    }
+                }
+            }
+        }
+        report
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MessageOutput {
+pub struct MessageOutput {
     pub since_seconds: u64,
     pub candidates: Vec<CandidateOutput>,
     pub selected: Option<usize>,
@@ -37,14 +112,14 @@ pub(crate) struct MessageOutput {
     pub trace: Option<&'static str>,
     pub trace_records: usize,
     pub trace_truncated: bool,
-    business_result: &'static str,
+    pub business_result: &'static str,
     #[serde(skip)]
     pub prompted: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CandidateOutput {
+pub struct CandidateOutput {
     pub number: usize,
     pub label: String,
     pub broker: String,
@@ -54,7 +129,7 @@ pub(crate) struct CandidateOutput {
 }
 
 impl CandidateOutput {
-    pub(crate) fn list(rows: Vec<Candidate>) -> Vec<Self> {
+    fn list(rows: Vec<Candidate>) -> Vec<Self> {
         rows.into_iter()
             .enumerate()
             .map(|(i, m)| Self {
@@ -73,7 +148,7 @@ impl CandidateOutput {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Progress {
+pub struct Progress {
     #[serde(serialize_with = "decimal")]
     pub committed_offset: Option<u64>,
     pub commit: &'static str,
@@ -135,7 +210,7 @@ fn status(r: &Inspection) -> Status {
     }
 }
 
-pub(super) fn report(context: &Selected, request: &InspectionRequest, r: Inspection) -> Report {
+fn report(context: &str, request: &InspectionRequest, r: Inspection) -> Report {
     let status = status(&r);
     let selected = if let Some(Choice::Select(n)) = r.choice {
         Some(n)
@@ -170,9 +245,9 @@ pub(super) fn report(context: &Selected, request: &InspectionRequest, r: Inspect
         business_result: "unknown",
         prompted,
     };
-    let mut report = Report::new(Operation::InspectMessage, status, Data::Message(Box::new(message)));
+    let mut report = Report::new(status, Data::Message(Box::new(message)));
     report.output_closed = matches!(r.choice, Some(Choice::OutputClosed));
-    report.scope.context = Some(context.target.name().to_owned());
+    report.scope.context = Some(context.to_owned());
     report.scope.topic = Some(request.topic().to_owned());
     report.scope.group = request.group().map(str::to_owned);
     report.coverage.expected_sources = r.expected;

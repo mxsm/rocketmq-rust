@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::{LagOutput, WatchOutput};
+use super::{LagOutput, MessageOutput, PlanOutput, WatchOutput};
 use crate::read_client_adapter::DoctorStatus;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -139,6 +139,8 @@ pub enum Data {
     Doctor(Box<DoctorOutput>),
     Lag(Box<LagOutput>),
     Watch(Box<WatchOutput>),
+    Plan(Box<PlanOutput>),
+    Message(Box<MessageOutput>),
     Empty,
 }
 

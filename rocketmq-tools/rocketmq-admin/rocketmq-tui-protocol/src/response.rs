@@ -21,7 +21,10 @@ use crate::request::{object, present};
 use crate::{CommandId, ExecutionId, SessionId, Tool};
 
 mod diagnostics;
-pub use diagnostics::{DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, LagTrend, WatchLagSummary};
+pub use diagnostics::{
+    DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, InspectMessageSummary, LagTrend,
+    PlanOffsetSummary, WatchLagSummary,
+};
 
 /// Stable public codes. Never carry the underlying transport or SDK diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -210,6 +213,12 @@ pub enum QuerySummary {
     Doctor(DoctorSummary),
     DiagnoseLag(DiagnoseLagSummary),
     WatchLag(WatchLagSummary),
+    PlanOffset(PlanOffsetSummary),
+    InspectMessage(
+        #[serde(deserialize_with = "diagnostics::read_inspection")]
+        #[schemars(with = "InspectMessageSummary")]
+        InspectMessageSummary,
+    ),
 }
 
 /// Aggregate progress or terminal counts. The window keeps the sampled groups and events local.

@@ -17,7 +17,9 @@
 //! Session startup and shutdown always finish inside the client task group.
 mod diagnose;
 mod doctor;
+mod inspect;
 mod lag;
+mod plan;
 mod report;
 mod schedule;
 mod stop;
@@ -35,14 +37,19 @@ use tokio::time::Instant;
 
 use crate::core::consumer_observation::{LagWatchPlan, QueueSampleRequest, MAX_CONSUMER_PROGRESS_ROWS};
 use crate::core::AdminResult;
+use crate::read_client_adapter::inspect::{Choice, Lookup};
 use crate::read_client_adapter::{ClientRuntime, DoctorRequest};
 
 pub use diagnose::{terminal_status, LagPlan};
+pub use inspect::{CandidateOutput, MessageInspection, MessageOutput, Progress};
 pub use lag::{decimal, lag_report, LagOutput, Round, Row};
+pub use plan::{OffsetPlan, PlanOutput, SavedReview};
 pub use report::{ContextReport, Coverage, Data, DecimalCount, DoctorOutput, Failure, Report, Scope, Setup, Status};
 pub use stop::{wait_for_stop, Stop};
 pub use target::Target;
 pub use watch::{Point, Row as WatchRow, Sample, SampleStatus, WatchEvent, WatchOutput};
+
+const REVIEW_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn selection(cluster: &str, group: &str, topic: &str) -> AdminResult<QueueSampleRequest> {
     QueueSampleRequest::try_new(cluster, group, topic, MAX_CONSUMER_PROGRESS_ROWS)
@@ -62,6 +69,8 @@ pub enum Task {
     Doctor,
     DiagnoseLag(LagPlan),
     WatchLag(WatchPlan),
+    PlanOffset(Arc<OffsetPlan>),
+    InspectMessage(Arc<MessageInspection>),
 }
 
 impl Task {
@@ -80,11 +89,37 @@ impl Task {
         Ok(Self::WatchLag(WatchPlan { request, plan }))
     }
 
+    /// Preview a rewind without authorizing a reset or publishing a review.
+    ///
+    /// # Errors
+    /// Rejects reserved targets and timestamps without an exact, known UTC offset.
+    pub fn plan_offset(cluster: &str, group: &str, topic: &str, rewind_to: &str) -> AdminResult<Self> {
+        OffsetPlan::try_new(cluster, group, topic, rewind_to).map(|p| Self::PlanOffset(Arc::new(p)))
+    }
+
+    /// Inspect one exact index entry or physical message on the pinned target.
+    ///
+    /// # Errors
+    /// Rejects invalid targets, identifiers and windows, including physical IDs
+    /// outside the approved master set.
+    pub fn inspect_message(
+        pins: &DoctorRequest,
+        topic: &str,
+        lookup: Lookup,
+        group: Option<String>,
+        since: Duration,
+    ) -> AdminResult<Self> {
+        MessageInspection::try_new(pins, topic, lookup, group, since)
+            .map(|request| Self::InspectMessage(Arc::new(request)))
+    }
+
     pub fn id(&self) -> &'static str {
         match self {
             Self::Doctor => "doctor",
             Self::DiagnoseLag(_) => "diagnose.lag",
             Self::WatchLag(_) => "watch.lag",
+            Self::PlanOffset(_) => "plan.offset",
+            Self::InspectMessage(_) => "inspect.message",
         }
     }
 
@@ -95,6 +130,7 @@ impl Task {
             Self::Doctor => DoctorRequest::CHECK_BUDGET,
             Self::DiagnoseLag(plan) => plan.timeout(),
             Self::WatchLag(plan) => plan.plan.budget(),
+            Self::PlanOffset(_) | Self::InspectMessage(_) => REVIEW_TIMEOUT,
         }
     }
 
@@ -103,6 +139,8 @@ impl Task {
             Self::Doctor => target.preflight(Setup::Cancelled, Status::Cancelled, "checks"),
             Self::DiagnoseLag(_) => Stop::Interrupt.report(),
             Self::WatchLag(_) => Report::failure(Status::Cancelled, "watch"),
+            Self::PlanOffset(_) => Stop::Interrupt.report_at("stop"),
+            Self::InspectMessage(_) => Stop::Interrupt.report_at("setup"),
         }
     }
 }
@@ -120,6 +158,12 @@ pub trait Observer: Send + Sync + 'static {
 
     fn emit(&self, _event: WatchEvent<'_>) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
+    }
+
+    /// Called only for multiple matches. A one-based selection enables
+    /// follow-up reads. Dropping this future must also dismiss any prompt.
+    fn choose(&self, _rows: Vec<CandidateOutput>) -> impl Future<Output = Choice> + Send {
+        std::future::ready(Choice::ListOnly)
     }
 }
 
@@ -167,6 +211,18 @@ impl Target {
                         .0
                 }
                 Task::WatchLag(plan) => plan.execute(&target, client, cancelled, &observer).await,
+                Task::PlanOffset(plan) => {
+                    let stop =
+                        wait_for_stop(cancelled, Instant::now() + plan.timeout(), || observer.is_closed()).shared();
+                    plan.observe_with_capture(&target, client, stop, |_, _| Ok(None::<()>))
+                        .await
+                        .0
+                }
+                Task::InspectMessage(request) => {
+                    let stop =
+                        wait_for_stop(cancelled, Instant::now() + REVIEW_TIMEOUT, || observer.is_closed()).shared();
+                    request.execute(&target, client, stop, &observer).await
+                }
             };
             let _ = tx.send(report);
         };

@@ -17,7 +17,8 @@ use rocketmq_admin_core::diagnostics::{Data, Report, Status};
 use rocketmq_admin_core::read_client_adapter::DoctorStatus;
 use rocketmq_error::Result;
 use rocketmq_tui_protocol::{
-    DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, LagTrend, QuerySummary, WatchLagSummary,
+    DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, InspectMessageSummary, LagTrend,
+    PlanOffsetSummary, QuerySummary, WatchLagSummary,
 };
 
 use crate::errors::invariant_violated;
@@ -33,9 +34,9 @@ fn status(status: Status) -> Result<DiagnosticStatus> {
         Status::Timeout => DiagnosticStatus::Timeout,
         Status::Denied => DiagnosticStatus::Denied,
         Status::Cancelled => DiagnosticStatus::Cancelled,
-        Status::Local | Status::Planned | Status::Blocked => {
-            return Err(invariant_violated("unexpected diagnostic status"))
-        }
+        Status::Planned => DiagnosticStatus::Planned,
+        Status::Blocked => DiagnosticStatus::Blocked,
+        Status::Local => return Err(invariant_violated("unexpected diagnostic status")),
     })
 }
 
@@ -65,7 +66,36 @@ fn count(value: usize) -> Result<u32> {
 
 pub(crate) fn diagnostic(id: &str, report: &Report) -> Result<QuerySummary> {
     let status = status(report.status)?;
+    if matches!(report.status, Status::Planned | Status::Blocked) && id != "plan.offset" {
+        return Err(invariant_violated("unexpected plan status"));
+    }
     match (id, &report.data) {
+        ("plan.offset", Data::Plan(data)) if data.remote_writes == 0 && data.saved_review.is_none() => {
+            Ok(QuerySummary::PlanOffset(PlanOffsetSummary {
+                status,
+                eligible: data.eligible,
+                rewind_queues: count(data.rewind_queues)?,
+                skipped_queues: count(data.skipped_queues)?,
+                blocked_queues: count(data.blocked_queues)?,
+                impact_offsets: data
+                    .impact_offsets
+                    .as_deref()
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(|_| invariant_violated("invalid offset impact"))?,
+                remote_writes: 0,
+            }))
+        }
+        ("inspect.message", Data::Message(data)) => Ok(QuerySummary::InspectMessage(InspectMessageSummary {
+            status,
+            candidates: count(data.candidates.len())?,
+            selected: data.selected.map(count).transpose()?,
+            lookup_truncated: data.lookup_truncated,
+            passed: data.progress.as_ref().and_then(|p| p.passed),
+            gap: data.progress.as_ref().and_then(|p| p.gap),
+            trace_records: count(data.trace_records)?,
+            trace_truncated: data.trace_truncated,
+        })),
         ("doctor", Data::Doctor(data)) => Ok(QuerySummary::Doctor(DoctorSummary {
             status,
             identity: check(data.identity),
@@ -101,6 +131,25 @@ pub(crate) fn diagnostic(id: &str, report: &Report) -> Result<QuerySummary> {
             },
         })),
         // Preflight and runtime failures can precede the first observation.
+        ("plan.offset", Data::Empty) => Ok(QuerySummary::PlanOffset(PlanOffsetSummary {
+            status,
+            eligible: false,
+            rewind_queues: 0,
+            skipped_queues: 0,
+            blocked_queues: 0,
+            impact_offsets: None,
+            remote_writes: 0,
+        })),
+        ("inspect.message", Data::Empty) => Ok(QuerySummary::InspectMessage(InspectMessageSummary {
+            status,
+            candidates: 0,
+            selected: None,
+            lookup_truncated: false,
+            passed: None,
+            gap: None,
+            trace_records: 0,
+            trace_truncated: false,
+        })),
         ("doctor", Data::Empty) => Ok(QuerySummary::Doctor(DoctorSummary {
             status,
             identity: DoctorCheck::NotChecked,

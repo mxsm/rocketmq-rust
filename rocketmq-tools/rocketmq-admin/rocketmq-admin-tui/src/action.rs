@@ -124,7 +124,9 @@ impl Action {
                     | QuerySummary::Monitoring(_)
                     | QuerySummary::Doctor(_)
                     | QuerySummary::DiagnoseLag(_)
-                    | QuerySummary::WatchLag(_) => 0,
+                    | QuerySummary::WatchLag(_)
+                    | QuerySummary::PlanOffset(_)
+                    | QuerySummary::InspectMessage(_) => 0,
                     QuerySummary::ConsumerProgress(lag) => {
                         let identity = lag
                             .max_diff_queue

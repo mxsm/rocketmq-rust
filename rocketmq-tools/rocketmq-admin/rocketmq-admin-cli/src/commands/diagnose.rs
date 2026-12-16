@@ -23,7 +23,7 @@ use clap::{Args, Subcommand};
 use futures::FutureExt;
 pub(crate) use rocketmq_admin_core::diagnostics::LagOutput;
 use rocketmq_admin_core::diagnostics::{self, LagPlan};
-pub(super) use rocketmq_admin_core::diagnostics::{Row, Stop, decimal, terminal_status};
+pub(super) use rocketmq_admin_core::diagnostics::{Row, Stop, terminal_status};
 use rocketmq_admin_core::read_client_adapter::ClientRuntime;
 use tokio::time::Instant;
 

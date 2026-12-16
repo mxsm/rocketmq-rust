@@ -362,10 +362,11 @@ impl RocketmqTuiApp {
     }
 
     fn admit_query(&mut self, mut request: Execute, now: Instant) -> Result<Execution, Failure> {
-        let expected = self
+        let pins = self
             .admin_facade
-            .context_cluster()
+            .context_scope()
             .ok_or_else(|| failure(ErrorCode::ContextChanged))?;
+        let expected = pins.cluster();
         let cluster = normalize(&mut request, expected).map_err(failure)?;
         if let Some(original) = self.agent.ledger()?.retry(&request, now).map_err(failure)? {
             return Ok(original);
@@ -374,7 +375,7 @@ impl RocketmqTuiApp {
             return Err(failure(ErrorCode::UserBusy));
         }
         let (command, form, query) =
-            prepare(&request, self.state.commands(), crate::agent::EXPOSED_QUERIES, expected).map_err(failure)?;
+            prepare(&request, self.state.commands(), crate::agent::EXPOSED_QUERIES, pins).map_err(failure)?;
         if cluster.as_str() != expected {
             return Err(failure(ErrorCode::OutOfScope));
         }
@@ -408,7 +409,9 @@ impl RocketmqTuiApp {
             | Execute::ConsumerProgress { .. }
             | Execute::Doctor { .. }
             | Execute::DiagnoseLag { .. }
-            | Execute::WatchLag { .. } => None,
+            | Execute::WatchLag { .. }
+            | Execute::PlanOffset { .. }
+            | Execute::InspectMessage { .. } => None,
         };
         let timeout = match &query {
             // Core enforces its sampling budget. Allow the session to open and close around it.

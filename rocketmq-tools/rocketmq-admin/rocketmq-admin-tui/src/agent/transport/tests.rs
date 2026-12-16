@@ -195,6 +195,7 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
     let (peer, id) = paired();
     let (tx, _inbox) = inbox::channel();
     let mut requests = Requests::new(tx);
+    let start = Instant::now();
     for (index, command) in [
         None,
         Some("cluster.list"),
@@ -203,6 +204,8 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
         Some("doctor"),
         Some("diagnose.lag"),
         Some("watch.lag"),
+        Some("plan.offset"),
+        Some("inspect.message"),
         Some("topic.list"),
     ]
     .into_iter()
@@ -216,7 +219,9 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             call_id: index as u64,
             request,
         };
-        let Some(Reply::TuiListCommands(result)) = dispatch(&peer, &mut requests, call, Instant::now()).unwrap() else {
+        // Catalog coverage spans more calls than a single admission burst.
+        let now = start + std::time::Duration::from_secs(call.call_id);
+        let Some(Reply::TuiListCommands(result)) = dispatch(&peer, &mut requests, call, now).unwrap() else {
             panic!("expected a command catalog");
         };
         if command == Some("topic.list") {
@@ -224,7 +229,7 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             continue;
         }
         let Some(requested) = command else {
-            assert_eq!(result.commands.len(), 6);
+            assert_eq!(result.commands.len(), 8);
             assert!(result.commands.iter().all(|info| info.params_schema.is_none()));
             continue;
         };
@@ -239,6 +244,8 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             "doctor" => rocketmq_tui_protocol::DoctorParams::schema(),
             "diagnose.lag" => rocketmq_tui_protocol::DiagnoseLagParams::schema(),
             "watch.lag" => rocketmq_tui_protocol::WatchLagParams::schema(),
+            "plan.offset" => rocketmq_tui_protocol::PlanOffsetParams::schema(),
+            "inspect.message" => rocketmq_tui_protocol::InspectMessageParams::schema(),
             _ => panic!("unexpected command"),
         };
         assert_eq!(info.params_schema, Some(expected));

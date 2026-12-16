@@ -115,6 +115,18 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
                 json!({"group":"private","topic":"orders","save":"do-not-echo"}),
             ),
             ("watch.lag", json!({"group":"private","topic":"orders","rounds":13})),
+            (
+                "plan.offset",
+                json!({"group":"private","topic":"Orders","rewind_to":"2026-08-09T12:30:00Z","save":"do-not-echo"}),
+            ),
+            (
+                "inspect.message",
+                json!({"topic":"Orders","key":"do-not-echo","selected":1}),
+            ),
+            (
+                "inspect.message",
+                json!({"topic":"Orders","unique_id":"do-not-echo","body":true}),
+            ),
         ] {
             let invalid = tool(
                 "tui_execute",
@@ -352,7 +364,9 @@ async fn selected_window_retries_busy_and_returns_a_terminal_result_or_resumable
 
 #[tokio::test]
 async fn paired_diagnostics_forward_the_selected_schema_and_only_aggregate_evidence() {
-    use rocketmq_tui_protocol::{CommandInfo, DiagnoseLagParams, DoctorParams, WatchLagParams};
+    use rocketmq_tui_protocol::{
+        CommandInfo, DiagnoseLagParams, DoctorParams, InspectMessageParams, PlanOffsetParams, WatchLagParams,
+    };
 
     with_adapter(async |client| {
         let listener = Listener::bind("stdio-diagnostics").unwrap();
@@ -398,6 +412,26 @@ async fn paired_diagnostics_forward_the_selected_schema_and_only_aggregate_evide
                     "missing_rounds":1, "first_total_lag":"7", "total_lag":"11", "lag_delta":null, "trend":null
                 }),
             ),
+            (
+                "plan.offset",
+                "preview",
+                json!({"group":"private","topic":"Orders","rewind_to":"2026-08-09T12:30:00.051+02:00"}),
+                PlanOffsetParams::schema(),
+                json!({
+                    "status":"planned","eligible":true,"rewind_queues":2,"skipped_queues":1,
+                    "blocked_queues":0,"impact_offsets":"9007199254740993","remote_writes":0
+                }),
+            ),
+            (
+                "inspect.message",
+                "inspect",
+                json!({"topic":"Orders","key":"private-marker","group":"private","since_seconds":1800}),
+                InspectMessageParams::schema(),
+                json!({
+                    "status":"complete","candidates":2,"selected":1,"lookup_truncated":false,
+                    "passed":false,"gap":"0","trace_records":1,"trace_truncated":false
+                }),
+            ),
         ] {
             let detail = tool("tui_list_commands", json!({"session_id":id, "command":command}));
             let commands = Commands {
@@ -436,10 +470,13 @@ async fn paired_diagnostics_forward_the_selected_schema_and_only_aggregate_evide
             assert_eq!(query.request_key().as_str(), key);
             assert_eq!(json!(query)["command"], command);
             assert_eq!(json!(query)["params"], params);
+            assert!(!format!("{query:?}").contains("private"));
             let body = receipt.unwrap();
             assert_eq!(body["summary"], summary);
             assert_eq!(body["view"], "table");
-            assert!(!body.to_string().contains("private"));
+            for local in ["private", "Orders", "2026-08-09"] {
+                assert!(!body.to_string().contains(local));
+            }
         }
     })
     .await;

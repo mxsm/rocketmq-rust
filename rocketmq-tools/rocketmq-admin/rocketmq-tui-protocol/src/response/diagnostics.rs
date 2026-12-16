@@ -30,6 +30,8 @@ use crate::request::string_tag;
 pub enum DiagnosticStatus {
     Complete,
     SnapshotOnly,
+    Planned,
+    Blocked,
     Partial,
     Invalid,
     NotFound,
@@ -128,6 +130,82 @@ pub struct WatchLagSummary {
     #[serde(deserialize_with = "nullable_trend")]
     #[schemars(schema_with = "Option::<LagTrend>::json_schema")]
     pub trend: Option<LagTrend>,
+}
+
+/// Preview only. Queue offsets, the requested time and any reset form stay local.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanOffsetSummary {
+    #[serde(deserialize_with = "string_tag")]
+    pub status: DiagnosticStatus,
+    pub eligible: bool,
+    pub rewind_queues: u32,
+    pub skipped_queues: u32,
+    pub blocked_queues: u32,
+    #[serde(serialize_with = "write_decimal", deserialize_with = "read_decimal")]
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub impact_offsets: Option<u128>,
+    #[serde(serialize_with = "write_zero", deserialize_with = "read_zero")]
+    #[schemars(extend("const" = 0))]
+    pub remote_writes: u8,
+}
+
+/// The one-based selection is local to this result. No lookup token,
+/// message, client address or trace record crosses the result boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectMessageSummary {
+    #[serde(deserialize_with = "string_tag")]
+    pub status: DiagnosticStatus,
+    #[schemars(extend("maximum" = 32))]
+    pub candidates: u32,
+    #[serde(deserialize_with = "nullable")]
+    #[schemars(schema_with = "Option::<u32>::json_schema")]
+    pub selected: Option<u32>,
+    pub lookup_truncated: bool,
+    /// Whether the observed consumer commit has passed the selected offset.
+    /// A commit is not evidence of successful business processing.
+    #[serde(deserialize_with = "nullable")]
+    #[schemars(schema_with = "Option::<bool>::json_schema")]
+    pub passed: Option<bool>,
+    #[serde(serialize_with = "write_decimal", deserialize_with = "read_decimal")]
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub gap: Option<u64>,
+    #[schemars(extend("maximum" = 128))]
+    pub trace_records: u32,
+    pub trace_truncated: bool,
+}
+
+// Each receipt includes these fields, even when evidence is unavailable.
+fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(d)
+}
+
+// Mirror Core's bounded key lookup and trace collection without importing
+// client dependencies into the protocol or the stdio adapter.
+pub(super) fn read_inspection<'de, D: Deserializer<'de>>(d: D) -> Result<InspectMessageSummary, D::Error> {
+    let summary = InspectMessageSummary::deserialize(d)?;
+    if summary.candidates > 32
+        || summary.trace_records > 128
+        || summary.selected.is_some_and(|n| n == 0 || n > summary.candidates)
+    {
+        return Err(serde::de::Error::custom("invalid inspection counts or selection"));
+    }
+    Ok(summary)
+}
+
+fn read_zero<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    match u8::deserialize(d)? {
+        0 => Ok(0),
+        _ => Err(serde::de::Error::custom("expected a read-only preview")),
+    }
+}
+
+fn write_zero<S: Serializer>(value: &u8, serializer: S) -> Result<S::Ok, S::Error> {
+    match value {
+        0 => serializer.serialize_u8(0),
+        _ => Err(serde::ser::Error::custom("expected a read-only preview")),
+    }
 }
 
 fn nullable_trend<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LagTrend>, D::Error> {

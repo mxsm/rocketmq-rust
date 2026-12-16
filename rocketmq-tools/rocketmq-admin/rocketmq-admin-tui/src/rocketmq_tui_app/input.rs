@@ -51,11 +51,15 @@ impl RocketmqTuiApp {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key_event(*key),
             #[cfg(feature = "agent-control")]
             Event::Key(key) if key.kind == KeyEventKind::Repeat => self.agent.record_input(),
+            Event::Mouse(_) | Event::Paste(_) if self.state.inspection.is_some() || self.view.showing_candidates => {}
             Event::Mouse(mouse) => self.handle_mouse_event(*mouse),
             Event::Paste(text) => self.handle_paste(text),
             Event::Resize(..) => {
                 #[cfg(feature = "agent-control")]
                 self.agent.clear_review();
+                if let Some(picker) = &mut self.state.inspection {
+                    picker.drawn = false;
+                }
                 self.view.icons.invalidate();
                 self.view.invalidate_layout();
             }
@@ -72,8 +76,20 @@ impl RocketmqTuiApp {
         // The pointer highlight belongs to the mouse; typing hides it.
         self.view.set_hover(None);
 
+        // Revocation can dismiss a picker during refresh. A queued Enter
+        // from the last frame must never run the form underneath.
+        let inspecting = self.view.showing_candidates || self.state.inspection.is_some();
         #[cfg(feature = "agent-control")]
         if self.handle_agent_key(key, reviewed) {
+            return;
+        }
+
+        if self.state.overlay() == Overlay::None
+            && inspecting
+            && !is_ctrl(&key, 'q')
+            && (!is_ctrl(&key, 'c') || self.state.inspection.is_none())
+        {
+            crate::inspection::handle_key(&mut self.state.inspection, key);
             return;
         }
 
@@ -241,6 +257,11 @@ impl RocketmqTuiApp {
             '/' => self.apply_action(Action::FocusSearch),
             's' if in_tree => self.apply_action(Action::FocusSearch),
             'c' => self.state.set_focus(FocusArea::CommandTree),
+            'P' if !in_tree => {
+                if let Some(id) = self.view.visible_rewind {
+                    self.state.copy_rewind(id);
+                }
+            }
             'p' => self.state.set_focus(FocusArea::Args),
             'r' => self.state.set_focus(FocusArea::Result),
             'j' => self.move_rows(1),

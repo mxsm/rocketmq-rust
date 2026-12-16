@@ -16,19 +16,12 @@ use std::future::Future;
 use std::sync::Arc;
 
 use rocketmq_admin_core::diagnostics::Task;
-use rocketmq_admin_core::read_client_adapter::{ClientRuntime, ReadAdminSession};
+use rocketmq_admin_core::read_client_adapter::ClientRuntime;
 
 use super::Selected;
 use crate::commands::task::{Operation, Report, Setup, Status};
 
 impl Selected {
-    pub(in crate::commands) async fn open(
-        &self,
-        runtime: Arc<ClientRuntime>,
-    ) -> Result<(ReadAdminSession, Setup), (Setup, Status, &'static str)> {
-        self.diagnostics().open(runtime).await
-    }
-
     pub(crate) async fn doctor(&self, runtime: Arc<ClientRuntime>, cancelled: impl Future<Output = ()>) -> Report {
         let result = self.diagnostics().run(runtime, Task::Doctor, cancelled).await;
         Report::diagnostic(Operation::Doctor, result)

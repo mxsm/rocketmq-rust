@@ -4365,6 +4365,7 @@ version = "1.2.0"
 dependencies = [
  "bytes",
  "cheetah-string",
+ "chrono",
  "futures",
  "hmac",
  "regex",

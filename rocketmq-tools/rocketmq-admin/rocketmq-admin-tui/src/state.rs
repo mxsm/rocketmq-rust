@@ -387,7 +387,33 @@ impl CommandFormState {
         if matches!(command.id, "diagnose.lag" | "watch.lag") && self.validation_errors.is_empty() {
             self.validate_lag_query(command.id);
         }
+        if command.id == "inspect.message" {
+            if self.message_lookup().is_err() {
+                self.validation_errors
+                    .insert("key".into(), "set exactly one key, unique ID or physical ID".into());
+            }
+            if self
+                .number_u64("since_seconds")
+                .is_ok_and(|s| !(1..=86400).contains(&s))
+            {
+                self.validation_errors
+                    .insert("since_seconds".into(), "must be 1 to 86400 seconds".into());
+            }
+        }
         self.validation_errors.is_empty()
+    }
+
+    pub(crate) fn message_lookup(&self) -> CanonicalResult<rocketmq_admin_core::read_client_adapter::inspect::Lookup> {
+        use rocketmq_admin_core::read_client_adapter::inspect::Lookup;
+        let input = |name| self.raw_value(name).filter(|s| !s.is_empty());
+        match (input("key"), input("unique_id"), input("physical_id")) {
+            (Some(key), None, None) => Ok(Lookup::Key(key.into())),
+            (None, Some(id), None) => Ok(Lookup::UniqueId(id.into())),
+            (None, None, Some(id)) => Ok(Lookup::PhysicalId(id.into())),
+            _ => Err(crate::errors::argument_invalid(
+                "specify exactly one message identifier",
+            )),
+        }
     }
 
     fn validate_lag_query(&mut self, id: &str) {
@@ -698,6 +724,7 @@ pub struct AppState {
     pub execution: CommandExecutionState,
     pub last_error: Option<String>,
     pub progress_message: Option<String>,
+    pub(crate) inspection: Option<crate::inspection::Picker>,
     /// Last published snapshot while running, then Core's reconciled window.
     pub(crate) monitoring: Option<Arc<monitoring::History>>,
     pub(crate) trend: monitoring::TrendCursor,
@@ -762,6 +789,7 @@ impl AppState {
             overlay_scroll: 0,
             result_zoom: false,
             result: None,
+            inspection: None,
             detail: None,
             toast: None,
             form_memory: BTreeMap::new(),
@@ -1349,6 +1377,54 @@ impl AppState {
                 format!("Type '{expected}' to execute {}", command.id)
             }
         })
+    }
+
+    /// Copy only typed intent from the currently displayed preview. Never
+    /// carry over a confirmation or replace an operator's existing draft.
+    pub(crate) fn copy_rewind(&mut self, visible_id: u64) {
+        const RESET: &str = "offset.reset_by_time";
+        let CommandExecutionState::Succeeded {
+            command_id,
+            execution_id,
+        } = &self.execution
+        else {
+            return;
+        };
+        if self.focus != FocusArea::Result || command_id != "plan.offset" {
+            return;
+        }
+        let Some((id, draft)) = self.displayed_result().and_then(|view| view.rewind.as_ref()) else {
+            return;
+        };
+        if id != execution_id || *id != visible_id || self.context_name.as_ref() != Some(&draft.context) {
+            return;
+        }
+        if (self.form.command_id() == RESET && self.form.dirty()) || self.form_memory.contains_key(RESET) {
+            self.notify(
+                ToastLevel::Warning,
+                "Reset draft preserved. Clear it with Ctrl+D in Parameters before copying.",
+            );
+            return;
+        }
+        let Some(index) = self.commands.iter().position(|spec| spec.id == RESET) else {
+            return;
+        };
+        let mut form = CommandFormState::for_command(&self.commands[index]);
+        form.set_value("group", draft.group.clone());
+        form.set_value("topic", draft.topic.clone());
+        form.set_value("timestamp", draft.timestamp.to_string());
+        self.search.clear();
+        self.collapsed_categories.remove(&self.commands[index].category);
+        self.select_command_index(index);
+        self.form = form;
+        self.confirm_input.clear();
+        self.result_zoom = false;
+        self.set_focus(FocusArea::Args);
+        self.focus_arg(0);
+        self.notify(
+            ToastLevel::Info,
+            "Reset form filled only. Review the target and confirm separately.",
+        );
     }
 
     fn select_command_index(&mut self, index: usize) {

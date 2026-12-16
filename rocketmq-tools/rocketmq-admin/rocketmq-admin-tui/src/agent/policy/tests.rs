@@ -46,14 +46,15 @@ fn every_catalog_command_has_exactly_one_classification_and_no_rule_is_orphaned(
         missing.is_empty() && stale.is_empty(),
         "unclassified {missing:?}, orphaned {stale:?}"
     );
-    assert_eq!((direct, approval, pending, user_only), (27, 2, 19, 55));
+    assert_eq!((direct, approval, pending, user_only), (29, 2, 19, 55));
 }
 
 #[test]
 fn only_the_scoped_queries_are_exposed_with_their_required_policy() {
     for spec in command_catalog() {
         let expected = match spec.id {
-            "cluster.list" | "consumer.progress" | "doctor" | "diagnose.lag" | "watch.lag" => Some(DirectRead),
+            "cluster.list" | "consumer.progress" | "doctor" | "diagnose.lag" | "watch.lag" | "plan.offset"
+            | "inspect.message" => Some(DirectRead),
             "consumer.start_monitoring" => Some(ApprovalRequired),
             _ => None,
         }

@@ -65,7 +65,7 @@ fn describe(tool: SessionTool) -> Tool {
         TuiListSessions => ("tui_list_sessions", "Discover local TUI windows. Select by session_id, never by alias.", true),
         TuiConnect => ("tui_connect", "Request pairing. Compare the short code in the selected window, then call again after approval.", false),
         TuiListCommands => ("tui_list_commands", "List queries allowed by this window or request the parameter schema for one command.", true),
-        TuiExecute => ("tui_execute", "Submit a read-only query once per request_key. Monitoring requires approval in the TUI. Use tui_get_result to follow progress or recover an uncertain receipt.", true),
+        TuiExecute => ("tui_execute", "Submit a read-only query once per request_key. The user approves monitoring and chooses among message matches in the TUI. Offset previews never apply changes. Use tui_get_result to follow progress or recover an uncertain receipt.", true),
         TuiGetResult => ("tui_get_result", "Read a snapshot by execution_id or request_key. Supply after_seq to wait for a change.", true),
         TuiCancel => ("tui_cancel", "Stop a query owned by this connection. Cancelling an MCP wait alone leaves the query running.", false),
         TuiSetView => ("tui_set_view", "Switch this connection's visible result to a chart or table. Returns the actual view, which may be a table on a narrow screen.", false),
@@ -132,6 +132,8 @@ impl ServerHandler for Adapter {
                         | "doctor"
                         | "diagnose.lag"
                         | "watch.lag"
+                        | "plan.offset"
+                        | "inspect.message"
                 ) && CommandId::try_from(tag.to_owned()).is_ok()
             });
         let input = Value::Object(serde_json::Map::from_iter([

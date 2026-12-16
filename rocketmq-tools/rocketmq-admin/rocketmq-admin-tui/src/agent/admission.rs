@@ -75,7 +75,11 @@ pub(crate) fn normalize(request: &mut Execute, expected: &str) -> Result<Cluster
         | Execute::ConsumerStartMonitoring { .. }
         | Execute::Doctor { .. }
         | Execute::DiagnoseLag { .. }
-        | Execute::WatchLag { .. } => ClusterName::try_from(expected.to_owned()).map_err(|_| ErrorCode::OutOfScope),
+        | Execute::WatchLag { .. }
+        | Execute::PlanOffset { .. }
+        | Execute::InspectMessage { .. } => {
+            ClusterName::try_from(expected.to_owned()).map_err(|_| ErrorCode::OutOfScope)
+        }
     }
 }
 
@@ -92,8 +96,9 @@ pub(crate) fn prepare(
     request: &Execute,
     catalog: &[CommandSpec],
     exposed: &[&str],
-    cluster: &str,
+    pins: &rocketmq_admin_core::read_client_adapter::DoctorRequest,
 ) -> Result<(CommandSpec, CommandFormState, ScopedQuery), ErrorCode> {
+    let cluster = pins.cluster();
     let (id, required) = match request {
         Execute::ClusterList { .. } => ("cluster.list", CommandClass::DirectRead),
         Execute::ConsumerProgress { .. } => ("consumer.progress", CommandClass::DirectRead),
@@ -101,6 +106,8 @@ pub(crate) fn prepare(
         Execute::Doctor { .. } => ("doctor", CommandClass::DirectRead),
         Execute::DiagnoseLag { .. } => ("diagnose.lag", CommandClass::DirectRead),
         Execute::WatchLag { .. } => ("watch.lag", CommandClass::DirectRead),
+        Execute::PlanOffset { .. } => ("plan.offset", CommandClass::DirectRead),
+        Execute::InspectMessage { .. } => ("inspect.message", CommandClass::DirectRead),
     };
     let spec = catalog.iter().find(|spec| spec.id == id).ok_or(ErrorCode::NotAllowed)?;
     if query_class(spec, exposed) != Some(required) {
@@ -131,6 +138,39 @@ pub(crate) fn prepare(
             ScopedQuery::ConsumerProgress(progress)
         }
         Execute::Doctor { .. } => ScopedQuery::Diagnostic(Task::Doctor),
+        Execute::PlanOffset { params, .. } => {
+            form.set_value("group", params.group().to_owned());
+            form.set_value("topic", params.topic().to_owned());
+            form.set_value("rewind_to", params.rewind_to().to_owned());
+            let task = Task::plan_offset(cluster, params.group(), params.topic(), params.rewind_to())
+                .map_err(|_| ErrorCode::InvalidArgument)?;
+            ScopedQuery::Diagnostic(task)
+        }
+        Execute::InspectMessage { params, .. } => {
+            use rocketmq_admin_core::read_client_adapter::inspect::Lookup;
+            use rocketmq_tui_protocol::MessageLookup;
+            let (field, lookup) = match params.lookup() {
+                MessageLookup::Key(v) => ("key", Lookup::Key(v.into())),
+                MessageLookup::UniqueId(v) => ("unique_id", Lookup::UniqueId(v.into())),
+                MessageLookup::PhysicalId(v) => ("physical_id", Lookup::PhysicalId(v.into())),
+            };
+            let task = Task::inspect_message(
+                pins,
+                params.topic(),
+                lookup,
+                params.group().map(str::to_owned),
+                Duration::from_secs(params.since_seconds()),
+            )
+            .map_err(|_| ErrorCode::InvalidArgument)?;
+            // The scoped task owns the identifier. Never echo it in the UI form.
+            form.set_value(field, "masked".into());
+            form.set_value("topic", params.topic().into());
+            if let Some(group) = params.group() {
+                form.set_value("group", group.into());
+            }
+            form.set_value("since_seconds", params.since_seconds().to_string());
+            ScopedQuery::Diagnostic(task)
+        }
         Execute::DiagnoseLag { params, .. } => {
             form.set_value("group", params.group().to_owned());
             form.set_value("topic", params.topic().to_owned());

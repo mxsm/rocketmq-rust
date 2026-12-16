@@ -228,7 +228,10 @@ pub(crate) fn is_local_command(id: &str) -> bool {
 }
 
 pub(crate) fn is_diagnostic(id: &str) -> bool {
-    matches!(id, "doctor" | "diagnose.lag" | "watch.lag")
+    matches!(
+        id,
+        "doctor" | "diagnose.lag" | "watch.lag" | "plan.offset" | "inspect.message"
+    )
 }
 
 mod catalog;

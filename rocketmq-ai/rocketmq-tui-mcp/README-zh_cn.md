@@ -177,6 +177,47 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 缺测时返回 `null`。诊断可能只得到已观测小计 `observed_lag`，总积压 `total_lag` 仍然未知。
 观察摘要列出缺测轮数，证据足够时给出整个窗口的趋势。详细证据保留在窗口表格中。
 
+### 预览位点回退或检查消息
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "plan.offset",
+  "params": {
+    "group": "order-service",
+    "topic": "OrderCreated",
+    "rewind_to": "2026-01-02T03:04:05.123Z"
+  },
+  "request_key": "plan-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "inspect.message",
+  "params": {
+    "topic": "OrderCreated",
+    "key": "order-42",
+    "group": "order-service",
+    "since_seconds": 1800
+  },
+  "request_key": "inspect-1"
+}
+```
+
+回退时间使用含时区的 RFC 3339 格式，精度最高为毫秒。摘要返回 `eligible`、队列数、
+十进制字符串或 `null` 形式的 `impact_offsets`，以及值为零的 `remote_writes`。
+只有窗口用户能在符合条件的结果区按 **Shift+P** 转填重置表单，执行时仍需单独确认。
+
+`key`、`unique_id` 和 `physical_id` 必须且只能提供一项。消费组可选。
+`since_seconds` 默认为 1800，范围为 1–86400。多条匹配时由用户在 TUI 用 **↑/↓** 移动，
+按 **Enter** 选择或 **Esc** 取消。等待期间可通过 `tui_get_result` 轮询。
+按 **Esc** 时摘要中的诊断状态为 `cancelled`，使用 `tui_cancel` 则会取消整个执行。
+选择时间计入 60 秒任务预算。调用方可获得候选数、已选序号（从 1 起）、进度、轨迹和截断标记。
+进度缺测时保留 `null`，提交位点不能证明业务处理成功。两条命令均不接受保存路径、候选选择、
+重置或投递选项。摘要不含消息标识、正文和客户端地址。
+
 ## 监控消费积压
 
 按默认参数采集 3 轮时，使用以下参数调用 `tui_execute`。
