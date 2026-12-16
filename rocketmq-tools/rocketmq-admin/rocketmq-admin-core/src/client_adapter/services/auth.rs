@@ -26,7 +26,6 @@ use serde::Serialize;
 use std::fmt;
 
 use crate::client_adapter::services::admin::AdminBuilder;
-use crate::client_adapter::services::error_view::ClusterReadPolicy;
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use crate::client_adapter::services::stable_error_code;
 use crate::client_adapter::services::stable_error_message;
@@ -35,27 +34,6 @@ use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::Result as CanonicalResult;
 
 mod copy;
-
-// Keep per-broker failures for partial results, including a successful
-// lookup that returned no matching records.
-fn collect_auth_reads<T>(
-    policy: ClusterReadPolicy,
-    results: Vec<(CheetahString, CanonicalResult<T>)>,
-) -> CanonicalResult<(Vec<T::Item>, Vec<CheetahString>)>
-where
-    T: IntoIterator,
-{
-    policy.check(results.iter().map(|(_, reply)| reply.as_ref().err()))?;
-    let mut records = Vec::new();
-    let mut failed_broker_addrs = Vec::new();
-    for (broker, reply) in results {
-        match reply {
-            Ok(rows) => records.extend(rows),
-            Err(_) => failed_broker_addrs.push(broker),
-        }
-    }
-    Ok((records, failed_broker_addrs))
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthTarget {
@@ -260,8 +238,6 @@ pub struct GetUserRequest {
     target: AuthTarget,
     username: CheetahString,
     namesrv_addr: Option<String>,
-    #[serde(skip)]
-    cluster_read_policy: ClusterReadPolicy,
 }
 
 impl GetUserRequest {
@@ -274,15 +250,7 @@ impl GetUserRequest {
             target: target_from_options(broker_addr, cluster_name)?,
             username: trim_required_cheetah("username", username)?,
             namesrv_addr: None,
-            cluster_read_policy: ClusterReadPolicy::default(),
         })
-    }
-
-    /// Selects a local reporting policy for cluster reads. It is never serialized.
-    #[must_use]
-    pub fn with_cluster_read_policy(mut self, policy: ClusterReadPolicy) -> Self {
-        self.cluster_read_policy = policy;
-        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
@@ -308,8 +276,6 @@ pub struct ListUsersRequest {
     target: AuthTarget,
     filter: Option<CheetahString>,
     namesrv_addr: Option<String>,
-    #[serde(skip)]
-    cluster_read_policy: ClusterReadPolicy,
 }
 
 impl ListUsersRequest {
@@ -322,15 +288,7 @@ impl ListUsersRequest {
             target: target_from_options(broker_addr, cluster_name)?,
             filter: trim_optional_string(filter).map(CheetahString::from),
             namesrv_addr: None,
-            cluster_read_policy: ClusterReadPolicy::default(),
         })
-    }
-
-    /// Selects a local reporting policy for cluster reads. It is never serialized.
-    #[must_use]
-    pub fn with_cluster_read_policy(mut self, policy: ClusterReadPolicy) -> Self {
-        self.cluster_read_policy = policy;
-        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
@@ -605,8 +563,6 @@ pub struct GetAclRequest {
     target: AuthTarget,
     subject: CheetahString,
     namesrv_addr: Option<String>,
-    #[serde(skip)]
-    cluster_read_policy: ClusterReadPolicy,
 }
 
 impl GetAclRequest {
@@ -619,15 +575,7 @@ impl GetAclRequest {
             target: target_from_options(broker_addr, cluster_name)?,
             subject: trim_required_cheetah("subject", subject)?,
             namesrv_addr: None,
-            cluster_read_policy: ClusterReadPolicy::default(),
         })
-    }
-
-    /// Selects a local reporting policy for cluster reads. It is never serialized.
-    #[must_use]
-    pub fn with_cluster_read_policy(mut self, policy: ClusterReadPolicy) -> Self {
-        self.cluster_read_policy = policy;
-        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
@@ -654,8 +602,6 @@ pub struct ListAclRequest {
     subject_filter: Option<CheetahString>,
     resource_filter: Option<CheetahString>,
     namesrv_addr: Option<String>,
-    #[serde(skip)]
-    cluster_read_policy: ClusterReadPolicy,
 }
 
 impl ListAclRequest {
@@ -669,19 +615,11 @@ impl ListAclRequest {
             subject_filter: trim_optional_string(subject_filter).map(CheetahString::from),
             resource_filter: None,
             namesrv_addr: None,
-            cluster_read_policy: ClusterReadPolicy::default(),
         })
     }
 
     pub fn with_resource_filter(mut self, resource_filter: Option<String>) -> Self {
         self.resource_filter = trim_optional_string(resource_filter).map(CheetahString::from);
-        self
-    }
-
-    /// Selects a local reporting policy for cluster reads. It is never serialized.
-    #[must_use]
-    pub fn with_cluster_read_policy(mut self, policy: ClusterReadPolicy) -> Self {
-        self.cluster_read_policy = policy;
         self
     }
 
@@ -966,15 +904,23 @@ impl AuthService {
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
                 let results = futures::future::join_all(broker_addrs.into_iter().map(|broker_addr| async move {
-                    let reply = admin
+                    admin
                         .get_user(broker_addr.clone(), request.username().clone())
                         .await
-                        .map_err(crate::IntoCanonicalError::into_canonical_error);
-                    (broker_addr, reply)
+                        .map(|user| (broker_addr.clone(), user))
+                        .map_err(|_| broker_addr)
                 }))
                 .await;
 
-                let (users, failed_broker_addrs) = collect_auth_reads(request.cluster_read_policy, results)?;
+                let mut users = Vec::new();
+                let mut failed_broker_addrs = Vec::new();
+                for result in results {
+                    match result {
+                        Ok((_, Some(user))) => users.push(user),
+                        Ok((_, None)) => {}
+                        Err(broker_addr) => failed_broker_addrs.push(broker_addr),
+                    }
+                }
                 Ok(GetUserResult {
                     users,
                     failed_broker_addrs,
@@ -1020,16 +966,23 @@ impl AuthService {
                 let results = futures::future::join_all(broker_addrs.into_iter().map(|broker_addr| {
                     let filter = filter.clone();
                     async move {
-                        let reply = admin
+                        admin
                             .list_users(broker_addr.clone(), filter)
                             .await
-                            .map_err(crate::IntoCanonicalError::into_canonical_error);
-                        (broker_addr, reply)
+                            .map(|users| (broker_addr.clone(), users))
+                            .map_err(|_| broker_addr)
                     }
                 }))
                 .await;
 
-                let (users, failed_broker_addrs) = collect_auth_reads(request.cluster_read_policy, results)?;
+                let mut users = Vec::new();
+                let mut failed_broker_addrs = Vec::new();
+                for result in results {
+                    match result {
+                        Ok((_, broker_users)) => users.extend(broker_users),
+                        Err(broker_addr) => failed_broker_addrs.push(broker_addr),
+                    }
+                }
                 Ok(ListUsersResult {
                     users,
                     failed_broker_addrs,
@@ -1192,16 +1145,22 @@ impl AuthService {
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
                 let results = futures::future::join_all(broker_addrs.into_iter().map(|broker_addr| async move {
-                    let reply = admin
+                    admin
                         .get_acl(broker_addr.clone(), request.subject().clone())
                         .await
-                        .map(std::iter::once)
-                        .map_err(crate::IntoCanonicalError::into_canonical_error);
-                    (broker_addr, reply)
+                        .map(|acl_info| (broker_addr.clone(), acl_info))
+                        .map_err(|_| broker_addr)
                 }))
                 .await;
 
-                let (acl_infos, failed_broker_addrs) = collect_auth_reads(request.cluster_read_policy, results)?;
+                let mut acl_infos = Vec::new();
+                let mut failed_broker_addrs = Vec::new();
+                for result in results {
+                    match result {
+                        Ok((_, acl_info)) => acl_infos.push(acl_info),
+                        Err(broker_addr) => failed_broker_addrs.push(broker_addr),
+                    }
+                }
                 Ok(GetAclResult {
                     acl_infos,
                     failed_broker_addrs,
@@ -1249,16 +1208,23 @@ impl AuthService {
                     let subject_filter = subject_filter.clone();
                     let resource_filter = resource_filter.clone();
                     async move {
-                        let reply = admin
+                        admin
                             .list_acl(broker_addr.clone(), subject_filter, resource_filter)
                             .await
-                            .map_err(crate::IntoCanonicalError::into_canonical_error);
-                        (broker_addr, reply)
+                            .map(|acl_infos| (broker_addr.clone(), acl_infos))
+                            .map_err(|_| broker_addr)
                     }
                 }))
                 .await;
 
-                let (acl_infos, failed_broker_addrs) = collect_auth_reads(request.cluster_read_policy, results)?;
+                let mut acl_infos = Vec::new();
+                let mut failed_broker_addrs = Vec::new();
+                for result in results {
+                    match result {
+                        Ok((_, broker_acl_infos)) => acl_infos.extend(broker_acl_infos),
+                        Err(broker_addr) => failed_broker_addrs.push(broker_addr),
+                    }
+                }
                 Ok(ListAclResult {
                     acl_infos,
                     failed_broker_addrs,

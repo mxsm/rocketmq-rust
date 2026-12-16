@@ -15,10 +15,11 @@
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 use std::sync::Arc;
 
-use rocketmq_admin_core::client_adapter::services::error_view::ClusterReadPolicy;
+use rocketmq_admin_core::client_adapter::services::error_view::with_aggregate_permission_check;
 use rocketmq_admin_core::client_adapter::AdminBuilder;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::core::security::AdminCredentials;
+use rocketmq_protocol::code::request_code::RequestCode;
 
 #[derive(Clone)]
 pub struct TuiAdminFacade {
@@ -70,11 +71,34 @@ impl TuiAdminFacade {
         self.credentials.is_some()
     }
 
-    fn cluster_read_policy(&self) -> ClusterReadPolicy {
-        if self.acl_configured() {
-            ClusterReadPolicy::FailIfAllDenied
-        } else {
-            ClusterReadPolicy::CollectFailures
+    // A diagnostic uses a producer independently of the discovery client.
+    // Do not let it sign for an address inherited from the process.
+    fn signed_diagnostic_namesrv(&self) -> rocketmq_error::Result<Option<&str>> {
+        if !self.acl_configured() {
+            return Ok(None);
+        }
+        self.namesrv_addr()
+            .map(str::trim)
+            .filter(|addr| !addr.is_empty())
+            .map(Some)
+            .ok_or_else(|| crate::errors::argument_invalid("select a NameServer before a signed send diagnostic"))
+    }
+
+    fn signed_aggregate<T>(
+        &self,
+        codes: &'static [RequestCode],
+        operation: impl std::future::Future<Output = rocketmq_error::Result<T>>,
+    ) -> impl std::future::Future<Output = rocketmq_error::Result<T>> {
+        // Box before building the wrapper. In debug builds the dispatcher
+        // reserves stack slots for every command, including unselected ones.
+        let observe = self.acl_configured() && !codes.is_empty();
+        let operation = Box::pin(operation);
+        async move {
+            if observe {
+                with_aggregate_permission_check(codes, operation).await
+            } else {
+                operation.await
+            }
         }
     }
 

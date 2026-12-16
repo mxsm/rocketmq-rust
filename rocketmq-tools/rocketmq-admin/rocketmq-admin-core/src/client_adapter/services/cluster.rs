@@ -83,6 +83,8 @@ pub struct ClusterSendMessageRtRequest {
     size: u64,
     cluster_name: Option<CheetahString>,
     namesrv_addr: Option<String>,
+    #[serde(skip)]
+    bind_producer_to_selected_namesrv: bool,
 }
 
 impl ClusterSendMessageRtRequest {
@@ -94,11 +96,23 @@ impl ClusterSendMessageRtRequest {
             ));
         }
         Ok(Self {
+            bind_producer_to_selected_namesrv: false,
             amount,
             size,
             cluster_name: trim_optional_string(cluster_name).map(CheetahString::from),
             namesrv_addr: None,
         })
+    }
+
+    /// Bind the diagnostic producer to the same NameServer used for broker discovery.
+    /// This connection choice is local and never serialized.
+    #[must_use]
+    pub fn with_selected_producer_namesrv(mut self, addr: Option<&str>) -> Self {
+        if let Some(addr) = addr {
+            self.namesrv_addr = Some(addr.to_owned());
+        }
+        self.bind_producer_to_selected_namesrv = addr.is_some();
+        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
@@ -120,6 +134,10 @@ impl ClusterSendMessageRtRequest {
 
     pub fn namesrv_addr(&self) -> Option<&str> {
         self.namesrv_addr.as_deref()
+    }
+
+    fn producer_namesrv_addr(&self) -> Option<&str> {
+        self.namesrv_addr().filter(|_| self.bind_producer_to_selected_namesrv)
     }
 
     fn broker_name_query_request(&self) -> ClusterBrokerNameQueryRequest {
@@ -307,7 +325,10 @@ impl ClusterService {
         client_config.set_instance_name(instance_name.into());
         let mut builder = DefaultMQProducer::builder(client_runtime)
             .producer_group(current_millis().to_string())
-            .client_config(client_config);
+            .client_config(super::producer::diagnostic_client_config(
+                client_config,
+                request.producer_namesrv_addr(),
+            ));
         if let Some(credentials) = credentials {
             builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
         }
@@ -714,4 +735,25 @@ fn admin_builder_with_credentials(
         Some(hook) => builder.credentials(hook),
         None => builder,
     }
+}
+
+#[test]
+fn diagnostic_producer_binding_follows_discovery_without_changing_the_wire_request() {
+    let legacy = ClusterSendMessageRtRequest::try_new(1, 32, None)
+        .unwrap()
+        .with_optional_namesrv_addr(Some("selected.example.test".into()));
+    assert_eq!(legacy.producer_namesrv_addr(), None);
+    let selected = legacy
+        .clone()
+        .with_selected_producer_namesrv(Some("selected.example.test"));
+    assert_eq!(
+        serde_json::to_value(&selected).unwrap(),
+        serde_json::to_value(&legacy).unwrap()
+    );
+    let updated = selected.with_optional_namesrv_addr(Some("changed.example.test".into()));
+    assert_eq!(updated.producer_namesrv_addr(), Some("changed.example.test"));
+    assert_eq!(
+        updated.producer_namesrv_addr(),
+        updated.broker_name_query_request().namesrv_addr()
+    );
 }

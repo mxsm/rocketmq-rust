@@ -102,6 +102,9 @@ The TUI rejects incomplete credentials before entering terminal mode. The
 header shows `ACL configured` when credentials are present. This indicator
 does not verify permissions. Use a read-only account for queries and restart
 the TUI to change accounts. Leave all three variables unset for unsigned requests.
+Select a NameServer in the TUI before running any signed network command.
+This also sets the NameServer for diagnostic producers. Clearing the address
+blocks signed network commands until you select an address again.
 
 Single-letter shortcuts work in **Commands** and **Result**. Text fields
 accept those letters as input.

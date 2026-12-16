@@ -552,6 +552,24 @@ impl RocketmqTuiApp {
     }
 
     fn prepare_execution(&mut self) {
+        // A missing address lets the client use process-wide discovery.
+        // Never send the interactive session's credentials to an implicit target.
+        if self.admin_facade.acl_configured()
+            && self
+                .admin_facade
+                .namesrv_addr()
+                .is_none_or(|addr| addr.trim().is_empty())
+            && !matches!(
+                self.state.selected_command().id,
+                "message.decode_id" | "message.dump_compaction_log" | "export.metadata_rocksdb"
+            )
+        {
+            let message = "Select a NameServer before running a signed command";
+            self.state.last_error = Some(message.to_string());
+            self.state.set_focus(FocusArea::Namesrv);
+            self.state.notify(ToastLevel::Error, message.to_string());
+            return;
+        }
         if !self.state.validate_selected_form() {
             let command = self.state.selected_command().clone();
             let invalid = self.state.form.validation_errors().len();
@@ -837,6 +855,33 @@ mod tests {
                 assert!(!format!("{:?}", app.state).contains("canary-"));
             }
         }
+    }
+
+    #[test]
+    fn signed_network_command_stops_before_confirmation_if_nameserver_is_unset_or_cleared() {
+        use rocketmq_admin_core::core::security::AdminCredentials;
+
+        let credentials = AdminCredentials::try_new("canary-access", "canary-secret", None).unwrap();
+        let facade = TuiAdminFacade::new(test_client_runtime()).with_credentials(Some(credentials));
+        let mut app = RocketmqTuiApp::with_admin_facade(facade);
+        for cleared in [false, true] {
+            if cleared {
+                app.apply_action(Action::NamesrvChanged("selected.example.test".into()));
+                app.apply_action(Action::NamesrvChanged("  ".into()));
+            }
+            select_dangerous_auth_user_delete(&mut app);
+            app.apply_action(Action::ExecuteRequested);
+            assert!(app.running_task.is_none());
+            assert!(!matches!(app.state.execution, CommandExecutionState::Confirming { .. }));
+            assert_eq!(app.state.focus, FocusArea::Namesrv);
+            let detail = app.state.last_error.as_deref().unwrap();
+            assert!(detail.contains("NameServer"));
+            assert!(!detail.contains("canary-"));
+        }
+        app.apply_action(Action::NamesrvChanged("selected.example.test".into()));
+        select_dangerous_auth_user_delete(&mut app);
+        app.apply_action(Action::ExecuteRequested);
+        assert!(matches!(app.state.execution, CommandExecutionState::Confirming { .. }));
     }
 
     #[test]

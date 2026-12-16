@@ -656,18 +656,10 @@ impl BrokerService {
                 broker_addrs.sort();
                 broker_addrs.dedup();
 
-                let mut replies = Vec::with_capacity(broker_addrs.len());
-                for broker_addr in broker_addrs {
-                    let result = Self::get_broker_runtime_stats_entries(admin, &broker_addr).await;
-                    replies.push((broker_addr, result));
-                }
-                request
-                    .cluster_read_policy
-                    .check(replies.iter().map(|(_, reply)| reply.as_ref().err()))?;
                 let mut sections = Vec::new();
                 let mut failures = Vec::new();
-                for (broker_addr, reply) in replies {
-                    match reply {
+                for broker_addr in broker_addrs {
+                    match Self::get_broker_runtime_stats_entries(admin, &broker_addr).await {
                         Ok(entries) => sections.push(BrokerRuntimeStatsSection { broker_addr, entries }),
                         Err(error) => failures.push(BrokerRuntimeStatsFailure::from_error(broker_addr, &error)),
                     }

@@ -1150,37 +1150,39 @@ fn delete_summary_redacts_only_the_current_principal_in_a_signed_session() {
 }
 
 #[test]
-fn signed_cluster_read_policy_is_local_and_never_part_of_the_wire_request() {
+fn signed_diagnostic_producers_require_the_selected_nameserver_before_dispatch() {
     use rocketmq_admin_core::core::security::AdminCredentials;
 
-    let unsigned = TuiAdminFacade::new(test_client_runtime());
+    let plain = TuiAdminFacade::new(test_client_runtime());
     let credentials = AdminCredentials::try_new("canary-user", "secret", None).unwrap();
-    let signed = TuiAdminFacade::new(test_client_runtime()).with_credentials(Some(credentials));
-    let cluster = || Some("DefaultCluster".to_owned());
-    fn verify<T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq>(plain: T, strict: T) {
-        assert_ne!(plain, strict);
-        let value = serde_json::to_value(strict).unwrap();
-        assert_eq!(value, serde_json::to_value(&plain).unwrap());
-        assert_eq!(plain, serde_json::from_value::<T>(value).unwrap());
+    let mut signed = plain.clone().with_credentials(Some(credentials));
+    assert!(plain.cluster_send_message_rt_request(2, 16, None).is_ok());
+    assert!(plain.send_message_status_request("broker-a", 16, 2).is_ok());
+    assert!(plain.check_message_send_rt_request("TopicA", 2, 16).is_ok());
+    assert!(signed.cluster_send_message_rt_request(2, 16, None).is_err());
+    assert!(signed.send_message_status_request("broker-a", 16, 2).is_err());
+    assert!(signed.check_message_send_rt_request("TopicA", 2, 16).is_err());
+
+    signed.set_namesrv_addr(Some("  chosen.example.test  ".into()));
+    let mut selected = plain;
+    selected.set_namesrv_addr(Some("chosen.example.test".into()));
+    fn check<T: serde::Serialize + std::fmt::Debug + PartialEq>(signed: T, unsigned: T) {
+        assert_ne!(signed, unsigned);
+        assert_eq!(
+            serde_json::to_value(signed).unwrap(),
+            serde_json::to_value(unsigned).unwrap()
+        );
     }
-    verify(
-        unsigned.broker_runtime_stats_request(None, cluster()).unwrap(),
-        signed.broker_runtime_stats_request(None, cluster()).unwrap(),
+    check(
+        signed.cluster_send_message_rt_request(2, 16, None).unwrap(),
+        selected.cluster_send_message_rt_request(2, 16, None).unwrap(),
     );
-    verify(
-        unsigned.auth_get_user_request(None, cluster(), "user").unwrap(),
-        signed.auth_get_user_request(None, cluster(), "user").unwrap(),
+    check(
+        signed.send_message_status_request("broker-a", 16, 2).unwrap(),
+        selected.send_message_status_request("broker-a", 16, 2).unwrap(),
     );
-    verify(
-        unsigned.auth_list_users_request(None, cluster(), None).unwrap(),
-        signed.auth_list_users_request(None, cluster(), None).unwrap(),
-    );
-    verify(
-        unsigned.auth_get_acl_request(None, cluster(), "User:user").unwrap(),
-        signed.auth_get_acl_request(None, cluster(), "User:user").unwrap(),
-    );
-    verify(
-        unsigned.auth_list_acl_request(None, cluster(), None, None).unwrap(),
-        signed.auth_list_acl_request(None, cluster(), None, None).unwrap(),
+    check(
+        signed.check_message_send_rt_request("TopicA", 2, 16).unwrap(),
+        selected.check_message_send_rt_request("TopicA", 2, 16).unwrap(),
     );
 }

@@ -14,6 +14,7 @@
 
 //! Stable views for Client SDK errors returned by command services.
 
+pub use crate::client_adapter::security::with_aggregate_permission_check;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::ViewValueRef;
@@ -70,33 +71,6 @@ pub(crate) fn rocketmq_http_status(error: &CanonicalError) -> u16 {
 
 pub(crate) fn rocketmq_is_retryable(error: &CanonicalError) -> bool {
     crate::canonical_is_retryable(error)
-}
-
-/// Controls how a cluster query reports a denial from every target.
-/// This affects the local result only and never grants access.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ClusterReadPolicy {
-    /// Keep the original result, including individual failed targets.
-    #[default]
-    CollectFailures,
-    /// Fail the query if every target explicitly denies it. Mixed results
-    /// and successful replies with no matching data remain distinguishable.
-    FailIfAllDenied,
-}
-
-impl ClusterReadPolicy {
-    pub(crate) fn check<'a>(
-        self,
-        outcomes: impl IntoIterator<Item = Option<&'a CanonicalError>>,
-    ) -> rocketmq_error::Result<()> {
-        if self == Self::FailIfAllDenied {
-            let mut outcomes = outcomes.into_iter().peekable();
-            if outcomes.peek().is_some() && outcomes.all(|failure| failure.is_some_and(is_permission_denied)) {
-                return Err(CanonicalError::new(&rocketmq_error::AUTH_PERMISSION_DENIED));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Recognizes a denied admin request even when a command service has wrapped
@@ -159,22 +133,6 @@ mod tests {
         assert!(!super::is_permission_denied(&errors::topic_route_lookup_failed(
             missing
         )));
-    }
-
-    #[test]
-    fn cluster_read_policy_rejects_only_nonempty_uniform_permission_denials() {
-        use super::super::errors;
-        use super::ClusterReadPolicy;
-
-        let denied = errors::broker_response_failed("read", 16);
-        let other = errors::broker_response_failed("read", 17);
-        let strict = ClusterReadPolicy::FailIfAllDenied;
-        assert!(strict.check([]).is_ok());
-        assert!(strict.check([None, Some(&denied)]).is_ok());
-        assert!(strict.check([Some(&denied), Some(&other)]).is_ok());
-        assert!(ClusterReadPolicy::default().check([Some(&denied)]).is_ok());
-        let failure = strict.check([Some(&denied), Some(&denied)]).unwrap_err();
-        assert!(super::is_permission_denied(&failure));
     }
 
     #[test]
