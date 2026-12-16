@@ -33,6 +33,7 @@ pub enum CommandCategory {
     Message,
     Export,
     StaticTopic,
+    Diagnostics,
 }
 
 impl CommandCategory {
@@ -55,6 +56,7 @@ impl CommandCategory {
             Self::Message => "Message",
             Self::Export => "Export",
             Self::StaticTopic => "Static Topic",
+            Self::Diagnostics => "Diagnostics",
         }
     }
 }
@@ -223,6 +225,10 @@ pub(crate) fn is_local_command(id: &str) -> bool {
         id,
         "message.decode_id" | "message.dump_compaction_log" | "export.metadata_rocksdb"
     )
+}
+
+pub(crate) fn is_diagnostic(id: &str) -> bool {
+    matches!(id, "doctor" | "diagnose.lag" | "watch.lag")
 }
 
 mod catalog;

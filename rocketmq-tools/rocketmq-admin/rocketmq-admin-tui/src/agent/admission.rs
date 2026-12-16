@@ -17,6 +17,7 @@
 mod ledger;
 
 use rocketmq_admin_core::client_adapter::services::consumer::{ScopedConsumerProgressRequest, ScopedMonitoringRequest};
+use rocketmq_admin_core::diagnostics::Task;
 use rocketmq_tui_protocol::limits::USER_INPUT_GRACE;
 use rocketmq_tui_protocol::{ClusterName, ErrorCode, Execute, Failure};
 use std::time::Duration;
@@ -70,9 +71,11 @@ pub(crate) fn normalize(request: &mut Execute, expected: &str) -> Result<Cluster
             params.cluster_name = Some(cluster.clone());
             Ok(cluster)
         }
-        Execute::ConsumerProgress { .. } | Execute::ConsumerStartMonitoring { .. } => {
-            ClusterName::try_from(expected.to_owned()).map_err(|_| ErrorCode::OutOfScope)
-        }
+        Execute::ConsumerProgress { .. }
+        | Execute::ConsumerStartMonitoring { .. }
+        | Execute::Doctor { .. }
+        | Execute::DiagnoseLag { .. }
+        | Execute::WatchLag { .. } => ClusterName::try_from(expected.to_owned()).map_err(|_| ErrorCode::OutOfScope),
     }
 }
 
@@ -82,17 +85,22 @@ pub(crate) enum ScopedQuery {
     ClusterList(ClusterName),
     ConsumerProgress(ScopedConsumerProgressRequest),
     Monitoring(ScopedMonitoringRequest, crate::monitoring::MonitorOptions),
+    Diagnostic(Task),
 }
 
 pub(crate) fn prepare(
     request: &Execute,
     catalog: &[CommandSpec],
     exposed: &[&str],
+    cluster: &str,
 ) -> Result<(CommandSpec, CommandFormState, ScopedQuery), ErrorCode> {
     let (id, required) = match request {
         Execute::ClusterList { .. } => ("cluster.list", CommandClass::DirectRead),
         Execute::ConsumerProgress { .. } => ("consumer.progress", CommandClass::DirectRead),
         Execute::ConsumerStartMonitoring { .. } => (crate::monitoring::COMMAND, CommandClass::ApprovalRequired),
+        Execute::Doctor { .. } => ("doctor", CommandClass::DirectRead),
+        Execute::DiagnoseLag { .. } => ("diagnose.lag", CommandClass::DirectRead),
+        Execute::WatchLag { .. } => ("watch.lag", CommandClass::DirectRead),
     };
     let spec = catalog.iter().find(|spec| spec.id == id).ok_or(ErrorCode::NotAllowed)?;
     if query_class(spec, exposed) != Some(required) {
@@ -121,6 +129,35 @@ pub(crate) fn prepare(
             }
             form.set_value("show_client_ip", "false".to_owned());
             ScopedQuery::ConsumerProgress(progress)
+        }
+        Execute::Doctor { .. } => ScopedQuery::Diagnostic(Task::Doctor),
+        Execute::DiagnoseLag { params, .. } => {
+            form.set_value("group", params.group().to_owned());
+            form.set_value("topic", params.topic().to_owned());
+            form.set_value("interval_seconds", params.interval_seconds().to_string());
+            let task = Task::diagnose_lag(
+                cluster,
+                params.group(),
+                params.topic(),
+                Duration::from_secs(params.interval_seconds()),
+            )
+            .map_err(|_| ErrorCode::InvalidArgument)?;
+            ScopedQuery::Diagnostic(task)
+        }
+        Execute::WatchLag { params, .. } => {
+            form.set_value("group", params.group().to_owned());
+            form.set_value("topic", params.topic().to_owned());
+            form.set_value("interval_seconds", params.interval_seconds().to_string());
+            form.set_value("rounds", params.rounds().to_string());
+            let task = Task::watch_lag(
+                cluster,
+                params.group(),
+                params.topic(),
+                params.rounds(),
+                Duration::from_secs(params.interval_seconds()),
+            )
+            .map_err(|_| ErrorCode::InvalidArgument)?;
+            ScopedQuery::Diagnostic(task)
         }
         Execute::ConsumerStartMonitoring { params, .. } => {
             let options = crate::monitoring::MonitorOptions {

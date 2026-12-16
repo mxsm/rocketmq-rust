@@ -44,6 +44,7 @@ use crate::view_model::CommandResultViewModel;
 /// An output variant grants no agent permissions. The scoped executor has its own allowlist.
 pub(crate) enum CommandOutput {
     /// Commands with existing dedicated views and operations outside the read migration.
+    Diagnostic(Box<rocketmq_admin_core::diagnostics::Report>),
     View(CommandResultViewModel),
     TopicList(TopicListResult),
     TopicClusters(TopicClusterList),

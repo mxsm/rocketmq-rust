@@ -15,22 +15,22 @@
 //! Project the complete comparison into bounded, address-free evidence.
 use std::fmt::Display;
 
-use rocketmq_admin_core::core::consumer_observation::{
-    CommitEvidence, LagBlocker, QueueKey, QueueLagComparison, QueueLagRow, QueuePoint, QueueSample, SampleFailureKind,
-    SampleStage, SampleState, StatsSource, compare_queue_samples,
+use crate::core::consumer_observation::{
+    compare_queue_samples, CommitEvidence, LagBlocker, QueueKey, QueueLagComparison, QueueLagRow, QueuePoint,
+    QueueSample, SampleFailureKind, SampleStage, SampleState, StatsSource,
 };
-use rocketmq_admin_core::core::query::MAX_ADMIN_SOURCE_FAILURES;
+use crate::core::query::MAX_ADMIN_SOURCE_FAILURES;
 use serde::{Serialize, Serializer};
 
-use super::LagTask;
-use crate::commands::task::{Data, Failure, Operation, Report, Status};
+use super::{Data, Failure, Report, Status};
 
 const MAX_ROWS: usize = 3;
 
-pub(in crate::commands) fn decimal<T: Display, S: Serializer>(
-    value: &Option<T>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+/// Encode a diagnostic counter as a decimal string, preserving unknown values.
+///
+/// # Errors
+/// Propagates failures from the supplied serializer.
+pub fn decimal<T: Display, S: Serializer>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error> {
     match value {
         Some(n) => serializer.collect_str(n),
         None => serializer.serialize_none(),
@@ -39,7 +39,7 @@ pub(in crate::commands) fn decimal<T: Display, S: Serializer>(
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LagOutput {
+pub struct LagOutput {
     #[serde(serialize_with = "decimal")]
     pub first_total_lag: Option<u128>,
     #[serde(serialize_with = "decimal")]
@@ -70,7 +70,7 @@ pub(crate) struct LagOutput {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Round {
+pub struct Round {
     pub expected_sources: Option<usize>,
     pub observed_sources: usize,
     #[serde(serialize_with = "decimal")]
@@ -109,7 +109,7 @@ impl From<&QueueSample> for Round {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Row {
+pub struct Row {
     pub broker: String,
     pub queue_id: i32,
     pub rank: Option<usize>,
@@ -146,7 +146,7 @@ fn commit(point: QueuePoint) -> Option<u64> {
 }
 
 impl Row {
-    pub(in crate::commands) fn new(key: &QueueKey, row: &QueueLagRow, rank: Option<usize>) -> Self {
+    pub fn new(key: &QueueKey, row: &QueueLagRow, rank: Option<usize>) -> Self {
         Self {
             broker: key.broker_name.clone(),
             queue_id: key.queue_id,
@@ -211,7 +211,7 @@ impl LagOutput {
         }
     }
 
-    pub(in crate::commands) fn compare(comparison: &QueueLagComparison) -> Self {
+    pub fn compare(comparison: &QueueLagComparison) -> Self {
         // Only strictly positive growth in the complete ranking is a hot queue.
         // The remaining slots give context, including a reset or a missing peer.
         let mut rows = Vec::new();
@@ -259,29 +259,33 @@ impl LagOutput {
     }
 }
 
-impl LagTask {
-    pub(super) fn report(&self, first: Option<&QueueSample>, latest: &QueueSample, terminal: Option<Status>) -> Report {
-        let comparison = first.map(|sample| compare_queue_samples(sample, latest));
-        let data = comparison
-            .as_ref()
-            .map_or_else(|| LagOutput::single(latest), LagOutput::compare);
-        let status = terminal.unwrap_or_else(|| {
-            if data.rate_per_second.is_some() {
-                Status::Complete
-            } else if data.first_total_lag.is_some() && data.total_lag.is_some() {
-                Status::SnapshotOnly
-            } else {
-                Status::Partial
-            }
-        });
-        let mut report = lag_report(Operation::DiagnoseLag, status, data, first, latest, comparison.as_ref());
-        report.scope.context = Some(self.selected.target.name().to_owned());
-        report
-    }
+pub(super) fn observed(
+    context: &str,
+    first: Option<&QueueSample>,
+    latest: &QueueSample,
+    terminal: Option<Status>,
+) -> Report {
+    let comparison = first.map(|sample| compare_queue_samples(sample, latest));
+    let data = comparison
+        .as_ref()
+        .map_or_else(|| LagOutput::single(latest), LagOutput::compare);
+    let status = terminal.unwrap_or_else(|| {
+        if data.rate_per_second.is_some() {
+            Status::Complete
+        } else if data.first_total_lag.is_some() && data.total_lag.is_some() {
+            Status::SnapshotOnly
+        } else {
+            Status::Partial
+        }
+    });
+    let mut report = lag_report(status, data, first, latest, comparison.as_ref());
+    report.scope.context = Some(context.to_owned());
+    report
 }
 
-pub(in crate::commands) fn lag_report(
-    operation: Operation,
+/// Project live or previously captured queue evidence using the same
+/// coverage, truncation and failure rules.
+pub fn lag_report(
     status: Status,
     mut data: LagOutput,
     first: Option<&QueueSample>,
@@ -290,7 +294,7 @@ pub(in crate::commands) fn lag_report(
 ) -> Report {
     let samples = first.into_iter().chain(std::iter::once(latest));
     data.samples = samples.clone().map(Round::from).collect();
-    let mut report = Report::new(operation, status, Data::Lag(Box::new(data)));
+    let mut report = Report::new(status, Data::Lag(Box::new(data)));
     report.scope.group = Some(latest.selection.consumer_group().into());
     report.scope.topic = Some(latest.selection.topic().into());
     report.coverage.expected_sources = latest.expected_sources();
@@ -315,7 +319,7 @@ pub(in crate::commands) fn lag_report(
     report
 }
 
-pub(in crate::commands) fn record_round(report: &mut Report, sample: &QueueSample) {
+pub(super) fn record_round(report: &mut Report, sample: &QueueSample) {
     use SampleFailureKind as Kind;
     report.coverage.truncated |= sample.truncated;
     let mut warn = |code| {

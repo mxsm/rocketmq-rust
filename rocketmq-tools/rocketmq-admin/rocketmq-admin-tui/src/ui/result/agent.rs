@@ -65,6 +65,8 @@ pub(super) fn footer(layout: ResultLayout, snapshot: &Snapshot) -> Option<Line<'
             (label, style)
         }
         QuerySummary::ConsumerProgress(summary) => queue_label(summary, width),
+        // Diagnostic tables include their status and coverage above the evidence.
+        QuerySummary::Doctor(_) | QuerySummary::DiagnoseLag(_) | QuerySummary::WatchLag(_) => return None,
         QuerySummary::Monitoring(summary) => (
             format!(
                 " {} rounds · {} errors{} ",

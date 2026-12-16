@@ -27,6 +27,9 @@ fn only_unchecked_network_requests_in_named_contexts_show_a_target_warning() {
     for (named, command, warn) in [
         (false, "topic.list", false),
         (true, "cluster.list", false),
+        (true, "doctor", false),
+        (true, "diagnose.lag", false),
+        (true, "watch.lag", false),
         (true, "message.decode_id", false),
         (true, "message.dump_compaction_log", false),
         (true, "export.metadata_rocksdb", false),

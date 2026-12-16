@@ -121,9 +121,25 @@ impl TuiAdminFacade {
         self.context.as_ref().map(|context| context.name.as_str())
     }
 
-    #[cfg(feature = "agent-control")]
     pub(crate) fn context_cluster(&self) -> Option<&str> {
         self.context.as_ref().map(|context| context.scope.cluster())
+    }
+    pub(crate) async fn run_diagnostic(
+        &self,
+        task: rocketmq_admin_core::diagnostics::Task,
+    ) -> rocketmq_error::Result<rocketmq_admin_core::diagnostics::Report> {
+        let ctx = self
+            .context
+            .as_ref()
+            .ok_or_else(|| crate::errors::argument_invalid("missing named context"))?;
+        let target = rocketmq_admin_core::diagnostics::Target::verified(
+            &ctx.name,
+            &ctx.scope,
+            ctx.requires_tls,
+            self.credentials.clone(),
+        );
+        // The command worker owns cancellation and drains the per-execution client runtime.
+        Ok(target.run(self.client_runtime(), task, std::future::pending()).await)
     }
 
     pub(crate) fn requires_tls(&self) -> bool {

@@ -266,10 +266,11 @@ struct WrapLayout {
     rows: Vec<RowSpan>,
 }
 
-/// For manual network commands only cluster.list verifies every target.
-/// Agent progress checks its own targets before displaying the result.
+/// Each diagnostic reports the outcome of its own target checks.
 pub(crate) fn lacks_target_check(command_id: &str) -> bool {
-    command_id != "cluster.list" && !crate::commands::is_local_command(command_id)
+    command_id != "cluster.list"
+        && !crate::commands::is_local_command(command_id)
+        && !crate::commands::is_diagnostic(command_id)
 }
 
 /// A command result prepared for rendering, together with its viewport.

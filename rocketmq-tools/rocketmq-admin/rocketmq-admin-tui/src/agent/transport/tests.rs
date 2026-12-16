@@ -200,6 +200,9 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
         Some("cluster.list"),
         Some("consumer.progress"),
         Some("consumer.start_monitoring"),
+        Some("doctor"),
+        Some("diagnose.lag"),
+        Some("watch.lag"),
         Some("topic.list"),
     ]
     .into_iter()
@@ -221,7 +224,7 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             continue;
         }
         let Some(requested) = command else {
-            assert_eq!(result.commands.len(), 3);
+            assert_eq!(result.commands.len(), 6);
             assert!(result.commands.iter().all(|info| info.params_schema.is_none()));
             continue;
         };
@@ -233,6 +236,9 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             "cluster.list" => ClusterListParams::schema(),
             "consumer.progress" => ConsumerProgressParams::schema(),
             "consumer.start_monitoring" => rocketmq_tui_protocol::MonitoringParams::schema(),
+            "doctor" => rocketmq_tui_protocol::DoctorParams::schema(),
+            "diagnose.lag" => rocketmq_tui_protocol::DiagnoseLagParams::schema(),
+            "watch.lag" => rocketmq_tui_protocol::WatchLagParams::schema(),
             _ => panic!("unexpected command"),
         };
         assert_eq!(info.params_schema, Some(expected));

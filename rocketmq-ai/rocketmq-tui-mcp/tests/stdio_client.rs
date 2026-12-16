@@ -108,6 +108,25 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
         }
 
         let id = SessionId::from_bytes([1; 16]);
+        for (command, params) in [
+            ("doctor", json!({"context":"other"})),
+            (
+                "diagnose.lag",
+                json!({"group":"private","topic":"orders","save":"do-not-echo"}),
+            ),
+            ("watch.lag", json!({"group":"private","topic":"orders","rounds":13})),
+        ] {
+            let invalid = tool(
+                "tui_execute",
+                json!({
+                    "session_id":id,"request_key":"k","command":command,"params":params
+                }),
+            );
+            assert_eq!(
+                json!(invoke(client, invalid).await.unwrap_err()),
+                json!({"code":"INVALID_ARGUMENT"})
+            );
+        }
         for params in [
             json!({}),
             json!({"consumer_group":"   "}),
@@ -327,6 +346,101 @@ async fn selected_window_retries_busy_and_returns_a_terminal_result_or_resumable
         );
         assert!(matches!(request, Request::TuiGetResult(_)));
         assert_eq!(result.unwrap(), json!(failed));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn paired_diagnostics_forward_the_selected_schema_and_only_aggregate_evidence() {
+    use rocketmq_tui_protocol::{CommandInfo, DiagnoseLagParams, DoctorParams, WatchLagParams};
+
+    with_adapter(async |client| {
+        let listener = Listener::bind("stdio-diagnostics").unwrap();
+        listener.set_pairable(true).unwrap();
+        let id = &listener.info().session_id;
+        let submit = |command: &str, key: &str, params: &Value| {
+            tool(
+                "tui_execute",
+                json!({"session_id":id, "command":command, "request_key":key, "params":params}),
+            )
+        };
+        let unpaired = invoke(client, submit("doctor", "check", &json!({}))).await;
+        assert_eq!(unpaired.unwrap_err().code, ErrorCode::NotPaired);
+        let mut window = pair(client, &listener).await;
+        for (command, key, params, schema, summary) in [
+            (
+                "doctor",
+                "check",
+                json!({}),
+                DoctorParams::schema(),
+                json!({
+                    "status":"complete", "identity":"passed", "route":"passed",
+                    "expected_masters":2, "passed_masters":2
+                }),
+            ),
+            (
+                "diagnose.lag",
+                "diag",
+                json!({"group":"private", "topic":"Orders", "interval_seconds":1}),
+                DiagnoseLagParams::schema(),
+                json!({
+                    "status":"partial", "samples":2, "first_total_lag":"0", "total_lag":null,
+                    "observed_lag":"9007199254740993", "lag_delta":null, "truncated":true
+                }),
+            ),
+            (
+                "watch.lag",
+                "track",
+                json!({"group":"private", "topic":"Orders", "interval_seconds":1, "rounds":12}),
+                WatchLagParams::schema(),
+                json!({
+                    "status":"partial", "rounds":12, "recorded_rounds":12, "complete_rounds":11,
+                    "missing_rounds":1, "first_total_lag":"7", "total_lag":"11", "lag_delta":null, "trend":null
+                }),
+            ),
+        ] {
+            let detail = tool("tui_list_commands", json!({"session_id":id, "command":command}));
+            let commands = Commands {
+                commands: vec![CommandInfo {
+                    command: command.to_owned().try_into().unwrap(),
+                    purpose: "Read the selected context".into(),
+                    tool: Tool::TuiExecute,
+                    needs_approval: false,
+                    params_schema: Some(schema),
+                }],
+            };
+            let expected = json!(commands);
+            let (listed, request) = tokio::join!(
+                invoke(client, detail),
+                reply(&mut window, Reply::TuiListCommands(commands))
+            );
+            assert!(
+                matches!(request, Request::TuiListCommands(list) if list.session_id == *id
+                && list.command.as_ref().is_some_and(|filter| filter.as_str() == command))
+            );
+            assert_eq!(listed.unwrap(), expected);
+
+            let mut done = execution(&format!("e_{key}"), ExecutionStatus::Succeeded, 2);
+            done.summary = Some(serde_json::from_value(summary.clone()).unwrap());
+            done.result_seq = 1;
+            done.rendered_seq = 1;
+            done.view = Some(View::Table);
+            let (receipt, request) = tokio::join!(
+                invoke(client, submit(command, key, &params)),
+                reply(&mut window, Reply::TuiExecute(done))
+            );
+            let Request::TuiExecute(query) = request else {
+                panic!("expected a direct read")
+            };
+            assert_eq!(query.session_id(), id);
+            assert_eq!(query.request_key().as_str(), key);
+            assert_eq!(json!(query)["command"], command);
+            assert_eq!(json!(query)["params"], params);
+            let body = receipt.unwrap();
+            assert_eq!(body["summary"], summary);
+            assert_eq!(body["view"], "table");
+            assert!(!body.to_string().contains("private"));
+        }
     })
     .await;
 }

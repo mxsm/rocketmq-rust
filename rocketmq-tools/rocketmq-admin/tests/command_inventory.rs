@@ -93,8 +93,8 @@ const INVENTORY: &[Entry] = &[
     Mapped("controller getControllerConfig", &["controller.config.query"]),
     Mapped("controller getControllerMetaData", &["controller.metadata.query"]),
     Mapped("controller updateControllerConfig", &["controller.config.update"]),
-    Planned("diagnose lag", "diagnose.lag"),
-    Planned("doctor", "doctor"),
+    Mapped("diagnose lag", &["diagnose.lag"]),
+    Mapped("doctor", &["doctor"]),
     Excluded(
         "explain",
         "Describes CLI flags and their effects, which are specific to the CLI.",
@@ -183,7 +183,7 @@ const INVENTORY: &[Entry] = &[
         "Bulk changes from JSON or YAML files have no TUI batch form.",
     ),
     Mapped("topic updateTopicPerm", &["topic.update_perm"]),
-    Planned("watch lag", "watch.lag"),
+    Mapped("watch lag", &["watch.lag"]),
     TuiOnly(
         "cluster.broker_names",
         "Lists broker names without requesting runtime statistics or sending probes.",

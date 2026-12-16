@@ -21,7 +21,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::response::{Commands, Connection, Execution, Sessions};
 use crate::{
-    ClusterName, CommandId, ConsumerGroup, ExecutionId, MonitoringParams, RequestKey, SessionId, TopicName, WaitMs,
+    ClusterName, CommandId, ConsumerGroup, DiagnoseLagParams, DoctorParams, ExecutionId, MonitoringParams, RequestKey,
+    SessionId, TopicName, WaitMs, WatchLagParams,
 };
 
 /// Accept only named fields, even for nested DTOs. Serde otherwise also
@@ -160,6 +161,32 @@ pub enum Execute {
         #[serde(default)]
         wait_ms: WaitMs,
     },
+    #[serde(rename = "doctor")]
+    Doctor {
+        session_id: SessionId,
+        request_key: RequestKey,
+        #[serde(deserialize_with = "object")]
+        params: DoctorParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
+    #[serde(rename = "diagnose.lag")]
+    DiagnoseLag {
+        session_id: SessionId,
+        request_key: RequestKey,
+        #[serde(deserialize_with = "object")]
+        params: DiagnoseLagParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
+    #[serde(rename = "watch.lag")]
+    WatchLag {
+        session_id: SessionId,
+        request_key: RequestKey,
+        params: WatchLagParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
 }
 
 impl Execute {
@@ -167,7 +194,10 @@ impl Execute {
         match self {
             Self::ClusterList { session_id, .. }
             | Self::ConsumerProgress { session_id, .. }
-            | Self::ConsumerStartMonitoring { session_id, .. } => session_id,
+            | Self::ConsumerStartMonitoring { session_id, .. }
+            | Self::Doctor { session_id, .. }
+            | Self::DiagnoseLag { session_id, .. }
+            | Self::WatchLag { session_id, .. } => session_id,
         }
     }
 
@@ -175,7 +205,10 @@ impl Execute {
         match self {
             Self::ClusterList { request_key, .. }
             | Self::ConsumerProgress { request_key, .. }
-            | Self::ConsumerStartMonitoring { request_key, .. } => request_key,
+            | Self::ConsumerStartMonitoring { request_key, .. }
+            | Self::Doctor { request_key, .. }
+            | Self::DiagnoseLag { request_key, .. }
+            | Self::WatchLag { request_key, .. } => request_key,
         }
     }
 
@@ -183,7 +216,10 @@ impl Execute {
         match self {
             Self::ClusterList { wait_ms, .. }
             | Self::ConsumerProgress { wait_ms, .. }
-            | Self::ConsumerStartMonitoring { wait_ms, .. } => *wait_ms,
+            | Self::ConsumerStartMonitoring { wait_ms, .. }
+            | Self::Doctor { wait_ms, .. }
+            | Self::DiagnoseLag { wait_ms, .. }
+            | Self::WatchLag { wait_ms, .. } => *wait_ms,
         }
     }
 
@@ -199,9 +235,18 @@ impl Execute {
             (Self::ConsumerStartMonitoring { params, .. }, Self::ConsumerStartMonitoring { params: other, .. }) => {
                 params == other
             }
-            (Self::ClusterList { .. }, Self::ConsumerProgress { .. } | Self::ConsumerStartMonitoring { .. })
-            | (Self::ConsumerProgress { .. }, Self::ClusterList { .. } | Self::ConsumerStartMonitoring { .. })
-            | (Self::ConsumerStartMonitoring { .. }, Self::ClusterList { .. } | Self::ConsumerProgress { .. }) => false,
+            (Self::Doctor { params, .. }, Self::Doctor { params: other, .. }) => params == other,
+            (Self::DiagnoseLag { params, .. }, Self::DiagnoseLag { params: other, .. }) => params == other,
+            (Self::WatchLag { params, .. }, Self::WatchLag { params: other, .. }) => params == other,
+            (
+                Self::ClusterList { .. }
+                | Self::ConsumerProgress { .. }
+                | Self::ConsumerStartMonitoring { .. }
+                | Self::Doctor { .. }
+                | Self::DiagnoseLag { .. }
+                | Self::WatchLag { .. },
+                _,
+            ) => false,
         }
     }
 }
@@ -282,7 +327,7 @@ pub struct Cancel {
 pub struct SetView {
     pub session_id: SessionId,
     pub execution_id: ExecutionId,
-    #[serde(deserialize_with = "view_mode")]
+    #[serde(deserialize_with = "string_tag")]
     pub view: ViewMode,
 }
 
@@ -294,9 +339,9 @@ pub enum ViewMode {
     Table,
 }
 
-// MCP arguments can arrive as a JSON map without passing through the frame
-// decoder. Reject Serde's alternate object and numeric enum representations.
-fn view_mode<'de, D: Deserializer<'de>>(d: D) -> Result<ViewMode, D::Error> {
+// MCP arguments and buffered summary objects can bypass the frame tag check.
+// Reject Serde's alternate object and numeric enum representations.
+pub(crate) fn string_tag<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
     use serde::de::IntoDeserializer;
-    ViewMode::deserialize(String::deserialize(d)?.into_deserializer())
+    T::deserialize(String::deserialize(d)?.into_deserializer())
 }

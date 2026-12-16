@@ -9,7 +9,7 @@ through `TuiAdminFacade`.
 
 The crate is designed for operators who want a searchable, keyboard-driven
 management surface without reimplementing CLI parsing or RocketMQ RPC logic.
-It currently exposes 100 facade-backed admin commands across 17 RocketMQ
+It currently exposes 103 facade-backed admin commands across 18 RocketMQ
 management domains.
 
 [中文文档](README-zh_cn.md)
@@ -58,8 +58,8 @@ requests, validation, RPC orchestration, and structured results stay in
   command remembers its form.
 - Form-level validation before a command can run; the first invalid field takes
   the focus.
-- The 100 commands use three risk levels.
-  - **Safe (53)** commands run directly.
+- The 103 commands use three risk levels.
+  - **Safe (56)** commands run directly.
   - **Mutating (29)** commands require typing `confirm`.
   - **Dangerous (18)** commands require typing the target value when available.
 - `cluster.send_message_rt` and `producer.check_message_send_rt` both send real
@@ -140,6 +140,21 @@ blank. Each run checks the configured masters and replica ownership against a
 fresh NameServer response. The TUI reads statistics only from that snapshot.
 A different cluster, a changed master or ambiguous ownership stops the query with
 `OUT_OF_SCOPE` before it contacts any broker. Check the context file and restart.
+
+The **Diagnostics** commands use the pinned context, TLS policy and credentials.
+Search by ID with **Ctrl+F**. They also work when sharing is disabled.
+
+| Command | Evidence in the table |
+| --- | --- |
+| `doctor` | Identity, route, read checks by master and request counts. Write access stays untested. |
+| `diagnose.lag` | Two samples, source and queue coverage, offsets, commits and lag changes. |
+| `watch.lag` | 2–12 rounds (default 6), gaps, series for up to three queues and the trend across the window. |
+
+For either lag command, enter one group and one business topic. Set the interval to
+1–60 whole seconds (default 10). The schedule including the last eight-second sampling
+budget must fit in ten minutes. The CLI still supports up to 60 rounds. Read **Status**
+first. A partial sample can show an observed subtotal while its total is `unknown`.
+A missing commit or round cannot establish zero lag.
 
 Other network commands display **Target unverified** in the result pane.
 Check the broker or cluster in the form before running them, especially on a
@@ -224,7 +239,11 @@ Only one connection can hold a request or approval per window. Disconnecting, ch
 context, 30 minutes of inactivity or four hours since approval ends access. A new
 connection needs fresh approval.
 
-#### Read the three results
+#### Read the results
+
+The paired adapter can also run all three [diagnostics](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#run-diagnostics)
+without another approval. The window displays the evidence table. Only the bounded
+summary leaves it. Upgrade both binaries together for local IPC v2.
 
 In base mode, `cluster.list` uses one verified topology for the broker map, table
 and counts. Instances with missing statistics still appear, with dashes for unavailable
@@ -251,7 +270,7 @@ The event limit bounds history storage. Every round still scans all groups. The
 120-second execution limit starts at approval and includes network requests.
 The host receives counts and a truncation flag. Group names stay in the window.
 
-All three queries leave the current form and focus in place. If the command tree fills
+All six queries leave the current form and focus in place. If the command tree fills
 the window, press **r** to see the result, then **z** to zoom. The client can
 follow the draw with `tui_get_result` without starting another query.
 
@@ -455,6 +474,7 @@ tests. Current coverage:
 | Connection | 2 | consumer and producer connection inspection. |
 | Consumer | 8 | config, running info, progress, monitoring, subscription group, consume mode. |
 | Controller | 5 | config, metadata, elect master, clean metadata. |
+| Diagnostics | 3 | context checks, two-sample queue lag, fixed-window lag trends. |
 | Export | 6 | configs, metrics, metadata, RocksDB metadata, RocksDB RPC export, POP records. |
 | HA | 2 | HA status and sync-state-set query. |
 | Lite | 6 | broker, parent topic, lite topic, group, client, dispatch. |

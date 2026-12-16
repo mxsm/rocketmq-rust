@@ -19,7 +19,7 @@ use rocketmq_admin_core::core::consumer_observation::{
 };
 
 use super::{Evidence, Operation, Problem, Report, Status, validate};
-use crate::commands::diagnose::{LagOutput, Row, lag_report, terminal_status};
+use crate::commands::diagnose::{LagOutput, Row, terminal_status};
 
 pub(super) fn diff(before: Evidence, after: Evidence) -> Result<Report, Problem> {
     let [_, first] = before.samples;
@@ -78,7 +78,8 @@ fn finish(
             Status::Partial
         }
     });
-    let mut report = lag_report(op, status, data, Some(first), latest, Some(pair));
+    let evidence = rocketmq_admin_core::diagnostics::lag_report(status, data, Some(first), latest, Some(pair));
+    let mut report = Report::diagnostic(op, evidence);
     report.scope.cluster = Some(latest.selection.cluster().into());
     for (reason, warning) in [
         (LagBlocker::MissingRoute, "missing_identity"),

@@ -66,6 +66,14 @@ impl TuiAdminFacade {
 
 impl RocketmqTuiApp {
     pub(super) fn prepare_execution(&mut self) {
+        if crate::commands::is_diagnostic(self.state.selected_command().id)
+            && self.admin_facade.context_name().is_none()
+        {
+            let message = "Start the TUI with --context <name> to run diagnostics";
+            self.state.last_error = Some(message.to_string());
+            self.state.notify(ToastLevel::Error, message.to_string());
+            return;
+        }
         // A missing address lets the client use process-wide discovery.
         // Never send the interactive session's credentials to an implicit target.
         if self.admin_facade.acl_configured()

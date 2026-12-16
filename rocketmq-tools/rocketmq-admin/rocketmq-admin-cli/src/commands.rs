@@ -38,6 +38,7 @@ mod queue;
 mod release_checkpoint;
 mod stats;
 pub(crate) mod task;
+use task::StatusExt;
 pub use task::TaskOutput;
 pub use watch::{WatchCommands, WatchLagArgs};
 mod topic;

@@ -24,6 +24,8 @@
 pub mod core;
 
 #[cfg(feature = "named-context")]
+pub mod diagnostics;
+#[cfg(feature = "named-context")]
 pub mod named_context;
 #[cfg(feature = "named-context")]
 pub mod private_file;

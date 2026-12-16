@@ -18,7 +18,8 @@
 use crate::commands::CommandSpec;
 #[cfg(feature = "agent-control")]
 use rocketmq_tui_protocol::{
-    ClusterListParams, CommandId, CommandInfo, ConsumerProgressParams, MonitoringParams, Tool,
+    ClusterListParams, CommandId, CommandInfo, ConsumerProgressParams, DiagnoseLagParams, DoctorParams,
+    MonitoringParams, Tool, WatchLagParams,
 };
 
 #[cfg(feature = "agent-control")]
@@ -33,7 +34,14 @@ pub(crate) mod transport;
 
 // A query needs both a scoped executor and a redacted projection.
 #[cfg(feature = "agent-control")]
-pub(crate) const EXPOSED_QUERIES: &[&str] = &["cluster.list", "consumer.progress", crate::monitoring::COMMAND];
+pub(crate) const EXPOSED_QUERIES: &[&str] = &[
+    "cluster.list",
+    "consumer.progress",
+    crate::monitoring::COMMAND,
+    "doctor",
+    "diagnose.lag",
+    "watch.lag",
+];
 #[cfg(not(feature = "agent-control"))]
 pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
 
@@ -49,6 +57,9 @@ pub(crate) fn exposed_query(command: &CommandSpec, requested: Option<&CommandId>
         "cluster.list" => requested.map(|_| ClusterListParams::schema()),
         "consumer.progress" => requested.map(|_| ConsumerProgressParams::schema()),
         crate::monitoring::COMMAND => requested.map(|_| MonitoringParams::schema()),
+        "doctor" => requested.map(|_| DoctorParams::schema()),
+        "diagnose.lag" => requested.map(|_| DiagnoseLagParams::schema()),
+        "watch.lag" => requested.map(|_| WatchLagParams::schema()),
         _ => return None,
     };
     Some(CommandInfo {
