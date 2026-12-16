@@ -25,12 +25,47 @@ impl CommandResultViewModel {
             CommandOutput::TopicRoute(result) => Self::from_debug(title, &result),
             CommandOutput::TopicStatus(result) => Self::from_debug(title, &result),
             CommandOutput::AllocatedMq(result) => Self::from_debug(title, &result),
+            CommandOutput::NamesrvConfig(result) => Self::from_debug(title, &result),
+            CommandOutput::GetUser(result) => Self::from_serializable(title, &result),
+            CommandOutput::ListUsers(result) => Self::from_serializable(title, &result),
+            CommandOutput::GetAcl(result) => Self::from_serializable(title, &result),
+            CommandOutput::ListAcl(result) => Self::from_serializable(title, &result),
+            CommandOutput::BrokerConfig(result) => Self::from_debug(title, &result),
+            CommandOutput::BrokerConfigPlan(result) => Self::from_debug(title, &result),
+            CommandOutput::BrokerRuntimeStats(result) => Self::from_debug(title, &result),
+            CommandOutput::BrokerEpoch(result) => Self::from_serializable(title, &result),
+            CommandOutput::ColdDataFlowCtrInfo(result) => Self::from_serializable(title, &result),
+            CommandOutput::ControllerConfig(result) => Self::from_serializable(title, &result),
+            CommandOutput::ControllerMetadata(result) => Self::from_serializable(title, &result),
+            CommandOutput::ConsumerConfig(result) => Self::from_debug(title, &result),
+            CommandOutput::HaStatus(result) => Self::from_debug(title, &result),
+            CommandOutput::SyncStateSet(result) => Self::from_serializable(title, &result),
+            CommandOutput::BrokerLiteInfo(result) => Self::from_serializable(title, &result),
+            CommandOutput::ParentTopicInfo(result) => Self::from_serializable(title, &result),
+            CommandOutput::LiteTopicInfo(result) => Self::from_serializable(title, &result),
+            CommandOutput::LiteGroupInfo(result) => Self::from_serializable(title, &result),
+            CommandOutput::LiteClientInfo(result) => Self::from_serializable(title, &result),
         }
     }
 }
 
 #[cfg(test)]
+mod direct;
+#[cfg(test)]
+mod pending;
+#[cfg(test)]
 mod topic;
+
+#[cfg(test)]
+fn assert_json(output: CommandOutput, expected: &str) {
+    assert_eq!(
+        CommandResultViewModel::from_output("Query", output),
+        CommandResultViewModel::Json {
+            title: "Query".into(),
+            body: expected.into(),
+        }
+    );
+}
 
 #[cfg(test)]
 fn assert_text(output: CommandOutput, expected: &str) {

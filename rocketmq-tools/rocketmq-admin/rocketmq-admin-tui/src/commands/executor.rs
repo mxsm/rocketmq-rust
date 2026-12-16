@@ -81,6 +81,176 @@ where
                 .await
                 .map(CommandOutput::AllocatedMq)
         }),
+        "namesrv.config.query" => {
+            Box::pin(async move { facade.query_namesrv_config().await.map(CommandOutput::NamesrvConfig) })
+        }
+        "auth.user.get" => Box::pin(async move {
+            facade
+                .query_auth_user(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                    form.required_string("username")?,
+                )
+                .await
+                .map(CommandOutput::GetUser)
+        }),
+        "auth.user.list" => Box::pin(async move {
+            facade
+                .list_auth_users(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                    form.optional_string("filter"),
+                )
+                .await
+                .map(CommandOutput::ListUsers)
+        }),
+        "auth.acl.get" => Box::pin(async move {
+            facade
+                .query_auth_acl(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                    form.required_string("subject")?,
+                )
+                .await
+                .map(CommandOutput::GetAcl)
+        }),
+        "auth.acl.list" => Box::pin(async move {
+            facade
+                .list_auth_acl(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                    form.optional_string("subject_filter"),
+                    form.optional_string("resource_filter"),
+                )
+                .await
+                .map(CommandOutput::ListAcl)
+        }),
+        "broker.config.query" => Box::pin(async move {
+            facade
+                .query_broker_config(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                    form.optional_string("key_pattern"),
+                )
+                .await
+                .map(CommandOutput::BrokerConfig)
+        }),
+        "broker.config.update_plan" => Box::pin(async move {
+            let request = broker_config_update_request(facade, form)?;
+            facade
+                .build_broker_config_update_plan(request)
+                .await
+                .map(CommandOutput::BrokerConfigPlan)
+        }),
+        "broker.runtime_stats" => Box::pin(async move {
+            facade
+                .query_broker_runtime_stats(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                )
+                .await
+                .map(CommandOutput::BrokerRuntimeStats)
+        }),
+        "broker.epoch" => Box::pin(async move {
+            facade
+                .query_broker_epoch(
+                    form.optional_string("broker_name"),
+                    form.optional_string("cluster_name"),
+                )
+                .await
+                .map(CommandOutput::BrokerEpoch)
+        }),
+        "broker.cold_data_flow_ctr_info" => Box::pin(async move {
+            facade
+                .query_cold_data_flow_ctr_info(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                )
+                .await
+                .map(CommandOutput::ColdDataFlowCtrInfo)
+        }),
+        "controller.config.query" => Box::pin(async move {
+            facade
+                .query_controller_config(form.required_string("controller_address")?)
+                .await
+                .map(CommandOutput::ControllerConfig)
+        }),
+        "controller.metadata.query" => Box::pin(async move {
+            facade
+                .query_controller_metadata(form.required_string("controller_address")?)
+                .await
+                .map(CommandOutput::ControllerMetadata)
+        }),
+        "consumer.config" => Box::pin(async move {
+            facade
+                .query_consumer_config(form.required_string("group_name")?)
+                .await
+                .map(CommandOutput::ConsumerConfig)
+        }),
+        "ha.status" => Box::pin(async move {
+            facade
+                .query_ha_status(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                )
+                .await
+                .map(CommandOutput::HaStatus)
+        }),
+        "ha.sync_state_set" => Box::pin(async move {
+            facade
+                .query_sync_state_set(
+                    form.required_string("controller_address")?,
+                    form.optional_string("broker_name"),
+                    form.optional_string("cluster_name"),
+                )
+                .await
+                .map(CommandOutput::SyncStateSet)
+        }),
+        "lite.broker_info" => Box::pin(async move {
+            facade
+                .query_broker_lite_info(
+                    form.optional_string("broker_addr"),
+                    form.optional_string("cluster_name"),
+                )
+                .await
+                .map(CommandOutput::BrokerLiteInfo)
+        }),
+        "lite.parent_topic_info" => Box::pin(async move {
+            facade
+                .query_parent_topic_info(form.required_string("parent_topic")?)
+                .await
+                .map(CommandOutput::ParentTopicInfo)
+        }),
+        "lite.topic_info" => Box::pin(async move {
+            facade
+                .query_lite_topic_info(
+                    form.required_string("parent_topic")?,
+                    form.required_string("lite_topic")?,
+                )
+                .await
+                .map(CommandOutput::LiteTopicInfo)
+        }),
+        "lite.group_info" => Box::pin(async move {
+            facade
+                .query_lite_group_info(
+                    form.required_string("parent_topic")?,
+                    form.required_string("group")?,
+                    form.optional_string("lite_topic"),
+                    form.optional_i32("top_k")?,
+                )
+                .await
+                .map(CommandOutput::LiteGroupInfo)
+        }),
+        "lite.client_info" => Box::pin(async move {
+            facade
+                .query_lite_client_info(
+                    form.required_string("parent_topic")?,
+                    form.required_string("group")?,
+                    form.required_string("client_id")?,
+                )
+                .await
+                .map(CommandOutput::LiteClientInfo)
+        }),
         _ => {
             let view = execute_view_command(facade, spec, form, monitoring_updates, progress);
             Box::pin(async move { view.await.map(CommandOutput::View) })
@@ -152,13 +322,6 @@ where
             };
             Ok(result)
         }),
-        "namesrv.config.query" => Box::pin(async move {
-            let result = {
-                let result = facade.query_namesrv_config().await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
         "namesrv.config.update" => Box::pin(async move {
             let result = {
                 let result = facade
@@ -202,32 +365,6 @@ where
             let result = {
                 let result = facade.wipe_write_perm(form.required_string("broker_name")?).await?;
                 CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "auth.user.get" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_auth_user(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                        form.required_string("username")?,
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "auth.user.list" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .list_auth_users(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                        form.optional_string("filter"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
             };
             Ok(result)
         }),
@@ -287,33 +424,6 @@ where
                     )
                     .await?;
                 CommandResultViewModel::auth_copy_users(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "auth.acl.get" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_auth_acl(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                        form.required_string("subject")?,
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "auth.acl.list" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .list_auth_acl(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                        form.optional_string("subject_filter"),
-                        form.optional_string("resource_filter"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
             };
             Ok(result)
         }),
@@ -380,43 +490,10 @@ where
             };
             Ok(result)
         }),
-        "broker.config.query" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_broker_config(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                        form.optional_string("key_pattern"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "broker.config.update_plan" => Box::pin(async move {
-            let result = {
-                let request = broker_config_update_request(facade, form)?;
-                let result = facade.build_broker_config_update_plan(request).await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
         "broker.config.update_apply" => Box::pin(async move {
             let result = {
                 let request = broker_config_update_request(facade, form)?;
                 let result = facade.apply_broker_config_update(request).await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "broker.runtime_stats" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_broker_runtime_stats(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                    )
-                    .await?;
                 CommandResultViewModel::from_debug(spec.title, &result)
             };
             Ok(result)
@@ -432,30 +509,6 @@ where
                     )
                     .await?;
                 CommandResultViewModel::broker_consume_stats(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "broker.epoch" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_broker_epoch(
-                        form.optional_string("broker_name"),
-                        form.optional_string("cluster_name"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "broker.cold_data_flow_ctr_info" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_cold_data_flow_ctr_info(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
             };
             Ok(result)
         }),
@@ -613,15 +666,6 @@ where
             };
             Ok(result)
         }),
-        "controller.config.query" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_controller_config(form.required_string("controller_address")?)
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
         "controller.config.update" => Box::pin(async move {
             let result = {
                 let controller_address = form.required_string("controller_address")?;
@@ -633,15 +677,6 @@ where
                     )
                     .await?;
                 CommandResultViewModel::operation_success(spec.title, vec![controller_address])
-            };
-            Ok(result)
-        }),
-        "controller.metadata.query" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_controller_metadata(form.required_string("controller_address")?)
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
             };
             Ok(result)
         }),
@@ -693,15 +728,6 @@ where
                     .query_producer_connection(form.required_string("producer_group")?, form.required_string("topic")?)
                     .await?;
                 CommandResultViewModel::producer_connection(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "consumer.config" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_consumer_config(form.required_string("group_name")?)
-                    .await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
             };
             Ok(result)
         }),
@@ -962,31 +988,6 @@ where
             };
             Ok(result)
         }),
-        "ha.status" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_ha_status(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "ha.sync_state_set" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_sync_state_set(
-                        form.required_string("controller_address")?,
-                        form.optional_string("broker_name"),
-                        form.optional_string("cluster_name"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
         "stats.all" => Box::pin(async move {
             let result = {
                 let result = facade
@@ -1043,66 +1044,6 @@ where
                     )
                     .await?;
                 CommandResultViewModel::check_message_send_rt(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "lite.broker_info" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_broker_lite_info(
-                        form.optional_string("broker_addr"),
-                        form.optional_string("cluster_name"),
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "lite.parent_topic_info" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_parent_topic_info(form.required_string("parent_topic")?)
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "lite.topic_info" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_lite_topic_info(
-                        form.required_string("parent_topic")?,
-                        form.required_string("lite_topic")?,
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "lite.group_info" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_lite_group_info(
-                        form.required_string("parent_topic")?,
-                        form.required_string("group")?,
-                        form.optional_string("lite_topic"),
-                        form.optional_i32("top_k")?,
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "lite.client_info" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_lite_client_info(
-                        form.required_string("parent_topic")?,
-                        form.required_string("group")?,
-                        form.required_string("client_id")?,
-                    )
-                    .await?;
-                CommandResultViewModel::from_serializable(spec.title, &result)
             };
             Ok(result)
         }),
