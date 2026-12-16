@@ -121,10 +121,9 @@ impl ServerHandler for Adapter {
         // Execute is a closed tagged enum. Distinguish unsupported command IDs
         // from malformed arguments without forwarding either over IPC.
         let unsupported_command = params.name == "tui_execute"
-            && arguments
-                .get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|tag| tag != "cluster.list" && CommandId::try_from(tag.to_owned()).is_ok());
+            && arguments.get("command").and_then(Value::as_str).is_some_and(|tag| {
+                !matches!(tag, "cluster.list" | "consumer.progress") && CommandId::try_from(tag.to_owned()).is_ok()
+            });
         let input = Value::Object(serde_json::Map::from_iter([
             ("name".into(), Value::String(params.name.into_owned())),
             ("arguments".into(), Value::Object(arguments)),

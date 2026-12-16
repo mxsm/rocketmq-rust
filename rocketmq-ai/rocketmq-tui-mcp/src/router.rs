@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rocketmq_runtime::ChildServiceContext;
-use rocketmq_tui_protocol::{Connection, ErrorCode, Execute, Failure, GetResult, Reply, Request, SessionId, Sessions};
+use rocketmq_tui_protocol::{Connection, ErrorCode, Failure, GetResult, Reply, Request, SessionId, Sessions};
 use rocketmq_tui_transport::{discover, Target};
 use tokio::sync::OnceCell;
 
@@ -78,8 +78,8 @@ impl Router {
                 slot
             }
             Request::TuiListCommands(list) => self.existing(&list.session_id)?,
-            Request::TuiExecute(Execute::ClusterList { session_id, .. })
-            | Request::TuiGetResult(
+            Request::TuiExecute(query) => self.existing(query.session_id())?,
+            Request::TuiGetResult(
                 GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. },
             ) => self.existing(session_id)?,
             Request::TuiCancel(cancel) => self.existing(&cancel.session_id)?,

@@ -97,11 +97,17 @@ fn signed_queue_values_and_details_survive_the_optional_ip_column() {
         let row = &metrics.rows[0];
         assert_eq!(row.topic, "订单");
         assert_eq!(row.client_ip.as_deref(), show_ip.then_some("192.0.2.1"));
-        assert_eq!((row.broker_offset, row.consumer_offset), (i64::MAX, i64::MIN));
-        assert_eq!((row.diff, row.inflight, row.last_timestamp), (-5, i64::MIN, i64::MAX));
+        assert_eq!(
+            (row.broker_offset, row.consumer_offset),
+            (Some(i64::MAX), Some(i64::MIN))
+        );
+        assert_eq!(
+            (row.diff, row.inflight, row.last_timestamp),
+            (Some(-5), Some(i64::MIN), i64::MAX)
+        );
         let other = &metrics.rows[1];
         assert_eq!(other.topic, "Refund");
-        assert_eq!(other.diff, i64::MAX);
+        assert_eq!(other.diff, Some(i64::MAX));
         assert_eq!(other.client_ip, None);
         assert_eq!(table.rows[1][5 + usize::from(show_ip)], i64::MAX.to_string());
     }

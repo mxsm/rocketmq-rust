@@ -86,6 +86,10 @@ use rocketmq_admin_core::client_adapter::services::consumer::SetConsumeModeReque
 use rocketmq_admin_core::client_adapter::services::consumer::StartMonitoringRequest;
 use rocketmq_admin_core::client_adapter::services::consumer::UpdateSubscriptionGroupListRequest;
 use rocketmq_admin_core::client_adapter::services::consumer::UpdateSubscriptionGroupRequest;
+#[cfg(feature = "agent-control")]
+use rocketmq_admin_core::client_adapter::services::consumer::{
+    ScopedConsumerProgressRequest, ScopedConsumerProgressRow,
+};
 use rocketmq_admin_core::client_adapter::services::controller::ControllerConfigQueryRequest;
 use rocketmq_admin_core::client_adapter::services::controller::ControllerConfigQueryResult;
 use rocketmq_admin_core::client_adapter::services::controller::ControllerConfigUpdateRequest;
@@ -2244,6 +2248,27 @@ impl TuiAdminFacade {
         self.signed_aggregate(
             &[],
             ClusterService::query_scoped_cluster_list_snapshot(
+                request,
+                &context.scope,
+                self.credentials.clone(),
+                self.client_runtime(),
+            ),
+        )
+        .await
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) async fn query_agent_consumer_progress(
+        &self,
+        request: ScopedConsumerProgressRequest,
+    ) -> CanonicalResult<Vec<ScopedConsumerProgressRow>> {
+        let context = self
+            .context
+            .as_ref()
+            .ok_or_else(|| crate::errors::invariant_violated("agent query requires a verified context"))?;
+        self.signed_aggregate(
+            &[],
+            ConsumerService::query_scoped_consumer_progress(
                 request,
                 &context.scope,
                 self.credentials.clone(),

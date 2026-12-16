@@ -79,7 +79,7 @@ pub enum Action {
         execution_id: u64,
         command_id: String,
         result: CommandResultViewModel,
-        summary: rocketmq_tui_protocol::ClusterSummary,
+        summary: rocketmq_tui_protocol::QuerySummary,
     },
     CommandFailed {
         execution_id: u64,
@@ -112,8 +112,29 @@ impl Action {
                 command_id.len().saturating_add(result.retained_bytes())
             }
             #[cfg(feature = "agent-control")]
-            Self::AgentQuerySucceeded { command_id, result, .. } => {
-                command_id.len().saturating_add(result.retained_bytes())
+            Self::AgentQuerySucceeded {
+                command_id,
+                result,
+                summary,
+                ..
+            } => {
+                use rocketmq_tui_protocol::QuerySummary;
+                let retained = match summary {
+                    QuerySummary::ClusterList(_) => 0,
+                    QuerySummary::ConsumerProgress(lag) => {
+                        let identity = lag
+                            .max_diff_queue
+                            .as_ref()
+                            .map_or(0, |q| q.topic.capacity().saturating_add(q.broker_name.capacity()));
+                        identity
+                            .saturating_add(lag.diff_total.as_ref().map_or(0, String::capacity))
+                            .saturating_add(lag.max_diff.as_ref().map_or(0, String::capacity))
+                    }
+                };
+                command_id
+                    .len()
+                    .saturating_add(result.retained_bytes())
+                    .saturating_add(retained)
             }
             Self::CommandFailed { command_id, error, .. } => command_id.len().saturating_add(error.message().len()),
             Self::ProgressUpdated { message, .. } => message.len(),

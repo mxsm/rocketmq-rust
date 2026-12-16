@@ -84,6 +84,10 @@ mod acl_users;
 #[path = "client_adapter/consumer_observation.rs"]
 mod consumer_observation;
 
+#[cfg(all(test, feature = "read-client-adapter"))]
+#[path = "client_adapter/test_server.rs"]
+mod test_server;
+
 #[cfg(feature = "read-client-adapter")]
 #[path = "client_adapter/consumer_runtime.rs"]
 mod consumer_runtime;

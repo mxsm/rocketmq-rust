@@ -87,7 +87,7 @@ impl Controller {
         result.summary.map(|summary| Snapshot {
             local_id: id,
             result_seq: result.result_seq,
-            summary,
+            summary: std::sync::Arc::new(summary),
         })
     }
 }
@@ -175,8 +175,8 @@ impl RocketmqTuiApp {
         let now = Instant::now();
         grant.check(now).map_err(failure)?;
         let target = match &request {
-            Request::TuiExecute(Execute::ClusterList { session_id, .. })
-            | Request::TuiGetResult(
+            Request::TuiExecute(query) => query.session_id(),
+            Request::TuiGetResult(
                 GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. },
             ) => session_id,
             Request::TuiCancel(cancel) => &cancel.session_id,
@@ -226,7 +226,7 @@ impl RocketmqTuiApp {
         if let Some(original) = self.agent.ledger()?.retry(&request, now).map_err(failure)? {
             return Ok(original);
         }
-        let (command, form) =
+        let (command, form, query) =
             prepare(&request, self.state.commands(), crate::agent::EXPOSED_QUERIES).map_err(failure)?;
         if cluster.as_str() != expected {
             return Err(failure(ErrorCode::OutOfScope));
@@ -252,6 +252,7 @@ impl RocketmqTuiApp {
         });
         let origin = Origin::Agent {
             cluster,
+            query,
             grant: book.grant.clone(),
         };
         self.redraw = true;

@@ -1072,12 +1072,16 @@ fn command_scoped_facade_keeps_credentials_without_exposing_them() {
 
 #[cfg(feature = "agent-control")]
 #[tokio::test]
-async fn agent_cluster_list_requires_the_bound_context_and_never_falls_back_to_discovery() {
+async fn agent_queries_require_the_bound_context_and_never_fall_back_to_discovery() {
     use rocketmq_admin_core::client_adapter::services::cluster::ClusterService;
+    use rocketmq_admin_core::client_adapter::services::consumer::ScopedConsumerProgressRequest;
 
     let runtime = test_client_runtime();
     let facade = TuiAdminFacade::new(runtime.clone());
     let error = facade.query_agent_cluster_list("East").await.unwrap_err();
+    assert_eq!(error.code(), rocketmq_error::CORE_INTERNAL_FAILURE.code());
+    let request = ScopedConsumerProgressRequest::try_new("orders", None).unwrap();
+    let error = facade.query_agent_consumer_progress(request).await.unwrap_err();
     assert_eq!(error.code(), rocketmq_error::CORE_INTERNAL_FAILURE.code());
     let scoped = facade.with_context("east".into(), "ns.example.test:9876".into(), None);
     let error = scoped.query_agent_cluster_list("West").await.unwrap_err();

@@ -31,9 +31,10 @@ cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --conte
 1. 用 `{}` 调用 `tui_list_sessions`，按 `session_id` 选择窗口。别名可以重复。
 2. 用该 ID 调用 `tui_connect`，首次返回核对短码。在选中窗口按 **F6**，检查短码、环境和只读查询权限后按 **F7** 批准。
    再次调用 `tui_connect` 确认配对状态。按 **F8** 拒绝请求或撤销授权。
-3. 用同一 ID 调用 `tui_list_commands`，可指定 `command` 获取参数 Schema。当前仅开放基础模式的 `cluster.list`，窗口在每次查询时重新核对目标。
+3. 用同一 ID 调用 `tui_list_commands`，可指定 `command` 获取参数 Schema。当前开放基础模式的 `cluster.list`
+   和单组查询 `consumer.progress`，窗口在每次查询时重新核对目标。
 
-调用 `tui_execute` 时填入选中的实例 ID，每次新查询使用一个新键。空参数使用配对环境的预期集群。
+调用 `tui_execute` 时填入选中的实例 ID，每次新查询使用一个新键。`cluster.list` 的空参数使用配对环境的预期集群。
 指定其他 `cluster_name` 返回 `OUT_OF_SCOPE`，传入 `more_stats` 返回 `INVALID_ARGUMENT`。
 通过 `tui_execute` 提交 `topic.delete` 等未开放的命令会返回 `NOT_ALLOWED`。
 
@@ -49,6 +50,26 @@ cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --conte
 结果的 `summary` 包含 `brokers`、`instances` 和 `missing_stats`。统计缺失的实例仍计入总数。
 窄屏下查询完成时，用户可能仍在查看命令树。可用执行编号和最新的 `seq` 作为 `after_seq` 调用
 `tui_get_result` 等待绘制。达到 `rendered_seq == result_seq > 0` 表示终端收到对应 `view` 的画面，无法据此确认用户已阅读。
+
+## 核对单个消费组的积压
+
+```json
+{
+  "session_id": "<selected session_id>",
+  "command": "consumer.progress",
+  "params": {"consumer_group": "order-service", "topic_name": "OrderCreated"},
+  "request_key": "lag-1"
+}
+```
+
+消费组必填。省略 `topic_name` 可查询该组的各个 Topic。名称去除首尾空白后须符合 RocketMQ 的命名规则，
+长度为 1 到 128 个 UTF-8 字节，不允许控制字符或通配符。窗口拒绝 `cluster` 和 `show_client_ip`，
+只向重试路由中已核验的主节点发请求。根据可用空间和用户选择，实际视图为 `queue_lag` 或 `table`。
+
+`summary.queue_count` 按 Topic、Broker 和队列 ID 组合计数。`diff_total` 和 `max_diff` 是精确的十进制字符串。
+`max_diff_queue` 用 `topic`、`broker_name` 和 `queue_id` 标识首个达到最大值的队列。
+实测零积压返回 `"0"`。任一队列缺测时保留原始行，三个汇总字段都返回 `null`。
+没有返回行时还会将 `no_rows` 设为 `true`。
 
 ## 查询流程
 

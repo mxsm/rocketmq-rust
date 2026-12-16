@@ -50,6 +50,9 @@ use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::Result as CanonicalResult;
 
+mod scoped;
+pub use scoped::{ScopedConsumerProgressRequest, ScopedConsumerProgressRow};
+
 fn trim_optional_string(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())

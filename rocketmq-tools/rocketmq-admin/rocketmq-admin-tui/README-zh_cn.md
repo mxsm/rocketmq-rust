@@ -115,12 +115,17 @@ cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-t
 `NOT_PAIRED`。连接断开、环境变化、空闲 30 分钟或授权满 4 小时都会使授权失效。
 重新连接需要重新批准。
 
-[本机 MCP 适配器](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md) 只可在配对环境中执行基础模式的
-`cluster.list`。Broker 图、表格与返回给宿主的三个计数来自同一次核验后的拓扑查询。
+[本机 MCP 适配器](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md) 在配对环境中支持两种只读查询。
+基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和返回给宿主的三个计数。
 统计缺失的实例仍会显示，缺测值用破折号标记。仅凭缺测无法判断 Broker 是否健康。
 
-查询会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
-客户端可通过 `tui_get_result` 等待绘制回执，无需再次发起集群查询。
+`consumer.progress` 必须指定一个 `consumer_group`，可选填 `topic_name`。窗口将消费组重试路由与
+环境中的主节点逐一核对，只向匹配的 Broker 读取统计。队列积压图、表格和摘要共用同一份数据，
+每条队列由 Topic、Broker 和队列 ID 共同标识。结果区底部会区分缺测、无行与零积压。
+此查询不获取客户端 IP，也不会扫描其他消费组。
+
+两种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
+客户端可通过 `tui_get_result` 等待绘制回执，无需再次发起查询。
 
 主循环会重新核对队列中每个请求的连接和环境。执行限定范围的查询时，面板打开或最近
 3 秒内有输入会返回 `USER_BUSY`，仅保留草稿不影响受理。命令执行或清理期间返回 `BUSY`。

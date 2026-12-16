@@ -100,6 +100,24 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
         }
 
         let id = SessionId::from_bytes([1; 16]);
+        for params in [
+            json!({}),
+            json!({"consumer_group":"   "}),
+            json!({"consumer_group":"orders", "show_client_ip":false}),
+            json!({"consumer_group":"orders", "cluster":"East"}),
+            json!({"consumer_group":"orders", "topic_name":"*"}),
+        ] {
+            let invalid = tool(
+                "tui_execute",
+                json!({
+                    "session_id": id, "request_key": "group", "command": "consumer.progress", "params": params
+                }),
+            );
+            assert_eq!(
+                json!(invoke(client, invalid).await.unwrap_err()),
+                json!({"code":"INVALID_ARGUMENT"})
+            );
+        }
         for invalid in [
             tool("tui_list_sessions", json!({"unexpected": "do-not-echo"})),
             tool("tui_connect", json!({"session_id": id, "wait_ms": 20001})),
@@ -230,6 +248,36 @@ async fn selected_window_retries_busy_and_returns_a_terminal_result_or_resumable
             ));
         });
         assert_eq!(result.unwrap()["status"], "succeeded");
+
+        let progress = tool(
+            "tui_execute",
+            json!({
+                "session_id": id, "request_key": "lag", "command": "consumer.progress", "wait_ms": 10000,
+                "params": {"consumer_group": " orders ", "topic_name": " Events "}
+            }),
+        );
+        let summary = json!({
+            "queue_count":2, "no_rows":false, "diff_total":"9007199254740993", "max_diff":"9007199254740992",
+            "max_diff_queue":{"topic":"Events", "broker_name":"broker-b", "queue_id":0}
+        });
+        let (result, ()) = tokio::join!(invoke(client, progress), async {
+            let pending = Reply::TuiExecute(execution("e_lag", ExecutionStatus::Running, 1));
+            let Request::TuiExecute(Execute::ConsumerProgress { session_id, params, .. }) =
+                reply(&mut window, pending).await
+            else {
+                panic!("expected a progress query")
+            };
+            assert_eq!(session_id, *id);
+            assert_eq!(params.consumer_group.as_str(), "orders");
+            assert_eq!(params.topic_name.unwrap().as_str(), "Events");
+            let mut done = execution("e_lag", ExecutionStatus::Succeeded, 2);
+            done.summary = Some(serde_json::from_value(summary.clone()).unwrap());
+            assert!(matches!(
+                reply(&mut window, Reply::TuiGetResult(done)).await,
+                Request::TuiGetResult(GetResult::ByExecution { execution_id, .. }) if execution_id.as_str() == "e_lag"
+            ));
+        });
+        assert_eq!(result.unwrap()["summary"], summary);
 
         // Hold the first poll past the budget. The receipt must be usable before that reply arrives.
         let running = execution("e_slow", ExecutionStatus::Running, 1);

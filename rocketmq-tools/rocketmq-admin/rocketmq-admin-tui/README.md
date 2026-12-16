@@ -174,15 +174,22 @@ request gets `BUSY`. Unapproved calls return `NOT_PAIRED`. Disconnecting,
 changing context, 30 minutes of inactivity or four hours since approval ends
 access. A new connection needs fresh approval.
 
-The [local MCP adapter](../../../rocketmq-ai/rocketmq-tui-mcp) can run only the
-base `cluster.list` query in the paired context. One verified topology supplies
+The [local MCP adapter](../../../rocketmq-ai/rocketmq-tui-mcp) supports two
+read-only queries in the paired context. For `cluster.list` in base mode, one verified topology supplies
 the broker map, the table and three counts for the host. Instances with missing
 runtime statistics still appear, with dashes for unavailable values. A missing
 sample alone does not establish broker health.
 
-The query leaves the current form and focus in place. If the command tree fills
+For `consumer.progress`, supply one `consumer_group` and optionally a `topic_name`.
+The window checks the group's retry route against the configured masters and
+reads each matching broker directly. The queue lag chart, table and summary
+use the same measurements. Queue IDs are local to a topic and broker.
+The footer distinguishes missing lag data and an empty result from measured zero.
+This query never requests client IPs or scans other groups.
+
+Both queries leave the current form and focus in place. If the command tree fills
 the window, press **r** to see the result, then **z** to zoom. The client can
-follow the draw with `tui_get_result` without starting another cluster query.
+follow the draw with `tui_get_result` without starting another query.
 
 The UI checks each queued request against the current connection and context.
 For a scoped query, an open panel or input in the last three seconds

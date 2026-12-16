@@ -17,7 +17,7 @@
 #[cfg(feature = "agent-control")]
 use crate::commands::CommandSpec;
 #[cfg(feature = "agent-control")]
-use rocketmq_tui_protocol::{ClusterListParams, CommandId, CommandInfo, Tool};
+use rocketmq_tui_protocol::{ClusterListParams, CommandId, CommandInfo, ConsumerProgressParams, Tool};
 
 #[cfg(feature = "agent-control")]
 pub(crate) mod admission;
@@ -31,7 +31,7 @@ pub(crate) mod transport;
 
 // A query needs both a scoped executor and a redacted projection.
 #[cfg(feature = "agent-control")]
-pub(crate) const EXPOSED_QUERIES: &[&str] = &["cluster.list"];
+pub(crate) const EXPOSED_QUERIES: &[&str] = &["cluster.list", "consumer.progress"];
 #[cfg(not(feature = "agent-control"))]
 pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
 
@@ -45,11 +45,16 @@ pub(crate) fn exposed_query(command: &CommandSpec, requested: Option<&CommandId>
     let class = policy::query_class(command, EXPOSED_QUERIES)?;
     let params_schema = match command.id {
         "cluster.list" => requested.map(|_| ClusterListParams::schema()),
+        "consumer.progress" => requested.map(|_| ConsumerProgressParams::schema()),
         _ => return None,
     };
     Some(CommandInfo {
         command: CommandId::try_from(command.id.to_owned()).ok()?,
-        purpose: command.description.to_owned(),
+        purpose: match command.id {
+            "consumer.progress" => "Query the queue lag of one consumer group, optionally for one topic.",
+            _ => command.description,
+        }
+        .to_owned(),
         tool: Tool::TuiExecute,
         needs_approval: class == policy::CommandClass::ApprovalRequired,
         params_schema,

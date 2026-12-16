@@ -83,7 +83,7 @@ impl ClusterService {
     }
 }
 
-fn out_of_scope() -> Error {
+pub(crate) fn out_of_scope() -> Error {
     Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED)
         .with_context(ErrorContext::new().with_text(fields::OPERATION, OUT_OF_SCOPE))
 }
@@ -114,7 +114,7 @@ fn endpoint_key(address: &str) -> Option<String> {
     }
 }
 
-pub(super) fn verified_cluster_names(scope: &DoctorRequest, info: &ClusterInfo) -> CanonicalResult<BTreeSet<String>> {
+pub(crate) fn verify_cluster(scope: &DoctorRequest, info: &ClusterInfo) -> CanonicalResult<()> {
     // Doctor verifies exact membership, master pins, and endpoint uniqueness
     // within this cluster. It contacts only masters. Cluster List also reads
     // replicas, so their endpoints must be exclusive to this cluster too.
@@ -150,7 +150,7 @@ pub(super) fn verified_cluster_names(scope: &DoctorRequest, info: &ClusterInfo) 
         }
     }
 
-    Ok(BTreeSet::from([scope.cluster().to_owned()]))
+    Ok(())
 }
 
 #[cfg(test)]

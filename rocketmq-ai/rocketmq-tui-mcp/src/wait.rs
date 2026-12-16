@@ -19,7 +19,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use rocketmq_tui_protocol::{
-    Connection, ErrorCode, Execute, Execution, ExecutionStatus, Failure, GetResult, Reply, Request, SessionId,
+    Connection, ErrorCode, Execution, ExecutionStatus, Failure, GetResult, Reply, Request, SessionId,
 };
 use tokio::time::{sleep_until, timeout_at, Instant};
 
@@ -42,8 +42,8 @@ pub(crate) async fn dispatch(wire: &(impl Wire + Sync), request: Request) -> Res
     let follow_pairing = matches!(request, Request::TuiConnect(_)) && wire.saw_pairing();
     let wait_ms = match &request {
         Request::TuiConnect(connect) => connect.wait_ms.get(),
-        Request::TuiExecute(Execute::ClusterList { wait_ms, .. })
-        | Request::TuiGetResult(GetResult::ByExecution { wait_ms, .. } | GetResult::ByRequest { wait_ms, .. }) => {
+        Request::TuiExecute(query) => query.wait_ms().get(),
+        Request::TuiGetResult(GetResult::ByExecution { wait_ms, .. } | GetResult::ByRequest { wait_ms, .. }) => {
             wait_ms.get()
         }
         Request::TuiListSessions(_) | Request::TuiListCommands(_) | Request::TuiCancel(_) => 0,
@@ -69,8 +69,8 @@ pub(crate) async fn dispatch(wire: &(impl Wire + Sync), request: Request) -> Res
             }
             Ok(Reply::TuiConnect(connection))
         }
-        (Request::TuiExecute(Execute::ClusterList { session_id, .. }), Reply::TuiExecute(execution)) => {
-            observe(wire, budget, session_id, execution, Goal::Completion)
+        (Request::TuiExecute(query), Reply::TuiExecute(execution)) => {
+            observe(wire, budget, query.session_id().clone(), execution, Goal::Completion)
                 .await
                 .map(Reply::TuiExecute)
         }
