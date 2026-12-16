@@ -232,6 +232,7 @@ impl NameServerService {
             namesrv_addrs = admin.get_name_server_address_list().await;
         }
 
+        crate::client_adapter::security::record_aggregate_size(namesrv_addrs.len());
         let mut entries = Vec::with_capacity(namesrv_addrs.len());
         for namesrv_addr in namesrv_addrs {
             let result = if add_perm {

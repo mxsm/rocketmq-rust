@@ -672,6 +672,7 @@ impl ConsumerService {
             .await
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
 
+        crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             match admin
                 .delete_subscription_group_list(
@@ -779,6 +780,7 @@ impl ConsumerService {
         let broker_addrs = resolve_master_targets(admin, &request.target)
             .await
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+        crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             match admin
                 .set_message_request_mode(
@@ -824,6 +826,7 @@ impl ConsumerService {
         let broker_addrs = resolve_master_targets(admin, request.target())
             .await
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+        crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             match admin
                 .create_and_update_subscription_group_config(broker_addr.clone(), request.config().clone())
@@ -865,6 +868,7 @@ impl ConsumerService {
         let broker_addrs = resolve_master_targets(admin, &request.target)
             .await
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+        crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             match admin
                 .create_and_update_subscription_group_config_list(broker_addr.clone(), request.configs.clone())

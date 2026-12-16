@@ -194,6 +194,7 @@ impl BrokerService {
         let mut successes = Vec::new();
         let mut failures = Vec::new();
 
+        crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             match admin
                 .switch_timer_engine(broker_addr.clone(), request.engine_type().clone())
@@ -231,6 +232,7 @@ impl BrokerService {
         let mut successes = Vec::new();
         let mut failures = Vec::new();
 
+        crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             let mut properties = HashMap::new();
             properties.insert(request.consumer_group().clone(), request.threshold().clone());
@@ -270,6 +272,7 @@ impl BrokerService {
         let mut successes = Vec::new();
         let mut failures = Vec::new();
 
+        crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             match admin
                 .remove_cold_data_flow_ctr_group_config(broker_addr.clone(), request.consumer_group().clone())
@@ -504,6 +507,7 @@ impl BrokerService {
             return Ok(report);
         }
 
+        crate::client_adapter::security::record_aggregate_size(report.targets.len());
         for target in report.targets.clone() {
             report.cleanup_invocations += 1;
             match cleanup(Some(target.clone())).await {
@@ -546,6 +550,7 @@ impl BrokerService {
         let mut sections = Vec::new();
         let mut failures = Vec::new();
 
+        crate::client_adapter::security::record_aggregate_size(targets.len());
         for (target, broker_addr) in targets {
             match Self::apply_commit_log_read_ahead_to_target(admin, request, target, broker_addr.clone()).await {
                 Ok(section) => sections.push(section),
@@ -658,6 +663,7 @@ impl BrokerService {
 
                 let mut sections = Vec::new();
                 let mut failures = Vec::new();
+                crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
                 for broker_addr in broker_addrs {
                     match Self::get_broker_runtime_stats_entries(admin, &broker_addr).await {
                         Ok(entries) => sections.push(BrokerRuntimeStatsSection { broker_addr, entries }),

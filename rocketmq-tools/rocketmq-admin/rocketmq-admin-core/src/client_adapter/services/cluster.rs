@@ -279,6 +279,7 @@ impl ClusterService {
             }
         }
 
+        crate::client_adapter::security::record_aggregate_size(result.base_rows.len() + result.more_stats_rows.len());
         Ok(result)
     }
 

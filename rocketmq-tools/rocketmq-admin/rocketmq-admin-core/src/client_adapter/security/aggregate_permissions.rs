@@ -62,7 +62,7 @@ struct AggregateReplies {
     preflight: Attempts,
     routes: Attempts,
     discovery: Attempts,
-    tracking_ids: AtomicUsize,
+    requested_rows: AtomicUsize,
 }
 
 impl AggregateReplies {
@@ -81,17 +81,28 @@ impl AggregateReplies {
     }
 
     fn all_denied(&self) -> bool {
+        let requested = self.requested_rows.load(Ordering::Relaxed);
         if self.codes == [RequestCode::QueryTopicConsumeByWho] {
             // Tracking reads each ID once, then requests its route and queries
             // at most one master for consumers. Each ID must be denied at one
             // stage. An empty route, a timeout or a successful row breaks the
             // chain, so the original per-ID results remain available.
-            let requested = self.tracking_ids.load(Ordering::Relaxed);
             return requested != 0
                 && requested == self.messages.count()
                 && self.messages.all_denied_or_forwarded(self.routes.count())
                 && self.routes.all_denied_or_forwarded(self.targets.count())
                 && self.targets.all_denied_or_forwarded(0);
+        }
+        if requested != 0 {
+            // One row per selected ID or address. Only an explicit denial
+            // covers a row. A connection error can occur before signing.
+            if self.codes == [RequestCode::UpdateBrokerConfig] {
+                // Read-ahead updates read each broker's config before writing.
+                return self.preflight.count() == requested
+                    && self.preflight.all_denied_or_forwarded(self.targets.count())
+                    && self.targets.all_denied_or_forwarded(0);
+            }
+            return self.targets.count() == requested && self.targets.all_denied();
         }
         // A preceding lookup can succeed even when every target rejects the
         // operation. Use the last stage reached, keeping mixed replies intact.
@@ -118,7 +129,9 @@ impl AggregateReplies {
 ///
 /// # Errors
 /// Returns permission denied when every attempted data request is explicitly
-/// denied. If there is no such request, checks the last prerequisite reached
+/// denied. For one-result-per-target operations, an explicit denial must
+/// cover every selected target, even if some connections failed before
+/// signing. If there is no such request, checks the last prerequisite reached
 /// during direct consumption, configuration, POP export or discovery.
 /// For tracking (only `QueryTopicConsumeByWho`), each ID must be denied at
 /// message lookup, route lookup or consumer discovery. Otherwise propagates
@@ -135,7 +148,7 @@ pub async fn with_aggregate_permission_check<T>(
         preflight: Attempts::default(),
         routes: Attempts::default(),
         discovery: Attempts::default(),
-        tracking_ids: AtomicUsize::new(0),
+        requested_rows: AtomicUsize::new(0),
     });
     let result = CURRENT_AGGREGATE.scope(Arc::clone(&replies), operation).await;
     if replies.all_denied() {
@@ -144,10 +157,10 @@ pub async fn with_aggregate_permission_check<T>(
     result
 }
 
-// A connection failure can occur before the signer sees the first request
-// for an ID. Count the requested IDs without retaining the IDs themselves.
-pub(crate) fn record_tracking_size(count: usize) {
-    let _ = CURRENT_AGGREGATE.try_with(|replies| replies.tracking_ids.store(count, Ordering::Relaxed));
+// Called once for batches with one logical lookup per selected ID or address.
+// Keep the count only. Outside signed aggregate operations this is a no-op.
+pub(crate) fn record_aggregate_size(count: usize) {
+    let _ = CURRENT_AGGREGATE.try_with(|replies| replies.requested_rows.store(count, Ordering::Relaxed));
 }
 
 pub(super) fn observe_signer(signer: AclClientRPCHook) -> Arc<dyn RPCHook> {
@@ -377,13 +390,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signed_aggregates_require_a_signed_attempt_for_every_requested_row() {
+        use RequestCode::{AuthListUsers, GetBrokerLiteInfo, GetBrokerRuntimeInfo, ViewMessageById};
+        let cases: &[&'static [RequestCode]] = &[
+            &[ViewMessageById],
+            &[GetBrokerRuntimeInfo],
+            &[AuthListUsers],
+            &[GetBrokerLiteInfo],
+        ];
+        for &codes in cases {
+            for signatures in [1, 2] {
+                let result = with_aggregate_permission_check(codes, async {
+                    super::record_aggregate_size(2);
+                    let hook = signer();
+                    for _ in 0..signatures {
+                        reply(hook.as_ref(), codes[0], Some(ResponseCode::NoPermission));
+                    }
+                    Ok("partial")
+                })
+                .await;
+                if signatures == 2 {
+                    assert!(is_permission_denied(&result.unwrap_err()));
+                } else {
+                    assert_eq!(result.unwrap(), "partial", "{codes:?}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn read_ahead_batch_counts_each_broker_once_across_config_reads_and_updates() {
+        use RequestCode::{GetBrokerConfig, UpdateBrokerConfig};
+        use ResponseCode::{NoPermission, Success};
+        for second in [None, Some(Success), Some(NoPermission)] {
+            let result = with_aggregate_permission_check(&[UpdateBrokerConfig], async {
+                super::record_aggregate_size(2);
+                let hook = signer();
+                reply(hook.as_ref(), GetBrokerConfig, Some(NoPermission));
+                if let Some(response) = second {
+                    reply(hook.as_ref(), GetBrokerConfig, Some(Success));
+                    reply(hook.as_ref(), UpdateBrokerConfig, Some(response));
+                }
+                Ok("partial")
+            })
+            .await;
+            if second == Some(NoPermission) {
+                assert!(is_permission_denied(&result.unwrap_err()));
+            } else {
+                assert_eq!(result.unwrap(), "partial");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn signed_tracking_reports_denials_at_each_lookup_stage() {
         use RequestCode::{GetRouteinfoByTopic, QueryTopicConsumeByWho, ViewMessageById};
         let steps = [ViewMessageById, GetRouteinfoByTopic, QueryTopicConsumeByWho];
         for denied in steps {
             let result = with_aggregate_permission_check(&[QueryTopicConsumeByWho], async {
                 let hook = signer();
-                super::record_tracking_size(1);
+                super::record_aggregate_size(1);
                 for step in steps {
                     if step == denied {
                         reply(hook.as_ref(), step, Some(ResponseCode::NoPermission));
@@ -404,7 +470,7 @@ mod tests {
         use ResponseCode::{NoPermission, Success, SystemError};
         for other in [None, Some(SystemError), Some(Success), Some(NoPermission)] {
             let result = with_aggregate_permission_check(&[QueryTopicConsumeByWho], async {
-                super::record_tracking_size(2);
+                super::record_aggregate_size(2);
                 let hook = signer();
                 reply(hook.as_ref(), ViewMessageById, Some(Success));
                 reply(hook.as_ref(), GetRouteinfoByTopic, Some(Success));
@@ -429,7 +495,7 @@ mod tests {
     async fn signed_tracking_preserves_a_connection_failure_before_the_second_signature() {
         use RequestCode::{GetRouteinfoByTopic, QueryTopicConsumeByWho, ViewMessageById};
         let result = with_aggregate_permission_check(&[QueryTopicConsumeByWho], async {
-            super::record_tracking_size(2);
+            super::record_aggregate_size(2);
             let hook = signer();
             reply(hook.as_ref(), ViewMessageById, Some(ResponseCode::Success));
             reply(hook.as_ref(), GetRouteinfoByTopic, Some(ResponseCode::NoPermission));
