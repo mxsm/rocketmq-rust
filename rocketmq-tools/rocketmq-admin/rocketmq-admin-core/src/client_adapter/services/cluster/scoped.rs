@@ -125,7 +125,7 @@ fn scoped_target<'a>(
 
 // A dual-stack server can advertise the same socket as IPv4 and IPv4-mapped IPv6.
 // Compare ownership without changing the actual address used for the TLS handshake.
-fn endpoint_key(address: &str) -> Option<String> {
+pub(in crate::client_adapter::services) fn endpoint_key(address: &str) -> Option<String> {
     let canonical = canonical_remoting_endpoint(address)?;
     match canonical.parse::<std::net::SocketAddr>() {
         Ok(socket) => Some(std::net::SocketAddr::new(socket.ip().to_canonical(), socket.port()).to_string()),

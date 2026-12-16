@@ -210,10 +210,10 @@ use rocketmq_admin_core::client_adapter::services::topic::TopicService;
 use rocketmq_admin_core::client_adapter::services::topic::TopicStatsTable;
 use rocketmq_admin_core::client_adapter::services::topic::TopicStatusQueryRequest;
 use rocketmq_admin_core::client_adapter::services::topic::TopicTarget;
+use rocketmq_admin_core::client_adapter::services::topic::TopicUpdateReport;
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicPermRequest;
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicPermResult;
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicRequest;
-use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicResult;
 #[cfg(feature = "agent-control")]
 use rocketmq_admin_core::client_adapter::services::topic::{ScopedTopicRequest, ScopedTopicRoute};
 use rocketmq_admin_core::core::topic::DeleteTopicRequest;
@@ -1517,11 +1517,12 @@ impl TuiAdminFacade {
         .await
     }
 
-    pub async fn create_or_update_topic(&self, request: UpdateTopicRequest) -> CanonicalResult<UpdateTopicResult> {
-        TopicService::create_or_update_topic_by_request_with_credentials(
+    pub async fn create_or_update_topic(&self, request: UpdateTopicRequest) -> CanonicalResult<TopicUpdateReport> {
+        TopicService::update_topic_with_report(
             request,
             self.credentials.clone(),
             self.client_runtime(),
+            self.topic_update.clone().unwrap_or_default(),
         )
         .await
     }

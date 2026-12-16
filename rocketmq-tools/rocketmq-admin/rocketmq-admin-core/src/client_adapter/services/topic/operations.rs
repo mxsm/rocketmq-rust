@@ -510,30 +510,10 @@ impl TopicService {
         config: super::types::TopicConfig,
         target: super::types::TopicTarget,
     ) -> CanonicalResult<()> {
-        use rocketmq_model::common::TopicFilterType;
-
         let topic_name = config.topic_name.clone();
         let write_queue_nums = config.write_queue_nums as u32;
         let order = config.order;
-
-        // Convert to internal TopicConfig
-        let internal_config = RocketMQTopicConfig {
-            topic_name: Some(config.topic_name.clone()),
-            read_queue_nums: config.read_queue_nums as u32,
-            write_queue_nums: config.write_queue_nums as u32,
-            perm: config.perm as u32,
-            topic_filter_type: config
-                .topic_filter_type
-                .map(|s| TopicFilterType::from(s.as_str()))
-                .unwrap_or_default(),
-            topic_sys_flag: config.topic_sys_flag.unwrap_or(0) as u32,
-            order: config.order,
-            attributes: config
-                .attributes
-                .into_iter()
-                .map(|(key, value)| (CheetahString::from(key), CheetahString::from(value)))
-                .collect(),
-        };
+        let internal_config = broker_config(config);
 
         let (target_addrs, target_broker_names, cluster_wide) = match target {
             super::types::TopicTarget::Broker(addr) => {
@@ -987,7 +967,28 @@ impl TopicService {
     }
 }
 
-fn build_order_conf(broker_names: &HashSet<String>, write_queue_nums: u32) -> String {
+pub(super) fn broker_config(config: super::types::TopicConfig) -> RocketMQTopicConfig {
+    use rocketmq_model::common::TopicFilterType;
+    RocketMQTopicConfig {
+        topic_name: Some(config.topic_name),
+        read_queue_nums: config.read_queue_nums as u32,
+        write_queue_nums: config.write_queue_nums as u32,
+        perm: config.perm as u32,
+        topic_filter_type: config
+            .topic_filter_type
+            .map(|s| TopicFilterType::from(s.as_str()))
+            .unwrap_or_default(),
+        topic_sys_flag: config.topic_sys_flag.unwrap_or(0) as u32,
+        order: config.order,
+        attributes: config
+            .attributes
+            .into_iter()
+            .map(|(key, value)| (CheetahString::from(key), CheetahString::from(value)))
+            .collect(),
+    }
+}
+
+pub(super) fn build_order_conf(broker_names: &HashSet<String>, write_queue_nums: u32) -> String {
     let mut broker_names = broker_names.iter().collect::<Vec<_>>();
     broker_names.sort();
     broker_names

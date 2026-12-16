@@ -178,6 +178,31 @@ Other network commands display **Target unverified** in the result pane.
 Check the broker or cluster in the form before running them, especially on a
 shared NameServer. The context's TLS policy still applies.
 
+### Review a manual topic update
+
+Select `topic.update`, check the full configuration and target, then confirm
+in the window. A paired agent cannot run this command. The CLI keeps its
+existing behavior of stopping at the first error.
+
+For a cluster update the TUI lists brokers in name order and continues past
+individual failures. Read the **Status** and **Detail** columns for each target.
+The full-config RPC acknowledges a request as `applied` even if the broker
+already had that configuration. Only an explicit comparison can establish
+`unchanged` or a version `conflict`.
+
+| Summary | What to do |
+| --- | --- |
+| `succeeded` | All steps were acknowledged or already satisfied. |
+| `partial` | Some writes succeeded. Check the failed targets individually. |
+| `failed` | No write succeeded. Check the rejection or refresh a conflicting version. |
+| `unknown` | A request may have taken effect. Read the current state before any further write. |
+
+An uncertain result takes priority. **Esc** before confirmation sends nothing.
+After dispatch, stopping keeps acknowledged rows, marks an outstanding request
+`unknown` and identifies unsent targets. There is no automatic retry or rollback.
+For ordered topics, the separate **NameServer order** step runs only after all
+brokers acknowledge the update. Its result cannot erase broker acknowledgements.
+
 ### Publish a local window
 
 `agent-control` is off by default. You need a trusted local MCP host and an existing

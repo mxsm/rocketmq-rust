@@ -27,6 +27,7 @@ use crate::text::display_width;
 use crate::text::wrap;
 use crate::view_model::CommandResultViewModel;
 use crate::view_model::TableMetrics;
+use crate::view_model::TopicUpdateStatus;
 
 const MIN_COLUMN_WIDTH: usize = 3;
 const MAX_COLUMN_WIDTH: usize = 48;
@@ -281,6 +282,7 @@ pub struct ResultView {
     body: ResultBody,
     /// The displayed result can outlive its execution, e.g. during another command's confirmation.
     pub(crate) unverified_target: bool,
+    pub(crate) topic_update: Option<TopicUpdateStatus>,
     pub(crate) rewind: Option<(u64, Box<crate::view_model::RewindDraft>)>,
     #[cfg(feature = "agent-control")]
     pub(crate) agent_snapshot: Option<crate::agent::admission::Snapshot>,
@@ -300,6 +302,7 @@ pub struct ResultView {
 impl ResultView {
     pub fn new(model: CommandResultViewModel, tone: ResultTone, execution: Option<(&str, u64)>) -> Self {
         let title = model.title().to_string();
+        let topic_update = model.topic_update_status();
         let mut wrap = true;
         let mut rewind = None;
         let body = match model {
@@ -368,6 +371,7 @@ impl ResultView {
             body,
             rewind,
             unverified_target: execution.is_some_and(|(id, _)| lacks_target_check(id)),
+            topic_update,
             #[cfg(feature = "agent-control")]
             agent_snapshot: None,
             top: 0,

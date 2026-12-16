@@ -255,7 +255,7 @@ fn topic_commands(commands: &mut Vec<CommandSpec>) {
                 bool_arg("unit", "Unit", "Enable unit topic flag.", false),
                 bool_arg("has_unit_sub", "Has Unit Sub", "Enable hasUnitSub flag.", false),
             ],
-            ResultViewKind::OperationSummary,
+            ResultViewKind::Table,
             None,
         ),
         spec(
