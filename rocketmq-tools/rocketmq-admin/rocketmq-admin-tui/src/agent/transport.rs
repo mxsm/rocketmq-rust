@@ -14,6 +14,8 @@
 
 //! One child component owns the listener and all accepted streams. The
 //! transport has neither a facade nor access to mutable UI state.
+mod inbox;
+
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
@@ -21,18 +23,26 @@ use std::time::Duration;
 
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_tui_protocol::limits::INBOX_CAPACITY;
-use rocketmq_tui_protocol::{Commands, ErrorCode, Execute, Failure, GetResult, Reply, Request, Response};
-use rocketmq_tui_transport::{Incoming, Listener};
+use rocketmq_tui_protocol::{Call, Commands, ErrorCode, Execute, Failure, GetResult, Reply, Request, Response};
+use rocketmq_tui_transport::{Incoming, Listener, Server};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use super::session::{Peer, Session};
+pub(crate) use inbox::{Envelope, Inbox};
+use inbox::{Ingress, Requests};
+
+pub(crate) struct Window {
+    pub(crate) session: Session,
+    pub(crate) inbox: Inbox,
+}
 
 pub(crate) async fn with_session<E, F>(
     alias: Option<&str>,
     context: Option<&str>,
     parent: &ChildServiceContext,
-    ui: impl FnOnce(Option<Session>) -> F,
+    ui: impl FnOnce(Option<Window>) -> F,
 ) -> Result<(), E>
 where
     E: From<io::Error>,
@@ -50,6 +60,7 @@ where
     listener.set_pairable(true)?;
     let scope = parent.try_component("admin-tui-transport").map_err(io::Error::other)?;
     let result = async {
+        let (ingress, inbox) = inbox::channel();
         let availability = session.availability();
         scope
             .spawn_service(
@@ -60,10 +71,14 @@ where
         scope
             .spawn_cancellable_service(
                 "admin-tui-listen",
-                listen(listener.clone(), scope.clone(), session.clone()),
+                listen(listener.clone(), scope.clone(), session.clone(), ingress),
             )
             .map_err(io::Error::other)?;
-        ui(Some(session.clone())).await
+        ui(Some(Window {
+            session: session.clone(),
+            inbox,
+        }))
+        .await
     }
     .await;
     // Also runs if entering, drawing or restoring the terminal failed.
@@ -103,7 +118,7 @@ async fn publish(
     }
 }
 
-async fn listen(listener: Arc<Listener>, scope: ChildServiceContext, session: Session) {
+async fn listen(listener: Arc<Listener>, scope: ChildServiceContext, session: Session, ingress: Ingress) {
     let slots = Arc::new(Semaphore::new(INBOX_CAPACITY));
     loop {
         let incoming = match listener.accept().await {
@@ -118,10 +133,11 @@ async fn listen(listener: Arc<Listener>, scope: ChildServiceContext, session: Se
             continue;
         };
         let session = session.clone();
+        let ingress = ingress.clone();
         if scope
             .spawn_cancellable_service("admin-tui-peer", async move {
                 let _slot = slot;
-                let _ = serve(incoming, session).await;
+                let _ = serve(incoming, session, ingress).await;
             })
             .is_err()
         {
@@ -130,30 +146,67 @@ async fn listen(listener: Arc<Listener>, scope: ChildServiceContext, session: Se
     }
 }
 
-async fn serve(incoming: Incoming, session: Session) -> io::Result<()> {
-    let mut stream = incoming.handshake().await?;
+async fn serve(incoming: Incoming, session: Session, ingress: Ingress) -> io::Result<()> {
+    let stream = incoming.handshake().await?;
     let peer = session.peer();
     tokio::select! {
         biased;
         _ = peer.closed() => Ok(()),
-        result = async {
-            loop {
-                let call = stream.receive().await?;
-                let reply = dispatch(&peer, call.request).unwrap_or_else(|code| Reply::Error(Failure {
-                    code, retry_after_ms: None,
-                }));
-                stream.send(&Response {call_id: call.call_id, reply}).await?;
-            }
-        } => result,
+        result = exchange(stream, &peer, ingress) => result,
     }
 }
 
-fn dispatch(peer: &Peer, request: Request) -> Result<Reply, ErrorCode> {
-    let now = Instant::now();
-    let id = match &request {
-        Request::TuiConnect(connect) => return peer.connect(&connect.session_id, now).map(Reply::TuiConnect),
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: Server<S>,
+    peer: &Peer,
+    ingress: Ingress,
+) -> io::Result<()> {
+    let (mut reader, mut writer) = stream.split();
+    let mut requests = Requests::new(ingress);
+    loop {
+        // Deliver out-of-order receipts without cancelling a partial read.
+        // Continue polling for disconnect even if the UI has not replied.
+        let receive = reader.receive();
+        tokio::pin!(receive);
+        let call = loop {
+            tokio::select! {
+                biased;
+                response = requests.next() => writer.send(&response).await?,
+                next = &mut receive => break next?,
+            }
+        };
+        let call_id = call.call_id;
+        if requests.contains(call_id) {
+            // A second in-flight call using the same ID makes replies ambiguous.
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let reply = match dispatch(peer, &mut requests, call, Instant::now()) {
+            Ok(None) => continue,
+            Ok(Some(reply)) => reply,
+            Err(error) => Reply::Error(error),
+        };
+        writer.send(&Response { call_id, reply }).await?;
+    }
+}
+
+fn refusal(code: ErrorCode) -> Failure {
+    Failure {
+        code,
+        retry_after_ms: None,
+    }
+}
+
+fn dispatch(peer: &Peer, requests: &mut Requests, call: Call, now: Instant) -> Result<Option<Reply>, Failure> {
+    let id = match &call.request {
+        Request::TuiConnect(connect) => {
+            requests.charge(now)?;
+            return peer
+                .connect(&connect.session_id, now)
+                .map_err(refusal)
+                .map(|c| Some(Reply::TuiConnect(c)));
+        }
         // Discovery is adapter-local and has no session identifier.
-        Request::TuiListSessions(_) => return Err(ErrorCode::NotAllowed),
+        Request::TuiListSessions(_) => return Err(refusal(ErrorCode::NotAllowed)),
         Request::TuiListCommands(list) => &list.session_id,
         Request::TuiExecute(Execute::ClusterList { session_id, .. })
         | Request::TuiGetResult(GetResult::ByExecution { session_id, .. } | GetResult::ByRequest { session_id, .. }) => {
@@ -161,18 +214,21 @@ fn dispatch(peer: &Peer, request: Request) -> Result<Reply, ErrorCode> {
         }
         Request::TuiCancel(cancel) => &cancel.session_id,
     };
-    peer.authorize(id, now)?;
+    peer.authorize(id, now).map_err(refusal)?;
     // Pairing alone never enables an executor. Only the explicit query
     // allowlist can contribute entries to the catalogue.
-    if let Request::TuiListCommands(list) = request {
+    if let Request::TuiListCommands(list) = &call.request {
+        requests.charge(now)?;
         let commands = crate::commands::command_catalog()
             .iter()
             .filter_map(super::exposed_query)
             .filter(|info| list.command.as_ref().is_none_or(|id| id == &info.command))
             .collect();
-        return Ok(Reply::TuiListCommands(Commands { commands }));
+        return Ok(Some(Reply::TuiListCommands(Commands { commands })));
     }
-    Err(ErrorCode::NotAllowed)
+    // A queued call receives a correlated response from the UI later.
+    requests.submit(peer.grant(), call, now)?;
+    Ok(None)
 }
 
 #[cfg(test)]

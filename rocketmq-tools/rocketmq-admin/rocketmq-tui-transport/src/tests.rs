@@ -15,7 +15,7 @@
 use std::io;
 
 use rocketmq_tui_protocol::{frame, Call, ErrorCode, Failure, Hello, ListSessions, Reply, Request, Response};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
@@ -34,6 +34,35 @@ fn reply() -> Response {
             retry_after_ms: None,
         }),
     }
+}
+
+#[tokio::test]
+async fn split_server_keeps_a_partial_call_while_sending_a_receipt() -> io::Result<()> {
+    let id = SessionId::from_bytes([42; 16]);
+    let (server, mut client) = tokio::io::duplex(4096);
+    let hello = frame::encode(&Hello::new(id.clone())).unwrap();
+    client.write_all(&hello).await?;
+    let (mut reader, mut writer) = Incoming::new(server, id).handshake().await?.split();
+    let mut echoed = vec![0; hello.len()];
+    client.read_exact(&mut echoed).await?;
+    assert_eq!(echoed, hello);
+    let encoded = frame::encode(&call()).unwrap();
+    client.write_all(&encoded[..2]).await?;
+    let receive = reader.receive();
+    let response = reply();
+    tokio::pin!(receive);
+    tokio::select! {
+        biased;
+        _ = &mut receive => panic!("a partial prefix cannot complete a call"),
+        sent = writer.send(&response) => sent?,
+    }
+    let expected = frame::encode(&response).unwrap();
+    let mut received = vec![0; expected.len()];
+    client.read_exact(&mut received).await?;
+    assert_eq!(received, expected);
+    client.write_all(&encoded[2..]).await?;
+    assert_eq!(receive.await?, call());
+    Ok(())
 }
 
 #[tokio::test]

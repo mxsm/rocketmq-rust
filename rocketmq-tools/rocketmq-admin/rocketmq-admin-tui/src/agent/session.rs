@@ -153,6 +153,40 @@ pub(super) struct Peer {
     owner: Owner,
 }
 
+/// A queued request can outlive its stream. Keeping the identity here never
+/// keeps the peer alive and never extends the idle deadline.
+#[derive(Clone)]
+pub(crate) struct Grant {
+    session: Session,
+    owner: Owner,
+}
+
+impl Grant {
+    pub(crate) fn check(&self, now: Instant) -> Result<(), ErrorCode> {
+        let slot = self.session.current(now);
+        if let Some(reason) = *self.owner.borrow() {
+            return Err(reason);
+        }
+        match &*slot {
+            Slot::Paired { owner, .. } if owner.same_channel(&self.owner) => Ok(()),
+            Slot::Disabled => Err(ErrorCode::ContextChanged),
+            Slot::Listening | Slot::Pairing { .. } | Slot::Paired { .. } => Err(ErrorCode::NotPaired),
+        }
+    }
+
+    pub(crate) fn same_peer(&self, other: &Self) -> bool {
+        self.owner.same_channel(&other.owner)
+    }
+
+    pub(crate) fn context(&self) -> &str {
+        &self.session.0.context
+    }
+
+    pub(crate) fn targets(&self, id: &SessionId) -> bool {
+        &self.session.0.id == id
+    }
+}
+
 impl Drop for Peer {
     fn drop(&mut self) {
         self.session.revoke(&self.owner);
@@ -160,6 +194,13 @@ impl Drop for Peer {
 }
 
 impl Peer {
+    pub(super) fn grant(&self) -> Grant {
+        Grant {
+            session: self.session.clone(),
+            owner: self.owner.clone(),
+        }
+    }
+
     fn check(&self, id: &SessionId, now: Instant) -> Result<MutexGuard<'_, Slot>, ErrorCode> {
         if id != &self.session.0.id {
             return Err(ErrorCode::SessionGone);

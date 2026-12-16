@@ -19,6 +19,8 @@ use crate::commands::CommandSpec;
 #[cfg(feature = "agent-control")]
 use rocketmq_tui_protocol::{CommandId, CommandInfo, Tool};
 
+#[cfg(feature = "agent-control")]
+pub(crate) mod admission;
 mod policy;
 #[cfg(feature = "agent-control")]
 pub(crate) mod session;
@@ -27,7 +29,7 @@ pub(crate) mod transport;
 
 // A query needs a scoped executor and a redacted projection before it can
 // appear here. The first such integration will be cluster.list.
-const EXPOSED_QUERIES: &[&str] = &[];
+pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
 
 /// Shared by command discovery and admission. An approval-required result
 /// still needs a fresh decision from the user for each execution.

@@ -115,6 +115,14 @@ cargo run -p rocketmq-admin-tui --features agent-control,tls -- --context east-t
 `NOT_PAIRED`。连接断开、环境变化、空闲 30 分钟或授权满 4 小时都会使授权失效。
 重新连接需要重新批准。当前命令列表为空，尚未开放通过该连接执行管理命令的功能。
 
+主循环会重新核对队列中每个请求的连接和环境。测试限定范围的查询时，面板打开或最近
+3 秒内有输入会返回 `USER_BUSY`，仅保留草稿不影响受理。命令执行或清理期间返回 `BUSY`。
+同一连接用原键重试可以取回原回执，改变等待时间不影响结果。用同一个键更改参数会返回
+`KEY_CONFLICT`。
+
+手动执行命令或打开执行确认面板会停止当前查询。按 Esc 放弃确认也不会恢复旧查询。
+取消只停止本机等待，Broker 可能已经收到请求。
+
 同一系统账户下的其他进程也可以看到这些记录。正常退出 TUI 时只会删除本窗口的记录和端点。
 
 ### 快捷键
@@ -329,6 +337,14 @@ cargo test -p rocketmq-admin-tui
 cargo test -p rocketmq-tui-protocol
 cargo test -p rocketmq-tui-transport
 cargo test -p rocketmq-admin-tui --features agent-control
+```
+
+使用真实集群验证准入时，将 `ROCKETMQ_TUI_TEST_CONTEXT_FILE` 指向权限受限的环境文件。
+其中的 `local` 环境应指向可通过身份校验的本地测试集群。下列测试使用仅在测试中生效的
+白名单，通过真实本机连接发起限定范围的 `cluster.list` 查询，检查用户草稿是否保留。
+
+```bash
+cargo test -p rocketmq-admin-tui --features agent-control --bin rocketmq-admin-tui live_scoped_query -- --ignored
 ```
 
 修改 Rust 代码时，从仓库根目录按需选择本包检查：
