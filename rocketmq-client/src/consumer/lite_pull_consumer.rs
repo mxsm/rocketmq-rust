@@ -384,7 +384,9 @@ pub trait AssignmentControl: Send + Sync {
     ///
     /// # Returns
     ///
-    /// `true` if the queue is paused, `false` otherwise.
+    /// For an initialized `DefaultLitePullConsumer`, returns `true` for a paused
+    /// or unassigned queue and `false` for an active assigned queue. Returns
+    /// `false` if the consumer implementation is unavailable.
     ///
     /// [`poll`]: MessagePoll::poll
     async fn is_paused(&self, message_queue: &MessageQueue) -> bool;
