@@ -307,7 +307,10 @@ fn target_warning(state: &AppState) -> Option<Line<'static>> {
         return None;
     }
     let unverified = match &state.execution {
-        CommandExecutionState::Running { command_id, .. } => lacks_target_check(command_id),
+        CommandExecutionState::Running {
+            execution_id,
+            command_id,
+        } => state.reviewed_execution != Some(*execution_id) && lacks_target_check(command_id),
         _ => state.result().is_some_and(|result| result.unverified_target),
     };
     unverified.then(|| Line::styled(" Target unverified ", theme::bold(theme::WARNING)))

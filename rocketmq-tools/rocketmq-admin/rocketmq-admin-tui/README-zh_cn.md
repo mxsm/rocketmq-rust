@@ -116,7 +116,7 @@ NameServer 查询拓扑，核对主节点和从节点归属，只向这份拓扑
 按 **Enter** 选择或 **Esc** 取消，选择时间计入 60 秒任务预算。检查不会投递消息。
 提交位点越过该消息不能证明业务处理成功。缺失的进度和轨迹证据保持未知。
 
-其他联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
+未核对目标身份的联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
 Broker 或集群，多个集群共用 NameServer 时尤其需要注意。环境的 TLS 策略仍然生效。
 
 ### 查看人工 Topic 更新结果
@@ -139,6 +139,30 @@ CLI 仍在遇到第一个错误时停止。
 已确认的结果会保留，等待回复的目标记为 `unknown`，尚未发送的目标会明确标注。
 系统不会自动重试或回滚。顺序 Topic 仅在所有 Broker 确认后提交 **NameServer order**，
 该步骤的结果单独展示，各 Broker 的回执仍然保留。
+
+### 人工变更前核对差异
+
+按 **F5** 读取目标主节点的状态。用 **PgUp/PgDn** 查看 **Current -> proposed**（当前值与目标值）
+及完整表单。按提示输入确认内容，再按 **Enter** 执行本次预检的计划。按 **Esc** 可取消，不会写入。
+预检失败时无法提交。
+
+| 命令 | 核对内容 |
+| --- | --- |
+| `consumer.update_subscription_group` | 全量替换 11 项设置，表单默认值可能覆盖已有值。 |
+| `offset.reset_by_time` | 逐队列显示已提交位点和目标位点。非强制重置只允许回退。缺少已提交位点或不支持条件重置时阻止提交。 |
+| `broker.config.update_apply` | 逐节点对比本次修改的配置。受监督更新保留成功的写入，即使勾选了 **Rollback Enabled** 也不会自动回滚。 |
+| `consumer.set_consume_mode` | 核对 Topic 和消费组的 PULL 或 POP 模式及共享队列数。 |
+
+支持对比的配置键为 `autoCreateTopicEnable`、`autoCreateSubscriptionGroup`、`brokerPermission`、
+`defaultTopicQueueNums`、`messageIndexEnable` 和 `traceTopicEnable`。含其他键时，整批沿用原人工流程。
+该流程、批量更新消费组和旧版位点重置会标明 **No before/after comparison**（无前后对比），
+确认前请仔细核对参数。人工 Topic 更新仍沿用全量配置流程。
+
+请使用具名环境或明确指定 NameServer。具名环境会核对集群及其主节点。未指定环境时，位点重置要求
+Topic 路由只能对应一个集群。提交时会再次核对目标和预检状态。发现冲突就跳过对应 Broker，
+在结果中展示刷新的差异，并继续处理其他节点。位点按队列分别执行条件写入，后续队列发生竞态时，
+已经确认的写入仍然有效。结果为 `unknown` 时请先查询现状。上述操作仅限本机用户，Agent 仍只能提议
+`topic.update`。
 
 ### 发布本机窗口
 

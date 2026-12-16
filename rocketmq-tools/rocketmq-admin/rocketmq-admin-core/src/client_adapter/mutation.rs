@@ -20,6 +20,11 @@ mod consumer_configuration;
 
 #[path = "mutation/operation.rs"]
 mod operation;
+#[cfg(feature = "client-adapter")]
+#[path = "mutation/review.rs"]
+mod review;
+#[cfg(feature = "client-adapter")]
+pub use review::{ChangeDiff, ChangeReviewError, ReviewChange, ReviewTarget, ReviewedChange};
 #[path = "mutation/supervised.rs"]
 mod supervised;
 #[path = "mutation/topic_fields.rs"]

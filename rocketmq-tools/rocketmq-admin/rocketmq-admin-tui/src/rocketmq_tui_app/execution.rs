@@ -14,7 +14,7 @@
 
 //! Commands use the immutable inputs the operator confirmed or the UI admitted.
 
-use super::{try_send_progress, RocketmqTuiApp};
+use super::{change_label, try_send_progress, RocketmqTuiApp};
 use crate::action::{Action, CommandFailure};
 use crate::admin_facade::TuiAdminFacade;
 use crate::commands::{execute_command_with_progress, CommandSpec};
@@ -67,7 +67,12 @@ impl TuiAdminFacade {
 }
 
 impl RocketmqTuiApp {
-    pub(super) fn failure_view(&self, id: u64, error: &CommandFailure) -> (CommandResultViewModel, String) {
+    pub(super) fn failure_view(
+        &self,
+        id: u64,
+        command_id: &str,
+        error: &CommandFailure,
+    ) -> (CommandResultViewModel, String) {
         let snapshot = self
             .running_task
             .as_ref()
@@ -78,10 +83,11 @@ impl RocketmqTuiApp {
             // A local error cannot undo or reclassify an acknowledged write.
             let message = match error {
                 CommandFailure::Cleanup(_) => "Client cleanup failed",
-                _ => "Topic update interrupted",
+                _ if command_id == "topic.update" => "Topic update interrupted",
+                _ => "Change interrupted",
             };
             return (
-                CommandResultViewModel::topic_update(report, Some(message)),
+                CommandResultViewModel::change_report(change_label(command_id), report, Some(message), Vec::new()),
                 message.into(),
             );
         }
@@ -116,8 +122,10 @@ impl RocketmqTuiApp {
         self.state.mark_run_finished();
         if let Some(report) = report {
             self.state.progress_message = Some(format!("stopped {command_id} · {}", report.status().as_str()));
-            self.state
-                .set_result(CommandResultViewModel::topic_update(report, None), ResultTone::Failure);
+            self.state.set_result(
+                CommandResultViewModel::change_report(change_label(command_id), report, None, Vec::new()),
+                ResultTone::Failure,
+            );
             self.state
                 .notify(ToastLevel::Warning, "Stopped locally. Review the recorded writes.");
         } else {
@@ -185,7 +193,7 @@ impl RocketmqTuiApp {
                 command_id: request.command.id.to_owned(),
                 expected,
             });
-            self.confirmation = Some(request);
+            self.stage_confirmation(request);
         } else {
             self.take_over();
             self.start_execution(request);
@@ -203,13 +211,24 @@ impl RocketmqTuiApp {
     }
 
     pub(super) fn confirm_execution(&mut self, id: u64, command_id: &str) {
+        if self.state.change_preview.blocked()
+            || (matches!(self.state.change_preview, crate::state::ChangePreview::Ready(_))
+                && self.view.visible_change != Some(id))
+        {
+            return;
+        }
         if let Some(request) = self
             .confirmation
             .take()
             .filter(|r| r.execution_id == id && r.command.id == command_id)
         {
             self.state.confirm_input.clear();
-            self.start_execution(request);
+            if matches!(self.state.change_preview, crate::state::ChangePreview::Ready(_)) {
+                self.commit_review(request);
+            } else {
+                self.state.change_preview = Default::default();
+                self.start_execution(request);
+            }
         } else {
             self.state.last_error = Some("The pending command has changed. Cancel and try again.".into());
         }
@@ -218,7 +237,7 @@ impl RocketmqTuiApp {
     /// Only a user action can preempt another command. Opening a confirmation
     /// is a takeover even when the operator later dismisses it.
     pub(super) fn take_over(&mut self) {
-        self.confirmation = None;
+        self.discard_confirmation();
         #[cfg(feature = "agent-control")]
         self.preempt_approval();
         if let CommandExecutionState::Running {

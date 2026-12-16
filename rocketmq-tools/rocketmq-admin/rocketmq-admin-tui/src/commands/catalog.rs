@@ -701,7 +701,7 @@ fn broker_commands(commands: &mut Vec<CommandSpec>) {
                 bool_arg(
                     "rollback_enabled",
                     "Rollback Enabled",
-                    "Build rollback data when possible.",
+                    "Legacy updates only. Supervised patches never roll back other brokers.",
                     true,
                 ),
             ]),

@@ -174,7 +174,7 @@ one in the window or **Esc** to cancel. The 60-second task budget includes this
 choice. No message is delivered. A commit past the message does not establish
 the business outcome. Missing progress and trace evidence stay unknown.
 
-Other network commands display **Target unverified** in the result pane.
+Network commands without an identity check display **Target unverified** in the result pane.
 Check the broker or cluster in the form before running them, especially on a
 shared NameServer. The context's TLS policy still applies.
 
@@ -202,6 +202,37 @@ After dispatch, stopping keeps acknowledged rows, marks an outstanding request
 `unknown` and identifies unsent targets. There is no automatic retry or rollback.
 For ordered topics, the separate **NameServer order** step runs only after all
 brokers acknowledge the update. Its result cannot erase broker acknowledgements.
+
+### Compare a manual change before writing
+
+Press **F5** to read the selected masters. Use **PgUp/PgDn** to check the
+**Current -> proposed** values and all form parameters. Type the displayed
+confirmation and press **Enter** to apply the reviewed plan once. **Esc** closes
+the comparison without writing. A failed preflight blocks submission.
+
+| Command | What to check |
+| --- | --- |
+| `consumer.update_subscription_group` | All 11 settings are replaced. Form defaults can overwrite existing values. |
+| `offset.reset_by_time` | Each queue shows the committed and planned offsets. The non-forced reset can only rewind. A missing offset or unsupported conditional reset blocks the plan. |
+| `broker.config.update_apply` | Compare the selected settings on each master. Supervised patches keep successful writes even when **Rollback Enabled** is selected. |
+| `consumer.set_consume_mode` | Review the PULL or POP mode and shared queue count for the topic and group. |
+
+Supervised configuration keys are `autoCreateTopicEnable`,
+`autoCreateSubscriptionGroup`, `brokerPermission`, `defaultTopicQueueNums`,
+`messageIndexEnable` and `traceTopicEnable`. If a key is unsupported, the
+whole update uses the original manual path. That path, batch group updates
+and legacy offset resets show **No before/after comparison**. Check the
+parameters carefully before confirming. Manual Topic updates also keep
+their existing full-configuration path.
+
+Use a named context or an explicit NameServer. The context pins the cluster and
+its masters. Without a context the offset reset needs a single unambiguous
+cluster in the topic route. Confirmation rechecks the targets and their
+reviewed state. A conflict skips that broker and shows refreshed values in
+the results. Other brokers proceed independently. Offset writes are conditional
+per queue, so a later race cannot undo an earlier acknowledgement. Read back
+any `unknown` result before making another change. These reviews are local
+to the operator. Agent proposals remain limited to `topic.update`.
 
 ### Publish a local window
 

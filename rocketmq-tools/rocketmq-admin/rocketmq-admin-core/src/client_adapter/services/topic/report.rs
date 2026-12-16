@@ -257,17 +257,7 @@ pub(crate) fn classify(error: &ClientError) -> TopicUpdateStep {
     // MQClientException also wraps generic server failures as invalid
     // arguments. Check the typed wire code before the canonical condition.
     match mutation_response_code(error) {
-        Some(ResponseCode::NoPermission) => failed("Permission denied"),
-        Some(
-            ResponseCode::InvalidParameter
-            | ResponseCode::IllegalOperation
-            | ResponseCode::RequestCodeNotSupported
-            | ResponseCode::VersionNotSupported
-            | ResponseCode::TopicNotExist
-            | ResponseCode::BrokerNotExist
-            | ResponseCode::SystemBusy,
-        ) => failed("Request rejected"),
-        Some(_) => UNCONFIRMED,
+        Some(code) => rejection(code),
         None if error.is(&rocketmq_error::TRANSPORT_ADMISSION_QUEUE_SATURATED)
             || error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED) =>
         {
@@ -275,6 +265,20 @@ pub(crate) fn classify(error: &ClientError) -> TopicUpdateStep {
         }
         None if write_outcome_unknown(error.shared_error().condition()) => UNCONFIRMED,
         None => failed("Request rejected"),
+    }
+}
+
+fn rejection(code: ResponseCode) -> TopicUpdateStep {
+    match code {
+        ResponseCode::NoPermission => failed("Permission denied"),
+        ResponseCode::InvalidParameter
+        | ResponseCode::IllegalOperation
+        | ResponseCode::RequestCodeNotSupported
+        | ResponseCode::VersionNotSupported
+        | ResponseCode::TopicNotExist
+        | ResponseCode::BrokerNotExist
+        | ResponseCode::SystemBusy => failed("Request rejected"),
+        _ => UNCONFIRMED,
     }
 }
 

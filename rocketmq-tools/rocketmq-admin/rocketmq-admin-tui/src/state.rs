@@ -704,6 +704,22 @@ impl Motion {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) enum ChangePreview {
+    #[default]
+    Direct,
+    Unsupported(&'static str),
+    Loading,
+    Failed(String),
+    Ready(Vec<String>),
+}
+
+impl ChangePreview {
+    pub(crate) fn blocked(&self) -> bool {
+        matches!(self, Self::Loading | Self::Failed(_))
+    }
+}
+
 #[derive(Debug)]
 pub struct AppState {
     commands: Vec<CommandSpec>,
@@ -730,6 +746,9 @@ pub struct AppState {
     pub(crate) trend: monitoring::TrendCursor,
     pub show_help: bool,
     pub confirm_input: String,
+    pub(crate) change_preview: ChangePreview,
+    /// A command ID alone cannot tell a supervised patch from a legacy update.
+    pub(crate) reviewed_execution: Option<u64>,
     /// Scroll offset of the open overlay.
     pub overlay_scroll: usize,
     /// Whether the result pane covers the whole workspace.
@@ -786,6 +805,8 @@ impl AppState {
             trend: monitoring::TrendCursor::default(),
             show_help: false,
             confirm_input: String::new(),
+            change_preview: ChangePreview::default(),
+            reviewed_execution: None,
             overlay_scroll: 0,
             result_zoom: false,
             result: None,
@@ -985,7 +1006,7 @@ impl AppState {
     /// Returns the input that typed characters go to, if any.
     pub fn active_input(&self) -> Option<InputTarget> {
         match self.overlay() {
-            Overlay::Confirm => return Some(InputTarget::Confirm),
+            Overlay::Confirm => return (!self.change_preview.blocked()).then_some(InputTarget::Confirm),
             Overlay::Help | Overlay::Detail => return None,
             Overlay::None => {}
         }
@@ -1140,7 +1161,11 @@ impl AppState {
             .filter(|_| monitoring.is_some())
             .map(|result| (result.top(), result.cursor(), result.column()));
         self.monitoring = monitoring;
-        self.result = Some(ResultView::new(result, tone, execution));
+        let mut view = ResultView::new(result, tone, execution);
+        if execution.is_some_and(|(_, id)| self.reviewed_execution == Some(id)) {
+            view.unverified_target = false;
+        }
+        self.result = Some(view);
         #[cfg(feature = "agent-control")]
         if let (Some((top, cursor, column)), Some(result)) = (viewport, self.result.as_mut()) {
             result.scroll_viewport(top as isize, 1);

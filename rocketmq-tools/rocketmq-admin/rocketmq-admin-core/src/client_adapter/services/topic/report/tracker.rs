@@ -14,7 +14,7 @@
 
 //! The UI can stop a worker while it awaits a reply. Freeze the known
 //! state of every write at the cancellation boundary.
-use super::{TopicUpdateReport, TopicUpdateStep};
+use super::{ResponseCode, TopicUpdateReport, TopicUpdateStep};
 use crate::client_adapter::security::rpc_hook_from_credentials;
 use crate::client_adapter::services::errors::admin_validation_failed;
 use crate::core::security::AdminCredentials;
@@ -33,6 +33,7 @@ struct State {
     cancelled: bool,
     active: Option<Destination>,
     attempts: usize,
+    rejected: Option<TopicUpdateStep>,
 }
 
 /// One tracker belongs to one execution. Clones share the same cancellation
@@ -81,10 +82,7 @@ impl TopicUpdateTracker {
     pub(crate) fn install(&self, report: TopicUpdateReport) -> Result<()> {
         let mut state = self.state();
         if state.report.is_some() {
-            return Err(admin_validation_failed(
-                "execution",
-                "topic update tracker already used",
-            ));
+            return Err(admin_validation_failed("execution", "write tracker already used"));
         }
         state.report = Some(report);
         Ok(())
@@ -97,6 +95,7 @@ impl TopicUpdateTracker {
         }
         state.active = Some(target);
         state.attempts = 0;
+        state.rejected = None;
         true
     }
 
@@ -113,10 +112,7 @@ impl TopicUpdateTracker {
             return false;
         }
         let destination = match (state.active, code) {
-            (
-                Some(key @ Destination::Broker(_)),
-                RequestCode::UpdateAndCreateTopic | RequestCode::UpdateTopicConfigStateCas,
-            ) if state.attempts == 0 => key,
+            (Some(key @ Destination::Broker(_)), code) if broker_write(code) && state.attempts == 0 => key,
             (Some(Destination::Order), RequestCode::PutKvConfig | RequestCode::DeleteKvConfig) => Destination::Order,
             _ => return false,
         };
@@ -127,6 +123,17 @@ impl TopicUpdateTracker {
         state.attempts += 1;
         state.dispatched = true;
         true
+    }
+
+    // Supervised reports deliberately erase the underlying SDK error. Only
+    // an explicit rejection can rule out a lost acknowledgement after dispatch.
+    pub(crate) fn unresolved_write(&self) -> TopicUpdateStep {
+        let state = self.state();
+        if state.attempts == 0 {
+            super::NOT_SENT
+        } else {
+            state.rejected.unwrap_or(super::UNCONFIRMED)
+        }
     }
 
     pub(super) fn outcome(&self, result: std::result::Result<(), ClientError>) -> TopicUpdateStep {
@@ -155,7 +162,7 @@ impl TopicUpdateTracker {
         self.state()
             .report
             .clone()
-            .ok_or_else(|| admin_validation_failed("execution", "missing topic report"))
+            .ok_or_else(|| admin_validation_failed("execution", "missing write report"))
     }
 }
 
@@ -177,6 +184,18 @@ struct WriteObserver {
     signer: Option<Arc<dyn RPCHook>>,
 }
 
+fn broker_write(code: RequestCode) -> bool {
+    matches!(
+        code,
+        RequestCode::UpdateAndCreateTopic
+            | RequestCode::UpdateTopicConfigStateCas
+            | RequestCode::UpdateSubscriptionGroupConfigStateCas
+            | RequestCode::SetMessageRequestModeCas
+            | RequestCode::UpdateBrokerConfigCas
+            | RequestCode::UpdateConsumerOffsetConditional
+    )
+}
+
 impl RPCHook for WriteObserver {
     fn do_before_request(
         &self,
@@ -187,17 +206,12 @@ impl RPCHook for WriteObserver {
             signer.do_before_request(remote, request)?;
         }
         let code = RequestCode::from(request.code());
-        if matches!(
-            code,
-            RequestCode::UpdateAndCreateTopic
-                | RequestCode::UpdateTopicConfigStateCas
-                | RequestCode::PutKvConfig
-                | RequestCode::DeleteKvConfig
-        ) && !self.tracker.dispatch(code)
+        if (broker_write(code) || matches!(code, RequestCode::PutKvConfig | RequestCode::DeleteKvConfig))
+            && !self.tracker.dispatch(code)
         {
             return Err(Arc::new(admin_validation_failed(
                 "execution",
-                "topic write is no longer active",
+                "write is no longer active",
             )));
         }
         Ok(())
@@ -209,6 +223,9 @@ impl RPCHook for WriteObserver {
         request: &RemotingCommand,
         response: &mut RemotingCommand,
     ) -> std::result::Result<(), SharedError> {
+        if broker_write(RequestCode::from(request.code())) {
+            self.tracker.state().rejected = Some(super::rejection(ResponseCode::from(response.code())));
+        }
         if let Some(signer) = &self.signer {
             signer.do_after_response(remote, request, response)?;
         }

@@ -119,6 +119,8 @@ pub(crate) struct ViewCache {
     /// Keep input bound to the last frame even if a worker finishes before redraw.
     pub(crate) showing_candidates: bool,
     pub(crate) visible_rewind: Option<u64>,
+    /// The last confirmation frame that actually showed a supervised diff.
+    pub(crate) visible_change: Option<u64>,
     /// Approval requires a complete review in the most recent frame.
     #[cfg(feature = "agent-control")]
     pub(crate) agent_review_drawn: bool,
@@ -163,6 +165,7 @@ impl ViewCache {
     /// A resize can be followed by input before the next frame is drawn.
     pub(crate) fn invalidate_layout(&mut self) {
         self.visible_rewind = None;
+        self.visible_change = None;
         self.hits.clear();
         self.terminal_area = None;
         self.result_rows = 0;

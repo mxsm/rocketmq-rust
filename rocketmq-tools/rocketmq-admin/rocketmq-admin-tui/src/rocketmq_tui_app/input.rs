@@ -372,14 +372,14 @@ impl RocketmqTuiApp {
                 execution_id,
                 command_id,
             });
-        } else if key.code == KeyCode::Enter {
+        } else if key.code == KeyCode::Enter && !self.state.change_preview.blocked() {
             if self.state.confirm_input.trim() == expected {
                 self.confirm_execution(execution_id, &command_id);
             } else {
                 self.state.last_error = Some(format!("confirmation must match '{expected}'"));
                 self.state.flag_invalid();
             }
-        } else {
+        } else if !self.state.change_preview.blocked() {
             self.handle_text_key(key);
         }
     }

@@ -94,6 +94,12 @@ pub fn validate_rewind_scope(cluster: &str, group: &str, topic: &str) -> Result<
     QueueSampleRequest::try_new(cluster, group, topic, 1).map_err(|_| PlanError::Invalid)
 }
 
+// Keep the raw instance identifiers inside the observation layer. A review
+// may collect queue evidence one master at a time, but identity ownership
+// must be unique across the entire selection.
+#[derive(Default)]
+pub(crate) struct MasterInstances(BTreeMap<String, String>);
+
 struct Reads<'a, F> {
     client: &'a DefaultMQAdminExt,
     pins: &'a DoctorRequest,
@@ -136,6 +142,62 @@ impl<F: Future<Output = ()>> Reads<'_, F> {
             .await?
             .ok_or(PlanError::MissingTopic)?;
         layout(pins, &info, data)
+    }
+
+    // Read every committed offset before the first timestamp lookup and
+    // verify the full set again after the last one.
+    async fn queues(
+        &mut self,
+        queues: &BTreeMap<String, u32>,
+        instances: &mut MasterInstances,
+        topic: &str,
+        group: &str,
+        timestamp: i64,
+    ) -> Result<Vec<QueuePreview>> {
+        let pins = self.pins;
+        let client = self.client;
+        let mut targets = Vec::new();
+        for (broker, &count) in queues {
+            let endpoint = pins.pins().get(broker).ok_or(PlanError::MasterMismatch)?;
+            let mut identity = None;
+            for queue_id in 0..count {
+                let target = Target {
+                    queue: MessageQueue::from_parts(topic, broker.as_str(), queue_id as i32),
+                    count,
+                    endpoint,
+                };
+                let baseline = self.baseline(group, &target).await?;
+                let master = baseline.master.clone();
+                if identity.get_or_insert_with(|| master.clone()) != &master {
+                    return Err(PlanError::Changed);
+                }
+                if let Some(instance) = &baseline.instance {
+                    let owner = instances.0.entry(instance.clone()).or_insert_with(|| broker.clone());
+                    if owner != broker {
+                        return Err(PlanError::MasterMismatch);
+                    }
+                }
+                targets.push((target, baseline));
+            }
+        }
+        let mut candidates = Vec::with_capacity(targets.len());
+        for (target, _) in &targets {
+            let value = self
+                .read(async {
+                    client
+                        .rewind_candidate_at(target.endpoint, &target.queue, timestamp)
+                        .await
+                        .map_err(classify)
+                })
+                .await?;
+            candidates.push(value);
+        }
+        let mut rows = Vec::with_capacity(targets.len());
+        for ((target, before), raw) in targets.into_iter().zip(candidates) {
+            let after = self.baseline(group, &target).await?;
+            rows.push(before.finish(after, target.queue, raw, timestamp)?);
+        }
+        Ok(rows)
     }
 
     async fn baseline(&mut self, group: &str, target: &Target<'_>) -> Result<Baseline> {
@@ -225,6 +287,43 @@ struct Target<'a> {
     endpoint: &'a str,
 }
 
+// The full adapter also needs exact evidence for a single validated master.
+// Keep this read-only. A caller can discard the result or compare it to an
+// earlier observation but no capability is attached to these rows.
+#[cfg(feature = "client-adapter")]
+pub(crate) async fn preview_master(
+    client: &DefaultMQAdminExt,
+    pins: &DoctorRequest,
+    request: &OffsetResetPreviewRequest,
+    broker: &str,
+    count: u32,
+    instances: &mut MasterInstances,
+) -> Result<Vec<QueuePreview>> {
+    validate_rewind_scope(&request.cluster, &request.consumer_group, &request.topic)?;
+    if request.cluster != pins.cluster()
+        || request.timestamp < 0
+        || count == 0
+        || count as usize > MAX_OFFSET_RESET_TARGETS
+    {
+        return Err(PlanError::Invalid);
+    }
+    let mut reads = Reads {
+        client,
+        pins,
+        stop: std::pin::pin!(std::future::pending()),
+        deadline: Instant::now() + Duration::from_secs(60),
+    };
+    reads
+        .queues(
+            &BTreeMap::from([(broker.to_owned(), count)]),
+            instances,
+            &request.topic,
+            &request.consumer_group,
+            request.timestamp,
+        )
+        .await
+}
+
 impl ReadAdminSession {
     /// Preview a rewind without constructing a live reset plan. At most
     /// 3N + 4 sequential requests are sent in 60 seconds. Missing proof is
@@ -251,50 +350,15 @@ impl ReadAdminSession {
             deadline: Instant::now() + Duration::from_secs(60),
         };
         let initial = reads.route(scope.topic()).await?;
-        let mut targets = Vec::new();
-        let mut generations = BTreeMap::new();
-        for (broker, &count) in &initial.queues {
-            let endpoint = pins.pins().get(broker).ok_or(PlanError::MasterMismatch)?;
-            let mut identity = None;
-            for queue_id in 0..count {
-                let target = Target {
-                    queue: MessageQueue::from_parts(scope.topic(), broker.as_str(), queue_id as i32),
-                    count,
-                    endpoint,
-                };
-                let baseline = reads.baseline(scope.consumer_group(), &target).await?;
-                let master = baseline.master.clone();
-                if identity.get_or_insert_with(|| master.clone()) != &master {
-                    return Err(PlanError::Changed);
-                }
-                if let Some(instance) = &baseline.instance {
-                    if generations
-                        .insert(instance.clone(), broker)
-                        .is_some_and(|old| old != broker)
-                    {
-                        return Err(PlanError::MasterMismatch);
-                    }
-                }
-                targets.push((target, baseline));
-            }
-        }
-        let mut candidates = Vec::with_capacity(targets.len());
-        for (target, _) in &targets {
-            let value = reads
-                .read(async {
-                    self.inner
-                        .rewind_candidate_at(target.endpoint, &target.queue, request.timestamp)
-                        .await
-                        .map_err(classify)
-                })
-                .await?;
-            candidates.push(value);
-        }
-        let mut rows = Vec::with_capacity(targets.len());
-        for ((target, before), raw) in targets.into_iter().zip(candidates) {
-            let after = reads.baseline(scope.consumer_group(), &target).await?;
-            rows.push(before.finish(after, target.queue, raw, request.timestamp)?);
-        }
+        let rows = reads
+            .queues(
+                &initial.queues,
+                &mut MasterInstances::default(),
+                scope.topic(),
+                scope.consumer_group(),
+                request.timestamp,
+            )
+            .await?;
         match reads.route(scope.topic()).await {
             Ok(final_route) if final_route == initial => {}
             Ok(_) | Err(PlanError::MissingTopic) => return Err(PlanError::Changed),

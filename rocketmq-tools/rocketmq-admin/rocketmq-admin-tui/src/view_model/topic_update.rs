@@ -18,10 +18,19 @@ use super::{CommandResultViewModel, TableMetrics, TableViewModel, TopicUpdateSta
 
 impl CommandResultViewModel {
     pub(crate) fn topic_update(report: TopicUpdateReport, local_failure: Option<&'static str>) -> Self {
+        Self::change_report("Topic update", report, local_failure, Vec::new())
+    }
+
+    pub(crate) fn change_report(
+        label: &'static str,
+        report: TopicUpdateReport,
+        local_failure: Option<&'static str>,
+        refresh: Vec<String>,
+    ) -> Self {
         let status = report.status();
         let reason = if report.all_conflicted() { " · conflict" } else { "" };
         let title = format!(
-            "Topic update · {}{reason} · {}",
+            "{label} · {}{reason} · {}",
             status.as_str(),
             report.topic.escape_debug()
         );
@@ -32,6 +41,9 @@ impl CommandResultViewModel {
             .collect::<Vec<_>>();
         if let Some(order) = report.order {
             rows.push(step("NameServer order", order));
+        }
+        for line in refresh {
+            rows.push(vec!["Refreshed".into(), "conflict".into(), line]);
         }
         if let Some(message) = local_failure {
             rows.push(vec!["Local".into(), "failed".into(), message.into()]);
