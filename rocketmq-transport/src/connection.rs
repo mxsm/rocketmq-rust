@@ -1386,7 +1386,6 @@ impl Connection {
     ///
     /// Encodes the command into immutable prefix/header/body segments, then flushes it to the
     /// negotiated plaintext or TLS writer.
-    /// **Automatically marks connection as Degraded on I/O errors.**
     ///
     /// # Arguments
     ///
@@ -1395,17 +1394,17 @@ impl Connection {
     /// # Returns
     ///
     /// - `Ok(())`: Command successfully sent
-    /// - `Err(e)`: Network I/O error occurred (connection marked as Degraded)
+    /// - `Err(e)`: Encoding, frame-limit validation, writer admission or the write itself failed
     ///
     /// # State Management
     ///
-    /// On error, this method:
-    /// 1. Marks connection as `Degraded` via watch channel
-    /// 2. Broadcasts state change to all subscribers
-    /// 3. Returns the error to caller
+    /// Encoding or frame validation can fail before any bytes are written.
+    /// These failures leave the connection state unchanged. A closed session
+    /// or a full writer queue can also reject the command.
+    /// On a direct write failure, a possibly partial write or a poisoned writer
+    /// causes the connection to transition through `Degraded` to `Closed`.
     ///
-    /// **No need to explicitly check `is_healthy()` before calling** - just
-    /// handle the `Result` and the connection state is automatically managed.
+    /// Handle the returned `Result`; use `state()` or `is_healthy()` to observe the connection state.
     ///
     /// # Lifecycle
     ///
