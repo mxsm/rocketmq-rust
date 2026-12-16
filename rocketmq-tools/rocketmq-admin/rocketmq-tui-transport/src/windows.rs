@@ -70,6 +70,10 @@ fn new_pipe(name: &str, owner: &User, first: bool) -> io::Result<ServerStream> {
 }
 
 impl Listener {
+    pub(super) fn publish(&self, path: &Path, bytes: &[u8]) -> io::Result<Record> {
+        publish(path, bytes)
+    }
+
     pub(crate) fn bind(_dir: &Path, id: &SessionId) -> io::Result<Self> {
         let name = pipe_name(id);
         let owner = User::current()?;

@@ -35,8 +35,8 @@ pub use request::{
     Request, SetView, Tool, ViewMode,
 };
 pub use response::{
-    CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary, ErrorCode,
-    Execution, ExecutionStatus, Failure, MonitoringSummary, Permission, QuerySummary, QueueIdentity, Reply,
+    display_name, CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary,
+    ErrorCode, Execution, ExecutionStatus, Failure, MonitoringSummary, Permission, QuerySummary, QueueIdentity, Reply,
     SessionInfo, Sessions, View,
 };
 pub use types::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};

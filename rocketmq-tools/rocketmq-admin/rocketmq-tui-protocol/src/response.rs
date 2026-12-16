@@ -107,7 +107,7 @@ pub enum Permission {
 }
 
 /// A short code is for comparison in the human window. It cannot grant access.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(extend("type" = "object"))]
 pub enum Connection {
@@ -119,6 +119,15 @@ pub enum Connection {
         permission: Permission,
         expires_in_ms: u32,
     },
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pairing { .. } => f.write_str("Pairing(..)"),
+            Self::Paired { .. } => f.write_str("Paired(..)"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -206,13 +215,47 @@ pub struct MonitoringSummary {
     pub truncated: bool,
 }
 
-/// Queue IDs are local to a topic and broker.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Render a business name as single-line data in the TUI and MCP result.
+/// Replace each control, directional formatting character and line separator
+/// with a space. Preserve ordinary text verbatim, even when it resembles a command.
+/// Never use this display spelling to select a query target.
+pub fn display_name(value: &str) -> String {
+    value.replace(
+        |ch: char| {
+            ch.is_control()
+                || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        },
+        " ",
+    )
+}
+
+// Apply the same projection when sending a local result and receiving one
+// from an older window. JSON escaping alone would restore controls on decode.
+fn write_name<S: serde::Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&display_name(value))
+}
+
+fn read_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(|name| display_name(&name))
+}
+
+/// Queue IDs are local to a topic and broker. The two names are display data.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueueIdentity {
+    #[serde(serialize_with = "write_name", deserialize_with = "read_name")]
     pub topic: String,
+    #[serde(serialize_with = "write_name", deserialize_with = "read_name")]
     pub broker_name: String,
     pub queue_id: i32,
+}
+
+impl fmt::Debug for QueueIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueueIdentity")
+            .field("queue_id", &self.queue_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Differences are signed decimal strings so JSON clients retain every digit.

@@ -86,7 +86,7 @@ impl Listener {
         };
         let dir = platform::directory(true)?;
         let endpoint = platform::Listener::bind(&dir, &info.session_id)?;
-        let record = discovery::publish(&dir, &info)?;
+        let record = discovery::publish(&dir, &info, &endpoint)?;
         Ok(Self {
             record: Mutex::new(record),
             endpoint,
