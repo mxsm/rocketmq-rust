@@ -176,13 +176,29 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
         trends::paint(frame, ctx, layout, history, view);
         return;
     }
-    let mut title = vec![widgets::pane_title(result.map_or("Result", ResultView::title), focused)];
+    let caption = result.map_or("Result", ResultView::title);
+    #[cfg(feature = "agent-control")]
+    let agent = state
+        .agent_result_details()
+        .map(|(command, cluster)| (format!("Agent · {command}"), cluster));
+    #[cfg(feature = "agent-control")]
+    let caption = agent.as_ref().map_or(caption, |(owner, _)| owner.as_str());
+    let mut title = vec![widgets::pane_title(caption, focused)];
     if state.result_zoom {
         title.push(Span::styled("zoomed ", theme::faint()));
     }
     let mut title = Line::from(title);
     let available = usize::from(layout.area.width).saturating_sub(title.width() + 8);
     let status = status(ctx, available);
+    #[cfg(feature = "agent-control")]
+    if let Some((_, cluster)) = agent {
+        // A clipped cluster name could identify a different target.
+        let target = Span::styled(format!("· {} ", cluster.escape_debug()), theme::muted());
+        let reserved = title.width() + status.as_ref().map_or(0, Line::width) + 4;
+        if reserved + target.width() <= usize::from(layout.area.width) {
+            title.spans.insert(1, target);
+        }
+    }
     if let Some(status) = status.as_ref().filter(|_| state.monitoring.is_some()) {
         let room = usize::from(layout.area.width).saturating_sub(status.width() + 4);
         if title.width() > room {
@@ -843,6 +859,53 @@ fn paint_guide(buffer: &mut Buffer, ctx: &Ctx<'_>, inner: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "agent-control")]
+    #[test]
+    fn agent_headers_use_the_executed_command_and_only_show_complete_cluster_names() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        use crate::test_support::screen;
+        use crate::view_model::CommandResultViewModel;
+
+        let mut state = AppState::new(None);
+        state.toggle_motion();
+        state.set_search("topic.route".into());
+        state.set_focus(FocusArea::Args);
+        for (width, height) in [(80, 24), (160, 48)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut view = ViewCache::default();
+            let mut draw = |state: &mut AppState| {
+                terminal
+                    .draw(|frame| crate::ui::render(frame, state, &mut view))
+                    .unwrap();
+                screen(terminal.backend().buffer())
+            };
+            for cluster in ["east".to_string(), "very-long-".repeat(12)] {
+                state.begin_agent_result(cluster.clone().try_into().unwrap());
+                state.execution = CommandExecutionState::Running {
+                    execution_id: 1,
+                    command_id: "cluster.list".into(),
+                };
+                let text = draw(&mut state);
+                assert!(text.contains("Agent · cluster.list"), "{text}");
+                assert_eq!(text.contains("· east"), cluster == "east", "{text}");
+                assert!(!text.contains("very-long-"), "{text}");
+                state.set_result(
+                    CommandResultViewModel::error("Failed", "no response"),
+                    ResultTone::Failure,
+                );
+                state.execution = CommandExecutionState::Failed {
+                    execution_id: 1,
+                    command_id: "cluster.list".into(),
+                };
+                assert!(draw(&mut state).contains("Agent · cluster.list"));
+                state.restore_user_result();
+                assert!(!draw(&mut state).contains("Agent ·"));
+            }
+        }
+    }
 
     fn plain(line: &Line<'_>) -> String {
         line.spans.iter().map(|span| span.content.as_ref()).collect()

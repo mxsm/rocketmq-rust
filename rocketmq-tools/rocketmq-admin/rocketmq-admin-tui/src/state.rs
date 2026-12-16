@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "agent-control")]
+mod agent;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -654,6 +657,8 @@ pub struct AppState {
     pub(crate) context_name: Option<String>,
     #[cfg(feature = "agent-control")]
     pub(crate) agent: Option<crate::agent::session::Panel>,
+    #[cfg(feature = "agent-control")]
+    agent_result: Option<Box<agent::AgentResult>>,
     pub(crate) acl_configured: bool,
     pub search: String,
     pub form: CommandFormState,
@@ -709,6 +714,8 @@ impl AppState {
             context_name: None,
             #[cfg(feature = "agent-control")]
             agent: None,
+            #[cfg(feature = "agent-control")]
+            agent_result: None,
             acl_configured: false,
             search: String::new(),
             form,
@@ -991,6 +998,13 @@ impl AppState {
 
     pub(crate) fn lag_history(&self) -> Option<&monitoring::History> {
         match &self.execution {
+            // Opening or dismissing a confirmation can replace the status
+            // while leaving a completed monitoring result on screen.
+            CommandExecutionState::Confirming { .. } | CommandExecutionState::Cancelled { .. }
+                if self.result.is_some() =>
+            {
+                self.monitoring.as_deref().filter(|h| !h.series().is_empty())
+            }
             CommandExecutionState::Running { command_id, .. } | CommandExecutionState::Succeeded { command_id, .. }
                 if command_id == monitoring::COMMAND =>
             {

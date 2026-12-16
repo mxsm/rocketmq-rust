@@ -1,0 +1,208 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Commands use the immutable inputs the operator confirmed or the UI admitted.
+
+use super::{try_send_progress, RocketmqTuiApp};
+use crate::action::Action;
+use crate::admin_facade::TuiAdminFacade;
+use crate::commands::{execute_command_with_progress, CommandSpec};
+use crate::monitoring;
+use crate::state::{CommandExecutionState, CommandFormState, FocusArea, ToastLevel};
+use rocketmq_admin_core::client_adapter::ClientRuntime;
+use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
+use rocketmq_error::Result as CanonicalResult;
+use rocketmq_runtime::ScopeId;
+use std::sync::Arc;
+
+pub(super) enum Origin {
+    Operator,
+    #[cfg(feature = "agent-control")]
+    Agent {
+        cluster: rocketmq_tui_protocol::ClusterName,
+        grant: crate::agent::session::Grant,
+    },
+}
+
+pub(super) struct CommandRequest {
+    pub(super) execution_id: u64,
+    pub(super) command: CommandSpec,
+    pub(super) form: CommandFormState,
+    pub(super) environment: TuiAdminFacade,
+    pub(super) origin: Origin,
+}
+
+impl TuiAdminFacade {
+    pub(super) fn for_execution(&self, execution_id: u64) -> CanonicalResult<TuiAdminFacade> {
+        let parent = self.client_runtime();
+        let scope = ScopeId::try_new(format!("command-{execution_id}"))
+            .map_err(|_| crate::errors::invariant_violated("invalid command runtime scope"))?;
+        let context = parent
+            .service_context()
+            .try_component(scope)
+            .map_err(|error| rocketmq_error::Error::caused_by(error.descriptor(), error))?;
+        let client_runtime = ClientRuntime::try_new(
+            context,
+            ClientRuntimeConfig::default(),
+            parent.telemetry_handle().clone(),
+        )
+        .map_err(|error| error.into_error())?;
+        Ok(self.with_client_runtime(client_runtime))
+    }
+}
+
+impl RocketmqTuiApp {
+    pub(super) fn prepare_execution(&mut self) {
+        // A missing address lets the client use process-wide discovery.
+        // Never send the interactive session's credentials to an implicit target.
+        if self.admin_facade.acl_configured()
+            && self
+                .admin_facade
+                .namesrv_addr()
+                .is_none_or(|addr| addr.trim().is_empty())
+            && !crate::commands::is_local_command(self.state.selected_command().id)
+        {
+            let message = "Select a NameServer before running a signed command";
+            self.state.last_error = Some(message.to_string());
+            self.state.set_focus(FocusArea::Namesrv);
+            self.state.notify(ToastLevel::Error, message.to_string());
+            return;
+        }
+        if !self.state.validate_selected_form() {
+            let command = self.state.selected_command().clone();
+            let invalid = self.state.form.validation_errors().len();
+            self.state.last_error = Some("fix argument validation errors before executing".to_string());
+            self.state.set_focus(FocusArea::Args);
+            // Land on the first field that needs attention.
+            if let Some(index) = self.state.form.first_invalid_arg(&command) {
+                self.state.focus_arg(index);
+            }
+            self.state.flag_invalid();
+            self.state.notify(
+                ToastLevel::Error,
+                if invalid == 1 {
+                    "1 parameter needs attention".to_string()
+                } else {
+                    format!("{invalid} parameters need attention")
+                },
+            );
+            return;
+        }
+
+        let execution_id = self.state.next_execution_id();
+        let request = self.operator_request(execution_id);
+        if let Some(expected) = request.command.expected_confirmation(&request.form) {
+            self.apply_action(Action::ConfirmRequested {
+                execution_id,
+                command_id: request.command.id.to_owned(),
+                expected,
+            });
+            self.confirmation = Some(request);
+        } else {
+            self.take_over();
+            self.start_execution(request);
+        }
+    }
+
+    pub(super) fn operator_request(&self, execution_id: u64) -> CommandRequest {
+        CommandRequest {
+            execution_id,
+            command: self.state.selected_command().clone(),
+            form: self.state.form.clone(),
+            environment: self.admin_facade.clone(),
+            origin: Origin::Operator,
+        }
+    }
+
+    pub(super) fn confirm_execution(&mut self, id: u64, command_id: &str) {
+        if let Some(request) = self
+            .confirmation
+            .take()
+            .filter(|r| r.execution_id == id && r.command.id == command_id)
+        {
+            self.state.confirm_input.clear();
+            self.start_execution(request);
+        } else {
+            self.state.last_error = Some("The pending command has changed. Cancel and try again.".into());
+        }
+    }
+
+    /// Only a user action can preempt another command. Opening a confirmation
+    /// is a takeover even when the operator later dismisses it.
+    pub(super) fn take_over(&mut self) {
+        self.confirmation = None;
+        if let CommandExecutionState::Running {
+            execution_id,
+            command_id,
+        } = self.state.execution.clone()
+        {
+            self.apply_action(Action::CancelExecution {
+                execution_id,
+                command_id,
+            });
+        }
+        #[cfg(feature = "agent-control")]
+        if self.state.showing_agent_result() {
+            self.state.restore_user_result();
+        }
+    }
+
+    pub(super) fn start_execution(&mut self, request: CommandRequest) {
+        let CommandRequest {
+            execution_id,
+            command,
+            form,
+            environment,
+            origin,
+        } = request;
+        let command_id = command.id.to_owned();
+        match &origin {
+            Origin::Operator => {}
+            #[cfg(feature = "agent-control")]
+            Origin::Agent { cluster, .. } => self.state.begin_agent_result(cluster.clone()),
+        }
+        self.apply_action(Action::CommandStarted {
+            execution_id,
+            command_id: command_id.clone(),
+        });
+        let facade = match environment.for_execution(execution_id) {
+            Ok(facade) => facade,
+            Err(error) => {
+                self.apply_action(Action::CommandFailed {
+                    execution_id,
+                    command_id,
+                    error: crate::action::CommandFailure::Other(error.to_string()),
+                });
+                return;
+            }
+        };
+        let client_runtime = facade.client_runtime();
+        let progress_tx = self.action_tx.clone();
+        let progress_diagnostics = Arc::clone(&self.action_queue_diagnostics);
+        let updates = (command.id == monitoring::COMMAND).then(|| self.monitoring_channel(execution_id));
+        let operation = async move {
+            #[cfg(feature = "agent-control")]
+            if let Origin::Agent { grant, .. } = &origin {
+                grant
+                    .check(tokio::time::Instant::now())
+                    .map_err(|_| crate::errors::invariant_violated("agent session ended"))?;
+            }
+            execute_command_with_progress(&facade, &command, &form, updates, move |progress| {
+                try_send_progress(&progress_tx, &progress_diagnostics, execution_id, progress);
+            })
+            .await
+        };
+        self.spawn_command_task(execution_id, command_id, client_runtime, operation);
+    }
+}

@@ -60,6 +60,8 @@ impl RocketmqTuiApp {
     }
 
     pub(super) fn handle_key_event(&mut self, key: KeyEvent) {
+        #[cfg(feature = "agent-control")]
+        self.agent.record_input();
         self.state.touch();
         // The pointer highlight belongs to the mouse; typing hides it.
         self.view.set_hover(None);
@@ -272,7 +274,7 @@ impl RocketmqTuiApp {
             });
         } else if key.code == KeyCode::Enter {
             if self.state.confirm_input.trim() == expected {
-                self.start_execution(execution_id, command_id);
+                self.confirm_execution(execution_id, &command_id);
             } else {
                 self.state.last_error = Some(format!("confirmation must match '{expected}'"));
                 self.state.flag_invalid();
@@ -571,6 +573,8 @@ impl RocketmqTuiApp {
 
     /// Inserts pasted text into the active input as a single line.
     fn handle_paste(&mut self, pasted: &str) {
+        #[cfg(feature = "agent-control")]
+        self.agent.record_input();
         #[cfg(feature = "agent-control")]
         if self.state.agent.as_ref().is_some_and(|panel| panel.open) {
             return;

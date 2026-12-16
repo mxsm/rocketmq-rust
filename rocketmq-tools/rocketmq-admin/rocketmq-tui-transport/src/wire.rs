@@ -18,7 +18,7 @@ use std::time::Duration;
 use rocketmq_tui_protocol::{frame, Call, Hello, Response, SessionId};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::time::timeout;
 
 use crate::platform;
@@ -81,12 +81,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Incoming<S> {
 pub struct Server<S = platform::ServerStream>(S);
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Server<S> {
+    /// Read pipelined calls while delivering receipts for earlier ones.
+    /// Keep a partial frame's future alive until completion or discard both
+    /// halves on cancellation. Splitting never repeats the handshake.
+    pub fn split(self) -> (Server<ReadHalf<S>>, Server<WriteHalf<S>>) {
+        let (reader, writer) = tokio::io::split(self.0);
+        (Server(reader), Server(writer))
+    }
+}
+
+impl<S: AsyncRead + Unpin> Server<S> {
     /// # Errors
     /// Fails on disconnect, invalid framing or an invalid typed call.
     pub async fn receive(&mut self) -> io::Result<Call> {
         read(&mut self.0).await
     }
+}
 
+impl<S: AsyncWrite + Unpin> Server<S> {
     /// # Errors
     /// Fails if the response exceeds the frame limit or the write fails.
     pub async fn send(&mut self, response: &Response) -> io::Result<()> {

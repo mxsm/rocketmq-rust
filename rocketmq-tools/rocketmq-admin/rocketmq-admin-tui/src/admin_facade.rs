@@ -121,6 +121,11 @@ impl TuiAdminFacade {
         self.context.as_ref().map(|context| context.name.as_str())
     }
 
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn context_cluster(&self) -> Option<&str> {
+        self.context.as_ref().map(|context| context.scope.cluster())
+    }
+
     pub(crate) fn requires_tls(&self) -> bool {
         self.context.as_ref().is_some_and(|context| context.requires_tls)
     }

@@ -14,6 +14,37 @@
 
 use crate::view_model::CommandResultViewModel;
 
+/// Keep machine decisions separate from operator-facing text. Only the
+/// category may cross the local protocol boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandFailure {
+    OutOfScope,
+    PermissionDenied,
+    Cleanup(String),
+    Other(String),
+}
+
+impl CommandFailure {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::OutOfScope => "OUT_OF_SCOPE. Check the selected cluster and its broker identities.",
+            Self::PermissionDenied => "Permission denied",
+            Self::Cleanup(message) | Self::Other(message) => message,
+        }
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn code(&self) -> rocketmq_tui_protocol::ErrorCode {
+        use rocketmq_tui_protocol::ErrorCode;
+        match self {
+            Self::OutOfScope => ErrorCode::OutOfScope,
+            Self::PermissionDenied => ErrorCode::NotAllowed,
+            Self::Cleanup(_) => ErrorCode::CleanupFailed,
+            Self::Other(_) => ErrorCode::RpcFailed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Quit,
@@ -46,7 +77,7 @@ pub enum Action {
     CommandFailed {
         execution_id: u64,
         command_id: String,
-        error: String,
+        error: CommandFailure,
     },
     ProgressUpdated {
         execution_id: u64,
@@ -73,7 +104,7 @@ impl Action {
             Self::CommandSucceeded { command_id, result, .. } => {
                 command_id.len().saturating_add(result.retained_bytes())
             }
-            Self::CommandFailed { command_id, error, .. } => command_id.len().saturating_add(error.len()),
+            Self::CommandFailed { command_id, error, .. } => command_id.len().saturating_add(error.message().len()),
             Self::ProgressUpdated { message, .. } => message.len(),
             Self::Quit
             | Self::FocusNext
@@ -94,6 +125,22 @@ mod tests {
 
     use super::*;
     use crate::test_support;
+
+    #[cfg(feature = "agent-control")]
+    #[test]
+    fn agent_failures_keep_the_category_without_exporting_display_text() {
+        use rocketmq_tui_protocol::ErrorCode;
+        assert_eq!(CommandFailure::OutOfScope.code(), ErrorCode::OutOfScope);
+        assert_eq!(
+            CommandFailure::Cleanup("internal".into()).code(),
+            ErrorCode::CleanupFailed
+        );
+        assert_eq!(
+            CommandFailure::Other("OUT_OF_SCOPE".into()).code(),
+            ErrorCode::RpcFailed
+        );
+        assert_eq!(CommandFailure::PermissionDenied.code(), ErrorCode::NotAllowed);
+    }
 
     #[test]
     fn consumer_progress_action_counts_the_queue_data_beyond_the_table_text() {

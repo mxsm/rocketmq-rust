@@ -1,0 +1,186 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The UI loop serializes admission and owns one ledger per approved connection.
+
+use std::collections::{HashMap, VecDeque};
+
+use rocketmq_tui_protocol::limits::{MAX_REQUEST_KEYS, MAX_RESULTS, RESULT_TTL};
+use rocketmq_tui_protocol::{
+    CancellationReason, ErrorCode, Execute, Execution, ExecutionId, ExecutionStatus, GetResult, RequestKey,
+};
+use tokio::time::Instant;
+
+#[derive(Default)]
+pub(crate) struct Ledger {
+    // Keep only this mapping after eviction. A lost receipt must never turn
+    // a retry into a second execution, even after its result has expired.
+    keys: HashMap<RequestKey, ExecutionId>,
+    // Completion order, with at most one running entry at the back.
+    entries: VecDeque<Entry>,
+}
+
+struct Entry {
+    local_id: u64,
+    request: Execute,
+    execution: Execution,
+    finished_at: Option<Instant>,
+}
+
+pub(crate) enum Outcome {
+    Succeeded,
+    Failed(ErrorCode),
+    TimedOut,
+    Cancelled(CancellationReason),
+}
+
+impl Ledger {
+    /// Compare normalized requests before considering whether the UI is busy.
+    /// Only a new key needs space. Waiting longer does not change the request.
+    pub(crate) fn retry(&mut self, request: &Execute, now: Instant) -> Result<Option<Execution>, ErrorCode> {
+        self.expire(now);
+        let Execute::ClusterList { request_key, .. } = request;
+        let Some(id) = self.keys.get(request_key) else {
+            return if self.keys.len() >= MAX_REQUEST_KEYS {
+                Err(ErrorCode::Backpressure)
+            } else {
+                Ok(None)
+            };
+        };
+        let entry = self.lookup(id)?;
+        if !entry.request.same_request(request) {
+            return Err(ErrorCode::KeyConflict);
+        }
+        Ok(Some(entry.execution.clone()))
+    }
+
+    /// Register the receipt before invoking the executor so startup errors
+    /// settle the same execution as every other failure.
+    pub(crate) fn start(&mut self, request: Execute, local_id: u64, now: Instant) -> Result<Execution, ErrorCode> {
+        if let Some(existing) = self.retry(&request, now)? {
+            return Ok(existing);
+        }
+        if self.entries.back().is_some_and(|last| last.finished_at.is_none()) {
+            return Err(ErrorCode::Busy);
+        }
+        let execution_id = ExecutionId::try_from(format!("e_{local_id}"))?;
+        if self.keys.values().any(|id| id == &execution_id) {
+            return Err(ErrorCode::KeyConflict);
+        }
+        let Execute::ClusterList { request_key, .. } = &request;
+        self.keys.insert(request_key.clone(), execution_id.clone());
+        let execution = Execution {
+            execution_id,
+            status: ExecutionStatus::Running,
+            seq: 1,
+            result_seq: 0,
+            rendered_seq: 0,
+            view: None,
+            reason: None,
+            code: None,
+            summary: None,
+        };
+        self.entries.push_back(Entry {
+            local_id,
+            request,
+            execution: execution.clone(),
+            finished_at: None,
+        });
+        Ok(execution)
+    }
+
+    pub(crate) fn get(&mut self, query: &GetResult, now: Instant) -> Result<Execution, ErrorCode> {
+        self.expire(now);
+        let id = match query {
+            GetResult::ByExecution { execution_id, .. } => execution_id,
+            GetResult::ByRequest { request_key, .. } => self.keys.get(request_key).ok_or(ErrorCode::NotFound)?,
+        };
+        Ok(self.lookup(id)?.execution.clone())
+    }
+
+    pub(crate) fn by_id(&mut self, id: &ExecutionId, now: Instant) -> Result<Execution, ErrorCode> {
+        self.expire(now);
+        Ok(self.lookup(id)?.execution.clone())
+    }
+
+    pub(crate) fn progress(&mut self, local_id: u64) {
+        if let Some(entry) = self
+            .entries
+            .back_mut()
+            .filter(|e| e.local_id == local_id && e.finished_at.is_none())
+        {
+            entry.execution.seq += 1;
+        }
+    }
+
+    /// The first terminal event wins. A repeated cancel or late result can
+    /// read that decision but cannot change it or extend its lifetime.
+    pub(crate) fn finish(&mut self, local_id: u64, outcome: Outcome, now: Instant) -> Option<Execution> {
+        self.expire(now);
+        let entry = self.entries.iter_mut().find(|e| e.local_id == local_id)?;
+        let execution = &mut entry.execution;
+        if entry.finished_at.is_some() {
+            return Some(execution.clone());
+        }
+        entry.finished_at = Some(now);
+        execution.seq += 1;
+        execution.status = match outcome {
+            Outcome::Succeeded => {
+                execution.result_seq = 1;
+                ExecutionStatus::Succeeded
+            }
+            Outcome::Failed(code) => {
+                execution.code = Some(code);
+                ExecutionStatus::Failed
+            }
+            Outcome::TimedOut => {
+                execution.code = Some(ErrorCode::DeadlineExceeded);
+                ExecutionStatus::TimedOut
+            }
+            Outcome::Cancelled(reason) => {
+                execution.reason = Some(reason);
+                ExecutionStatus::Cancelled
+            }
+        };
+        let result = execution.clone();
+        if self.entries.len() > MAX_RESULTS {
+            self.entries.pop_front();
+        }
+        Some(result)
+    }
+
+    fn expire(&mut self, now: Instant) {
+        while self
+            .entries
+            .front()
+            .and_then(|e| e.finished_at)
+            .is_some_and(|at| now.duration_since(at) >= RESULT_TTL)
+        {
+            self.entries.pop_front();
+        }
+    }
+
+    fn lookup(&self, id: &ExecutionId) -> Result<&Entry, ErrorCode> {
+        if let Some(entry) = self.entries.iter().find(|entry| &entry.execution.execution_id == id) {
+            Ok(entry)
+        } else if self.keys.values().any(|known| known == id) {
+            Err(ErrorCode::ResultExpired)
+        } else {
+            Err(ErrorCode::NotFound)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

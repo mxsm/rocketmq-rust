@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_tui_protocol::{Call, ClusterListParams, Execute, Request};
-use rocketmq_tui_transport::{discover, Target};
+use rocketmq_tui_protocol::{Cancel, ClusterListParams, Connect, SessionId, SessionInfo, PROTOCOL_VERSION};
+use rocketmq_tui_transport::{discover, in_memory, Target};
 
 use super::*;
 use crate::admin_facade::test_client_runtime;
+use crate::agent::session::Panel;
 
 #[tokio::test]
 async fn a_verified_handshake_cannot_execute_and_ui_failure_drains_all_peers() {
@@ -80,4 +81,145 @@ async fn no_session_runs_the_ui_without_a_transport_component() {
     .await
     .unwrap();
     assert!(runtime.shutdown().await.is_healthy());
+}
+
+fn paired() -> (Peer, SessionId) {
+    let info = SessionInfo {
+        alias: "pipeline".into(),
+        session_id: SessionId::from_bytes([1; 16]),
+        protocol_version: PROTOCOL_VERSION,
+        pairable: true,
+    };
+    let session = Session::new(&info, "east");
+    let peer = session.peer();
+    peer.connect(&info.session_id, Instant::now()).unwrap();
+    let mut panel = Panel::new(session, "local");
+    panel.refresh(Some("east"), "local");
+    panel.open = true;
+    panel.approve();
+    peer.grant().check(Instant::now()).unwrap();
+    (peer, info.session_id)
+}
+
+fn execute_call(id: &SessionId, call_id: u64) -> Call {
+    Call {
+        call_id,
+        request: Request::TuiExecute(Execute::ClusterList {
+            session_id: id.clone(),
+            request_key: "same_key".to_owned().try_into().unwrap(),
+            params: ClusterListParams::default(),
+            wait_ms: Default::default(),
+        }),
+    }
+}
+
+#[test]
+fn direct_calls_share_the_admission_budget() {
+    let (peer, id) = paired();
+    let (tx, _inbox) = inbox::channel();
+    let mut requests = Requests::new(tx);
+    let now = Instant::now();
+    for _ in 0..rocketmq_tui_protocol::limits::REQUEST_BURST {
+        requests.charge(now).unwrap();
+    }
+    let calls = [
+        Request::TuiConnect(Connect {
+            session_id: id.clone(),
+            wait_ms: Default::default(),
+        }),
+        Request::TuiListCommands(rocketmq_tui_protocol::ListCommands {
+            session_id: id,
+            command: None,
+        }),
+    ];
+    for request in calls {
+        let err = dispatch(&peer, &mut requests, Call { call_id: 1, request }, now).unwrap_err();
+        assert_eq!(err.code, ErrorCode::RateLimited);
+        assert_eq!(err.retry_after_ms, Some(200));
+    }
+}
+
+#[tokio::test]
+async fn saturated_inbox_still_delivers_cancellation_and_releases_grants_on_disconnect() -> io::Result<()> {
+    let (peer, id) = paired();
+    let (server, mut client) = in_memory(&id).await?;
+    let (tx, mut inbox) = inbox::channel();
+    let serve = async move { exchange(server, &peer, tx).await };
+    let exercise = async move {
+        for call_id in 0..INBOX_CAPACITY as u64 {
+            client.send(&execute_call(&id, call_id)).await?;
+        }
+        client.send(&execute_call(&id, 90)).await?;
+        assert_eq!(
+            client.receive().await?,
+            Response {
+                call_id: 90,
+                reply: Reply::Error(refusal(ErrorCode::Backpressure)),
+            }
+        );
+
+        let cancel = Call {
+            call_id: 91,
+            request: Request::TuiCancel(Cancel {
+                session_id: id.clone(),
+                execution_id: "e_1".to_owned().try_into().unwrap(),
+            }),
+        };
+        client.send(&cancel).await?;
+        // A connect poll ensures the cancellation has reached its reserved
+        // slot before the UI starts receiving anything.
+        client
+            .send(&Call {
+                call_id: 92,
+                request: Request::TuiConnect(Connect {
+                    session_id: id,
+                    wait_ms: Default::default(),
+                }),
+            })
+            .await?;
+        assert_eq!(client.receive().await?.call_id, 92);
+        let stop = inbox.recv().await.unwrap();
+        assert_eq!(stop.request, cancel.request);
+        stop.reply.send(Reply::Error(refusal(ErrorCode::NotFound))).unwrap();
+        assert_eq!(client.receive().await?.call_id, 91);
+
+        let first = inbox.recv().await.unwrap();
+        let second = inbox.recv().await.unwrap();
+        assert_eq!(first.request, second.request);
+        drop(second);
+        assert_eq!(
+            client.receive().await?,
+            Response {
+                call_id: 1,
+                reply: Reply::Error(refusal(ErrorCode::AdmissionUnknown)),
+            }
+        );
+        first.grant.check(Instant::now()).unwrap();
+        drop(client);
+        // Keep the UI receiver alive until the stream observes EOF. Dropping
+        // it here would race a write of ADMISSION_UNKNOWN against disconnect.
+        Ok::<_, io::Error>((first, inbox))
+    };
+    let (result, queued) =
+        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(serve, exercise) }).await?;
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    let (queued, _inbox) = queued?;
+    assert_eq!(queued.grant.check(Instant::now()), Err(ErrorCode::NotPaired));
+    assert!(queued.reply.is_closed());
+    Ok(())
+}
+
+#[tokio::test]
+async fn duplicate_in_flight_call_ids_cannot_create_ambiguous_receipts() -> io::Result<()> {
+    let (peer, id) = paired();
+    let (server, mut client) = in_memory(&id).await?;
+    let (tx, mut inbox) = inbox::channel();
+    let call = execute_call(&id, 17);
+    client.send(&call).await?;
+    client.send(&call).await?;
+    let result = tokio::time::timeout(Duration::from_secs(3), exchange(server, &peer, tx)).await?;
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(inbox.recv().await.unwrap().request, call.request);
+    assert!(inbox.recv().await.is_none());
+    Ok(())
 }

@@ -19,8 +19,9 @@ use tokio::net::TcpStream;
 
 use super::*;
 use crate::admin_facade::test_client_runtime;
+use crate::commands::execute_command_with_progress;
 
-fn run_local_test(test: impl Future<Output = ()>) {
+pub(super) fn run_local_test(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -87,7 +88,7 @@ async fn start_blocked_query(app: &mut RocketmqTuiApp, execution_id: u64) -> (Ar
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let namesrv_addr = listener.local_addr().unwrap().to_string();
     app.apply_action(Action::NamesrvChanged(namesrv_addr.clone()));
-    let facade = app.command_facade(execution_id).unwrap();
+    let facade = app.admin_facade.for_execution(execution_id).unwrap();
     assert_eq!(facade.namesrv_addr(), Some(namesrv_addr.as_str()));
     let client_runtime = facade.client_runtime();
     app.apply_action(Action::CommandStarted {
@@ -129,7 +130,7 @@ async fn start_blocked_monitoring(app: &mut RocketmqTuiApp, execution_id: u64) -
     let mut form = app.state.form.clone();
     // Publish BeginRound immediately, before the first topic-list RPC blocks.
     form.set_value("max_events", "1".into());
-    let facade = app.command_facade(execution_id).unwrap();
+    let facade = app.admin_facade.for_execution(execution_id).unwrap();
     let client = facade.client_runtime();
     app.apply_action(Action::CommandStarted {
         execution_id,
@@ -231,7 +232,7 @@ fn commands_are_polled_by_runtime_workers_instead_of_the_interface_thread() {
         let mut app = RocketmqTuiApp::new(parent.clone());
         let interface_thread = std::thread::current().id();
         let (polled_tx, polled_rx) = oneshot::channel();
-        let facade = app.command_facade(1).unwrap();
+        let facade = app.admin_facade.for_execution(1).unwrap();
         let client_runtime = facade.client_runtime();
         app.apply_action(Action::CommandStarted {
             execution_id: 1,
@@ -326,7 +327,7 @@ fn full_action_queue_still_delivers_the_latest_monitoring_snapshot_and_exactly_o
     run_local_test(async {
         let parent = test_client_runtime();
         let mut app = RocketmqTuiApp::new(parent.clone());
-        let client = app.command_facade(7).unwrap().client_runtime();
+        let client = app.admin_facade.for_execution(7).unwrap().client_runtime();
         app.apply_action(Action::CommandStarted {
             execution_id: 7,
             command_id: monitoring::COMMAND.into(),
@@ -397,7 +398,7 @@ fn a_late_monitoring_success_cannot_replace_a_retry_or_its_failure() {
         let mut app = RocketmqTuiApp::new(parent.clone());
         let mut previous = None;
         for execution_id in 1..=2 {
-            let client = app.command_facade(execution_id).unwrap().client_runtime();
+            let client = app.admin_facade.for_execution(execution_id).unwrap().client_runtime();
             app.apply_action(Action::CommandStarted {
                 execution_id,
                 command_id: monitoring::COMMAND.into(),
@@ -452,15 +453,42 @@ fn a_late_monitoring_success_cannot_replace_a_retry_or_its_failure() {
 }
 
 #[test]
+fn opening_a_confirmation_stops_a_regular_query_even_if_the_operator_backs_out() {
+    run_local_test(async {
+        let parent = test_client_runtime();
+        let mut app = RocketmqTuiApp::new(parent.clone());
+        let id = app.state.next_execution_id();
+        let (client, _peer) = start_blocked_query(&mut app, id).await;
+        app.apply_action(Action::SearchChanged("auth.user.delete".into()));
+        app.state.form.set_value("username", "original".into());
+        app.apply_action(Action::ExecuteRequested);
+        assert!(matches!(app.state.execution, CommandExecutionState::Confirming { .. }));
+        assert!(app.running_task.is_none());
+        let pending = app.confirmation.as_ref().unwrap();
+        assert_eq!(pending.command.id, "auth.user.delete");
+        app.state.form.set_value("username", "changed".into());
+        assert_eq!(pending.form.raw_value("username"), Some("original"));
+        app.handle_key_event(crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Esc));
+        assert!(app.confirmation.is_none());
+        let completion = app.command_tasks.join_next().await.unwrap();
+        app.complete_command_task(completion);
+        assert_runtime_closed(&client).await;
+        assert!(matches!(app.state.execution, CommandExecutionState::Cancelled { .. }));
+        assert!(parent.shutdown().await.is_healthy());
+    });
+}
+
+#[test]
 fn a_closed_parent_rejects_execution_without_spawning_tasks() {
     run_local_test(async {
         let parent = test_client_runtime();
         let mut app = RocketmqTuiApp::new(parent.clone());
         assert!(parent.shutdown().await.is_healthy());
 
-        let error = app.command_facade(1).unwrap_err();
+        let error = app.admin_facade.for_execution(1).unwrap_err();
         assert_eq!(error.descriptor(), &rocketmq_error::RUNTIME_CONTEXT_UNAVAILABLE);
-        app.start_execution(1, "topic.list".to_string());
+        app.apply_action(Action::SearchChanged("topic.list".into()));
+        app.start_execution(app.operator_request(1));
         assert!(matches!(app.state.execution, CommandExecutionState::Failed { .. }));
         assert_eq!(app.state.last_error.as_deref(), Some(error.to_string().as_str()));
         assert!(app.running_task.is_none());
@@ -477,7 +505,7 @@ fn command_completion_error_and_panic_all_release_owned_clients() {
         app.apply_action(Action::NamesrvChanged(listener.local_addr().unwrap().to_string()));
 
         for execution_id in 1..=3 {
-            let facade = app.command_facade(execution_id).unwrap();
+            let facade = app.admin_facade.for_execution(execution_id).unwrap();
             let client_runtime = facade.client_runtime();
             let observed_runtime = client_runtime.clone();
             app.apply_action(Action::CommandStarted {

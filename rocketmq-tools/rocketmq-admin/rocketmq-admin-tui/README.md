@@ -175,6 +175,17 @@ changing context, 30 minutes of inactivity or four hours since approval ends
 access. A new connection needs fresh approval. The command list is currently
 empty and no Admin commands can run through this connection.
 
+The UI checks each queued request against the current connection and context.
+When testing a scoped query, an open panel or input in the last three seconds
+returns `USER_BUSY`. A draft alone does not block a query. A running command
+or pending cleanup returns `BUSY`. Retries with the same key recover the
+original receipt, even if the wait budget changed. Changing parameters with
+that key returns `KEY_CONFLICT`.
+
+Running a command yourself or opening its confirmation stops the active
+query. Esc dismisses the confirmation without resuming the old query.
+Cancellation stops local waiting. The Broker may already have received a request.
+
 Other processes running as your OS user can see the discovery records.
 Closing the TUI normally removes its own record and endpoint.
 
@@ -439,6 +450,15 @@ Listening also requires [explicit startup options](#publish-a-local-window).
 cargo test -p rocketmq-tui-protocol
 cargo test -p rocketmq-tui-transport
 cargo test -p rocketmq-admin-tui --features agent-control
+```
+
+For a live admission test, set `ROCKETMQ_TUI_TEST_CONTEXT_FILE` to a private
+context file with a verified `local` entry pointing to a local test cluster.
+This test uses a test-only allowlist to exercise a scoped `cluster.list`
+through the real transport and checks that the operator's draft survives.
+
+```bash
+cargo test -p rocketmq-admin-tui --features agent-control --bin rocketmq-admin-tui live_scoped_query -- --ignored
 ```
 
 For relevant Rust changes, select package-scoped checks from the repository root:

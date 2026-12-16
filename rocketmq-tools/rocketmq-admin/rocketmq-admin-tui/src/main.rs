@@ -128,7 +128,7 @@ fn admin_tui_runtime_config() -> RuntimeConfig {
 
 async fn run(
     facade: TuiAdminFacade,
-    #[cfg(feature = "agent-control")] session: Option<agent::session::Session>,
+    #[cfg(feature = "agent-control")] session: Option<agent::transport::Window>,
 ) -> anyhow::Result<()> {
     let terminal = terminal::enter()?;
     let local = tokio::task::LocalSet::new();
