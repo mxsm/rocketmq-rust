@@ -296,6 +296,16 @@ rocketmq-admin-tui/
 cargo test -p rocketmq-admin-tui
 ```
 
+新增命令时，须在 [`agent/policy.rs`](src/agent/policy.rs) 中为它指定唯一的分级。
+默认目录测试会检查遗漏、重复和已失效的条目。命令分级不会自动授予访问权限。
+可选的 `agent-control` 功能会编译[本机协议](../rocketmq-tui-protocol)和命令分级规则。
+当前版本不开启监听，也不向 Agent 开放命令。
+
+```bash
+cargo test -p rocketmq-tui-protocol
+cargo test -p rocketmq-admin-tui --features agent-control
+```
+
 修改 Rust 代码时，从仓库根目录按需选择本包检查：
 
 ```bash

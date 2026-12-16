@@ -41,6 +41,7 @@ members = [
   "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli",
   "rocketmq-tools/rocketmq-admin/rocketmq-admin-core",
   "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui",
+  "rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol",
   "rocketmq-tools/rocketmq-store-inspect",
   "rocketmq-dashboard/rocketmq-dashboard-common",
   "rocketmq-dashboard/rocketmq-dashboard-storage",
@@ -76,6 +77,7 @@ Unofficial Rust implementation of Apache RocketMQ
 rust-version = "1.95.0"
 [workspace.dependencies]
 rocketmq-admin-core  = { version = "1.2.0", path = "./rocketmq-tools/rocketmq-admin/rocketmq-admin-core" }
+rocketmq-tui-protocol = { version = "1.2.0", path = "./rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol" }
 rocketmq-runtime     = { version = "1.2.0", path = "./rocketmq-runtime", default-features = false }
 rocketmq-macros      = { version = "1.2.0", path = "./rocketmq-macros" }
 rocketmq-filter      = { version = "1.2.0", path = "./rocketmq-filter" }
@@ -139,6 +141,7 @@ thiserror = "2.0.18"
 #serde
 serde              = { version = "1.0", features = ["derive"] }
 serde_json         = "1.0"
+schemars           = "1.2.2"
 serde_yaml         = "0.9"
 serde_json_any_key = "2.1.0"
 anyhow             = "1.0.103"
