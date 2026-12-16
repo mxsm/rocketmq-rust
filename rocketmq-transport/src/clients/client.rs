@@ -907,7 +907,8 @@ impl<PR> TransportSession<PR> {
     /// # Arguments
     ///
     /// * `requests` - Vector of commands expecting responses
-    /// * `timeout_millis` - Timeout for each individual request
+    /// * `timeout_millis` - One timeout in milliseconds shared by all sends and
+    ///   response waits in the batch. Each operation uses the same absolute deadline.
     ///
     /// # Returns
     ///
