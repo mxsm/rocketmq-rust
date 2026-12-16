@@ -36,8 +36,8 @@ directory and add `.exe` on Windows. Keep the process alive across calls.
    window press **F6**, check the code, context and query-only permission, then press **F7** to
    approve. Call `tui_connect` again for the paired status. **F8** rejects or revokes access.
 3. Call `tui_list_commands` with the same ID. Specify `command` to request its parameter schema.
-   The window offers `cluster.list` in base mode and `consumer.progress` for a single group.
-   It checks the target again on each query.
+   The window offers `cluster.list` in base mode, `consumer.progress` for a single group and
+   `consumer.start_monitoring` for a cluster scan. Only the scan has `needs_approval: true`.
 
 Call `tui_execute` with the selected ID and a new key for each distinct query. For `cluster.list`, empty parameters
 select the paired cluster. A different `cluster_name` returns `OUT_OF_SCOPE` and `more_stats` returns
@@ -78,6 +78,31 @@ requests. The local view is `queue_lag` or `table`, depending on the available s
 are exact decimal strings. `max_diff_queue` identifies the first maximum by `topic`, `broker_name`
 and `queue_id`. Measured zero is `"0"`. If any lag is unavailable, the rows remain visible and
 all three aggregate fields are `null`. An empty result also sets `no_rows` to `true`.
+
+## Monitor consumer lag
+
+For three rounds with the default settings, call `tui_execute` with these arguments.
+
+```json
+{
+  "session_id": "<selected session_id>",
+  "command": "consumer.start_monitoring",
+  "params": {"round_count": 3, "round_interval_millis": 5000, "max_events": 128},
+  "request_key": "monitor-1"
+}
+```
+
+Each field in `params` is optional. Choose 1–10 rounds, 1000–60000 ms between rounds
+and 1–256 retained events. Combined waits may total at most 120 seconds. Every round
+rechecks the configured masters and scans all groups for lag even after history fills.
+
+Admission returns `awaiting_approval` immediately. In the selected TUI press **F6**,
+review the scan and pause typing for half a second. **F7** starts it immediately.
+**F9** rejects it. The request expires after five minutes. The 120-second execution
+deadline includes RPC time and starts at approval. Follow the same `execution_id`
+with `tui_get_result` and the last `seq` as `after_seq`. Intermediate rounds may be
+combined. The final `summary` reports `rounds_completed`, `error_count` and `truncated`
+without group names or raw events. The displayed view is `lag_history` or `table`.
 
 ## Query lifecycle
 

@@ -23,7 +23,7 @@ use rocketmq_tui_protocol::{Connection, ErrorCode, Permission, SessionId, Sessio
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-pub(crate) use panel::{Panel, Status};
+pub(crate) use panel::{MonitorReview, Panel, Status};
 
 // A fresh channel per handshake is both the unforgeable in-process identity
 // and the wakeup for a blocked reader/writer. Never compare labels or codes.

@@ -108,7 +108,7 @@ fn scoped_consumer_progress_pins_signed_reads_on_a_shared_nameserver() {
     assert!(owner.shutdown_background().is_healthy());
 }
 
-fn assert_signed(command: &RemotingCommand) {
+pub(super) fn assert_signed(command: &RemotingCommand) {
     assert_eq!(command.ext_field("AccessKey"), Some("selected-user"));
     assert_eq!(command.ext_field("SecurityToken"), Some("session-marker"));
     assert!(command.ext_field("Signature").is_some());

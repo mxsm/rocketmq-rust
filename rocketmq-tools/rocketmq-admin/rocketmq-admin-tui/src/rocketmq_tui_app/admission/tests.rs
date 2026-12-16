@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
+mod monitoring;
 mod rendering;
 
 async fn paired(facade: TuiAdminFacade, test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId)) {

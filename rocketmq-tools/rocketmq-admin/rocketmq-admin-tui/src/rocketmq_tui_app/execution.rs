@@ -143,6 +143,8 @@ impl RocketmqTuiApp {
     /// is a takeover even when the operator later dismisses it.
     pub(super) fn take_over(&mut self) {
         self.confirmation = None;
+        #[cfg(feature = "agent-control")]
+        self.preempt_approval();
         if let CommandExecutionState::Running {
             execution_id,
             command_id,
@@ -189,13 +191,21 @@ impl RocketmqTuiApp {
             }
         };
         let client_runtime = facade.client_runtime();
+        let updates = (command.id == monitoring::COMMAND).then(|| self.monitoring_channel(execution_id));
         #[cfg(feature = "agent-control")]
         if let Origin::Agent { grant, query, .. } = origin {
+            let deadline = self.agent.deadline(execution_id);
             let operation = async move {
                 grant
                     .check(tokio::time::Instant::now())
                     .map_err(|_| crate::errors::invariant_violated("agent session ended"))?;
-                crate::commands::execute_agent_query(&facade, &command, query).await
+                let deadline = deadline.ok_or_else(|| crate::errors::invariant_violated("missing agent deadline"))?;
+                tokio::time::timeout_at(
+                    deadline,
+                    crate::commands::execute_agent_query(&facade, &command, query, updates),
+                )
+                .await
+                .map_err(|_| crate::errors::invariant_violated("agent query timed out"))?
             };
             self.spawn_command_worker(
                 execution_id,
@@ -213,7 +223,6 @@ impl RocketmqTuiApp {
         }
         let progress_tx = self.action_tx.clone();
         let progress_diagnostics = Arc::clone(&self.action_queue_diagnostics);
-        let updates = (command.id == monitoring::COMMAND).then(|| self.monitoring_channel(execution_id));
         let operation = async move {
             execute_command_with_progress(&facade, &command, &form, updates, move |progress| {
                 try_send_progress(&progress_tx, &progress_diagnostics, execution_id, progress);

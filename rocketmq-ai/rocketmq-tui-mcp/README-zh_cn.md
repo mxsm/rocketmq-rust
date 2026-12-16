@@ -31,8 +31,8 @@ cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --conte
 1. 用 `{}` 调用 `tui_list_sessions`，按 `session_id` 选择窗口。别名可以重复。
 2. 用该 ID 调用 `tui_connect`，首次返回核对短码。在选中窗口按 **F6**，检查短码、环境和只读查询权限后按 **F7** 批准。
    再次调用 `tui_connect` 确认配对状态。按 **F8** 拒绝请求或撤销授权。
-3. 用同一 ID 调用 `tui_list_commands`，可指定 `command` 获取参数 Schema。当前开放基础模式的 `cluster.list`
-   和单组查询 `consumer.progress`，窗口在每次查询时重新核对目标。
+3. 用同一 ID 调用 `tui_list_commands`，可指定 `command` 获取参数 Schema。当前开放基础模式的 `cluster.list`、
+   单组查询 `consumer.progress` 和全域监控 `consumer.start_monitoring`。只有监控返回 `needs_approval: true`。
 
 调用 `tui_execute` 时填入选中的实例 ID，每次新查询使用一个新键。`cluster.list` 的空参数使用配对环境的预期集群。
 指定其他 `cluster_name` 返回 `OUT_OF_SCOPE`，传入 `more_stats` 返回 `INVALID_ARGUMENT`。
@@ -70,6 +70,28 @@ cargo run --locked -p rocketmq-admin-tui --features agent-control,tls -- --conte
 `max_diff_queue` 用 `topic`、`broker_name` 和 `queue_id` 标识首个达到最大值的队列。
 实测零积压返回 `"0"`。任一队列缺测时保留原始行，三个汇总字段都返回 `null`。
 没有返回行时还会将 `no_rows` 设为 `true`。
+
+## 监控消费积压
+
+按默认参数采集 3 轮时，使用以下参数调用 `tui_execute`。
+
+```json
+{
+  "session_id": "<selected session_id>",
+  "command": "consumer.start_monitoring",
+  "params": {"round_count": 3, "round_interval_millis": 5000, "max_events": 128},
+  "request_key": "monitor-1"
+}
+```
+
+`params` 中每个字段均可省略。轮数允许 1–10，轮间等待 1000–60000 毫秒，累计等待最多 120 秒，
+保留 1–256 个事件。每轮都会重新核对配置中的主节点，达到保留上限后仍采集全部消费组的积压。
+
+请求受理后立即返回 `awaiting_approval`。在选中的窗口按 **F6** 查看扫描详情，停止输入半秒后按
+**F7** 立即开始，或按 **F9** 拒绝。待批准请求 5 分钟后过期。120 秒的执行时限从批准开始，包含 RPC 耗时。
+使用同一个 `execution_id` 调用 `tui_get_result`，将上次的 `seq` 填入 `after_seq` 等待进度。
+中间轮次可能合并。最终 `summary` 返回 `rounds_completed`、`error_count` 和 `truncated`，
+不包含消费组名称或原始事件。实际视图为 `lag_history` 或 `table`。
 
 ## 查询流程
 

@@ -58,6 +58,8 @@ pub(crate) enum Outcome {
     Succeeded(QuerySummary),
     Failed(ErrorCode),
     TimedOut,
+    Rejected,
+    Expired,
     Cancelled(CancellationReason),
 }
 
@@ -96,7 +98,11 @@ impl Ledger {
         self.keys.insert(request.request_key().clone(), execution_id.clone());
         let execution = Execution {
             execution_id,
-            status: ExecutionStatus::Running,
+            status: if matches!(request, Execute::ConsumerStartMonitoring { .. }) {
+                ExecutionStatus::AwaitingApproval
+            } else {
+                ExecutionStatus::Running
+            },
             seq: 1,
             result_seq: 0,
             rendered_seq: 0,
@@ -128,14 +134,49 @@ impl Ledger {
         Ok(self.lookup(id)?.execution.clone())
     }
 
+    pub(crate) fn approve(&mut self, local_id: u64) -> bool {
+        let Some(entry) = self
+            .entries
+            .back_mut()
+            .filter(|e| e.local_id == local_id && e.execution.status == ExecutionStatus::AwaitingApproval)
+        else {
+            return false;
+        };
+        entry.execution.status = ExecutionStatus::Running;
+        entry.execution.seq += 1;
+        true
+    }
+
     pub(crate) fn progress(&mut self, local_id: u64) {
         if let Some(entry) = self
             .entries
             .back_mut()
-            .filter(|e| e.local_id == local_id && e.finished_at.is_none())
+            .filter(|e| e.local_id == local_id && e.execution.status == ExecutionStatus::Running)
         {
             entry.execution.seq += 1;
         }
+    }
+
+    pub(crate) fn monitoring_progress(
+        &mut self,
+        local_id: u64,
+        summary: rocketmq_tui_protocol::MonitoringSummary,
+    ) -> Option<Snapshot> {
+        let entry = self.entries.back_mut().filter(|e| {
+            e.local_id == local_id
+                && e.execution.status == ExecutionStatus::Running
+                && matches!(e.request, Execute::ConsumerStartMonitoring { .. })
+        })?;
+        let execution = &mut entry.execution;
+        execution.seq += 1;
+        execution.result_seq += 1;
+        let summary = QuerySummary::Monitoring(summary);
+        execution.summary = Some(summary.clone());
+        Some(Snapshot {
+            local_id,
+            result_seq: execution.result_seq,
+            summary: summary.into(),
+        })
     }
 
     /// The first terminal event wins. A repeated cancel or late result can
@@ -150,6 +191,8 @@ impl Ledger {
         entry.finished_at = Some(now);
         execution.seq += 1;
         execution.status = match outcome {
+            Outcome::Rejected => ExecutionStatus::Rejected,
+            Outcome::Expired => ExecutionStatus::Expired,
             Outcome::Succeeded(summary) => {
                 execution.summary = Some(summary);
                 execution.result_seq += 1;
@@ -178,15 +221,18 @@ impl Ledger {
     /// Only a completed write can acknowledge the exact snapshot painted.
     /// Animation frames and repeated reads must not wake progress waiters.
     pub(crate) fn rendered(&mut self, drawn: Drawn) {
+        // Pending or declined scans leave the previous result on screen.
         let Some(entry) = self
             .entries
-            .back_mut()
-            .filter(|e| e.local_id == drawn.snapshot.local_id)
+            .iter_mut()
+            .rev()
+            .find(|e| e.local_id == drawn.snapshot.local_id)
         else {
             return;
         };
         let execution = &mut entry.execution;
-        if execution.result_seq == 0
+        if !matches!(execution.status, ExecutionStatus::Running | ExecutionStatus::Succeeded)
+            || execution.result_seq == 0
             || execution.result_seq != drawn.snapshot.result_seq
             || (execution.is_rendered() && execution.view == Some(drawn.view))
         {

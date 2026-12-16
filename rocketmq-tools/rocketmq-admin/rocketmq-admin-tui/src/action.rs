@@ -120,7 +120,7 @@ impl Action {
             } => {
                 use rocketmq_tui_protocol::QuerySummary;
                 let retained = match summary {
-                    QuerySummary::ClusterList(_) => 0,
+                    QuerySummary::ClusterList(_) | QuerySummary::Monitoring(_) => 0,
                     QuerySummary::ConsumerProgress(lag) => {
                         let identity = lag
                             .max_diff_queue

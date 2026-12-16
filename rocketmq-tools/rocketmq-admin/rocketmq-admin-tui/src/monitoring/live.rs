@@ -27,6 +27,8 @@ pub(crate) type Publisher = watch::Sender<Option<Update>>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Update {
+    #[cfg(feature = "agent-control")]
+    pub(crate) summary: Option<rocketmq_tui_protocol::MonitoringSummary>,
     pub(crate) sequence: usize,
     pub(crate) message: String,
     pub(crate) history: Arc<History>,
@@ -104,9 +106,44 @@ impl History {
             return;
         }
         let _ = sender.send(Some(Update {
+            #[cfg(feature = "agent-control")]
+            summary: None,
             sequence,
             message: CommandProgress::Monitoring { sequence, event }.into_message(),
             history: Arc::new(self.snapshot()),
         }));
+    }
+
+    /// The scoped scan reports cumulative counters even after retention fills.
+    /// Publish only intermediate rounds. The worker delivers the final result
+    /// separately after the client scope has shut down.
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn publish_round(
+        sender: &Publisher,
+        options: super::MonitorOptions,
+        round: &super::MonitoringResult,
+    ) -> rocketmq_error::Result<()> {
+        if round.rounds_completed < options.rounds {
+            let history = Self::from_result(options, round);
+            let _ = sender.send(Some(Update {
+                summary: Some(Self::agent_summary(round)?),
+                sequence: round.rounds_completed as usize,
+                message: history.status(),
+                history: Arc::new(history),
+            }));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn agent_summary(
+        result: &super::MonitoringResult,
+    ) -> rocketmq_error::Result<rocketmq_tui_protocol::MonitoringSummary> {
+        Ok(rocketmq_tui_protocol::MonitoringSummary {
+            rounds_completed: result.rounds_completed,
+            error_count: u32::try_from(result.error_count)
+                .map_err(|_| crate::errors::invariant_violated("monitoring error count exceeds protocol limit"))?,
+            truncated: result.truncated,
+        })
     }
 }

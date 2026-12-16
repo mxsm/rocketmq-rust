@@ -124,6 +124,7 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
         None,
         Some("cluster.list"),
         Some("consumer.progress"),
+        Some("consumer.start_monitoring"),
         Some("topic.list"),
     ]
     .into_iter()
@@ -145,17 +146,18 @@ fn paired_catalog_only_expands_the_requested_scoped_query() {
             continue;
         }
         let Some(requested) = command else {
-            assert_eq!(result.commands.len(), 2);
+            assert_eq!(result.commands.len(), 3);
             assert!(result.commands.iter().all(|info| info.params_schema.is_none()));
             continue;
         };
         assert_eq!(result.commands.len(), 1);
         let info = &result.commands[0];
         assert_eq!(info.command.as_str(), requested);
-        assert!(!info.needs_approval);
+        assert_eq!(info.needs_approval, requested == "consumer.start_monitoring");
         let expected = match requested {
             "cluster.list" => ClusterListParams::schema(),
             "consumer.progress" => ConsumerProgressParams::schema(),
+            "consumer.start_monitoring" => rocketmq_tui_protocol::MonitoringParams::schema(),
             _ => panic!("unexpected command"),
         };
         assert_eq!(info.params_schema, Some(expected));

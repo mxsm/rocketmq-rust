@@ -16,8 +16,8 @@
 use rocketmq_tui_protocol::frame::{decode, decode_payload, encode, FrameError};
 use rocketmq_tui_protocol::limits::{DEFAULT_WAIT_MS, MAX_WAIT_MS};
 use rocketmq_tui_protocol::{
-    ClusterListParams, ErrorCode, Execute, ExecutionStatus, GetResult, Hello, Reply, Request, RequestKey, SessionId,
-    Tool, WaitMs, PROTOCOL_VERSION,
+    ClusterListParams, ErrorCode, Execute, ExecutionStatus, GetResult, Hello, MonitoringParams, Reply, Request,
+    RequestKey, SessionId, Tool, WaitMs, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -240,6 +240,107 @@ fn progress_normalizes_one_group_and_rejects_ambiguous_or_unbounded_inputs() {
             assert!(request("tui_execute", &args).is_err());
         }
     }
+}
+
+#[test]
+fn monitoring_defaults_and_retries_preserve_the_exact_approved_parameters() {
+    let mut args = execute();
+    args["command"] = json!("consumer.start_monitoring");
+    let original = query(&args);
+    let Execute::ConsumerStartMonitoring { params, .. } = &original else {
+        panic!("wrong command")
+    };
+    assert_eq!(*params, MonitoringParams::default());
+    assert_eq!(params.round_count(), 3);
+    assert_eq!(params.round_interval_millis(), 5000);
+    assert_eq!(params.max_events(), 128);
+    args["params"] = json!({"round_count":3, "round_interval_millis":5000, "max_events":128});
+    args["wait_ms"] = json!(0);
+    assert!(original.same_request(&query(&args)));
+    assert!(!original.same_request(&query(&execute())));
+    for changed in [
+        json!({"round_count":1}),
+        json!({"round_interval_millis":60000}),
+        json!({"max_events":1}),
+        json!({"round_count":10, "round_interval_millis":13333, "max_events":256}),
+        json!({"round_count":4, "round_interval_millis":40000}),
+        json!({"round_count":10, "round_interval_millis":1000}),
+    ] {
+        args["params"] = changed;
+        assert!(!original.same_request(&query(&args)));
+    }
+}
+
+#[test]
+fn monitoring_rejects_unknown_fields_and_waits_over_the_execution_budget() {
+    let mut args = execute();
+    args["command"] = json!("consumer.start_monitoring");
+    for invalid in [
+        json!(null),
+        json!([3, 5000, 128]),
+        json!({"round_count":0}),
+        json!({"round_count":11}),
+        json!({"round_count":null}),
+        json!({"round_interval_millis":999}),
+        json!({"round_interval_millis":60001}),
+        json!({"round_interval_millis":"5000"}),
+        json!({"round_count":4,"round_interval_millis":40001}),
+        json!({"round_count":10,"round_interval_millis":13334}),
+        json!({"max_events":0}),
+        json!({"max_events":257}),
+        json!({"max_events":1.5}),
+        json!({"consumer_group":"private"}),
+        json!({"include_running_info":true}),
+        json!({"approved":true}),
+    ] {
+        args["params"] = invalid;
+        assert!(request("tui_execute", &args).is_err(), "{args}");
+    }
+    assert_eq!(
+        MonitoringParams::try_new(u32::MAX, u64::MAX, usize::MAX),
+        Err(ErrorCode::InvalidArgument)
+    );
+}
+
+#[test]
+fn monitoring_schema_advertises_defaults_ranges_and_combined_wait_limit() {
+    let detail = json!(MonitoringParams::schema());
+    let tool = json!(Tool::TuiExecute.input_schema());
+    for schema in [&detail, &tool["$defs"]["MonitoringParams"]] {
+        assert_eq!(schema["additionalProperties"], false);
+        for (field, default, min, max) in [
+            ("round_count", 3, 1, 10),
+            ("round_interval_millis", 5000, 1000, 60000),
+            ("max_events", 128, 1, 256),
+        ] {
+            let property = &schema["properties"][field];
+            assert_eq!(property["default"], default);
+            assert_eq!(property["minimum"], min);
+            assert_eq!(property["maximum"], max);
+        }
+        let limits = schema["allOf"].as_array().unwrap();
+        assert_eq!(limits.len(), 7);
+        for (rounds, limit) in (4..=10).zip(limits) {
+            assert_eq!(limit["if"]["required"], json!(["round_count"]));
+            assert_eq!(limit["if"]["properties"]["round_count"]["const"], rounds);
+            assert_eq!(
+                limit["then"]["properties"]["round_interval_millis"]["maximum"],
+                120000 / (rounds - 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn monitoring_summary_accepts_only_progress_counts_and_the_truncation_flag() {
+    let mut reply = json!({"name":"tui_get_result","result":{
+        "execution_id":"e_8","status":"running","seq":5,"result_seq":2,"rendered_seq":2,"view":"lag_history",
+        "summary":{"rounds_completed":2,"error_count":1,"truncated":true}
+    }});
+    let roundtrip = |value: &Value| decode::<Reply>(&encode(value).unwrap());
+    assert_eq!(json!(roundtrip(&reply).unwrap()), reply);
+    reply["result"]["summary"]["consumer_groups"] = json!(["private"]);
+    assert!(roundtrip(&reply).is_err());
 }
 
 #[test]

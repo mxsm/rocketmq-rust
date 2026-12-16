@@ -49,9 +49,13 @@ impl RocketmqTuiApp {
     pub(super) fn handle_event(&mut self, event: &Event) {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key_event(*key),
+            #[cfg(feature = "agent-control")]
+            Event::Key(key) if key.kind == KeyEventKind::Repeat => self.agent.record_input(),
             Event::Mouse(mouse) => self.handle_mouse_event(*mouse),
             Event::Paste(text) => self.handle_paste(text),
             Event::Resize(..) => {
+                #[cfg(feature = "agent-control")]
+                self.agent.clear_review();
                 self.view.icons.invalidate();
                 self.view.invalidate_layout();
             }
@@ -61,13 +65,15 @@ impl RocketmqTuiApp {
 
     pub(super) fn handle_key_event(&mut self, key: KeyEvent) {
         #[cfg(feature = "agent-control")]
+        let reviewed = self.agent.reviewed_monitor();
+        #[cfg(feature = "agent-control")]
         self.agent.record_input();
         self.state.touch();
         // The pointer highlight belongs to the mouse; typing hides it.
         self.view.set_hover(None);
 
         #[cfg(feature = "agent-control")]
-        if self.handle_agent_key(key) {
+        if self.handle_agent_key(key, reviewed) {
             return;
         }
 
@@ -87,7 +93,7 @@ impl RocketmqTuiApp {
     }
 
     #[cfg(feature = "agent-control")]
-    fn handle_agent_key(&mut self, key: KeyEvent) -> bool {
+    fn handle_agent_key(&mut self, key: KeyEvent, reviewed: Option<u64>) -> bool {
         // A key meant for a dismissed review must not operate the form
         // underneath it or reject a different peer that just took the slot.
         let was_open = self.state.agent.as_ref().is_some_and(|panel| panel.open);
@@ -101,12 +107,34 @@ impl RocketmqTuiApp {
         if key.modifiers.is_empty() && key.kind == KeyEventKind::Press {
             match key.code {
                 KeyCode::F(8) => panel.revoke(),
-                KeyCode::F(6) if unblocked => panel.open = !panel.open,
+                KeyCode::F(6) if unblocked => {
+                    let paused = panel
+                        .monitoring
+                        .as_mut()
+                        .is_some_and(|review| std::mem::take(&mut review.paused));
+                    panel.open = paused || !panel.open;
+                }
                 KeyCode::Esc if panel.open => panel.open = false,
+                KeyCode::F(9) if unblocked && panel.open && panel.monitoring.is_some() => {
+                    self.reject_monitor();
+                    return true;
+                }
+                KeyCode::F(7) if unblocked && panel.open && panel.monitoring.is_some() => {
+                    if let Some(id) = reviewed.filter(|id| panel.monitoring.as_ref().is_some_and(|r| r.id == *id)) {
+                        self.approve_monitor(id);
+                    } else if let Some(review) = &mut panel.monitoring {
+                        // Some terminals send another Press after the initial
+                        // repeat delay. Holding F7 must never arm the scan.
+                        review.paused = true;
+                        self.agent.clear_review();
+                    }
+                    return true;
+                }
                 KeyCode::F(7) if unblocked && panel.open && self.view.agent_review_drawn => panel.approve(),
                 _ => return panel.open,
             }
             self.view.agent_review_drawn = false;
+            self.agent.clear_review();
             self.refresh_agent();
             return true;
         }

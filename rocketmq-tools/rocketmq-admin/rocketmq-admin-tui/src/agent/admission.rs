@@ -16,7 +16,7 @@
 //! Nothing in this module reads or edits the operator's form.
 mod ledger;
 
-use rocketmq_admin_core::client_adapter::services::consumer::ScopedConsumerProgressRequest;
+use rocketmq_admin_core::client_adapter::services::consumer::{ScopedConsumerProgressRequest, ScopedMonitoringRequest};
 use rocketmq_tui_protocol::limits::USER_INPUT_GRACE;
 use rocketmq_tui_protocol::{ClusterName, ErrorCode, Execute, Failure};
 use std::time::Duration;
@@ -70,7 +70,7 @@ pub(crate) fn normalize(request: &mut Execute, expected: &str) -> Result<Cluster
             params.cluster_name = Some(cluster.clone());
             Ok(cluster)
         }
-        Execute::ConsumerProgress { .. } => {
+        Execute::ConsumerProgress { .. } | Execute::ConsumerStartMonitoring { .. } => {
             ClusterName::try_from(expected.to_owned()).map_err(|_| ErrorCode::OutOfScope)
         }
     }
@@ -81,6 +81,7 @@ pub(crate) fn normalize(request: &mut Execute, expected: &str) -> Result<Cluster
 pub(crate) enum ScopedQuery {
     ClusterList(ClusterName),
     ConsumerProgress(ScopedConsumerProgressRequest),
+    Monitoring(ScopedMonitoringRequest, crate::monitoring::MonitorOptions),
 }
 
 pub(crate) fn prepare(
@@ -88,12 +89,13 @@ pub(crate) fn prepare(
     catalog: &[CommandSpec],
     exposed: &[&str],
 ) -> Result<(CommandSpec, CommandFormState, ScopedQuery), ErrorCode> {
-    let id = match request {
-        Execute::ClusterList { .. } => "cluster.list",
-        Execute::ConsumerProgress { .. } => "consumer.progress",
+    let (id, required) = match request {
+        Execute::ClusterList { .. } => ("cluster.list", CommandClass::DirectRead),
+        Execute::ConsumerProgress { .. } => ("consumer.progress", CommandClass::DirectRead),
+        Execute::ConsumerStartMonitoring { .. } => (crate::monitoring::COMMAND, CommandClass::ApprovalRequired),
     };
     let spec = catalog.iter().find(|spec| spec.id == id).ok_or(ErrorCode::NotAllowed)?;
-    if query_class(spec, exposed) != Some(CommandClass::DirectRead) {
+    if query_class(spec, exposed) != Some(required) {
         return Err(ErrorCode::NotAllowed);
     }
     let mut form = CommandFormState::for_command(spec);
@@ -119,6 +121,23 @@ pub(crate) fn prepare(
             }
             form.set_value("show_client_ip", "false".to_owned());
             ScopedQuery::ConsumerProgress(progress)
+        }
+        Execute::ConsumerStartMonitoring { params, .. } => {
+            let options = crate::monitoring::MonitorOptions {
+                rounds: params.round_count(),
+                interval_millis: params.round_interval_millis(),
+                max_events: params.max_events(),
+                lag: true,
+                running_info: false,
+            };
+            let request = ScopedMonitoringRequest::try_new(options.rounds, options.interval_millis, options.max_events)
+                .map_err(|_| ErrorCode::InvalidArgument)?;
+            form.set_value("round_count", options.rounds.to_string());
+            form.set_value("round_interval_millis", options.interval_millis.to_string());
+            form.set_value("max_events", options.max_events.to_string());
+            form.set_value("include_undone_msgs", options.lag.to_string());
+            form.set_value("include_running_info", options.running_info.to_string());
+            ScopedQuery::Monitoring(request, options)
         }
     };
     if !form.validate_for(spec) || spec.expected_confirmation(&form).is_some() {

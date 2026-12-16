@@ -88,7 +88,7 @@ use rocketmq_admin_core::client_adapter::services::consumer::UpdateSubscriptionG
 use rocketmq_admin_core::client_adapter::services::consumer::UpdateSubscriptionGroupRequest;
 #[cfg(feature = "agent-control")]
 use rocketmq_admin_core::client_adapter::services::consumer::{
-    ScopedConsumerProgressRequest, ScopedConsumerProgressRow,
+    ScopedConsumerProgressRequest, ScopedConsumerProgressRow, ScopedMonitoringRequest,
 };
 use rocketmq_admin_core::client_adapter::services::controller::ControllerConfigQueryRequest;
 use rocketmq_admin_core::client_adapter::services::controller::ControllerConfigQueryResult;
@@ -2273,6 +2273,29 @@ impl TuiAdminFacade {
                 &context.scope,
                 self.credentials.clone(),
                 self.client_runtime(),
+            ),
+        )
+        .await
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) async fn monitor_agent_lag(
+        &self,
+        request: ScopedMonitoringRequest,
+        progress: impl FnMut(&MonitoringResult) -> CanonicalResult<()>,
+    ) -> CanonicalResult<MonitoringResult> {
+        let context = self
+            .context
+            .as_ref()
+            .ok_or_else(|| crate::errors::invariant_violated("agent monitoring requires a verified context"))?;
+        self.signed_aggregate(
+            &[RequestCode::GetAllSubscriptionGroupConfig, RequestCode::GetConsumeStats],
+            ConsumerService::start_scoped_monitoring(
+                request,
+                &context.scope,
+                self.credentials.clone(),
+                self.client_runtime(),
+                progress,
             ),
         )
         .await

@@ -35,6 +35,8 @@ async fn verified_tls_reaches_admin_consume_and_producer_in_the_command_runtime(
         ("cluster.list", &[][..]),
         #[cfg(feature = "agent-control")]
         ("consumer.progress", &[("consumer_group", "orders")]),
+        #[cfg(feature = "agent-control")]
+        ("consumer.start_monitoring", &[][..]),
         ("message.consume", &[("topic", "Orders")]),
         ("producer.send_message", &[("topic", "Orders"), ("body", "probe")]),
     ] {
@@ -84,10 +86,15 @@ async fn verified_tls_reaches_admin_consume_and_producer_in_the_command_runtime(
                             "consumer.progress" => Some(ScopedQuery::ConsumerProgress(
                                 ScopedConsumerProgressRequest::try_new("orders", None).unwrap(),
                             )),
+                            "consumer.start_monitoring" => Some(ScopedQuery::Monitoring(
+                                rocketmq_admin_core::client_adapter::services::consumer::ScopedMonitoringRequest::try_new(1, 1000, 128).unwrap(),
+                                crate::monitoring::MonitorOptions { rounds: 1, interval_millis: 1000, lag: true, running_info: false, max_events: 128 },
+                            )),
                             _ => None,
                         };
                         if let Some(query) = query {
-                            return crate::commands::execute_agent_query(&facade, &command, query)
+                            let updates = (command.id == crate::monitoring::COMMAND).then(|| crate::monitoring::Reader::channel(1).0);
+                            return crate::commands::execute_agent_query(&facade, &command, query, updates)
                                 .await
                                 .map(|(view, _)| view);
                         }

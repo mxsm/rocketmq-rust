@@ -103,9 +103,11 @@ async fn only_a_complete_local_review_can_approve_one_live_connection() {
             let Reply::TuiListCommands(catalog) = rpc(&mut first, list()).await else {
                 panic!("an approved connection must see the scoped command");
             };
-            assert_eq!(catalog.commands.len(), 2);
+            assert_eq!(catalog.commands.len(), 3);
             assert_eq!(catalog.commands[0].command.as_str(), "cluster.list");
             assert_eq!(catalog.commands[1].command.as_str(), "consumer.progress");
+            assert_eq!(catalog.commands[2].command.as_str(), "consumer.start_monitoring");
+            assert!(catalog.commands[2].needs_approval);
             assert!(catalog.commands.iter().all(|command| command.params_schema.is_none()));
             assert_eq!(rpc(&mut second, list()).await, denied(ErrorCode::NotPaired));
             assert_eq!(rpc(&mut second, connect()).await, denied(ErrorCode::Busy));

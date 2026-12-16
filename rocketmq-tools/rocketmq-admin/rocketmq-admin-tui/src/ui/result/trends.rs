@@ -161,8 +161,15 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: Layout, history: &
     };
     let status = super::status(ctx, usize::from(layout.chart.width) - 22);
     let title_width = usize::from(layout.chart.width).saturating_sub(status.as_ref().map_or(0, Line::width) + 6);
+    let title = "Lag history";
+    #[cfg(feature = "agent-control")]
+    let title = if state.showing_agent_result() {
+        "Agent · Lag history"
+    } else {
+        title
+    };
     let title = format!(
-        "Lag history  /  {}  /  {}",
+        "{title}  /  {}  /  {}",
         escape_line(&selected.group),
         escape_line(&selected.topic)
     );

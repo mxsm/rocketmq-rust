@@ -172,6 +172,7 @@ pub enum CancellationReason {
 pub enum View {
     BrokerMap,
     QueueLag,
+    LagHistory,
     Table,
 }
 
@@ -192,6 +193,16 @@ pub struct ClusterSummary {
 pub enum QuerySummary {
     ClusterList(ClusterSummary),
     ConsumerProgress(ConsumerProgressSummary),
+    Monitoring(MonitoringSummary),
+}
+
+/// Aggregate progress or terminal counts. The window keeps the sampled groups and events local.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MonitoringSummary {
+    pub rounds_completed: u32,
+    pub error_count: u32,
+    pub truncated: bool,
 }
 
 /// Queue IDs are local to a topic and broker.

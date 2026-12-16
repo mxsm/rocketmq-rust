@@ -21,8 +21,8 @@ use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientConfig, ClientRe
 use rmcp::service::{PeerRequestOptions, RunningService};
 use rmcp::{RoleClient, ServiceError, ServiceExt};
 use rocketmq_tui_protocol::{
-    Commands, Connection, ErrorCode, Execute, Execution, ExecutionStatus, Failure, GetResult, Permission, Reply,
-    Request, Response, SessionId, Sessions, Tool,
+    Commands, Connection, ErrorCode, Execute, Execution, ExecutionStatus, Failure, GetResult, MonitoringParams,
+    MonitoringSummary, Permission, QuerySummary, Reply, Request, Response, SessionId, Sessions, Tool, View,
 };
 use rocketmq_tui_transport::{Listener, Server};
 use serde_json::{json, Value};
@@ -129,6 +129,13 @@ async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_t
                 "tui_execute",
                 json!({
                     "session_id": id, "request_key": "k", "command": "cluster.list", "params": {"more_stats": true}
+                }),
+            ),
+            tool(
+                "tui_execute",
+                json!({
+                    "session_id": id, "request_key": "k", "command": "consumer.start_monitoring",
+                    "params": {"round_count": 4, "round_interval_millis": 40001}
                 }),
             ),
             tool(
@@ -300,6 +307,63 @@ async fn selected_window_retries_busy_and_returns_a_terminal_result_or_resumable
         );
         assert!(matches!(request, Request::TuiGetResult(_)));
         assert_eq!(result.unwrap(), json!(failed));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn monitoring_returns_the_approval_receipt_then_follows_progress_and_completion_by_id() {
+    with_adapter(async |client| {
+        let listener = Listener::bind("stdio-monitor").unwrap();
+        listener.set_pairable(true).unwrap();
+        let mut window = pair(client, &listener).await;
+        let id = &listener.info().session_id;
+        let submit = tool(
+            "tui_execute",
+            json!({
+                "session_id": id, "request_key": "watch", "command": "consumer.start_monitoring", "params": {}
+            }),
+        );
+        let pending = execution("e_watch", ExecutionStatus::AwaitingApproval, 1);
+        let (receipt, request) = tokio::join!(
+            invoke(client, submit),
+            reply(&mut window, Reply::TuiExecute(pending.clone()))
+        );
+        assert!(matches!(
+            request,
+            Request::TuiExecute(Execute::ConsumerStartMonitoring { session_id, request_key, params, .. })
+                if session_id == *id && request_key.as_str() == "watch" && params == MonitoringParams::default()
+        ));
+        assert_eq!(receipt.unwrap(), json!(pending));
+
+        // A coalesced progress update can skip intermediate sequence numbers.
+        let mut last = pending;
+        for (status, seq, rounds) in [(ExecutionStatus::Running, 5, 2), (ExecutionStatus::Succeeded, 7, 3)] {
+            let follow = tool(
+                "tui_get_result",
+                json!({"session_id": id, "execution_id": last.execution_id, "after_seq": last.seq}),
+            );
+            let mut next = execution("e_watch", status, seq);
+            next.view = Some(View::LagHistory);
+            next.result_seq = u64::from(rounds);
+            next.summary = Some(QuerySummary::Monitoring(MonitoringSummary {
+                rounds_completed: rounds,
+                error_count: 1,
+                truncated: true,
+            }));
+            let (result, ()) = tokio::join!(invoke(client, follow), async {
+                for snapshot in [&last, &next] {
+                    let request = reply(&mut window, Reply::TuiGetResult(snapshot.clone())).await;
+                    assert!(matches!(
+                        request,
+                        Request::TuiGetResult(GetResult::ByExecution { execution_id, after_seq, .. })
+                            if execution_id == last.execution_id && after_seq == Some(last.seq)
+                    ));
+                }
+            });
+            assert_eq!(result.unwrap(), json!(next));
+            last = next;
+        }
     })
     .await;
 }

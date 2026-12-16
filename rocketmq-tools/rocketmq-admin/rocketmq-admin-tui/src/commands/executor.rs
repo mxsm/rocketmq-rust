@@ -1439,6 +1439,7 @@ pub(crate) fn execute_agent_query<'a>(
     facade: &'a TuiAdminFacade,
     spec: &'a CommandSpec,
     query: crate::agent::admission::ScopedQuery,
+    updates: Option<monitoring::Publisher>,
 ) -> CommandExecutionFuture<'a, (CommandResultViewModel, rocketmq_tui_protocol::QuerySummary)> {
     use crate::agent::{admission::ScopedQuery, projection};
     use rocketmq_tui_protocol::QuerySummary;
@@ -1458,7 +1459,19 @@ pub(crate) fn execute_agent_query<'a>(
                     let (view, summary) = projection::consumer_progress(spec.title, &group, &rows)?;
                     Ok((view, QuerySummary::ConsumerProgress(summary)))
                 }
-                ScopedQuery::ClusterList(_) | ScopedQuery::ConsumerProgress(_) => {
+                ScopedQuery::Monitoring(request, options) if spec.id == monitoring::COMMAND => {
+                    let sender =
+                        updates.ok_or_else(|| crate::errors::invariant_violated("missing monitoring channel"))?;
+                    let result = facade
+                        .monitor_agent_lag(request, |round| {
+                            monitoring::History::publish_round(&sender, options, round)
+                        })
+                        .await?;
+                    let summary = monitoring::History::agent_summary(&result)?;
+                    let view = CommandResultViewModel::consumer_monitoring(spec.title, &result, options);
+                    Ok((view, QuerySummary::Monitoring(summary)))
+                }
+                ScopedQuery::ClusterList(_) | ScopedQuery::ConsumerProgress(_) | ScopedQuery::Monitoring(..) => {
                     Err(crate::errors::invariant_violated("unexpected agent command"))
                 }
             }

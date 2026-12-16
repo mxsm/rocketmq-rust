@@ -17,10 +17,10 @@
 
 use crate::action::Action;
 use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome, Snapshot};
-use crate::agent::session::{Grant, Panel};
+use crate::agent::session::{Grant, MonitorReview, Panel};
 use crate::agent::transport::{Envelope, Inbox, Window};
 use crate::state::{CommandExecutionState, Overlay};
-use rocketmq_tui_protocol::limits::SNAPSHOT_TIMEOUT;
+use rocketmq_tui_protocol::limits::{APPROVAL_TIMEOUT, MONITORING_TIMEOUT, SNAPSHOT_TIMEOUT};
 use rocketmq_tui_protocol::{
     CancellationReason, ErrorCode, Execute, Execution, ExecutionId, ExecutionStatus, Failure, GetResult, Reply, Request,
 };
@@ -33,6 +33,7 @@ use super::RocketmqTuiApp;
 pub(super) struct Controller {
     pub(super) inbox: Inbox,
     last_input: Option<Instant>,
+    reviewed: Option<(u64, Instant)>,
     connection: Option<Connection>,
 }
 
@@ -45,11 +46,40 @@ struct Connection {
 struct Running {
     id: u64,
     deadline: Instant,
+    // Keep the frozen command in the UI until the operator decides. There
+    // is no worker, client scope or live channel while approval is pending.
+    pending: Option<Box<CommandRequest>>,
 }
 
 impl Controller {
     pub(super) fn record_input(&mut self) {
         self.last_input = Some(Instant::now());
+    }
+
+    pub(super) fn clear_review(&mut self) {
+        self.reviewed = None;
+    }
+
+    /// Require a quiet gap after both the first full frame and the last
+    /// input. Even terminals that report auto-repeat as Press cannot arm
+    /// a scan with a burst of keys.
+    pub(super) fn reviewed_monitor(&self) -> Option<u64> {
+        let (id, drawn) = self.reviewed?;
+        let since = self.last_input.map_or(drawn, |last| last.max(drawn));
+        (since.elapsed() >= std::time::Duration::from_millis(500)).then_some(id)
+    }
+
+    pub(super) fn deadline(&self, id: u64) -> Option<Instant> {
+        let running = self.connection.as_ref()?.running.as_ref()?;
+        (running.id == id && running.pending.is_none()).then_some(running.deadline)
+    }
+
+    pub(super) fn monitor_progress(
+        &mut self,
+        id: u64,
+        summary: rocketmq_tui_protocol::MonitoringSummary,
+    ) -> Option<Snapshot> {
+        self.connection.as_mut()?.ledger.monitoring_progress(id, summary)
     }
 
     fn bind(&mut self, grant: &Grant) -> Result<(), Failure> {
@@ -97,6 +127,10 @@ impl RocketmqTuiApp {
     /// terminator in its result. Discard any candidate even on write failure.
     pub(super) fn finish_agent_frame(&mut self, written: std::io::Result<()>) -> std::io::Result<()> {
         let candidate = self.view.drawn_query.take();
+        let drawn = self.view.drawn_approval.take().filter(|_| written.is_ok());
+        if self.agent.reviewed.map(|(id, _)| id) != drawn {
+            self.agent.reviewed = drawn.map(|id| (id, Instant::now()));
+        }
         written?;
         if let (Some(book), Some(drawn)) = (&mut self.agent.connection, candidate) {
             book.ledger.rendered(drawn);
@@ -114,17 +148,19 @@ impl RocketmqTuiApp {
     }
 
     pub(super) fn refresh_agent(&mut self) -> bool {
+        let was_open = self.state.agent.as_ref().is_some_and(|panel| panel.open);
         let changed = self
             .state
             .agent
             .as_mut()
             .is_some_and(|panel| panel.refresh(self.state.context_name.as_deref(), &self.state.namesrv_addr));
         if changed {
+            self.agent.clear_review();
             self.view.agent_review_drawn = false;
             self.redraw = true;
         }
         self.check_agent_lifetime();
-        changed
+        changed || (was_open && self.state.agent.as_ref().is_none_or(|panel| !panel.open))
     }
 
     // Also recheck before accepting a worker event, even if it beats the
@@ -136,6 +172,10 @@ impl RocketmqTuiApp {
             self.stop_agent(CancellationReason::SessionRevoked);
             self.agent.connection = None;
         } else if let Some(task) = book.running.as_ref().filter(|r| now >= r.deadline) {
+            if task.pending.is_some() {
+                self.end_approval(Outcome::Expired);
+                return;
+            }
             let id = task.id;
             self.agent.finish(id, Outcome::TimedOut);
             self.abort_running_task_if_matches(id);
@@ -149,7 +189,59 @@ impl RocketmqTuiApp {
         }
     }
 
+    fn close_review(&mut self) {
+        if let Some(panel) = &mut self.state.agent {
+            panel.monitoring = None;
+            panel.open = false;
+        }
+        self.agent.clear_review();
+        self.redraw = true;
+    }
+
+    fn end_approval(&mut self, outcome: Outcome) -> bool {
+        let Some(task) = self
+            .agent
+            .connection
+            .as_ref()
+            .and_then(|b| b.running.as_ref())
+            .filter(|task| task.pending.is_some())
+        else {
+            return false;
+        };
+        self.agent.finish(task.id, outcome);
+        self.close_review();
+        true
+    }
+
+    pub(super) fn preempt_approval(&mut self) {
+        self.end_approval(Outcome::Cancelled(CancellationReason::PreemptedByUser));
+    }
+
+    pub(super) fn reject_monitor(&mut self) {
+        self.end_approval(Outcome::Rejected);
+    }
+
+    pub(super) fn approve_monitor(&mut self, reviewed_id: u64) {
+        self.check_agent_lifetime();
+        let Some(book) = &mut self.agent.connection else { return };
+        let Some(task) = &mut book.running else { return };
+        let now = Instant::now();
+        if task.id != reviewed_id || now >= task.deadline || book.grant.check(now).is_err() {
+            return;
+        }
+        let Some(request) = task.pending.take() else { return };
+        if !book.ledger.approve(task.id) {
+            return;
+        }
+        task.deadline = now + MONITORING_TIMEOUT;
+        self.close_review();
+        self.start_execution(*request);
+    }
+
     fn stop_agent(&mut self, reason: CancellationReason) {
+        if self.end_approval(Outcome::Cancelled(reason)) {
+            return;
+        }
         let Some(task) = self.agent.connection.as_ref().and_then(|b| b.running.as_ref()) else {
             return;
         };
@@ -210,7 +302,10 @@ impl RocketmqTuiApp {
 
     fn cancel_agent(&mut self, id: &ExecutionId, now: Instant) -> Result<Execution, Failure> {
         let snapshot = self.agent.ledger()?.by_id(id, now).map_err(failure)?;
-        if snapshot.status != ExecutionStatus::Running {
+        if !matches!(
+            snapshot.status,
+            ExecutionStatus::Running | ExecutionStatus::AwaitingApproval
+        ) {
             return Ok(snapshot);
         }
         self.stop_agent(CancellationReason::CancelledByAgent);
@@ -235,6 +330,11 @@ impl RocketmqTuiApp {
         // Dropping a running handle requests cancellation. Its client scope
         // still belongs to the command until the completion is reaped.
         let occupied = matches!(self.state.execution, CommandExecutionState::Running { .. })
+            || self
+                .agent
+                .connection
+                .as_ref()
+                .is_some_and(|book| book.running.is_some())
             || self.running_task.is_some()
             || !self.command_tasks.is_empty();
         idle(panel, occupied, self.agent.last_input, now)?;
@@ -245,24 +345,49 @@ impl RocketmqTuiApp {
             .ok_or_else(|| failure(ErrorCode::NotPaired))?;
         book.grant.check(Instant::now()).map_err(failure)?;
         let id = self.state.next_execution_id();
+        let review = match &request {
+            Execute::ConsumerStartMonitoring { params, .. } => Some(MonitorReview {
+                id,
+                paused: false,
+                cluster: cluster.clone(),
+                params: *params,
+            }),
+            Execute::ClusterList { .. } | Execute::ConsumerProgress { .. } => None,
+        };
         let receipt = book.ledger.start(request, id, now).map_err(failure)?;
-        book.running = Some(Running {
-            id,
-            deadline: now + SNAPSHOT_TIMEOUT,
-        });
         let origin = Origin::Agent {
             cluster,
             query,
             grant: book.grant.clone(),
         };
         self.redraw = true;
-        self.start_execution(CommandRequest {
+        let command = CommandRequest {
             execution_id: id,
             command,
             form,
             environment: self.admin_facade.clone(),
             origin,
+        };
+        if let Some(review) = review {
+            let panel = self
+                .state
+                .agent
+                .as_mut()
+                .ok_or_else(|| failure(ErrorCode::SessionGone))?;
+            panel.monitoring = Some(review);
+            book.running = Some(Running {
+                id,
+                deadline: now + APPROVAL_TIMEOUT,
+                pending: Some(Box::new(command)),
+            });
+            return Ok(receipt);
+        }
+        book.running = Some(Running {
+            id,
+            deadline: now + SNAPSHOT_TIMEOUT,
+            pending: None,
         });
+        self.start_execution(command);
         // A synchronous startup failure has already settled the same ID.
         self.agent
             .ledger()?

@@ -20,7 +20,9 @@ use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::response::{Commands, Connection, Execution, Sessions};
-use crate::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
+use crate::{
+    ClusterName, CommandId, ConsumerGroup, ExecutionId, MonitoringParams, RequestKey, SessionId, TopicName, WaitMs,
+};
 
 /// Accept only named fields, even for nested DTOs. Serde otherwise also
 /// accepts a struct's positional representation (for example, an empty array).
@@ -140,24 +142,38 @@ pub enum Execute {
         #[serde(default)]
         wait_ms: WaitMs,
     },
+    #[serde(rename = "consumer.start_monitoring")]
+    ConsumerStartMonitoring {
+        session_id: SessionId,
+        request_key: RequestKey,
+        params: MonitoringParams,
+        #[serde(default)]
+        wait_ms: WaitMs,
+    },
 }
 
 impl Execute {
     pub fn session_id(&self) -> &SessionId {
         match self {
-            Self::ClusterList { session_id, .. } | Self::ConsumerProgress { session_id, .. } => session_id,
+            Self::ClusterList { session_id, .. }
+            | Self::ConsumerProgress { session_id, .. }
+            | Self::ConsumerStartMonitoring { session_id, .. } => session_id,
         }
     }
 
     pub fn request_key(&self) -> &RequestKey {
         match self {
-            Self::ClusterList { request_key, .. } | Self::ConsumerProgress { request_key, .. } => request_key,
+            Self::ClusterList { request_key, .. }
+            | Self::ConsumerProgress { request_key, .. }
+            | Self::ConsumerStartMonitoring { request_key, .. } => request_key,
         }
     }
 
     pub fn wait_ms(&self) -> WaitMs {
         match self {
-            Self::ClusterList { wait_ms, .. } | Self::ConsumerProgress { wait_ms, .. } => *wait_ms,
+            Self::ClusterList { wait_ms, .. }
+            | Self::ConsumerProgress { wait_ms, .. }
+            | Self::ConsumerStartMonitoring { wait_ms, .. } => *wait_ms,
         }
     }
 
@@ -170,8 +186,12 @@ impl Execute {
         match (self, other) {
             (Self::ClusterList { params, .. }, Self::ClusterList { params: other, .. }) => params == other,
             (Self::ConsumerProgress { params, .. }, Self::ConsumerProgress { params: other, .. }) => params == other,
-            (Self::ClusterList { .. }, Self::ConsumerProgress { .. })
-            | (Self::ConsumerProgress { .. }, Self::ClusterList { .. }) => false,
+            (Self::ConsumerStartMonitoring { params, .. }, Self::ConsumerStartMonitoring { params: other, .. }) => {
+                params == other
+            }
+            (Self::ClusterList { .. }, Self::ConsumerProgress { .. } | Self::ConsumerStartMonitoring { .. })
+            | (Self::ConsumerProgress { .. }, Self::ClusterList { .. } | Self::ConsumerStartMonitoring { .. })
+            | (Self::ConsumerStartMonitoring { .. }, Self::ClusterList { .. } | Self::ConsumerProgress { .. }) => false,
         }
     }
 }
