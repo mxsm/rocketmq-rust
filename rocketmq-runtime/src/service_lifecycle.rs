@@ -254,9 +254,12 @@ impl ServiceLifecycleConfig {
     ///
     /// # Errors
     ///
-    /// Returns a configuration runtime failure for a malformed address, non-UTF-8 input,
-    /// zero timeout, a liveness window shorter than two progress intervals, or a
-    /// drain method list other than `POST` or `GET,POST`.
+    /// Returns a configuration error for non-Unicode input, an invalid probe address,
+    /// or a duration outside its allowed range of whole seconds. The shutdown timeout
+    /// must be 1 to 300 seconds and the liveness window 2 to 300 seconds, inclusive.
+    /// A configured drain method list must pass [`DrainRequestMethods::parse`].
+    /// It requires `POST`, permits `GET` once alongside it, and ignores case, order
+    /// and surrounding whitespace. Duplicate methods are rejected.
     pub fn from_env(service_name: impl Into<Arc<str>>) -> RuntimeResult<Self> {
         let probe_bind_addr = optional_env(HEALTH_BIND_ADDR_ENV)?
             .map(|raw| parse_socket_addr(HEALTH_BIND_ADDR_ENV, &raw))
