@@ -36,12 +36,29 @@ class SreCapabilityCatalogGeneratorTest(unittest.TestCase):
 
         identifiers = {command.identifier for command in commands}
         domains = {command.domain for command in commands}
-        self.assertEqual(100, len(commands))
-        self.assertEqual(17, len(domains))
-        self.assertEqual(100, len(identifiers))
+        self.assertEqual(103, len(commands))
+        self.assertEqual(18, len(domains))
+        self.assertEqual(len(commands), len(identifiers))
         self.assertNotIn("container.add_broker", identifiers)
         self.assertNotIn("container.remove_broker", identifiers)
         self.assertNotIn("Container", domains)
+
+    def test_diagnostics_are_read_only_catalog_entries(self) -> None:
+        commands = generator.parse_commands(
+            generator.CATALOG_SOURCE.read_text(encoding="utf-8")
+        )
+        diagnostics = [cmd for cmd in commands if cmd.domain == "Diagnostics"]
+        self.assertEqual(
+            {"doctor", "diagnose.lag", "watch.lag"},
+            {cmd.identifier for cmd in diagnostics},
+        )
+        for command in diagnostics:
+            with self.subTest(command=command.identifier):
+                self.assertEqual("Read", generator.sre_class(command))
+                rendered = generator.render([command], "sha256:fixture")
+                self.assertIn("      queryable: true\n", rendered)
+                self.assertIn("      executable: false\n", rendered)
+                self.assertIn("    execution_supported: false\n", rendered)
 
     def test_source_revision_is_portable_and_tracks_content_changes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

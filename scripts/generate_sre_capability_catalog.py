@@ -366,9 +366,9 @@ def main() -> int:
 
     commands = parse_commands(CATALOG_SOURCE.read_text(encoding="utf-8"))
     domains = {command.domain for command in commands}
-    if len(commands) != 100 or len(domains) != 17:
+    if len(commands) != 103 or len(domains) != 18:
         print(
-            f"expected 100 commands across 17 domains, found {len(commands)} across {len(domains)}",
+            f"expected 103 commands across 18 domains, found {len(commands)} across {len(domains)}",
             file=sys.stderr,
         )
         return 1
