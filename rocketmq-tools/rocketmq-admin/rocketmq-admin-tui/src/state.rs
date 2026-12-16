@@ -652,6 +652,8 @@ pub struct AppState {
     pub namesrv_addr: String,
     /// The startup context fixes the NameServer for the lifetime of the window.
     pub(crate) context_name: Option<String>,
+    #[cfg(feature = "agent-control")]
+    pub(crate) agent: Option<crate::agent::session::Panel>,
     pub(crate) acl_configured: bool,
     pub search: String,
     pub form: CommandFormState,
@@ -705,6 +707,8 @@ impl AppState {
             focus,
             namesrv_addr: namesrv_addr.unwrap_or_default().to_string(),
             context_name: None,
+            #[cfg(feature = "agent-control")]
+            agent: None,
             acl_configured: false,
             search: String::new(),
             form,

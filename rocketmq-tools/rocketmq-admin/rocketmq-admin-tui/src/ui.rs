@@ -19,6 +19,8 @@
 //! registered in the [`ViewCache`], which is what turns a mouse position back into
 //! an intent on the next event.
 
+#[cfg(feature = "agent-control")]
+mod agent;
 mod effects;
 mod footer;
 mod header;
@@ -113,6 +115,9 @@ pub(crate) struct ViewCache {
     /// Data rows available below the optional chart and table header.
     pub(crate) result_rows: usize,
     pub(crate) chart_available: bool,
+    /// Approval requires a complete review in the most recent frame.
+    #[cfg(feature = "agent-control")]
+    pub(crate) agent_review_drawn: bool,
     /// Largest scroll offset the open overlay can use.
     pub(crate) overlay_max_scroll: usize,
     pub(crate) overlay_rows: usize,
@@ -147,6 +152,10 @@ impl ViewCache {
         self.terminal_area = None;
         self.result_rows = 0;
         self.chart_available = false;
+        #[cfg(feature = "agent-control")]
+        {
+            self.agent_review_drawn = false;
+        }
     }
 
     /// Discard mouse coordinates on a mode change, but keep paging accurate if
@@ -356,6 +365,23 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         view.trends = Default::default();
         overlay::paint_too_small(frame, area);
+        #[cfg(feature = "agent-control")]
+        if let Some(panel) = &state.agent {
+            agent::paint_status(frame, area, panel, false);
+        }
+        finish(frame, view);
+        return;
+    }
+
+    // Give the operator an unobstructed review, including on terminals with
+    // Sixel graphics. No ordinary pane, cursor, or toast can cover the code.
+    #[cfg(feature = "agent-control")]
+    if let Some(panel) = state
+        .agent
+        .as_ref()
+        .filter(|panel| panel.open && state.overlay() == Overlay::None)
+    {
+        agent::paint_panel(frame, area, panel, view);
         finish(frame, view);
         return;
     }
@@ -378,6 +404,15 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     if let Some(layout) = result_layout {
         result::paint(frame, &ctx, layout, view);
     }
+    // The connection and stop key stay visible even during the startup fade.
+    #[cfg(feature = "agent-control")]
+    let frames = match &state.agent {
+        Some(panel) => Frames {
+            footer: agent::paint_status(frame, frames.footer, panel, state.overlay() == Overlay::None),
+            ..frames
+        },
+        None => frames,
+    };
     footer::paint(frame, &ctx, frames.footer, view.chart_available);
 
     paint_comet(frame, &ctx, &frames);

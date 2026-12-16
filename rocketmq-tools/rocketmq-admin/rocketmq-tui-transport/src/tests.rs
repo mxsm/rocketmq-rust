@@ -68,6 +68,43 @@ async fn real_windows_with_the_same_alias_are_independent() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn pairing_availability_tracks_each_instance_without_changing_its_record_length() -> io::Result<()> {
+    let first = Listener::bind("same-alias")?;
+    let second = Listener::bind("same-alias")?;
+    let initial = first.info();
+    let path = platform::directory(false)?.join(format!("{}.json", initial.session_id.as_str()));
+    let length = platform::open_record(&path)?.metadata()?.len();
+    for pairable in [true, false, true, true, false] {
+        first.set_pairable(pairable)?;
+        let expected = SessionInfo {
+            pairable,
+            ..initial.clone()
+        };
+        assert_eq!(first.info(), &expected);
+        assert_eq!(platform::open_record(&path)?.metadata()?.len(), length);
+        let listed = discover()?;
+        assert!(listed.contains(&expected));
+        assert!(listed.contains(second.info()));
+        assert!(!second.info().pairable);
+    }
+    assert!(!initial.pairable);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pairing_update_does_not_overwrite_a_replaced_record() -> io::Result<()> {
+    let listener = Listener::bind("replaced")?;
+    let path = platform::directory(false)?.join(format!("{}.json", listener.info().session_id.as_str()));
+    std::fs::remove_file(&path)?;
+    let _replacement = platform::publish(&path, b"replacement")?;
+    listener.set_pairable(true)?;
+    drop(listener);
+    assert_eq!(std::fs::read(&path)?, b"replacement");
+    Ok(())
+}
+
+#[tokio::test]
 async fn memory_transport_uses_the_same_typed_frames() -> io::Result<()> {
     let (mut server, mut client) = in_memory(&SessionId::from_bytes([1; 16])).await?;
     client.send(&call()).await?;

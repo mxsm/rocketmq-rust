@@ -24,9 +24,9 @@ async fn a_verified_handshake_cannot_execute_and_ui_failure_drains_all_peers() {
     let alias = format!("test-transport-{}", std::process::id());
     let mut connections = Vec::new();
     let mut instance = None;
-    let result = with_session(Some(&alias), runtime.service_context(), async {
+    let result = with_session(Some(&alias), Some("east"), runtime.service_context(), |_| async {
         let info = discover()?.into_iter().find(|s| s.alias == alias).unwrap();
-        assert!(!info.pairable);
+        assert!(info.pairable);
         let target = Target::select(&info.session_id)?;
         instance = Some(info.session_id.clone());
         let idle = target.connect().await?;
@@ -73,7 +73,7 @@ async fn no_session_runs_the_ui_without_a_transport_component() {
     let runtime = test_client_runtime();
     let parent = runtime.service_context();
     let children = parent.task_group().component_count();
-    with_session(None, parent, async {
+    with_session(None, None, parent, |_| async {
         assert_eq!(parent.task_group().component_count(), children);
         Ok::<_, io::Error>(())
     })

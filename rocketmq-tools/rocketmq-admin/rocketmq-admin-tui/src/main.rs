@@ -77,9 +77,17 @@ fn main() -> anyhow::Result<()> {
         let alias = startup.agent_session().map(str::to_owned);
         let run_result = match startup.connect(client_runtime.clone()).await {
             Ok(facade) => {
+                #[cfg(not(feature = "agent-control"))]
                 let ui = run(facade);
                 #[cfg(feature = "agent-control")]
-                let ui = agent::transport::with_session(alias.as_deref(), client_runtime.service_context(), ui);
+                let context = facade.context_name().map(str::to_owned);
+                #[cfg(feature = "agent-control")]
+                let ui = agent::transport::with_session(
+                    alias.as_deref(),
+                    context.as_deref(),
+                    client_runtime.service_context(),
+                    |session| run(facade, session),
+                );
                 ui.await
             }
             Err(error) => Err(error.into()),
@@ -118,12 +126,16 @@ fn admin_tui_runtime_config() -> RuntimeConfig {
     config
 }
 
-async fn run(facade: TuiAdminFacade) -> anyhow::Result<()> {
+async fn run(
+    facade: TuiAdminFacade,
+    #[cfg(feature = "agent-control")] session: Option<agent::session::Session>,
+) -> anyhow::Result<()> {
     let terminal = terminal::enter()?;
     let local = tokio::task::LocalSet::new();
-    let result = local
-        .run_until(RocketmqTuiApp::with_admin_facade(facade).run(terminal))
-        .await;
+    let app = RocketmqTuiApp::with_admin_facade(facade);
+    #[cfg(feature = "agent-control")]
+    let app = app.with_agent(session);
+    let result = local.run_until(app.run(terminal)).await;
     terminal::leave()?;
     result
 }

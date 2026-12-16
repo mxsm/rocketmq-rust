@@ -29,6 +29,8 @@ use crate::state::Overlay;
 use crate::test_support::find;
 use crate::view_model::TableViewModel;
 
+#[cfg(feature = "agent-control")]
+mod agent;
 mod monitoring;
 mod result_viewport;
 mod workflows;

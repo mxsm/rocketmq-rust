@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use rocketmq_tui_protocol::{frame, ErrorCode, SessionId, SessionInfo, PROTOCOL_VERSION};
@@ -37,13 +37,29 @@ fn record_path(dir: &Path, id: &SessionId) -> PathBuf {
     dir.join(format!("{}.json", id.as_str()))
 }
 
+fn encode_record(info: &SessionInfo) -> io::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(info).map_err(io::Error::other)?;
+    // Only the boolean changes. Pad the shorter spelling with JSON whitespace
+    // so that updates never need to truncate the file while readers use it.
+    if info.pairable {
+        bytes.push(b' ');
+    }
+    Ok(bytes)
+}
+
 pub(super) fn publish(dir: &Path, info: &SessionInfo) -> io::Result<platform::Record> {
-    let bytes = serde_json::to_vec(info).map_err(io::Error::other)?;
-    platform::publish(&record_path(dir, &info.session_id), &bytes)
+    platform::publish(&record_path(dir, &info.session_id), &encode_record(info)?)
+}
+
+pub(super) fn update(record: &mut platform::Record, info: &SessionInfo) -> io::Result<()> {
+    let bytes = encode_record(info)?;
+    // Reuse the original handle even if the name has since been replaced.
+    record.file.rewind()?;
+    record.file.write_all(&bytes)
 }
 
 fn read_record(dir: &Path, id: &SessionId) -> io::Result<SessionInfo> {
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(MAX_RECORD_BYTES as usize + 1);
     platform::open_record(&record_path(dir, id))?
         .take(MAX_RECORD_BYTES + 1)
         .read_to_end(&mut bytes)?;

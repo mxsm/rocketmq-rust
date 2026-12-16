@@ -174,7 +174,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
 }
 
 /// Returns a centered rectangle that grows to `width` by `height` as `opening` reaches one.
-fn modal(area: Rect, width: u16, height: u16, opening: f32) -> Rect {
+pub(super) fn modal(area: Rect, width: u16, height: u16, opening: f32) -> Rect {
     let scale = 0.8 + 0.2 * opening.clamp(0.0, 1.0);
     let fit = |wanted: u16, available: u16, margin: u16| {
         let full = wanted.min(available.saturating_sub(margin)).max(1);
@@ -191,7 +191,7 @@ fn modal(area: Rect, width: u16, height: u16, opening: f32) -> Rect {
 }
 
 /// Clears `rect`, frames it, and returns the padded content area.
-fn open(
+pub(super) fn open(
     frame: &mut Frame,
     rect: Rect,
     border: Color,
@@ -213,7 +213,7 @@ fn open(
     }
 }
 
-fn close_hint() -> Line<'static> {
+pub(super) fn close_hint() -> Line<'static> {
     Line::from(vec![
         Span::raw(" "),
         widgets::keycap("Esc"),
