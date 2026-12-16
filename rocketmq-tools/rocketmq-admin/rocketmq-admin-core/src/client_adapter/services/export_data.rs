@@ -1113,6 +1113,7 @@ impl ExportService {
         };
         let config_type_names = request.config_type_names();
 
+        crate::client_adapter::security::record_aggregate_size(targets.len());
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
             let (exported, error) = match admin
@@ -1182,6 +1183,7 @@ impl ExportService {
             }
         };
 
+        crate::client_adapter::security::record_aggregate_size(targets.len());
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
             let (exported, error) = if request.dry_run() {

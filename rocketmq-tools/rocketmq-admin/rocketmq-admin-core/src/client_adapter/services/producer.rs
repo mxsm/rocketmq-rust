@@ -189,15 +189,26 @@ pub struct SendMessageStatusRequest {
     broker_name: CheetahString,
     message_size: usize,
     count: u32,
+    #[serde(skip)]
+    producer_namesrv_addr: Option<String>,
 }
 
 impl SendMessageStatusRequest {
     pub fn try_new(broker_name: impl Into<String>, message_size: usize, count: u32) -> CanonicalResult<Self> {
         Ok(Self {
+            producer_namesrv_addr: None,
             broker_name: trim_required_cheetah("brokerName", broker_name)?,
             message_size,
             count,
         })
+    }
+
+    /// Select a local NameServer for the diagnostic producer instead of process discovery.
+    /// This connection choice is never serialized.
+    #[must_use]
+    pub fn with_selected_producer_namesrv(mut self, addr: Option<&str>) -> Self {
+        self.producer_namesrv_addr = addr.map(str::to_owned);
+        self
     }
 
     pub fn broker_name(&self) -> &CheetahString {
@@ -229,6 +240,8 @@ pub struct CheckMessageSendRtRequest {
     topic: CheetahString,
     amount: u64,
     size: usize,
+    #[serde(skip)]
+    producer_namesrv_addr: Option<String>,
 }
 
 impl CheckMessageSendRtRequest {
@@ -240,10 +253,19 @@ impl CheckMessageSendRtRequest {
             ));
         }
         Ok(Self {
+            producer_namesrv_addr: None,
             topic: trim_required_cheetah("topic", topic)?,
             amount,
             size,
         })
+    }
+
+    /// Select a local NameServer for the diagnostic producer instead of process discovery.
+    /// This connection choice is never serialized.
+    #[must_use]
+    pub fn with_selected_producer_namesrv(mut self, addr: Option<&str>) -> Self {
+        self.producer_namesrv_addr = addr.map(str::to_owned);
+        self
     }
 
     pub fn topic(&self) -> &CheetahString {
@@ -271,6 +293,13 @@ pub struct CheckMessageSendRtRow {
 pub struct CheckMessageSendRtResult {
     pub rows: Vec<CheckMessageSendRtRow>,
     pub avg_rt: f64,
+}
+
+pub(super) fn diagnostic_client_config(mut config: ClientConfig, selected: Option<&str>) -> ClientConfig {
+    if let Some(addr) = selected {
+        config.set_namesrv_addr(addr.into());
+    }
+    config
 }
 
 pub struct ProducerService;
@@ -380,7 +409,10 @@ impl ProducerService {
 
         let mut builder = DefaultMQProducer::builder(client_runtime)
             .producer_group(SEND_MESSAGE_STATUS_PRODUCER_GROUP.to_string())
-            .client_config(client_config);
+            .client_config(diagnostic_client_config(
+                client_config,
+                request.producer_namesrv_addr.as_deref(),
+            ));
         if let Some(credentials) = credentials {
             builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
         }
@@ -433,6 +465,9 @@ impl ProducerService {
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<CheckMessageSendRtResult> {
         let mut builder = DefaultMQProducer::builder(client_runtime).producer_group(current_millis().to_string());
+        if let Some(addr) = request.producer_namesrv_addr.as_deref() {
+            builder = builder.client_config(diagnostic_client_config(ClientConfig::default(), Some(addr)));
+        }
         if let Some(credentials) = credentials {
             builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
         }
@@ -559,4 +594,14 @@ fn admin_builder_with_credentials(
         Some(hook) => builder.credentials(hook),
         None => builder,
     }
+}
+
+#[test]
+fn diagnostic_client_selection_overrides_a_different_process_default() {
+    let mut config = ClientConfig::default();
+    config.set_namesrv_addr("ambient.example.test".into());
+    let selected = diagnostic_client_config(config.clone(), Some("selected.example.test"));
+    assert_eq!(selected.get_namesrv_addr().as_deref(), Some("selected.example.test"));
+    let original = diagnostic_client_config(config, None);
+    assert_eq!(original.get_namesrv_addr().as_deref(), Some("ambient.example.test"));
 }

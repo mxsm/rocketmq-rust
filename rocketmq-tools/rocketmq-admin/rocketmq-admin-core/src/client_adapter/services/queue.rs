@@ -330,6 +330,7 @@ impl QueueService {
             }
         }
 
+        crate::client_adapter::security::record_aggregate_size(entries.len() + failures.len());
         Ok(CheckRocksdbCqWriteProgressResult {
             cluster_found: true,
             entries,

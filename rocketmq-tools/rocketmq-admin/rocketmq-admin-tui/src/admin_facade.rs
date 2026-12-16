@@ -15,13 +15,17 @@
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 use std::sync::Arc;
 
+use rocketmq_admin_core::client_adapter::services::error_view::with_aggregate_permission_check;
 use rocketmq_admin_core::client_adapter::AdminBuilder;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
+use rocketmq_admin_core::core::security::AdminCredentials;
+use rocketmq_protocol::code::request_code::RequestCode;
 
 #[derive(Clone)]
 pub struct TuiAdminFacade {
     client_runtime: Arc<ClientRuntime>,
     namesrv_addr: Option<String>,
+    credentials: Option<AdminCredentials>,
 }
 
 impl std::fmt::Debug for TuiAdminFacade {
@@ -29,6 +33,7 @@ impl std::fmt::Debug for TuiAdminFacade {
         formatter
             .debug_struct("TuiAdminFacade")
             .field("namesrv_addr", &self.namesrv_addr)
+            .field("acl_configured", &self.acl_configured())
             .finish_non_exhaustive()
     }
 }
@@ -45,14 +50,137 @@ impl TuiAdminFacade {
         Self {
             client_runtime,
             namesrv_addr: None,
+            credentials: None,
         }
     }
 
     #[allow(dead_code)]
     pub fn with_namesrv_addr(client_runtime: Arc<ClientRuntime>, addr: impl Into<String>) -> Self {
         Self {
-            client_runtime,
             namesrv_addr: Some(addr.into()),
+            ..Self::new(client_runtime)
+        }
+    }
+
+    pub(crate) fn with_credentials(mut self, credentials: Option<AdminCredentials>) -> Self {
+        self.credentials = credentials;
+        self
+    }
+
+    pub(crate) fn acl_configured(&self) -> bool {
+        self.credentials.is_some()
+    }
+
+    // A diagnostic uses a producer independently of the discovery client.
+    // Do not let it sign for an address inherited from the process.
+    fn signed_diagnostic_namesrv(&self) -> rocketmq_error::Result<Option<&str>> {
+        if !self.acl_configured() {
+            return Ok(None);
+        }
+        self.namesrv_addr()
+            .map(str::trim)
+            .filter(|addr| !addr.is_empty())
+            .map(Some)
+            .ok_or_else(|| crate::errors::argument_invalid("select a NameServer before a signed send diagnostic"))
+    }
+
+    fn signed_aggregate<T>(
+        &self,
+        codes: &'static [RequestCode],
+        operation: impl std::future::Future<Output = rocketmq_error::Result<T>>,
+    ) -> impl std::future::Future<Output = rocketmq_error::Result<T>> {
+        // Box before building the wrapper. In debug builds the dispatcher
+        // reserves stack slots for every command, including unselected ones.
+        let observe = self.acl_configured() && !codes.is_empty();
+        let operation = Box::pin(operation);
+        async move {
+            if observe {
+                with_aggregate_permission_check(codes, operation).await
+            } else {
+                operation.await
+            }
+        }
+    }
+
+    // Service configuration contains raw credentials even when Debug on
+    // the original server config would hide them. Only change display copies.
+    fn redact_config_value<V: From<&'static str>>(&self, key: &str, value: &mut V) {
+        if self.acl_configured()
+            && matches!(
+                key,
+                "initAuthenticationUser"
+                    | "innerClientAuthenticationCredentials"
+                    | "tls.server.keyPassword"
+                    | "tls.client.keyPassword"
+                    | "tlsServerKeyPassword"
+                    | "tlsClientKeyPassword"
+            )
+        {
+            *value = "<redacted>".into();
+        }
+    }
+
+    fn redact_config_map<K: AsRef<str>, V: From<&'static str>>(
+        &self,
+        properties: &mut std::collections::HashMap<K, V>,
+    ) {
+        if self.acl_configured() {
+            for (key, value) in properties {
+                self.redact_config_value(key.as_ref(), value);
+            }
+        }
+    }
+
+    // Broker user records serialize passwords even though their Debug
+    // representation is redacted. Scrub them before creating any result view.
+    fn redact_users(&self, users: &mut [rocketmq_protocol::protocol::body::user_info::UserInfo]) {
+        if self.acl_configured() {
+            for user in users.iter_mut() {
+                user.password = None;
+            }
+            self.redact_principals(users.iter_mut().filter_map(|user| user.username.as_mut()));
+        }
+    }
+
+    fn redact_principals<'a, S>(&self, values: impl Iterator<Item = &'a mut S>)
+    where
+        S: AsRef<str> + From<&'static str> + 'a,
+    {
+        if let Some(credentials) = &self.credentials {
+            for value in values {
+                if credentials.is_current_principal(value.as_ref()) {
+                    *value = "<redacted>".into();
+                }
+            }
+        }
+    }
+
+    fn redact_copy<'a, S>(
+        &self,
+        names: impl Iterator<Item = &'a mut S>,
+        failures: &mut [rocketmq_admin_core::client_adapter::services::auth::AuthOperationFailure],
+    ) where
+        S: AsRef<str> + From<&'static str> + 'a,
+    {
+        self.redact_principals(names);
+        if self.acl_configured() {
+            // Copy failures include the account in the operation text.
+            // Keep the typed code and per-broker result without parsing prose.
+            for failure in failures {
+                failure.error.clone_from(&failure.error_code);
+            }
+        }
+    }
+
+    pub(crate) fn principal_label<'a>(&self, value: &'a str) -> &'a str {
+        if self
+            .credentials
+            .as_ref()
+            .is_some_and(|credentials| credentials.is_current_principal(value.trim()))
+        {
+            "<redacted>"
+        } else {
+            value
         }
     }
 
@@ -67,6 +195,10 @@ impl TuiAdminFacade {
     #[allow(dead_code)]
     pub fn admin_builder(&self) -> AdminBuilder {
         let builder = AdminBuilder::new(Arc::clone(&self.client_runtime));
+        let builder = match &self.credentials {
+            Some(credentials) => builder.credentials(credentials.clone()),
+            None => builder,
+        };
         match &self.namesrv_addr {
             Some(addr) => builder.namesrv_addr(addr),
             None => builder,
@@ -80,7 +212,7 @@ impl TuiAdminFacade {
     pub(crate) fn with_client_runtime(&self, client_runtime: Arc<ClientRuntime>) -> Self {
         Self {
             client_runtime,
-            namesrv_addr: self.namesrv_addr.clone(),
+            ..self.clone()
         }
     }
 }

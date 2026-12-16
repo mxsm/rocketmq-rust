@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 
@@ -28,6 +29,57 @@ fn run_local_test(test: impl Future<Output = ()>) {
         tokio::time::timeout(Duration::from_secs(20), test)
             .await
             .expect("command and cleanup must finish within the test deadline");
+    });
+}
+
+#[test]
+fn acl_command_runtime_signs_only_configured_queries_and_sanitizes_denials() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+    use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::protocol::EncodedFrame;
+    use rocketmq_protocol::protocol::RemotingCommand;
+
+    run_local_test(async {
+        for signed in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let parent = test_client_runtime();
+            let credentials = signed
+                .then(|| AdminCredentials::try_new("test-access", "test-secret", Some("test-token".into())).unwrap());
+            let facade = TuiAdminFacade::new(parent.clone()).with_credentials(credentials);
+            let mut app = RocketmqTuiApp::with_admin_facade(facade);
+            app.apply_action(Action::NamesrvChanged(listener.local_addr().unwrap().to_string()));
+            app.apply_action(Action::SearchChanged("topic.list".into()));
+            assert_eq!(app.state.selected_command().id, "topic.list");
+            app.apply_action(Action::ExecuteRequested);
+
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut input = Default::default();
+            let request = loop {
+                assert_ne!(peer.read_buf(&mut input).await.unwrap(), 0);
+                if let Some(request) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
+                    break request;
+                }
+            };
+            let field = |name: &str| request.ext_fields()?.get(name).map(|value| value.as_str());
+            assert_eq!(field("Signature").is_some_and(|v| !v.is_empty()), signed);
+            assert_eq!(field("AccessKey"), signed.then_some("test-access"));
+            assert_eq!(field("SecurityToken"), signed.then_some("test-token"));
+            assert!(field("SecretKey").is_none());
+
+            let response = RemotingCommand::create_response_command_with_code(ResponseCode::NoPermission.to_i32())
+                .set_opaque(request.opaque())
+                .set_remark("backend-canary");
+            peer.write_all(&EncodedFrame::from_command(response).unwrap().into_bytes())
+                .await
+                .unwrap();
+            let completion = app.command_tasks.join_next().await.unwrap();
+            app.complete_command_task(completion);
+            if signed {
+                assert_eq!(app.state.last_error.as_deref(), Some("Permission denied"));
+            }
+            app.shutdown_commands().await;
+            assert!(parent.shutdown().await.is_healthy());
+        }
     });
 }
 

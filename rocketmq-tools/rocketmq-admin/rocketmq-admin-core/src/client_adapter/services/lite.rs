@@ -482,6 +482,7 @@ impl LiteService {
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
                 let broker_addrs =
                     BrokerAddressResolver::fetch_master_addr_by_cluster_name(&cluster_info, cluster_name)?;
+                crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
                 let mut entries = Vec::with_capacity(broker_addrs.len());
                 for broker_addr in broker_addrs {
                     match admin.get_broker_lite_info(broker_addr.clone()).await {
@@ -554,6 +555,7 @@ impl LiteService {
             }
         }
 
+        crate::client_adapter::security::record_aggregate_size(entries.len());
         Ok(ParentTopicInfoQueryResult {
             parent_topic: request.parent_topic().clone(),
             entries,
@@ -616,6 +618,7 @@ impl LiteService {
             }
         }
 
+        crate::client_adapter::security::record_aggregate_size(entries.len());
         Ok(LiteTopicInfoQueryResult {
             parent_topic: request.parent_topic().clone(),
             lite_topic: request.lite_topic().clone(),
@@ -696,6 +699,7 @@ impl LiteService {
         lag_count_top_k.sort_by_key(|item| std::cmp::Reverse(item.lag_count()));
         lag_timestamp_top_k.sort_by_key(|item| item.earliest_unconsumed_timestamp());
 
+        crate::client_adapter::security::record_aggregate_size(entries.len());
         Ok(LiteGroupInfoQueryResult {
             parent_topic: request.parent_topic().clone(),
             group: request.group().clone(),
@@ -765,6 +769,7 @@ impl LiteService {
             }
         }
 
+        crate::client_adapter::security::record_aggregate_size(entries.len());
         Ok(LiteClientInfoQueryResult {
             parent_topic: request.parent_topic().clone(),
             group: request.group().clone(),
@@ -832,6 +837,7 @@ impl LiteService {
             }
         }
 
+        crate::client_adapter::security::record_aggregate_size(entries.len());
         Ok(TriggerLiteDispatchResult {
             parent_topic: request.parent_topic().clone(),
             group: request.group().clone(),

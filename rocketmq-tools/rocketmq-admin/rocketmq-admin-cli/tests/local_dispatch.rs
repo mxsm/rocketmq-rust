@@ -161,6 +161,24 @@ fn only_topic_list_previews_skip_remote_setup() {
 }
 
 #[test]
+fn acl_environment_rejects_a_token_with_blank_keys_before_remote_dispatch() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rocketmq-admin-cli"))
+        .args(["topic", "topicList"])
+        .env_remove("ROCKETMQ_SERIALIZE_TYPE")
+        .env_remove("rocketmq.serialize.type")
+        .env("ROCKETMQ_ACL_ACCESS_KEY", " ")
+        .env("ROCKETMQ_ACL_SECRET_KEY", "")
+        .env("ROCKETMQ_ACL_SECURITY_TOKEN", "token-only-marker")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(64));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("core.argument.invalid"));
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("token-only-marker"));
+    }
+}
+
+#[test]
 fn remote_paths_still_check_remoting_defaults_and_acl() {
     for args in [
         &["topic", "topicList"][..],

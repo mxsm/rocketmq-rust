@@ -74,13 +74,24 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
                 height: 1,
             },
         );
+        if ctx.state.acl_configured {
+            let x = area.x + if wide { 10 } else { 1 };
+            widgets::put(
+                buffer,
+                x,
+                area.y + 1,
+                " ACL configured ",
+                theme::bold(theme::CYAN),
+                area.right().saturating_sub(x),
+            );
+        }
         let (left, y) = if wide {
             (field_end + 2, area.y)
         } else {
-            (area.x + 4, area.y + 1)
+            (area.x + if ctx.state.acl_configured { 17 } else { 4 }, area.y + 1)
         };
         let right = area.right() - 1;
-        let status = status_line(ctx, usize::from(right - left));
+        let status = status_line(ctx, usize::from(right.saturating_sub(left)));
         widgets::put_line_right(buffer, left, right, y, &status);
     }
     if let Some(cursor) = cursor {

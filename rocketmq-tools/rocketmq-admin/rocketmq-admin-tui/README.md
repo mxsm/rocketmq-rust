@@ -95,6 +95,19 @@ cargo run -p rocketmq-admin-tui
 The TUI starts without requiring a NameServer address. Set one from the
 NameServer focus area before executing cluster-backed commands.
 
+For an ACL-enabled cluster, supply `ROCKETMQ_ACL_ACCESS_KEY` and
+`ROCKETMQ_ACL_SECRET_KEY` together in the terminal that starts the TUI.
+`ROCKETMQ_ACL_SECURITY_TOKEN` is optional. Blank values count as unset.
+The TUI rejects incomplete credentials before entering terminal mode. The
+header shows `ACL configured` when credentials are present. This indicator
+does not verify permissions. Use a read-only account for queries and restart
+the TUI to change accounts. Leave all three variables unset for unsigned requests.
+Admin Core signs requests with HMAC-SHA256, just as it does for the CLI.
+Use a cluster configured to accept this algorithm. The client does not retry with a different algorithm.
+Select a NameServer in the TUI before running any signed network command.
+This also sets the NameServer for diagnostic producers. Clearing the address
+blocks signed network commands until you select an address again.
+
 Single-letter shortcuts work in **Commands** and **Result**. Text fields
 accept those letters as input.
 
