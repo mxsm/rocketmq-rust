@@ -183,13 +183,14 @@ impl OffsetStore {
         }
     }
 
-    /// Asynchronously pushes the given offset for the specified queue to the broker.
-    ///
-    /// When `is_oneway` is `true`, the request is sent without waiting for an acknowledgement.
+    /// The remote store submits the offset to the broker. With `is_oneway` set,
+    /// it sends the request without waiting for an acknowledgement.
+    /// The local file store returns `Ok(())` without sending or persisting anything.
     ///
     /// # Errors
     ///
-    /// Returns an error if the broker is unreachable or rejects the offset commit request.
+    /// The remote store can fail to find the broker, access the client API or send
+    /// the request. Only the acknowledged path can report a broker rejection.
     pub async fn update_consume_offset_to_broker(
         &self,
         mq: &MessageQueue,
@@ -328,13 +329,14 @@ pub(crate) trait OffsetStoreTrait {
     /// Asynchronously returns a snapshot of the offset table filtered by the given topic.
     async fn clone_offset_table(&self, topic: &str) -> HashMap<MessageQueue, i64>;
 
-    /// Asynchronously pushes the given offset for the specified queue to the broker.
-    ///
-    /// When `is_oneway` is `true`, the request is sent without waiting for an acknowledgement.
+    /// The remote store submits the offset to the broker. With `is_oneway` set,
+    /// it sends the request without waiting for an acknowledgement.
+    /// The local file store returns `Ok(())` without sending or persisting anything.
     ///
     /// # Errors
     ///
-    /// Returns an error if the broker is unreachable or rejects the offset commit request.
+    /// The remote store can fail to find the broker, access the client API or send
+    /// the request. Only the acknowledged path can report a broker rejection.
     async fn update_consume_offset_to_broker(
         &self,
         mq: &MessageQueue,
