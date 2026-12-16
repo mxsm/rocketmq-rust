@@ -182,6 +182,13 @@ impl MutationAdminBuilder {
         self
     }
 
+    /// Require server certificate verification before opening a mutation session.
+    /// Test sends with SDK message tracing enabled fail before discovery.
+    pub fn require_verified_tls(mut self) -> Self {
+        self.inner = self.inner.require_verified_tls();
+        self
+    }
+
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.inner = self.inner.clock(clock);
         self
@@ -516,6 +523,7 @@ impl TopicMutationAdmin for MutationAdminSession {
     fn send_topic_test_message<'a>(&'a mut self, request: &'a TopicSendRequest) -> AdminFuture<'a, TopicSendResult> {
         Box::pin(async move {
             self.inner.ensure_open()?;
+            self.inner.check_trace_support(request.trace_enabled)?;
             require_non_empty("topic", &request.topic)?;
             if request.message_body.is_empty() {
                 return Err(AdminError::invalid_argument("messageBody", "must not be empty"));

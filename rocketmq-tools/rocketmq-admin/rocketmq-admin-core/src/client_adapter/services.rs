@@ -18,6 +18,7 @@
 //! still require Client SDK types. Backend-neutral contracts remain in
 //! [`crate::core`].
 
+pub use crate::admin_transport::with_verified_tls;
 pub use rocketmq_error::Error;
 pub use rocketmq_error::Result;
 

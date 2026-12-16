@@ -296,17 +296,16 @@ impl ReadAdminBuilder {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("sre-read-{now_millis}"));
         let client_config = admin.client_config_mut();
-        if self.require_verified_tls {
-            client_config.tls_config.config_file.clear();
-            client_config.set_tls_test_mode_enable(false);
-            client_config.set_tls_client_auth_server(true);
-        }
         client_config.set_instance_name(instance_name.into());
         client_config.set_vip_channel_enabled(config.configured_vip_channel_enabled());
         if let Some(unit_name) = config.configured_unit_name() {
             client_config.set_unit_name(unit_name.into());
         }
-        admin.set_use_tls(config.configured_use_tls());
+        if self.require_verified_tls || crate::admin_transport::verified_tls_required() {
+            crate::admin_transport::require_verified_tls(client_config)?;
+        } else {
+            admin.set_use_tls(config.configured_use_tls());
+        }
         MQAdminReadExt::start(&mut admin)
             .await
             .map_err(|source| promote_to_admin_error("start_read_admin_session", source))?;

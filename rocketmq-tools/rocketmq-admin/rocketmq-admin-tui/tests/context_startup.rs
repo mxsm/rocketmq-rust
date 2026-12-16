@@ -172,15 +172,49 @@ async fn invalid_selections_fail_locally_without_falling_back_or_echoing_inputs(
 }
 
 #[tokio::test]
-async fn tls_required_and_non_private_files_are_rejected_before_connection() {
+async fn required_tls_checks_capability_and_credentials_before_connection() {
     let tls = Fixture::new(true, "required");
     local_rejection(
         tls.command().args(["--context", "east"]).env_remove("TUI_CTX_SECRET"),
-        "requires verified TLS",
+        if cfg!(feature = "tls") {
+            "credential referenced"
+        } else {
+            "requires verified TLS"
+        },
     )
     .await;
     tls.assert_idle();
+}
 
+#[tokio::test]
+#[cfg(feature = "tls")]
+async fn required_tls_never_sends_a_plaintext_discovery_to_a_rejecting_peer() {
+    let fixture = Fixture::new(true, "required");
+    let server = tokio::net::TcpListener::from_std(fixture.nameserver.try_clone().unwrap()).unwrap();
+    let mut cmd = fixture.command();
+    cmd.args(["--context", "east"]);
+    let child = cmd.spawn().unwrap();
+    let output = timeout(Duration::from_secs(12), async {
+        let (mut stream, _) = server.accept().await.unwrap();
+        let mut prefix = [0; 6];
+        stream.read_exact(&mut prefix).await.unwrap();
+        assert!(
+            matches!(prefix, [0x16, 0x03, _, _, _, 0x01]),
+            "expected TLS ClientHello"
+        );
+        drop(stream);
+        child.wait_with_output().await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8(output.stderr).unwrap().contains("marker"));
+    fixture.assert_idle();
+}
+
+#[tokio::test]
+async fn non_private_files_are_rejected_before_connection() {
     let fixture = Fixture::new(false, "disabled");
     #[cfg(unix)]
     {

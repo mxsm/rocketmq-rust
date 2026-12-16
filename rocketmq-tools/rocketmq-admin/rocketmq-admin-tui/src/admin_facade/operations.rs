@@ -2206,11 +2206,28 @@ impl TuiAdminFacade {
             } else {
                 &[]
             },
-            ClusterService::query_cluster_list_by_request_with_credentials(
-                self.cluster_list_request(more_stats, cluster_name),
-                self.credentials.clone(),
-                self.client_runtime(),
-            ),
+            async move {
+                let request = self.cluster_list_request(more_stats, cluster_name);
+                match &self.context {
+                    Some(context) => {
+                        ClusterService::query_scoped_cluster_list(
+                            request,
+                            &context.scope,
+                            self.credentials.clone(),
+                            self.client_runtime(),
+                        )
+                        .await
+                    }
+                    None => {
+                        ClusterService::query_cluster_list_by_request_with_credentials(
+                            request,
+                            self.credentials.clone(),
+                            self.client_runtime(),
+                        )
+                        .await
+                    }
+                }
+            },
         )
         .await
     }

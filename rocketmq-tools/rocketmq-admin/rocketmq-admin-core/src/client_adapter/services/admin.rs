@@ -35,6 +35,7 @@ pub(crate) struct AdminBuilder {
     client_runtime: Option<Arc<ClientRuntime>>,
     namesrv_addr: Option<String>,
     timeout_millis: Option<u64>,
+    vip_channel_enabled: Option<bool>,
     rpc_hook: Option<Arc<dyn RPCHook>>,
 }
 
@@ -70,6 +71,11 @@ impl AdminBuilder {
         self
     }
 
+    pub(crate) fn vip_channel_enabled(mut self, enabled: bool) -> Self {
+        self.vip_channel_enabled = Some(enabled);
+        self
+    }
+
     pub(crate) fn rpc_hook(mut self, hook: Arc<dyn RPCHook>) -> Self {
         self.rpc_hook = Some(hook);
         self
@@ -102,6 +108,10 @@ impl AdminBuilder {
         let instance_name = format!("tools-{}", current_millis());
         let client_config = admin.client_config_mut();
         client_config.set_instance_name(instance_name.into());
+        if let Some(enabled) = self.vip_channel_enabled {
+            client_config.set_vip_channel_enabled(enabled);
+        }
+        crate::admin_transport::configure_service_client(client_config)?;
 
         admin
             .start()

@@ -16,6 +16,7 @@
 
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::ClientConfig;
+use rocketmq_client_rust::ClientResult;
 use rocketmq_client_rust::DefaultMQProducer;
 use rocketmq_client_rust::{BrokerAdmin as _, RouteAdmin as _};
 use rocketmq_model::common::message::message_single::Message;
@@ -29,8 +30,11 @@ use std::collections::BTreeSet;
 
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::errors;
+use crate::read_client_adapter::DoctorRequest;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
+
+mod scoped;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClusterListMode {
@@ -236,43 +240,90 @@ pub struct ClusterSendMessageRtResult {
 
 pub struct ClusterService;
 
+enum ClusterListTarget<'a> {
+    Requested(Option<&'a CheetahString>),
+    Scoped(&'a DoctorRequest),
+}
+
+trait ClusterListReads {
+    async fn discovery(&self) -> CanonicalResult<ClusterInfo>;
+    async fn runtime_stats(&self, address: CheetahString) -> ClientResult<KVTable>;
+}
+
+impl ClusterListReads for DefaultMQAdminExt {
+    async fn discovery(&self) -> CanonicalResult<ClusterInfo> {
+        self.examine_broker_cluster_info()
+            .await
+            .map_err(crate::IntoCanonicalError::into_canonical_error)
+    }
+
+    async fn runtime_stats(&self, address: CheetahString) -> ClientResult<KVTable> {
+        self.fetch_broker_runtime_stats(address).await
+    }
+}
+
+fn runtime_sample(result: ClientResult<KVTable>) -> CanonicalResult<Option<KVTable>> {
+    match result {
+        Ok(stats) => Ok(Some(stats)),
+        // Only a Broker reply or a reply-body decode failure establishes that
+        // the verified channel worked. Keep missing samples for those replies.
+        Err(error)
+            if crate::admin_transport::verified_tls_required()
+                && errors::mutation_response_code(&error).is_none()
+                && !error.is(&rocketmq_error::CORE_SERIALIZATION_FAILED) =>
+        {
+            // Keep the stable failure classification without endpoint or TLS details.
+            Err(rocketmq_error::Error::new(error.descriptor()))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 impl ClusterService {
     pub async fn query_cluster_list_by_request_with_credentials(
         request: ClusterListQueryRequest,
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<ClusterListQueryResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::query_cluster_list_with_admin(&admin, &request).await;
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        let target = ClusterListTarget::Requested(request.cluster_name());
+        Self::query_cluster_list(builder, request.mode(), target).await
+    }
+
+    async fn query_cluster_list(
+        builder: AdminBuilder,
+        mode: ClusterListMode,
+        target: ClusterListTarget<'_>,
+    ) -> CanonicalResult<ClusterListQueryResult> {
+        let mut admin = builder.build_and_start().await?;
+        let result = Self::query_cluster_list_with_admin(&*admin, mode, target).await;
         admin.shutdown().await;
         result
     }
 
-    pub(crate) async fn query_cluster_list_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &ClusterListQueryRequest,
+    async fn query_cluster_list_with_admin(
+        admin: &impl ClusterListReads,
+        mode: ClusterListMode,
+        target: ClusterListTarget<'_>,
     ) -> CanonicalResult<ClusterListQueryResult> {
-        let cluster_info = admin
-            .examine_broker_cluster_info()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let cluster_names = target_cluster_names(request.cluster_name(), &cluster_info);
+        let cluster_info = admin.discovery().await?;
+        let cluster_names = match target {
+            ClusterListTarget::Requested(name) => target_cluster_names(name, &cluster_info),
+            ClusterListTarget::Scoped(scope) => scoped::verified_cluster_names(scope, &cluster_info)?,
+        };
 
         let mut result = ClusterListQueryResult {
-            mode: request.mode(),
+            mode,
             base_rows: Vec::new(),
             more_stats_rows: Vec::new(),
         };
 
-        match request.mode() {
+        match mode {
             ClusterListMode::Base => {
-                result.base_rows = collect_cluster_base_rows(&cluster_names, admin, &cluster_info).await;
+                result.base_rows = collect_cluster_base_rows(&cluster_names, admin, &cluster_info).await?;
             }
             ClusterListMode::MoreStats => {
-                result.more_stats_rows = collect_cluster_more_stats_rows(&cluster_names, admin, &cluster_info).await;
+                result.more_stats_rows = collect_cluster_more_stats_rows(&cluster_names, admin, &cluster_info).await?;
             }
         }
 
@@ -326,7 +377,7 @@ impl ClusterService {
             .client_config(super::producer::diagnostic_client_config(
                 client_config,
                 request.producer_namesrv_addr(),
-            ));
+            )?);
         if let Some(credentials) = credentials {
             builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
         }
@@ -453,14 +504,14 @@ fn target_cluster_names(cluster_name: Option<&CheetahString>, cluster_info: &Clu
 
 async fn collect_cluster_more_stats_rows(
     cluster_names: &BTreeSet<String>,
-    admin: &DefaultMQAdminExt,
+    admin: &impl ClusterListReads,
     cluster_info: &ClusterInfo,
-) -> Vec<ClusterMoreStatsRow> {
+) -> CanonicalResult<Vec<ClusterMoreStatsRow>> {
     let Some(cluster_addr_table) = cluster_info.cluster_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(broker_addr_table) = cluster_info.broker_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
 
     let mut rows = Vec::new();
@@ -485,7 +536,7 @@ async fn collect_cluster_more_stats_rows(
                     out_total_today: 0,
                 };
 
-                if let Ok(kv_table) = admin.fetch_broker_runtime_stats(addr.clone()).await {
+                if let Some(kv_table) = runtime_sample(admin.runtime_stats(addr.clone()).await)? {
                     if let (Some(put_yest_morning), Some(put_today_morning), Some(put_today_now)) = (
                         get_kv_value(&kv_table, "msgPutTotalYesterdayMorning"),
                         get_kv_value(&kv_table, "msgPutTotalTodayMorning"),
@@ -510,19 +561,19 @@ async fn collect_cluster_more_stats_rows(
         }
     }
 
-    rows
+    Ok(rows)
 }
 
 async fn collect_cluster_base_rows(
     cluster_names: &BTreeSet<String>,
-    admin: &DefaultMQAdminExt,
+    admin: &impl ClusterListReads,
     cluster_info: &ClusterInfo,
-) -> Vec<ClusterBaseInfoRow> {
+) -> CanonicalResult<Vec<ClusterBaseInfoRow>> {
     let Some(cluster_addr_table) = cluster_info.cluster_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(broker_addr_table) = cluster_info.broker_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
 
     let mut rows = Vec::new();
@@ -543,13 +594,13 @@ async fn collect_cluster_base_rows(
                     broker_name.clone(),
                     *broker_id,
                     addr.clone(),
-                    admin.fetch_broker_runtime_stats(addr.clone()).await.ok(),
+                    runtime_sample(admin.runtime_stats(addr.clone()).await)?,
                 ));
             }
         }
     }
 
-    rows
+    Ok(rows)
 }
 
 fn build_cluster_base_row(

@@ -131,7 +131,7 @@ fn build_consume_admin(
     client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     consumer_group: Option<&CheetahString>,
     namesrv_addr: Option<&str>,
-) -> DefaultMQAdminExt {
+) -> CanonicalResult<DefaultMQAdminExt> {
     let rpc_hook = credentials.as_ref().map(rpc_hook_from_credentials);
     let mut admin = match (rpc_hook, consumer_group) {
         (Some(hook), Some(group)) => {
@@ -147,7 +147,8 @@ fn build_consume_admin(
     admin
         .client_config_mut()
         .set_instance_name(current_millis().to_string().into());
-    admin
+    crate::admin_transport::configure_service_client(admin.client_config_mut())?;
+    Ok(admin)
 }
 
 fn route_topic_queues(
@@ -1914,7 +1915,7 @@ impl MessageService {
             client_runtime,
             request.consumer_group.as_ref(),
             request.namesrv_addr(),
-        );
+        )?;
         client
             .start()
             .await

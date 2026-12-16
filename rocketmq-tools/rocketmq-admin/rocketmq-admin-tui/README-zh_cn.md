@@ -70,10 +70,11 @@ TUI 和 CLI 均由 Admin Core 使用 HMAC-SHA256 签名。请确认集群接受�
 
 TUI 沿用 [CLI 的环境文件格式与权限要求](../rocketmq-admin-cli/README-zh_cn.md#核对环境与读取权限)。
 仅在集群明确允许明文连接时使用 `tls = "disabled"`。需要验证 TLS 的集群请保留 `tls = "required"`。
-即使构建时开启了 `tls` 特性，TUI 目前也会在连接前拒绝打开这类环境。
+这类环境需要在构建时启用 `tls` 特性。启动核验、管理请求和诊断 Producer 都会校验服务端证书。
+未启用该特性时，TUI 会在连接前拒绝启动。握手失败后不会退回明文连接。
 
 ```bash
-cargo run -p rocketmq-admin-tui -- --context east-test
+cargo run -p rocketmq-admin-tui --features tls -- --context east-test
 ```
 
 Unix 默认读取 `~/.config/rocketmq/contexts.toml`，Windows 默认读取
@@ -83,7 +84,14 @@ TUI 只读取该环境引用的凭据变量。引用的变量缺失或为空时�
 未声明凭据引用的环境始终匿名连接，即使已设置全局 ACL 变量。
 进入界面前，TUI 只向 NameServer 查询一次，核对预期集群以及主节点的名称和地址。
 顶部显示环境别名，NameServer 地址固定，切换环境需重启。
-启动核验不限制每条命令的目标。执行前请核对表单中填写的 Broker 或集群。
+
+`cluster.list` 的两种统计视图在 Cluster 留空时都使用环境中的预期集群。每次执行都会重新向
+NameServer 查询拓扑，核对主节点和从节点归属，只向这份拓扑中已核验的实例读取统计。
+如果指定了其他集群、主节点发生变化或节点归属不明，TUI 会在访问任何 Broker 前返回
+`OUT_OF_SCOPE`。请核对环境文件后重启。
+
+其他联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
+Broker 或集群，多个集群共用 NameServer 时尤其需要注意。环境的 TLS 策略仍然生效。
 
 ### 快捷键
 

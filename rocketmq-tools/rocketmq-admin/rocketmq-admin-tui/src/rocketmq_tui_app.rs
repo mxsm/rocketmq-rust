@@ -563,10 +563,7 @@ impl RocketmqTuiApp {
                 .admin_facade
                 .namesrv_addr()
                 .is_none_or(|addr| addr.trim().is_empty())
-            && !matches!(
-                self.state.selected_command().id,
-                "message.decode_id" | "message.dump_compaction_log" | "export.metadata_rocksdb"
-            )
+            && !crate::commands::is_local_command(self.state.selected_command().id)
         {
             let message = "Select a NameServer before running a signed command";
             self.state.last_error = Some(message.to_string());
@@ -717,7 +714,11 @@ impl RocketmqTuiApp {
                 Err(error) => Action::CommandFailed {
                     execution_id,
                     command_id,
-                    error: if acl_configured
+                    error: if rocketmq_admin_core::client_adapter::services::cluster::ClusterService::is_out_of_scope(
+                        &error,
+                    ) {
+                        "OUT_OF_SCOPE. Check the selected cluster and its broker identities.".into()
+                    } else if acl_configured
                         && rocketmq_admin_core::client_adapter::services::error_view::is_permission_denied(&error)
                     {
                         "Permission denied".into()

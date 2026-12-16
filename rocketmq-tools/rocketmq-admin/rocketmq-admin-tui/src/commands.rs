@@ -217,6 +217,14 @@ impl CommandSpec {
     }
 }
 
+/// These tools operate entirely on local input and never contact a server.
+pub(crate) fn is_local_command(id: &str) -> bool {
+    matches!(
+        id,
+        "message.decode_id" | "message.dump_compaction_log" | "export.metadata_rocksdb"
+    )
+}
+
 mod catalog;
 mod executor;
 
