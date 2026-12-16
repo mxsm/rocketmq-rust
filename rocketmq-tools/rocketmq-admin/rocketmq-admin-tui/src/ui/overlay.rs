@@ -33,6 +33,7 @@ use super::ViewCache;
 use super::FOOTER_HEIGHT;
 use super::MIN_HEIGHT;
 use super::MIN_WIDTH;
+use crate::commands::ArgKind;
 use crate::commands::RiskLevel;
 use crate::motion::progress;
 use crate::state::CommandExecutionState;
@@ -326,6 +327,11 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
             (!value.is_empty()).then(|| {
                 let shown = if arg.is_secret() {
                     theme::GLYPH_MASK.repeat(value.chars().count())
+                } else if matches!(arg.kind, ArgKind::Number { .. }) {
+                    // Leading zeros can push the actual count out of a narrow dialog.
+                    value
+                        .parse::<i64>()
+                        .map_or_else(|_| value.to_string(), |n| n.to_string())
                 } else {
                     value.to_string()
                 };

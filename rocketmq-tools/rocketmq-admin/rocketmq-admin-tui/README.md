@@ -58,10 +58,14 @@ requests, validation, RPC orchestration, and structured results stay in
   command remembers its form.
 - Form-level validation before a command can run; the first invalid field takes
   the focus.
-- Risk-aware execution model:
-  - safe commands run directly;
-  - mutating commands require typing `confirm`;
-  - dangerous commands require typing the target value when available.
+- The 100 commands use three risk levels.
+  - **Safe (53)** commands run directly.
+  - **Mutating (29)** commands require typing `confirm`.
+  - **Dangerous (18)** commands require typing the target value when available.
+- `cluster.send_message_rt` and `producer.check_message_send_rt` both send real
+  messages and require confirmation. The cluster probe shows **Messages per broker**
+  in the dialog. The default of 2 sends 6 messages across 3 brokers. Press `Esc`
+  in the dialog to cancel before any messages are sent.
 - The main thread only draws the interface and reads input. Each command runs as a
   task of the process-owned runtime (`RuntimeOwner`), on a worker thread whose stack
   is sized for the admin call graph, and uses a separate client runtime beneath the

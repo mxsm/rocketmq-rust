@@ -35,10 +35,13 @@ TUI 负责交互、状态、布局和渲染。核心管理请求、校验、RPC 
 - 键盘与鼠标并用：每个操作都有按键；点击可聚焦面板、选择命令、切换选项或按下 Run，滚轮滚动指针所在的区域。`F2` 把鼠标交还给终端，用于选择文本。
 - 类型化参数模型，支持 string、optional string、number、boolean、enum、key/value map 和毫秒时间戳。文本框支持光标处编辑，选项用方向键或 `Space` 切换，凭据类参数以掩码显示，每条命令会记住自己的表单。
 - 命令执行前执行表单级校验，焦点会落到第一个不合法的字段上。
-- 基于风险等级的执行模型：
-  - safe 命令直接执行；
-  - mutating 命令需要输入 `confirm`；
-  - dangerous 命令在可用时需要输入目标值。
+- 100 个命令按风险分为三级。
+  - **Safe（53 个）** 直接执行。
+  - **Mutating（29 个）** 需要输入 `confirm`。
+  - **Dangerous（18 个）** 有目标值时需要输入该值。
+- `cluster.send_message_rt` 和 `producer.check_message_send_rt` 都会实际发送消息，执行前需要确认。
+  集群探测的确认框会显示每个 Broker 的发送量（**Messages per broker**）。默认每个 Broker 发送 2 条，
+  3 个 Broker 共发送 6 条。在确认框按 `Esc` 取消，不会发送任何消息。
 - 主线程只负责绘制界面和读取输入。每条命令作为进程所持有运行时（`RuntimeOwner`）的一个任务，运行在栈大小按管理调用链配置的工作线程上，并在应用的客户端作用域下使用独立的客户端运行时。取消命令会停止操作，随后该任务关闭这条命令的连接和后台任务，再上报结果；退出时也会等待清理完成。取消不会撤销 Broker 或 NameServer 已接受的请求。
 - 长时间工作流支持进度更新，例如 monitoring 和 message pull。
 - 支持以 table、key/value、JSON、text、operation summary 渲染结构化结果。表格带行光标、按列横向滚动、数字列右对齐，任意一行都可以打开详情查看全部列；文档可折行或平移，JSON 与调试输出带语法着色。`z` 放大结果面板。
