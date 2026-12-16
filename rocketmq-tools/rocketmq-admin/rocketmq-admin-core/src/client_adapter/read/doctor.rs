@@ -47,6 +47,9 @@ pub struct DoctorRequest {
 }
 
 impl DoctorRequest {
+    #[cfg(feature = "named-context")]
+    pub(crate) const CHECK_BUDGET: Duration = DEADLINE;
+
     /// Each entry pins a logical broker name to its expected ID-zero endpoint.
     ///
     /// # Errors
@@ -134,6 +137,29 @@ pub enum DoctorStatus {
     DeadlineSkipped,
     Unavailable,
     BudgetExhausted,
+}
+
+impl DoctorStatus {
+    /// Stable machine-readable spelling used in diagnostic reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotChecked => "not_checked",
+            Self::Interrupted => "interrupted",
+            Self::Passed => "passed",
+            Self::ClusterMismatch => "cluster_mismatch",
+            Self::MasterMissing => "master_missing",
+            Self::UnexpectedMaster => "unexpected_master",
+            Self::Duplicate => "duplicate",
+            Self::InvalidEvidence => "invalid_evidence",
+            Self::RouteMissing => "route_missing",
+            Self::RouteMismatch => "route_mismatch",
+            Self::Denied => "denied",
+            Self::Timeout => "timeout",
+            Self::DeadlineSkipped => "deadline_skipped",
+            Self::Unavailable => "unavailable",
+            Self::BudgetExhausted => "budget_exhausted",
+        }
+    }
 }
 
 /// Only configured broker names and closed outcomes cross the read boundary.

@@ -124,8 +124,15 @@ impl ServerHandler for Adapter {
         // from malformed arguments without forwarding either over IPC.
         let unsupported_command = params.name == "tui_execute"
             && arguments.get("command").and_then(Value::as_str).is_some_and(|tag| {
-                !matches!(tag, "cluster.list" | "consumer.progress" | "consumer.start_monitoring")
-                    && CommandId::try_from(tag.to_owned()).is_ok()
+                !matches!(
+                    tag,
+                    "cluster.list"
+                        | "consumer.progress"
+                        | "consumer.start_monitoring"
+                        | "doctor"
+                        | "diagnose.lag"
+                        | "watch.lag"
+                ) && CommandId::try_from(tag.to_owned()).is_ok()
             });
         let input = Value::Object(serde_json::Map::from_iter([
             ("name".into(), Value::String(params.name.into_owned())),

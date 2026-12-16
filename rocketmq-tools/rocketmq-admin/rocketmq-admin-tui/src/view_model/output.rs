@@ -20,6 +20,7 @@ impl CommandResultViewModel {
     pub(crate) fn from_output(title: &str, output: CommandOutput) -> Self {
         match output {
             CommandOutput::View(view) => view,
+            CommandOutput::Diagnostic(report) => Self::diagnostic(title, &report),
             CommandOutput::TopicList(result) => Self::from_debug(title, &result),
             CommandOutput::TopicClusters(result) => Self::from_debug(title, &result),
             CommandOutput::TopicRoute(result) => Self::from_debug(title, &result),

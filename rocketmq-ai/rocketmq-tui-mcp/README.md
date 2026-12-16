@@ -7,6 +7,9 @@ An MCP host starts `rocketmq-tui-mcp --stdio` under the same OS account as the
 MCP 2025-11-25 on stdin and stdout. It uses a local named pipe or Unix socket to reach the
 selected window. The window owns the cluster connection, permissions, command list and results.
 
+Upgrade the TUI and adapter together. Local IPC v2 adds the single-word command ID
+`doctor`. Older peers cannot decode the catalog and are rejected at discovery or handshake.
+
 ## Start a session
 
 Use a trusted host in the same local IPC environment as the TUI. A Windows host cannot
@@ -135,6 +138,60 @@ requests. The local view is `queue_lag` or `table`, depending on the available s
 are exact decimal strings. `max_diff_queue` identifies the first maximum by `topic`, `broker_name`
 and `queue_id`. Measured zero is `"0"`. If any lag is unavailable, the rows remain visible and
 all three aggregate fields are `null`. An empty result also sets `no_rows` to `true`.
+
+## Run diagnostics
+
+Each example is a separate `tui_execute` call. These reads use the paired context
+without another approval. The caller cannot change the target or save files.
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "doctor",
+  "params": {},
+  "request_key": "doctor-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "diagnose.lag",
+  "params": {
+    "group": "order-service",
+    "topic": "OrderCreated",
+    "interval_seconds": 5
+  },
+  "request_key": "diagnose-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "watch.lag",
+  "params": {
+    "group": "order-service",
+    "topic": "OrderCreated",
+    "interval_seconds": 5,
+    "rounds": 3
+  },
+  "request_key": "watch-1"
+}
+```
+
+`doctor` checks identity, routes and master reads. It never tests write access.
+`diagnose.lag` compares two samples. `watch.lag` accepts 2–12 rounds (default 6).
+Both lag commands require one group and one business topic. Use an integer interval
+of 1–60 seconds (default 10). The watch must satisfy
+`(rounds - 1) * interval_seconds + 8 <= 600`.
+
+If a wait ends early, poll `tui_get_result` with the same execution ID. A successful
+execution can return `summary.status` of `partial` or `snapshot_only`. Lag counts
+and signed deltas are decimal strings. A measured zero is `"0"`. Missing evidence is
+`null`. A diagnosis can have `observed_lag` without `total_lag`. The watch summary
+counts missing rounds and reports the whole window's trend when available.
+The window keeps the detailed evidence in a table.
 
 ## Monitor consumer lag
 

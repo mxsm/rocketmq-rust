@@ -5,8 +5,8 @@
 `rocketmq-admin-tui` 是 RocketMQ Rust 的交互式终端管理面板。它使用 Ratatui 和 crossterm 构建终端体验，所有 RocketMQ 管理能力都通过
 `TuiAdminFacade` 委托给 `rocketmq-admin-core`。
 
-该 crate 面向希望通过可搜索、键盘驱动界面管理 RocketMQ 的运维和开发用户，同时避免重复实现 CLI 解析或 RocketMQ RPC 逻辑。当前命令目录包含 17 个
-RocketMQ 管理域，共 100 个 facade-backed 管理命令。
+该 crate 面向希望通过可搜索、键盘驱动界面管理 RocketMQ 的运维和开发用户，同时避免重复实现 CLI 解析或 RocketMQ RPC 逻辑。当前命令目录包含 18 个
+RocketMQ 管理域，共 103 个 facade-backed 管理命令。
 
 [English](README.md)
 
@@ -35,8 +35,8 @@ TUI 负责交互、状态、布局和渲染。核心管理请求、校验、RPC 
 - 键盘与鼠标并用：每个操作都有按键；点击可聚焦面板、选择命令、切换选项或按下 Run，滚轮滚动指针所在的区域。`F2` 把鼠标交还给终端，用于选择文本。
 - 类型化参数模型，支持 string、optional string、number、boolean、enum、key/value map 和毫秒时间戳。文本框支持光标处编辑，选项用方向键或 `Space` 切换，凭据类参数以掩码显示，每条命令会记住自己的表单。
 - 命令执行前执行表单级校验，焦点会落到第一个不合法的字段上。
-- 100 个命令按风险分为三级。
-  - **Safe（53 个）** 直接执行。
+- 103 个命令按风险分为三级。
+  - **Safe（56 个）** 直接执行。
   - **Mutating（29 个）** 需要输入 `confirm`。
   - **Dangerous（18 个）** 有目标值时需要输入该值。
 - `cluster.send_message_rt` 和 `producer.check_message_send_rt` 都会实际发送消息，执行前需要确认。
@@ -89,6 +89,19 @@ TUI 只读取该环境引用的凭据变量。引用的变量缺失或为空时�
 NameServer 查询拓扑，核对主节点和从节点归属，只向这份拓扑中已核验的实例读取统计。
 如果指定了其他集群、主节点发生变化或节点归属不明，TUI 会在访问任何 Broker 前返回
 `OUT_OF_SCOPE`。请核对环境文件后重启。
+
+**Diagnostics** 下的命令沿用启动时核验的具名环境、TLS 策略和凭据。按 **Ctrl+F** 搜索命令 ID。
+未开启窗口共享时也可手动执行。
+
+| 命令 | 表格证据 |
+| --- | --- |
+| `doctor` | 环境身份、路由、各主节点的读取检查和请求次数。写权限保持未测试。 |
+| `diagnose.lag` | 两次采样的来源与队列覆盖、位点、提交值和积压变化。 |
+| `watch.lag` | 2–12 轮（默认 6 轮）的缺测、最多三个队列的积压序列和整个窗口的趋势。 |
+
+两条积压命令都需要一个消费组和一个业务 Topic。间隔为 1–60 整秒，默认 10 秒。
+整个计划包含最后一轮的 8 秒采样预算，最长 10 分钟。CLI 仍支持最多 60 轮。
+先查看 **Status**。部分采样可能有已观测小计，总积压仍为 `unknown`。缺失的提交位点或轮次不能按零积压处理。
 
 其他联网命令会在结果区显示 **Target unverified**（目标未核对）。执行前请核对表单中的
 Broker 或集群，多个集群共用 NameServer 时尤其需要注意。环境的 TLS 策略仍然生效。
@@ -159,7 +172,10 @@ secret_key_env = "EAST_TEST_SECRET_KEY"
 每个窗口一次只接受一条连接申请或授权。连接断开、环境变化、空闲 30 分钟或授权满 4 小时都会使授权失效。
 重新连接需要重新批准。
 
-#### 查看三种查询的结果
+#### 查看查询结果
+
+配对后可直接执行[三条诊断命令](../../../rocketmq-ai/rocketmq-tui-mcp/README-zh_cn.md#运行诊断)，无需逐次批准。
+窗口显示证据表，适配器只接收限定字段的摘要。本机 IPC 已升级到 v2，请同时更新窗口和适配器。
 
 基础模式的 `cluster.list` 使用同一份已核验的拓扑生成 Broker 图、表格和计数。
 统计缺失的实例仍会显示，缺测值用破折号标记。仅凭缺测无法判断 Broker 是否健康。
@@ -178,7 +194,7 @@ secret_key_env = "EAST_TEST_SECRET_KEY"
 保留上限只影响历史记录，每轮仍会扫描全部消费组。120 秒执行时限从批准开始，包含网络请求耗时。
 宿主只收到统计数字和截断标记，消费组名称留在窗口内。
 
-三种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
+六种查询都会保留当前表单和焦点。窄屏下若命令树占满窗口，按 **r** 查看结果，再按 **z** 放大。
 客户端可通过 `tui_get_result` 等待绘制回执，无需再次发起查询。
 
 配对客户端可用 `tui_set_view` 切换本连接当前可见结果的图表和表格，监控期间也可查看已采集的事件。
@@ -342,6 +358,7 @@ Agent 结果可见且面板已关闭时，按 **F10** 切回上一次人工结�
 | Connection | 2 | consumer 和 producer connection 检查。 |
 | Consumer | 8 | config、running info、progress、monitoring、subscription group、consume mode。 |
 | Controller | 5 | config、metadata、elect master、clean metadata。 |
+| Diagnostics | 3 | 环境核对、两次积压采样、固定窗口积压趋势。 |
 | Export | 6 | configs、metrics、metadata、RocksDB metadata、RocksDB RPC export、POP records。 |
 | HA | 2 | HA status 和 sync-state-set query。 |
 | Lite | 6 | broker、parent topic、lite topic、group、client、dispatch。 |

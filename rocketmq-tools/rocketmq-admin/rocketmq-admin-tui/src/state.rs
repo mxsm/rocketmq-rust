@@ -384,7 +384,40 @@ impl CommandFormState {
             }
         }
 
+        if matches!(command.id, "diagnose.lag" | "watch.lag") && self.validation_errors.is_empty() {
+            self.validate_lag_query(command.id);
+        }
         self.validation_errors.is_empty()
+    }
+
+    fn validate_lag_query(&mut self, id: &str) {
+        use rocketmq_admin_core::core::consumer_observation::{LagWatchPlan, QueueSampleRequest};
+
+        if !QueueSampleRequest::valid_identifier(self.raw_value("group").unwrap_or_default().trim()) {
+            self.validation_errors
+                .insert("group".into(), "enter one consumer group".into());
+        }
+        if !QueueSampleRequest::valid_business_topic(self.raw_value("topic").unwrap_or_default().trim()) {
+            self.validation_errors
+                .insert("topic".into(), "enter one business topic".into());
+        }
+
+        let Ok(seconds) = self.number_u64("interval_seconds") else {
+            return;
+        };
+        if !(1..=60).contains(&seconds) {
+            self.validation_errors
+                .insert("interval_seconds".into(), "must be 1 to 60 seconds".into());
+        } else if id == "watch.lag" {
+            let Ok(rounds) = self.number_u64("rounds") else { return };
+            if !(2..=12).contains(&rounds) {
+                self.validation_errors
+                    .insert("rounds".into(), "must be 2 to 12 rounds".into());
+            } else if LagWatchPlan::try_new(rounds as usize, std::time::Duration::from_secs(seconds)).is_err() {
+                self.validation_errors
+                    .insert("interval_seconds".into(), "window exceeds ten minutes".into());
+            }
+        }
     }
 
     /// Reads a required argument and trims surrounding whitespace.

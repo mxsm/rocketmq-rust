@@ -6,6 +6,9 @@ MCP 宿主以与 [Admin TUI](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-
 `rocketmq-tui-mcp --stdio`。适配器通过标准输入输出使用 MCP 2025-11-25，通过本地命名管道或 Unix 套接字连接选中的窗口。
 集群连接、授权、命令列表和执行结果均由窗口管理。
 
+请同时升级 TUI 和适配器。本机 IPC v2 增加了单词形式的命令 ID `doctor`。
+旧版无法解析该命令目录，发现或握手时会拒绝版本不匹配的连接。
+
 ## 启动会话
 
 选用与 TUI 共享本地进程间通信环境的可信宿主。例如 Windows 宿主无法直接发现 WSL 或容器里的 Unix 套接字。
@@ -124,6 +127,55 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 `max_diff_queue` 用 `topic`、`broker_name` 和 `queue_id` 标识首个达到最大值的队列。
 实测零积压返回 `"0"`。任一队列缺测时保留原始行，三个汇总字段都返回 `null`。
 没有返回行时还会将 `no_rows` 设为 `true`。
+
+## 运行诊断
+
+每个示例各调用一次 `tui_execute`。三条命令直接读取配对环境，无需逐次批准。调用方不能切换目标或保存文件。
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "doctor",
+  "params": {},
+  "request_key": "doctor-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "diagnose.lag",
+  "params": {
+    "group": "order-service",
+    "topic": "OrderCreated",
+    "interval_seconds": 5
+  },
+  "request_key": "diagnose-1"
+}
+```
+
+```json
+{
+  "session_id": "<session_id>",
+  "command": "watch.lag",
+  "params": {
+    "group": "order-service",
+    "topic": "OrderCreated",
+    "interval_seconds": 5,
+    "rounds": 3
+  },
+  "request_key": "watch-1"
+}
+```
+
+`doctor` 核对身份、路由和主节点读取结果，不测试写权限。`diagnose.lag` 对比两次采样。
+`watch.lag` 支持 2–12 轮，默认 6 轮。两条积压命令都要求一个消费组和一个业务 Topic。
+间隔为 1–60 整秒，默认 10 秒。观察计划必须满足 `(rounds - 1) * interval_seconds + 8 <= 600`。
+
+若等待提前结束，用同一执行编号调用 `tui_get_result`。执行成功时，`summary.status` 仍可能为
+`partial` 或 `snapshot_only`。积压值和有符号差值使用十进制字符串。实测为零时返回 `"0"`，
+缺测时返回 `null`。诊断可能只得到已观测小计 `observed_lag`，总积压 `total_lag` 仍然未知。
+观察摘要列出缺测轮数，证据足够时给出整个窗口的趋势。详细证据保留在窗口表格中。
 
 ## 监控消费积压
 

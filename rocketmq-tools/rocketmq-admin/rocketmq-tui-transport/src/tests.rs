@@ -126,6 +126,38 @@ async fn real_windows_with_the_same_alias_are_independent() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn version_one_records_are_visible_but_rejected_before_pairing_on_both_ends() -> io::Result<()> {
+    let listener = Listener::bind("legacy-window")?;
+    let legacy = SessionInfo {
+        protocol_version: 1,
+        ..listener.info().clone()
+    };
+    discovery::update(&mut listener.record.lock().unwrap(), &legacy)?;
+    assert!(discover()?.contains(&legacy));
+    let id = &legacy.session_id;
+    let mismatch = |error: io::Error| {
+        assert_eq!(
+            error.get_ref().and_then(|e| e.downcast_ref::<ErrorCode>()),
+            Some(&ErrorCode::VersionMismatch)
+        );
+    };
+    mismatch(Target::select(id).err().unwrap());
+
+    let old_hello = frame::encode(&Hello {
+        protocol_version: 1,
+        session_id: id.clone(),
+    })
+    .unwrap();
+    let (server, mut old_client) = tokio::io::duplex(4096);
+    old_client.write_all(&old_hello).await?;
+    mismatch(Incoming::new(server, id.clone()).handshake().await.err().unwrap());
+    let (mut old_server, client) = tokio::io::duplex(4096);
+    old_server.write_all(&old_hello).await?;
+    mismatch(Client::handshake(client, id).await.err().unwrap());
+    Ok(())
+}
+
+#[tokio::test]
 async fn pairing_availability_tracks_each_instance_without_changing_its_record_length() -> io::Result<()> {
     let first = Listener::bind("same-alias")?;
     let second = Listener::bind("same-alias")?;
@@ -179,7 +211,7 @@ async fn rejects_bad_prefix_before_waiting_for_a_body_and_never_accepts_a_call_a
     incompatible.protocol_version += 1;
     let stale = Hello::new(SessionId::from_bytes([3; 16]));
     let duplicate = format!(
-        r#"{{"protocol_version":1,"protocol_version":1,"session_id":"{}"}}"#,
+        r#"{{"protocol_version":{PROTOCOL_VERSION},"protocol_version":{PROTOCOL_VERSION},"session_id":"{}"}}"#,
         id.as_str()
     );
     let mut duplicate_frame = (duplicate.len() as u32).to_be_bytes().to_vec();

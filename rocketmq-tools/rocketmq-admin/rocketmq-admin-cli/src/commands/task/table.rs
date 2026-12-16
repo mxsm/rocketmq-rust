@@ -50,6 +50,15 @@ pub(super) fn render(report: &Report, why: bool) -> String {
     table.text
 }
 
+fn display_source(context: &ContextReport) -> &'static str {
+    match context.source {
+        "explicit" => "Explicit --context-file (path hidden)",
+        "profile" if cfg!(windows) => r"%USERPROFILE%\.config\rocketmq\contexts.toml",
+        "profile" => "~/.config/rocketmq/contexts.toml",
+        _ => "Verified at startup",
+    }
+}
+
 struct Table {
     width: usize,
     why: bool,
@@ -209,7 +218,7 @@ impl Table {
     fn context(&mut self, name: &str, config: &ContextReport) {
         self.line("Local configuration | Explicit context | No network access");
         self.line(format!("[Selected] {name}"));
-        self.row("Config file", config.display_source);
+        self.row("Config file", display_source(config));
         self.row("Source", "Explicit --context argument");
         self.row("Cluster", format!("{} (expected)", config.expected_cluster));
         self.row("NameServer", &config.nameserver);
@@ -276,7 +285,7 @@ impl Table {
         if report.warnings.contains(&"shutdown_failed") {
             self.row("Shutdown", "Runtime did not shut down cleanly.");
         }
-        self.row("Config file", output.context.display_source);
+        self.row("Config file", display_source(&output.context));
         let limit = output.context.request_limit;
         let budget = match (output.attempted, output.succeeded, output.deadline_ms) {
             (Some(attempted), Some(succeeded), Some(ms)) => {

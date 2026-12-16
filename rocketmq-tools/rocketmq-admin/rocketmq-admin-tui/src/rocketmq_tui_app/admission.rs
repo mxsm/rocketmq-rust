@@ -16,7 +16,7 @@
 //! carries no permission to launch until the UI revalidates its live grant.
 
 use crate::action::Action;
-use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome, Snapshot};
+use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome, ScopedQuery, Snapshot};
 use crate::agent::session::{Grant, MonitorReview, Panel};
 use crate::agent::transport::{Envelope, Inbox, Window};
 use crate::state::{CommandExecutionState, Overlay};
@@ -374,7 +374,7 @@ impl RocketmqTuiApp {
             return Err(failure(ErrorCode::UserBusy));
         }
         let (command, form, query) =
-            prepare(&request, self.state.commands(), crate::agent::EXPOSED_QUERIES).map_err(failure)?;
+            prepare(&request, self.state.commands(), crate::agent::EXPOSED_QUERIES, expected).map_err(failure)?;
         if cluster.as_str() != expected {
             return Err(failure(ErrorCode::OutOfScope));
         }
@@ -404,7 +404,18 @@ impl RocketmqTuiApp {
                 cluster: cluster.clone(),
                 params: *params,
             }),
-            Execute::ClusterList { .. } | Execute::ConsumerProgress { .. } => None,
+            Execute::ClusterList { .. }
+            | Execute::ConsumerProgress { .. }
+            | Execute::Doctor { .. }
+            | Execute::DiagnoseLag { .. }
+            | Execute::WatchLag { .. } => None,
+        };
+        let timeout = match &query {
+            // Core enforces its sampling budget. Allow the session to open and close around it.
+            ScopedQuery::Diagnostic(task) => task.timeout() + std::time::Duration::from_secs(5),
+            ScopedQuery::ClusterList(_) | ScopedQuery::ConsumerProgress(_) | ScopedQuery::Monitoring(..) => {
+                SNAPSHOT_TIMEOUT
+            }
         };
         let receipt = book.ledger.start(request, id, now).map_err(failure)?;
         let origin = Origin::Agent {
@@ -436,7 +447,7 @@ impl RocketmqTuiApp {
         }
         book.running = Some(Running {
             id,
-            deadline: now + SNAPSHOT_TIMEOUT,
+            deadline: now + timeout,
             pending: None,
         });
         self.start_execution(command);

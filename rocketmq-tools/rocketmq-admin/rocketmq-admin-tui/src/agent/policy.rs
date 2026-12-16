@@ -75,6 +75,8 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
     ("controller.elect_master", UserOnly),
     ("controller.metadata.clean", UserOnly),
     ("controller.metadata.query", DirectRead),
+    ("diagnose.lag", DirectRead),
+    ("doctor", DirectRead),
     ("export.configs", UserOnly),
     ("export.metadata", UserOnly),
     ("export.metadata_rocksdb", UserOnly),
@@ -129,6 +131,7 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
     ("topic.route", DirectRead),
     ("topic.status", DirectRead),
     ("topic.update", UserOnly),
+    ("watch.lag", DirectRead),
     ("topic.update_perm", UserOnly),
 ];
 

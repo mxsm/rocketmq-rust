@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::request::{object, present};
 use crate::{CommandId, ExecutionId, SessionId, Tool};
 
+mod diagnostics;
+pub use diagnostics::{DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, LagTrend, WatchLagSummary};
+
 /// Stable public codes. Never carry the underlying transport or SDK diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -204,6 +207,9 @@ pub enum QuerySummary {
     ClusterList(ClusterSummary),
     ConsumerProgress(ConsumerProgressSummary),
     Monitoring(MonitoringSummary),
+    Doctor(DoctorSummary),
+    DiagnoseLag(DiagnoseLagSummary),
+    WatchLag(WatchLagSummary),
 }
 
 /// Aggregate progress or terminal counts. The window keeps the sampled groups and events local.

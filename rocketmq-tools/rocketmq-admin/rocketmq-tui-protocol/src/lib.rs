@@ -19,6 +19,7 @@
 //! before accepting [`Call`] frames. The TUI owns authorization and execution.
 //! A well-formed tool call alone never grants access to a command.
 
+mod diagnostics;
 pub mod frame;
 pub mod limits;
 mod monitoring;
@@ -29,6 +30,7 @@ mod types;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use diagnostics::{DiagnoseLagParams, DoctorParams, WatchLagParams};
 pub use monitoring::MonitoringParams;
 pub use request::{
     Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
@@ -36,12 +38,15 @@ pub use request::{
 };
 pub use response::{
     display_name, CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary,
-    ErrorCode, Execution, ExecutionStatus, Failure, MonitoringSummary, Permission, QuerySummary, QueueIdentity, Reply,
-    SessionInfo, Sessions, View,
+    DiagnoseLagSummary, DiagnosticStatus, DoctorCheck, DoctorSummary, ErrorCode, Execution, ExecutionStatus, Failure,
+    LagTrend, MonitoringSummary, Permission, QuerySummary, QueueIdentity, Reply, SessionInfo, Sessions, View,
+    WatchLagSummary,
 };
 pub use types::{ClusterName, CommandId, ConsumerGroup, ExecutionId, RequestKey, SessionId, TopicName, WaitMs};
 
-pub const PROTOCOL_VERSION: u16 = 1;
+/// Version 2 adds diagnostics. Version 1 requires dotted command IDs and
+/// cannot decode a command list containing `doctor`. Reject it before pairing.
+pub const PROTOCOL_VERSION: u16 = 2;
 /// MCP version negotiated by the adapter with its host, independent of local framing.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 

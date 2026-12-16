@@ -40,7 +40,72 @@ pub fn command_catalog() -> Vec<CommandSpec> {
     message_commands(&mut commands);
     export_commands(&mut commands);
     static_topic_commands(&mut commands);
+    diagnostic_commands(&mut commands);
     commands
+}
+
+fn diagnostic_commands(commands: &mut Vec<CommandSpec>) {
+    let lag_scope = || {
+        vec![
+            required_string("group", "Consumer Group", "One consumer group.", "GroupA"),
+            required_string("topic", "Topic", "One business topic.", "TopicA"),
+        ]
+    };
+    let interval = || {
+        number(
+            "interval_seconds",
+            "Interval (s)",
+            "Seconds between samples (1–60).",
+            true,
+            Some(10),
+            Some(1),
+        )
+    };
+    let mut diagnose = lag_scope();
+    diagnose.push(interval());
+    let mut watch = lag_scope();
+    watch.push(number(
+        "rounds",
+        "Rounds",
+        "Scheduled samples (2–12, within ten minutes).",
+        true,
+        Some(6),
+        Some(2),
+    ));
+    watch.push(interval());
+
+    commands.extend([
+        spec(
+            "doctor",
+            CommandCategory::Diagnostics,
+            "Doctor",
+            "Check the named context's identity, routes and master read access.",
+            RiskLevel::Safe,
+            vec![],
+            ResultViewKind::Table,
+            None,
+        ),
+        spec(
+            "diagnose.lag",
+            CommandCategory::Diagnostics,
+            "Diagnose Lag",
+            "Compare two queue samples for one group and topic in the named context.",
+            RiskLevel::Safe,
+            diagnose,
+            ResultViewKind::Table,
+            None,
+        ),
+        spec(
+            "watch.lag",
+            CommandCategory::Diagnostics,
+            "Watch Lag",
+            "Track lag for one group and topic over 2–12 rounds in the named context.",
+            RiskLevel::Safe,
+            watch,
+            ResultViewKind::Table,
+            None,
+        ),
+    ]);
 }
 
 fn topic_commands(commands: &mut Vec<CommandSpec>) {

@@ -51,6 +51,11 @@ where
     F: FnMut(CommandProgress<'_>) + Send + 'a,
 {
     let operation: CommandExecutionFuture<'a, CommandOutput> = match spec.id {
+        "doctor" | "diagnose.lag" | "watch.lag" => Box::pin(async move {
+            let task = diagnostic_task(facade, spec.id, form)?;
+            let report = facade.run_diagnostic(task).await?;
+            Ok(CommandOutput::Diagnostic(Box::new(report)))
+        }),
         "topic.list" => Box::pin(async move {
             facade
                 .query_topic_list(form.optional_string("cluster_name"))
@@ -1381,7 +1386,37 @@ where
     }
 }
 
-/// Use the admitted target, independent of the operator's current form.
+/// The operator may select a group and topic but cannot override the bound cluster.
+fn diagnostic_task(
+    facade: &TuiAdminFacade,
+    id: &str,
+    form: &CommandFormState,
+) -> CanonicalResult<rocketmq_admin_core::diagnostics::Task> {
+    use rocketmq_admin_core::diagnostics::Task;
+
+    let cluster = facade
+        .context_cluster()
+        .ok_or_else(|| crate::errors::argument_invalid("missing named context"))?;
+    if id == "doctor" {
+        return Ok(Task::Doctor);
+    }
+    let group = form.required_string("group")?;
+    let topic = form.required_string("topic")?;
+    let interval = std::time::Duration::from_secs(form.number_u64("interval_seconds")?);
+    match id {
+        "diagnose.lag" => Task::diagnose_lag(cluster, &group, &topic, interval),
+        "watch.lag" => {
+            let rounds = number_usize_arg(form, "rounds")?;
+            if !(2..=12).contains(&rounds) {
+                return Err(crate::errors::argument_invalid("watch requires 2 to 12 rounds"));
+            }
+            Task::watch_lag(cluster, &group, &topic, rounds, interval)
+        }
+        _ => return Err(crate::errors::invariant_violated("unexpected diagnostic")),
+    }
+    .map_err(|_| crate::errors::argument_invalid("invalid diagnostic scope or sampling window"))
+}
+
 /// A single scoped read supplies both the local view and the public summary.
 #[cfg(feature = "agent-control")]
 pub(crate) fn execute_agent_query<'a>(
@@ -1420,9 +1455,15 @@ pub(crate) fn execute_agent_query<'a>(
                     let view = CommandResultViewModel::consumer_monitoring(spec.title, &result, options);
                     Ok((view, QuerySummary::Monitoring(summary)))
                 }
-                ScopedQuery::ClusterList(_) | ScopedQuery::ConsumerProgress(_) | ScopedQuery::Monitoring(..) => {
-                    Err(crate::errors::invariant_violated("unexpected agent command"))
+                ScopedQuery::Diagnostic(task) if spec.id == task.id() => {
+                    let report = facade.run_diagnostic(task).await?;
+                    let summary = projection::diagnostic(spec.id, &report)?;
+                    Ok((CommandResultViewModel::diagnostic(spec.title, &report), summary))
                 }
+                ScopedQuery::Diagnostic(_)
+                | ScopedQuery::ClusterList(_)
+                | ScopedQuery::ConsumerProgress(_)
+                | ScopedQuery::Monitoring(..) => Err(crate::errors::invariant_violated("unexpected agent command")),
             }
         }),
     )

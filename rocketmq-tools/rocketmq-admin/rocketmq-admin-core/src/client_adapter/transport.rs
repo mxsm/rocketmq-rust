@@ -42,9 +42,9 @@ mod command {
 
     /// Require certificate-verified TLS for the command services polled by this future.
     ///
-    /// The scope follows the future across worker threads. Services construct their
-    /// clients in this scope, before handing them to SDK workers. Independently
-    /// spawned tasks do not inherit the scope and must not build clients for it.
+    /// The scope follows the future across worker threads. Independently spawned
+    /// tasks do not inherit task locals. A service that creates a client after
+    /// spawning must explicitly carry the command's policy across that boundary.
     ///
     /// # Errors
     /// Returns an error without polling the operation if TLS support is absent.
@@ -63,6 +63,19 @@ mod command {
         VERIFIED_TLS.try_with(|()| ()).is_ok()
     }
 
+    /// Capture the caller's requirement synchronously, before a diagnostic
+    /// service is spawned. Polling the returned future may occur in another task.
+    #[cfg(feature = "named-context")]
+    pub(crate) fn inherit_verified_tls<F: Future>(operation: F) -> impl Future<Output = F::Output> {
+        use futures::future::Either;
+
+        if verified_tls_required() {
+            Either::Left(VERIFIED_TLS.scope((), operation))
+        } else {
+            Either::Right(operation)
+        }
+    }
+
     pub(crate) fn configure_service_client(config: &mut ClientConfig) -> CanonicalResult<()> {
         if verified_tls_required() {
             require_verified_tls(config).map_err(AdminError::into_error)?;
@@ -71,6 +84,8 @@ mod command {
     }
 }
 
+#[cfg(all(feature = "client-adapter", feature = "named-context"))]
+pub(crate) use command::inherit_verified_tls;
 #[cfg(feature = "client-adapter")]
 pub use command::with_verified_tls;
 #[cfg(feature = "client-adapter")]

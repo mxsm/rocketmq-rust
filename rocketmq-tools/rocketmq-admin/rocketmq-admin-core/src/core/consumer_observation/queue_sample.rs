@@ -34,19 +34,23 @@ pub struct QueueSampleRequest {
 }
 
 impl QueueSampleRequest {
+    /// A single cluster or group name accepted by the queue sampler.
+    pub fn valid_identifier(name: &str) -> bool {
+        (1..=127).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-%".contains(&b))
+    }
+
+    /// Sampling requires the business topic, never a retry or dead-letter route.
+    pub fn valid_business_topic(topic: &str) -> bool {
+        Self::valid_identifier(topic) && !topic.starts_with("%RETRY%") && !topic.starts_with("%DLQ%")
+    }
+
     /// # Errors
     /// Rejects invalid identifiers, internal retry/dead-letter topics and
     /// retention limits outside 1..=10,000.
     pub fn try_new(cluster: &str, consumer_group: &str, topic: &str, max_rows: usize) -> AdminResult<Self> {
-        let valid = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-%".contains(&b));
-        if !valid(cluster)
-            || cluster.len() > 127
-            || !valid(consumer_group)
-            || consumer_group.len() > 127
-            || !valid(topic)
-            || topic.len() > 127
-            || topic.starts_with("%RETRY%")
-            || topic.starts_with("%DLQ%")
+        if !Self::valid_identifier(cluster)
+            || !Self::valid_identifier(consumer_group)
+            || !Self::valid_business_topic(topic)
             || !(1..=MAX_CONSUMER_PROGRESS_ROWS).contains(&max_rows)
         {
             return Err(AdminError::invalid_argument("sample", "invalid queue sample selection"));

@@ -46,13 +46,16 @@ fn handshake_is_bound_to_version_and_instance() {
     let id = SessionId::from_bytes(0x00112233445566778899aabbccddeeff_u128.to_be_bytes());
     assert_eq!(id.as_str(), SESSION);
     let mut hello = decode::<Hello>(&encode(&Hello::new(id.clone())).unwrap()).unwrap();
+    assert_eq!(hello.protocol_version, 2);
     assert_eq!(hello.verify(&id), Ok(()));
     assert_eq!(
         hello.verify(&SessionId::from_bytes([9; 16])),
         Err(ErrorCode::SessionGone)
     );
-    hello.protocol_version = PROTOCOL_VERSION + 1;
-    assert_eq!(hello.verify(&id), Err(ErrorCode::VersionMismatch));
+    for incompatible in [1, PROTOCOL_VERSION + 1] {
+        hello.protocol_version = incompatible;
+        assert_eq!(hello.verify(&id), Err(ErrorCode::VersionMismatch));
+    }
     for bad in [
         "",
         "s_7f42",
