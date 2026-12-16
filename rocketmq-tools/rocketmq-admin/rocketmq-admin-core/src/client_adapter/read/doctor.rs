@@ -38,6 +38,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const DEADLINE: Duration = Duration::from_secs(8);
 
 /// A bounded, explicit allowlist for one passive check.
+#[derive(Clone)]
 pub struct DoctorRequest {
     nameserver: String,
     cluster: String,

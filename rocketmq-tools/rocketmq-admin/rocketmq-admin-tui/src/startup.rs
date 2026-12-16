@@ -55,7 +55,7 @@ impl std::fmt::Display for StartupError {
             Self::Acl(Some(name)) => return write!(f, "{name} must contain valid Unicode"),
             Self::Acl(None) => "Invalid ACL credentials",
             Self::File(error) => return error.fmt(f),
-            Self::TlsRequired => "The selected context requires verified TLS, which TUI commands do not yet support.",
+            Self::TlsRequired => "The selected context requires verified TLS. Rebuild the TUI with --features tls.",
             Self::Session(error) => return error.fmt(f),
             Self::VerificationStopped => "Context verification stopped.",
             Self::ClusterMismatch => "The NameServer did not report the expected cluster.",
@@ -92,9 +92,7 @@ impl Startup {
         }
         let (name, file) = selection(std::iter::once(first).chain(args))?;
         let target = NamedContext::load(&name, file.as_deref()).map_err(StartupError::File)?;
-        // Until every TUI command can enforce verified TLS, even a TLS-enabled
-        // build must reject these contexts before opening a connection.
-        if target.requires_tls() {
+        if target.requires_tls() && !cfg!(feature = "tls") {
             return Err(StartupError::TlsRequired);
         }
         Ok(Some(Self::Named(target)))
@@ -176,11 +174,7 @@ async fn verify(target: NamedContext, runtime: Arc<ClientRuntime>) -> StartupRes
     let result = session.check_context_identity(target.request()).await;
     session.shutdown().await;
     match result.map_err(|_| StartupError::Unverified)? {
-        DoctorStatus::Passed => Ok(TuiAdminFacade::new(runtime).with_context(
-            target.name().to_owned(),
-            target.request().nameserver().to_owned(),
-            credentials,
-        )),
+        DoctorStatus::Passed => Ok(TuiAdminFacade::new(runtime).with_verified_context(&target, credentials)),
         DoctorStatus::ClusterMismatch => Err(StartupError::ClusterMismatch),
         DoctorStatus::MasterMissing | DoctorStatus::UnexpectedMaster | DoctorStatus::Duplicate => {
             Err(StartupError::MasterMismatch)

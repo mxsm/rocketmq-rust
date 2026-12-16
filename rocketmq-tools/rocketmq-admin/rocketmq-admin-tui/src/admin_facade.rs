@@ -19,12 +19,20 @@ use rocketmq_admin_core::client_adapter::services::error_view::with_aggregate_pe
 use rocketmq_admin_core::client_adapter::AdminBuilder;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::core::security::AdminCredentials;
+use rocketmq_admin_core::named_context::NamedContext;
+use rocketmq_admin_core::read_client_adapter::DoctorRequest;
 use rocketmq_protocol::code::request_code::RequestCode;
+
+struct CommandContext {
+    name: String,
+    scope: DoctorRequest,
+    requires_tls: bool,
+}
 
 #[derive(Clone)]
 pub struct TuiAdminFacade {
     client_runtime: Arc<ClientRuntime>,
-    context_name: Option<String>,
+    context: Option<Arc<CommandContext>>,
     namesrv_addr: Option<String>,
     credentials: Option<AdminCredentials>,
 }
@@ -33,7 +41,7 @@ impl std::fmt::Debug for TuiAdminFacade {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("TuiAdminFacade")
-            .field("context_name", &self.context_name)
+            .field("context_name", &self.context_name())
             .field("namesrv_configured", &self.namesrv_addr.is_some())
             .field("acl_configured", &self.acl_configured())
             .finish_non_exhaustive()
@@ -51,7 +59,7 @@ impl TuiAdminFacade {
     pub fn new(client_runtime: Arc<ClientRuntime>) -> Self {
         Self {
             client_runtime,
-            context_name: None,
+            context: None,
             namesrv_addr: None,
             credentials: None,
         }
@@ -72,15 +80,49 @@ impl TuiAdminFacade {
 
     /// Install the verified selection and its credential snapshot together.
     /// An anonymous context also replaces any previous signing identity.
-    pub(crate) fn with_context(mut self, name: String, namesrv: String, credentials: Option<AdminCredentials>) -> Self {
-        self.context_name = Some(name);
-        self.namesrv_addr = Some(namesrv);
+    pub(crate) fn with_verified_context(self, target: &NamedContext, credentials: Option<AdminCredentials>) -> Self {
+        self.bind_context(
+            CommandContext {
+                name: target.name().to_owned(),
+                scope: target.request().clone(),
+                requires_tls: target.requires_tls(),
+            },
+            credentials,
+        )
+    }
+
+    fn bind_context(mut self, context: CommandContext, credentials: Option<AdminCredentials>) -> Self {
+        self.namesrv_addr = Some(context.scope.nameserver().to_owned());
+        self.context = Some(Arc::new(context));
         self.credentials = credentials;
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_context(self, name: String, namesrv: String, credentials: Option<AdminCredentials>) -> Self {
+        let scope = DoctorRequest::try_new(
+            namesrv,
+            "East".into(),
+            "Orders".into(),
+            [("master".into(), "broker.example.test:10911".into())].into(),
+        )
+        .unwrap();
+        self.bind_context(
+            CommandContext {
+                name,
+                scope,
+                requires_tls: false,
+            },
+            credentials,
+        )
+    }
+
     pub(crate) fn context_name(&self) -> Option<&str> {
-        self.context_name.as_deref()
+        self.context.as_ref().map(|context| context.name.as_str())
+    }
+
+    pub(crate) fn requires_tls(&self) -> bool {
+        self.context.as_ref().is_some_and(|context| context.requires_tls)
     }
 
     pub(crate) fn acl_configured(&self) -> bool {
@@ -90,7 +132,7 @@ impl TuiAdminFacade {
     // A diagnostic uses a producer independently of the discovery client.
     // A named context (even anonymous) must not inherit a producer address.
     fn diagnostic_namesrv(&self) -> rocketmq_error::Result<Option<&str>> {
-        if self.context_name.is_none() && !self.acl_configured() {
+        if self.context.is_none() && !self.acl_configured() {
             return Ok(None);
         }
         self.namesrv_addr()
@@ -201,7 +243,7 @@ impl TuiAdminFacade {
     }
 
     pub fn set_namesrv_addr(&mut self, addr: Option<String>) {
-        if self.context_name.is_none() {
+        if self.context.is_none() {
             self.namesrv_addr = addr.map(|addr| addr.trim().to_string()).filter(|addr| !addr.is_empty());
         }
     }
@@ -213,6 +255,11 @@ impl TuiAdminFacade {
     #[allow(dead_code)]
     pub fn admin_builder(&self) -> AdminBuilder {
         let builder = AdminBuilder::new(Arc::clone(&self.client_runtime));
+        let builder = if self.requires_tls() {
+            builder.require_verified_tls()
+        } else {
+            builder
+        };
         let builder = match &self.credentials {
             Some(credentials) => builder.credentials(credentials.clone()),
             None => builder,
@@ -265,3 +312,6 @@ mod operations;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "tls"))]
+mod transport_tests;

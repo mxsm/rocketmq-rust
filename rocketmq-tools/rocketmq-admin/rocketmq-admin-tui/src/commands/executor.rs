@@ -50,7 +50,7 @@ pub fn execute_command_with_progress<'a, F>(
 where
     F: FnMut(CommandProgress<'_>) + Send + 'a,
 {
-    match spec.id {
+    let operation: CommandExecutionFuture<'a> = match spec.id {
         "topic.list" => Box::pin(async move {
             let result = {
                 let result = facade.query_topic_list(form.optional_string("cluster_name")).await?;
@@ -1427,6 +1427,13 @@ where
                 "unknown command id: {unknown}"
             )))
         }),
+    };
+    if facade.requires_tls() {
+        Box::pin(rocketmq_admin_core::client_adapter::services::with_verified_tls(
+            operation,
+        ))
+    } else {
+        operation
     }
 }
 

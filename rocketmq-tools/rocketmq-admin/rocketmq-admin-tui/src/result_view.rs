@@ -266,12 +266,19 @@ struct WrapLayout {
     rows: Vec<RowSpan>,
 }
 
+/// Only cluster.list currently checks each network target against the named context.
+pub(crate) fn lacks_target_check(command_id: &str) -> bool {
+    command_id != "cluster.list" && !crate::commands::is_local_command(command_id)
+}
+
 /// A command result prepared for rendering, together with its viewport.
 #[derive(Debug)]
 pub struct ResultView {
     title: String,
     tone: ResultTone,
     body: ResultBody,
+    /// The displayed result can outlive its execution, e.g. during another command's confirmation.
+    pub(crate) unverified_target: bool,
     /// First visible row: a grid row or a rendered line row.
     top: usize,
     /// Selected grid row.
@@ -348,6 +355,7 @@ impl ResultView {
             title,
             tone,
             body,
+            unverified_target: execution.is_some_and(|(id, _)| lacks_target_check(id)),
             top: 0,
             cursor: 0,
             column: 0,

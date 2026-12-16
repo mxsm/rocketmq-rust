@@ -32,6 +32,7 @@ use super::widgets;
 use super::Ctx;
 use super::HitTarget;
 use super::ViewCache;
+use crate::result_view::lacks_target_check;
 use crate::result_view::BrokerMap;
 use crate::result_view::ChartData;
 use crate::result_view::Grid;
@@ -192,14 +193,23 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
     if let Some(status) = status {
         block = block.title_top(status.right_aligned());
     }
+    let warning = target_warning(state);
+    let unverified = warning.is_some();
+    let mut footer = warning.unwrap_or_default();
     if let Some(result) = result {
         if matches!(result.body(), ResultBody::Lines(_)) {
             let wrap = if result.wraps() { " wrap on " } else { " wrap off " };
-            block = block.title_bottom(Line::from(Span::styled(wrap, theme::faint())));
+            footer.push_span(Span::styled(wrap, theme::faint()));
         }
-        if let Some(position) = position(result, layout) {
+        // Keep the warning legible even when the grid position spans most of a narrow pane.
+        if let Some(position) = position(result, layout)
+            .filter(|position| !unverified || footer.width() + position.width() + 2 <= usize::from(layout.area.width))
+        {
             block = block.title_bottom(position.right_aligned());
         }
+    }
+    if !footer.spans.is_empty() {
+        block = block.title_bottom(footer);
     }
     frame.render_widget(block, layout.area);
     view.register(layout.area, HitTarget::Result);
@@ -229,6 +239,16 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
             );
         }
     }
+}
+
+/// Use the request that produced the pane, even if the operator has moved the selection.
+fn target_warning(state: &AppState) -> Option<Line<'static>> {
+    state.context_name.as_ref()?;
+    let unverified = match &state.execution {
+        CommandExecutionState::Running { command_id, .. } => lacks_target_check(command_id),
+        _ => state.result().is_some_and(|result| result.unverified_target),
+    };
+    unverified.then(|| Line::styled(" Target unverified ", theme::bold(theme::WARNING)))
 }
 
 /// Builds the outcome marker shown in the top border.

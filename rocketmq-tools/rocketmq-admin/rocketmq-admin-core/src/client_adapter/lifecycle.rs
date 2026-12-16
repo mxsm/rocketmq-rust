@@ -43,6 +43,7 @@ pub struct AdminBuilder {
     client_runtime: Arc<ClientRuntime>,
     config: crate::core::admin::AdminBuilder,
     credentials: Option<AdminCredentials>,
+    require_verified_tls: bool,
 }
 
 impl std::fmt::Debug for AdminBuilder {
@@ -61,6 +62,7 @@ impl AdminBuilder {
             client_runtime,
             config: crate::core::admin::AdminBuilder::new(),
             credentials: None,
+            require_verified_tls: false,
         }
     }
 
@@ -99,6 +101,13 @@ impl AdminBuilder {
         self
     }
 
+    /// Require verified TLS even if a later configuration step attempts to disable it.
+    /// Test sends that enable an independent SDK trace dispatcher are rejected.
+    pub fn require_verified_tls(mut self) -> Self {
+        self.require_verified_tls = true;
+        self.use_tls(true)
+    }
+
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.config = self.config.clock(clock);
         self
@@ -117,6 +126,7 @@ pub struct AdminSession {
     pub(crate) inner: DefaultMQAdminExt,
     client_runtime: Arc<ClientRuntime>,
     pub(crate) clock: Arc<dyn Clock>,
+    verified_tls: bool,
     closed: bool,
 }
 
@@ -129,6 +139,7 @@ impl AdminSession {
             inner,
             client_runtime,
             clock,
+            verified_tls: crate::admin_transport::verified_tls_required(),
             closed: false,
         }
     }
@@ -166,6 +177,18 @@ impl AdminSession {
             .probe_name_server(name_server.into())
             .await
             .map_err(|source| promote_to_admin_error("probe_name_server", source))
+    }
+
+    pub(crate) fn check_trace_support(&self, trace_enabled: bool) -> AdminResult<()> {
+        // The SDK trace dispatcher builds another producer with only the TLS
+        // switch, losing the certificate policy. Reject before route discovery.
+        if self.verified_tls && trace_enabled {
+            return Err(AdminError::invalid_argument(
+                "traceEnabled",
+                "message tracing cannot enforce verified TLS",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn ensure_open(&self) -> AdminResult<()> {
@@ -280,7 +303,15 @@ impl AdminBuilder {
         if let Some(unit_name) = config.configured_unit_name() {
             client_config.set_unit_name(unit_name.into());
         }
-        admin.set_use_tls(config.configured_use_tls());
+        if self.require_verified_tls && !config.configured_use_tls() {
+            return Err(AdminError::invalid_argument("tls", "verified TLS is required"));
+        }
+        let verified_tls = self.require_verified_tls || crate::admin_transport::verified_tls_required();
+        if verified_tls {
+            crate::admin_transport::require_verified_tls(client_config)?;
+        } else {
+            admin.set_use_tls(config.configured_use_tls());
+        }
         admin
             .start()
             .await
@@ -291,6 +322,7 @@ impl AdminBuilder {
             inner: admin,
             client_runtime,
             clock,
+            verified_tls,
             closed: false,
         })
     }

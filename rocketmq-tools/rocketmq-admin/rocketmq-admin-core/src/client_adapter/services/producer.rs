@@ -295,11 +295,15 @@ pub struct CheckMessageSendRtResult {
     pub avg_rt: f64,
 }
 
-pub(super) fn diagnostic_client_config(mut config: ClientConfig, selected: Option<&str>) -> ClientConfig {
+pub(super) fn diagnostic_client_config(
+    mut config: ClientConfig,
+    selected: Option<&str>,
+) -> CanonicalResult<ClientConfig> {
     if let Some(addr) = selected {
         config.set_namesrv_addr(addr.into());
     }
-    config
+    crate::admin_transport::configure_service_client(&mut config)?;
+    Ok(config)
 }
 
 pub struct ProducerService;
@@ -336,6 +340,9 @@ impl ProducerService {
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<SendMessageResult> {
         let mut builder = DefaultMQProducer::builder(client_runtime).producer_group(current_millis().to_string());
+        if crate::admin_transport::verified_tls_required() {
+            builder = builder.client_config(diagnostic_client_config(ClientConfig::default(), None)?);
+        }
         if let Some(namesrv_addr) = request.namesrv_addr() {
             builder = builder.name_server_addr(namesrv_addr);
         }
@@ -412,7 +419,7 @@ impl ProducerService {
             .client_config(diagnostic_client_config(
                 client_config,
                 request.producer_namesrv_addr.as_deref(),
-            ));
+            )?);
         if let Some(credentials) = credentials {
             builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
         }
@@ -464,10 +471,12 @@ impl ProducerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<CheckMessageSendRtResult> {
-        let mut builder = DefaultMQProducer::builder(client_runtime).producer_group(current_millis().to_string());
-        if let Some(addr) = request.producer_namesrv_addr.as_deref() {
-            builder = builder.client_config(diagnostic_client_config(ClientConfig::default(), Some(addr)));
-        }
+        let mut builder = DefaultMQProducer::builder(client_runtime)
+            .producer_group(current_millis().to_string())
+            .client_config(diagnostic_client_config(
+                ClientConfig::default(),
+                request.producer_namesrv_addr.as_deref(),
+            )?);
         if let Some(credentials) = credentials {
             builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
         }
@@ -600,8 +609,8 @@ fn admin_builder_with_credentials(
 fn diagnostic_client_selection_overrides_a_different_process_default() {
     let mut config = ClientConfig::default();
     config.set_namesrv_addr("ambient.example.test".into());
-    let selected = diagnostic_client_config(config.clone(), Some("selected.example.test"));
+    let selected = diagnostic_client_config(config.clone(), Some("selected.example.test")).unwrap();
     assert_eq!(selected.get_namesrv_addr().as_deref(), Some("selected.example.test"));
-    let original = diagnostic_client_config(config, None);
+    let original = diagnostic_client_config(config, None).unwrap();
     assert_eq!(original.get_namesrv_addr().as_deref(), Some("ambient.example.test"));
 }

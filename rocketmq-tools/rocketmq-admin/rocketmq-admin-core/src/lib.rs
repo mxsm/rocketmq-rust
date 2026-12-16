@@ -29,6 +29,10 @@ pub mod named_context;
 pub mod private_file;
 
 #[cfg(any(feature = "read-client-adapter", feature = "mutation-client-adapter"))]
+#[path = "client_adapter/transport.rs"]
+mod admin_transport;
+
+#[cfg(any(feature = "read-client-adapter", feature = "mutation-client-adapter"))]
 #[path = "client_adapter/error_conversion.rs"]
 mod error_conversion;
 

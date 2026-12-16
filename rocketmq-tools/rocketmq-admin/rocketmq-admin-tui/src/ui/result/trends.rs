@@ -174,9 +174,12 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: Layout, history: &
         chart = chart.title_top(status.right_aligned());
     }
     let position = format!(" series {}/{} ", index + 1, history.series().len());
-    let groups = widgets::pane(edge)
+    let mut groups = widgets::pane(edge)
         .title_top(Line::styled(" Consumer groups ", theme::bold(theme::CYAN)))
         .title_bottom(Line::styled(position, theme::faint()).right_aligned());
+    if let Some(warning) = super::target_warning(state) {
+        groups = groups.title_bottom(warning);
+    }
     frame.render_widget(chart, layout.chart);
     frame.render_widget(groups, layout.groups);
     for area in [layout.banner, layout.chart, layout.groups] {

@@ -116,11 +116,13 @@ blocks signed network commands until you select an address again.
 
 Use the [CLI context file and permissions](../rocketmq-admin-cli/README.md#review-the-target-and-check-read-access).
 For a cluster that explicitly permits plaintext, set `tls = "disabled"` in its entry.
-Keep `tls = "required"` on clusters that need verified TLS. The TUI rejects those
-entries before connecting, even in a build with the `tls` feature.
+For `tls = "required"`, enable the `tls` feature. Both discovery and command
+clients verify the server certificate, including producers used for diagnostics.
+A build without TLS rejects the context before connecting. A failed handshake
+never falls back to plaintext.
 
 ```bash
-cargo run -p rocketmq-admin-tui -- --context east-test
+cargo run -p rocketmq-admin-tui --features tls -- --context east-test
 ```
 
 The default file is `~/.config/rocketmq/contexts.toml` on Unix or
@@ -132,8 +134,16 @@ blank references stop startup. An entry without references runs anonymously
 even when global ACL credentials exist. Before entering the terminal, the TUI
 asks the NameServer once for the expected cluster and its master names and addresses.
 The header displays the alias. The NameServer is fixed until restart.
-This startup check does not restrict individual command targets. Verify any
-broker or cluster you enter in a form before executing the command.
+
+Both views of `cluster.list` use the expected cluster when the Cluster field is
+blank. Each run checks the configured masters and replica ownership against a
+fresh NameServer response. The TUI reads statistics only from that snapshot.
+A different cluster, a changed master or ambiguous ownership stops the query with
+`OUT_OF_SCOPE` before it contacts any broker. Check the context file and restart.
+
+Other network commands display **Target unverified** in the result pane.
+Check the broker or cluster in the form before running them, especially on a
+shared NameServer. The context's TLS policy still applies.
 
 ### Keyboard shortcuts
 
