@@ -183,7 +183,9 @@ impl<'a> PublicErrorView<'a> {
         self.descriptor.projection()
     }
 
-    /// Returns whether context construction normalized, discarded, or truncated a value.
+    /// Returns `true` if text was truncated or a field was dropped because its
+    /// name was already present or the context was full. Replacing control
+    /// characters with spaces alone leaves the flag unchanged.
     #[inline]
     pub const fn is_truncated(&self) -> bool {
         self.context.is_truncated()
@@ -273,7 +275,9 @@ impl<'a> DiagnosticView<'a> {
         self.descriptor.projection()
     }
 
-    /// Returns whether context construction normalized, discarded, or truncated a value.
+    /// Returns `true` if text was truncated or a field was dropped because its
+    /// name was already present or the context was full. Replacing control
+    /// characters with spaces alone leaves the flag unchanged.
     #[inline]
     pub const fn is_truncated(&self) -> bool {
         self.context.is_truncated()

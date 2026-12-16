@@ -248,8 +248,11 @@ impl SendResult {
 
 impl fmt::Display for SendResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn java_option<T: fmt::Display>(value: Option<&T>) -> String {
-            value.map_or_else(|| "null".to_owned(), ToString::to_string)
+        fn java_option<T: fmt::Display>(value: Option<&T>) -> impl fmt::Display + '_ {
+            fmt::from_fn(move |f| match value {
+                Some(value) => fmt::Display::fmt(value, f),
+                None => f.write_str("null"),
+            })
         }
 
         write!(

@@ -773,10 +773,9 @@ where
         atomic_rest_num.load(Ordering::Acquire)
     }
 
-    /// Appends a checkpoint for a pop message. And wait ack.
-    ///
-    /// This function creates a `PopCheckPoint` and adds it to the `PopBufferMergeService`.
-    /// It ensures that the checkpoint is added correctly and handles retries if necessary.
+    /// Builds a POP checkpoint and submits it to the buffer merge service.
+    /// If `add_ck` fails, tries `add_ck_just_offset` once.
+    /// This method returns without waiting for consumer acknowledgments.
     ///
     /// # Arguments
     ///
@@ -791,7 +790,7 @@ where
     ///
     /// # Returns
     ///
-    /// * `bool` - Returns `true` if the checkpoint was added successfully, `false` otherwise.
+    /// Returns true if either submission succeeds and false if both fail.
     async fn append_check_point(
         &self,
         request_header: &PopMessageRequestHeader,
