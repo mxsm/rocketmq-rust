@@ -188,15 +188,12 @@ impl AuthorizationMetadataManagerImpl {
         Ok(manager)
     }
 
-    /// Shutdown the manager and release resources.
+    /// Shuts down the registry owned by a manager created with `from_config`.
+    /// Managers created with `new` or `with_registry` leave shutdown to the owner
+    /// of the supplied providers or registry.
     ///
-    /// This method:
-    /// - Calls shutdown on authentication provider (if present)
-    /// - Calls shutdown on authorization provider
-    /// - Flushes pending operations
-    /// - Releases system resources
-    ///
-    /// This method is idempotent (safe to call multiple times).
+    /// The manager uses a five-second deadline and logs a warning if shutdown
+    /// returns an error.
     ///
     /// # Examples
     ///
