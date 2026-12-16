@@ -227,11 +227,13 @@ pub(crate) fn is_local_command(id: &str) -> bool {
 
 mod catalog;
 mod executor;
+mod output;
 
 pub use catalog::command_catalog;
 #[cfg(feature = "agent-control")]
 pub(crate) use executor::execute_agent_query;
-pub use executor::execute_command_with_progress;
+pub(crate) use executor::execute_command_with_progress;
+pub(crate) use output::CommandOutput;
 
 #[cfg(test)]
 mod tests;

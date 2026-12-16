@@ -113,6 +113,7 @@ impl CommandResultViewModel {
 mod cluster_list;
 mod consumer_progress;
 mod conversions;
+mod output;
 
 pub(crate) use cluster_list::BrokerMetric;
 pub(crate) use cluster_list::Rate;

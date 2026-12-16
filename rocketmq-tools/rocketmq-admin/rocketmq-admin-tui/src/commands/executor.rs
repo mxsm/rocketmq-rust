@@ -21,7 +21,7 @@ use rocketmq_error::Result as CanonicalResult;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
 use serde::Serialize;
 
-use super::CommandSpec;
+use super::{CommandOutput, CommandSpec};
 use crate::admin_facade::TuiAdminFacade;
 use crate::monitoring;
 use crate::monitoring::MonitorOptions;
@@ -29,8 +29,7 @@ use crate::progress::CommandProgress;
 use crate::state::CommandFormState;
 use crate::view_model::CommandResultViewModel;
 
-type CommandExecutionFuture<'a, T = CommandResultViewModel> =
-    Pin<Box<dyn Future<Output = CanonicalResult<T>> + Send + 'a>>;
+type CommandExecutionFuture<'a, T> = Pin<Box<dyn Future<Output = CanonicalResult<T>> + Send + 'a>>;
 
 /// Dispatches a catalog command and reports progress through the supplied callback.
 ///
@@ -41,47 +40,66 @@ type CommandExecutionFuture<'a, T = CommandResultViewModel> =
 ///
 /// The returned future errors on invalid arguments, unknown command IDs, or
 /// admin operation failure.
-pub fn execute_command_with_progress<'a, F>(
+pub(crate) fn execute_command_with_progress<'a, F>(
+    facade: &'a TuiAdminFacade,
+    spec: &'a CommandSpec,
+    form: &'a CommandFormState,
+    monitoring_updates: Option<monitoring::Publisher>,
+    progress: F,
+) -> CommandExecutionFuture<'a, CommandOutput>
+where
+    F: FnMut(CommandProgress<'_>) + Send + 'a,
+{
+    let operation: CommandExecutionFuture<'a, CommandOutput> = match spec.id {
+        "topic.list" => Box::pin(async move {
+            facade
+                .query_topic_list(form.optional_string("cluster_name"))
+                .await
+                .map(CommandOutput::TopicList)
+        }),
+        "topic.cluster" => Box::pin(async move {
+            facade
+                .query_topic_clusters(form.required_string("topic")?)
+                .await
+                .map(CommandOutput::TopicClusters)
+        }),
+        "topic.route" => Box::pin(async move {
+            facade
+                .query_topic_route(form.required_string("topic")?)
+                .await
+                .map(CommandOutput::TopicRoute)
+        }),
+        "topic.status" => Box::pin(async move {
+            facade
+                .query_topic_status(form.required_string("topic")?, form.optional_string("cluster_name"))
+                .await
+                .map(CommandOutput::TopicStatus)
+        }),
+        "topic.allocate_mq" => Box::pin(async move {
+            facade
+                .query_allocated_mq(form.required_string("topic")?, form.required_string("ip_list")?)
+                .await
+                .map(CommandOutput::AllocatedMq)
+        }),
+        _ => {
+            let view = execute_view_command(facade, spec, form, monitoring_updates, progress);
+            Box::pin(async move { view.await.map(CommandOutput::View) })
+        }
+    };
+    with_command_transport(facade, operation)
+}
+
+fn execute_view_command<'a, F>(
     facade: &'a TuiAdminFacade,
     spec: &'a CommandSpec,
     form: &'a CommandFormState,
     monitoring_updates: Option<monitoring::Publisher>,
     mut progress: F,
-) -> CommandExecutionFuture<'a>
+) -> CommandExecutionFuture<'a, CommandResultViewModel>
 where
     F: FnMut(CommandProgress<'_>) + Send + 'a,
 {
-    let operation: CommandExecutionFuture<'a> = match spec.id {
-        "topic.list" => Box::pin(async move {
-            let result = {
-                let result = facade.query_topic_list(form.optional_string("cluster_name")).await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "topic.cluster" => Box::pin(async move {
-            let result = {
-                let result = facade.query_topic_clusters(form.required_string("topic")?).await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "topic.route" => Box::pin(async move {
-            let result = {
-                let result = facade.query_topic_route(form.required_string("topic")?).await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "topic.status" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_topic_status(form.required_string("topic")?, form.optional_string("cluster_name"))
-                    .await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
+    match spec.id {
         "topic.update" => Box::pin(async move {
             let result = {
                 let request = facade.update_topic_request(
@@ -129,15 +147,6 @@ where
                         form.enum_string("method")?,
                         form.optional_string("order_conf"),
                     )
-                    .await?;
-                CommandResultViewModel::from_debug(spec.title, &result)
-            };
-            Ok(result)
-        }),
-        "topic.allocate_mq" => Box::pin(async move {
-            let result = {
-                let result = facade
-                    .query_allocated_mq(form.required_string("topic")?, form.required_string("ip_list")?)
                     .await?;
                 CommandResultViewModel::from_debug(spec.title, &result)
             };
@@ -1428,8 +1437,7 @@ where
                 "unknown command id: {unknown}"
             )))
         }),
-    };
-    with_command_transport(facade, operation)
+    }
 }
 
 /// Use the admitted target, independent of the operator's current form.

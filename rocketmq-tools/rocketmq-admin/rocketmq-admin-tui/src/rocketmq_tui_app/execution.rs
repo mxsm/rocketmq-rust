@@ -20,6 +20,7 @@ use crate::admin_facade::TuiAdminFacade;
 use crate::commands::{execute_command_with_progress, CommandSpec};
 use crate::monitoring;
 use crate::state::{CommandExecutionState, CommandFormState, FocusArea, ToastLevel};
+use crate::view_model::CommandResultViewModel;
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_error::Result as CanonicalResult;
@@ -228,6 +229,7 @@ impl RocketmqTuiApp {
                 try_send_progress(&progress_tx, &progress_diagnostics, execution_id, progress);
             })
             .await
+            .map(|output| CommandResultViewModel::from_output(command.title, output))
         };
         self.spawn_command_task(execution_id, command_id, client_runtime, operation);
     }
