@@ -106,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(protocol):** Clarify that `ProducerInfo::remote_ip` returns producer address text, including socket endpoints, `embedded`, and `session:` labels ([#14095](https://github.com/mxsm/rocketmq-rust/issues/14095)).
 - **deps:** Update `@testing-library/user-event` from 14.6.13 to 14.6.15 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14264](https://github.com/mxsm/rocketmq-rust/issues/14264)).
 - **deps:** Update `@types/node` from 26.6.11 to 26.6.12 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14410](https://github.com/mxsm/rocketmq-rust/issues/14410)).
+- **docs(model):** Describe the identifier returned by `StoredMessage::client_msg_id`: the last visible `UNIQ_KEY`, or the physical offset ID when that property is absent ([#14716](https://github.com/mxsm/rocketmq-rust/issues/14716)).
 
 ### Deprecated
 
