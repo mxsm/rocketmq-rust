@@ -265,10 +265,20 @@ impl AuthorizationMetadataManager {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let mut acl = manager.get_acl(&user).await?.unwrap();
-    /// acl.add_policy(new_policy);
-    /// manager.update_acl(acl).await?;
+    /// ```rust
+    /// use rocketmq_auth::{AuthServiceResult, AuthorizationMetadataManager, Policy, User};
+    ///
+    /// async fn apply_policy(
+    ///     manager: &AuthorizationMetadataManager,
+    ///     user: &User,
+    ///     policy: Policy,
+    /// ) -> AuthServiceResult<()> {
+    ///     if let Some(mut acl) = manager.get_acl(user).await? {
+    ///         acl.update_policy(policy);
+    ///         manager.update_acl(acl).await?;
+    ///     }
+    ///     Ok(())
+    /// }
     /// ```
     pub async fn update_acl(&self, mut acl: Acl) -> AuthServiceResult<()> {
         // 1. Validate ACL
