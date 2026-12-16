@@ -52,6 +52,7 @@ exclude = [
   "rocketmq-ai/rocketmq-mcp-query",
   "rocketmq-ai/rocketmq-mcp-auth",
   "rocketmq-ai/rocketmq-mcp-control",
+  "rocketmq-ai/rocketmq-tui-mcp",
   "rocketmq-ai/rocketmq-sre",
 ]
 resolver = "2"

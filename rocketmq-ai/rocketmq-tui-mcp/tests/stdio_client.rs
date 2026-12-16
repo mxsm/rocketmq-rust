@@ -1,0 +1,337 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Exercise a real stdio child with the SDK on one side and a controlled local window on the other.
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientConfig, ClientRequest, ProtocolVersion};
+use rmcp::service::{PeerRequestOptions, RunningService};
+use rmcp::{RoleClient, ServiceError, ServiceExt};
+use rocketmq_tui_protocol::{
+    Commands, Connection, ErrorCode, Execute, Execution, ExecutionStatus, Failure, GetResult, Permission, Reply,
+    Request, Response, SessionId, Sessions, Tool,
+};
+use rocketmq_tui_transport::{Listener, Server};
+use serde_json::{json, Value};
+use tokio::process::Command;
+use tokio::time::timeout;
+
+type Client = RunningService<RoleClient, ClientConfig>;
+
+async fn with_adapter(scenario: impl AsyncFnOnce(&Client)) {
+    timeout(Duration::from_secs(20), async {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rocketmq-tui-mcp"))
+            .arg("--stdio")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let transport = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+        let client = ClientConfig::default()
+            .with_protocol_version(ProtocolVersion::V_2025_11_25)
+            .serve(transport)
+            .await
+            .unwrap();
+        scenario(&client).await;
+        client.cancel().await.unwrap();
+        assert!(child.wait().await.unwrap().success());
+    })
+    .await
+    .expect("stdio adapter did not finish");
+}
+
+fn tool(name: &'static str, args: Value) -> CallToolRequestParams {
+    CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone())
+}
+
+async fn invoke(client: &Client, params: CallToolRequestParams) -> Result<Value, Failure> {
+    let result = client.call_tool(params).await.unwrap();
+    let body = result.structured_content.unwrap();
+    assert_eq!(result.content.len(), 1);
+    let text = &result.content[0].as_text().unwrap().text;
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), body);
+    if result.is_error == Some(true) {
+        Err(serde_json::from_value(body).unwrap())
+    } else {
+        Ok(body)
+    }
+}
+
+#[tokio::test]
+async fn tools_match_the_protocol_and_distinguish_argument_errors_from_unknown_tools() {
+    with_adapter(async |client| {
+        let info = client.peer_info().unwrap();
+        assert_eq!(info.protocol_version, ProtocolVersion::V_2025_11_25);
+        assert!(info.capabilities.tools.is_some());
+        assert_eq!(json!(info.capabilities).as_object().unwrap().len(), 1);
+        let tools = client.list_all_tools().await.unwrap();
+        let expected = [
+            "tui_list_sessions",
+            "tui_connect",
+            "tui_list_commands",
+            "tui_execute",
+            "tui_get_result",
+            "tui_cancel",
+        ];
+        assert_eq!(tools.len(), expected.len());
+        for name in expected {
+            let remote = tools.iter().find(|t| t.name == name).unwrap();
+            assert!(format!("mcp__rocketmq-tui-mcp__{name}").len() <= 64);
+            let protocol: Tool = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(json!(remote.input_schema.as_ref()), json!(protocol.input_schema()));
+            assert_eq!(json!(remote.output_schema.as_deref()), json!(protocol.output_schema()));
+            if name == "tui_execute" {
+                assert_eq!(remote.annotations.as_ref().unwrap().read_only_hint, Some(true));
+            }
+        }
+
+        let id = SessionId::from_bytes([1; 16]);
+        for invalid in [
+            tool("tui_list_sessions", json!({"unexpected": "do-not-echo"})),
+            tool("tui_connect", json!({"session_id": id, "wait_ms": 20001})),
+            tool(
+                "tui_execute",
+                json!({
+                    "session_id": id, "request_key": "k", "command": "cluster.list", "params": {"more_stats": true}
+                }),
+            ),
+            tool(
+                "tui_get_result",
+                json!({"session_id": id, "execution_id": "e_a", "request_key": "k"}),
+            ),
+        ] {
+            let failure = invoke(client, invalid).await.unwrap_err();
+            assert_eq!(json!(failure), json!({"code": "INVALID_ARGUMENT"}));
+        }
+        let unknown = client.call_tool(tool("tui_propose_change", json!({}))).await;
+        assert!(matches!(unknown, Err(ServiceError::McpError(_))));
+    })
+    .await;
+}
+
+async fn reply(window: &mut Server, reply: Reply) -> Request {
+    let call = window.receive().await.unwrap();
+    respond(window, call.call_id, reply).await;
+    call.request
+}
+
+async fn respond(window: &mut Server, call_id: u64, reply: Reply) {
+    window.send(&Response { call_id, reply }).await.unwrap();
+}
+
+async fn pair(client: &Client, listener: &Listener) -> Server {
+    let id = &listener.info().session_id;
+    let connect = invoke(client, tool("tui_connect", json!({"session_id": id})));
+    let (result, window) = tokio::join!(connect, async {
+        let mut window = listener.accept().await.unwrap().handshake().await.unwrap();
+        let paired = Connection::Paired {
+            context: "test".to_owned(),
+            permission: Permission::QueryOnly,
+            expires_in_ms: 60_000,
+        };
+        let request = reply(&mut window, Reply::TuiConnect(paired)).await;
+        assert!(matches!(request, Request::TuiConnect(c) if c.session_id == *id));
+        window
+    });
+    assert_eq!(result.unwrap()["status"], "paired");
+    window
+}
+
+fn execute(id: &SessionId, key: &str, wait_ms: u16) -> CallToolRequestParams {
+    tool(
+        "tui_execute",
+        json!({
+            "session_id": id, "command": "cluster.list", "params": {}, "request_key": key, "wait_ms": wait_ms
+        }),
+    )
+}
+
+fn execution(id: &str, status: ExecutionStatus, seq: u64) -> Execution {
+    Execution {
+        execution_id: id.to_owned().try_into().unwrap(),
+        status,
+        seq,
+        result_seq: 0,
+        rendered_seq: 0,
+        view: None,
+        reason: None,
+        code: (status == ExecutionStatus::Failed).then_some(ErrorCode::RpcFailed),
+        summary: None,
+    }
+}
+
+#[tokio::test]
+async fn selected_window_retries_busy_and_returns_a_terminal_result_or_resumable_receipt() {
+    with_adapter(async |client| {
+        // Select the second of two equally pairable windows with the same display alias.
+        let mut windows = [
+            Listener::bind("stdio-test").unwrap(),
+            Listener::bind("stdio-test").unwrap(),
+        ];
+        windows.sort_by(|a, b| a.info().session_id.as_str().cmp(b.info().session_id.as_str()));
+        let [other, selected] = windows;
+        other.set_pairable(true).unwrap();
+        selected.set_pairable(true).unwrap();
+        let discovery = invoke(client, CallToolRequestParams::new("tui_list_sessions"))
+            .await
+            .unwrap();
+        let sessions: Sessions = serde_json::from_value(discovery).unwrap();
+        assert!(sessions.sessions.contains(other.info()));
+        assert!(sessions.sessions.contains(selected.info()));
+        let mut window = pair(client, &selected).await;
+        let id = &selected.info().session_id;
+
+        let (result, ()) = tokio::join!(invoke(client, execute(id, "fast", 10_000)), async {
+            for code in [ErrorCode::Busy, ErrorCode::UserBusy] {
+                let busy = Reply::Error(Failure {
+                    code,
+                    retry_after_ms: Some(1),
+                });
+                let request = reply(&mut window, busy).await;
+                assert!(matches!(
+                    request,
+                    Request::TuiExecute(Execute::ClusterList { session_id, request_key, .. })
+                        if session_id == *id && request_key.as_str() == "fast"
+                ));
+            }
+            let accepted = Reply::TuiExecute(execution("e_fast", ExecutionStatus::Running, 1));
+            assert!(matches!(reply(&mut window, accepted).await, Request::TuiExecute(_)));
+            let done = Reply::TuiGetResult(execution("e_fast", ExecutionStatus::Succeeded, 2));
+            assert!(matches!(
+                reply(&mut window, done).await,
+                Request::TuiGetResult(GetResult::ByExecution { execution_id, after_seq: Some(1), .. })
+                    if execution_id.as_str() == "e_fast"
+            ));
+        });
+        assert_eq!(result.unwrap()["status"], "succeeded");
+
+        // Hold the first poll past the budget. The receipt must be usable before that reply arrives.
+        let running = execution("e_slow", ExecutionStatus::Running, 1);
+        let (result, poll) = tokio::join!(invoke(client, execute(id, "slow", 1_000)), async {
+            let request = reply(&mut window, Reply::TuiExecute(running.clone())).await;
+            assert!(matches!(request, Request::TuiExecute(_)));
+            window.receive().await.unwrap()
+        });
+        assert!(matches!(poll.request, Request::TuiGetResult(_)));
+        assert_eq!(result.unwrap(), json!(running));
+        respond(&mut window, poll.call_id, Reply::TuiGetResult(running)).await;
+        let lookup = tool(
+            "tui_get_result",
+            json!({"session_id": id, "execution_id": "e_slow", "after_seq": 1}),
+        );
+        let failed = execution("e_slow", ExecutionStatus::Failed, 2);
+        let (result, request) = tokio::join!(
+            invoke(client, lookup),
+            reply(&mut window, Reply::TuiGetResult(failed.clone()))
+        );
+        assert!(matches!(request, Request::TuiGetResult(_)));
+        assert_eq!(result.unwrap(), json!(failed));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_query_retains_its_receipt_and_stale_connections_never_follow_an_alias() {
+    with_adapter(async |client| {
+        let first = Listener::bind("stdio-restart").unwrap();
+        first.set_pairable(true).unwrap();
+        let id = first.info().session_id.clone();
+        let mut window = pair(client, &first).await;
+        let failed = execution("e_failed", ExecutionStatus::Failed, 2);
+        let (result, request) = tokio::join!(
+            client.call_tool(execute(&id, "failed", 0)),
+            reply(&mut window, Reply::TuiExecute(failed.clone()))
+        );
+        assert!(matches!(request, Request::TuiExecute(_)));
+        let result = result.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(result.structured_content.unwrap(), json!(failed));
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.content[0].as_text().unwrap().text).unwrap(),
+            json!(failed)
+        );
+
+        drop(window);
+        drop(first);
+        let next = Listener::bind("stdio-restart").unwrap();
+        next.set_pairable(true).unwrap();
+        let new_id = &next.info().session_id;
+        assert_ne!(&id, new_id);
+        for (name, target, code) in [
+            ("tui_list_commands", &id, ErrorCode::SessionGone),
+            ("tui_connect", &id, ErrorCode::SessionGone),
+            ("tui_list_commands", new_id, ErrorCode::NotPaired),
+        ] {
+            let result = invoke(client, tool(name, json!({"session_id": target}))).await;
+            assert_eq!(result.unwrap_err().code, code);
+        }
+        let _new_window = pair(client, &next).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelling_an_mcp_wait_keeps_the_connection_and_only_explicit_cancel_stops_the_query() {
+    with_adapter(async |client| {
+        let listener = Listener::bind("stdio-cancel").unwrap();
+        listener.set_pairable(true).unwrap();
+        let mut window = pair(client, &listener).await;
+        let id = &listener.info().session_id;
+        let call = CallToolRequest::new(execute(id, "pending", 20_000));
+        let handle = client
+            .send_cancellable_request(ClientRequest::CallToolRequest(call), PeerRequestOptions::no_options())
+            .await
+            .unwrap();
+        let running = execution("e_pending", ExecutionStatus::Running, 1);
+        let request = reply(&mut window, Reply::TuiExecute(running.clone())).await;
+        assert!(matches!(request, Request::TuiExecute(_)));
+        let pending = window.receive().await.unwrap();
+        assert!(matches!(pending.request, Request::TuiGetResult(_)));
+        handle.cancel(None).await.unwrap();
+
+        // The same stream must handle new calls before the abandoned IPC reply arrives.
+        let list = tool("tui_list_commands", json!({"session_id": id}));
+        let commands = Reply::TuiListCommands(Commands { commands: vec![] });
+        let (result, request) = tokio::join!(invoke(client, list), reply(&mut window, commands));
+        assert!(matches!(request, Request::TuiListCommands(_)));
+        assert_eq!(result.unwrap(), json!({"commands": []}));
+        respond(&mut window, pending.call_id, Reply::TuiGetResult(running)).await;
+
+        // A resumed wait must only poll the new cursor. The abandoned wait would still poll seq 1.
+        let resume = tool(
+            "tui_get_result",
+            json!({"session_id": id, "execution_id": "e_pending", "after_seq": 2}),
+        );
+        let (resumed, ()) = tokio::join!(invoke(client, resume), async {
+            for seq in [2, 3] {
+                let state = Reply::TuiGetResult(execution("e_pending", ExecutionStatus::Running, seq));
+                assert!(matches!(
+                    reply(&mut window, state).await,
+                    Request::TuiGetResult(GetResult::ByExecution { after_seq: Some(2), .. })
+                ));
+            }
+        });
+        assert_eq!(resumed.unwrap()["seq"], 3);
+
+        let cancel = tool("tui_cancel", json!({"session_id": id, "execution_id": "e_pending"}));
+        let stopped = Reply::TuiCancel(execution("e_pending", ExecutionStatus::Cancelled, 4));
+        let (result, request) = tokio::join!(invoke(client, cancel), reply(&mut window, stopped));
+        assert!(matches!(request, Request::TuiCancel(c) if c.execution_id.as_str() == "e_pending"));
+        assert_eq!(result.unwrap()["status"], "cancelled");
+    })
+    .await;
+}

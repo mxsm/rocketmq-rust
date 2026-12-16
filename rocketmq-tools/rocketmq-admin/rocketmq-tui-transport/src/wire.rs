@@ -117,12 +117,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         Ok(Self(stream))
     }
 
+    /// Pipeline calls while reading earlier receipts on the same verified
+    /// connection. Keep each partial frame's future alive until completion
+    /// or discard both halves on cancellation.
+    pub fn split(self) -> (Client<ReadHalf<S>>, Client<WriteHalf<S>>) {
+        let (reader, writer) = tokio::io::split(self.0);
+        (Client(reader), Client(writer))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> Client<S> {
     /// # Errors
     /// Fails if the call exceeds the frame limit or the write fails.
     pub async fn send(&mut self, call: &Call) -> io::Result<()> {
         write(&mut self.0, call).await
     }
+}
 
+impl<S: AsyncRead + Unpin> Client<S> {
     /// # Errors
     /// Fails on disconnect, invalid framing or an invalid typed response.
     pub async fn receive(&mut self) -> io::Result<Response> {

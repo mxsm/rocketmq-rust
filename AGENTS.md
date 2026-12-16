@@ -24,6 +24,7 @@ The root `Cargo.toml` defines workspace members. Root Cargo checks do not cover 
 | `rocketmq-ai/rocketmq-mcp-query/` | [Read-only queries and diagnostics](rocketmq-ai/rocketmq-mcp-query/AGENTS.md) |
 | `rocketmq-ai/rocketmq-mcp-control/` | [Isolated mutation control](rocketmq-ai/rocketmq-mcp-control/AGENTS.md) |
 | `rocketmq-ai/rocketmq-mcp-auth/` | [Shared MCP JWKS verification](rocketmq-ai/rocketmq-mcp-auth/AGENTS.md) |
+| `rocketmq-ai/rocketmq-tui-mcp/` | [Local Admin TUI stdio adapter](rocketmq-ai/rocketmq-tui-mcp/AGENTS.md) |
 | `rocketmq-ai/rocketmq-sre/` | [Standalone SRE workspace](rocketmq-ai/rocketmq-sre/AGENTS.md) |
 | `rocketmq-ai/rocketmq-sre/ui/` | [SRE frontend](rocketmq-ai/rocketmq-sre/ui/AGENTS.md) |
 | `rocketmq-ai/rocketmq-sre/sdk/typescript/` | [Read-only TypeScript SDK](rocketmq-ai/rocketmq-sre/sdk/typescript/AGENTS.md) |
