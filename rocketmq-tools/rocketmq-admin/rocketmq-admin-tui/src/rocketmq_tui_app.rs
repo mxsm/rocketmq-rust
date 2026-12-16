@@ -326,7 +326,7 @@ impl RocketmqTuiApp {
             tokio::select! {
                 Some(_request) = incoming => {
                     #[cfg(feature = "agent-control")]
-                    self.receive_agent(_request);
+                    self.receive_agent(_request, |app| app.draw_frame(terminal))?;
                 },
                 _ = interval.tick() => {
                     if crate::terminal::recover_if_disturbed(terminal, self.state.mouse_capture())? {
@@ -338,10 +338,7 @@ impl RocketmqTuiApp {
                     self.refresh_monitoring();
                     self.state.advance_animation();
                     if self.take_frame_due() {
-                        let written = crate::terminal::draw(terminal, &mut self.view, |frame, view| crate::ui::render(frame, &mut self.state, view));
-                        #[cfg(feature = "agent-control")]
-                        let written = self.finish_agent_frame(written);
-                        written?;
+                        self.draw_frame(terminal)?;
                     }
                 },
                 Some(Ok(event)) = events.next() => {
@@ -377,6 +374,15 @@ impl RocketmqTuiApp {
         Ok(())
     }
 
+    fn draw_frame(&mut self, terminal: &mut DefaultTerminal) -> std::io::Result<()> {
+        let written = crate::terminal::draw(terminal, &mut self.view, |frame, view| {
+            crate::ui::render(frame, &mut self.state, view)
+        });
+        #[cfg(feature = "agent-control")]
+        let written = self.finish_agent_frame(written);
+        written
+    }
+
     /// Returns whether the current tick has to draw, and consumes a pending request.
     ///
     /// Transitions get every tick and ambient effects every other one. A screen that
@@ -401,20 +407,34 @@ impl RocketmqTuiApp {
         if self.state.execution.execution_id() != Some(reader.execution_id) {
             return;
         }
-        if let Some(update) = reader.latest() {
-            if reader.accept_progress(update.sequence) {
-                #[cfg(feature = "agent-control")]
-                if let Some(summary) = update.summary {
-                    let Some(snapshot) = self.agent.monitor_progress(reader.execution_id, summary) else {
-                        return;
-                    };
-                    self.state.set_live_snapshot(snapshot);
+        match reader.latest() {
+            None => return,
+            Some(monitoring::Update::Manual {
+                sequence,
+                message,
+                history,
+            }) => {
+                if reader.accept_progress(sequence) {
+                    self.state.progress_message = Some(message);
                 }
-                self.state.progress_message = Some(update.message);
+                self.state.monitoring = Some(history);
             }
-            self.state.monitoring = Some(update.history);
-            self.redraw = true;
+            #[cfg(feature = "agent-control")]
+            Some(monitoring::Update::Agent { summary, result }) => {
+                if !self.state.showing_agent_result() || !reader.accept_progress(summary.rounds_completed as usize) {
+                    return;
+                }
+                let Some(snapshot) = self.agent.monitor_progress(reader.execution_id, summary) else {
+                    return;
+                };
+                self.state.set_result(Arc::unwrap_or_clone(result), ResultTone::Normal);
+                self.state.progress_message = self.state.monitoring.as_ref().map(|history| history.status());
+                if let Some(view) = self.state.result_mut() {
+                    view.agent_snapshot = Some(snapshot);
+                }
+            }
         }
+        self.redraw = true;
     }
 
     fn apply_action(&mut self, action: Action) {
@@ -551,7 +571,7 @@ impl RocketmqTuiApp {
                             Outcome::Cancelled(rocketmq_tui_protocol::CancellationReason::PreemptedByUser),
                         );
                         self.monitoring = None;
-                        self.state.monitoring = None;
+                        self.state.clear_result();
                         self.state.mark_run_finished();
                         self.state.progress_message =
                             Some("cancelled locally; late result will be ignored".to_string());

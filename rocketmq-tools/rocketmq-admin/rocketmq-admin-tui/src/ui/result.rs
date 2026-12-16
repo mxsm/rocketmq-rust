@@ -159,7 +159,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
     let motion = state.motion();
     let focused = state.focus == FocusArea::Result;
     let running = state.execution.phase() == ExecutionPhase::Running;
-    let result = state.result().filter(|_| !running);
+    let result = state.displayed_result();
 
     let mut border = ctx.pane_border(Pane::Result);
     if running {
@@ -250,7 +250,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 
     let buffer = frame.buffer_mut();
     match result {
-        _ if running => paint_running(buffer, ctx, layout.rows),
+        None if running => paint_running(buffer, ctx, layout.rows),
         None => paint_guide(buffer, ctx, layout.rows),
         Some(result) => {
             match result.body() {

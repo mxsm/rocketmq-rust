@@ -123,6 +123,9 @@ pub(crate) struct ViewCache {
     /// Pending until the terminal confirms the entire frame was written.
     #[cfg(feature = "agent-control")]
     pub(crate) drawn_query: Option<crate::agent::admission::Drawn>,
+    /// Cleared on resize and every new frame. Populated only after a complete write.
+    #[cfg(feature = "agent-control")]
+    pub(crate) visible_query: Option<crate::agent::admission::Snapshot>,
     /// Largest scroll offset the open overlay can use.
     pub(crate) overlay_max_scroll: usize,
     pub(crate) overlay_rows: usize,
@@ -162,7 +165,17 @@ impl ViewCache {
             self.agent_review_drawn = false;
             self.drawn_approval = None;
             self.drawn_query = None;
+            self.visible_query = None;
         }
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn visible_agent_snapshot(&self, state: &AppState) -> Option<&crate::agent::admission::Snapshot> {
+        // Focus can change the compact layout between the last frame and a
+        // queued request. A previous draw acknowledgement alone is insufficient.
+        frames(self.terminal_area?, state).result?;
+        let visible = self.visible_query.as_ref()?;
+        (state.agent_snapshot()? == visible).then_some(visible)
     }
 
     /// Discard mouse coordinates on a mode change, but keep paging accurate if
@@ -179,9 +192,9 @@ impl ViewCache {
         self.result_rows = 0;
         self.chart_available = false;
         let area = panes.result?;
-        let running = state.execution.phase() == ExecutionPhase::Running;
         let wide = panes.sidebar.is_some() || state.result_zoom;
-        let result = state.result().filter(|_| !running);
+        let result = state.displayed_result();
+        let displayed = result.is_some();
         let mut layout = result::ResultLayout::for_result(area, result, wide);
         if let Some(rows) = layout.prepare_trends(state, wide) {
             self.chart_available = true;
@@ -189,7 +202,7 @@ impl ViewCache {
             return Some(layout);
         }
         self.chart_available = layout.chart_available;
-        if let Some(result) = state.result_mut().filter(|_| !running) {
+        if let Some(result) = state.result_mut().filter(|_| displayed) {
             self.result_rows = usize::from(layout.body.height);
             result.sync(layout.body.width, self.result_rows);
         }
@@ -374,7 +387,7 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
         overlay::paint_too_small(frame, area);
         #[cfg(feature = "agent-control")]
         if let Some(panel) = &state.agent {
-            agent::paint_status(frame, area, panel, false);
+            agent::paint_status(frame, area, panel, false, false);
         }
         finish(frame, view);
         return;
@@ -415,7 +428,13 @@ pub(crate) fn render(frame: &mut Frame, state: &mut AppState, view: &mut ViewCac
     #[cfg(feature = "agent-control")]
     let frames = match &state.agent {
         Some(panel) => Frames {
-            footer: agent::paint_status(frame, frames.footer, panel, state.overlay() == Overlay::None),
+            footer: agent::paint_status(
+                frame,
+                frames.footer,
+                panel,
+                state.overlay() == Overlay::None,
+                state.showing_agent_result(),
+            ),
             ..frames
         },
         None => frames,

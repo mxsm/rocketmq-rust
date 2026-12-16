@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 pub use monitoring::MonitoringParams;
 pub use request::{
     Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
-    Request, Tool,
+    Request, SetView, Tool, ViewMode,
 };
 pub use response::{
     CancellationReason, ClusterSummary, CommandInfo, Commands, Connection, ConsumerProgressSummary, ErrorCode,

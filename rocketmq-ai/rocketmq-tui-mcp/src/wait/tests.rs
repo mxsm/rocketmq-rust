@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use rocketmq_tui_protocol::{Cancel, Connect, Execute, Permission};
+use rocketmq_tui_protocol::{Cancel, Connect, Execute, Permission, SetView};
 use tokio::time::{advance, sleep};
 
 use super::*;
@@ -287,6 +287,50 @@ async fn only_an_existing_pairing_waits_for_approval_and_contention_is_not_retri
     assert!(start.elapsed().is_zero());
     wire.pairing = true;
     assert_eq!(dispatch(&wire, request).await, Ok(approved));
+    wire.complete();
+}
+
+#[tokio::test(start_paused = true)]
+async fn view_changes_require_the_matching_drawn_result_and_never_poll_or_retry() {
+    let change = |view| {
+        Request::TuiSetView(SetView {
+            session_id: SessionId::from_bytes([1; 16]),
+            execution_id: "e_one".to_owned().try_into().unwrap(),
+            view,
+        })
+    };
+    let chart = change(ViewMode::Chart);
+    let table = change(ViewMode::Table);
+    let drawn = Execution {
+        view: Some(View::LagHistory),
+        result_seq: 2,
+        rendered_seq: 2,
+        ..snapshot(ExecutionStatus::Running, 5)
+    };
+    let mut wrong_id = drawn.clone();
+    wrong_id.execution_id = "e_other".to_owned().try_into().unwrap();
+    let mut missing = drawn.clone();
+    missing.view = None;
+    let mut stale = drawn.clone();
+    stale.rendered_seq = 1;
+    for (request, reply) in [
+        (chart.clone(), Reply::TuiSetView(wrong_id)),
+        (chart.clone(), Reply::TuiSetView(missing)),
+        (chart.clone(), Reply::TuiSetView(stale)),
+        (chart.clone(), Reply::TuiGetResult(drawn.clone())),
+        (table.clone(), Reply::TuiSetView(drawn.clone())),
+    ] {
+        let wire = Script::new([(request.clone(), 0, Ok(reply))]);
+        assert_eq!(dispatch(&wire, request).await, Err(failure(ErrorCode::RpcFailed)));
+        wire.complete();
+    }
+    let actual = Reply::TuiSetView(drawn);
+    let wire = Script::new([
+        (chart.clone(), 0, Ok(actual.clone())),
+        (table.clone(), 0, Err(failure(ErrorCode::UserBusy))),
+    ]);
+    assert_eq!(dispatch(&wire, chart).await, Ok(actual));
+    assert_eq!(dispatch(&wire, table).await, Err(failure(ErrorCode::UserBusy)));
     wire.complete();
 }
 

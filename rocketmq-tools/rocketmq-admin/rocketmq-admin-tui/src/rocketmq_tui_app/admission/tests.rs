@@ -25,8 +25,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
+mod live_table;
 mod monitoring;
 mod rendering;
+mod views;
+
+impl RocketmqTuiApp {
+    fn admit(&mut self, grant: Grant, request: Request) -> Result<Reply, Failure> {
+        self.admit_with_draw(grant, request, |_| panic!("only a view request should draw inline"))
+    }
+}
 
 async fn paired(facade: TuiAdminFacade, test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId)) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -119,7 +127,7 @@ async fn enqueue(app: &mut RocketmqTuiApp, client: &mut Client, request: Request
 async fn grant(app: &mut RocketmqTuiApp, client: &mut Client, id: &SessionId) -> Grant {
     let envelope = enqueue(app, client, lookup(id, "missing")).await;
     let grant = envelope.grant.clone();
-    app.receive_agent(envelope);
+    app.receive_agent(envelope, |_| panic!()).unwrap();
     assert_eq!(
         client.receive().await.unwrap().reply,
         Reply::Error(failure(ErrorCode::NotFound))
@@ -138,7 +146,7 @@ fn pipelined_retries_and_a_lost_receipt_do_not_run_a_second_query_or_touch_a_dra
             let draft = app.state.form.clone();
 
             let denied = enqueue(&mut app, &mut client, query(&id, "blocked", Some("Other"))).await;
-            app.receive_agent(denied);
+            app.receive_agent(denied, |_| panic!()).unwrap();
             assert_eq!(
                 client.receive().await.unwrap().reply,
                 Reply::Error(failure(ErrorCode::OutOfScope))
@@ -168,7 +176,7 @@ fn pipelined_retries_and_a_lost_receipt_do_not_run_a_second_query_or_touch_a_dra
             second.reply.send(replay).unwrap();
             assert_eq!(outcome(client.receive().await.unwrap().reply), accepted);
             let find = enqueue(&mut app, &mut client, lookup(&id, "once")).await;
-            app.receive_agent(find);
+            app.receive_agent(find, |_| panic!()).unwrap();
             assert_eq!(outcome(client.receive().await.unwrap().reply), accepted);
             assert_eq!(
                 app.admit(grant.clone(), query(&id, "once", Some("Other"))),
@@ -338,7 +346,7 @@ fn live_scoped_query_uses_the_verified_environment_and_preserves_the_operator_fo
             let completion = app.command_tasks.join_next().await.unwrap();
             app.complete_command_task(completion);
             let request = enqueue(&mut app, &mut client, lookup(&id, "live")).await;
-            app.receive_agent(request);
+            app.receive_agent(request, |_| panic!()).unwrap();
             let done = outcome(client.receive().await.unwrap().reply);
             assert_eq!(done.execution_id, active.execution_id);
             assert_eq!(done.status, ExecutionStatus::Succeeded);

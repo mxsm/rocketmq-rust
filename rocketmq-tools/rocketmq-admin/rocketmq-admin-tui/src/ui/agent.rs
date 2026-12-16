@@ -50,8 +50,10 @@ fn stop_hint(status: &Status) -> Line<'static> {
 
 /// Reserve the right end of the key bar. Keep the stop action even on a
 /// terminal too small to display the regular panes.
-pub(super) fn paint_status(frame: &mut Frame, area: Rect, panel: &Panel, can_open: bool) -> Rect {
-    let mut line = Line::from(if panel.monitoring.is_some() {
+pub(super) fn paint_status(frame: &mut Frame, area: Rect, panel: &Panel, can_open: bool, showing_agent: bool) -> Rect {
+    let mut line = Line::from(if panel.paused {
+        widgets::chip("Agent paused", theme::BACKGROUND, theme::WARNING)
+    } else if panel.monitoring.is_some() {
         widgets::chip("Scan pending", theme::BACKGROUND, theme::WARNING)
     } else {
         badge(&panel.status)
@@ -64,6 +66,13 @@ pub(super) fn paint_status(frame: &mut Frame, area: Rect, panel: &Panel, can_ope
         };
         line.push_span(widgets::keycap("F6"));
         line.push_span(Span::styled(action, theme::text()));
+        if panel.paused || showing_agent {
+            line.push_span(widgets::keycap(if panel.paused { "F4" } else { "F10" }));
+            line.push_span(Span::styled(
+                if panel.paused { " Resume " } else { " Back " },
+                theme::text(),
+            ));
+        }
     }
     let stop = stop_hint(&panel.status);
     if line.width() + stop.width() > usize::from(area.width) && !stop.spans.is_empty() {
@@ -168,6 +177,9 @@ fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
                 actions.spans.extend(stop_hint(&panel.status).spans);
                 lines.push(actions);
             } else {
+                if panel.paused {
+                    lines.push(Line::from("Queries paused. Close this panel and press F4 to resume."));
+                }
                 lines.push(stop_hint(&panel.status));
             }
         }

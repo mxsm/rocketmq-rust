@@ -101,12 +101,24 @@ impl RocketmqTuiApp {
             return !is_ctrl(&key, 'q');
         }
         let unblocked = self.state.overlay() == Overlay::None;
+        let showing_agent = self.state.showing_agent_result();
         let Some(panel) = &mut self.state.agent else {
             return false;
         };
         if key.modifiers.is_empty() && key.kind == KeyEventKind::Press {
             match key.code {
                 KeyCode::F(8) => panel.revoke(),
+                // Some terminals report held keys as repeated Press events.
+                // Returning the pane must never also re-enable agent queries.
+                KeyCode::F(4) if unblocked && !panel.open && panel.paused => {
+                    panel.paused = false;
+                    self.state.notify(ToastLevel::Info, "Agent queries enabled");
+                }
+                KeyCode::F(10) if unblocked && !panel.open && showing_agent => {
+                    panel.paused = matches!(panel.status, crate::agent::session::Status::Paired);
+                    self.take_over();
+                    self.view.reflow_result(&mut self.state);
+                }
                 KeyCode::F(6) if unblocked => {
                     let paused = panel
                         .monitoring

@@ -134,6 +134,26 @@ impl Ledger {
         Ok(self.lookup(id)?.execution.clone())
     }
 
+    /// An old receipt remains readable after the operator switches panes.
+    /// Only the version still on screen can be used to change the view.
+    pub(crate) fn visible(
+        &mut self,
+        id: &ExecutionId,
+        snapshot: Option<&Snapshot>,
+        now: Instant,
+    ) -> Result<Execution, ErrorCode> {
+        self.expire(now);
+        let entry = self.lookup(id)?;
+        let execution = &entry.execution;
+        if !matches!(execution.status, ExecutionStatus::Running | ExecutionStatus::Succeeded)
+            || !execution.is_rendered()
+            || !snapshot.is_some_and(|s| s.local_id == entry.local_id && s.result_seq == execution.result_seq)
+        {
+            return Err(ErrorCode::NotAllowed);
+        }
+        Ok(execution.clone())
+    }
+
     pub(crate) fn approve(&mut self, local_id: u64) -> bool {
         let Some(entry) = self
             .entries

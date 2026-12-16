@@ -79,6 +79,7 @@ pub enum Reply {
     TuiExecute(#[serde(deserialize_with = "object")] Execution),
     TuiGetResult(#[serde(deserialize_with = "object")] Execution),
     TuiCancel(#[serde(deserialize_with = "object")] Execution),
+    TuiSetView(#[serde(deserialize_with = "object")] Execution),
     Error(#[serde(deserialize_with = "object")] Failure),
 }
 
