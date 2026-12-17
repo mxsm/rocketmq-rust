@@ -758,11 +758,11 @@ pub(crate) trait MessageProducer {
     /// * `&mut dyn Any` - A mutable reference to the object as a trait object of type `Any`.
     fn as_any_mut(&mut self) -> &mut dyn Any;
 
-    /// Recalls a previously sent message based on its recall handle.
+    /// Requests cancellation of a scheduled message using its recall handle.
+    /// This operation does not retrieve message content.
     ///
     /// This method attempts to recall a message that was previously sent and identified
-    /// by a recall handle. The message recall feature allows producers to retrieve
-    /// or cancel messages that have been sent but not yet consumed.
+    /// by a recall handle.
     ///
     /// # Arguments
     ///
@@ -775,6 +775,10 @@ pub(crate) trait MessageProducer {
     /// * `crate::ClientResult<String>` - A result containing a string indicating the
     ///   recall result or an error.
     ///
+    /// On success, the default producer returns the message ID from the response
+    /// header. If the header cannot be decoded, it returns the broker remark or
+    /// an empty string if the remark is absent.
+    ///
     /// # Errors
     ///
     /// This function will return an error if:
@@ -782,7 +786,7 @@ pub(crate) trait MessageProducer {
     /// - The topic does not exist
     /// - The recall handle is invalid
     /// - The broker is unavailable
-    /// - The message cannot be recalled (e.g., already consumed)
+    /// - The broker rejects the recall request
     ///
     /// # Examples
     ///
