@@ -41,6 +41,7 @@ fn time_millis_to_human_string2(timestamp: i64) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all(serialize = "camelCase"))]
 pub struct QueueTimeSpan {
     #[serde(alias = "messageQueue")]
     pub message_queue: Option<MessageQueue>,
@@ -145,8 +146,8 @@ mod tests {
         let json = serde_json::to_string(&body).unwrap();
         assert_eq!(
             json,
-            "{\"message_queue\":{\"topic\":\"\",\"brokerName\":\"\",\"queueId\":0},\"min_time_stamp\":1,\"\
-             max_time_stamp\":2,\"consume_time_stamp\":3,\"delay_time\":4}"
+            "{\"messageQueue\":{\"topic\":\"\",\"brokerName\":\"\",\"queueId\":0},\"minTimeStamp\":1,\"\
+             maxTimeStamp\":2,\"consumeTimeStamp\":3,\"delayTime\":4}"
         );
         let deserialized: QueueTimeSpan = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.consume_time_stamp, 3);
