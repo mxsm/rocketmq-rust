@@ -16,6 +16,7 @@ use super::rendering::paint;
 use super::*;
 use crate::monitoring::{History, MonitorOptions, COMMAND};
 use crossterm::event::{Event, KeyEventKind, KeyModifiers};
+use rocketmq_tui_protocol::limits::MONITORING_TIMEOUT;
 use rocketmq_tui_protocol::{MonitoringParams, QuerySummary, View};
 use std::time::Duration;
 

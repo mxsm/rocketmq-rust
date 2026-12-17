@@ -658,3 +658,19 @@ fn call_ids_correlate_errors_and_retries_independently_of_execution() {
         );
     }
 }
+
+#[test]
+fn monitoring_budget_covers_the_longest_accepted_pauses_plus_the_scans() {
+    use rocketmq_tui_protocol::limits::{MONITORING_SCAN_ALLOWANCE, MONITORING_TIMEOUT};
+    use std::time::Duration;
+
+    let budget = |rounds, interval| MonitoringParams::try_new(rounds, interval, 1).unwrap().run_budget();
+    assert_eq!(budget(3, 5_000), MONITORING_TIMEOUT);
+    assert_eq!(budget(1, 60_000), MONITORING_TIMEOUT);
+    // Exactly 120 s of pauses is accepted, so the scans need room on top.
+    assert_eq!(budget(3, 60_000), MONITORING_TIMEOUT + MONITORING_SCAN_ALLOWANCE);
+    assert_eq!(
+        budget(10, 13_333),
+        Duration::from_millis(9 * 13_333) + MONITORING_SCAN_ALLOWANCE
+    );
+}

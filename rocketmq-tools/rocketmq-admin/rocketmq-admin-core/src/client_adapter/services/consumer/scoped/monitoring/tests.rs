@@ -88,6 +88,8 @@ async fn scoped_monitoring_requires_a_verified_reply_before_counting_a_read_fail
 enum Case {
     Shared,
     Capped,
+    // The shipping group's retry route lies only in the other cluster.
+    ForeignGroup,
     DiscoveryDrift,
     RetryDrift,
     BadGroup,
@@ -110,6 +112,7 @@ fn scoped_monitoring_pins_every_round_and_stops_on_drift() {
     for case in [
         Case::Shared,
         Case::Capped,
+        Case::ForeignGroup,
         Case::DiscoveryDrift,
         Case::RetryDrift,
         Case::BadGroup,
@@ -198,9 +201,11 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
         "queueDatas":[queue("foreign"),queue("a"),queue("b")],
         "filterServerTable":{}
     });
-    let shipping = json!({
-        "brokerDatas":[second], "queueDatas":[queue("b")], "filterServerTable":{}
-    });
+    let shipping = if case == Case::ForeignGroup {
+        json!({"brokerDatas":[other], "queueDatas":[queue("foreign")], "filterServerTable":{}})
+    } else {
+        json!({"brokerDatas":[second], "queueDatas":[queue("b")], "filterServerTable":{}})
+    };
     let trace = RefCell::new(Vec::new());
     let mut round = 0;
     let discovery = |command: &RemotingCommand| {
@@ -236,7 +241,11 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
         RemotingCommand::create_response_command_with_code(0).set_body(serde_json::to_vec(body).unwrap())
     };
 
-    let limit = if case == Case::Shared { 12 } else { 2 };
+    let limit = if matches!(case, Case::Shared | Case::ForeignGroup) {
+        12
+    } else {
+        2
+    };
     let request = ScopedMonitoringRequest::try_new(3, 5_000, limit).unwrap();
     let credentials =
         AdminCredentials::try_new("selected-user", "secret-marker", Some("session-marker".into())).unwrap();
@@ -295,6 +304,8 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
     ];
     let (expected, waits, completed) = match case {
         Case::Shared | Case::Capped => (ROUND.repeat(3), 2, 3),
+        // The foreign group is skipped without a broker read; the scan goes on.
+        Case::ForeignGroup => (ROUND[..8].repeat(3), 2, 3),
         Case::DiscoveryDrift => ([ROUND, &ROUND[..1]].concat(), 1, 1),
         Case::RetryDrift => ([ROUND, &ROUND[..5]].concat(), 1, 1),
         Case::BadGroup => (ROUND[..2].to_vec(), 0, 0),
@@ -304,12 +315,14 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
     assert_eq!(*trace.borrow(), expected, "{case:?}");
     assert_eq!(intervals, vec![Duration::from_secs(5); waits]);
     assert_eq!(updates.len(), completed);
+    // Without the shipping read failure a round has no error event.
+    let (errors, events) = if case == Case::ForeignGroup { (0, 3) } else { (1, 4) };
     for (index, snapshot) in updates.iter().enumerate() {
         assert_eq!(snapshot.rounds_completed as usize, index + 1);
         assert_eq!(snapshot.groups_scanned, (index + 1) * 3);
-        assert_eq!(snapshot.error_count, index + 1);
-        assert_eq!(snapshot.events.len(), limit.min((index + 1) * 4));
-        assert_eq!(snapshot.truncated, limit < (index + 1) * 4);
+        assert_eq!(snapshot.error_count, (index + 1) * errors);
+        assert_eq!(snapshot.events.len(), limit.min((index + 1) * events));
+        assert_eq!(snapshot.truncated, limit < (index + 1) * events);
         assert!(matches!(&snapshot.events[1], MonitoringEvent::UndoneMsgs {
             consumer_group, topic, undone_msgs_total:10, undone_msgs_single_mq:7, ..
         } if consumer_group == "billing" && topic == "Orders"));
@@ -319,7 +332,7 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
         }
     }
     match case {
-        Case::Shared | Case::Capped => assert_eq!(&result.unwrap(), updates.last().unwrap()),
+        Case::Shared | Case::Capped | Case::ForeignGroup => assert_eq!(&result.unwrap(), updates.last().unwrap()),
         Case::DiscoveryDrift | Case::RetryDrift | Case::BadGroup => {
             assert!(ClusterService::is_out_of_scope(&result.unwrap_err()))
         }

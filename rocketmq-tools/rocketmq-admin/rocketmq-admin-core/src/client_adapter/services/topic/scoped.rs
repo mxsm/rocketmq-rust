@@ -106,6 +106,12 @@ async fn read_route(
         .route(pins.nameserver(), request.topic())
         .await
         .map_err(source_error)?;
+    if foreign_only(pins, &route) {
+        // Nothing on this route belongs to the context. Answer exactly as for a
+        // missing topic, so a scoped caller cannot learn which topic names exist
+        // in other clusters on a shared NameServer.
+        return Err(Error::new(&rocketmq_error::ROUTE_TOPIC_NOT_FOUND));
+    }
     verify_route_owners(&discovery, &route)?;
     // The shared verifier checks read counts. Route output also exposes write counts.
     if route
@@ -130,6 +136,18 @@ async fn read_route(
         topic: request.0,
         brokers,
     })
+}
+
+fn foreign_only(pins: &DoctorRequest, route: &TopicRouteData) -> bool {
+    let pinned = |name: &str| pins.pins().contains_key(name);
+    !route
+        .broker_datas
+        .iter()
+        .any(|broker| pinned(broker.broker_name().as_str()))
+        && !route
+            .queue_datas
+            .iter()
+            .any(|queue| pinned(queue.broker_name().as_str()))
 }
 
 // Pinned discovery checks the selected cluster. A shared topic must also

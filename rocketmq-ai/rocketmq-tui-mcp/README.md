@@ -294,8 +294,9 @@ rechecks the configured masters and scans all groups for lag even after history 
 
 Admission returns `awaiting_approval` immediately. In the selected TUI press **F6**,
 review the scan and pause typing for half a second. **F7** starts it immediately.
-**F9** rejects it. The request expires after five minutes. The 120-second execution
-deadline includes RPC time and starts at approval. Follow the same `execution_id`
+**F9** rejects it. The request expires after five minutes. The execution deadline
+starts at approval and includes RPC time. It is the larger of 120 seconds and the
+combined waits plus 60 seconds, so at most 180 seconds. Follow the same `execution_id`
 with `tui_get_result` and the last `seq` as `after_seq`. Intermediate rounds may be
 combined. The final `summary` reports `rounds_completed`, `error_count` and `truncated`
 without group names or raw events. The displayed view is `lag_history` or `table`.

@@ -251,7 +251,12 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
                 }
             );
         }
-        Case::Missing => assert_eq!(result.unwrap_err().code(), rocketmq_error::ROUTE_TOPIC_NOT_FOUND.code()),
+        // A topic that exists only in another cluster looks the same as a missing one.
+        Case::Missing | Case::ForeignOnly => {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), rocketmq_error::ROUTE_TOPIC_NOT_FOUND.code(), "{case:?}");
+            assert!(!ClusterService::is_out_of_scope(&error));
+        }
         Case::DiscoveryDenied | Case::RouteDenied => {
             let error = result.unwrap_err();
             assert_eq!(error.code(), rocketmq_error::AUTH_PERMISSION_DENIED.code());

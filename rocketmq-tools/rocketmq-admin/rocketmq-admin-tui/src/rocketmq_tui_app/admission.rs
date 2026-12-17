@@ -22,7 +22,7 @@ use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome
 use crate::agent::session::{Grant, MonitorReview, Panel};
 use crate::agent::transport::{Envelope, Inbox, Window};
 use crate::state::{CommandExecutionState, Overlay};
-use rocketmq_tui_protocol::limits::{APPROVAL_TIMEOUT, MONITORING_TIMEOUT, SNAPSHOT_TIMEOUT};
+use rocketmq_tui_protocol::limits::{APPROVAL_TIMEOUT, SNAPSHOT_TIMEOUT};
 use rocketmq_tui_protocol::{
     CancellationReason, ErrorCode, Execute, Execution, ExecutionId, ExecutionStatus, Failure, GetResult, Reply, Request,
 };
@@ -53,6 +53,8 @@ struct Running {
     // Keep the frozen command in the UI until the operator decides. There
     // is no worker, client scope or live channel while approval is pending.
     pending: Option<Box<CommandRequest>>,
+    // How long the run may take once approved.
+    budget: std::time::Duration,
 }
 
 impl Controller {
@@ -247,7 +249,7 @@ impl RocketmqTuiApp {
         if !book.ledger.approve(task.id) {
             return;
         }
-        task.deadline = now + MONITORING_TIMEOUT;
+        task.deadline = now + task.budget;
         self.close_review();
         self.start_execution(*request);
     }
@@ -463,11 +465,13 @@ impl RocketmqTuiApp {
                 .agent
                 .as_mut()
                 .ok_or_else(|| failure(ErrorCode::SessionGone))?;
+            let budget = review.params.run_budget();
             panel.monitoring = Some(review);
             book.running = Some(Running {
                 id,
                 deadline: now + APPROVAL_TIMEOUT,
                 pending: Some(Box::new(command)),
+                budget,
             });
             return Ok(receipt);
         }
@@ -475,6 +479,7 @@ impl RocketmqTuiApp {
             id,
             deadline: now + timeout,
             pending: None,
+            budget: timeout,
         });
         self.start_execution(command);
         // A synchronous startup failure has already settled the same ID.
