@@ -39,15 +39,21 @@ pub(crate) const MIN_AUTOCOMMIT_INTERVAL_MILLIS: u64 = 1000;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// use rocketmq_client::DefaultLitePullConsumer;
+/// ```rust
+/// use std::sync::Arc;
 ///
-/// let consumer = DefaultLitePullConsumer::builder(client_runtime.clone())
-///     .consumer_group("my_consumer_group")
-///     .name_server_addr("127.0.0.1:9876")
-///     .pull_batch_size(32)
-///     .auto_commit(true)
-///     .build()?;
+/// use rocketmq_client_rust::ClientResult;
+/// use rocketmq_client_rust::ClientRuntime;
+/// use rocketmq_client_rust::DefaultLitePullConsumer;
+///
+/// fn build(client_runtime: Arc<ClientRuntime>) -> ClientResult<DefaultLitePullConsumer> {
+///     DefaultLitePullConsumer::builder(client_runtime)
+///         .consumer_group("my_consumer_group")
+///         .name_server_addr("127.0.0.1:9876")
+///         .pull_batch_size(32)
+///         .auto_commit(true)
+///         .build()
+/// }
 /// ```
 pub struct DefaultLitePullConsumerBuilder {
     client_runtime: Arc<ClientRuntime>,
