@@ -412,6 +412,9 @@ pub(super) fn items(id: &str, form: &CommandFormState, lines: &mut Vec<String>) 
         }
     }
     match id {
+        "consumer.delete_subscription_group" => {
+            lines.push("Delete the group on each listed broker. Retry and dead-letter topics will be kept.".into());
+        }
         "broker.reset_master_flush_offset" => lines.push("Target is a verified replica.".into()),
         "producer.send_message_status" => {
             let count = form.number_u64("count").map_err(|_| INVALID)?;

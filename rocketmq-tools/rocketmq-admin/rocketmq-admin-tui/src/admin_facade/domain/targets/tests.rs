@@ -156,3 +156,24 @@ fn clone_follows_the_sdk_source_retry_route_and_message_status_includes_warmup()
     items(id, &input, &mut lines).unwrap();
     assert!(lines[0].contains("2 total = 1 warm-up"));
 }
+
+#[test]
+fn group_deletion_reviews_each_broker_and_preserves_retry_and_dead_letter_topics() {
+    let id = "consumer.delete_subscription_group";
+    let pins = pins();
+    let mut input = form(id);
+    input.set_value("group_name", "workers".into());
+    input.set_value("cluster_name", "east".into());
+    let mut selection = Selection::new();
+    direct(&pins, None, id, &input, &mut selection).unwrap();
+    assert_eq!(selection.forms.len(), 2);
+    for (name, frozen) in pins.masters().zip(&selection.forms) {
+        assert_eq!(frozen.raw_value("broker_addr"), pins.master_address(name));
+        assert!(frozen.optional_string("cluster_name").is_none());
+    }
+    let mut lines = Vec::new();
+    items(id, &input, &mut lines).unwrap();
+    assert!(lines
+        .iter()
+        .any(|line| line.contains("Retry and dead-letter topics will be kept")));
+}

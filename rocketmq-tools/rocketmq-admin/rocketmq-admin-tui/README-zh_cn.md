@@ -268,7 +268,8 @@ rocketmq-admin-tui --context east-test --agent-session demo --agent-proposal-tri
 
 - 通过已配对会话的 `tui_list_commands` 获取可提议的命令和公开参数。试用覆盖 Topic、静态 Topic、
   消费组、位点、Broker、认证、NameServer、Controller、集群与生产者探测、Lite、消息查看和导出。
-  高危操作仍仅限手动执行。
+- 试用包含 18 条高危命令。看到 **DANGER** 标识时，请在确认前核对资源名称、每个目标和选项的影响。
+  删除消费组会在列出的 Broker 上逐一执行，即使选择整个集群，也会保留重试和死信 Topic。
 - 逐项核对目标和批量参数，填写 Broker 逻辑名或选择具名环境中的集群。
   Controller 地址、密码、文件路径、消息正文和配置值由用户在本机填写，勿写入提议理由。
   例如，`auth.user.create` 在 `user_fields` 中列出 `password`，补齐后才能按 **F5** 预检。

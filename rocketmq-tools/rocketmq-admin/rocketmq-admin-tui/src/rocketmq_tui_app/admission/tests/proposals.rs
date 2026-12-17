@@ -275,3 +275,41 @@ fn user_creation_needs_trial_and_proposal_permission_and_a_local_password() {
         }
     });
 }
+
+#[test]
+fn dangerous_proposals_need_both_grants_and_cannot_skip_local_review() {
+    run_local_test(async {
+        for (trial, permission) in [
+            (false, Permission::ProposeChange),
+            (true, Permission::QueryOnly),
+            (true, Permission::ProposeChange),
+        ] {
+            let (facade, listener) = local().await;
+            paired_with_trial(facade, permission, trial, async |mut app, mut client, id| {
+                let grant = grant(&mut app, &mut client, &id).await;
+                let mut change = draft(&id, "delete");
+                change.command = "namesrv.kv.delete".parse().unwrap();
+                change.params = rocketmq_tui_protocol::ProposalParams::from_fields(
+                    change.command,
+                    [("namespace".into(), "Staging".into()), ("key".into(), "order".into())],
+                )
+                .unwrap();
+                let response = app.admit(grant, Request::TuiProposeChange(change));
+                if trial && permission == Permission::ProposeChange {
+                    assert_eq!(outcome(response.unwrap()).status, ExecutionStatus::Proposed);
+                    app.open_proposal(None);
+                    let panel = paint(&mut app, 120, 30);
+                    assert!(panel.contains("DANGER") && panel.contains("namesrv.kv.delete"));
+                    app.handle_key_event(KeyCode::F(7).into());
+                    app.handle_key_event(KeyCode::Enter.into());
+                } else {
+                    assert_eq!(response, Err(failure(ErrorCode::NotAllowed)));
+                }
+                assert!(app.agent.change.is_none());
+                assert!(app.running_task.is_none() && app.command_tasks.is_empty());
+            })
+            .await;
+            assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(listener.poll_accept(cx).is_pending())).await);
+        }
+    });
+}

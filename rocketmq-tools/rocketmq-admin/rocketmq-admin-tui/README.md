@@ -363,7 +363,11 @@ Restart without the switch to limit proposals to `topic.update`.
 - Use `tui_list_commands` on the paired session to discover available commands and
   their public fields. The trial includes topic and static topic settings, consumers,
   offsets, brokers, authentication, NameServer, controller, cluster and producer
-  probes, Lite, message inspection and exports. Dangerous operations remain manual.
+  probes, Lite, message inspection and exports.
+- The trial includes 18 dangerous commands. Check the **DANGER** label, the resource,
+  each destination and the effects of the selected options before confirming.
+  Deleting a subscription group applies separately to the listed brokers and keeps
+  the retry and dead-letter topics, including when the target is a cluster.
 - Review every target and list item. Pick a broker by name or select the configured
   cluster. Enter controller addresses, passwords, file paths, bodies and configuration
   values locally. Never include them in an agent reason. For `auth.user.create`, the
