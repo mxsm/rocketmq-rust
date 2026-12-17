@@ -78,7 +78,10 @@ pub trait SubscriptionControl: Send + Sync {
     /// the expression, or the subscription cannot be registered with the broker.
     async fn subscribe_with_expression(&self, topic: &str, sub_expression: &str) -> crate::ClientResult<()>;
 
-    /// Subscribes to the specified topic with a filter expression and a queue-change listener.
+    /// Subscribes to a topic with a tag expression and a queue-change listener.
+    ///
+    /// For SQL92 filtering, use [`Self::subscribe_with_selector`] with
+    /// `Some(MessageSelector::by_sql(predicate))`.
     ///
     /// The listener is invoked whenever the set of assigned [`MessageQueue`]s changes for
     /// this topic due to rebalance.
@@ -88,7 +91,8 @@ pub trait SubscriptionControl: Send + Sync {
     /// # Arguments
     ///
     /// * `topic` - The name of the topic to subscribe to.
-    /// * `sub_expression` - A tag expression or SQL-92 predicate. Pass `"*"` for all messages.
+    /// * `sub_expression` - A tag or a list of tags separated by `||`, such as
+    ///   `TagA || TagB`. An empty string or `*` matches all tags.
     /// * `listener` - A [`MessageQueueListener`] notified on queue assignment changes.
     ///
     /// # Errors
