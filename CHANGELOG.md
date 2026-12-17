@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(filter):** Make the `MessageEvaluationContext` overview example runnable by importing the `EvaluationContext` trait that provides `get` ([#14864](https://github.com/mxsm/rocketmq-rust/issues/14864)).
 - **docs(filter):** Document the dimension checks in `BloomFilter::is_valid` and add a runnable example that does not imply filter provenance ([#14848](https://github.com/mxsm/rocketmq-rust/issues/14848)).
 - **docs(observability):** Correct the Rust method name in the `StatsItemSet::del_value_by_infix_key` example and show which keys are removed or retained ([#14785](https://github.com/mxsm/rocketmq-rust/issues/14785)).
 - **docs(transport):** Update the `RpcClientImpl::invoke_with_callback` Rustdoc to document that it starts the RPC on the remoting worker task group, delivers pre-send errors to the callback, and panics if the worker cannot be spawned ([#14800](https://github.com/mxsm/rocketmq-rust/issues/14800)).
