@@ -3852,7 +3852,7 @@ async fn query_message_marks_empty_result_unsafe_when_index_safe_offset_lags_con
 }
 
 #[tokio::test]
-async fn local_index_failure_sentinel_keeps_store_queries_unsafe_after_restart() {
+async fn local_index_failure_sentinel_is_rebuilt_after_restart() {
     let temp_dir = tempdir().unwrap();
     let config = MessageStoreConfig {
         flush_disk_type: FlushDiskType::AsyncFlush,
@@ -3910,19 +3910,22 @@ async fn local_index_failure_sentinel_keeps_store_queries_unsafe_after_restart()
     store.shutdown().await;
     drop(store);
 
+    // Stores that an older version left in this state resume after the last indexed entry, and
+    // dispatch rebuilds the rest instead of leaving the index off for good.
     let mut restarted = new_configured_test_store(&temp_dir, config);
     restarted.init().await.expect("initialize restarted Store");
     assert!(restarted.load().await, "load restarted Store");
-    assert_eq!(restarted.current_index_safe_offset(), -1);
-    assert_eq!(restarted.get_dispatch_recovery_offset(), 0);
-    for (key, expect_hit) in [(&first_key, true), (&missing_key, false)] {
+    assert_eq!(restarted.current_index_safe_offset(), first_append.wrote_offset);
+    assert_eq!(restarted.get_dispatch_recovery_offset(), first_append.wrote_offset);
+    restarted.reput_once().await;
+    for key in [&first_key, &missing_key] {
         let result = restarted
             .query_message(&topic, key, 10, 0, i64::MAX)
             .await
             .expect("query after failure-sentinel restart");
-        assert_eq!(result.buffer_total_size > 0, expect_hit);
-        assert!(!result.index_query_safe);
-        assert_eq!(result.index_safe_phyoffset, 0);
+        assert!(result.buffer_total_size > 0, "{key} is indexed after the restart");
+        assert!(result.index_query_safe);
+        assert_eq!(result.index_safe_phyoffset, confirm_offset);
     }
     restarted.shutdown().await;
 }

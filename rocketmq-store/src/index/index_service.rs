@@ -270,17 +270,23 @@ impl IndexServiceAdapter {
             write_list.push(Arc::new(index_file));
         }
 
-        if restored_index_safe_offset == INVALID_INDEX_SAFE_OFFSET {
-            self.safe_progress_failed.store(true, Ordering::Release);
-            self.accepted_safe_offset.store(-1, Ordering::Release);
-            info!("index safe offset restored as invalid after an earlier build failure");
-            return true;
-        }
-        let effective_index_safe_offset = match cut_back_safe_offset {
-            Some(safe_offset) => safe_offset.max(0) as u64,
-            None => restore_index_safe_offset(&write_list, restored_index_safe_offset, removed_unsafe_index_file),
-        };
         let loaded_index_safe_offset = restore_index_safe_offset(&write_list, 0, true);
+        let effective_index_safe_offset = if restored_index_safe_offset == INVALID_INDEX_SAFE_OFFSET {
+            // An earlier run stopped the index at a gap and kept no safe offset. The index takes
+            // entries only in CommitLog order, so the retained files still cover a gap-free prefix.
+            // Resume after it: dispatch then rebuilds the rest, and a gap that is still there stops
+            // the index again.
+            warn!(
+                resume_offset = loaded_index_safe_offset,
+                "message index was stopped by an earlier build failure; resuming from the end of the index files"
+            );
+            loaded_index_safe_offset
+        } else {
+            match cut_back_safe_offset {
+                Some(safe_offset) => safe_offset.max(0) as u64,
+                None => restore_index_safe_offset(&write_list, restored_index_safe_offset, removed_unsafe_index_file),
+            }
+        };
         self.store_checkpoint
             .set_index_safe_phy_offset(effective_index_safe_offset);
         self.accepted_safe_offset.store(
@@ -1194,7 +1200,9 @@ mod tests {
 
         let mut restarted = new_index_service_for_test(&temp_dir, "store_checkpoint_test_index_failure_latch");
         assert!(restarted.load(true));
-        assert_eq!(restarted.index_safe_phy_offset(), 0);
+        // The restart resumes after the last indexed entry, as recovery does, so a request past
+        // the gap still stops the index.
+        assert_eq!(restarted.initialize_dispatch_frontier(0), Some(1000));
         restarted.build_index(&DispatchRequest {
             topic: CheetahString::from_slice("TestTopic"),
             commit_log_offset: 4000,
@@ -1208,6 +1216,57 @@ mod tests {
             .query_offset("TestTopic", "restart-later-key", 10, 0, i64::MAX)
             .get_phy_offsets()
             .is_empty());
+    }
+
+    #[test]
+    fn a_restart_rebuilds_an_index_that_an_earlier_failure_stopped() {
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_name = "store_checkpoint_test_index_failure_resume";
+        let request = |offset: i64, key: &str| DispatchRequest {
+            topic: CheetahString::from_slice("TestTopic"),
+            commit_log_offset: offset,
+            msg_size: 100,
+            store_timestamp: 1000000000000 + offset,
+            keys: CheetahString::from_slice(key),
+            ..DispatchRequest::default()
+        };
+        let index_service = new_index_service_for_test(&temp_dir, checkpoint_name);
+        assert_eq!(index_service.initialize_dispatch_frontier(1000), Some(1000));
+        index_service.build_index(&request(1000, "first-key"));
+        // A gap stops the index and persists the invalid safe offset, as #14511 did.
+        index_service.build_index(&request(1200, "after-gap-key"));
+        assert_eq!(index_service.available_index_safe_phy_offset(), None);
+        assert_eq!(
+            index_service.store_checkpoint.index_safe_phy_offset(),
+            INVALID_INDEX_SAFE_OFFSET
+        );
+        index_service.shutdown();
+        drop(index_service);
+
+        let mut restarted = new_index_service_for_test(&temp_dir, checkpoint_name);
+        assert!(restarted.load(true));
+        assert_eq!(restarted.initialize_dispatch_frontier(0), Some(1000));
+        // Recovery dispatches again from the frontier; nothing is missing this time.
+        for (offset, key) in [(1000, "first-key"), (1100, "second-key"), (1200, "after-gap-key")] {
+            restarted.build_index(&request(offset, key));
+        }
+        assert_eq!(restarted.available_index_safe_phy_offset(), Some(1300));
+        for key in ["second-key", "after-gap-key"] {
+            assert!(
+                !restarted
+                    .query_offset("TestTopic", key, 10, 0, i64::MAX)
+                    .get_phy_offsets()
+                    .is_empty(),
+                "{key} must be indexed after the restart"
+            );
+        }
+        restarted.shutdown();
+        drop(restarted);
+
+        let mut reopened = new_index_service_for_test(&temp_dir, checkpoint_name);
+        assert!(reopened.load(true));
+        // A clean reload starts at the last indexed entry, as it always does.
+        assert_eq!(reopened.available_index_safe_phy_offset(), Some(1200));
     }
 
     #[test]
@@ -1241,9 +1300,10 @@ mod tests {
             .is_empty());
         index_service.shutdown();
 
+        // A restart resumes after the last indexed entry, so dispatch can fill the gap.
         let mut restarted = new_index_service_for_test(&temp_dir, checkpoint_name);
         assert!(restarted.load(true));
-        assert_eq!(restarted.available_index_safe_phy_offset(), None);
+        assert_eq!(restarted.available_index_safe_phy_offset(), Some(1000));
     }
 
     /// Contiguous requests that mix unique, normal and tag keys with messages that have none and
@@ -1638,12 +1698,8 @@ mod tests {
                 restarted.index_file_list.read().is_empty(),
                 "{case}: the file is removed"
             );
-            let expected_safe_offset = (case != "index turned off").then_some(0);
-            assert_eq!(
-                restarted.available_index_safe_phy_offset(),
-                expected_safe_offset,
-                "{case}"
-            );
+            // An index that an earlier failure turned off is rebuilt as well.
+            assert_eq!(restarted.available_index_safe_phy_offset(), Some(0), "{case}");
         }
     }
 
