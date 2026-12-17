@@ -187,8 +187,9 @@ impl AuthorizationMetadataManager {
     /// 1. Validates the ACL structure
     /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. Verifies the subject exists (if authentication provider is available)
-    /// 4. Checks if ACL already exists
-    /// 5. Creates or updates the ACL
+    /// 4. Looks up the ACL for the subject.
+    /// 5. Creates the ACL if it is missing. For an existing ACL, merges the supplied
+    ///    policies by type and passes the updated ACL to the provider.
     ///
     /// # Arguments
     ///
@@ -198,7 +199,6 @@ impl AuthorizationMetadataManager {
     ///
     /// - `AuthFailureKind::NotFound` if subject doesn't exist
     /// - `AuthFailureKind::InvalidInput` if ACL validation fails
-    /// - `AuthFailureKind::InvalidInput` if ACL already exists (and merge fails)
     /// - `AuthFailureKind::Unavailable` if
     ///   storage operation fails
     ///
