@@ -399,7 +399,10 @@ pub fn decode_batch(input: &Bytes) -> Result<Vec<StoredMessage>, FrameError> {
 ///
 /// # Errors
 ///
-/// Returns the first invalid frame or body-policy error.
+/// Returns `FrameError::InvalidSize` if the initial record-size scan fails,
+/// or `FrameError::Capacity` if reserving space for the result fails.
+/// After these checks, returns the first frame decoding or body-policy
+/// error encountered in input order.
 pub fn decode_batch_with_policy(input: &Bytes, policy: ReadPolicy) -> Result<Vec<StoredMessage>, FrameError> {
     walk_batch(input, InvalidRecord::Fail, |view| view.materialize(policy).map(Some)).map(|batch| batch.messages)
 }
