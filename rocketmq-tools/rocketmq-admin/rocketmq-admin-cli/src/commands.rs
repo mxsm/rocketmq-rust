@@ -28,6 +28,7 @@ pub use inspect::{InspectArgs, InspectCommands};
 mod snapshot;
 pub use snapshot::SnapshotCommands;
 mod export;
+pub(crate) mod group_state;
 mod ha;
 mod lite;
 mod message;

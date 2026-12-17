@@ -19,6 +19,7 @@ use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_runtime::common::time_utils;
 
 use crate::commands::CommandExecute;
+use crate::commands::group_state::{self, Query};
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerProgressRequest;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerProgressResult;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerService;
@@ -165,14 +166,14 @@ impl CommandExecute for ConsumerProgressSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        let result = ConsumerService::query_consumer_progress_by_request_with_credentials(
-            self.request()?,
-            credentials,
-            client_runtime.clone(),
-        )
-        .await?;
-        Self::print_result(result);
-        Ok(())
+        let result =
+            ConsumerService::query_progress_with_group_state(self.request()?, credentials, client_runtime).await?;
+        let query = if self.topic_name.is_some() || self.cluster.is_some() {
+            Query::FilteredProgress
+        } else {
+            Query::Progress
+        };
+        group_state::render(query, result, Self::print_result)
     }
 }
 

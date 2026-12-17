@@ -34,6 +34,7 @@ pub mod controller;
 pub mod error_view;
 pub(crate) mod errors;
 pub mod export_data;
+pub mod group_state;
 pub mod ha;
 pub mod lite;
 pub mod message;
