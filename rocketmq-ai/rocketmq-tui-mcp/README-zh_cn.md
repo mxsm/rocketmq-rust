@@ -12,6 +12,7 @@ MCP 宿主以与 [Admin TUI](../../rocketmq-tools/rocketmq-admin/rocketmq-admin-
 ## 启动会话
 
 选用与 TUI 共享本地进程间通信环境的可信宿主。例如 Windows 宿主无法直接发现 WSL 或容器里的 Unix 套接字。
+会话已在 Windows 和 Linux 上测试。macOS 使用相同的 Unix 套接字代码，但尚未实际验证。
 从发现到关闭都要保持同一个适配器进程。如果窗口已显示 **Agent listening**，可直接[配置宿主](#配置宿主)。
 
 **配对无法限制有 shell 权限的宿主。** 它能读取当前系统用户可访问的文件，也能直接运行
@@ -204,7 +205,8 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 ```
 
 `doctor` 核对身份、路由和主节点读取结果，不测试写权限。`diagnose.lag` 对比两次采样。
-`watch.lag` 支持 2–12 轮，默认 6 轮。两条积压命令都要求一个消费组和一个业务 Topic。
+`watch.lag` 支持 2–12 轮，默认 6 轮。两条积压命令都要求一个消费组和一个业务 Topic，
+名称均为 1–127 个 ASCII 字母、数字或 `._-%`，不接受重试 Topic 和死信 Topic。
 间隔为 1–60 整秒，默认 10 秒。观察计划必须满足 `(rounds - 1) * interval_seconds + 8 <= 600`。
 
 若等待提前结束，用同一执行编号调用 `tui_get_result`。执行成功时，`summary.status` 仍可能为
@@ -301,6 +303,7 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 }
 ```
 
+Topic 名称为 1–127 个 ASCII 字母、数字或 `_-%|`。
 可选变更字段有 `read_queue_nums`、`write_queue_nums`（1–128）、`perm`（2–7）、`order`（布尔值）
 和 `message_type`（`normal`、`fifo`、`delay`、`transaction` 或 `unspecified`）。
 省略不需要修改的字段会保留每个 Broker 原有的值。请勿传入凭据、路径、`unit` 或 `has_unit_sub`。
@@ -327,6 +330,15 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 ```sh
 ./target/debug/rocketmq-admin-tui --context east-test --agent-session demo --agent-proposal-trial
 ```
+
+试用包含 18 条高危命令：`topic.delete`、`static_topic.remap`、
+`consumer.delete_subscription_group`、`offset.reset_by_time`、`offset.reset_by_time_old`、
+`offset.skip_accumulated`、`namesrv.kv.delete`、`namesrv.write_perm.wipe`、
+`auth.user.delete`、`auth.acl.delete`、`broker.clean_expired_cq`、
+`broker.delete_expired_commit_log`、`broker.clean_unused_topic`、
+`broker.reset_master_flush_offset`、`broker.cold_data_flow_ctr_remove`、
+`broker.switch_timer_engine`、`controller.elect_master`、`controller.metadata.clean`。
+`tui_list_commands` 不会标出它们。每条仍须由操作员在窗口中审阅、补全并确认，窗口会显示 **DANGER** 标识。
 
 先用 `tui_list_commands` 核对已配对窗口开放的命令，再查询具体命令的 `params_schema`。
 例如，若窗口开放了 `auth.user.create`，可用以下参数调用 `tui_propose_change`。

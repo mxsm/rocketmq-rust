@@ -482,6 +482,8 @@ old ID. The parent directory may remain.
 - Windows uses `%LOCALAPPDATA%\rocketmq-tui-sessions\<session_id>.json` and the named pipe
   `\\.\pipe\rocketmq-admin-tui-<session_id>`.
 - On Linux look in `/tmp/rocketmq-tui-<uid>/`, on macOS in `/private/tmp/rocketmq-tui-<uid>/`.
+  Agent sessions are tested on Windows and Linux. macOS uses the same Unix socket code,
+  but no session has been verified there yet.
   Normal exit removes this ID's `.json`, `.sock` and `.lease`. After an abrupt exit,
   discovery or selection can reclaim verified stale entries. Leave other windows' files alone.
 

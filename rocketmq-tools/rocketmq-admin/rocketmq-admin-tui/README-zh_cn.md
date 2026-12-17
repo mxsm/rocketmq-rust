@@ -358,6 +358,7 @@ Agent 结果可见且面板已关闭时，按 **F10** 切回上一次人工结�
 - Windows 的记录为 `%LOCALAPPDATA%\rocketmq-tui-sessions\<session_id>.json`，命名管道为
   `\\.\pipe\rocketmq-admin-tui-<session_id>`。
 - Linux 检查 `/tmp/rocketmq-tui-<uid>/`，macOS 检查 `/private/tmp/rocketmq-tui-<uid>/`。
+  Agent 会话已在 Windows 和 Linux 上测试。macOS 使用相同的 Unix 套接字代码，但尚未实际验证。
   正常退出会清除该 ID 的 `.json`、`.sock` 和 `.lease`。异常退出后，再次发现或按 ID 选择时会回收
   可核实的遗留记录。请保留其他窗口的文件。
 
