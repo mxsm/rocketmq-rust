@@ -28,6 +28,8 @@ mod policy;
 #[cfg(feature = "agent-control")]
 pub(crate) use policy::can_propose;
 #[cfg(feature = "agent-control")]
+pub(crate) use policy::trial_dangerous_proposals;
+#[cfg(feature = "agent-control")]
 pub(crate) mod draft;
 #[cfg(feature = "agent-control")]
 pub(crate) mod projection;

@@ -142,8 +142,22 @@ fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
             },
             Span::styled("   No writes", theme::text()),
         ]),
-        Line::default(),
     ];
+    // A trial grant also covers dangerous commands. Say so before approval,
+    // not only in the README.
+    if panel.permission == rocketmq_tui_protocol::Permission::ProposeChange && panel.proposal_trial() {
+        lines.push(Line::from(vec![
+            Span::styled("        ", theme::muted()),
+            Span::styled(
+                format!(
+                    "Proposals include {} dangerous commands",
+                    crate::agent::trial_dangerous_proposals()
+                ),
+                theme::bold(theme::DANGER),
+            ),
+        ]));
+    }
+    lines.push(Line::default());
     match &panel.status {
         Status::Pairing { short_code } => {
             lines.push(Line::from("Compare this code with your MCP host."));

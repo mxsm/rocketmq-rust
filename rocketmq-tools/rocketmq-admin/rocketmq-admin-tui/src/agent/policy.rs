@@ -148,6 +148,19 @@ pub(crate) fn can_propose(command: &CommandSpec, trial: bool) -> bool {
     enabled && classify(command.id, CLASSIFICATIONS) == Some(UserOnly)
 }
 
+/// Dangerous commands an agent may propose in a trial window, counted from
+/// the live catalog so the pairing review cannot drift from the policy.
+#[cfg(feature = "agent-control")]
+pub(crate) fn trial_dangerous_proposals() -> usize {
+    static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        crate::commands::command_catalog()
+            .iter()
+            .filter(|command| command.risk_level == RiskLevel::Dangerous && can_propose(command, true))
+            .count()
+    })
+}
+
 fn classify(id: &str, rules: &[(&str, CommandClass)]) -> Option<CommandClass> {
     let mut matches = rules.iter().filter(|(candidate, _)| *candidate == id);
     let &(_, class) = matches.next()?;

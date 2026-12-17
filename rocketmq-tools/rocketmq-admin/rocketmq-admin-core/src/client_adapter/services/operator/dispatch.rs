@@ -420,3 +420,145 @@ fn is_read(code: RequestCode) -> bool {
             | AuthListAcl
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every write code the allowlist names, for any command.
+    fn write_codes() -> Vec<RequestCode> {
+        use RequestCode::*;
+        vec![
+            DeleteTopicInNamesrv,
+            PutKvConfig,
+            DeleteKvConfig,
+            UpdateNamesrvConfig,
+            AddWritePermOfBroker,
+            WipeWritePermOfBroker,
+            ControllerElectMaster,
+            CleanBrokerData,
+            UpdateControllerConfig,
+            ResetMasterFlushOffset,
+            DeleteTopicInBrokerList,
+            DeleteTopicInBroker,
+            UpdateAndCreateTopic,
+            UpdateAndCreateStaticTopic,
+            AuthCreateUser,
+            AuthUpdateUser,
+            AuthDeleteUser,
+            AuthCreateAcl,
+            AuthUpdateAcl,
+            AuthDeleteAcl,
+            CleanExpiredConsumequeue,
+            CleanUnusedTopic,
+            DeleteExpiredCommitlog,
+            SetCommitlogReadMode,
+            UpdateBrokerConfig,
+            SwitchTimerEngine,
+            UpdateColdDataFlowCtrConfig,
+            RemoveColdDataFlowCtrConfig,
+            DeleteSubscriptionGroup,
+            DeleteSubscriptionGroupList,
+            UpdateAndCreateSubscriptionGroupList,
+            UpdateAndCreateSubscriptionGroup,
+            ExportRocksdbConfigToJson,
+            PopRollback,
+            CloneGroupOffset,
+            UpdateConsumerOffset,
+            InvokeBrokerToResetOffset,
+            TriggerLiteDispatch,
+            ConsumeMessageDirectly,
+            SendMessage,
+            SendMessageV2,
+            SendBatchMessage,
+        ]
+    }
+
+    /// The peers a command may write to, each with its allowed codes.
+    type Allowed = Vec<(OperatorTarget, Vec<RequestCode>)>;
+
+    #[test]
+    fn dangerous_commands_may_write_only_their_own_codes_to_their_own_peer() {
+        use OperatorTarget::*;
+        use RequestCode::*;
+        let ns = || NameServer;
+        let master = || Master("broker-a".into());
+        let replica = || Replica("127.0.0.1:10912".into());
+        let controller = || Controller(0);
+        // (command, peer that may receive the write, allowed codes). Every other
+        // peer and every other write code must be refused.
+        let expected: Vec<(&str, Allowed)> = vec![
+            (
+                "topic.delete",
+                vec![
+                    (ns(), vec![DeleteTopicInNamesrv]),
+                    (master(), vec![DeleteTopicInBrokerList, DeleteTopicInBroker]),
+                ],
+            ),
+            ("namesrv.kv.delete", vec![(ns(), vec![DeleteKvConfig])]),
+            ("namesrv.write_perm.wipe", vec![(ns(), vec![WipeWritePermOfBroker])]),
+            ("auth.user.delete", vec![(master(), vec![AuthDeleteUser])]),
+            ("auth.acl.delete", vec![(master(), vec![AuthDeleteAcl])]),
+            (
+                "broker.clean_expired_cq",
+                vec![(master(), vec![CleanExpiredConsumequeue])],
+            ),
+            (
+                "broker.delete_expired_commit_log",
+                vec![(master(), vec![DeleteExpiredCommitlog])],
+            ),
+            ("broker.clean_unused_topic", vec![(master(), vec![CleanUnusedTopic])]),
+            (
+                "broker.reset_master_flush_offset",
+                vec![(replica(), vec![ResetMasterFlushOffset])],
+            ),
+            (
+                "broker.cold_data_flow_ctr_remove",
+                vec![(master(), vec![RemoveColdDataFlowCtrConfig])],
+            ),
+            ("broker.switch_timer_engine", vec![(master(), vec![SwitchTimerEngine])]),
+            (
+                "controller.elect_master",
+                vec![(controller(), vec![ControllerElectMaster])],
+            ),
+            ("controller.metadata.clean", vec![(controller(), vec![CleanBrokerData])]),
+            (
+                "consumer.delete_subscription_group",
+                vec![(master(), vec![DeleteSubscriptionGroup, DeleteSubscriptionGroupList])],
+            ),
+            (
+                "offset.skip_accumulated",
+                vec![(master(), vec![UpdateConsumerOffset, InvokeBrokerToResetOffset])],
+            ),
+            // Runs through the supervised review path, never this dispatcher.
+            ("offset.reset_by_time", vec![]),
+            (
+                "offset.reset_by_time_old",
+                vec![(master(), vec![UpdateConsumerOffset, InvokeBrokerToResetOffset])],
+            ),
+            ("static_topic.remap", vec![(master(), vec![UpdateAndCreateStaticTopic])]),
+        ];
+        for (command, allowed) in expected {
+            for (label, target) in [
+                ("nameserver", ns()),
+                ("master", master()),
+                ("replica", replica()),
+                ("controller", controller()),
+                ("local", Local),
+            ] {
+                let codes = allowed
+                    .iter()
+                    .find(|(peer, _)| *peer == target)
+                    .map(|(_, codes)| codes.as_slice())
+                    .unwrap_or_default();
+                for code in write_codes() {
+                    assert_eq!(
+                        permitted_write(command, &target, code),
+                        codes.contains(&code),
+                        "{command} {label} {code:?}"
+                    );
+                }
+            }
+        }
+    }
+}

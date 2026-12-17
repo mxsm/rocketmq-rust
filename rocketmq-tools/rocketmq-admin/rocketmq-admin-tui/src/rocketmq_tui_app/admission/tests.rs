@@ -93,11 +93,13 @@ async fn paired_with_trial(
                 assert!(rendering::paint(&mut app, 120, 30).contains("Query only"));
                 app.handle_key_event(KeyCode::Char('p').into());
                 app.handle_key_event(KeyCode::F(7).into());
-                assert!(rendering::paint(&mut app, 120, 30).contains(if trial {
+                let review = rendering::paint(&mut app, 120, 30);
+                assert!(review.contains(if trial {
                     "Queries + proposal trial"
                 } else {
                     "Queries + topic proposals"
                 }));
+                assert_eq!(review.contains("Proposals include 18 dangerous commands"), trial);
                 app.handle_key_event(KeyCode::F(7).into());
             } else {
                 panel.approve();

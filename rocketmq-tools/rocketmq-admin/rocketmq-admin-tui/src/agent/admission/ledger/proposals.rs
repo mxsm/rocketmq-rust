@@ -183,7 +183,7 @@ impl Ledger {
             targets = target_results(report);
             order = report.order.as_ref().map(|step| outcome(step.outcome));
         }
-        let changed = params.changed || params.params != change.request.params;
+        let changed = params.changed;
         execution.proposal = Some(ProposalReceipt::executed(
             params.params,
             changed,
