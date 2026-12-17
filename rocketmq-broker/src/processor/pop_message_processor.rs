@@ -1469,6 +1469,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         let result = PopMessageProcessor::<LocalFileMessageStore>::gen_ck_unique_id(&ck);
         let expected = "test_topic@1@456@test_cid@789@test_broker@ck";

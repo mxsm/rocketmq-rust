@@ -128,7 +128,12 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
         let metadata = msg_inner.metadata_mut();
         metadata.queue_id = 0;
         metadata.prepared_transaction_offset = 0;
-        metadata.reconsume_times = message_ext.meta.reconsume_times.saturating_add(1);
+        // A suspended checkpoint does not count as a consumption attempt, as in RocketMQ Java.
+        metadata.reconsume_times = if pop_check_point.suspend {
+            message_ext.meta.reconsume_times
+        } else {
+            message_ext.meta.reconsume_times.saturating_add(1)
+        };
         if message_ext.meta.reconsume_times == 0
             || message_ext
                 .properties
@@ -145,6 +150,17 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                 );
                 return false;
             }
+        }
+        // RocketMQ Java records the consumer group whose checkpoint revived the message.
+        if let Err(error) = msg_inner
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_ORIGIN_GROUP, pop_check_point.cid.clone())
+        {
+            error!(
+                "reviveQueueId={}, revive error, retry message properties are invalid: {}",
+                self.queue_id, error
+            );
+            return false;
         }
         let retry_topic = msg_inner.topic().clone();
         self.add_retry_topic_if_not_exist(&retry_topic, &pop_check_point.cid)
@@ -1487,6 +1503,49 @@ mod tests {
                 Some(first_time)
             );
             assert_eq!(stored.properties.get("OrderId"), Some("A-17"));
+        }
+        drop(service);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
+
+    #[tokio::test]
+    async fn revive_records_the_origin_group_and_keeps_reconsume_times_of_a_suspended_checkpoint() {
+        use crate::broker_runtime::BrokerRuntime;
+        use rocketmq_store::BrokerReadStore;
+
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-revive-origin-group").await;
+        runtime.start_message_store_for_test().await.unwrap();
+        let service = PopReviveService::new("revive".into(), 0, runtime.pop_revive_context_for_test());
+        let admin = runtime.admin_runtime_for_test();
+        let mut original =
+            crate::test_support::stored_message("ReviveTopic".into(), bytes::Bytes::from_static(b"retry"));
+        original.meta.reconsume_times = 2;
+        // An earlier revive by another group must not decide the group of this one.
+        original
+            .properties
+            .set(MessageConst::PROPERTY_ORIGIN_GROUP, "earlier-group")
+            .unwrap();
+        for (suspend, reconsume_times) in [(false, 3), (true, 2)] {
+            let point = PopCheckPoint {
+                topic: "ReviveTopic".into(),
+                cid: "revive-group".into(),
+                pop_time: 1500,
+                suspend,
+                ..Default::default()
+            };
+            let offset = admin.message_store().unwrap().get_max_phy_offset();
+            assert!(service.revive_retry(&point, &original).await);
+            let stored = admin
+                .message_store()
+                .unwrap()
+                .look_stored_message_by_offset(offset)
+                .unwrap();
+            assert_eq!(
+                stored.properties.get(MessageConst::PROPERTY_ORIGIN_GROUP),
+                Some("revive-group")
+            );
+            assert_eq!(stored.meta.reconsume_times, reconsume_times, "suspend={suspend}");
         }
         drop(service);
         drop(admin);
