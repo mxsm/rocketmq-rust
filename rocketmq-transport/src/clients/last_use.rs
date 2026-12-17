@@ -19,10 +19,12 @@ use std::time::Duration;
 /// How far the recorded time may fall behind the last request.
 const RESOLUTION_MILLIS: u64 = 1_000;
 
-/// When a session last sent a request, to within one second.
+/// Tracks an approximate last request time shared by a session's callers.
 ///
-/// All requests of a session share this value. Writing it for each of them would move its cache
-/// line between the sending cores, so it is written at most once a second.
+/// To reduce writes to the shared cache line, `record` skips the store
+/// when the supplied timestamp differs from the observed value by less
+/// than one second. Concurrent callers can observe the same old value
+/// and both store an update.
 pub(super) struct LastUse {
     recorded_millis: AtomicU64,
 }
