@@ -19,11 +19,11 @@ pub enum PopStatus {
     /// Founded
     #[default]
     Found,
-    /// No new message can be pulled after polling timeout
+    /// No new message. This status maps to the integer value `1`.
     NoNewMsg,
     /// Polling pool is full, do not try again immediately
     PollingFull,
-    /// Polling timeout but no message found
+    /// The POP or Lite POP response code was `PollingTimeout` or `PullNotFound`.
     PollingNotFound,
 }
 
