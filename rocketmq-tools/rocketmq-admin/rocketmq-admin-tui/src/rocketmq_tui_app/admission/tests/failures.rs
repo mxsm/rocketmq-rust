@@ -77,7 +77,7 @@ async fn approval_result_and_grant_expire_at_their_boundaries_without_admin_call
         tokio::time::advance(AUTH_IDLE_TIMEOUT).await;
         assert_eq!(
             app.admit(queued.grant, queued.request),
-            Err(failure(ErrorCode::DeadlineExceeded))
+            Err(failure(ErrorCode::NotPaired))
         );
         tokio::time::resume();
         assert!(app.agent.connection.is_none());

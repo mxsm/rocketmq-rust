@@ -101,6 +101,8 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 ```
 
 查询或绘制尚未完成时，增加 `after_seq` 字段，填入最近一次 `seq` 的数值，省略 `wait_ms` 等待变化。
+不带 `after_seq` 按 `execution_id` 读取未完成的执行时，同样会等到下一次变化；按 `request_key`
+读取且不带 `after_seq` 时立即返回回执。
 在同一连接上用最新序号继续跟进。状态为 `succeeded` 后，将 `summary` 中的 `brokers`、
 `instances`、`missing_stats` 与窗口核对。统计缺失的实例仍计入总数。窄屏下若显示命令树，
 在树中按 **r** 查看结果。`rendered_seq == result_seq > 0` 表示终端已绘制对应的 `view`，

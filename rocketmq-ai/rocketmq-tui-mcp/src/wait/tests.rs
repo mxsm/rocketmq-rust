@@ -224,20 +224,32 @@ async fn recovery_by_key_can_follow_a_late_draw_after_completion() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn read_with_no_cursor_or_new_progress_returns_immediately_otherwise_waits() {
+async fn new_progress_or_a_settled_result_returns_immediately_otherwise_reads_wait() {
     let state = Reply::TuiGetResult(snapshot(ExecutionStatus::Running, 3));
+    let done = Reply::TuiGetResult(snapshot(ExecutionStatus::Succeeded, 4));
     let wire = Script::new([
-        (read(500, None), 0, Ok(state.clone())),
         (read(500, Some(2)), 0, Ok(state.clone())),
+        // A cursor at the current sequence waits for a change.
         (read(500, Some(3)), 0, Ok(state.clone())),
         (read(0, Some(3)), 0, Ok(state.clone())),
         (read(0, Some(3)), 0, Ok(state.clone())),
+        // Without a cursor, an unsettled execution also waits, here until it completes.
+        (read(500, None), 0, Ok(state.clone())),
+        (read(0, Some(3)), 0, Ok(state.clone())),
+        (read(0, Some(3)), 0, Ok(done.clone())),
+        // A settled execution is returned at once.
+        (read(500, None), 0, Ok(done.clone())),
     ]);
     let start = Instant::now();
-    for cursor in [None, Some(2), Some(3)] {
+    for cursor in [Some(2), Some(3)] {
         assert_eq!(dispatch(&wire, read(500, cursor)).await, Ok(state.clone()));
     }
     assert_eq!(start.elapsed(), Duration::from_millis(500));
+    assert_eq!(dispatch(&wire, read(500, None)).await, Ok(done.clone()));
+    assert!(start.elapsed() < Duration::from_millis(1_000));
+    let settled = Instant::now();
+    assert_eq!(dispatch(&wire, read(500, None)).await, Ok(done));
+    assert!(settled.elapsed().is_zero());
     wire.complete();
 }
 

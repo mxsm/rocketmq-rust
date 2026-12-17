@@ -68,7 +68,7 @@ fn only_the_approved_connection_to_this_instance_can_reach_protected_work() {
 
     let expired = pair(&session, &id, now);
     let deadline = now + AUTH_IDLE_TIMEOUT;
-    assert_eq!(attempt(&expired, &id, deadline), Err(ErrorCode::DeadlineExceeded));
+    assert_eq!(attempt(&expired, &id, deadline), Err(ErrorCode::NotPaired));
     let replacement = pair(&session, &id, deadline);
     session.disable();
     assert_eq!(attempt(&replacement, &id, deadline), Err(ErrorCode::ContextChanged));
@@ -89,7 +89,7 @@ fn repeated_pairing_keeps_the_code_and_cannot_extend_the_review_deadline() {
     assert_eq!(peer.connect(&id, deadline - TICK).unwrap(), request);
 
     session.approve(&peer.owner, deadline, Permission::QueryOnly);
-    assert_eq!(peer.authorize(&id, deadline), Err(ErrorCode::DeadlineExceeded));
+    assert_eq!(peer.authorize(&id, deadline), Err(ErrorCode::NotPaired));
     assert!(*session.availability().borrow());
     pair(&session, &id, deadline).authorize(&id, deadline).unwrap();
 }
@@ -139,7 +139,7 @@ fn neither_status_polls_nor_a_second_client_renew_idle_authorization() {
             expires_in_ms: 1,
         }
     );
-    assert_eq!(peer.authorize(&id, deadline), Err(ErrorCode::DeadlineExceeded));
+    assert_eq!(peer.authorize(&id, deadline), Err(ErrorCode::NotPaired));
     assert!(*session.availability().borrow());
 }
 
@@ -162,6 +162,6 @@ fn owner_activity_renews_idle_time_only_until_the_absolute_limit_from_approval()
         peer.connect(&id, deadline - TICK),
         Ok(Connection::Paired { expires_in_ms: 1, .. })
     ));
-    assert_eq!(peer.authorize(&id, deadline), Err(ErrorCode::DeadlineExceeded));
+    assert_eq!(peer.authorize(&id, deadline), Err(ErrorCode::NotPaired));
     assert!(*session.availability().borrow());
 }

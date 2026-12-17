@@ -104,6 +104,11 @@ impl Listener {
     }
 }
 
+/// The pipe's security is checked when it is opened in [`connect`].
+pub(crate) fn check_endpoint(_dir: &Path, _id: &SessionId) -> io::Result<()> {
+    Ok(())
+}
+
 pub(crate) async fn connect(_dir: &Path, id: &SessionId) -> io::Result<ClientStream> {
     let stream = ClientOptions::new()
         .security_qos_flags(SECURITY_IDENTIFICATION)

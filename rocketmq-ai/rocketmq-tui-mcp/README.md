@@ -112,6 +112,8 @@ Save the returned `execution_id`. Call `tui_get_result` to read the current rece
 
 For an unfinished query or a pending draw, add `after_seq` with the last numeric `seq`
 and omit `wait_ms` to wait for a change. Repeat with the latest sequence on the same connection.
+Without `after_seq`, a read by `execution_id` of an unfinished execution also waits for its next
+change. A read by `request_key` without `after_seq` returns the receipt at once.
 On `succeeded`, compare `brokers`, `instances` and `missing_stats` in `summary` with the window.
 Instances missing runtime statistics still count. A narrow terminal may show the command
 tree. Press **r** there to display the result. `rendered_seq == result_seq > 0` confirms

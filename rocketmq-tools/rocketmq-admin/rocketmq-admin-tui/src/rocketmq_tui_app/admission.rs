@@ -331,6 +331,9 @@ impl RocketmqTuiApp {
             Request::TuiCancel(cancel) => self.cancel_agent(&cancel.execution_id, now).map(Reply::TuiCancel),
             Request::TuiSetView(change) => {
                 self.visible_execution(&change.execution_id)?;
+                // A view change redraws the operator's result pane, so it
+                // waits for the same typing pause as a new query.
+                idle(false, false, self.agent.last_input, now)?;
                 let table = match change.view {
                     rocketmq_tui_protocol::ViewMode::Chart => false,
                     rocketmq_tui_protocol::ViewMode::Table => true,

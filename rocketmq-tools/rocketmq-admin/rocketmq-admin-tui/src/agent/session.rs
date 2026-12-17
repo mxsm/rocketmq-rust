@@ -113,7 +113,9 @@ impl Session {
     fn current(&self, now: Instant) -> MutexGuard<'_, Slot> {
         let mut slot = self.lock();
         if slot.deadline().is_some_and(|deadline| now >= deadline) {
-            self.retire(&mut slot, ErrorCode::DeadlineExceeded, Slot::Listening);
+            // An expired pairing or grant is a session error: the host must
+            // pair again. DEADLINE_EXCEEDED would tell it to retry the query.
+            self.retire(&mut slot, ErrorCode::NotPaired, Slot::Listening);
         }
         slot
     }

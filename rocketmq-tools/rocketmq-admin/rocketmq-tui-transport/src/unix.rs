@@ -247,15 +247,25 @@ impl Listener {
     }
 }
 
-pub(crate) async fn connect(dir: &Path, id: &SessionId) -> io::Result<ClientStream> {
-    check_directory(&tokio::fs::symlink_metadata(dir).await?)?;
-    let path = socket_path(dir, id);
-    let meta = tokio::fs::symlink_metadata(&path).await?;
+/// Check the private directory and the socket of a published endpoint.
+///
+/// These are blocking filesystem reads. `Target::select` runs them where
+/// blocking I/O is allowed, never on an async worker.
+pub(crate) fn check_endpoint(dir: &Path, id: &SessionId) -> io::Result<()> {
+    check_directory(&fs::symlink_metadata(dir)?)?;
+    let meta = fs::symlink_metadata(socket_path(dir, id))?;
     check_socket(&meta)?;
     if meta.mode() & 0o7777 != 0o600 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let stream = UnixStream::connect(path).await?;
+    Ok(())
+}
+
+pub(crate) async fn connect(dir: &Path, id: &SessionId) -> io::Result<ClientStream> {
+    // `Target::select` already checked the directory and the socket. Only this
+    // user can change entries in the private directory, and the peer's user
+    // is checked again below.
+    let stream = UnixStream::connect(socket_path(dir, id)).await?;
     require_user(stream.peer_cred()?.uid())?;
     Ok(stream)
 }
