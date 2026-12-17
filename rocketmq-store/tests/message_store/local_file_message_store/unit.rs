@@ -88,6 +88,7 @@ use super::ReputMessageServiceInner;
 use super::StoreRootLeaseState;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::dispatch_request::DispatchRequest;
+use crate::base::get_message_result::GetMessageResult;
 use crate::base::message_arriving_listener::MessageArrivingListener;
 use crate::base::message_result::PutMessageResult;
 use crate::base::message_status_enum::GetMessageStatus;
@@ -6525,4 +6526,91 @@ async fn a_filtered_pull_skips_every_non_matching_message_in_the_filter_window()
         Some(u64::try_from(skipped).expect("small count"))
     );
     assert_eq!(result.next_begin_offset(), skipped + wanted);
+}
+
+/// Accepts the consume queue units whose tags code is the Java hash of `wanted`.
+struct WantedTagFilter;
+
+impl MessageFilter for WantedTagFilter {
+    fn is_matched_by_consume_queue(
+        &self,
+        tags_code: Option<i64>,
+        _cq_ext_unit: Option<&crate::consume_queue::cq_ext_unit::CqExtUnit>,
+    ) -> bool {
+        tags_code == Some(rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str("wanted") as i64)
+    }
+
+    fn is_matched_by_commit_log(
+        &self,
+        _msg_buffer: Option<&[u8]>,
+        _properties: Option<&HashMap<CheetahString, CheetahString>>,
+    ) -> bool {
+        true
+    }
+}
+
+/// Stores `total` messages, tags those for which `wanted` holds with `wanted`, and pulls up to 32
+/// of them from queue offset 0 through [`WantedTagFilter`].
+async fn pull_tagged_messages(name: &str, total: i64, wanted: impl Fn(i64) -> bool) -> GetMessageResult {
+    let temp_dir = tempdir().expect("temporary Store root");
+    let mut store = new_configured_test_store(
+        &temp_dir,
+        MessageStoreConfig {
+            message_index_enable: false,
+            timer_wheel_enable: false,
+            enable_consume_queue_ext: false,
+            // No HA listener, so parallel tests do not contend for its port.
+            duplication_enable: true,
+            flush_disk_type: FlushDiskType::AsyncFlush,
+            ..MessageStoreConfig::default()
+        },
+    );
+    let topic = CheetahString::from(name);
+    let group = CheetahString::from(format!("{name}-group"));
+    store.init().await.expect("initialize Store");
+    assert!(store.load().await, "load Store");
+    store.start().await.expect("start Store");
+    for index in 0..total {
+        let mut message = build_test_message(&topic, Bytes::from(format!("tagged-body-{index}")));
+        let tag = if wanted(index) { "wanted" } else { "other" };
+        message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_TAGS, tag)
+            .unwrap();
+        let put = store.put_message(message).await;
+        assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+    }
+    assert_eq!(total, wait_for_max_offset_in_queue(&store, &topic, total).await);
+
+    let filter: crate::filter::ArcMessageFilter = Arc::new(WantedTagFilter);
+    let result = store
+        .get_message(&group, &topic, 0, 0, 32, Some(filter))
+        .await
+        .expect("get message result");
+    store.shutdown().await;
+    result
+}
+
+#[tokio::test]
+async fn a_filtered_pull_fills_its_batch_from_the_filter_window_after_partial_matches() {
+    // One message in ten matches, so the first 32 consume queue units hold only 3 matches. Java
+    // keeps reading the filter window until the batch of 32 is full.
+    let result = pull_tagged_messages("filtered-pull-partial", 400, |index| index % 10 == 9).await;
+
+    assert_eq!(result.status(), Some(GetMessageStatus::Found));
+    assert_eq!(result.message_count(), 32);
+    let offsets = result.message_queue_offset();
+    assert_eq!(offsets.first().copied(), Some(9));
+    assert_eq!(offsets.last().copied(), Some(319));
+    assert_eq!(result.next_begin_offset(), 320);
+}
+
+#[tokio::test]
+async fn a_filtered_pull_stops_before_the_first_unit_outside_the_filter_window() {
+    // The window covers 16,000 bytes of consume queue units: offsets 0 to 799, as in Java.
+    let result = pull_tagged_messages("filtered-pull-window-end", 801, |index| index == 800).await;
+
+    assert_eq!(result.status(), Some(GetMessageStatus::NoMatchedMessage));
+    assert_eq!(result.message_count(), 0);
+    assert_eq!(result.next_begin_offset(), 800);
 }
