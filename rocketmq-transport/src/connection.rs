@@ -1177,10 +1177,10 @@ impl Connection {
                 signal.notify_one();
             }
             let mut result = result;
-            let outcome = if let Some(control) = control {
+            let completion_recv_result = if let Some(control) = control {
                 tokio::select! {
                     biased;
-                    outcome = &mut result => outcome,
+                    completion_recv_result = &mut result => completion_recv_result,
                     () = wait_for_control_stop(control, stop_policy) => {
                         let reason = current_request_stop(control, stop_policy)
                             .unwrap_or(QueuedWriteCancellation::Request);
@@ -1195,7 +1195,7 @@ impl Connection {
                 }
             } else if let Some(deadline) = deadline {
                 match deadline.timeout(&mut result).await {
-                    Ok(outcome) => outcome,
+                    Ok(completion_recv_result) => completion_recv_result,
                     Err(_) => {
                         if progress.cancel_before_start() {
                             if let Some(drop_guard) = in_flight_drop.take() {
@@ -1211,7 +1211,7 @@ impl Connection {
             } else {
                 result.await
             };
-            let outcome = outcome.map_err(|_| {
+            let completion_recv_result = completion_recv_result.map_err(|_| {
                 if let Some(reason) = progress.cancellation_reason() {
                     return stop_failure(reason, deadline);
                 }
@@ -1225,8 +1225,8 @@ impl Connection {
             if let Some(drop_guard) = in_flight_drop.take() {
                 drop_guard.complete();
             }
-            let outcome = outcome?;
-            return outcome.map_err(|failure| classify_writer_failure(failure, deadline));
+            let write_result = completion_recv_result?;
+            return write_result.map_err(|failure| classify_writer_failure(failure, deadline));
         }
         if self.state() == ConnectionState::Closed {
             return Err(SendFailure::SessionClosed);
