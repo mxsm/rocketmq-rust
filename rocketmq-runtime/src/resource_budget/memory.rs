@@ -174,12 +174,22 @@ impl ProcessMemoryLimit {
         self.source
     }
 
-    /// Returns a positive bounded fraction of this limit.
+    /// Returns the requested fraction of this limit in whole bytes, rounded down.
+    /// A valid fraction can yield zero bytes when the result is smaller than one byte.
     ///
     /// # Errors
     ///
     /// Returns a contract violation for a zero, inverted, or out-of-range
     /// fraction.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_runtime::ProcessMemoryLimit;
+    ///
+    /// let limit = ProcessMemoryLimit::configured(1).unwrap();
+    /// assert_eq!(limit.fraction(1, 2).unwrap(), 0);
+    /// ```
     pub fn fraction(self, numerator: u64, denominator: u64) -> Result<u64, RuntimeContractViolation> {
         if numerator == 0 || denominator == 0 || numerator > denominator {
             return Err(RuntimeContractViolation::InvalidMemoryLimit {
