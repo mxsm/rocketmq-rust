@@ -88,10 +88,15 @@ impl OffsetStore {
 
     /// Asynchronously loads persisted offsets from the underlying storage backend.
     ///
+    /// The remote store succeeds without fetching offsets. The local store
+    /// tries the backup if the primary file is unreadable, empty or malformed.
+    /// A decoded snapshot replaces the in-memory offsets. If the backup is
+    /// missing, unreadable or empty, loading succeeds and leaves them unchanged.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the underlying storage backend fails to read or deserialize
-    /// the persisted offset data.
+    /// The local store returns an error if it falls back to a nonempty
+    /// backup string that cannot be decoded as an offset snapshot.
     pub async fn load(&self) -> crate::ClientResult<()> {
         match self {
             Self::Remote(store) => store.load().await,
@@ -292,10 +297,15 @@ impl TestOffsetStore {
 pub(crate) trait OffsetStoreTrait {
     /// Asynchronously loads persisted offsets from the underlying storage.
     ///
+    /// The remote store succeeds without fetching offsets. The local store
+    /// tries the backup if the primary file is unreadable, empty or malformed.
+    /// A decoded snapshot replaces the in-memory offsets. If the backup is
+    /// missing, unreadable or empty, loading succeeds and leaves them unchanged.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the underlying storage backend fails to read or deserialize
-    /// the persisted offset data.
+    /// The local store returns an error if it falls back to a nonempty
+    /// backup string that cannot be decoded as an offset snapshot.
     async fn load(&self) -> crate::ClientResult<()>;
 
     /// Asynchronously updates the stored offset for the given queue.
