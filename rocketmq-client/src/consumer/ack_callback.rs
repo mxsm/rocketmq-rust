@@ -33,12 +33,15 @@ pub trait AckCallback {
     fn on_exception(&self, e: ClientError);
 }
 
-/// Type alias for a function that acts as an acknowledgment callback.
-/// The function takes two optional arguments: an `AckResult` and an error.
+/// A boxed acknowledgment callback that takes one `AckResult` by value
+/// and returns `Result<(), ClientError>`. The callback must be `Send + Sync`.
 ///
-/// This type alias is used to define a callback function that can be passed
-/// around and invoked when an acknowledgment operation completes.
+/// # Examples
 ///
-/// The function must be `Send` and `Sync` to ensure it can be safely used
-/// across threads.
+/// ```
+/// use rocketmq_client_rust::{AckCallbackFn, AckResult};
+///
+/// let callback: AckCallbackFn = Box::new(|_ack| Ok(()));
+/// assert!(callback(AckResult::default()).is_ok());
+/// ```
 pub type AckCallbackFn = Box<dyn Fn(AckResult) -> Result<(), ClientError> + Send + Sync>;
