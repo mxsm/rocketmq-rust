@@ -22,7 +22,7 @@
 //!
 //! - **Factory Pattern**: Centralized creation logic for auth components
 //! - **SPI-like Design**: Configurable strategies and providers via AuthConfig
-//! - **Caching**: Singleton instances cached by config name for efficiency
+//! - **Caching**: The default authentication provider is cached by configuration name. Metadata managers are created per call.
 //! - **Thread-safe**: All factory methods are safe for concurrent use
 
 pub mod authentication_factory;

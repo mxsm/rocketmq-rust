@@ -14,8 +14,8 @@
 
 //! Authentication Factory Implementation
 //!
-//! Central factory for creating and caching authentication components.
-//! Provides singleton-like behavior for providers and metadata managers.
+//! The factory caches the default authentication provider by configuration name.
+//! Each call to `get_metadata_manager` creates a new manager from the supplied providers.
 //!
 //! # Example
 //!
