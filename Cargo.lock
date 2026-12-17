@@ -52,6 +52,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -1947,7 +1948,7 @@ dependencies = [
  "idna",
  "ipnet",
  "jni",
- "rand 0.10.4",
+ "rand 0.10.5",
  "thiserror 2.0.21",
  "tinyvec",
  "tokio",
@@ -1967,7 +1968,7 @@ dependencies = [
  "jni",
  "once_cell",
  "prefix-trie",
- "rand 0.10.4",
+ "rand 0.10.5",
  "ring",
  "thiserror 2.0.21",
  "tinyvec",
@@ -1992,7 +1993,7 @@ dependencies = [
  "ndk-context",
  "once_cell",
  "parking_lot 0.12.5",
- "rand 0.10.4",
+ "rand 0.10.5",
  "resolv-conf",
  "smallvec",
  "system-configuration 0.8.0",
@@ -3130,7 +3131,7 @@ dependencies = [
  "openraft-rt-tokio",
  "peel-off",
  "quorum-set",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "smallvec",
  "thiserror 2.0.21",
@@ -3160,7 +3161,7 @@ dependencies = [
  "futures-util",
  "openraft-macros",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
 ]
 
 [[package]]
@@ -3171,7 +3172,7 @@ checksum = "b9b59ac80d81a5cb8c48872e152a12be3e8468884e036f3f3709c91c81925eef"
 dependencies = [
  "futures-util",
  "openraft-rt",
- "rand 0.10.4",
+ "rand 0.10.5",
  "tokio",
 ]
 
@@ -3920,7 +3921,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -4005,9 +4006,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -4471,7 +4472,7 @@ dependencies = [
  "mimalloc",
  "num_cpus",
  "parking_lot 0.13.0",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rocketmq-auth",
  "rocketmq-controller",
  "rocketmq-error",
@@ -4511,7 +4512,7 @@ dependencies = [
  "num_cpus",
  "parking_lot 0.13.0",
  "pkcs8",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rcgen",
  "rocketmq-auth",
  "rocketmq-error",
@@ -4599,7 +4600,7 @@ dependencies = [
 name = "rocketmq-dashboard-storage"
 version = "1.2.0"
 dependencies = [
- "rand 0.10.4",
+ "rand 0.10.5",
  "rocketmq-dashboard-common",
  "rocketmq-runtime",
  "serde",
@@ -4752,7 +4753,7 @@ dependencies = [
  "flate2",
  "itoa",
  "memchr",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rocketmq-error",
  "rocketmq-macros",
  "rocketmq-model",
@@ -4946,7 +4947,7 @@ dependencies = [
  "libc",
  "memmap2",
  "parking_lot 0.13.0",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rayon",
  "rocketmq-error",
  "rocketmq-model",
@@ -5102,7 +5103,7 @@ dependencies = [
  "local-ip-address",
  "parking_lot 0.13.0",
  "pkcs8",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rcgen",
  "reqwest",
  "rocketmq-error",
@@ -5851,7 +5852,7 @@ dependencies = [
  "generic-array",
  "log",
  "percent-encoding",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rsa",
  "serde",
  "sha1",
@@ -5884,7 +5885,7 @@ dependencies = [
  "log",
  "md-5",
  "memchr",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -6899,7 +6900,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
- "rand 0.10.4",
+ "rand 0.10.5",
  "wasm-bindgen",
 ]
 
