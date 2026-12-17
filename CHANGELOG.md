@@ -180,6 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Admin CLI argument errors identify the option or argument position and suggest known spellings or allowed values. Rejected input stays hidden and the exit code remains 64 ([#14980](https://github.com/mxsm/rocketmq-rust/issues/14980)).
 - **refactor(sre):** Name the stream cancellation error helper for its condition ([#13487](https://github.com/mxsm/rocketmq-rust/issues/13487)).
 
 - **refactor(model)!:** Remove the legacy message extension types, parallel message models and map-based property codec entry points. Use `StoredMessage` or `FrameView` to read records, `AppendMessage` and `AppendBatch` to write them, and `Properties` with `SystemKey` for property access ([#13472](https://github.com/mxsm/rocketmq-rust/issues/13472)).
