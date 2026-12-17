@@ -72,6 +72,7 @@ enum Case {
     Shared,
     TopicFilter,
     MissingRoute,
+    ForeignRoute,
     EmptyStats,
     DiscoveryDrift,
     RetryDrift,
@@ -95,6 +96,7 @@ fn scoped_consumer_progress_pins_signed_reads_on_a_shared_nameserver() {
         Case::Shared,
         Case::TopicFilter,
         Case::MissingRoute,
+        Case::ForeignRoute,
         Case::EmptyStats,
         Case::DiscoveryDrift,
         Case::RetryDrift,
@@ -178,6 +180,10 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
             route["brokerDatas"].as_array_mut().unwrap().pop();
             route["queueDatas"].as_array_mut().unwrap().pop();
         }
+        Case::ForeignRoute => {
+            route["brokerDatas"] = json!([other]);
+            route["queueDatas"] = json!([queue("foreign")]);
+        }
         _ => {}
     }
 
@@ -243,8 +249,9 @@ async fn check(runtime: &Arc<ClientRuntime>, case: Case) {
             assert_eq!(calls, (1, 0));
             assert_eq!(result.unwrap().len(), 1);
         }
-        Case::MissingRoute | Case::EmptyStats => {
-            assert_eq!(calls, if case == Case::MissingRoute { (0, 0) } else { (1, 1) });
+        // A retry route only in another cluster reads like a missing one.
+        Case::MissingRoute | Case::ForeignRoute | Case::EmptyStats => {
+            assert_eq!(calls, if case == Case::EmptyStats { (1, 1) } else { (0, 0) });
             assert!(result.unwrap().is_empty());
         }
         Case::DiscoveryDrift | Case::RetryDrift | Case::WrongBroker => {

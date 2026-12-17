@@ -44,4 +44,6 @@ pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 pub const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(600);
 pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const MONITORING_TIMEOUT: Duration = Duration::from_secs(120);
+/// Time allowed for the scans themselves, on top of the pauses between rounds.
+pub const MONITORING_SCAN_ALLOWANCE: Duration = Duration::from_secs(60);
 pub const USER_INPUT_GRACE: Duration = Duration::from_secs(3);

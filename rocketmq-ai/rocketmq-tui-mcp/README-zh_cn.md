@@ -268,7 +268,7 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 保留 1–256 个事件。每轮都会重新核对配置中的主节点，达到保留上限后仍采集全部消费组的积压。
 
 请求受理后立即返回 `awaiting_approval`。在选中的窗口按 **F6** 查看扫描详情，停止输入半秒后按
-**F7** 立即开始，或按 **F9** 拒绝。待批准请求 5 分钟后过期。120 秒的执行时限从批准开始，包含 RPC 耗时。
+**F7** 立即开始，或按 **F9** 拒绝。待批准请求 5 分钟后过期。执行时限从批准开始，包含 RPC 耗时：取 120 秒与“累计等待 + 60 秒”中的较大值，最长 180 秒。
 使用同一个 `execution_id` 调用 `tui_get_result`，将上次的 `seq` 填入 `after_seq` 等待进度。
 中间轮次可能合并。最终 `summary` 返回 `rounds_completed`、`error_count` 和 `truncated`，
 不包含消费组名称或原始事件。实际视图为 `lag_history` 或 `table`。

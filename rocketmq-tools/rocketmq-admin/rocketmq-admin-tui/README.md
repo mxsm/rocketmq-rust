@@ -419,7 +419,8 @@ five minutes. No scan runs before approval.
 The window checks the configured masters again each round and collects lag only.
 The defaults are three rounds, five seconds between rounds and 128 retained events.
 The event limit bounds history storage. Every round still scans all groups. The
-120-second execution limit starts at approval and includes network requests.
+execution limit starts at approval and includes network requests. It is the larger
+of 120 seconds and the combined waits plus 60 seconds, so at most 180 seconds.
 The host receives counts and a truncation flag. Group names stay in the window.
 
 All ten queries leave the current form and focus in place. If the command tree fills

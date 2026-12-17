@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
 use schemars::{schema_for, JsonSchema, Schema};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
-use crate::limits::MONITORING_TIMEOUT;
+use crate::limits::{MONITORING_SCAN_ALLOWANCE, MONITORING_TIMEOUT};
 use crate::request::object;
 use crate::ErrorCode;
 
@@ -89,6 +91,15 @@ impl MonitoringParams {
 
     pub fn max_events(&self) -> usize {
         self.0.max_events
+    }
+
+    /// How long an approved scan may run. The pauses between rounds are
+    /// limited to [`MONITORING_TIMEOUT`], so the budget adds
+    /// [`MONITORING_SCAN_ALLOWANCE`] for the scans. It is never shorter than
+    /// [`MONITORING_TIMEOUT`].
+    pub fn run_budget(&self) -> Duration {
+        let waits = Duration::from_millis(u64::from(self.0.round_count - 1) * self.0.round_interval_millis);
+        MONITORING_TIMEOUT.max(waits + MONITORING_SCAN_ALLOWANCE)
     }
 
     pub fn schema() -> Schema {

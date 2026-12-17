@@ -175,6 +175,15 @@ async fn read_verified_progress(
     else {
         return Ok(Vec::new());
     };
+    // A group whose retry route names no pinned broker has no progress in
+    // this context. Treat it like a missing route: no broker is contacted,
+    // and one such group cannot stop a scan of the others.
+    let pinned = |name: &str| scope.pins().contains_key(name);
+    if !route.broker_datas.iter().any(|b| pinned(b.broker_name().as_str()))
+        && !route.queue_datas.iter().any(|q| pinned(q.broker_name().as_str()))
+    {
+        return Ok(Vec::new());
+    }
     // Validate the entire route before the first broker read. A route may
     // select a pinned master but may never supply a new destination.
     let selected = routing::verify(scope, discovery, route).map_err(|_| out_of_scope())?;
