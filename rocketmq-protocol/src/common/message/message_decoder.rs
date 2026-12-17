@@ -17,9 +17,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str;
 
 use crate::message::batch_codec::BatchMember;
-use bytes::{Buf, BufMut, Bytes, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use cheetah_string::CheetahString;
-use rocketmq_model::codec::string_to_bytes;
 use rocketmq_model::common::message::message_id::MessageId;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
@@ -149,6 +148,10 @@ const MSG_ID_IPV4_LEN: usize = 32;
 const MSG_ID_IPV6_LEN: usize = 56;
 
 pub fn validate_message_id(msg_id: &str) -> Result<(), String> {
+    validated_message_id_parts(msg_id).map(|_| ())
+}
+
+fn validated_message_id_parts(msg_id: &str) -> Result<(&str, &str, &str), String> {
     let msg_id = msg_id.trim();
 
     if msg_id.is_empty() {
@@ -170,33 +173,29 @@ pub fn validate_message_id(msg_id: &str) -> Result<(), String> {
         return Err("Message ID must be a valid hexadecimal string".to_string());
     }
 
+    let (ip, rest) = msg_id.split_at(port_start);
+    let (port, offset) = rest.split_at(8);
     // The wire port is four bytes, but only its low two bytes fit in a socket address.
-    if !msg_id[port_start..].starts_with("0000") {
+    if !port.starts_with("0000") {
         return Err("Message ID port must be in the range 0..=65535".to_string());
     }
 
-    Ok(())
+    Ok((ip, port, offset))
 }
 
 pub fn decode_message_id(msg_id: &str) -> Result<MessageId, String> {
-    let msg_id = msg_id.trim();
-    validate_message_id(msg_id)?;
-    let bytes = string_to_bytes(msg_id).ok_or_else(|| "Failed to decode message ID: invalid hex string".to_string())?;
-    let mut buffer = Bytes::from(bytes);
-    let address = if msg_id.len() == MSG_ID_IPV4_LEN {
-        let mut ip = [0u8; 4];
-        buffer.copy_to_slice(&mut ip);
-        let port = buffer.get_i32();
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), port as u16)
+    let (ip, port, offset) = validated_message_id_parts(msg_id)?;
+    let invalid_hex = |_| "Failed to decode message ID: invalid hex string".to_string();
+    let ip = if ip.len() == 8 {
+        IpAddr::V4(Ipv4Addr::from(u32::from_str_radix(ip, 16).map_err(invalid_hex)?))
     } else {
-        let mut ip = [0u8; 16];
-        buffer.copy_to_slice(&mut ip);
-        let port = buffer.get_i32();
-        SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), port as u16)
+        IpAddr::V6(Ipv6Addr::from(u128::from_str_radix(ip, 16).map_err(invalid_hex)?))
     };
+    let port = u16::from_str_radix(port, 16).map_err(invalid_hex)?;
+    let offset = u64::from_str_radix(offset, 16).map_err(invalid_hex)?.cast_signed();
     Ok(MessageId {
-        address,
-        offset: buffer.get_i64(),
+        address: SocketAddr::new(ip, port),
+        offset,
     })
 }
 
@@ -366,6 +365,16 @@ mod tests {
                 let message_id = decode_message_id(&id).unwrap();
                 assert_eq!(message_id.address.port(), port);
                 assert_eq!(message_id.offset, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn decode_message_id_preserves_signed_offset_bits() {
+        for ip in ["7F000001", "20010db8000000000000000000000001"] {
+            for offset in [i64::MIN, -1, i64::MAX] {
+                let id = format!("{ip}00002A9F{offset:016x}");
+                assert_eq!(decode_message_id(&id).unwrap().offset, offset);
             }
         }
     }
