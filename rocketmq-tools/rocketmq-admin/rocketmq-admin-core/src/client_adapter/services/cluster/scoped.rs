@@ -42,6 +42,15 @@ impl ClusterService {
             })
     }
 
+    /// The local target-scope rejection recognised by [`Self::is_out_of_scope`].
+    ///
+    /// Callers that refuse a target before any request use it so that every
+    /// surface reports the refusal the same way.
+    #[must_use]
+    pub fn out_of_scope_error() -> Error {
+        out_of_scope()
+    }
+
     /// Query only the configured cluster using a single discovery snapshot.
     /// An omitted cluster selects the scope's cluster. Runtime statistics are
     /// read from the verified masters and their replicas without rediscovery.

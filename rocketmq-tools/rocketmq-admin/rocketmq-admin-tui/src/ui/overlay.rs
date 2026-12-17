@@ -409,7 +409,12 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
     }
     for arg in &command.args {
         let value = state.form.raw_value(arg.name).unwrap_or_default().trim();
-        let shown = if value.is_empty() {
+        // The facade fills this in from the context. Say where the probe goes.
+        let context_cluster =
+            command.id == "cluster.send_message_rt" && arg.name == "cluster_name" && state.context_name.is_some();
+        let shown = if value.is_empty() && context_cluster {
+            "(this context's cluster)".to_owned()
+        } else if value.is_empty() {
             "(empty)".to_owned()
         } else if arg.is_secret() {
             theme::GLYPH_MASK.repeat(value.chars().count())
