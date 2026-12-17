@@ -47,6 +47,15 @@ async fn paired_with(
     permission: rocketmq_tui_protocol::Permission,
     test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId),
 ) {
+    paired_with_trial(facade, permission, false, test).await;
+}
+
+async fn paired_with_trial(
+    facade: TuiAdminFacade,
+    permission: rocketmq_tui_protocol::Permission,
+    trial: bool,
+    test: impl AsyncFnOnce(RocketmqTuiApp, Client, SessionId),
+) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let alias = format!(
         "admission-{}-{}",
@@ -55,39 +64,49 @@ async fn paired_with(
     );
     let parent = facade.client_runtime();
     let name = facade.context_name().unwrap().to_string();
-    with_session(Some(&alias), Some(&name), parent.service_context(), |window| async {
-        let mut app = RocketmqTuiApp::with_admin_facade(facade).with_agent(window);
-        let id = discover()?.into_iter().find(|s| s.alias == alias).unwrap().session_id;
-        let mut client = Target::select(&id)?.connect().await?;
-        client
-            .send(&Call {
-                call_id: 0,
-                request: Request::TuiConnect(Connect {
-                    session_id: id.clone(),
-                    wait_ms: Default::default(),
-                }),
-            })
-            .await?;
-        assert!(matches!(
-            client.receive().await?.reply,
-            Reply::TuiConnect(rocketmq_tui_protocol::Connection::Pairing { .. })
-        ));
-        app.refresh_agent();
-        let panel = app.state.agent.as_mut().unwrap();
-        panel.open = true;
-        if permission == rocketmq_tui_protocol::Permission::ProposeChange {
-            assert!(rendering::paint(&mut app, 120, 30).contains("Query only"));
-            app.handle_key_event(KeyCode::Char('p').into());
-            app.handle_key_event(KeyCode::F(7).into());
-            assert!(rendering::paint(&mut app, 120, 30).contains("Queries + topic proposals"));
-            app.handle_key_event(KeyCode::F(7).into());
-        } else {
-            panel.approve();
-        }
-        app.refresh_agent();
-        test(app, client, id).await;
-        Ok::<_, std::io::Error>(())
-    })
+    with_session(
+        Some(&alias),
+        Some(&name),
+        trial,
+        parent.service_context(),
+        |window| async {
+            let mut app = RocketmqTuiApp::with_admin_facade(facade).with_agent(window);
+            let id = discover()?.into_iter().find(|s| s.alias == alias).unwrap().session_id;
+            let mut client = Target::select(&id)?.connect().await?;
+            client
+                .send(&Call {
+                    call_id: 0,
+                    request: Request::TuiConnect(Connect {
+                        session_id: id.clone(),
+                        wait_ms: Default::default(),
+                    }),
+                })
+                .await?;
+            assert!(matches!(
+                client.receive().await?.reply,
+                Reply::TuiConnect(rocketmq_tui_protocol::Connection::Pairing { .. })
+            ));
+            app.refresh_agent();
+            let panel = app.state.agent.as_mut().unwrap();
+            panel.open = true;
+            if permission == rocketmq_tui_protocol::Permission::ProposeChange {
+                assert!(rendering::paint(&mut app, 120, 30).contains("Query only"));
+                app.handle_key_event(KeyCode::Char('p').into());
+                app.handle_key_event(KeyCode::F(7).into());
+                assert!(rendering::paint(&mut app, 120, 30).contains(if trial {
+                    "Queries + proposal trial"
+                } else {
+                    "Queries + topic proposals"
+                }));
+                app.handle_key_event(KeyCode::F(7).into());
+            } else {
+                panel.approve();
+            }
+            app.refresh_agent();
+            test(app, client, id).await;
+            Ok::<_, std::io::Error>(())
+        },
+    )
     .await
     .unwrap();
     assert!(parent.shutdown().await.is_healthy());

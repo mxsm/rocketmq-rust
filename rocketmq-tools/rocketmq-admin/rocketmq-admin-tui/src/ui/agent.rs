@@ -131,9 +131,14 @@ fn review_lines(panel: &Panel) -> Vec<Line<'_>> {
             Span::styled("Access  ", theme::muted()),
             match panel.permission {
                 rocketmq_tui_protocol::Permission::QueryOnly => Span::styled("Query only", theme::bold(theme::SUCCESS)),
-                rocketmq_tui_protocol::Permission::ProposeChange => {
-                    Span::styled("Queries + topic proposals", theme::bold(theme::WARNING))
-                }
+                rocketmq_tui_protocol::Permission::ProposeChange => Span::styled(
+                    if panel.proposal_trial() {
+                        "Queries + proposal trial"
+                    } else {
+                        "Queries + topic proposals"
+                    },
+                    theme::bold(theme::WARNING),
+                ),
             },
             Span::styled("   No writes", theme::text()),
         ]),

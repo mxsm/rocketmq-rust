@@ -14,25 +14,39 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{backend::TestBackend, Terminal};
-use rocketmq_tui_protocol::{ProposalTarget, TopicProposalParams};
+use rocketmq_tui_protocol::ProposalParams;
 
 use super::*;
+use crate::agent::draft::Draft;
 use crate::agent::proposal_panel::ProposalAction;
+use crate::commands::command_catalog;
 use crate::test_support::screen;
 
-fn draft() -> ProposalPanel {
+fn proposal(name: &str, fields: &[(&str, &str)]) -> ProposalPanel {
+    let spec = command_catalog().into_iter().find(|spec| spec.id == name).unwrap();
+    let params = ProposalParams::from_fields(
+        name.parse().unwrap(),
+        fields.iter().map(|(key, value)| (key.to_string(), value.to_string())),
+    )
+    .unwrap();
     ProposalPanel::new(
         42,
         "operator",
         "staging",
         "More queues \u{202e} for demand",
-        TopicProposalParams {
-            topic: Some("Order_1".to_owned()),
-            target_type: Some(ProposalTarget::Cluster),
-            target: Some("test-east".to_owned()),
-            read_queue_nums: Some(16),
-            ..Default::default()
-        },
+        Draft::new(&spec, &params),
+    )
+}
+
+fn draft() -> ProposalPanel {
+    proposal(
+        "topic.update",
+        &[
+            ("topic", "Order_1"),
+            ("target_type", "cluster"),
+            ("target", "test-east"),
+            ("read_queue_nums", "16"),
+        ],
     )
 }
 
@@ -96,8 +110,8 @@ fn a_narrow_window_can_review_every_value_and_every_broker() {
     ] {
         assert!(pages.contains(value), "missing {value} in {pages}");
     }
-    for field in FIELDS {
-        assert!(pages.contains(field.name()), "missing {}", field.name());
+    for field in panel.params.fields() {
+        assert!(pages.contains(field.name), "missing {}", field.name);
     }
 }
 
@@ -133,8 +147,8 @@ fn editing_discards_review_and_preserves_unspecified_fields() {
         panic!("edited draft needs a fresh preflight");
     };
     let mut expected = draft().params;
-    expected.read_queue_nums = Some(23);
-    assert_eq!(params, expected);
+    expected.edit(panel.selected, "23").unwrap();
+    assert!(*params == expected);
 }
 
 #[test]
@@ -170,7 +184,7 @@ fn only_the_displayed_preflight_and_exact_topic_can_request_a_commit_once() {
 #[test]
 fn incomplete_proposals_must_be_filled_before_preflight_and_stale_keys_do_nothing() {
     let mut panel = draft();
-    panel.params.topic = None;
+    panel.params.edit(0, "").unwrap();
     let mut view = ViewCache::default();
     draw(&panel, &mut view);
     assert!(matches!(press(&mut panel, &view, KeyCode::F(5)), ProposalAction::None));
@@ -189,4 +203,172 @@ fn incomplete_proposals_must_be_filled_before_preflight_and_stale_keys_do_nothin
         press(&mut panel, &view, KeyCode::F(9)),
         ProposalAction::Reject
     ));
+}
+
+fn open_editor(panel: &mut ProposalPanel, view: &mut ViewCache, name: &str) {
+    let index = panel
+        .params
+        .fields()
+        .iter()
+        .position(|field| field.name == name)
+        .unwrap();
+    draw(panel, view);
+    for _ in 0..index {
+        press(panel, view, KeyCode::Tab);
+    }
+    press(panel, view, KeyCode::Enter);
+    assert!(draw(panel, view).contains(&format!("Edit {name}")));
+}
+
+#[test]
+fn credentials_and_large_bodies_stay_masked_during_and_after_entry() {
+    for (command, fields, name, secret) in [
+        (
+            "auth.user.create",
+            vec![("broker_name", "broker-a"), ("username", "orders")],
+            "password",
+            "private-text".to_owned(),
+        ),
+        (
+            "producer.send_message",
+            vec![("topic", "Orders")],
+            "body",
+            "private-text".repeat(1024),
+        ),
+    ] {
+        let mut panel = proposal(command, &fields);
+        let mut view = ViewCache::default();
+        draw(&panel, &mut view);
+        assert!(matches!(press(&mut panel, &view, KeyCode::F(5)), ProposalAction::None));
+        assert!(draw(&panel, &mut view).contains(&format!("Complete {name}")));
+        open_editor(&mut panel, &mut view, name);
+        panel.paste(&secret, &view);
+        let editing = draw(&panel, &mut view);
+        assert!(editing.contains(theme::GLYPH_MASK));
+        assert!(!editing.contains("private"));
+        press(&mut panel, &view, KeyCode::Enter);
+        let saved = draw(&panel, &mut view);
+        assert!(saved.contains("[local] (hidden)"));
+        assert!(!saved.contains("private"));
+        assert_eq!(panel.params.fields()[panel.selected].value.len(), secret.len());
+        preflight(&mut panel, &mut view);
+    }
+}
+
+#[test]
+fn every_batch_target_and_default_can_be_reviewed_and_confirmation_requires_typing_the_context() {
+    let mut panel = proposal(
+        "consumer.update_subscription_group_list",
+        &[
+            ("cluster_name", "test-east"),
+            ("group_names", "Orders,Payments,Returns"),
+        ],
+    );
+    let mut view = ViewCache::default();
+    let mut pages = String::new();
+    for _ in 0..12 {
+        pages.push_str(&draw(&panel, &mut view));
+        press(&mut panel, &view, KeyCode::PageDown);
+    }
+    assert!(panel.params.fields().len() > 8);
+    for field in panel.params.fields() {
+        assert!(pages.contains(field.name), "missing {}", field.name);
+    }
+    for value in [
+        "1. Orders",
+        "2. Payments",
+        "3. Returns",
+        "[default]",
+        "Defaults may overwrite",
+    ] {
+        assert!(pages.contains(value), "missing {value} in {pages}");
+    }
+    preflight(&mut panel, &mut view);
+    draw(&panel, &mut view);
+    press(&mut panel, &view, KeyCode::F(7));
+    assert!(draw(&panel, &mut view).contains("Confirm  staging"));
+    panel.paste("staging", &view);
+    assert!(matches!(press(&mut panel, &view, KeyCode::Enter), ProposalAction::None));
+    input(&mut panel, &view, "Orders");
+    assert!(matches!(press(&mut panel, &view, KeyCode::Enter), ProposalAction::None));
+    panel.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL), &view);
+    input(&mut panel, &view, "staging");
+    assert!(matches!(
+        press(&mut panel, &view, KeyCode::Enter),
+        ProposalAction::Commit
+    ));
+}
+
+#[test]
+fn local_config_entries_accept_multiline_paste_and_ctrl_j_without_executing() {
+    let mut panel = proposal("broker.config.update_apply", &[("broker_name", "broker-a")]);
+    let mut view = ViewCache::default();
+    open_editor(&mut panel, &mut view, "entries");
+    panel.paste("first=1\r\nsecond=2", &view);
+    panel.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL), &view);
+    input(&mut panel, &view, "third=3");
+    assert!(matches!(press(&mut panel, &view, KeyCode::Enter), ProposalAction::None));
+    let saved = draw(&panel, &mut view);
+    for item in ["1. first=1", "2. second=2", "3. third=3"] {
+        assert!(saved.contains(item), "missing {item} in {saved}");
+    }
+}
+
+#[test]
+fn dangerous_changes_keep_the_warning_visible_at_confirmation() {
+    let mut panel = proposal(
+        "auth.user.delete",
+        &[("broker_name", "broker-a"), ("username", "orders")],
+    );
+    let mut view = ViewCache::default();
+    preflight(&mut panel, &mut view);
+    assert!(draw(&panel, &mut view).contains("DANGER"));
+    press(&mut panel, &view, KeyCode::F(7));
+    let confirmation = draw(&panel, &mut view);
+    assert!(confirmation.contains("DANGER"));
+    assert!(confirmation.contains("Confirm  orders"));
+}
+
+#[test]
+fn safe_local_file_reads_need_a_path_and_an_explicit_confirmation() {
+    let mut panel = proposal("message.dump_compaction_log", &[]);
+    let mut view = ViewCache::default();
+    draw(&panel, &mut view);
+    assert!(matches!(press(&mut panel, &view, KeyCode::F(5)), ProposalAction::None));
+    assert!(draw(&panel, &mut view).contains("Complete file"));
+    open_editor(&mut panel, &mut view, "file");
+    panel.paste("logs/a.log", &view);
+    press(&mut panel, &view, KeyCode::Enter);
+    assert!(draw(&panel, &mut view).contains("[local] logs/a.log"));
+    assert!(matches!(
+        press(&mut panel, &view, KeyCode::F(5)),
+        ProposalAction::Preflight(_)
+    ));
+    panel.ready(vec!["Read local file".to_owned()]);
+    assert!(draw(&panel, &mut view).contains("F7"));
+    press(&mut panel, &view, KeyCode::F(7));
+    assert!(draw(&panel, &mut view).contains("Confirm  staging"));
+    assert!(matches!(press(&mut panel, &view, KeyCode::Enter), ProposalAction::None));
+    input(&mut panel, &view, "staging");
+    assert!(matches!(
+        press(&mut panel, &view, KeyCode::Enter),
+        ProposalAction::Commit
+    ));
+}
+
+#[test]
+fn empty_forms_skip_navigation_but_never_skip_confirmation() {
+    let mut spec = command_catalog()
+        .into_iter()
+        .find(|spec| spec.id == "export.metadata_rocksdb")
+        .unwrap();
+    spec.args.clear();
+    let params = ProposalParams::from_fields(spec.id.parse().unwrap(), []).unwrap();
+    let mut panel = ProposalPanel::new(42, "operator", "staging", "Review", Draft::new(&spec, &params));
+    let mut view = ViewCache::default();
+    assert!(!draw(&panel, &mut view).contains("Tab"));
+    for code in [KeyCode::Tab, KeyCode::BackTab, KeyCode::Enter, KeyCode::F(7)] {
+        assert!(matches!(press(&mut panel, &view, code), ProposalAction::None));
+    }
+    assert!(matches!(panel.step, Step::Draft));
 }

@@ -45,8 +45,12 @@ async fn only_a_complete_local_review_can_approve_one_live_connection() {
     let runtime = test_client_runtime();
     let alias = format!("ui-agent-{}", std::process::id());
     let facade = TuiAdminFacade::new(runtime.clone()).with_context("east".into(), "127.0.0.1:9876".into(), None);
-    let result =
-        crate::agent::transport::with_session(Some(&alias), Some("east"), runtime.service_context(), |session| async {
+    let result = crate::agent::transport::with_session(
+        Some(&alias),
+        Some("east"),
+        false,
+        runtime.service_context(),
+        |session| async {
             let mut app = RocketmqTuiApp::with_admin_facade(facade).with_agent(session);
             let id = discover()?.into_iter().find(|s| s.alias == alias).unwrap().session_id;
             let target = Target::select(&id)?;
@@ -138,8 +142,9 @@ async fn only_a_complete_local_review_can_approve_one_live_connection() {
             let mut new_peer = target.connect().await?;
             assert_eq!(rpc(&mut new_peer, connect()).await, denied(ErrorCode::ContextChanged));
             Ok::<_, std::io::Error>(())
-        })
-        .await;
+        },
+    )
+    .await;
     result.unwrap();
     assert!(runtime.shutdown().await.is_healthy());
 }

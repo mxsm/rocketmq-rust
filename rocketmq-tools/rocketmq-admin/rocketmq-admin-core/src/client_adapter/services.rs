@@ -40,6 +40,7 @@ pub mod message;
 pub(crate) mod mq_admin_utils;
 pub mod namesrv;
 pub mod offset;
+pub mod operator;
 mod preview;
 pub mod producer;
 pub mod queue;

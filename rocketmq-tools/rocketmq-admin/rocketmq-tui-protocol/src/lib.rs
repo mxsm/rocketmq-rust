@@ -37,7 +37,9 @@ pub use diagnostics::{DiagnoseLagParams, DoctorParams, WatchLagParams};
 pub use inspect::{InspectMessageParams, MessageLookup};
 pub use monitoring::MonitoringParams;
 pub use plan::PlanOffsetParams;
-pub use proposal::{ProposalCommand, ProposalMessageType, ProposalTarget, ProposeChange, TopicProposalParams};
+pub use proposal::{
+    ProposalCommand, ProposalMessageType, ProposalParams, ProposalTarget, ProposeChange, TopicProposalParams,
+};
 pub use request::{
     Cancel, ClusterListParams, Connect, ConsumerProgressParams, Execute, GetResult, ListCommands, ListSessions,
     Request, SetView, Tool, TopicParams, ViewMode,

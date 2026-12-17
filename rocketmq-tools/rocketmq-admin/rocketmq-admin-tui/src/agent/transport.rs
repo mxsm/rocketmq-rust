@@ -41,6 +41,7 @@ pub(crate) struct Window {
 pub(crate) async fn with_session<E, F>(
     alias: Option<&str>,
     context: Option<&str>,
+    proposal_trial: bool,
     parent: &ChildServiceContext,
     ui: impl FnOnce(Option<Window>) -> F,
 ) -> Result<(), E>
@@ -56,7 +57,7 @@ where
         .filter(|s| !s.is_empty())
         .ok_or_else(|| io::Error::other("a verified context is required"))?;
     let listener = Arc::new(Listener::bind(alias)?);
-    let session = Session::new(listener.info(), context);
+    let session = Session::new(listener.info(), context, proposal_trial);
     listener.set_pairable(true)?;
     let scope = parent.try_component("admin-tui-transport").map_err(io::Error::other)?;
     let result = async {
@@ -229,7 +230,7 @@ fn dispatch(peer: &Peer, requests: &mut Requests, call: Call, now: Instant) -> R
                 let requested = list.command.as_ref();
                 super::exposed_query(spec, requested).or_else(|| {
                     if proposals {
-                        super::exposed_proposal(spec, requested)
+                        super::exposed_proposal(spec, requested, grant.proposal_trial())
                     } else {
                         None
                     }

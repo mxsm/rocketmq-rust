@@ -29,7 +29,7 @@ use crate::admin_facade::TuiAdminFacade;
 pub(crate) const USAGE: &str = "Usage: rocketmq-admin-tui [--context NAME [--context-file ABSOLUTE_PATH]]";
 #[cfg(feature = "agent-control")]
 pub(crate) const USAGE: &str =
-    "Usage: rocketmq-admin-tui [--context NAME [--context-file ABSOLUTE_PATH] [--agent-session ALIAS]]";
+    "Usage: rocketmq-admin-tui [--context NAME [--context-file ABSOLUTE_PATH] [--agent-session ALIAS [--agent-proposal-trial]]]";
 
 #[derive(Debug)]
 pub(crate) enum StartupError {
@@ -91,6 +91,8 @@ pub(crate) enum Startup {
         target: NamedContext,
         #[cfg(feature = "agent-control")]
         agent_session: Option<String>,
+        #[cfg(feature = "agent-control")]
+        proposal_trial: bool,
     },
 }
 
@@ -116,6 +118,8 @@ impl Startup {
             target,
             #[cfg(feature = "agent-control")]
             agent_session: selected.agent_session,
+            #[cfg(feature = "agent-control")]
+            proposal_trial: selected.proposal_trial,
         }))
     }
 
@@ -125,6 +129,17 @@ impl Startup {
             Self::Environment(_) => None,
             Self::Named { agent_session, .. } => agent_session.as_deref(),
         }
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn proposal_trial(&self) -> bool {
+        matches!(
+            self,
+            Self::Named {
+                proposal_trial: true,
+                ..
+            }
+        )
     }
 
     pub(crate) async fn connect(self, runtime: Arc<ClientRuntime>) -> StartupResult<TuiAdminFacade> {
@@ -172,6 +187,8 @@ struct Selection {
     file: Option<PathBuf>,
     #[cfg(feature = "agent-control")]
     agent_session: Option<String>,
+    #[cfg(feature = "agent-control")]
+    proposal_trial: bool,
 }
 
 fn selection(mut args: impl Iterator<Item = OsString>) -> StartupResult<Selection> {
@@ -179,11 +196,21 @@ fn selection(mut args: impl Iterator<Item = OsString>) -> StartupResult<Selectio
     let mut file = None;
     #[cfg(feature = "agent-control")]
     let mut agent_session = None;
+    #[cfg(feature = "agent-control")]
+    let mut proposal_trial = false;
     while let Some(arg) = args.next() {
         let (key, inline) = split_option(&arg)?;
         #[cfg(not(feature = "agent-control"))]
-        if key == "--agent-session" {
+        if matches!(key, "--agent-session" | "--agent-proposal-trial") {
             return Err(StartupError::AgentUnavailable);
+        }
+        #[cfg(feature = "agent-control")]
+        if key == "--agent-proposal-trial" {
+            if inline.is_some() || proposal_trial {
+                return Err(StartupError::Usage);
+            }
+            proposal_trial = true;
+            continue;
         }
         let value = inline
             .map(OsStr::to_owned)
@@ -217,6 +244,10 @@ fn selection(mut args: impl Iterator<Item = OsString>) -> StartupResult<Selectio
         }
     }
     #[cfg(feature = "agent-control")]
+    if proposal_trial && agent_session.is_none() {
+        return Err(StartupError::Usage);
+    }
+    #[cfg(feature = "agent-control")]
     if agent_session.is_some() && name.is_none() {
         return Err(StartupError::MissingContext("--agent-session"));
     }
@@ -225,6 +256,8 @@ fn selection(mut args: impl Iterator<Item = OsString>) -> StartupResult<Selectio
         file,
         #[cfg(feature = "agent-control")]
         agent_session,
+        #[cfg(feature = "agent-control")]
+        proposal_trial,
     })
 }
 
@@ -281,5 +314,25 @@ fn agent_session_is_opt_in_and_independent_of_the_context_name() {
         let selected = select(args);
         assert_eq!(selected.name, "east");
         assert_eq!(selected.agent_session.as_deref(), Some("demo-2"));
+    }
+}
+
+#[test]
+fn proposal_trial_requires_one_bare_flag_and_an_enabled_session() {
+    let parse = |text: &str| selection(text.split_ascii_whitespace().map(OsString::from));
+    for args in [
+        "--context east --agent-proposal-trial",
+        "--context east --agent-session demo --agent-proposal-trial=false",
+        "--agent-proposal-trial --context east --agent-session demo --agent-proposal-trial",
+    ] {
+        assert!(parse(args).is_err());
+    }
+    let trial = parse("--agent-proposal-trial --context east --agent-session demo");
+    #[cfg(not(feature = "agent-control"))]
+    assert!(matches!(trial, Err(StartupError::AgentUnavailable)));
+    #[cfg(feature = "agent-control")]
+    {
+        assert!(trial.unwrap().proposal_trial);
+        assert!(!parse("--context east --agent-session demo").unwrap().proposal_trial);
     }
 }

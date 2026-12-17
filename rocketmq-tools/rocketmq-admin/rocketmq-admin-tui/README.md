@@ -232,7 +232,7 @@ reviewed state. A conflict skips that broker and shows refreshed values in
 the results. Other brokers proceed independently. Offset writes are conditional
 per queue, so a later race cannot undo an earlier acknowledgement. Read back
 any `unknown` result before making another change. These reviews are local
-to the operator. Agent proposals remain limited to `topic.update`.
+to the operator. By default, agent proposals are limited to `topic.update`.
 
 ### Publish a local window
 
@@ -322,7 +322,7 @@ and the short code, then press **F7**. This grants `propose_change` for this con
 An existing query-only connection must pair again.
 
 1. Ask the host to [suggest a topic change](../../../rocketmq-ai/rocketmq-tui-mcp/README.md#propose-a-topic-change).
-   Only `topic.update` is supported. Up to three drafts can wait for ten minutes each.
+   By default, only `topic.update` is supported. Up to three drafts can wait for ten minutes each.
    The status bar shows the count without moving focus. **F12** opens the review,
    **F6** cycles drafts and **F9** rejects the displayed one. Closing the panel or
    switching drafts discards local edits and the preflight.
@@ -345,6 +345,40 @@ Use the same execution ID to check the approved parameters, edits, broker outcom
 and any separate NameServer order result. An interrupted write can return `unknown`
 even when it succeeded. Query the affected brokers before taking further action.
 There is no automatic retry or rollback.
+
+#### Try proposals for other commands
+
+Start the latest window and adapter together. Use an isolated test context while
+the initial topic workflow awaits operator feedback. Opt in only for that window.
+
+```sh
+rocketmq-admin-tui --context east-test --agent-session demo --agent-proposal-trial
+```
+
+The switch requires a named context and an agent session. Pairing still starts with
+queries only. To allow drafts, press **P**, check **Queries + proposal trial** and
+the short code, then approve with **F7**. Closing this window ends the trial.
+Restart without the switch to limit proposals to `topic.update`.
+
+- Use `tui_list_commands` on the paired session to discover available commands and
+  their public fields. The trial includes topic and static topic settings, consumers,
+  offsets, brokers, authentication, NameServer, controller, cluster and producer
+  probes, Lite, message inspection and exports. Dangerous operations remain manual.
+- Review every target and list item. Pick a broker by name or select the configured
+  cluster. Enter controller addresses, passwords, file paths, bodies and configuration
+  values locally. Never include them in an agent reason. For `auth.user.create`, the
+  draft lists `password` under `user_fields`. Enter the missing value before **F5**.
+  Press **Ctrl+J** between configuration entries. Check overwrite flags and defaults.
+- **F5** compares current values for supported changes. Other commands list targets
+  without a before/after comparison. Only the six supervised broker keys are accepted
+  for a patch. Editing discards the review. For file operations and Safe commands too,
+  press **F7** and type the exact target shown, or the context name for a batch.
+  **F9** rejects the proposal. The adapter receives public values, local field names
+  and per-target outcomes. A missing acknowledgement requires a fresh state check.
+
+The CLI's `topic updateTopicList` stays in the CLI. Its JSON or YAML file can contain
+different changes per topic. The window currently binds one reviewed configuration
+to its targets. Use individual topic proposals for that review.
 
 #### Read the results
 

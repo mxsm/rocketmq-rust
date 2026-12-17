@@ -75,7 +75,7 @@ fn main() -> anyhow::Result<()> {
     .context("failed to initialize rocketmq-admin-tui client runtime")?;
     let run_result = owner.block_on(async {
         #[cfg(feature = "agent-control")]
-        let alias = startup.agent_session().map(str::to_owned);
+        let (alias, proposal_trial) = (startup.agent_session().map(str::to_owned), startup.proposal_trial());
         let run_result = match startup.connect(client_runtime.clone()).await {
             Ok(facade) => {
                 #[cfg(not(feature = "agent-control"))]
@@ -86,6 +86,7 @@ fn main() -> anyhow::Result<()> {
                 let ui = agent::transport::with_session(
                     alias.as_deref(),
                     context.as_deref(),
+                    proposal_trial,
                     client_runtime.service_context(),
                     |session| run(facade, session),
                 );

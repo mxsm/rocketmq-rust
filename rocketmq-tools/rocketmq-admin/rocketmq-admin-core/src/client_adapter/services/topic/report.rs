@@ -268,7 +268,7 @@ pub(crate) fn classify(error: &ClientError) -> TopicUpdateStep {
     }
 }
 
-fn rejection(code: ResponseCode) -> TopicUpdateStep {
+pub(crate) fn rejection(code: ResponseCode) -> TopicUpdateStep {
     match code {
         ResponseCode::NoPermission => failed("Permission denied"),
         ResponseCode::InvalidParameter

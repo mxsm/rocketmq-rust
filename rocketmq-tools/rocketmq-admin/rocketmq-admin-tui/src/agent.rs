@@ -28,6 +28,8 @@ mod policy;
 #[cfg(feature = "agent-control")]
 pub(crate) use policy::can_propose;
 #[cfg(feature = "agent-control")]
+pub(crate) mod draft;
+#[cfg(feature = "agent-control")]
 pub(crate) mod projection;
 #[cfg(feature = "agent-control")]
 pub(crate) mod proposal_panel;
@@ -54,16 +56,24 @@ pub(crate) const EXPOSED_QUERIES: &[&str] = &[
 pub(crate) const EXPOSED_QUERIES: &[&str] = &[];
 
 #[cfg(feature = "agent-control")]
-fn exposed_proposal(command: &CommandSpec, requested: Option<&CommandId>) -> Option<CommandInfo> {
-    if !policy::can_propose(command) || requested.is_some_and(|id| id.as_str() != command.id) {
+fn exposed_proposal(command: &CommandSpec, requested: Option<&CommandId>, trial: bool) -> Option<CommandInfo> {
+    if !policy::can_propose(command, trial) || requested.is_some_and(|id| id.as_str() != command.id) {
         return None;
     }
     Some(CommandInfo {
         command: CommandId::try_from(command.id.to_owned()).ok()?,
-        purpose: "Suggest a topic change for local review. Only the operator can run it.".into(),
+        purpose: format!("{} · local review and execution only", command.title),
         tool: Tool::TuiProposeChange,
         needs_approval: true,
-        params_schema: requested.map(|_| rocketmq_tui_protocol::TopicProposalParams::schema()),
+        params_schema: requested
+            .map(|_| {
+                command
+                    .id
+                    .parse::<rocketmq_tui_protocol::ProposalCommand>()
+                    .map(|c| c.schema())
+            })
+            .transpose()
+            .ok()?,
     })
 }
 

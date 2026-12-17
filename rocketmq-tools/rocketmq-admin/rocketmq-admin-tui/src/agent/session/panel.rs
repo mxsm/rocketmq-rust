@@ -130,6 +130,10 @@ impl Panel {
         self.session.disable();
     }
 
+    pub(crate) fn proposal_trial(&self) -> bool {
+        self.session.0.proposal_trial
+    }
+
     pub(crate) fn owns(&self, grant: &super::Grant) -> bool {
         std::sync::Arc::ptr_eq(&self.session.0, &grant.session.0)
     }
@@ -144,6 +148,7 @@ impl Panel {
                 pairable: true,
             },
             context,
+            false,
         );
         let mut panel = Self::new(session, "");
         panel.status = status;

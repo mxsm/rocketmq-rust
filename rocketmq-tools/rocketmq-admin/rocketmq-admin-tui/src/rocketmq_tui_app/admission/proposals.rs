@@ -16,9 +16,10 @@
 //! submit a draft or withdraw it, never drive preflight or send a decision.
 mod worker;
 
+use crate::agent::draft::Draft;
 use crossterm::event::KeyEvent;
 use rocketmq_admin_core::client_adapter::services::topic::TopicUpdateReport;
-use rocketmq_tui_protocol::{ProposalTarget, ProposalTargetResult, ProposeChange, TopicProposalParams};
+use rocketmq_tui_protocol::ProposeChange;
 
 use super::*;
 use crate::agent::proposal_panel::{ProposalAction, ProposalPanel};
@@ -26,50 +27,44 @@ pub(in crate::rocketmq_tui_app) use worker::Worker;
 
 impl RocketmqTuiApp {
     pub(super) fn admit_change(&mut self, request: ProposeChange, now: Instant) -> Result<Execution, Failure> {
-        let exposed = match request.command {
-            rocketmq_tui_protocol::ProposalCommand::TopicUpdate => {
-                self.state.commands().iter().any(crate::agent::can_propose)
-            }
+        let Some(book) = &self.agent.connection else {
+            return Err(failure(ErrorCode::NotAllowed));
         };
-        if !exposed || !self.agent.connection.as_ref().is_some_and(|c| c.grant.can_propose(now)) {
+        let Some(spec) = self
+            .state
+            .commands()
+            .iter()
+            .find(|spec| spec.id == request.command.as_str())
+        else {
+            return Err(failure(ErrorCode::NotAllowed));
+        };
+        if !book.grant.can_propose(now) || !crate::agent::can_propose(spec, book.grant.proposal_trial()) {
             return Err(failure(ErrorCode::NotAllowed));
         }
-        self.check_target(&request.params).map_err(failure)?;
+        let scope = self
+            .admin_facade
+            .context_scope()
+            .ok_or_else(|| failure(ErrorCode::ContextChanged))?;
+        request.params.validate(request.command).map_err(failure)?;
+        Draft::check_scope(&request.params, scope).map_err(failure)?;
+        let draft = Draft::new(spec, &request.params);
+        if draft.conflicting_targets() {
+            return Err(failure(ErrorCode::InvalidArgument));
+        }
         let id = self.state.next_execution_id();
-        let receipt = self.agent.ledger()?.propose(request, id, now).map_err(failure)?;
+        let receipt = self
+            .agent
+            .ledger()?
+            .propose(request, draft.user_fields(), id, now)
+            .map_err(failure)?;
         self.sync_proposals();
         Ok(receipt)
     }
 
-    fn check_target(&self, params: &TopicProposalParams) -> Result<(), ErrorCode> {
-        params.validate()?;
-        if params
-            .topic
-            .as_deref()
-            .is_some_and(rocketmq_model::common::topic::TopicValidator::is_system_topic)
-        {
-            return Err(ErrorCode::NotAllowed);
-        }
+    fn check_target(&self, draft: &Draft) -> Result<(), ErrorCode> {
         let scope = self.admin_facade.context_scope().ok_or(ErrorCode::ContextChanged)?;
-        if scope
-            .masters()
-            .any(|name| !ProposalTargetResult::valid_broker_name(name))
-        {
-            return Err(ErrorCode::OutOfScope);
-        }
-        if let Some(name) = &params.target {
-            let cluster = name == scope.cluster();
-            let broker = scope.masters().any(|master| master == name);
-            let allowed = match params.target_type {
-                Some(ProposalTarget::Cluster) => cluster,
-                Some(ProposalTarget::Broker) => broker,
-                None => cluster || broker,
-            };
-            if !allowed {
-                return Err(ErrorCode::OutOfScope);
-            }
-        }
-        Ok(())
+        draft.validate().map_err(|_| ErrorCode::InvalidArgument)?;
+        Draft::check_scope(&draft.public()?, scope)
     }
 
     pub(super) fn sync_proposals(&mut self) {
@@ -94,7 +89,7 @@ impl RocketmqTuiApp {
     }
 
     pub(in crate::rocketmq_tui_app) fn open_proposal(&mut self, after: Option<u64>) {
-        let (Some(book), Some(panel)) = (&self.agent.connection, &mut self.state.agent) else {
+        let Some(book) = &self.agent.connection else {
             return;
         };
         if !book.grant.can_propose(Instant::now()) {
@@ -108,12 +103,22 @@ impl RocketmqTuiApp {
             return;
         };
         drop(proposals);
+        let Some(spec) = self
+            .state
+            .commands()
+            .iter()
+            .find(|spec| spec.id == draft.command.as_str())
+        else {
+            return;
+        };
+        let params = Draft::new(spec, &draft.params);
+        let Some(panel) = &mut self.state.agent else { return };
         panel.proposal = Some(ProposalPanel::new(
             id,
             &panel.alias,
             &panel.context,
             &draft.reason,
-            draft.params.clone(),
+            params,
         ));
         panel.open = true;
         self.view.drawn_proposal = None;
@@ -163,7 +168,7 @@ impl RocketmqTuiApp {
             }
             ProposalAction::Invalidate => self.invalidate_review(),
             ProposalAction::Preflight(params) => {
-                if let Err(message) = self.review_change(id, params) {
+                if let Err(message) = self.review_change(id, *params) {
                     if let Some(panel) = self.proposal_mut() {
                         panel.fail(message);
                     }
@@ -181,7 +186,7 @@ impl RocketmqTuiApp {
         }
     }
 
-    fn review_change(&mut self, id: u64, params: TopicProposalParams) -> Result<(), &'static str> {
+    fn review_change(&mut self, id: u64, params: Draft) -> Result<(), &'static str> {
         if self.agent.change.is_some() {
             return Err("The previous review is still closing. Try again when it finishes.");
         }
@@ -204,7 +209,7 @@ impl RocketmqTuiApp {
             && book.ledger.pending().any(|(pending, _)| pending == id)
     }
 
-    fn submit_change(&mut self, id: u64, params: TopicProposalParams) -> bool {
+    fn submit_change(&mut self, id: u64, params: Draft) -> bool {
         if !self.authorized_change(id) || self.check_target(&params).is_err() {
             return false;
         }
@@ -214,7 +219,8 @@ impl RocketmqTuiApp {
         let Some(book) = &mut self.agent.connection else {
             return false;
         };
-        if !worker.matches(id, &params) || !book.ledger.confirm_change(id, params, Instant::now()) {
+        let Ok(approval) = params.approval() else { return false };
+        if !worker.matches(id, &params) || !book.ledger.confirm_change(id, approval, Instant::now()) {
             return false;
         }
         // This transition is only possible from a typed local confirmation.
@@ -225,7 +231,7 @@ impl RocketmqTuiApp {
         self.take_over();
         self.apply_action(Action::CommandStarted {
             execution_id: id,
-            command_id: "topic.update".into(),
+            command_id: params.command().into(),
         });
         true
     }
@@ -237,6 +243,7 @@ impl RocketmqTuiApp {
         }
         let Some(worker) = &mut self.agent.change else { return };
         let id = worker.id;
+        let command = worker.command();
         let ready = worker.preview();
         let result = worker.result();
         if let Some(preview) = ready {
@@ -255,7 +262,7 @@ impl RocketmqTuiApp {
                 if let Some(book) = &mut self.agent.connection {
                     book.ledger.finish_change(id, report.as_ref(), now);
                 }
-                self.show_completed_result(id, "topic.update".into(), view);
+                self.show_completed_result(id, command.into(), view);
                 self.redraw = true;
             }
         }

@@ -16,20 +16,25 @@
 //! execution counter with queries. Only the operator can consume a review.
 use rocketmq_admin_core::client_adapter::services::topic::{TopicUpdateOutcome, TopicUpdateReport, TopicUpdateStatus};
 use rocketmq_tui_protocol::limits::{MAX_PENDING_PROPOSALS, PROPOSAL_TIMEOUT};
-use rocketmq_tui_protocol::{
-    ProposalOutcome, ProposalReceipt, ProposalTargetResult, ProposeChange, TopicProposalParams,
-};
+use rocketmq_tui_protocol::{ProposalOutcome, ProposalReceipt, ProposalTargetResult, ProposeChange};
 
 use super::*;
+use crate::agent::draft::Approval;
 
 pub(super) struct Change {
     request: ProposeChange,
     expires: Instant,
-    approved: Option<TopicProposalParams>,
+    approved: Option<Approval>,
 }
 
 impl Ledger {
-    pub(crate) fn propose(&mut self, request: ProposeChange, id: u64, now: Instant) -> Result<Execution, ErrorCode> {
+    pub(crate) fn propose(
+        &mut self,
+        request: ProposeChange,
+        missing: Vec<String>,
+        id: u64,
+        now: Instant,
+    ) -> Result<Execution, ErrorCode> {
         self.expire(now);
         if let Some(previous) = self.keys.get(&request.request_key) {
             let entry = self.lookup(previous)?;
@@ -56,7 +61,7 @@ impl Ledger {
             reason: None,
             code: None,
             summary: None,
-            proposal: Some(ProposalReceipt::proposed(request.params.user_fields())),
+            proposal: Some(ProposalReceipt::proposed(missing)),
         };
         self.entries.push_back(Entry {
             local_id: id,
@@ -115,7 +120,7 @@ impl Ledger {
         self.complete(id, now)
     }
 
-    pub(crate) fn confirm_change(&mut self, id: u64, params: TopicProposalParams, now: Instant) -> bool {
+    pub(crate) fn confirm_change(&mut self, id: u64, params: Approval, now: Instant) -> bool {
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -126,7 +131,7 @@ impl Ledger {
         let Operation::Change(change) = &mut entry.request else {
             return false;
         };
-        if now >= change.expires {
+        if now >= change.expires || params.params.command() != change.request.command {
             return false;
         }
         change.approved = Some(params);
@@ -175,18 +180,17 @@ impl Ledger {
             if report.all_conflicted() {
                 execution.reason = Some(CancellationReason::Conflict);
             }
-            targets = report
-                .brokers
-                .iter()
-                .map(|row| ProposalTargetResult {
-                    broker_name: row.broker.clone(),
-                    result: outcome(row.result.outcome),
-                })
-                .collect();
+            targets = target_results(report);
             order = report.order.as_ref().map(|step| outcome(step.outcome));
         }
-        let changed = params != change.request.params;
-        execution.proposal = Some(ProposalReceipt::executed(params, changed, targets, order));
+        let changed = params.changed || params.params != change.request.params;
+        execution.proposal = Some(ProposalReceipt::executed(
+            params.params,
+            changed,
+            targets,
+            order,
+            params.user_fields,
+        ));
         self.complete(id, now);
     }
 }
@@ -198,5 +202,79 @@ fn outcome(outcome: TopicUpdateOutcome) -> ProposalOutcome {
         TopicUpdateOutcome::Conflict => ProposalOutcome::Conflict,
         TopicUpdateOutcome::Failed => ProposalOutcome::Failed,
         TopicUpdateOutcome::Unknown => ProposalOutcome::Unknown,
+    }
+}
+
+// Offset evidence is per queue. Group those rows under the reviewed broker,
+// retaining uncertainty even if other queues were acknowledged.
+fn target_results(report: &TopicUpdateReport) -> Vec<ProposalTargetResult> {
+    let mut targets: Vec<ProposalTargetResult> = Vec::new();
+    for row in &report.brokers {
+        let name = row
+            .broker
+            .split_once(" [queue ")
+            .map_or(row.broker.as_str(), |(broker, _)| broker);
+        let name = if ProposalTargetResult::valid_broker_name(name) {
+            name
+        } else {
+            "operation"
+        };
+        let next = outcome(row.result.outcome);
+        if let Some(target) = targets.iter_mut().find(|t| t.broker_name == name) {
+            use ProposalOutcome::*;
+            target.result = match (target.result, next) {
+                (Unknown, _) | (_, Unknown) => Unknown,
+                (Partial, _) | (_, Partial) => Partial,
+                (Applied, Failed | Conflict) | (Failed | Conflict, Applied) => Partial,
+                (Failed, _) | (_, Failed) => Failed,
+                (Conflict, _) | (_, Conflict) => Conflict,
+                (Applied, _) | (_, Applied) => Applied,
+                (Unchanged, Unchanged) => Unchanged,
+            };
+        } else {
+            targets.push(ProposalTargetResult {
+                broker_name: name.into(),
+                result: next,
+            });
+        }
+    }
+    targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rocketmq_admin_core::client_adapter::services::topic::{TopicBrokerResult, TopicUpdateStep};
+
+    #[test]
+    fn per_broker_receipts_keep_partial_results_and_give_unknown_precedence() {
+        use TopicUpdateOutcome::*;
+        let row = |broker: &str, outcome| TopicBrokerResult {
+            broker: broker.into(),
+            result: TopicUpdateStep {
+                outcome,
+                detail: "Local-only evidence",
+            },
+        };
+        let report = TopicUpdateReport {
+            topic: "Orders".into(),
+            brokers: vec![
+                row("a [queue 0]", Applied),
+                row("b [queue 0]", Failed),
+                row("a [queue 1]", Conflict),
+                row("b [queue 1]", Applied),
+                row("b [queue 2]", Unknown),
+                row("c", Unchanged),
+                row("c", Failed),
+            ],
+            order: None,
+        };
+        let targets = target_results(&report);
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].broker_name, "a");
+        assert_eq!(targets[0].result, ProposalOutcome::Partial);
+        assert_eq!(targets[1].result, ProposalOutcome::Unknown);
+        assert_eq!(targets[2].result, ProposalOutcome::Failed);
+        assert!(!serde_json::to_string(&targets).unwrap().contains("Local-only"));
     }
 }

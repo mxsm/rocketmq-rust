@@ -676,7 +676,11 @@ impl RocketmqTuiApp {
         #[cfg(feature = "agent-control")]
         self.agent.record_input();
         #[cfg(feature = "agent-control")]
-        if self.state.agent.as_ref().is_some_and(|panel| panel.open) {
+        if let Some(panel) = self.state.agent.as_mut().filter(|panel| panel.open) {
+            if let Some(proposal) = &mut panel.proposal {
+                proposal.paste(pasted, &self.view);
+                self.redraw = true;
+            }
             return;
         }
         self.state.touch();

@@ -302,8 +302,46 @@ pub(super) fn diagnostic_client_config(
     if let Some(addr) = selected {
         config.set_namesrv_addr(addr.into());
     }
+    if super::operator::active() {
+        config.set_vip_channel_enabled(false);
+    }
     crate::admin_transport::configure_service_client(&mut config)?;
     Ok(config)
+}
+
+/// All diagnostic and manual producers share signing and the transport
+/// guard. An operator-approved request is never retried by the SDK.
+pub(super) fn build_producer(
+    client_runtime: Arc<rocketmq_client_rust::ClientRuntime>,
+    credentials: Option<crate::core::security::AdminCredentials>,
+    group: String,
+    config: Option<ClientConfig>,
+    nameserver: Option<&str>,
+) -> CanonicalResult<DefaultMQProducer> {
+    let mut builder = DefaultMQProducer::builder(client_runtime).producer_group(group);
+    if let Some(config) = config {
+        builder = builder.client_config(diagnostic_client_config(config, nameserver)?);
+    } else {
+        if crate::admin_transport::verified_tls_required() || super::operator::active() {
+            builder = builder.client_config(diagnostic_client_config(ClientConfig::default(), None)?);
+        }
+        if let Some(addr) = nameserver {
+            builder = builder.name_server_addr(addr);
+        }
+    }
+    let signer = credentials
+        .as_ref()
+        .map(crate::client_adapter::security::rpc_hook_from_credentials);
+    if let Some(hook) = super::operator::guard_hook(signer) {
+        builder = builder.rpc_hook(hook);
+    }
+    if super::operator::active() {
+        builder = builder
+            .retry_times_when_send_failed(0)
+            .retry_times_when_send_async_failed(0)
+            .retry_another_broker_when_not_store_ok(false);
+    }
+    Ok(builder.build())
 }
 
 pub struct ProducerService;
@@ -339,17 +377,13 @@ impl ProducerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<SendMessageResult> {
-        let mut builder = DefaultMQProducer::builder(client_runtime).producer_group(current_millis().to_string());
-        if crate::admin_transport::verified_tls_required() {
-            builder = builder.client_config(diagnostic_client_config(ClientConfig::default(), None)?);
-        }
-        if let Some(namesrv_addr) = request.namesrv_addr() {
-            builder = builder.name_server_addr(namesrv_addr);
-        }
-        if let Some(credentials) = credentials {
-            builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
-        }
-        let mut producer = builder.build();
+        let mut producer = build_producer(
+            client_runtime,
+            credentials,
+            current_millis().to_string(),
+            None,
+            request.namesrv_addr(),
+        )?;
 
         let result = Self::send_message_with_producer(&mut producer, &request).await;
         producer.shutdown().await;
@@ -414,16 +448,13 @@ impl ProducerService {
         let mut client_config = ClientConfig::default();
         client_config.set_instance_name(instance_name.into());
 
-        let mut builder = DefaultMQProducer::builder(client_runtime)
-            .producer_group(SEND_MESSAGE_STATUS_PRODUCER_GROUP.to_string())
-            .client_config(diagnostic_client_config(
-                client_config,
-                request.producer_namesrv_addr.as_deref(),
-            )?);
-        if let Some(credentials) = credentials {
-            builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
-        }
-        let mut producer = builder.build();
+        let mut producer = build_producer(
+            client_runtime,
+            credentials,
+            SEND_MESSAGE_STATUS_PRODUCER_GROUP.to_string(),
+            Some(client_config),
+            request.producer_namesrv_addr.as_deref(),
+        )?;
 
         let result = Self::send_message_status_with_producer(&mut producer, &request).await;
         producer.shutdown().await;
@@ -471,16 +502,13 @@ impl ProducerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<CheckMessageSendRtResult> {
-        let mut builder = DefaultMQProducer::builder(client_runtime)
-            .producer_group(current_millis().to_string())
-            .client_config(diagnostic_client_config(
-                ClientConfig::default(),
-                request.producer_namesrv_addr.as_deref(),
-            )?);
-        if let Some(credentials) = credentials {
-            builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
-        }
-        let mut producer = builder.build();
+        let mut producer = build_producer(
+            client_runtime,
+            credentials,
+            current_millis().to_string(),
+            Some(ClientConfig::default()),
+            request.producer_namesrv_addr.as_deref(),
+        )?;
 
         let result = Self::check_message_send_rt_with_producer(&mut producer, &request).await;
         producer.shutdown().await;

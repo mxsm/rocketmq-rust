@@ -274,7 +274,7 @@ fn paint_help(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, view: 
                 &[
                     ("F6", "review pairing or scan"),
                     ("P", "toggle proposals at pairing"),
-                    ("F12", "review topic proposals"),
+                    ("F12", "review proposals"),
                     ("F7  F9", "approve or reject a scan"),
                     ("F8", "disconnect the agent"),
                     ("F10", "restore result and pause"),

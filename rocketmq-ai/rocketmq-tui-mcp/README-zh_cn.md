@@ -317,6 +317,57 @@ cargo build --locked --manifest-path rocketmq-ai/rocketmq-tui-mcp/Cargo.toml
 `nameserver_order` 结果。`partial` 表示部分写入成功，`conflict` 表示预检后状态发生变化。
 若状态为 `unknown` 或写入时连接中断，请先查询现状，禁止自动重发。
 
+## 试用其他命令的变更提议
+
+默认提议权限只覆盖 `topic.update`。要在隔离环境试用其他操作员命令，请使用已启用
+`agent-control` 特性的 TUI，在启动窗口时显式打开试用开关，并按上文的步骤在配对时授予提议权限。
+
+```sh
+./target/debug/rocketmq-admin-tui --context east-test --agent-session demo --agent-proposal-trial
+```
+
+先用 `tui_list_commands` 核对已配对窗口开放的命令，再查询具体命令的 `params_schema`。
+例如，若窗口开放了 `auth.user.create`，可用以下参数调用 `tui_propose_change`。
+
+```json
+{
+  "session_id": "<session_id>",
+  "request_key": "user-review-1",
+  "command": "auth.user.create",
+  "params": {
+    "broker_name": "broker-a",
+    "username": "billing-reader",
+    "user_type": "NORMAL"
+  },
+  "reason": "请核对账单读取服务的测试账号"
+}
+```
+
+回执的 `user_fields` 会列出 `password`。操作员必须在窗口中填写密码才能执行。
+适配器会拒绝在 `params` 中提交的密码。路径、消息体及消息标识、连接地址和配置值也留在窗口中填写。
+理由和请求键不得包含这些信息。Broker 一律填写逻辑名称，`from_broker` 和 `to_broker` 也一样。
+重置刷盘位点所需的从节点地址由操作员在本地填写。
+
+按 **F12** 核对所有目标、默认值和本地输入。批量操作要逐项检查，特别注意无前后对比或可能覆盖现有配置的提示。
+只有操作员才能完成预检，并输入窗口提示的目标名称或环境别名进行确认。用原执行编号调用
+`tui_get_result` 查看结果。新增命令的回执用 `proposal_command` 标明 `final_params` 中的公开参数
+属于哪条命令。本地填写的非公开参数只在 `user_fields` 中返回字段名。
+同一 Broker 上部分项目生效、其余失败或冲突时，该 Broker 的结果可为 `partial`。
+
+回执最多列出 64 个 Broker。删除 Topic 时可能另有 `nameserver` 行，导出文件时可能另有 `local` 行，需分别核对。
+
+`order_conf`、`broker_controller_ids`、`config_types` 各项之间用英文分号分隔，其他公开列表用英文逗号分隔。
+分隔符两侧不要加空格。试用时每个列表最多 64 个互不重复的项目，每个字符串参数最多 4,096 字节，公开字段名与值合计
+最多 8,192 字节。操作员编辑公开参数时也适用以下上限。
+
+| 字段 | 上限 |
+| --- | ---: |
+| `amount`、`count` | 64 条消息 |
+| `size`、`message_size` | 4,096 字节 |
+| `max_events`、`message_number` | 128 |
+| `queue_num`、`retry_queue_nums`、`pop_share_queue_num` | 128 |
+| `timeout_millis` | 60,000 毫秒 |
+
 ## 切换当前可见的结果
 
 在产生结果的连接上调用 `tui_set_view`，使用回执中的执行编号。`view` 只接受 `chart` 或 `table`。

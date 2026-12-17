@@ -471,8 +471,9 @@ impl OffsetService {
         {
             Ok(offset_table) => Ok(SkipAccumulatedMessageResult::Current(offset_table)),
             Err(err) => {
-                if errors::broker_response_code(&err)
-                    .is_some_and(|code| ResponseCode::from(code) == ResponseCode::ConsumerNotOnline)
+                if !super::operator::active()
+                    && errors::broker_response_code(&err)
+                        .is_some_and(|code| ResponseCode::from(code) == ResponseCode::ConsumerNotOnline)
                 {
                     let rollback_stats = admin
                         .reset_offset_by_timestamp_old(
