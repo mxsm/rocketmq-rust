@@ -71,13 +71,14 @@ impl StatsItem {
         self.retired.store(true, Ordering::Relaxed);
     }
 
-    /// Atomically increments the value by `delta` and the times counter by 1.
+    /// Calls [`Self::add`] with `delta` for the value counter and 1 for the times counter.
     #[inline]
     pub fn increment(&self, delta: u64) {
         self.add(delta, 1);
     }
 
-    /// Atomically adds `value_delta` to the value counter and `times_delta` to the times counter.
+    /// Adds `value_delta` to the value counter and `times_delta` to the times counter.
+    /// The two updates are separate. A concurrent reader may observe one before the other.
     ///
     /// Also records the current wall-clock millisecond as the last-update timestamp, which is
     /// used by idle-entry eviction in
