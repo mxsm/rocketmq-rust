@@ -81,8 +81,8 @@ pub(crate) enum AuthorizedDispatchError {
     Contract(#[from] TransportContractViolation),
     #[error(transparent)]
     DeferredCommit(#[from] DeferredCommitError),
-    #[error("one-way requests cannot complete with {outcome}")]
-    OneWayOutcome { outcome: &'static str },
+    #[error("one-way requests cannot complete with {action}")]
+    InvalidOneWayResponseAction { action: &'static str },
     #[error(transparent)]
     Response(#[from] ResponseOperationalFailure),
 }
@@ -98,7 +98,7 @@ impl AuthorizedDispatchError {
             Self::BoundaryResponse(_) => "boundary_response",
             Self::Contract(_) => "contract",
             Self::DeferredCommit(error) => error.category(),
-            Self::OneWayOutcome { .. } => "one_way_outcome",
+            Self::InvalidOneWayResponseAction { .. } => "one_way_outcome",
             Self::Response(_) => "response",
         }
     }
@@ -508,7 +508,7 @@ where
             crate::dispatch::ResponseAction::Deferred(registration) => {
                 if original.is_one_way() {
                     drop(registration);
-                    return Err(AuthorizedDispatchError::OneWayOutcome { outcome: "deferred" });
+                    return Err(AuthorizedDispatchError::InvalidOneWayResponseAction { action: "deferred" });
                 }
                 metrics.arm_deferred_metrics(retained_bytes);
                 match registration.commit() {
@@ -529,7 +529,7 @@ where
             crate::dispatch::ResponseAction::NoReply(marker) => {
                 if original.is_one_way() {
                     drop(marker);
-                    return Err(AuthorizedDispatchError::OneWayOutcome { outcome: "no_reply" });
+                    return Err(AuthorizedDispatchError::InvalidOneWayResponseAction { action: "no_reply" });
                 }
                 drop(marker);
                 metrics.complete_protocol_no_response();
