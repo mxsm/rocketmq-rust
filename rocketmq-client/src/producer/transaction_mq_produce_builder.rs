@@ -266,7 +266,7 @@ impl TransactionMQProducerBuilder {
         self
     }
 
-    /// Set maximum capacity of transaction check request queue
+    /// Limits outstanding transaction checks, including waiting and running checks.
     pub fn check_request_hold_max(mut self, size: u32) -> Self {
         self.check_request_hold_max = Some(size);
         self
