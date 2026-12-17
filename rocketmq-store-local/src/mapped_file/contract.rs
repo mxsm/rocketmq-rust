@@ -313,16 +313,13 @@ pub trait MappedFile {
     /// A `bytes::Bytes` instance representing a slice of the mapped byte buffer.
     fn slice_byte_buffer(&self) -> bytes::Bytes;
 
-    /// Returns the timestamp when the store was created.
-    ///
-    /// # Returns
-    /// A `i64` representing the timestamp of the store creation.
+    /// Returns the current store timestamp as a `u64`. In `DefaultMappedFile`,
+    /// it starts at zero and changes when a write supplies a timestamp.
     fn get_store_timestamp(&self) -> u64;
 
-    /// Returns the timestamp of the last modification to the store.
-    ///
-    /// # Returns
-    /// A `i64` representing the timestamp of the last modification.
+    /// Returns the file modification time as a `u64` in milliseconds since the
+    /// Unix epoch. `DefaultMappedFile` returns zero if the metadata lookup fails
+    /// or the modification time predates the epoch.
     fn get_last_modified_timestamp(&self) -> u64;
 
     /// Returns the filesystem modification time without collapsing metadata errors.
