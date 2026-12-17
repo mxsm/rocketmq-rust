@@ -214,16 +214,19 @@ impl LocalFileMessageStore {
                 status = GetMessageStatus::NoMatchedMessage;
                 let mut max_phy_offset_pulling = 0;
                 let mut cq_file_num = 0;
-                // The last queue offset the filter window below admits.
+                // The first queue offset past the filter window, as in Java: a pull reads the units
+                // whose distance from `offset` stays below `max_filter_message_size` bytes.
                 let filter_window_end = offset.saturating_add(
                     i64::from(max_filter_message_size) / i64::from(consume_queue.get_unit_size().max(1)),
                 );
                 let mut select_count = max_msg_nums;
+                let mut read_rest_of_window = false;
                 let mut message_reader = self.commit_log.message_reader(residency);
-                while get_result.buffer_total_size() <= 0
+                while (read_rest_of_window || get_result.buffer_total_size() <= 0)
                     && next_begin_offset < max_offset
                     && cq_file_num < self.message_store_config.travel_cq_file_num_when_get_message
                 {
+                    read_rest_of_window = false;
                     cq_file_num += 1;
                     let buffer_consume_queue = consume_queue.iterate_from_with_count(next_begin_offset, select_count);
                     if buffer_consume_queue.is_none() {
@@ -245,17 +248,19 @@ impl LocalFileMessageStore {
                         break;
                     };
                     let mut selection_exhausted = false;
+                    let mut units_read = 0;
                     loop {
                         if next_begin_offset >= max_offset {
                             break;
                         }
                         if let Some(cq_unit) = buffer_consume_queue.next() {
+                            units_read += 1;
                             let offset_py = cq_unit.pos;
                             let size_py = cq_unit.size;
                             let is_in_mem =
                                 estimate_in_mem_by_commit_offset(offset_py, max_offset_py, &self.message_store_config);
                             if (cq_unit.queue_offset - offset) * consume_queue.get_unit_size() as i64
-                                > max_filter_message_size as i64
+                                >= max_filter_message_size as i64
                             {
                                 break;
                             }
@@ -356,18 +361,23 @@ impl LocalFileMessageStore {
                             break;
                         }
                     }
-                    // The first selection holds `max_msg_nums` units. When the filter rejected all
-                    // of them, read the rest of the filter window before this counts as a traveled
-                    // file, as Java's iteration covers the window; otherwise a filtered consumer
-                    // skips only one batch of non-matching messages per pull.
+                    // The first selection holds `max_msg_nums` units, while Java iterates the rest of
+                    // the consume queue file up to the end of the filter window. When that selection
+                    // ran out before the batch filled, for example because the filter skipped units,
+                    // read the rest of the window without counting it as a traveled file, whether or
+                    // not some units matched. Otherwise a filtered consumer gets only the matches
+                    // among `max_msg_nums` units per pull. A selection with fewer units reached the
+                    // end of its file, where Java's iteration stops too.
                     if selection_exhausted
                         && select_count == max_msg_nums
-                        && get_result.buffer_total_size() <= 0
-                        && next_begin_offset <= filter_window_end
+                        && units_read == select_count
+                        && get_result.message_count() < max_msg_nums
+                        && next_begin_offset < filter_window_end
                         && next_begin_offset < max_offset
                     {
-                        select_count = i32::try_from(filter_window_end - next_begin_offset + 1).unwrap_or(i32::MAX);
+                        select_count = i32::try_from(filter_window_end - next_begin_offset).unwrap_or(i32::MAX);
                         cq_file_num -= 1;
+                        read_rest_of_window = true;
                     }
                 }
                 if disk_fall_recorded {
