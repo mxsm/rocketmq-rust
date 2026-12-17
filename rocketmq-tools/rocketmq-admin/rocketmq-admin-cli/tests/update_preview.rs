@@ -77,13 +77,23 @@ fn diagnostics(output: std::process::Output) -> String {
 }
 
 async fn run(args: &[&str], response: (ResponseCode, Value)) -> (String, Vec<RemotingCommand>) {
+    run_with_read(args, |_| {
+        RemotingCommand::create_response_command_with_code(response.0)
+            .set_body(serde_json::to_vec(&response.1).unwrap())
+    })
+    .await
+}
+
+async fn run_with_read(
+    args: &[&str],
+    read: impl Fn(&RemotingCommand) -> RemotingCommand,
+) -> (String, Vec<RemotingCommand>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let requests = RefCell::new(Vec::new());
     let respond = |request: RemotingCommand| {
         let reply = match request.code() {
-            201 | 351 => RemotingCommand::create_response_command_with_code(response.0)
-                .set_body(serde_json::to_vec(&response.1).unwrap()),
+            201 | 351 => read(&request),
             200 | 17 => RemotingCommand::create_success_response_command(),
             352 => panic!("reading a missing group can create it on Java Brokers"),
             code => panic!("unexpected request {code}"),
@@ -147,6 +157,25 @@ async fn disabling_consumption_warns_about_both_retry_defaults_without_changing_
     assert!(stderr.contains("retry-max-times 3 -> 16"), "{stderr}");
     assert!(stderr.contains("retry-queue-nums 2 -> 1"), "{stderr}");
     assert!(!stderr.contains("consume-enable"), "{stderr}");
+}
+
+#[tokio::test]
+async fn the_last_group_on_a_single_entry_page_still_needs_a_warning() {
+    let (stderr, requests) = run_with_read(GROUP, |request| {
+        let seq = request.ext_fields().unwrap().get("groupSeq").unwrap();
+        let body = match seq.as_str() {
+            "0" => groups(json!({"another": {"groupName": "another"}})).1,
+            "1" => existing_group().1,
+            _ => panic!("unexpected group page"),
+        };
+        let mut reply = RemotingCommand::create_success_response_command().set_body(serde_json::to_vec(&body).unwrap());
+        reply.add_ext_field("totalGroupNum", "2");
+        reply
+    })
+    .await;
+    assert_eq!(codes(&requests), [201, 201, 200], "{stderr}");
+    assert!(stderr.contains("retry-max-times 3 -> 16"), "{stderr}");
+    assert!(stderr.contains("retry-queue-nums 2 -> 1"), "{stderr}");
 }
 
 const TOPIC: &[&str] = &["topic", "updateTopic", "-t", "Orders", "-p", "4"];
