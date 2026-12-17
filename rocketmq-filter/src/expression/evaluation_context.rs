@@ -81,8 +81,9 @@ pub trait EvaluationContext {
 ///
 /// # Thread Safety
 ///
-/// This structure is not thread-safe by itself. For concurrent access, wrap it in
-/// `Arc<Mutex<MessageEvaluationContext>>` or similar synchronization primitives.
+/// `MessageEvaluationContext` implements `Send` and `Sync`. Multiple threads can
+/// read the same context through shared references or an `Arc`.
+/// Updates require `&mut self`. For shared mutation, use a `Mutex` or `RwLock`.
 ///
 /// # Example
 ///
