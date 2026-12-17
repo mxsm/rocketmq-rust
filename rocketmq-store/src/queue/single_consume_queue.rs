@@ -539,7 +539,10 @@ impl ConsumeQueue {
     ///
     /// # Returns
     ///
-    /// The queue offset that matches the criteria, or 0 if not found
+    /// Returns the logical queue offset selected by `boundary_type`.
+    /// For a timestamp between two stored times, `Lower` selects the next record
+    /// and `Upper` selects the preceding record. An unavailable mapped buffer
+    /// yields `0`, which can also be a valid queue offset.
     fn binary_search_in_queue_by_time(
         &self,
         mapped_file: &Arc<DefaultMappedFile>,
