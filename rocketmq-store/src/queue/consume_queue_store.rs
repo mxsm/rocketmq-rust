@@ -91,13 +91,12 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
         false
     }
 
-    /// Destroy the specific consume queue
+    /// Attempts to destroy the specified consume queue without reporting completion.
+    /// Use [`Self::destroy_queue_with_outcome`] when the caller needs to check
+    /// whether queue removal completed.
     ///
     /// # Parameters
     /// * `consume_queue` - The consume queue to destroy
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn destroy_queue(&self, consume_queue: &dyn ConsumeQueueTrait);
 
     /// Attempt to destroy one consume queue while preserving its retry identity on failure.
