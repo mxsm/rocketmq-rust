@@ -171,9 +171,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error when the canonical transport cannot complete its
-    /// lifecycle transition. Timeout and aborted work remain available in the
-    /// returned report when shutdown itself completes successfully.
+    /// This wrapper currently returns the transport's shutdown report in `Ok`
+    /// even when work times out. Check [`ClientShutdownReport::is_healthy`] and
+    /// inspect the task and connection reports for details.
     pub async fn shutdown_until(
         &self,
         deadline: ShutdownDeadline,
