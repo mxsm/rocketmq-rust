@@ -172,3 +172,72 @@ fn editing_cannot_add_a_cluster_to_a_single_broker_draft() {
     assert_eq!(form.raw_value("broker_addr"), Some("127.0.0.1:10911"));
     assert_eq!(proposal.public().unwrap().get("cluster_name"), None);
 }
+
+#[test]
+fn only_operator_edits_of_agent_visible_values_count_as_changed() {
+    let mut draft = draft("auth.user.create", &[("username", "worker"), ("cluster_name", "East")]);
+    let index = |draft: &Draft, name: &str| draft.fields().iter().position(|f| f.name == name).unwrap();
+    // A required local field is not a change to the agent's proposal.
+    draft.edit(index(&draft, "password"), "operator-private").unwrap();
+    assert!(!draft.approval().unwrap().changed);
+    draft.edit(index(&draft, "username"), "auditor").unwrap();
+    assert!(draft.approval().unwrap().changed);
+    draft.edit(index(&draft, "username"), " worker ").unwrap();
+    assert!(!draft.approval().unwrap().changed);
+
+    // Defaults filled for omitted fields are not operator edits either.
+    let mut defaulted = 0;
+    for spec in command_catalog() {
+        let Ok(command) = spec.id.parse::<ProposalCommand>() else {
+            continue;
+        };
+        let Ok(params) = ProposalParams::from_fields(command, std::iter::empty()) else {
+            continue;
+        };
+        let draft = Draft::new(&spec, &params);
+        defaulted += draft.fields().iter().filter(|f| f.defaulted).count();
+        if let Ok(approval) = draft.approval() {
+            assert!(!approval.changed, "{}", spec.id);
+        }
+    }
+    assert!(defaulted > 0);
+}
+
+#[test]
+fn every_dangerous_proposal_is_held_to_the_pinned_cluster_and_masters() {
+    use crate::commands::RiskLevel;
+    use crate::test_support::{dangerous_params, DANGEROUS_PROPOSALS};
+
+    let dangerous: std::collections::BTreeSet<_> = command_catalog()
+        .into_iter()
+        .filter(|spec| spec.risk_level == RiskLevel::Dangerous)
+        .map(|spec| spec.id)
+        .collect();
+    let covered: std::collections::BTreeSet<_> = DANGEROUS_PROPOSALS.iter().map(|&(id, _)| id).collect();
+    assert_eq!(covered, dangerous, "every Dangerous command needs a proposal row");
+
+    let pins = pins();
+    for &(id, fields) in DANGEROUS_PROPOSALS {
+        let command: ProposalCommand = id.parse().unwrap();
+        Draft::check_scope(&dangerous_params(command, fields, "a", "East"), &pins)
+            .unwrap_or_else(|code| panic!("{id}: {code:?}"));
+        let mut foreign = 0;
+        for (broker, cluster) in [("other", "East"), ("a", "West")] {
+            let params = dangerous_params(command, fields, broker, cluster);
+            if params.iter().any(|(_, value)| value == "other" || value == "West") {
+                foreign += 1;
+                assert_eq!(Draft::check_scope(&params, &pins), Err(ErrorCode::OutOfScope), "{id}");
+            }
+        }
+        // Rows without a broker or cluster field are scoped by the pinned
+        // NameServer, replica or route instead.
+        assert!(
+            foreign > 0
+                || matches!(
+                    id,
+                    "namesrv.kv.delete" | "broker.reset_master_flush_offset" | "offset.reset_by_time"
+                ),
+            "{id}"
+        );
+    }
+}

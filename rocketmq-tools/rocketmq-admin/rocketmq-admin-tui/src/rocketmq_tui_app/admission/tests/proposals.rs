@@ -196,7 +196,11 @@ fn a_confirmed_change_is_not_cancellable_and_returns_only_approved_values_and_ou
     let first = ledger.propose(request.clone(), Vec::new(), 7, now).unwrap();
     let mut edited = request.params.topic_params().unwrap();
     edited.read_queue_nums = Some(9);
-    assert!(ledger.confirm_change(7, approved(edited.try_into().unwrap()), now));
+    let edited = crate::agent::draft::Approval {
+        changed: true,
+        ..approved(edited.try_into().unwrap())
+    };
+    assert!(ledger.confirm_change(7, edited, now));
     assert_eq!(ledger.withdraw(&first.execution_id, now), Err(ErrorCode::NotAllowed));
     ledger.expire_proposals(now + PROPOSAL_TIMEOUT);
     let report = TopicUpdateReport {
@@ -278,6 +282,7 @@ fn user_creation_needs_trial_and_proposal_permission_and_a_local_password() {
 
 #[test]
 fn dangerous_proposals_need_both_grants_and_cannot_skip_local_review() {
+    use crate::test_support::{dangerous_params, DANGEROUS_PROPOSALS};
     run_local_test(async {
         for (trial, permission) in [
             (false, Permission::ProposeChange),
@@ -286,30 +291,75 @@ fn dangerous_proposals_need_both_grants_and_cannot_skip_local_review() {
         ] {
             let (facade, listener) = local().await;
             paired_with_trial(facade, permission, trial, async |mut app, mut client, id| {
-                let grant = grant(&mut app, &mut client, &id).await;
-                let mut change = draft(&id, "delete");
-                change.command = "namesrv.kv.delete".parse().unwrap();
-                change.params = rocketmq_tui_protocol::ProposalParams::from_fields(
-                    change.command,
-                    [("namespace".into(), "Staging".into()), ("key".into(), "order".into())],
-                )
-                .unwrap();
-                let response = app.admit(grant, Request::TuiProposeChange(change));
-                if trial && permission == Permission::ProposeChange {
-                    assert_eq!(outcome(response.unwrap()).status, ExecutionStatus::Proposed);
-                    app.open_proposal(None);
-                    let panel = paint(&mut app, 120, 30);
-                    assert!(panel.contains("DANGER") && panel.contains("namesrv.kv.delete"));
-                    app.handle_key_event(KeyCode::F(7).into());
-                    app.handle_key_event(KeyCode::Enter.into());
-                } else {
-                    assert_eq!(response, Err(failure(ErrorCode::NotAllowed)));
+                let session = grant(&mut app, &mut client, &id).await;
+                for (index, &(command, fields)) in DANGEROUS_PROPOSALS.iter().enumerate() {
+                    let proposer = session.clone();
+                    let mut change = draft(&id, &format!("dangerous-{index}"));
+                    change.command = command.parse().unwrap();
+                    change.params = dangerous_params(change.command, fields, "master", "East");
+                    let response = app.admit(proposer, Request::TuiProposeChange(change));
+                    if trial && permission == Permission::ProposeChange {
+                        let receipt = outcome(response.unwrap());
+                        assert_eq!(receipt.status, ExecutionStatus::Proposed, "{command}");
+                        app.open_proposal(None);
+                        let panel = paint(&mut app, 120, 30);
+                        assert!(panel.contains("DANGER") && panel.contains(command), "{command}");
+                        // Neither approval key of other panels nor Enter can
+                        // start a dangerous change before F5 and the typed word.
+                        app.handle_key_event(KeyCode::F(7).into());
+                        app.handle_key_event(KeyCode::Enter.into());
+                        assert!(app.agent.change.is_none(), "{command}");
+                        app.handle_key_event(KeyCode::Esc.into());
+                        // Withdraw it so the next row stays within the pending limit.
+                        let canceller = session.clone();
+                        let cancel = Request::TuiCancel(rocketmq_tui_protocol::Cancel {
+                            session_id: id.clone(),
+                            execution_id: receipt.execution_id.clone(),
+                        });
+                        assert!(app.admit(canceller, cancel).is_ok(), "{command}");
+                    } else {
+                        assert_eq!(response, Err(failure(ErrorCode::NotAllowed)), "{command}");
+                    }
+                    assert!(app.agent.change.is_none(), "{command}");
+                    assert!(app.running_task.is_none() && app.command_tasks.is_empty(), "{command}");
                 }
-                assert!(app.agent.change.is_none());
-                assert!(app.running_task.is_none() && app.command_tasks.is_empty());
             })
             .await;
             assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(listener.poll_accept(cx).is_pending())).await);
         }
+    });
+}
+
+#[test]
+fn revoking_the_pairing_drops_open_and_pending_proposals() {
+    run_local_test(async {
+        let (facade, listener) = local().await;
+        paired_with_trial(
+            facade,
+            Permission::ProposeChange,
+            true,
+            async |mut app, mut client, id| {
+                for key in ["first", "second"] {
+                    let proposer = grant(&mut app, &mut client, &id).await;
+                    let receipt = outcome(app.admit(proposer, Request::TuiProposeChange(draft(&id, key))).unwrap());
+                    assert_eq!(receipt.status, ExecutionStatus::Proposed);
+                }
+                app.open_proposal(None);
+                assert!(app.state.agent.as_ref().is_some_and(|panel| panel.proposal.is_some()));
+                app.handle_key_event(KeyCode::F(8).into());
+                assert!(client.receive().await.is_err());
+                app.refresh_agent();
+                assert!(app.agent.connection.is_none());
+                assert!(app.agent.change.is_none());
+                assert!(app
+                    .state
+                    .agent
+                    .as_ref()
+                    .is_none_or(|panel| panel.proposal.is_none() && panel.pending_changes == 0));
+                assert!(app.running_task.is_none() && app.command_tasks.is_empty());
+            },
+        )
+        .await;
+        drop(listener);
     });
 }

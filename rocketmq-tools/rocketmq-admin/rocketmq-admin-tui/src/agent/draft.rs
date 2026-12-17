@@ -32,6 +32,8 @@ pub(crate) struct Field {
     pub(crate) masked: bool,
     pub(crate) local: bool,
     pub(crate) defaulted: bool,
+    // What the operator was first shown: the agent's value or the form default.
+    original: String,
     // The form uses broker_addr even though only a logical name may cross IPC.
     arg: &'static str,
 }
@@ -74,6 +76,7 @@ impl Draft {
                 masked: false,
                 local: false,
                 defaulted: false,
+                original: params.get(name).unwrap_or_default().into(),
                 value: params.get(name).unwrap_or_default().into(),
             })
             .collect()
@@ -105,6 +108,7 @@ impl Draft {
                         hint,
                         masked: arg.is_secret() || matches!(name, "body" | "value"),
                         defaulted: supplied.is_none() && !value.is_empty(),
+                        original: value.clone(),
                         value,
                     }
                 })
@@ -180,7 +184,12 @@ impl Draft {
                 .filter(|f| f.local && !f.value.trim().is_empty())
                 .map(|f| f.name.to_owned())
                 .collect(),
-            changed: self.fields.iter().any(|f| f.local && !f.value.is_empty()),
+            // Only an operator edit of a value the agent could see counts.
+            // Filling a local field or keeping a form default does not.
+            changed: self
+                .fields
+                .iter()
+                .any(|f| !f.local && f.value.trim() != f.original.trim()),
         })
     }
 
