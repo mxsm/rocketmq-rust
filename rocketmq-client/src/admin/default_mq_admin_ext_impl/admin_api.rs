@@ -166,6 +166,7 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
                         .mq_client_api()?
                         .get_topic_stats_info(master_addr, request_header.clone(), timeout)
                         .await?;
+                    result.set_topic_put_tps(result.get_topic_put_tps() + stats.get_topic_put_tps());
                     result.get_offset_table_mut().extend(stats.into_offset_table());
                 }
             }

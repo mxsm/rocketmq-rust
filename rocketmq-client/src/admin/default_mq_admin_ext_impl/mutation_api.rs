@@ -2489,6 +2489,52 @@ mod detailed_offset_tests {
 
     #[cfg(feature = "admin-full")]
     #[tokio::test]
+    async fn topic_stats_sum_put_tps_across_routed_brokers() {
+        use crate::admin::TopicAdmin;
+        use rocketmq_protocol::protocol::admin::topic_stats_table::TopicStatsTable;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+
+        let east = ProductionAdminHarness::new("stats-east").await;
+        let west = ProductionAdminHarness::new("stats-west").await;
+        east.client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .update_name_server_address_list_sync(east.broker_addr.as_str());
+
+        let mut route = TopicRouteData::default();
+        for (name, harness, tps) in [("east", &east, 1.5), ("west", &west, 2.25)] {
+            route.broker_datas.push(BrokerData::new(
+                "cluster".into(),
+                name.into(),
+                HashMap::from([(0, harness.broker_addr.clone())]),
+                None,
+            ));
+            let mut stats = TopicStatsTable::new();
+            stats.set_topic_put_tps(tps);
+            stats
+                .get_offset_table_mut()
+                .insert(MessageQueue::from_parts("orders", name, 0), TopicOffset::new());
+            harness.ledger.push(
+                RequestCode::GetTopicStatsInfo,
+                RemotingCommand::create_success_response_command().set_body(stats.encode().unwrap()),
+            );
+        }
+        east.ledger.push(
+            RequestCode::GetRouteinfoByTopic,
+            RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+        );
+
+        let stats = east.facade.examine_topic_stats("orders".into(), None).await;
+        west.shutdown().await;
+        east.shutdown().await;
+
+        let stats = stats.unwrap();
+        assert_eq!(stats.get_offset_table().len(), 2);
+        assert_eq!(stats.get_topic_put_tps(), 3.75);
+    }
+
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
     async fn topic_cluster_list_includes_every_routed_cluster() {
         use crate::admin::TopicAdmin;
         use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
