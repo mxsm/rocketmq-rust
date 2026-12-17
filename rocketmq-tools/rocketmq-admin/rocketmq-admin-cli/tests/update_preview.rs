@@ -17,53 +17,15 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use bytes::BytesMut;
-use futures::stream::{FuturesUnordered, StreamExt};
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::protocol::{EncodedFrame, RemotingCommand};
+use rocketmq_protocol::protocol::RemotingCommand;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
-fn command(args: &[&str], nameserver: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rocketmq-admin-cli"));
-    command
-        .kill_on_drop(true)
-        .args(args)
-        .env("NAMESRV_ADDR", nameserver)
-        .env_remove("rocketmq.namesrv.addr")
-        .env_remove("rocketmq.rocketmq-namesrv.addr")
-        .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
-        .env_remove("ROCKETMQ_ACL_SECRET_KEY")
-        .env_remove("ROCKETMQ_ACL_SECURITY_TOKEN")
-        .env_remove("rocketmq.serialize.type")
-        .env_remove("ROCKETMQ_SERIALIZE_TYPE");
-    command
-}
-
-async fn serve(listener: &TcpListener, respond: impl Fn(RemotingCommand) -> RemotingCommand) {
-    let respond = &respond;
-    let mut sockets = FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let (mut stream, _) = accepted.unwrap();
-                sockets.push(async move {
-                    let mut input = BytesMut::new();
-                    while stream.read_buf(&mut input).await.unwrap() != 0 {
-                        while let Some(request) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
-                            let opaque = request.opaque();
-                            let reply = respond(request).set_opaque(opaque).set_remark("sensitive-remote-detail");
-                            stream.write_all(&EncodedFrame::from_command(reply).unwrap().into_bytes()).await.unwrap();
-                        }
-                    }
-                });
-            }
-            _ = sockets.next(), if !sockets.is_empty() => {}
-        }
-    }
-}
+#[path = "support/loopback.rs"]
+mod loopback;
+use loopback::{command, serve};
 
 fn diagnostics(output: std::process::Output) -> String {
     assert!(output.status.success(), "{output:?}");

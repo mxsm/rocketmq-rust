@@ -79,6 +79,32 @@ REQUIRED_PROXY_GAPS = frozenset(
 CONTAINER_COMMANDS = frozenset({"AddBrokerSubCommand", "RemoveBrokerSubCommand"})
 ADMIN_MODULE_ALIASES = {"metadata": "export"}
 ADMIN_CLI_DOMAIN_ALIASES = {"metadata": "export", "namesrv": "nameserver"}
+# The Rust CLI predates the flat mqadmin entry point. Keep its existing
+# spellings and argument shapes visible alongside the Java declarations.
+CLI_LONG_NAMES = {
+    ("updateTopicList", "b"): "broker-addr",
+    ("updateTopicList", "c"): "cluster",
+    ("updateTopicList", "f"): "file",
+    ("topicRoute", "l"): "listFormat",
+    ("topicStatus", "c"): "clusterName",
+    ("printMsgByQueue", "p"): "print",
+    ("topicList", "c"): "clusterName",
+    ("clusterRT", "p"): "printLog",
+    ("clusterRT", "m"): "machineRoom",
+    ("updateStaticTopic", "c"): "clusterName",
+    ("updateStaticTopic", "b"): "brokerAddr",
+    ("getBrokerLiteInfo", "c"): "clusterName",
+}
+CLI_SWITCHES = {
+    ("deleteSubGroup", "r"),
+    ("consumerProgress", "s"),
+    ("cloneGroupOffset", "o"),
+    ("clusterRT", "p"),
+    ("sendMessage", "m"),
+    ("exportMetadataInRocksDB", "j"),
+    ("exportPopRecord", "d"),
+}
+CLI_EXPLICIT_BOOLEANS = {("topicRoute", "l"), ("consumerStatus", "s")}
 ADMIN_HANDLER_OWNERS = {
     "auth": ("broker",),
     "broker": ("broker",),
@@ -104,6 +130,9 @@ FIELD_PATTERN = re.compile(
     r"([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:=|;)",
     re.MULTILINE,
 )
+# Keep quoted strings and character literals intact, including escaped quotes
+# and comment markers inside help text.
+JAVA_TOKEN = re.compile(r"""//[^\r\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\w$]+|\S""", re.DOTALL)
 
 
 class InventoryError(ValueError):
@@ -209,9 +238,77 @@ def _proxy_routes(java_root: Path) -> list[dict[str, Any]]:
     return sorted(entries, key=lambda item: item["request_code"])
 
 
+def _java_tokens(source: str) -> list[str]:
+    return [token for token in JAVA_TOKEN.findall(source) if not token.startswith(("//", "/*"))]
+
+
+def _admin_options(source: str, relative: str) -> list[dict[str, Any]]:
+    """Read the Commons CLI constructors used by the Java 5.5 commands."""
+    tokens = _java_tokens(source)
+    options = {}
+    for i, token in enumerate(tokens):
+        if token == "Option" and tokens[i + 1 : i + 3] == [".", "builder"]:
+            raise InventoryError(f"unsupported Option builder in {relative}")
+        if token not in ("Option", "addOption") or tokens[i + 1 : i + 2] != ["("]:
+            continue
+        # Both new Option(...) and addOption(...) can take four arguments.
+        # An addOption call with a single variable or nested constructor
+        # references a declaration that we count at its construction site.
+        args = tokens[i + 2 : i + 8]
+        if token == "addOption" and (args[:1] == ["new"] or args[1:2] == [")"]):
+            continue
+        if (
+            args[1::2] != [",", ",", ","]
+            or not re.fullmatch(r'null|"[a-zA-Z0-9_-]+"', args[0])
+            or not re.fullmatch(r'null|"[a-zA-Z0-9_ -]+"', args[2])
+            or args[4] not in ("true", "false")
+        ):
+            raise InventoryError(f"unsupported Option constructor in {relative}")
+        short = json.loads(args[0])
+        long = (json.loads(args[2]) or "").strip() or None
+        if not short and not long:
+            raise InventoryError(f"unnamed Option in {relative}")
+        # Commons CLI keys options by the short name when present. The
+        # second resetOffsetByTime -c (cluster) replaces the old cplus flag.
+        options[short or long] = {"short": short, "long": long, "takes_value": args[4] == "true"}
+    return list(options.values())
+
+
+def _cli_option_mapping(command: str, option: dict[str, Any]) -> None:
+    short = option["short"]
+    key = (command, short)
+    long = CLI_LONG_NAMES.get(key, option["long"])
+    if key == ("topicList", "c"):
+        option["cli_takes_value"] = True
+        note = "Rust filters by a specific cluster name. The Java all-cluster display switch is unavailable."
+    elif key in CLI_SWITCHES:
+        option["cli_takes_value"] = False
+        note = "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+    elif key in CLI_EXPLICIT_BOOLEANS:
+        option["cli_takes_value"] = True
+        note = "Rust takes an explicit true or false value for this display option."
+    elif short == "bn":
+        note = "The Rust CLI expands -bn to --brokerName before parsing."
+    elif short and len(short) > 1:
+        note = "Use the long name because Rust short options have one character."
+    elif key in CLI_LONG_NAMES:
+        note = "The short name works in both CLIs. Rust retains its original long name."
+    else:
+        return
+    option.update(cli_option=f"--{long}", compatibility_note=note)
+
+
+def _command_options(command: str, source: str, relative: str) -> list[dict[str, Any]]:
+    options = _admin_options(source, relative)
+    for option in options:
+        _cli_option_mapping(command, option)
+    return options
+
+
 def _admin_operations(java_root: Path) -> list[dict[str, Any]]:
     source = _source(java_root, ADMIN_STARTUP)
-    symbols = re.findall(r"initCommand\(new\s+([A-Za-z0-9_]+)\(\)\);", source)
+    startup = " ".join(token for token in _java_tokens(source) if not token.startswith(('"', "'")))
+    symbols = re.findall(r"\binitCommand \( new ([A-Za-z0-9_]+) \( \) \) ;", startup)
     command_root = java_root / "tools/src/main/java/org/apache/rocketmq/tools/command"
     by_name = {path.name: path for path in command_root.rglob("*.java")}
     entries = []
@@ -275,7 +372,16 @@ def _admin_cli_index(rust_root: Path) -> tuple[dict[tuple[str, str], str], dict[
     return command_types, struct_sources
 
 
-def _admin_side_effect(command: str) -> dict[str, str]:
+def _admin_side_effect(command: str) -> dict[str, Any]:
+    if command == "queryMsgById":
+        return {
+            "class": "read-only-query",
+            "description": "The default lookup reads a message without sending it.",
+            "option_effects": [
+                {"when": "-g GROUP -d CLIENT", "class": "message-io", "description": "Deliver to the specified client."},
+                {"when": "-s true", "class": "message-io", "description": "Resend the message."},
+            ],
+        }
     if command.startswith(("export", "rocksDBConfigToJson")):
         return {
             "class": "local-artifact-write",
@@ -360,6 +466,7 @@ def generate_admin_operation_matrix(
             "classification": "excluded" if excluded else "active",
             "exclusion_reason": "BrokerContainer" if excluded else None,
         }
+        options = _command_options(command, java_command_source, java_source)
         if excluded:
             base.update(
                 {
@@ -368,6 +475,7 @@ def generate_admin_operation_matrix(
                     "tui_command_id": None,
                     "status": "excluded",
                     "status_reason": "BrokerContainer is outside the RocketMQ-rust 1.0 core release scope.",
+                    "java_options": options,
                 }
             )
             operations.append(base)
@@ -419,6 +527,7 @@ def generate_admin_operation_matrix(
                 ],
                 "status": "alternative-equivalent",
                 "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+                "java_options": options,
             }
         )
         operations.append(base)
@@ -441,6 +550,44 @@ def generate_admin_operation_matrix(
         },
         "operations": operations,
     }
+
+
+def _refresh_admin_options(java_root: Path, matrix_path: Path) -> dict[str, Any]:
+    """Compare the tagged tools sources independently of the core protocol inventory."""
+    try:
+        matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise InventoryError(f"cannot read Admin matrix: {error}") from error
+    rows = matrix.get("operations") if isinstance(matrix, dict) else None
+    if not isinstance(rows, list) or not rows or not all(
+        isinstance(row, dict) and isinstance(row.get("java_command"), str) and isinstance(row.get("java_source"), str)
+        for row in rows
+    ):
+        raise InventoryError("expected an existing Admin operation matrix")
+    commands = _admin_operations(java_root)
+    sources = {item["command"]: item["source"] for item in commands}
+    names = {row.get("java_command") for row in rows}
+    if len(commands) != len(sources) or len(names) != len(rows) or names != sources.keys():
+        raise InventoryError("Java command set differs from the Admin matrix")
+    for row in rows:
+        command = row["java_command"]
+        source = sources[command]
+        # The release tag spells ClusterSendMsgRTCommand with an uppercase L.
+        if source.casefold() != row["java_source"].casefold():
+            raise InventoryError(f"Java command source changed for {command}")
+        row["java_options"] = _command_options(command, _source(java_root, source), source)
+        if command == "queryMsgById":
+            row["expected_side_effects"] = _admin_side_effect(command)
+    return matrix
+
+
+def _java_option_label(option: dict[str, Any]) -> str:
+    names = []
+    if option["short"]:
+        names.append("-" + option["short"])
+    if option["long"]:
+        names.append("--" + option["long"])
+    return ", ".join(names) + (" VALUE" if option["takes_value"] else "")
 
 
 def _markdown_cell(value: object) -> str:
@@ -482,8 +629,19 @@ def render_admin_operation_markdown(matrix: dict[str, Any]) -> str:
         "",
         "## Operation matrix",
         "",
-        "| Java command | Java request code(s) | Rust CLI | Rust Admin Core method(s) | Handler owner(s) | Status |",
-        "|---|---|---|---|---|---|",
+        "The Java options column covers command-specific declarations. `VALUE` marks an argument. "
+        "Names omit surrounding whitespace. When Java repeats a short name, the last declaration wins. "
+        "See [Rust option differences](#rust-option-differences) before porting a script.",
+        "",
+        "To compare options with the Apache RocketMQ `rocketmq-all-5.5.0` source tree, set `JAVA_ROOT` "
+        "to its root and run the following command. This check leaves the separate protocol inventory unchanged.",
+        "",
+        "```bash",
+        'python3 -B scripts/generate_java_55_inventory.py --java-root "$JAVA_ROOT" --admin-options-only --check',
+        "```",
+        "",
+        "| Java command | Java options | Java request code(s) | Rust CLI | Rust Admin Core method(s) | Handler owner(s) | Status |",
+        "|---|---|---|---|---|---|---|",
     ]
     for operation in matrix["operations"]:
         lines.append(
@@ -491,6 +649,7 @@ def render_admin_operation_markdown(matrix: dict[str, Any]) -> str:
             + " | ".join(
                 (
                     f"`{operation['java_symbol']}` / `{operation['java_command']}`",
+                    _markdown_cell([_java_option_label(option) for option in operation["java_options"]]) or "—",
                     _markdown_cell(operation["java_request_codes"])
                     if operation["java_request_codes"]
                     else "delegated to Java Admin API",
@@ -502,6 +661,31 @@ def render_admin_operation_markdown(matrix: dict[str, Any]) -> str:
             )
             + " |"
         )
+
+    lines.extend(
+        [
+            "",
+            "## Rust option differences",
+            "",
+            "| Command | Java declaration | Rust spelling | Reason |",
+            "|---|---|---|---|",
+        ]
+    )
+    for operation in matrix["operations"]:
+        for option in operation["java_options"]:
+            if "cli_option" in option:
+                value = " VALUE" if option.get("cli_takes_value", option["takes_value"]) else ""
+                lines.append(
+                    f"| `{operation['java_command']}` | `{_java_option_label(option)}` "
+                    f"| `{option['cli_option']}{value}` | {option['compatibility_note']} |"
+                )
+    lines.extend(["", "## Options that send messages during a lookup", ""])
+    for operation in matrix["operations"]:
+        effects = operation.get("expected_side_effects", {})
+        if "option_effects" in effects:
+            lines.extend([f"`{operation['java_command']}` — {effects['description']}", ""])
+            for effect in effects["option_effects"]:
+                lines.append(f"- `{effect['when']}` — {effect['description']}")
 
     lines.extend(["", "## Known incomplete operations", ""])
     placeholders = [operation for operation in matrix["operations"] if operation["status"] == "placeholder"]
@@ -639,73 +823,68 @@ def main() -> int:
         type=Path,
         help="Also generate or check the Markdown view of the Admin operation matrix.",
     )
+    parser.add_argument(
+        "--admin-options-only",
+        action="store_true",
+        help="Refresh the command options in an existing Admin matrix using only the Java tools sources.",
+    )
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check", action="store_true")
     action.add_argument("--write", action="store_true")
     args = parser.parse_args()
+    if args.admin_options_only:
+        if args.output != DEFAULT_OUTPUT:
+            parser.error("--admin-options-only uses --admin-matrix-output instead of --output")
+        if args.admin_matrix_output is None:
+            args.admin_matrix_output = DEFAULT_ADMIN_MATRIX_OUTPUT
+            args.admin_matrix_doc_output = args.admin_matrix_doc_output or DEFAULT_ADMIN_MATRIX_DOC_OUTPUT
     if args.admin_matrix_doc_output is not None and args.admin_matrix_output is None:
         parser.error("--admin-matrix-doc-output requires --admin-matrix-output")
+
+    outputs: list[tuple[Path, str, str]] = []
+    java_root = args.java_root.resolve()
     try:
-        inventory = generate_inventory(args.java_root)
-        admin_matrix = (
-            generate_admin_operation_matrix(inventory, java_root=args.java_root.resolve())
-            if args.admin_matrix_output is not None
-            else None
-        )
+        if args.admin_options_only:
+            admin_matrix = _refresh_admin_options(java_root, args.admin_matrix_output)
+            rows = admin_matrix["operations"]
+            summary = f"admin_operations={len(rows)} admin_options={sum(len(row['java_options']) for row in rows)}"
+        else:
+            inventory = generate_inventory(java_root)
+            outputs.append((args.output, _render(inventory), "inventory differs from fixture"))
+            summary = (
+                f"requests={len(inventory['request_codes'])} responses={len(inventory['response_codes'])} "
+                f"headers={len(inventory['headers'])} bodies={len(inventory['bodies'])} "
+                f"proxy_routes={len(inventory['proxy_routes'])} admin_operations={len(inventory['admin_operations'])}"
+            )
+            if args.admin_matrix_output is not None:
+                admin_matrix = generate_admin_operation_matrix(inventory, java_root=java_root)
+        if args.admin_matrix_output is not None:
+            outputs.append((args.admin_matrix_output, _render(admin_matrix), "Admin matrix differs from fixture"))
+        if args.admin_matrix_doc_output is not None:
+            outputs.append(
+                (args.admin_matrix_doc_output, render_admin_operation_markdown(admin_matrix), "Admin operation map differs")
+            )
     except InventoryError as error:
         print(f"JAVA_55_INVENTORY_INPUT_FAILED detail={error}", file=sys.stderr)
         return 1
-    rendered = _render(inventory)
-    rendered_admin_matrix = _render(admin_matrix) if admin_matrix is not None else None
-    rendered_admin_doc = render_admin_operation_markdown(admin_matrix) if admin_matrix is not None else None
+
     if args.check:
-        try:
-            existing = args.output.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as error:
-            print(f"JAVA_55_INVENTORY_CHECK_FAILED detail={error}", file=sys.stderr)
-            return 1
-        if existing != rendered:
-            print("JAVA_55_INVENTORY_CHECK_FAILED detail=generated inventory differs from fixture", file=sys.stderr)
-            return 1
-        if args.admin_matrix_output is not None and rendered_admin_matrix is not None:
+        for path, rendered, mismatch in outputs:
             try:
-                existing_admin_matrix = args.admin_matrix_output.read_text(encoding="utf-8")
+                existing = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as error:
                 print(f"JAVA_55_INVENTORY_CHECK_FAILED detail={error}", file=sys.stderr)
                 return 1
-            if existing_admin_matrix != rendered_admin_matrix:
-                print("JAVA_55_INVENTORY_CHECK_FAILED detail=generated Admin matrix differs from fixture", file=sys.stderr)
-                return 1
-        if args.admin_matrix_doc_output is not None and rendered_admin_doc is not None:
-            try:
-                existing_admin_doc = args.admin_matrix_doc_output.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as error:
-                print(f"JAVA_55_INVENTORY_CHECK_FAILED detail={error}", file=sys.stderr)
-                return 1
-            if existing_admin_doc != rendered_admin_doc:
-                print("JAVA_55_INVENTORY_CHECK_FAILED detail=generated Admin operation map differs", file=sys.stderr)
+            if existing != rendered:
+                print(f"JAVA_55_INVENTORY_CHECK_FAILED detail=generated {mismatch}", file=sys.stderr)
                 return 1
     elif args.write:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        with args.output.open("w", encoding="utf-8", newline="\n") as output:
-            output.write(rendered)
-        if args.admin_matrix_output is not None and rendered_admin_matrix is not None:
-            args.admin_matrix_output.parent.mkdir(parents=True, exist_ok=True)
-            with args.admin_matrix_output.open("w", encoding="utf-8", newline="\n") as output:
-                output.write(rendered_admin_matrix)
-        if args.admin_matrix_doc_output is not None and rendered_admin_doc is not None:
-            args.admin_matrix_doc_output.parent.mkdir(parents=True, exist_ok=True)
-            with args.admin_matrix_doc_output.open("w", encoding="utf-8", newline="\n") as output:
-                output.write(rendered_admin_doc)
+        for path, rendered, _ in outputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(rendered, encoding="utf-8", newline="\n")
     else:
-        print(rendered, end="")
-    print(
-        "JAVA_55_INVENTORY_OK "
-        f"requests={len(inventory['request_codes'])} responses={len(inventory['response_codes'])} "
-        f"headers={len(inventory['headers'])} bodies={len(inventory['bodies'])} "
-        f"proxy_routes={len(inventory['proxy_routes'])} admin_operations={len(inventory['admin_operations'])}",
-        file=sys.stderr if not (args.check or args.write) else sys.stdout,
-    )
+        print(outputs[0][1], end="")
+    print(f"JAVA_55_INVENTORY_OK {summary}", file=sys.stdout if args.check or args.write else sys.stderr)
     return 0
 
 

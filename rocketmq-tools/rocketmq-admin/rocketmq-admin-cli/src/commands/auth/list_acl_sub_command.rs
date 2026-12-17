@@ -42,6 +42,10 @@ pub struct ListAclSubCommand {
 
     #[arg(short = 's', long = "subject", required = false)]
     subject: Option<String>,
+
+    /// Filter ACLs by resource, optionally together with --subject.
+    #[arg(short = 'r', long = "resource")]
+    resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -65,6 +69,7 @@ impl CommandExecute for ListAclSubCommand {
             self.cluster_name.clone(),
             self.subject.clone(),
         )?
+        .with_resource_filter(self.resource.clone())
         .with_optional_namesrv_addr(self.common_args.namesrv_addr.clone());
         let result =
             AuthService::list_acl_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;

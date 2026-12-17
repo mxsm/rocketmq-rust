@@ -36,6 +36,14 @@ Admin CLI 归档里的 `bin/mqadmin-rs` 是 Rust CLI 的硬链接。运行 `mqad
 
 `addBroker` 和 `removeBroker` 依赖 Java 的 BrokerContainer。使用 Rust 时，请将每个 Broker 作为独立进程运行。
 
+### 执行前核对操作目标
+
+- `listAcl -s User:alice -r Topic:Orders` 同时按主体和资源过滤，还需指定 Broker 或集群。
+- `updateBrokerConfig -c DefaultCluster` 现在默认只选择主节点。加 `-a true` 才包含副本。写入前用 `--dry-run` 逐台核对。使用 `-b` 时只选择指定的 Broker。
+- `queryMsgById` 用 `-i` 指定物理消息 ID。指定 `-t` 后，可用 `-c` 校验集群或 LMQ 父 Topic 的路由。用 `-f` 或 `--charset` 指定编码，`-p false` 隐藏正文。
+
+**投递消息会产生写入。** 指定 Topic 和消息 ID 后，`-g GROUP -d CLIENT` 将消息直接交给一个在线的推送客户端。`-s true` 将副本重发到原 Topic，`-u UNIT` 指定生产者单元。两种模式均在终端询问，回车取消。重定向标准输入或标准错误的脚本和使用 `-y` 的调用会直接执行。遇到失败时，请先排查重复处理。
+
 ## 诊断客户端前先读取路由
 
 以下命令观察[教程集群](../getting-started/local-source.md)：
@@ -140,7 +148,9 @@ cargo run -p rocketmq-admin-cli -- consumer updateSubGroup -g docs_first_message
 cargo run -p rocketmq-admin-cli -- offset resetOffsetByTime --help
 ```
 
-时间戳参数为 `-s` / `--timestamp`，接受 epoch 毫秒、帮助中规定的时间格式或 `now`。`now` 明确表示跳过当前积压。在线通知与旧版离线回退取决于服务端、客户端路径，应验证实际位置和应用行为；CLI 成功不能替代该观察。
+`-s` / `--timestamp` 接受 epoch 毫秒、帮助中规定的时间格式或 `now`。按 Topic 重置时，用 `-c CLUSTER` 限定集群，回退旧接口时也会保留这个范围。CLI 默认请求 `-f false`。服务端重置可能忽略该标志，请逐个核对位点。
+
+只重置一个物理队列时，用 `-b ADDRESS -q QUEUE` 指定启用了 `useServerSideResetOffset=true` 的主节点和队列。用 `-o OFFSET` 指定位点或用 `-s TIME` 按时间查找，前者优先。命令会先检查队列范围，不会回退到整个 Topic。通知失败时，重试前请核对位点是否已改变。
 
 ## 错误与离线检查
 

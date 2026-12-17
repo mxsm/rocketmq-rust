@@ -14,6 +14,10 @@
 
 //! Consumer offset-related admin service models and operations.
 
+mod queue;
+
+pub use queue::{QueueResetPosition, ResetQueueOffsetRequest};
+
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::{ConsumerAdmin as _, OffsetAdmin as _};
 use rocketmq_model::common::message::message_queue::MessageQueue;
@@ -231,6 +235,10 @@ pub struct ResetOffsetByTimeRequest {
     topic: CheetahString,
     timestamp: u64,
     namesrv_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cluster: Option<CheetahString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    force: Option<bool>,
 }
 
 impl ResetOffsetByTimeRequest {
@@ -240,12 +248,37 @@ impl ResetOffsetByTimeRequest {
             topic: trim_required_cheetah("topic", topic)?,
             timestamp,
             namesrv_addr: None,
+            cluster: None,
+            force: None,
         })
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
         self.namesrv_addr = trim_optional_string(namesrv_addr);
         self
+    }
+
+    /// Restrict both the initial reset and any legacy fallback to one cluster.
+    ///
+    /// # Errors
+    /// A supplied blank cluster is invalid. It must never widen the target.
+    pub fn with_cluster(mut self, cluster: Option<String>) -> CanonicalResult<Self> {
+        self.cluster = cluster.map(|name| trim_required_cheetah("cluster", name)).transpose()?;
+        Ok(self)
+    }
+
+    pub fn with_force(mut self, force: Option<bool>) -> Self {
+        self.force = force;
+        self
+    }
+
+    pub fn cluster(&self) -> Option<&CheetahString> {
+        self.cluster.as_ref()
+    }
+
+    /// Preserve the non-forcing default used by existing Rust callers.
+    pub fn force(&self) -> bool {
+        self.force.unwrap_or(false)
     }
 
     pub fn group(&self) -> &CheetahString {
@@ -512,8 +545,10 @@ impl OffsetService {
         request: &ResetOffsetByTimeRequest,
     ) -> CanonicalResult<ResetOffsetByTimeResult> {
         Self::reset_with(
+            request.force(),
             |force| {
-                admin.reset_consumer_offset_checked(
+                admin.reset_consumer_offset_checked_in_cluster(
+                    request.cluster(),
                     request.topic().clone(),
                     request.group().clone(),
                     request.timestamp(),
@@ -521,7 +556,8 @@ impl OffsetService {
                 )
             },
             |force| {
-                admin.reset_consumer_offset_legacy_checked(
+                admin.reset_consumer_offset_legacy_checked_in_cluster(
+                    request.cluster(),
                     request.topic().clone(),
                     request.group().clone(),
                     request.timestamp(),
@@ -533,6 +569,7 @@ impl OffsetService {
     }
 
     async fn reset_with<Current, Legacy>(
+        force: bool,
         current: impl FnOnce(bool) -> Current,
         legacy: impl FnOnce(bool) -> Legacy,
     ) -> CanonicalResult<ResetOffsetByTimeResult>
@@ -540,12 +577,12 @@ impl OffsetService {
         Current: std::future::Future<Output = Result<HashMap<MessageQueue, u64>, ConsumerOffsetResetError>>,
         Legacy: std::future::Future<Output = Result<Vec<RollbackStats>, ConsumerOffsetResetError>>,
     {
-        match current(false).await {
+        match current(force).await {
             Ok(offset_table) => Ok(ResetOffsetByTimeResult::Current(offset_table)),
             Err(ConsumerOffsetResetError::Broker(err))
                 if errors::mutation_response_code(&err) == Some(ResponseCode::ConsumerNotOnline) =>
             {
-                let rollback_stats = legacy(false).await.map_err(|legacy| {
+                let rollback_stats = legacy(force).await.map_err(|legacy| {
                     let legacy = Self::reset_error("resetOffsetByTimeOld", legacy);
                     let context = legacy.context().clone();
                     rocketmq_error::Error::caused_by(legacy.descriptor(), ResetFailures { current: err, legacy })
@@ -635,6 +672,7 @@ mod tests {
             let current_calls = Cell::new(0);
             let legacy_calls = Cell::new(0);
             let result = OffsetService::reset_with(
+                false,
                 |force| {
                     assert!(!force);
                     current_calls.set(current_calls.get() + 1);
@@ -662,6 +700,7 @@ mod tests {
         ] {
             let timed_out = lookup.is(&rocketmq_error::CORE_OPERATION_TIMED_OUT);
             let error = OffsetService::reset_with(
+                false,
                 |_| ready(Err(ConsumerOffsetResetError::Resolution(lookup))),
                 |_| -> std::future::Ready<Result<Vec<RollbackStats>, ConsumerOffsetResetError>> {
                     panic!("route failure triggered a legacy reset")
@@ -688,6 +727,7 @@ mod tests {
         for denied in errors::permission_tests::denied_responses() {
             let calls = Cell::new(0);
             let error = OffsetService::reset_with(
+                false,
                 |_| ready(Err(ConsumerOffsetResetError::Broker(denied))),
                 |_| {
                     calls.set(calls.get() + 1);
@@ -709,6 +749,7 @@ mod tests {
         ] {
             let calls = Cell::new(0);
             let result = OffsetService::reset_with(
+                false,
                 |force| {
                     assert!(!force);
                     calls.set(calls.get() + 1);
@@ -731,6 +772,7 @@ mod tests {
             assert_eq!(calls.get(), 2);
         }
         let result = OffsetService::reset_with(
+            false,
             |force| {
                 assert!(!force);
                 ready(Ok(HashMap::new()))
@@ -750,6 +792,7 @@ mod tests {
         let current = ClientError::from(MQClientException::new_with_code(206, "sensitive broker remark"));
         let legacy = ClientError::from_error(rocketmq_error::Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED));
         let error = OffsetService::reset_with(
+            false,
             |_| ready(Err(ConsumerOffsetResetError::Broker(current))),
             |_| ready(Err(ConsumerOffsetResetError::Resolution(legacy))),
         )
@@ -775,6 +818,7 @@ mod tests {
         for denied in errors::permission_tests::denied_responses() {
             let current = ClientError::from_error(errors::broker_response_failed("reset", 206));
             let error = OffsetService::reset_with(
+                false,
                 |_| ready(Err(ConsumerOffsetResetError::Broker(current))),
                 |_| ready(Err(ConsumerOffsetResetError::Broker(denied))),
             )
@@ -831,6 +875,16 @@ mod tests {
         assert_eq!(request.topic().as_str(), "TestTopic");
         assert_eq!(request.timestamp(), 1234);
         assert_eq!(request.namesrv_addr(), Some("127.0.0.1:9876"));
+    }
+
+    #[test]
+    fn reset_by_time_keeps_the_default_wire_shape_and_rejects_an_empty_cluster() {
+        let original = serde_json::json!({"group":"billing","topic":"Orders","timestamp":1234,"namesrv_addr":null});
+        let request: ResetOffsetByTimeRequest = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), original);
+        assert!(!request.force());
+        assert!(request.cluster().is_none());
+        assert!(request.with_cluster(Some(" ".into())).is_err());
     }
 
     #[test]

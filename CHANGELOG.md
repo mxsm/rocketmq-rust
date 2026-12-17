@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Admin CLI adds ACL resource filtering, single-queue offset resets, cluster-scoped message queries, direct delivery and resend. `updateBrokerConfig -c` now selects masters by default. Add `-a true` to include replicas ([#15004](https://github.com/mxsm/rocketmq-rust/issues/15004)).
 - `updateSubGroup` and `updateTopic` warn before resetting omitted fields. Interactive terminals ask for confirmation and default to cancel. Scripts and `-y` retain the warning and proceed ([#14979](https://github.com/mxsm/rocketmq-rust/issues/14979)).
 - Admin CLI delete, removal, cleanup, offset reset and backlog skip commands now ask for confirmation in a terminal. Enter cancels. Scripts and `-y` retain their existing behavior ([#14997](https://github.com/mxsm/rocketmq-rust/issues/14997)).
 - **docs(observability):** Stop describing `StatsItem::increment` and `StatsItem::add` as atomic: the value and times counters are updated separately, so a concurrent reader may observe one update before the other ([#14863](https://github.com/mxsm/rocketmq-rust/issues/14863)).

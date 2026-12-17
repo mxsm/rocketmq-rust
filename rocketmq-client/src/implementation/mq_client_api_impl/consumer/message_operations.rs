@@ -255,6 +255,19 @@ impl MQClientAPIImpl {
         boundary_type: BoundaryType,
         timeout_millis: u64,
     ) -> crate::ClientResult<i64> {
+        self.search_offset_by_timestamp_with_lo(addr, message_queue, timestamp, boundary_type, timeout_millis, None)
+            .await
+    }
+
+    pub(crate) async fn search_offset_by_timestamp_with_lo(
+        &self,
+        addr: &str,
+        message_queue: &MessageQueue,
+        timestamp: i64,
+        boundary_type: BoundaryType,
+        timeout_millis: u64,
+        lo: Option<bool>,
+    ) -> crate::ClientResult<i64> {
         let request_header = SearchOffsetRequestHeader {
             topic: message_queue.topic().clone(),
             lite_topic: None,
@@ -266,7 +279,7 @@ impl MQClientAPIImpl {
                     broker_name: Some(message_queue.broker_name().clone()),
                     ..Default::default()
                 }),
-                lo: None,
+                lo,
             }),
         };
         let request = self.create_request_command(RequestCode::SearchOffsetByTimestamp, request_header);

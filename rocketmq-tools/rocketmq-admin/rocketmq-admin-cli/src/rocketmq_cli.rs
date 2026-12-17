@@ -185,6 +185,47 @@ pub fn render_cli_error(error: &CanonicalError, verbosity: CliVerbosity) -> i32 
     output.exit_code().as_i32()
 }
 
+// Older native lookups used -c for a small fixed set of character sets.
+// Never reinterpret a write's scope, an explicit --cluster or the Java entry.
+fn preserve_native_message_charset(options: &mut [OsString]) {
+    // Accept attached values on the original short options. Be conservative
+    // about grouped flags (e.g. -ys) since they can enable delivery.
+    if options.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        if let Some(long) = arg.strip_prefix("--") {
+            return !matches!(
+                long.split('=').next(),
+                Some("topic" | "printBody" | "messageId" | "msgId" | "timeout" | "namesrvAddr" | "yes" | "verbose")
+            );
+        }
+        arg.starts_with('-')
+            && arg != "-y"
+            && !matches!(arg.as_bytes().get(1), Some(b'c' | b't' | b'p' | b'i' | b'T' | b'n'))
+    }) {
+        return;
+    }
+    for i in 0..options.len() {
+        let Some(suffix) = options[i].to_str().and_then(|arg| arg.strip_prefix("-c")) else {
+            continue;
+        };
+        let value = if suffix.is_empty() {
+            options.get(i + 1).and_then(|value| value.to_str())
+        } else {
+            Some(suffix.trim_start_matches('='))
+        };
+        if let Some(label) = value
+            && ["UTF-8", "UTF8", "ASCII", "ISO-8859-1", "latin1", "latin-1"]
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(label))
+        {
+            options[i] = if suffix.is_empty() {
+                "--charset".into()
+            } else {
+                format!("--charset={label}").into()
+            };
+        }
+    }
+}
+
 fn normalize_java_compatible_args<I>(args: I) -> Vec<OsString>
 where
     I: IntoIterator<Item = OsString>,
@@ -200,29 +241,25 @@ where
         })
         .collect();
 
+    let native = flat::command_index(&args).is_none();
     flat::expand(&mut args);
+
+    let Some(group) = flat::operand_index(&args, 1) else {
+        return args;
+    };
+    let Some(index) = flat::operand_index(&args, group + 1) else {
+        return args;
+    };
+    if args[group] != "message" {
+        return args;
+    }
+    if native && args[index] == "queryMsgById" {
+        preserve_native_message_charset(&mut args[index + 1..]);
+    }
 
     // Clap needs an equals sign for optional values to keep grouped short flags such as -pdf.
     // Accept the Java command's space-separated boolean values at the process boundary.
-    let mut skip_address = false;
-    let mut path = args.iter().enumerate().skip(1).filter(|(_, arg)| {
-        if std::mem::take(&mut skip_address) {
-            return false;
-        }
-        match arg.to_str() {
-            Some("--verbose") => false,
-            Some("-n" | "--namesrvAddr") => {
-                skip_address = true;
-                false
-            }
-            Some(value) => !value.starts_with("--namesrvAddr=") && !value.starts_with("-n"),
-            None => true,
-        }
-    });
-    if let (Some((_, group)), Some((index, command))) = (path.next(), path.next())
-        && group == "message"
-        && command == "printMsgByQueue"
-    {
+    if args[index] == "printMsgByQueue" {
         let mut options = args.split_off(index + 1).into_iter().peekable();
         while let Some(mut option) = options.next() {
             if matches!(
@@ -247,6 +284,51 @@ mod tests {
     use clap::Parser;
     use rocketmq_error::CliExitCode;
     use std::ffi::OsString;
+
+    #[test]
+    fn native_charset_shorthand_never_changes_java_or_delivery_scope() {
+        let args = |name: &str, options: &[&str]| {
+            normalize_java_compatible_args(
+                [name, "message", "queryMsgById", "-t", "Orders"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII"])[5], "--charset");
+        assert_eq!(args("rocketmq-admin-cli", &["-clatin1"])[5], "--charset=latin1");
+        assert_eq!(args("mqadmin-rs", &["-c", "ASCII"])[5], "-c");
+        for prefix in [
+            ["-n", "127.0.0.1:9876", "message"],
+            ["message", "--namesrvAddr", "127.0.0.1:9876"],
+        ] {
+            let normalized = normalize_java_compatible_args(
+                std::iter::once("rocketmq-admin-cli")
+                    .chain(prefix)
+                    .chain(["queryMsgById", "-c", "ASCII"])
+                    .map(OsString::from),
+            );
+            assert_eq!(normalized[5], "--charset");
+        }
+
+        for attached in [
+            "-iAC11000100002A9F0000000000000001",
+            "-tOrders",
+            "-pfalse",
+            "-T1000",
+            "-n127.0.0.1:9876",
+        ] {
+            assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", attached])[5], "--charset");
+        }
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", "-ystrue"])[5], "-c");
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", "-s", "true"])[5], "-c");
+        assert_eq!(
+            args("rocketmq-admin-cli", &["-c", "ASCII", "-g", "orders", "-d", "client"])[5],
+            "-c"
+        );
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", "-f", "UTF-8"])[5], "-c");
+        assert_eq!(args("rocketmq-admin-cli", &["--cluster", "ASCII"])[5], "--cluster");
+    }
 
     #[test]
     fn normalizes_java_multi_character_short_broker_name_option() {

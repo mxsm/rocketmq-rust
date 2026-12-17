@@ -143,7 +143,7 @@ pub enum BrokerCommands {
 
     #[command(
         name = "updateBrokerConfig",
-        about = "Update broker config by special broker or all brokers in cluster.",
+        about = "Update one Broker or all cluster masters. Use -a to include replicas.",
         long_about = None,
     )]
     UpdateBrokerConfigSubCommand(UpdateBrokerConfigSubCommand),
