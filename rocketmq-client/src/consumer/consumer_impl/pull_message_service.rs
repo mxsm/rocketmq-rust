@@ -1121,13 +1121,15 @@ impl PullMessageService {
     /// Gracefully shuts down the service
     ///
     /// # Arguments
-    /// * `timeout_ms` - Maximum time to wait for shutdown (milliseconds)
+    /// * `timeout_ms` - Timeout in milliseconds applied separately to each wait.
+    ///   Total shutdown time can exceed this value.
     ///
     /// # Behavior
     /// - Sets stopped flag
     /// - Sends shutdown signal to main loop
     /// - Cancels all scheduled tasks
-    /// - Waits for main loop to finish (with timeout)
+    /// - After successful signaling, waits for the main loop, then each pull
+    ///   shard worker, then the scheduled-task tracker.
     pub async fn shutdown(&self, timeout_ms: u64) -> Result<(), ClientError> {
         let _transition = self.lifecycle_transition.lock().await;
         if self.is_stopped() {
