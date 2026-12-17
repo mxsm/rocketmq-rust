@@ -4968,13 +4968,14 @@ async fn phase5_admin_config_runtime_stats_and_empty_connection_queries_are_comp
     topic_stats_request.make_custom_header_to_net();
     let topic_stats_response = process_broker_request(&processor, &mut topic_stats_request).await;
     assert_eq!(ResponseCode::from(topic_stats_response.code()), ResponseCode::Success);
-    let topic_stats: TopicStatsTable = serde_json::from_slice(
-        topic_stats_response
-            .body()
-            .expect("GetTopicStatsInfo should include a body")
-            .as_ref(),
-    )
-    .expect("topic stats body should decode");
+    let topic_stats_body = topic_stats_response
+        .body()
+        .expect("GetTopicStatsInfo should include a body");
+    // RocketMQ Java tools read the queues of `offsetTable` as object keys.
+    assert!(std::str::from_utf8(topic_stats_body.as_ref())
+        .expect("topic stats body is UTF-8")
+        .starts_with(r#"{"offsetTable":{{"topic":"#));
+    let topic_stats = TopicStatsTable::decode(topic_stats_body.as_ref()).expect("topic stats body should decode");
     assert_eq!(topic_stats.get_offset_table().len(), 2);
 
     let consume_stats_header = GetConsumeStatsRequestHeader {
