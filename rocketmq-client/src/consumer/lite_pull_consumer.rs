@@ -229,6 +229,9 @@ pub trait SubscriptionControl: Send + Sync {
 
     /// Registers a listener that is notified when the set of [`MessageQueue`]s for a topic changes.
     ///
+    /// In the default consumer, registering another listener for the same
+    /// topic replaces the previous listener.
+    ///
     /// This function does not block the calling thread.
     ///
     /// # Arguments
@@ -238,8 +241,9 @@ pub trait SubscriptionControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if a listener is already registered for the given topic, or if the
-    /// registration fails due to an internal error.
+    /// The default consumer returns an error if its implementation is
+    /// unavailable or if a running consumer fails to fetch the topic's
+    /// queues. A failed fetch leaves the new listener installed.
     async fn register_topic_message_queue_change_listener<TL>(
         &self,
         topic: &str,
