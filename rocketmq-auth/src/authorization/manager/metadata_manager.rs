@@ -534,11 +534,12 @@ impl AuthorizationMetadataManager {
         Ok(())
     }
 
-    /// Validate policy entry structure.
+    /// Checks that the policy entry has at least one action.
     ///
-    /// Checks:
-    /// - Resources list is not empty
-    /// - Actions list is not empty
+    /// # Errors
+    ///
+    /// Returns an error of kind `AuthFailureKind::InvalidInput` when the action
+    /// list is empty.
     fn validate_policy_entry(&self, entry: &PolicyEntry) -> AuthServiceResult<()> {
         // PolicyEntry has a single resource (not a list)
         // Validate actions list is not empty

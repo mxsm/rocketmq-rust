@@ -148,7 +148,12 @@ pub trait ClusterClient: Send + Sync {
         None
     }
 
-    /// Verifies that NameServer exposes at least one registered Broker route.
+    /// Checks whether this client is ready.
+    ///
+    /// The default implementation returns `Ok(())` without contacting a NameServer
+    /// or Broker. `ClusterCommandGateway` looks up a Broker in the configured
+    /// cluster and requires a successful, decodable runtime information response.
+    /// Both reads share one deadline.
     async fn readiness_check(&self) -> ProxyResult<()> {
         Ok(())
     }
