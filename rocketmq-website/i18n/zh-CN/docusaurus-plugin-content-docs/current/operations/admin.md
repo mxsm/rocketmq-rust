@@ -28,6 +28,12 @@ export NAMESRV_ADDR='127.0.0.1:9876'
 
 服务启用认证时，通过运维人员受保护的环境成对提供 `ROCKETMQ_ACL_ACCESS_KEY`、`ROCKETMQ_ACL_SECRET_KEY`，以及可选的 `ROCKETMQ_ACL_SECURITY_TOKEN`，详见[部署安全](../deployment/security.md)。变更状态前确认端点与身份。
 
+## 复用脚本前核对 Java 命令
+
+Admin CLI 归档里的 `bin/mqadmin-rs` 是 Rust CLI 的硬链接。运行 `mqadmin-rs help topicRoute` 即可查看 `rocketmq-admin-cli topic topicRoute` 的选项。扁平命令名忽略大小写。切换脚本前请核对选项和输出格式。例如，`updateSubGroup` 输出的是 Rust 结构体。归档把 `mqadmin` 这个名称留给 Java 版使用。
+
+`addBroker` 和 `removeBroker` 依赖 Java 的 BrokerContainer。使用 Rust 时，请将每个 Broker 作为独立进程运行。
+
 ## 诊断客户端前先读取路由
 
 以下命令观察[教程集群](../getting-started/local-source.md)：

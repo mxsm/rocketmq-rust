@@ -1,0 +1,78 @@
+# Copyright 2026 The RocketMQ Rust Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+
+PACKAGER = Path(__file__).resolve().parents[1] / "package_admin_cli.py"
+
+
+class AdminCliArchiveTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ("LICENSE-APACHE", "NOTICE"):
+            (self.root / name).write_text(f"Tagged source {name}", encoding="utf-8")
+
+    def package(self, binary, output):
+        binary.write_bytes(b"admin cli")
+        return subprocess.run(
+            [sys.executable, "-B", str(PACKAGER), "--binary", str(binary), "--output", str(output)],
+            env={**os.environ, "RELEASE_SOURCE_ROOT": str(self.root)}, capture_output=True, text=True,
+        )
+
+    def test_release_contains_one_executable_and_a_hard_link(self):
+        for suffix in ("", ".exe"):
+            with self.subTest(suffix=suffix):
+                binary = self.root / f"rocketmq-admin-cli{suffix}"
+                archive = self.root / f"{binary.name}.tar.gz"
+                result = self.package(binary, archive)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+                target = f"bin/{binary.name}"
+                alias = f"bin/mqadmin-rs{suffix}"
+                extracted = self.root / "unpacked"
+                with tarfile.open(archive, "r:gz") as package:
+                    self.assertCountEqual(package.getnames(), ["LICENSE-APACHE", "NOTICE", target, alias])
+                    self.assertTrue(package.getmember(target).isreg())
+                    self.assertEqual(package.getmember(target).mode, 0o755)
+                    link = package.getmember(alias)
+                    self.assertTrue(link.islnk())
+                    self.assertEqual(link.linkname, target)
+                    self.assertEqual(link.size, 0)
+                    package.extractall(extracted, filter="data")
+                self.assertTrue((extracted / alias).samefile(extracted / target))
+                self.assertEqual((extracted / alias).read_bytes(), binary.read_bytes())
+                for name in ("LICENSE-APACHE", "NOTICE"):
+                    self.assertEqual((extracted / name).read_bytes(), (self.root / name).read_bytes())
+
+    def test_rejects_bare_mqadmin_and_unsupported_archive_formats(self):
+        for name, output in (("mqadmin", "admin.tar.gz"), ("rocketmq-admin-cli", "admin.zip")):
+            with self.subTest(name=name, output=output):
+                archive = self.root / output
+                result = self.package(self.root / name, archive)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("error:", result.stderr)
+                self.assertFalse(archive.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

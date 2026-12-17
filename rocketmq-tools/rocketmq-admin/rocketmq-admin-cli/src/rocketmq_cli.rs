@@ -33,6 +33,7 @@ use crate::commands::CommandExecute;
 use crate::commands::Commands;
 use crate::commands::Dispatch;
 
+mod flat;
 mod powershell;
 mod process;
 
@@ -180,6 +181,8 @@ where
             }
         })
         .collect();
+
+    flat::expand(&mut args);
 
     // Clap needs an equals sign for optional values to keep grouped short flags such as -pdf.
     // Accept the Java command's space-separated boolean values at the process boundary.

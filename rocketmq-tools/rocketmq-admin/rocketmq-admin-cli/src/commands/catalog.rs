@@ -53,7 +53,7 @@ fn entries() -> CanonicalResult<Vec<Entry>> {
     domain_entries(RocketMQCli::command())
 }
 
-fn domain_entries(mut root: Command) -> CanonicalResult<Vec<Entry>> {
+pub(crate) fn domain_commands(root: &Command) -> impl Iterator<Item = (&Command, &Command)> {
     // This inventory covers existing domain commands only. Standalone helpers
     // and future task-oriented entry points have separate coverage.
     const DOMAINS: &[&str] = &[
@@ -75,16 +75,22 @@ fn domain_entries(mut root: Command) -> CanonicalResult<Vec<Entry>> {
         "stats",
         "topic",
     ];
+    root.get_subcommands()
+        .filter(|cmd| DOMAINS.contains(&cmd.get_name()))
+        .flat_map(|domain| {
+            domain
+                .get_subcommands()
+                .filter(|cmd| cmd.get_name() != "help")
+                .map(move |leaf| (domain, leaf))
+        })
+}
+
+fn domain_entries(mut root: Command) -> CanonicalResult<Vec<Entry>> {
     // Propagate global arguments and let Clap resolve groups before inspection.
     root.build();
-    let mut entries = Vec::new();
-    for domain in root.get_subcommands().filter(|cmd| DOMAINS.contains(&cmd.get_name())) {
-        for leaf in domain.get_subcommands().filter(|cmd| cmd.get_name() != "help") {
-            let path = format!("{}.{}", domain.get_name(), leaf.get_name());
-            entries.push(Entry::from_command(path, leaf)?);
-        }
-    }
-    Ok(entries)
+    domain_commands(&root)
+        .map(|(domain, leaf)| Entry::from_command(format!("{}.{}", domain.get_name(), leaf.get_name()), leaf))
+        .collect()
 }
 
 pub(crate) fn option_names(arg: &clap::Arg) -> Vec<String> {

@@ -121,6 +121,12 @@ fn run_cli_main_thread(verbosity: CliVerbosity) -> CanonicalResult<i32> {
 fn render_argument_error(error: &clap::Error, verbosity: CliVerbosity) -> i32 {
     let invalid = CanonicalError::new(&rocketmq_error::CORE_ARGUMENT_INVALID)
         .with_context(ErrorContext::new().with_secret_presence(fields::MESSAGE_PRESENT));
+    if error.kind() == ErrorKind::InvalidSubcommand
+        && let Some(guidance) = RocketMQCli::unavailable_java_command()
+    {
+        let _ = writeln!(std::io::stderr().lock(), "{guidance}");
+        return invalid.projection().cli().exit_code.as_i32();
+    }
     let Some(hint) = argument_hint(error) else {
         return render_cli_error(&invalid, verbosity);
     };

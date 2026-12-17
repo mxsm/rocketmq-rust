@@ -12,7 +12,7 @@ on:
         type: boolean
         default: true
       publish_crates:
-        description: Include the core registry packages and Dashboard common for crates.io
+        description: Include core and Dashboard common crates and the Admin CLI binary artifact
         type: boolean
         default: true
       publish_images:
@@ -156,11 +156,44 @@ jobs:
           python scripts/core_release_guard.py --scope core-release
           python scripts/architecture_dependency_guard.py --scope core-release
           python -m unittest discover -s target/release-tooling/scripts/tests -p 'test_publish_core_crates.py'
+          python -m unittest discover -s target/release-tooling/scripts/tests -p 'test_publish_admin_cli.py'
       - name: Verify all selected crate archives without uploading
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: python target/release-tooling/scripts/publish_core_crates.py --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT" --mode verify --output target/release/crates-verified.json
+      - name: Package the Admin CLI with its mqadmin-rs hard link
+        id: admin_cli
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A release retry may target a tag that predates flat commands.
+          # Check the tagged tree, but run packaging code from the trusted checkout.
+          if [[ ! -f scripts/package_admin_cli.py ]]; then
+            echo "Skipping the Admin CLI archive for a tag without mqadmin-rs"
+            exit 0
+          fi
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          name="rocketmq-admin-cli-$VERSION-${host:?missing Rust host}"
+          ROCKETMQ_RELEASE_ARTIFACT_ID="$name" cargo build --locked --release -p rocketmq-admin-cli --bin rocketmq-admin-cli
+          python target/release-tooling/scripts/package_admin_cli.py \
+            --binary target/release/rocketmq-admin-cli --output "target/release/$name.tar.gz"
+          check_dir="$(mktemp -d "$RUNNER_TEMP/admin-cli.XXXXXX")"
+          tar -xzf "target/release/$name.tar.gz" -C "$check_dir"
+          [[ "$check_dir/bin/mqadmin-rs" -ef "$check_dir/bin/rocketmq-admin-cli" ]]
+          "$check_dir/bin/mqadmin-rs" help consumerProgress > "$check_dir/help.txt"
+          grep -F 'consumer consumerProgress' "$check_dir/help.txt"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Upload the Admin CLI archive
+        if: steps.admin_cli.outputs.name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.admin_cli.outputs.name }}
+          path: target/release/${{ steps.admin_cli.outputs.name }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
       - name: Publish missing versions in dependency order
         if: ${{ !inputs.dry_run }}
         env:

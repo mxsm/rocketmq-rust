@@ -79,6 +79,48 @@ target/release/rocketmq-admin-cli
 
 在 Windows 上，Cargo 会添加 `.exe` 后缀。
 
+## 用 mqadmin-rs 执行 Java 风格的命令
+
+在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档
+`rocketmq-admin-cli-<version>-<host>.tar.gz`。请使用支持保留硬链接的工具解压。
+
+Admin CLI 发行归档包含 `bin/rocketmq-admin-cli` 和它的硬链接 `bin/mqadmin-rs`。
+这样就可以和 Java 的 `mqadmin` 共用 PATH。自行改名为 `mqadmin` 也能启用扁平写法，
+使用前请确认脚本实际调用的是哪个程序。
+
+```bash
+mqadmin-rs consumerProgress -g order-service -n 127.0.0.1:9876
+mqadmin-rs help consumerProgress
+mqadmin-rs topicRoute --help
+```
+
+扁平命令名忽略大小写。帮助里会显示对应的域和命令，例如 `consumer consumerProgress`。
+原来的二级写法仍然有效。`consumer` 和 `producer` 默认按扁平命令处理，仅当下一个参数
+是该域的子命令时才按域处理。`rocketmq-admin-cli` 保留原有语法。
+
+复用 Java 脚本前，请逐条核对参数和输出格式。例如，`updateSubGroup` 输出的是 Rust
+结构体。`addBroker` 和 `removeBroker` 依赖 Java 的 BrokerContainer，使用 Rust 时
+请将每个 Broker 作为独立进程运行。
+
+通过 `cargo install` 安装后，在 Cargo 的 bin 目录中为程序创建硬链接。以下示例使用
+默认安装位置。在支持硬链接且有写权限的目录中，无需管理员权限。如果升级时替换了
+程序文件，请重新创建硬链接。
+
+在 Linux 上执行
+
+```bash
+cd "${CARGO_HOME:-$HOME/.cargo}/bin"
+ln rocketmq-admin-cli mqadmin-rs
+```
+
+在 Windows PowerShell 中执行
+
+```powershell
+$bin = Join-Path $HOME ".cargo\bin"
+if ($env:CARGO_HOME) { $bin = Join-Path $env:CARGO_HOME "bin" }
+New-Item -ItemType HardLink -Path "$bin\mqadmin-rs.exe" -Target "$bin\rocketmq-admin-cli.exe"
+```
+
 ## 搜索命令并检查副作用
 
 ```bash

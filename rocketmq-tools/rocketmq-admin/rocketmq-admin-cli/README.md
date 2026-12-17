@@ -96,6 +96,52 @@ target/release/rocketmq-admin-cli
 
 On Windows, Cargo adds the `.exe` suffix.
 
+## Use Java command names with mqadmin-rs
+
+When the release workflow includes crate publication, its GitHub Actions
+artifacts include `rocketmq-admin-cli-<version>-<host>.tar.gz` for the Linux
+runner. Extract the tarball with a tool that preserves hard links.
+
+The Admin CLI release archive contains `bin/rocketmq-admin-cli` and a hard link
+named `bin/mqadmin-rs`. Keep Java's `mqadmin` on your PATH alongside them. A
+local copy named `mqadmin` also enables flat commands, so check which executable
+a script will run before using that name.
+
+```bash
+mqadmin-rs consumerProgress -g order-service -n 127.0.0.1:9876
+mqadmin-rs help consumerProgress
+mqadmin-rs topicRoute --help
+```
+
+Flat command names ignore case. Help shows the corresponding domain and command,
+for example `consumer consumerProgress`. The usual domain paths still work.
+`consumer` and `producer` select their flat command unless the next word is a
+child of that domain. The `rocketmq-admin-cli` executable keeps its existing syntax.
+
+Check each command's flags and output before reusing a Java script. For example,
+`updateSubGroup` prints a Rust structure. `addBroker` and `removeBroker` require
+Java's BrokerContainer. Run each Rust Broker as its own process.
+
+After `cargo install`, create the link beside the binary in your Cargo bin
+directory. These examples assume the default install location and a filesystem
+that supports hard links. No administrator rights are needed in a writable
+directory. Recreate the link if an upgrade replaces the binary.
+
+On Linux, run the following commands.
+
+```bash
+cd "${CARGO_HOME:-$HOME/.cargo}/bin"
+ln rocketmq-admin-cli mqadmin-rs
+```
+
+On Windows, use PowerShell.
+
+```powershell
+$bin = Join-Path $HOME ".cargo\bin"
+if ($env:CARGO_HOME) { $bin = Join-Path $env:CARGO_HOME "bin" }
+New-Item -ItemType HardLink -Path "$bin\mqadmin-rs.exe" -Target "$bin\rocketmq-admin-cli.exe"
+```
+
 ## Find a command and check its effects
 
 ```bash
