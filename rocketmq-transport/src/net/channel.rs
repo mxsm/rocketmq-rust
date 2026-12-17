@@ -462,20 +462,24 @@ type ChannelMessage = (
 /// multiple `Channel` clones. Mutable resources are owned by explicit synchronization.
 ///
 /// - **Connection**: Low-level TCP I/O
-/// - **Send Queue**: Async message queueing to decouple caller from I/O backpressure
+/// - **Send Queue**: Queued channels only. Async message queueing to decouple caller from I/O backpressure
 /// - **Response Table**: Tracks pending request-response pairs (opaque ID → future)
 ///
 /// ## Threading Model
 ///
-/// - **Send Task**: Dedicated task (`handle_send`) pulls from queue and writes to connection
+/// - **Send Task**: Queued channels only. Dedicated task (`handle_send`) pulls from queue and writes to connection
 /// - **Response tracking** starts when `send_wait_response` registers the
 ///   pending request before writing directly or enqueueing the command.
 ///
 /// ## Lifecycle
 ///
-/// 1. **Created**: Spawns background `handle_send` task
-/// 2. **Active**: Processes send queue, tracks responses
-/// 3. **Shutdown**: Queue closed, pending responses canceled
+/// 1. **Created**: Queued channels spawn `handle_send`. Transport-backed
+///    sessions run without an additional channel send task.
+/// 2. **Active**: Queued channels drain the outbound queue. Transport-backed
+///    sessions write directly through the connection.
+/// 3. **Shutdown**: `close_with_report` closes the connection state and
+///    waits for the send task only if one was started. It closes pending
+///    requests for the session owner, if present.
 pub struct ChannelInner {
     // === Message Queue ===
     /// Sender half of the high-performance message queue channel.
