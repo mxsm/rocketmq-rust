@@ -137,6 +137,24 @@ what running the underlying command can do.
 A blank group or client ID can return to the query path. Temporary body files go under
 `rocketmq/msgbodys` in the system temporary directory.
 
+### Check whether a consumer group exists
+
+When `consumer consumerProgress -g GROUP` has no rows or `connection consumerConnection -g GROUP`
+reports no online client, the CLI checks the group list on every master. Set `NAMESRV_ADDR`
+for discovery even with `-b`. The specified Broker must appear in the discovery results.
+Reading the list avoids creating a group when its name is misspelled. With `-t` or `-c`,
+an empty progress result applies only to the selected scope.
+
+| Observation | Exit code | Next step |
+| --- | ---: | --- |
+| Group exists with no committed offsets | `0` | Check the first commit before interpreting lag. |
+| Every master answered and none lists the group | `66` | Check the group name and cluster. |
+| Group exists with no online client | `66` | Check client startup and registration. |
+| Discovery or a master list was incomplete | `70` | Check connectivity and list permissions, then retry. |
+
+Scripts that previously treated exit `64` as an offline consumer should handle `66`.
+Non-empty results keep the existing table format.
+
 ### PowerShell completion
 
 Generate and load the completion script once per session.

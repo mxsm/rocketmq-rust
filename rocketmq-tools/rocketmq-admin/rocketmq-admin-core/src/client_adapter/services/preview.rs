@@ -27,6 +27,7 @@ use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 use super::errors;
 use super::resolver::BrokerAddressResolver;
 
+pub(super) mod current;
 #[cfg(test)]
 mod tests;
 

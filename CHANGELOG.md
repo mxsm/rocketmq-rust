@@ -131,6 +131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `consumerProgress -g` distinguishes an idle group (exit 0) from a missing one (66). `consumerConnection` reports an offline group with exit 66. An incomplete membership check returns 70 for either command ([#14982](https://github.com/mxsm/rocketmq-rust/issues/14982)).
 - **fix(store):** Resume a local message index that an earlier build failure turned off. The checkpoint kept an invalid index safe offset, so every restart turned the index off again, also after upgrading past the fix for [#14511](https://github.com/mxsm/rocketmq-rust/issues/14511). The index now resumes after the entries its files hold, and dispatch indexes the messages it missed ([#14974](https://github.com/mxsm/rocketmq-rust/issues/14974)).
 - **fix(broker):** Write POP retry messages the way RocketMQ Java does when a checkpoint expires: `ORIGIN_GROUP` names the consumer group of the checkpoint, and a suspended checkpoint keeps the reconsume times. `ChangeInvisibleTime` now records `suspend` in the checkpoint as the `sp` field, which Java Brokers also write ([#14972](https://github.com/mxsm/rocketmq-rust/issues/14972)).
 - **fix(broker):** Answer `GET_TOPIC_STATS_INFO` with the queues of `offsetTable` as JSON object keys, as RocketMQ Java does. Java tools such as `mqadmin topicStatus` failed to parse the escaped string keys of a Rust Broker ([#14969](https://github.com/mxsm/rocketmq-rust/issues/14969)).

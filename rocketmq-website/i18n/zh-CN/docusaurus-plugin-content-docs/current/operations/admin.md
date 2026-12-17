@@ -63,6 +63,22 @@ cargo run -p rocketmq-admin-cli -- consumer consumerProgress -g docs_first_messa
 
 LitePull 本地 `commit_all` 与随后 Broker 可见的持久化不是同一步。POP 使用回执完成与不可见期，不能把传统组偏移量查询当作所有已取出消息均被 ACK 的证明。
 
+### 消费组查询的退出码
+
+当 `consumer consumerProgress -g GROUP` 没有返回记录，或 `connection consumerConnection -g GROUP`
+报告没有在线客户端时，CLI 会读取每个主节点的消费组清单。即使通过 `-b` 指定了 Broker，
+也要配置 `NAMESRV_ADDR`，且指定的 Broker 必须在发现结果中。读取清单可避免因组名拼写错误而创建新组。
+使用 `-t` 或 `-c` 时，进度查询为空仅表示所选范围内没有返回位点。
+
+| 观察结果 | 退出码 | 下一步 |
+| --- | ---: | --- |
+| 组存在，尚未提交位点 | `0` | 先核实首次位点提交，再判断积压。 |
+| 所有主节点都已应答，清单中均无此组 | `66` | 核对组名和集群。 |
+| 组存在，没有在线客户端 | `66` | 检查客户端启动和注册情况。 |
+| 主节点发现或清单读取不完整 | `70` | 检查网络和读取清单的权限后重试。 |
+
+原先用退出码 `64` 判断消费者离线的脚本应改为处理 `66`。查询有记录时沿用原表格格式。
+
 ## 检查复制与 Controller 权限
 
 在 [HA 教程](../deployment/high-availability.md) 中，选择**当前** Controller Leader 的 remoting 地址：

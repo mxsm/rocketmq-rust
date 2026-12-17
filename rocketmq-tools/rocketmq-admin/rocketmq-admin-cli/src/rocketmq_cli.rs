@@ -162,7 +162,12 @@ async fn execute_remote(commands: &Commands, runtime: Arc<ClientRuntime>) -> Can
 /// Writes the single canonical CLI projection and returns its process exit code.
 pub fn render_cli_error(error: &CanonicalError, verbosity: CliVerbosity) -> i32 {
     let output = CliErrorView::from_error(error).output(verbosity);
-    let _ = writeln!(std::io::stderr().lock(), "{}", output.stderr());
+    let diagnostic = crate::commands::group_state::diagnostic(error);
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "{}",
+        diagnostic.as_deref().unwrap_or(output.stderr())
+    );
     output.exit_code().as_i32()
 }
 

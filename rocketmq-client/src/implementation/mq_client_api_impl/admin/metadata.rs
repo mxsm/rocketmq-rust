@@ -68,6 +68,7 @@ impl TopicMetadataAccumulator {
 #[derive(Default)]
 struct SubscriptionMetadataAccumulator {
     sequence: i32,
+    total: Option<i32>,
     version: Option<DataVersion>,
     groups: HashMap<CheetahString, SubscriptionGroupConfig>,
     forbidden: HashMap<CheetahString, HashMap<CheetahString, i32>>,
@@ -80,6 +81,7 @@ impl SubscriptionMetadataAccumulator {
         if self.version.as_ref().is_some_and(|version| version != &page_version) {
             self.sequence = 0;
             self.version = Some(page_version);
+            self.total = None;
             self.groups.clear();
             self.forbidden.clear();
             return Ok(MetadataPageAction::Restart);
@@ -87,6 +89,15 @@ impl SubscriptionMetadataAccumulator {
         if self.version.is_none() {
             self.version = Some(page_version);
         }
+        // Older Brokers omit the total and return the entire table. Once a
+        // snapshot is paged, losing or changing its count makes it incomplete.
+        if self.total.is_some() && self.total != total {
+            return Err(ClientError::response_process_failed(
+                "getAllSubscriptionGroup",
+                "group count changed within a metadata version",
+            ));
+        }
+        self.total = total;
         let received = i32::try_from(page.subscription_group_table.len()).map_err(|_| {
             ClientError::response_process_failed("getAllSubscriptionGroup", "page entry count exceeds i32")
         })?;
@@ -94,6 +105,12 @@ impl SubscriptionMetadataAccumulator {
             ClientError::response_process_failed("getAllSubscriptionGroup", "metadata sequence overflow")
         })?;
         self.groups.extend(page.subscription_group_table);
+        if self.groups.len() != self.sequence as usize || total.is_some_and(|count| self.sequence > count) {
+            return Err(ClientError::response_process_failed(
+                "getAllSubscriptionGroup",
+                "duplicate groups or too many groups in metadata pages",
+            ));
+        }
         self.forbidden.extend(page.forbidden_table);
         metadata_page_action(self.sequence, received, total, "getAllSubscriptionGroup")
     }
@@ -126,7 +143,9 @@ fn metadata_page_action(
     let Some(total) = total else {
         return Ok(MetadataPageAction::Complete);
     };
-    if sequence >= total.saturating_sub(1) {
+    // Sequence counts entries already read. The advertised total is a
+    // count too, so total - 1 means one entry is still missing.
+    if sequence >= total {
         return Ok(MetadataPageAction::Complete);
     }
     if received == 0 {
@@ -406,14 +425,12 @@ mod metadata_pagination_tests {
         let mut paged = TopicMetadataAccumulator::default();
         assert_eq!(
             paged
-                .merge(topic_page(&version, &["a", "b"]), Some(4))
+                .merge(topic_page(&version, &["a", "b", "c"]), Some(4))
                 .expect("first page"),
             MetadataPageAction::Continue
         );
         assert_eq!(
-            paged
-                .merge(topic_page(&version, &["c", "d"]), Some(4))
-                .expect("second page"),
+            paged.merge(topic_page(&version, &["d"]), Some(4)).expect("second page"),
             MetadataPageAction::Complete
         );
         assert_eq!(paged.finish().topic_config_table().map(HashMap::len), Some(4));
@@ -425,6 +442,54 @@ mod metadata_pagination_tests {
                 .expect("legacy response"),
             MetadataPageAction::Complete
         );
+    }
+
+    #[test]
+    fn a_single_remaining_group_requires_one_more_page() {
+        let version = DataVersion::with_values(1, 2, 3);
+        let mut groups = SubscriptionMetadataAccumulator::default();
+        assert_eq!(
+            groups.merge(group_page(&version, &["a"]), Some(2)).unwrap(),
+            MetadataPageAction::Continue
+        );
+        assert_eq!(subscription_metadata_request_header(&groups, 1).unwrap().group_seq, 1);
+        assert_eq!(
+            groups.merge(group_page(&version, &["b"]), Some(2)).unwrap(),
+            MetadataPageAction::Complete
+        );
+        assert_eq!(groups.finish().subscription_group_table.len(), 2);
+
+        for (names, total) in [(&[][..], None), (&["a"][..], None), (&[][..], Some(0))] {
+            let mut legacy = SubscriptionMetadataAccumulator::default();
+            assert_eq!(
+                legacy.merge(group_page(&version, names), total).unwrap(),
+                MetadataPageAction::Complete
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_or_inconsistent_group_pages_cannot_prove_absence() {
+        let version = DataVersion::with_values(1, 2, 3);
+        assert!(SubscriptionMetadataAccumulator::default()
+            .merge(group_page(&version, &[]), Some(1))
+            .is_err());
+        assert!(SubscriptionMetadataAccumulator::default()
+            .merge(group_page(&version, &["a"]), Some(0))
+            .is_err());
+        for (names, total) in [
+            (&[][..], Some(3)),
+            (&["a"][..], Some(3)),
+            (&["b"][..], Some(2)),
+            (&["b"][..], None),
+        ] {
+            let mut groups = SubscriptionMetadataAccumulator::default();
+            assert_eq!(
+                groups.merge(group_page(&version, &["a"]), Some(3)).unwrap(),
+                MetadataPageAction::Continue
+            );
+            assert!(groups.merge(group_page(&version, names), total).is_err());
+        }
     }
 
     #[test]

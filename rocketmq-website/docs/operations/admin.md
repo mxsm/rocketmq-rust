@@ -63,6 +63,24 @@ The connection query targets a Broker and shows the group's current client/subsc
 
 LitePull local `commit_all` and a later Broker-visible persistence are distinct. POP uses receipt completion and invisibility rather than interpreting a classic group-offset query as proof that every popped message was ACKed.
 
+### Exit codes for empty consumer queries
+
+When `consumer consumerProgress -g GROUP` has no rows or `connection consumerConnection -g GROUP`
+reports no online client, the CLI checks the group list on every master. Set `NAMESRV_ADDR`
+for discovery even with `-b`. The specified Broker must appear in the discovery results.
+Reading the list avoids creating a group when its name is misspelled. With `-t` or `-c`,
+an empty progress result applies only to the selected scope.
+
+| Observation | Exit code | Next step |
+| --- | ---: | --- |
+| Group exists with no committed offsets | `0` | Check the first commit before interpreting lag. |
+| Every master answered and none lists the group | `66` | Check the group name and cluster. |
+| Group exists with no online client | `66` | Check client startup and registration. |
+| Discovery or a master list was incomplete | `70` | Check connectivity and list permissions, then retry. |
+
+Scripts that previously treated exit `64` as an offline consumer should handle `66`.
+Non-empty results keep the existing table format.
+
 ## Inspect replication and Controller authority
 
 For the [HA tutorial](../deployment/high-availability.md), choose the **current** Controller leader's remoting address:
