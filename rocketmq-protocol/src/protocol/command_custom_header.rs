@@ -225,14 +225,12 @@ pub trait CommandCustomHeader: AsAny {
     ///
     /// # Returns
     ///
-    /// * `Ok(CheetahString)` - If the field is found in the map, returns the associated value.
-    /// * `Err(Error)` - If the field is not found in the map, returns an error indicating the
-    ///   field is required.
+    /// Returns a clone of the value associated with `field`.
     ///
     /// # Errors
     ///
-    /// This function returns a serialization error if the specified field is not found in the
-    /// map.
+    /// Returns `CORE_SERIALIZATION_FAILED` if the map has no entry for `field`.
+    /// The error does not retain the missing field name.
     #[inline(always)]
     fn get_and_check_not_none(
         &self,
