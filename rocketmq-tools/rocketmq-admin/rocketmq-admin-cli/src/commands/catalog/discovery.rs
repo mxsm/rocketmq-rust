@@ -337,7 +337,7 @@ pub(in crate::commands) fn explain(domain: &str, command: &str, flags: Option<&s
                     )
                 }
             }
-            "export.rocksDBConfigToJson" if has("nameserver_addr") || has("broker_addr") => {
+            "export.rocksDBConfigToJson" if has("namesrv_addr") || has("broker_addr") => {
                 let remote = Effect::new("EXPORT", "Nonblank -n (requires -c) or -b selects broker export.");
                 if has("config_path") {
                     inspection.effects.push(remote);

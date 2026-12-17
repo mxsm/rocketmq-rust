@@ -340,6 +340,11 @@ fn explain_unique_key_distinguishes_all_four_effects_locally() {
 fn powershell_completion_is_static_and_supports_options_and_values() {
     let text = catalog_output(&["--generate-completion", "PowerShell"]);
     assert!(text.contains("Register-ArgumentCompleter -Native"));
+    // The path continues after a global address and its argument. The address
+    // itself remains free-form and is never interpreted as a command.
+    assert!(text.contains("$previous -cin '-n','--namesrvAddr'"));
+    assert!(text.contains("if ($skipAddress)"));
+    assert!(text.contains("'^(--namesrvAddr=|-n.)'"));
     for item in [
         "'rocketmq-admin-cli'",
         "'rocketmq-admin-cli.exe'",

@@ -26,7 +26,15 @@ pub struct CheckRocksdbCqWriteProgressSubCommand {
     #[arg(short = 'c', long = "cluster", required = true, help = "Cluster name")]
     cluster_name: String,
 
-    #[arg(short = 'n', long = "nameserverAddr", required = true, help = "nameserver address")]
+    // Clap propagates root globals after leaf validation. The non-optional
+    // String still requires an address when constructing the typed command.
+    #[arg(
+        short = 'n',
+        long = "nameserverAddr",
+        visible_alias = "namesrvAddr",
+        required = false,
+        help = "NameServer address (required here or at the CLI root)"
+    )]
     namesrv_addr: String,
 
     #[arg(short = 't', long = "topic", help = "topic name")]

@@ -217,6 +217,7 @@ fn reject_invalid_files_names_address_overrides_and_raw_credentials() {
     for args in [
         &["context", "show"][..],
         &["doctor", "--context", "secret-marker"],
+        &["-n", "secret-marker", "doctor", "--context", "east-test"],
         &["doctor", "--context", "east-test", "-n", "secret-marker"],
         &[
             "context",
@@ -289,6 +290,19 @@ fn machine(output: Output, code: i32) -> serde_json::Value {
     assert_eq!(value["exitCode"], code);
     assert_eq!(value["schema"], "rocketmq.admin/v1");
     value
+}
+
+#[test]
+fn a_global_address_cannot_override_a_named_context_in_json_mode() {
+    let file = Fixture::new("secret-marker = 1");
+    for args in [
+        &["--namesrvAddr=secret-marker", "doctor", "--context", "east-test"][..],
+        &["context", "show", "--context", "east-test", "-n", "secret-marker"],
+    ] {
+        let value = machine(file.command(args).arg("--output=json").output().unwrap(), 64);
+        assert_eq!(value["failures"][0]["stage"], "options");
+        assert!(value["data"].is_null());
+    }
 }
 
 #[test]

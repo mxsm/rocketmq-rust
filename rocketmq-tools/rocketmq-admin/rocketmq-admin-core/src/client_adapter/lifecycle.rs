@@ -66,9 +66,10 @@ impl AdminBuilder {
         }
     }
 
-    #[cfg(feature = "client-adapter")]
     pub(crate) fn configured_nameserver(&self) -> Option<&str> {
-        self.config.configured_namesrv_addr()
+        self.config
+            .configured_namesrv_addr()
+            .or_else(|| self.client_runtime.default_namesrv_addr())
     }
 
     pub fn namesrv_addr(mut self, addr: impl Into<String>) -> Self {
@@ -292,8 +293,8 @@ impl AdminBuilder {
         self,
         request_signing_hook: Option<Arc<dyn rocketmq_transport::api::RPCHook>>,
     ) -> AdminResult<AdminSession> {
-        let client_runtime = self.client_runtime;
-        let config = self.config;
+        let client_runtime = &self.client_runtime;
+        let config = &self.config;
         let clock = config.configured_clock();
         let now_millis = clock.now_millis();
         let admin_group = config
@@ -303,14 +304,16 @@ impl AdminBuilder {
         let timeout = Duration::from_millis(config.configured_timeout_millis());
         let mut admin = match request_signing_hook.clone() {
             Some(hook) => DefaultMQAdminExt::with_admin_ext_group_rpc_hook_and_timeout(
-                client_runtime.clone(),
+                Arc::clone(client_runtime),
                 admin_group,
                 hook,
                 timeout,
             ),
-            None => DefaultMQAdminExt::with_admin_ext_group_and_timeout(client_runtime.clone(), admin_group, timeout),
+            None => {
+                DefaultMQAdminExt::with_admin_ext_group_and_timeout(Arc::clone(client_runtime), admin_group, timeout)
+            }
         };
-        if let Some(namesrv_addr) = config.configured_namesrv_addr() {
+        if let Some(namesrv_addr) = self.configured_nameserver() {
             admin.set_namesrv_addr(namesrv_addr);
         }
 
@@ -341,7 +344,7 @@ impl AdminBuilder {
         Ok(AdminSession {
             request_signing_hook,
             inner: admin,
-            client_runtime,
+            client_runtime: self.client_runtime,
             clock,
             verified_tls,
             closed: false,
@@ -369,4 +372,30 @@ fn admin_acl_rpc_hook(credentials: &AdminCredentials) -> AclClientRPCHook {
 /// The operation name labels the Admin error without replacing canonical context.
 fn promote_to_admin_error(operation_name: &'static str, source: impl crate::IntoCanonicalError) -> AdminError {
     AdminError::from_error(operation_name, source.into_canonical_error())
+}
+
+#[cfg(all(test, feature = "client-adapter"))]
+mod tests {
+    use rocketmq_runtime::{RuntimeConfig, RuntimeOwner};
+
+    use super::{AdminBuilder, ClientRuntime, ClientRuntimeConfig, TelemetryHandle};
+
+    #[test]
+    fn session_address_is_local_to_the_request_then_the_invocation() {
+        let owner = RuntimeOwner::plan(RuntimeConfig::default()).unwrap().build().unwrap();
+        let runtime = ClientRuntime::try_new(
+            owner.root_context().component("admin"),
+            ClientRuntimeConfig::default(),
+            TelemetryHandle::noop(),
+        )
+        .unwrap();
+        let scoped = runtime.with_default_namesrv_addr("127.0.0.1:9876".into());
+        let builder = AdminBuilder::new(scoped);
+        let explicit = builder.clone().namesrv_addr("127.0.0.1:9877");
+        assert_eq!(explicit.configured_nameserver(), Some("127.0.0.1:9877"));
+        assert_eq!(builder.configured_nameserver(), Some("127.0.0.1:9876"));
+        assert_eq!(AdminBuilder::new(runtime.clone()).configured_nameserver(), None);
+        assert!(owner.block_on(runtime.shutdown()).is_healthy());
+        assert!(owner.shutdown_runtime_blocking().unwrap().is_healthy());
+    }
 }

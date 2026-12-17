@@ -41,6 +41,10 @@ mod process;
 #[command(name = "rocketmq-admin-cli")]
 #[command(about = "Rocketmq Rust admin commands", long_about = None, author="mxsm")]
 pub struct RocketMQCli {
+    /// Default NameServer list for cluster commands. Separate addresses with semicolons.
+    #[arg(short = 'n', long = "namesrvAddr", global = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    namesrv_addr: Option<String>,
+
     #[arg(long, global = true, help = "Include controlled diagnostic fields in error output")]
     verbose: bool,
 
@@ -75,12 +79,15 @@ impl RocketMQCli {
     }
 
     fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
+        // Tasks use local data or a named context with pinned endpoints.
+        // Preserve their output format and reject conflicting global options
+        // before loading the context or opening a client.
+        if (self.completion.is_some() || self.namesrv_addr.is_some())
+            && let Some(task) = self.commands.as_ref().and_then(Commands::task)
+        {
+            return Ok(Dispatch::Task(task.conflicting_options()));
+        }
         if let Some(shell) = &self.completion {
-            // A task owns stdout once parsed. Reject mixed requests without
-            // loading a context, opening a client or printing a shell script.
-            if let Some(task) = self.commands.as_ref().and_then(Commands::task) {
-                return Ok(Dispatch::Task(task.conflicting_options()));
-            }
             generate_completion(shell)?;
             return Ok(Dispatch::Complete);
         }
@@ -105,7 +112,13 @@ impl RocketMQCli {
                     .finish_embedded(&client_runtime, options, self.verbosity())
                     .await;
             }
-            Ok(Dispatch::Remote(commands)) => execute_remote(commands, client_runtime).await,
+            Ok(Dispatch::Remote(commands)) => {
+                let runtime = match &self.namesrv_addr {
+                    Some(addr) => client_runtime.with_default_namesrv_addr(addr.clone()),
+                    None => client_runtime,
+                };
+                execute_remote(commands, runtime).await
+            }
         };
         self.exit_code(result)
     }
@@ -186,7 +199,21 @@ where
 
     // Clap needs an equals sign for optional values to keep grouped short flags such as -pdf.
     // Accept the Java command's space-separated boolean values at the process boundary.
-    let mut path = args.iter().enumerate().skip(1).filter(|(_, arg)| *arg != "--verbose");
+    let mut skip_address = false;
+    let mut path = args.iter().enumerate().skip(1).filter(|(_, arg)| {
+        if std::mem::take(&mut skip_address) {
+            return false;
+        }
+        match arg.to_str() {
+            Some("--verbose") => false,
+            Some("-n" | "--namesrvAddr") => {
+                skip_address = true;
+                false
+            }
+            Some(value) => !value.starts_with("--namesrvAddr=") && !value.starts_with("-n"),
+            None => true,
+        }
+    });
     if let (Some((_, group)), Some((index, command))) = (path.next(), path.next())
         && group == "message"
         && command == "printMsgByQueue"
@@ -227,6 +254,44 @@ mod tests {
         ]);
 
         assert_eq!(args[3], OsString::from("--brokerName"));
+    }
+
+    #[test]
+    fn global_nameserver_preserves_java_print_by_queue_boolean_values() {
+        for prefix in [
+            &["-n", "localhost:9876", "message"][..],
+            &["message", "--namesrvAddr", "localhost:9876"],
+            &["--namesrvAddr=localhost:9876", "--verbose", "message"],
+            &["message", "-nlocalhost:9876"],
+        ] {
+            let args = std::iter::once("rocketmq-admin-cli")
+                .chain(prefix.iter().copied())
+                .chain([
+                    "printMsgByQueue",
+                    "-t",
+                    "orders",
+                    "-a",
+                    "broker-a",
+                    "-i",
+                    "0",
+                    "-p",
+                    "false",
+                    "-d",
+                    "true",
+                ])
+                .map(OsString::from);
+            let matches = RocketMQCli::command()
+                .try_get_matches_from(normalize_java_compatible_args(args))
+                .unwrap();
+            let options = matches
+                .subcommand_matches("message")
+                .unwrap()
+                .subcommand_matches("printMsgByQueue")
+                .unwrap();
+            assert_eq!(options.get_one::<String>("namesrv_addr").unwrap(), "localhost:9876");
+            assert!(!options.get_flag("print_msg"));
+            assert!(options.get_flag("print_body"));
+        }
     }
 
     #[test]

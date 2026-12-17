@@ -141,7 +141,12 @@ fn build_consume_admin(
         (None, Some(group)) => DefaultMQAdminExt::with_admin_ext_group(client_runtime, group.clone()),
         (None, None) => DefaultMQAdminExt::new(client_runtime),
     };
-    if let Some(addr) = namesrv_addr.map(str::trim).filter(|addr| !addr.is_empty()) {
+    let runtime = admin.client_runtime();
+    if let Some(addr) = namesrv_addr
+        .map(str::trim)
+        .filter(|addr| !addr.is_empty())
+        .or_else(|| runtime.default_namesrv_addr())
+    {
         admin.set_namesrv_addr(addr);
     }
     admin

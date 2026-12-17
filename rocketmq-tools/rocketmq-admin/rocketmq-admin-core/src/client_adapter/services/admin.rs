@@ -44,7 +44,7 @@ impl std::fmt::Debug for AdminBuilder {
         formatter
             .debug_struct("AdminBuilder")
             .field("client_runtime", &self.client_runtime.is_some())
-            .field("namesrv_addr", &self.namesrv_addr)
+            .field("namesrv_addr", &self.namesrv_addr.as_ref().map(|_| "[REDACTED]"))
             .field("timeout_millis", &self.timeout_millis)
             .field("rpc_hook", &self.rpc_hook.is_some())
             .finish()
@@ -102,7 +102,8 @@ impl AdminBuilder {
             (None, None) => DefaultMQAdminExt::new(client_runtime),
         };
 
-        if let Some(addr) = self.namesrv_addr {
+        let runtime = admin.client_runtime();
+        if let Some(addr) = self.namesrv_addr.as_deref().or_else(|| runtime.default_namesrv_addr()) {
             admin.set_namesrv_addr(addr);
         }
 
@@ -171,5 +172,6 @@ mod tests {
 
         assert_eq!(builder.namesrv_addr.as_deref(), Some("127.0.0.1:9876"));
         assert_eq!(builder.timeout_millis, Some(5_000));
+        assert!(!format!("{builder:?}").contains("127.0.0.1:9876"));
     }
 }

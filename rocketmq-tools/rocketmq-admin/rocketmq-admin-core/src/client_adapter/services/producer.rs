@@ -318,7 +318,8 @@ pub(super) fn build_producer(
     config: Option<ClientConfig>,
     nameserver: Option<&str>,
 ) -> CanonicalResult<DefaultMQProducer> {
-    let mut builder = DefaultMQProducer::builder(client_runtime).producer_group(group);
+    let nameserver = nameserver.or_else(|| client_runtime.default_namesrv_addr());
+    let mut builder = DefaultMQProducer::builder(client_runtime.clone()).producer_group(group);
     if let Some(config) = config {
         builder = builder.client_config(diagnostic_client_config(config, nameserver)?);
     } else {
