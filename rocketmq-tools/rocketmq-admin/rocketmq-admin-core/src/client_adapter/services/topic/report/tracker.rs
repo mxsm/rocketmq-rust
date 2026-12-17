@@ -88,6 +88,49 @@ impl TopicUpdateTracker {
         Ok(())
     }
 
+    pub(crate) fn cancelled(&self) -> bool {
+        self.state().cancelled
+    }
+
+    // Operator commands can have several in-flight broker requests. Mark
+    // the actual endpoint at the transport boundary, before bytes are sent.
+    pub(crate) fn begin_operator_write(&self, index: usize) -> bool {
+        let mut state = self.state();
+        if state.cancelled {
+            return false;
+        }
+        let Some(step) = state.step(Destination::Broker(index)) else {
+            return false;
+        };
+        *step = super::UNCONFIRMED;
+        state.dispatched = true;
+        true
+    }
+
+    // A batch can contain several independent requests on one Broker.
+    // Keep any acknowledged write when a later item is rejected, so a
+    // known partial result cannot become a total failure or an unknown.
+    pub(crate) fn operator_progress(&self, index: usize, result: TopicUpdateStep, partial: bool) {
+        let mut state = self.state();
+        if state.cancelled {
+            return;
+        }
+        let Some(report) = state.report.as_mut() else {
+            return;
+        };
+        let Some(row) = report.brokers.get_mut(index) else {
+            return;
+        };
+        row.result = result;
+        if partial {
+            let mut acknowledged = row.clone();
+            acknowledged.result = super::ACKNOWLEDGED;
+            if !report.brokers.contains(&acknowledged) {
+                report.brokers.push(acknowledged);
+            }
+        }
+    }
+
     pub(crate) fn start(&self, target: Destination) -> bool {
         let mut state = self.state();
         if state.cancelled {

@@ -47,7 +47,7 @@ async fn proposal_tool_has_no_commit_path_and_only_forwards_a_closed_draft_to_th
             );
         }
         let mut unsupported = args.clone();
-        unsupported["command"] = json!("topic.delete");
+        unsupported["command"] = json!("topic.route");
         let mut execute = args.clone();
         execute.as_object_mut().unwrap().remove("reason");
         for (name, invalid) in [("tui_execute", execute), ("tui_propose_change", unsupported)] {
@@ -101,13 +101,17 @@ async fn proposals_use_one_receipt_for_review_recovery_and_the_operators_final_v
         let mut done = execution("e_draft", ExecutionStatus::Unknown, 3);
         let final_params = json!({"topic":"Orders","target_type":"cluster","target":"East","write_queue_nums":8});
         done.proposal = Some(ProposalReceipt::executed(
-            serde_json::from_value(final_params.clone()).unwrap(),
+            rocketmq_tui_protocol::ProposalParams::try_from(
+                serde_json::from_value::<rocketmq_tui_protocol::TopicProposalParams>(final_params.clone()).unwrap(),
+            )
+            .unwrap(),
             true,
             vec![ProposalTargetResult {
                 broker_name: "broker-a".into(),
                 result: ProposalOutcome::Unknown,
             }],
             None,
+            vec![],
         ));
         let lookup = tool(
             "tui_get_result",
@@ -185,6 +189,76 @@ async fn busy_drafts_return_once_and_cancellation_stays_with_the_selected_window
         );
         assert!(matches!(request, Request::TuiCancel(c) if c.execution_id.as_str() == "e_running"));
         assert_eq!(result.unwrap_err(), denied);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn trial_drafts_forward_only_public_fields_and_recover_the_same_receipt() {
+    with_adapter(async |client| {
+        let listener = Listener::bind("trial-drafts").unwrap();
+        listener.set_pairable(true).unwrap();
+        let id = &listener.info().session_id;
+        let mut window = pair_with_permission(client, &listener, Permission::ProposeChange).await;
+        let args = json!({"session_id":id, "request_key":"new-user", "command":"auth.user.create",
+            "params":{"broker_name":"a","username":"alice"}, "reason":"Review this account"});
+        for (command, key) in [
+            ("auth.user.create", "password"),
+            ("auth.user.update", "password"),
+            ("export.metadata_rocksdb", "path"),
+            ("export.metrics", "output_path"),
+            ("producer.send_message", "body"),
+            ("broker.config.update_apply", "entries"),
+            ("controller.elect_master", "controller_address"),
+            ("auth.user.create", "broker_addr"),
+        ] {
+            let mut local = args.clone();
+            local["command"] = json!(command);
+            local["params"] = json!({(key):"private-operator-input"});
+            let failure = invoke(client, tool("tui_propose_change", local)).await.unwrap_err();
+            assert_eq!(failure.code, ErrorCode::InvalidArgument);
+        }
+        let mut pending = execution("e_auth", ExecutionStatus::Proposed, 1);
+        pending.proposal = Some(ProposalReceipt::proposed(vec!["password".into()]));
+        let (accepted, sent) = tokio::join!(
+            invoke(client, tool("tui_propose_change", args.clone())),
+            reply(&mut window, Reply::TuiProposeChange(pending))
+        );
+        assert_eq!(json!(sent)["arguments"], args);
+        let accepted = accepted.unwrap();
+        assert_eq!(accepted["user_fields"], json!(["password"]));
+        let mut done = execution("e_auth", ExecutionStatus::Succeeded, 2);
+        let published = rocketmq_tui_protocol::ProposalParams::from_fields(
+            rocketmq_tui_protocol::ProposalCommand::AuthUserCreate,
+            [("broker_name".into(), "a".into()), ("username".into(), "bob".into())],
+        )
+        .unwrap();
+        done.proposal = Some(ProposalReceipt::executed(
+            published,
+            true,
+            vec![ProposalTargetResult {
+                broker_name: "a".into(),
+                result: ProposalOutcome::Applied,
+            }],
+            None,
+            vec!["password".into()],
+        ));
+        let (receipt, request) = tokio::join!(
+            invoke(
+                client,
+                tool("tui_get_result", json!({"session_id":id,"request_key":"new-user"}))
+            ),
+            reply(&mut window, Reply::TuiGetResult(done))
+        );
+        assert!(matches!(request, Request::TuiGetResult(_)));
+        let receipt = receipt.unwrap();
+        assert_eq!(receipt["execution_id"], accepted["execution_id"]);
+        assert_eq!(receipt["executed_by"], "user");
+        assert_eq!(receipt["proposal_command"], "auth.user.create");
+        assert_eq!(receipt["params_changed"], true);
+        assert_eq!(receipt["user_fields"], json!(["password"]));
+        assert_eq!(receipt["final_params"], json!({"broker_name":"a","username":"bob"}));
+        assert!(!receipt.to_string().contains("private-operator-input"));
     })
     .await;
 }

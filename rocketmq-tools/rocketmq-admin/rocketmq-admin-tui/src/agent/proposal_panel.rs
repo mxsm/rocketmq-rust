@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Operator-only review. A draft has no defaults, and opening an editor invalidates
-//! the reviewed snapshot before any new input can be saved.
+//! Operator-only review. Opening an editor invalidates the reviewed snapshot
+//! before any new input can be saved.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use rocketmq_tui_protocol::TopicProposalParams;
 
+use crate::agent::draft::Draft;
 use crate::text_input::{self, TextEdit};
 use crate::ui::ViewCache;
 
@@ -27,7 +27,7 @@ pub(crate) enum ProposalAction {
     Next,
     Reject,
     Invalidate,
-    Preflight(TopicProposalParams),
+    Preflight(Box<Draft>),
     Commit,
 }
 
@@ -46,6 +46,7 @@ pub(crate) enum Scroll {
     Row(usize),
     Selected,
     Changes,
+    Confirmation,
 }
 
 pub(crate) enum Step {
@@ -64,16 +65,16 @@ pub(crate) struct ProposalPanel {
     pub(crate) alias: String,
     pub(crate) context: String,
     pub(crate) reason: String,
-    pub(crate) params: TopicProposalParams,
+    pub(crate) params: Draft,
     pub(crate) step: Step,
     pub(crate) scroll: Scroll,
     pub(crate) error: Option<String>,
-    selected: usize,
+    pub(crate) selected: usize,
     revision: u64,
 }
 
 impl ProposalPanel {
-    pub(crate) fn new(id: u64, alias: &str, context: &str, reason: &str, params: TopicProposalParams) -> Self {
+    pub(crate) fn new(id: u64, alias: &str, context: &str, reason: &str, params: Draft) -> Self {
         Self {
             id,
             alias: alias.to_owned(),
@@ -119,8 +120,32 @@ impl ProposalPanel {
         self.scroll = Scroll::Row(0);
     }
 
-    pub(crate) fn selected(&self) -> Field {
-        FIELDS[self.selected]
+    fn visible_in(&self, view: &ViewCache) -> Option<DrawnProposal> {
+        view.drawn_proposal
+            .filter(|d| d.id == self.id && d.revision == self.revision)
+    }
+
+    /// Only a visible field editor accepts paste. The confirmation word must
+    /// be typed, and multiline input can never turn into an Enter key.
+    pub(crate) fn paste(&mut self, pasted: &str, view: &ViewCache) {
+        if self.visible_in(view).is_none() {
+            return;
+        }
+        let (Step::Editing(input), Some(field)) = (&mut self.step, self.params.fields().get(self.selected)) else {
+            return;
+        };
+        let text = match field.name {
+            "entries" => text_input::single_line(pasted, "; "),
+            "body" => pasted.to_owned(),
+            _ if pasted.chars().any(char::is_control) => {
+                self.error = Some("Use a single line without control characters".into());
+                return;
+            }
+            _ => pasted.to_owned(),
+        };
+        if text_input::apply(&mut input.text, &mut input.cursor, TextEdit::InsertText(text)) {
+            self.error = None;
+        }
     }
 
     fn transition(&mut self, step: Step) {
@@ -139,6 +164,7 @@ impl ProposalPanel {
                 Step::Editing(_) => self.transition(Step::Draft),
                 Step::Ready { confirmation, .. } if confirmation.is_some() => {
                     *confirmation = None;
+                    self.scroll = Scroll::Changes;
                     self.revision = self.revision.wrapping_add(1);
                     self.error = None;
                 }
@@ -146,24 +172,30 @@ impl ProposalPanel {
             }
             return ProposalAction::None;
         }
-        let Some(drawn) = view
-            .drawn_proposal
-            .filter(|d| d.id == self.id && d.revision == self.revision)
-        else {
+        let Some(drawn) = self.visible_in(view) else {
             return ProposalAction::None;
         };
 
-        let selected = self.selected();
+        let fields = self.params.fields();
         match &mut self.step {
             Step::Editing(input) => {
+                let Some(field) = fields.get(self.selected) else {
+                    return ProposalAction::None;
+                };
+                let name = field.name;
                 if plain && key.code == KeyCode::Enter {
-                    if let Some(params) = selected.edited(&self.params, &input.text) {
-                        self.params = params;
-                        self.transition(Step::Draft);
-                    } else {
-                        self.error = Some(format!("Invalid {}", selected.name()));
+                    match self.params.edit(self.selected, &input.text) {
+                        Ok(()) => self.transition(Step::Draft),
+                        Err(reason) => self.error = Some(format!("Invalid {name} · {reason}")),
                     }
-                } else if input.edit(key) {
+                } else if plain
+                    && matches!(
+                        key.code,
+                        KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+                    )
+                {
+                    self.scroll_with(key.code, drawn);
+                } else if input.edit(key, name == "entries") {
                     self.error = None;
                 }
                 return ProposalAction::None;
@@ -173,15 +205,20 @@ impl ProposalPanel {
                 ..
             } => {
                 if plain && key.code == KeyCode::Enter {
-                    if !input.text.is_empty() && self.params.topic.as_ref() == Some(&input.text) {
+                    if !input.text.is_empty() && self.params.confirmation(&self.context) == input.text {
                         self.transition(Step::Submitted);
                         return ProposalAction::Commit;
                     }
-                    self.error = Some("Type the exact topic name".into());
-                } else if input.edit(key) {
-                    self.error = None;
-                } else if plain {
+                    self.error = Some("Type the exact confirmation name".into());
+                } else if plain
+                    && matches!(
+                        key.code,
+                        KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+                    )
+                {
                     self.scroll_with(key.code, drawn);
+                } else if input.edit(key, false) {
+                    self.error = None;
                 }
                 return ProposalAction::None;
             }
@@ -196,37 +233,36 @@ impl ProposalPanel {
         match key.code {
             KeyCode::F(9) => return ProposalAction::Reject,
             KeyCode::F(6) => return ProposalAction::Next,
-            KeyCode::Tab | KeyCode::BackTab if !checking => {
-                let delta = if key.code == KeyCode::Tab { 1 } else { FIELDS.len() - 1 };
-                self.selected = (self.selected + delta) % FIELDS.len();
+            KeyCode::Tab | KeyCode::BackTab if !checking && !fields.is_empty() => {
+                let delta = if key.code == KeyCode::Tab { 1 } else { fields.len() - 1 };
+                self.selected = (self.selected + delta) % fields.len();
                 self.scroll = Scroll::Selected;
             }
             KeyCode::Enter if !checking => {
+                let Some(field) = fields.get(self.selected) else {
+                    return ProposalAction::None;
+                };
                 let discard = matches!(self.step, Step::Ready { .. });
-                self.transition(Step::Editing(Entry::new(
-                    selected.value(&self.params).unwrap_or_default(),
-                )));
+                self.transition(Step::Editing(Entry::new(field.value.clone())));
                 self.scroll = Scroll::Selected;
                 if discard {
                     return ProposalAction::Invalidate;
                 }
             }
             KeyCode::F(5) if matches!(self.step, Step::Draft) => {
-                if self.params.validate().is_err() {
-                    self.error = Some("Check the topic parameters".into());
-                } else if let Some(field) = self.params.user_fields().first() {
-                    self.error = Some(format!("Complete {field} before preflight"));
-                } else {
-                    self.transition(Step::Checking);
-                    return ProposalAction::Preflight(self.params.clone());
+                if let Err(error) = self.params.validate() {
+                    self.error = Some(error);
+                    self.scroll = Scroll::Row(0);
+                    return ProposalAction::None;
                 }
+                self.transition(Step::Checking);
+                return ProposalAction::Preflight(Box::new(self.params.clone()));
             }
             KeyCode::F(7) => {
                 if let Step::Ready { confirmation, .. } = &mut self.step {
                     *confirmation = Some(Entry::new(String::new()));
                     self.revision = self.revision.wrapping_add(1);
-                    self.scroll = Scroll::Selected;
-                    self.selected = 0;
+                    self.scroll = Scroll::Confirmation;
                 }
             }
             _ => self.scroll_with(key.code, drawn),
@@ -262,15 +298,16 @@ impl Entry {
         }
     }
 
-    fn edit(&mut self, key: KeyEvent) -> bool {
+    fn edit(&mut self, key: KeyEvent, entries: bool) -> bool {
         let edit = match key.code {
             KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
                 self.cursor = self.text.chars().count();
                 TextEdit::ClearBefore
             }
-            KeyCode::Char(c)
-                if (key.modifiers - KeyModifiers::SHIFT).is_empty() && !c.is_control() && self.text.len() < 256 =>
-            {
+            KeyCode::Char('j') if entries && key.modifiers == KeyModifiers::CONTROL => {
+                TextEdit::InsertText("; ".to_owned())
+            }
+            KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() && !c.is_control() => {
                 TextEdit::Insert(c)
             }
             KeyCode::Left => TextEdit::Left,
@@ -282,84 +319,5 @@ impl Entry {
             _ => return false,
         };
         text_input::apply(&mut self.text, &mut self.cursor, edit)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Field {
-    Topic,
-    TargetType,
-    Target,
-    Read,
-    Write,
-    Permission,
-    Order,
-    MessageType,
-}
-
-pub(crate) const FIELDS: [Field; 8] = [
-    Field::Topic,
-    Field::TargetType,
-    Field::Target,
-    Field::Read,
-    Field::Write,
-    Field::Permission,
-    Field::Order,
-    Field::MessageType,
-];
-
-impl Field {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Topic => "topic",
-            Self::TargetType => "target_type",
-            Self::Target => "target",
-            Self::Read => "read_queue_nums",
-            Self::Write => "write_queue_nums",
-            Self::Permission => "perm",
-            Self::Order => "order",
-            Self::MessageType => "message_type",
-        }
-    }
-
-    pub(crate) fn hint(self) -> &'static str {
-        match self {
-            Self::Topic => "Topic name",
-            Self::TargetType => "broker / cluster",
-            Self::Target => "Broker or cluster name",
-            Self::Read | Self::Write => "1–128",
-            Self::Permission => "2–7",
-            Self::Order => "true / false",
-            Self::MessageType => "normal fifo delay transaction unspecified",
-        }
-    }
-
-    pub(crate) fn value(self, p: &TopicProposalParams) -> Option<String> {
-        match self {
-            Self::Topic => p.topic.clone(),
-            Self::TargetType => p.target_type.as_ref().map(|t| t.as_str().to_owned()),
-            Self::Target => p.target.clone(),
-            Self::Read => p.read_queue_nums.map(|n| n.to_string()),
-            Self::Write => p.write_queue_nums.map(|n| n.to_string()),
-            Self::Permission => p.perm.map(|n| n.to_string()),
-            Self::Order => p.order.map(|v| v.to_string()),
-            Self::MessageType => p.message_type.as_ref().map(|t| t.as_str().to_owned()),
-        }
-    }
-
-    fn edited(self, params: &TopicProposalParams, text: &str) -> Option<TopicProposalParams> {
-        let mut next = params.clone();
-        let value = (!text.is_empty()).then_some(text);
-        match self {
-            Self::Topic => next.topic = value.map(str::to_owned),
-            Self::TargetType => next.target_type = value.map(str::parse).transpose().ok()?,
-            Self::Target => next.target = value.map(str::to_owned),
-            Self::Read => next.read_queue_nums = value.map(str::parse).transpose().ok()?,
-            Self::Write => next.write_queue_nums = value.map(str::parse).transpose().ok()?,
-            Self::Permission => next.perm = value.map(str::parse).transpose().ok()?,
-            Self::Order => next.order = value.map(str::parse).transpose().ok()?,
-            Self::MessageType => next.message_type = value.map(str::parse).transpose().ok()?,
-        }
-        next.validate().is_ok().then_some(next)
     }
 }

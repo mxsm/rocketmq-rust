@@ -351,6 +351,67 @@ A `partial` result means some writes succeeded. A `conflict` means the reviewed
 state changed. If the result is `unknown` or the connection was lost during a write,
 check the current state first. Never replay a change automatically.
 
+## Try additional change proposals
+
+The standard proposal grant covers only `topic.update`. To try drafts for additional
+operator commands, run the TUI with the `agent-control` feature in an isolated
+environment. Enable the trial for that window at startup and grant proposal permission
+during pairing as described above.
+
+```sh
+./target/debug/rocketmq-admin-tui --context east-test --agent-session demo --agent-proposal-trial
+```
+
+Check the paired window's `tui_list_commands` result first. Request the exact command's
+`params_schema` before drafting. For example, if the window offers `auth.user.create`,
+submit the following arguments to `tui_propose_change`.
+
+```json
+{
+  "session_id": "<session_id>",
+  "request_key": "user-review-1",
+  "command": "auth.user.create",
+  "params": {
+    "broker_name": "broker-a",
+    "username": "billing-reader",
+    "user_type": "NORMAL"
+  },
+  "reason": "Review a test account for the billing reader"
+}
+```
+
+The receipt lists `password` in `user_fields`. The operator must supply it in the
+window before execution. The adapter rejects a password in `params`. Keep paths,
+message bodies and identifiers, connection addresses and configuration values in
+the window too. Never include them in the reason or request key. Use logical broker
+names, including for `from_broker` and `to_broker`. A replica address for a flush
+offset reset must be entered locally.
+
+Use **F12** to review all targets, defaults and local inputs. Check every batch item
+and any warning about missing comparisons or overwriting existing settings. Only
+the operator can complete the preflight and type the displayed target name or
+environment alias to confirm. Use `tui_get_result` with the original ID to see the
+outcome. For these commands `proposal_command` identifies the public `final_params`.
+Local inputs appear only as field names in `user_fields`. A broker can report
+`partial` when some of its items applied and others failed or conflicted.
+
+A receipt can list up to 64 brokers. Topic deletion can add a `nameserver` row.
+Exports that write a file can add a `local` row. Check these rows separately.
+
+Use semicolons to separate `order_conf`, `broker_controller_ids` and `config_types`
+entries. Use commas for other public lists. Omit spaces around separators.
+The trial accepts up to 64 distinct list items, 4,096 bytes per string parameter
+and 8,192 bytes across public field names and values. The following upper bounds
+also apply to operator edits of public parameters.
+
+| Fields | Maximum |
+| --- | ---: |
+| `amount`, `count` | 64 messages |
+| `size`, `message_size` | 4,096 bytes |
+| `max_events`, `message_number` | 128 |
+| `queue_num`, `retry_queue_nums`, `pop_share_queue_num` | 128 |
+| `timeout_millis` | 60,000 ms |
+
 ## Switch the visible result
 
 Call `tui_set_view` on the connection that produced the result. Use the execution ID

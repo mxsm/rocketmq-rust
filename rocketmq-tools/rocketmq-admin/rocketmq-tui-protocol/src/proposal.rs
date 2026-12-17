@@ -21,30 +21,52 @@ use std::str::FromStr;
 use schemars::{schema_for, JsonSchema, Schema};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::request::{object, present, string_tag};
+use crate::request::{present, string_tag};
 use crate::{display_name, ErrorCode, RequestKey, SessionId};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub enum ProposalCommand {
-    #[serde(rename = "topic.update")]
-    TopicUpdate,
-}
+mod command;
+mod field;
+mod params;
+mod schema;
+
+pub use command::ProposalCommand;
+pub use params::ProposalParams;
+pub(crate) use params::WireFields;
 
 /// Submitting the same request key again must compare the entire draft,
 /// including the agent's explanation. No field requests immediate execution.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 pub struct ProposeChange {
     pub session_id: SessionId,
     pub request_key: RequestKey,
-    #[serde(deserialize_with = "string_tag")]
     pub command: ProposalCommand,
-    #[serde(deserialize_with = "object")]
-    pub params: TopicProposalParams,
+    pub params: ProposalParams,
     /// Plain text supplied by the agent. Never include secrets in a reason.
-    #[serde(deserialize_with = "reason")]
-    #[schemars(extend("minLength" = 1, "maxLength" = 512, "pattern" = r"\S"))]
     pub reason: String,
+}
+
+impl<'de> Deserialize<'de> for ProposeChange {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Draft {
+            session_id: SessionId,
+            request_key: RequestKey,
+            #[serde(deserialize_with = "string_tag")]
+            command: ProposalCommand,
+            params: WireFields,
+            #[serde(deserialize_with = "reason")]
+            reason: String,
+        }
+        let draft: Draft = crate::request::object(d)?;
+        Ok(Self {
+            session_id: draft.session_id,
+            request_key: draft.request_key,
+            command: draft.command,
+            params: draft.params.bind(draft.command).map_err(serde::de::Error::custom)?,
+            reason: draft.reason,
+        })
+    }
 }
 
 impl fmt::Debug for ProposeChange {

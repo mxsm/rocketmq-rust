@@ -342,6 +342,8 @@ pub(crate) fn test_client_runtime() -> Arc<ClientRuntime> {
     .expect("admin TUI test client runtime should be valid")
 }
 
+#[cfg(feature = "agent-control")]
+pub(crate) mod domain;
 mod operations;
 #[cfg(feature = "agent-control")]
 pub(crate) mod proposal;

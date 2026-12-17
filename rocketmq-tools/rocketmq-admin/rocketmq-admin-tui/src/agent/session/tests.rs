@@ -27,7 +27,7 @@ fn window() -> (Session, SessionId) {
         protocol_version: PROTOCOL_VERSION,
         pairable: true,
     };
-    (Session::new(&info, "east"), info.session_id)
+    (Session::new(&info, "east", false), info.session_id)
 }
 
 fn pair(session: &Session, id: &SessionId, now: Instant) -> Peer {

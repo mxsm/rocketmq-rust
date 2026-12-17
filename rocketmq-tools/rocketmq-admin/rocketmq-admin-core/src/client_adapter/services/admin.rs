@@ -93,8 +93,9 @@ impl AdminBuilder {
             )
         })?;
         let timeout = self.timeout_millis.map(Duration::from_millis);
-        let request_signing_hook = self.rpc_hook.clone();
-        let mut admin = match (self.rpc_hook, timeout) {
+        let hook = super::operator::guard_hook(self.rpc_hook);
+        let request_signing_hook = hook.clone();
+        let mut admin = match (hook, timeout) {
             (Some(hook), Some(timeout)) => DefaultMQAdminExt::with_rpc_hook_and_timeout(client_runtime, hook, timeout),
             (Some(hook), None) => DefaultMQAdminExt::with_rpc_hook(client_runtime, hook),
             (None, Some(timeout)) => DefaultMQAdminExt::with_timeout(client_runtime, timeout),
@@ -108,7 +109,9 @@ impl AdminBuilder {
         let instance_name = format!("tools-{}", current_millis());
         let client_config = admin.client_config_mut();
         client_config.set_instance_name(instance_name.into());
-        if let Some(enabled) = self.vip_channel_enabled {
+        if super::operator::active() {
+            client_config.set_vip_channel_enabled(false);
+        } else if let Some(enabled) = self.vip_channel_enabled {
             client_config.set_vip_channel_enabled(enabled);
         }
         crate::admin_transport::configure_service_client(client_config)?;

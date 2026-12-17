@@ -34,7 +34,7 @@ async fn a_hundred_real_disconnects_return_the_transport_to_its_idle_task_count(
     };
     let before = counts();
     let alias = format!("cycle-{}", std::process::id());
-    with_session(Some(&alias), Some("local"), parent, |window| async {
+    with_session(Some(&alias), Some("local"), false, parent, |window| async {
         let Window { session, mut inbox } = window.unwrap();
         let mut panel = Panel::new(session, "local");
         let id = discover()?
@@ -102,36 +102,42 @@ async fn a_verified_handshake_cannot_execute_and_ui_failure_drains_all_peers() {
     let alias = format!("test-transport-{}", std::process::id());
     let mut connections = Vec::new();
     let mut instance = None;
-    let result = with_session(Some(&alias), Some("east"), runtime.service_context(), |_| async {
-        let info = discover()?.into_iter().find(|s| s.alias == alias).unwrap();
-        assert!(info.pairable);
-        let target = Target::select(&info.session_id)?;
-        instance = Some(info.session_id.clone());
-        let idle = target.connect().await?;
-        let mut active = target.connect().await?;
-        active
-            .send(&Call {
-                call_id: 82,
-                request: Request::TuiExecute(Execute::ClusterList {
-                    session_id: info.session_id,
-                    request_key: "test".to_owned().try_into().unwrap(),
-                    params: ClusterListParams::default(),
-                    wait_ms: Default::default(),
-                }),
-            })
-            .await?;
-        let response = active.receive().await?;
-        assert_eq!(response.call_id, 82);
-        assert_eq!(
-            response.reply,
-            Reply::Error(Failure {
-                code: ErrorCode::NotPaired,
-                retry_after_ms: None
-            })
-        );
-        connections.extend([idle, active]);
-        Err(io::Error::other("terminal failed"))
-    })
+    let result = with_session(
+        Some(&alias),
+        Some("east"),
+        false,
+        runtime.service_context(),
+        |_| async {
+            let info = discover()?.into_iter().find(|s| s.alias == alias).unwrap();
+            assert!(info.pairable);
+            let target = Target::select(&info.session_id)?;
+            instance = Some(info.session_id.clone());
+            let idle = target.connect().await?;
+            let mut active = target.connect().await?;
+            active
+                .send(&Call {
+                    call_id: 82,
+                    request: Request::TuiExecute(Execute::ClusterList {
+                        session_id: info.session_id,
+                        request_key: "test".to_owned().try_into().unwrap(),
+                        params: ClusterListParams::default(),
+                        wait_ms: Default::default(),
+                    }),
+                })
+                .await?;
+            let response = active.receive().await?;
+            assert_eq!(response.call_id, 82);
+            assert_eq!(
+                response.reply,
+                Reply::Error(Failure {
+                    code: ErrorCode::NotPaired,
+                    retry_after_ms: None
+                })
+            );
+            connections.extend([idle, active]);
+            Err(io::Error::other("terminal failed"))
+        },
+    )
     .await;
     assert_eq!(result.unwrap_err().to_string(), "terminal failed");
     let id = instance.unwrap();
@@ -151,7 +157,7 @@ async fn no_session_runs_the_ui_without_a_transport_component() {
     let runtime = test_client_runtime();
     let parent = runtime.service_context();
     let children = parent.task_group().component_count();
-    with_session(None, None, parent, |_| async {
+    with_session(None, None, false, parent, |_| async {
         assert_eq!(parent.task_group().component_count(), children);
         Ok::<_, io::Error>(())
     })
@@ -167,7 +173,7 @@ fn paired() -> (Peer, SessionId) {
         protocol_version: PROTOCOL_VERSION,
         pairable: true,
     };
-    let session = Session::new(&info, "east");
+    let session = Session::new(&info, "east", false);
     let peer = session.peer();
     peer.connect(&info.session_id, Instant::now()).unwrap();
     let mut panel = Panel::new(session, "local");

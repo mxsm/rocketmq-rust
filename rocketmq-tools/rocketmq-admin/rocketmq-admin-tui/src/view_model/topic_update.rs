@@ -22,7 +22,7 @@ impl CommandResultViewModel {
     }
 
     pub(crate) fn change_report(
-        label: &'static str,
+        label: &str,
         report: TopicUpdateReport,
         local_failure: Option<&'static str>,
         refresh: Vec<String>,

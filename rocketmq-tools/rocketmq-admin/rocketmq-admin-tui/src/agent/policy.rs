@@ -138,10 +138,16 @@ const CLASSIFICATIONS: &[(&str, CommandClass)] = &[
 ];
 
 #[cfg(feature = "agent-control")]
-pub(crate) fn can_propose(command: &CommandSpec) -> bool {
-    command.id == "topic.update"
-        && command.risk_level == RiskLevel::Mutating
-        && classify(command.id, CLASSIFICATIONS) == Some(UserOnly)
+pub(crate) fn can_propose(command: &CommandSpec, trial: bool) -> bool {
+    // No broadened access on pairing alone, even to Safe local-file commands.
+    let enabled = if command.id == "topic.update" {
+        command.risk_level == RiskLevel::Mutating
+    } else {
+        trial
+            && command.risk_level != RiskLevel::Dangerous
+            && command.id.parse::<rocketmq_tui_protocol::ProposalCommand>().is_ok()
+    };
+    enabled && classify(command.id, CLASSIFICATIONS) == Some(UserOnly)
 }
 
 fn classify(id: &str, rules: &[(&str, CommandClass)]) -> Option<CommandClass> {

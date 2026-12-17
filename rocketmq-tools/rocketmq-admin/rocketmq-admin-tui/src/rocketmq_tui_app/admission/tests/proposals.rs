@@ -28,7 +28,9 @@ fn draft(id: &SessionId, key: &str) -> ProposeChange {
             target_type: Some(ProposalTarget::Cluster),
             read_queue_nums: Some(12),
             ..Default::default()
-        },
+        }
+        .try_into()
+        .unwrap(),
         reason: "Review read queues".into(),
     }
 }
@@ -54,18 +56,22 @@ fn proposals_require_a_separately_drawn_grant_and_cannot_start_work_over_ipc() {
             app.state.set_focus(FocusArea::Args);
             let original = app.state.form.clone();
             let mut change = draft(&id, "a");
-            change.params.topic = Some("TBW102".into());
+            let mut fields = change.params.topic_params().unwrap();
+            fields.topic = Some("TBW102".into());
+            change.params = fields.clone().try_into().unwrap();
             assert_eq!(
                 app.admit(grant.clone(), Request::TuiProposeChange(change.clone())),
                 Err(failure(ErrorCode::NotAllowed))
             );
-            change.params.topic = Some("Orders".into());
-            change.params.target = Some("West".into());
+            fields.topic = Some("Orders".into());
+            fields.target = Some("West".into());
+            change.params = fields.clone().try_into().unwrap();
             assert_eq!(
                 app.admit(grant.clone(), Request::TuiProposeChange(change.clone())),
                 Err(failure(ErrorCode::OutOfScope))
             );
-            change.params.target = None;
+            fields.target = None;
+            change.params = fields.try_into().unwrap();
             let request = Request::TuiProposeChange(change.clone());
             let first = outcome(app.admit(grant.clone(), request.clone()).unwrap());
             assert_eq!(first.status, ExecutionStatus::Proposed);
@@ -155,7 +161,7 @@ fn query_churn_never_evicts_a_pending_proposal_and_its_key_remains_reserved() {
     let mut ledger = Ledger::default();
     let now = Instant::now();
     let change = draft(&id, "keep");
-    let receipt = ledger.propose(change.clone(), 1, now).unwrap();
+    let receipt = ledger.propose(change.clone(), Vec::new(), 1, now).unwrap();
     for n in 2..(MAX_RESULTS as u64 + 5) {
         let Request::TuiExecute(request) = query(&id, &format!("query-{n}"), Some("East")) else {
             unreachable!()
@@ -163,10 +169,10 @@ fn query_churn_never_evicts_a_pending_proposal_and_its_key_remains_reserved() {
         ledger.start(request, n, now).unwrap();
         ledger.finish(n, Outcome::TimedOut, now).unwrap();
     }
-    assert_eq!(ledger.propose(change.clone(), 32, now).unwrap(), receipt);
+    assert_eq!(ledger.propose(change.clone(), Vec::new(), 32, now).unwrap(), receipt);
     ledger.reject(1, now);
     assert_eq!(
-        ledger.propose(change, 33, now + RESULT_TTL),
+        ledger.propose(change, Vec::new(), 33, now + RESULT_TTL),
         Err(ErrorCode::ResultExpired)
     );
 }
@@ -179,18 +185,18 @@ fn a_confirmed_change_is_not_cancellable_and_returns_only_approved_values_and_ou
     let mut ledger = Ledger::default();
     let now = Instant::now();
     let abandoned = draft(&id, "stopped");
-    let early = ledger.propose(abandoned.clone(), 6, now).unwrap();
-    assert!(ledger.confirm_change(6, abandoned.params, now));
+    let early = ledger.propose(abandoned.clone(), Vec::new(), 6, now).unwrap();
+    assert!(ledger.confirm_change(6, approved(abandoned.params), now));
     ledger.stopped_before_send(6, now);
     ledger.finish_change(6, None, now);
     assert_eq!(
         ledger.by_id(&early.execution_id, now).unwrap().status,
         ExecutionStatus::Rejected
     );
-    let first = ledger.propose(request.clone(), 7, now).unwrap();
-    let mut edited = request.params.clone();
+    let first = ledger.propose(request.clone(), Vec::new(), 7, now).unwrap();
+    let mut edited = request.params.topic_params().unwrap();
     edited.read_queue_nums = Some(9);
-    assert!(ledger.confirm_change(7, edited, now));
+    assert!(ledger.confirm_change(7, approved(edited.try_into().unwrap()), now));
     assert_eq!(ledger.withdraw(&first.execution_id, now), Err(ErrorCode::NotAllowed));
     ledger.expire_proposals(now + PROPOSAL_TIMEOUT);
     let report = TopicUpdateReport {
@@ -206,7 +212,7 @@ fn a_confirmed_change_is_not_cancellable_and_returns_only_approved_values_and_ou
     };
     ledger.finish_change(7, Some(&report), now);
     ledger.reject(7, now);
-    let result = ledger.propose(request, 8, now).unwrap();
+    let result = ledger.propose(request, Vec::new(), 8, now).unwrap();
     assert_eq!(result.status, ExecutionStatus::Unknown);
     assert_eq!(result.execution_id, first.execution_id);
     let json = serde_json::to_value(&result).unwrap();
@@ -216,4 +222,56 @@ fn a_confirmed_change_is_not_cancellable_and_returns_only_approved_values_and_ou
     assert_eq!(json["targets"][0]["result"], "unknown");
     assert!(!json.to_string().contains("private transport detail"));
     assert!(!json.to_string().contains("Review read queues"));
+}
+
+fn approved(params: rocketmq_tui_protocol::ProposalParams) -> crate::agent::draft::Approval {
+    crate::agent::draft::Approval {
+        params,
+        user_fields: Vec::new(),
+        changed: false,
+    }
+}
+
+#[test]
+fn user_creation_needs_trial_and_proposal_permission_and_a_local_password() {
+    run_local_test(async {
+        for (trial, permission) in [
+            (false, Permission::ProposeChange),
+            (true, Permission::QueryOnly),
+            (true, Permission::ProposeChange),
+        ] {
+            let (facade, listener) = local().await;
+            paired_with_trial(facade, permission, trial, async |mut app, mut client, id| {
+                let grant = grant(&mut app, &mut client, &id).await;
+                let mut draft = draft(&id, "trial");
+                draft.command = "auth.user.create".parse().unwrap();
+                draft.params = rocketmq_tui_protocol::ProposalParams::from_fields(
+                    draft.command,
+                    [
+                        ("username".into(), "worker".into()),
+                        ("cluster_name".into(), "East".into()),
+                    ],
+                )
+                .unwrap();
+                let response = app.admit(grant, Request::TuiProposeChange(draft));
+                if trial && permission == Permission::ProposeChange {
+                    let receipt = outcome(response.unwrap());
+                    assert_eq!(receipt.status, ExecutionStatus::Proposed);
+                    assert_eq!(
+                        serde_json::to_value(&receipt).unwrap()["user_fields"],
+                        serde_json::json!(["password"])
+                    );
+                    app.open_proposal(None);
+                    assert!(paint(&mut app, 120, 30).contains("auth.user.create"));
+                    app.handle_key_event(KeyCode::F(5).into());
+                    assert!(paint(&mut app, 120, 30).contains("Complete password"));
+                } else {
+                    assert_eq!(response, Err(failure(ErrorCode::NotAllowed)));
+                }
+                assert!(app.agent.change.is_none());
+            })
+            .await;
+            drop(listener);
+        }
+    });
 }

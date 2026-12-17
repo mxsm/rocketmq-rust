@@ -43,11 +43,12 @@ fn drafts_are_distinct_from_executions_and_missing_fields_stay_missing() {
         panic!("expected a proposal")
     };
     assert_eq!(change.command, ProposalCommand::TopicUpdate);
-    assert_eq!(change.params.target_type, Some(ProposalTarget::Broker));
-    assert_eq!(change.params.write_queue_nums, Some(12));
-    assert_eq!(change.params.read_queue_nums, None);
-    assert_eq!(change.params.order, None);
-    assert!(change.params.user_fields().is_empty());
+    let topic = change.params.topic_params().unwrap();
+    assert_eq!(topic.target_type, Some(ProposalTarget::Broker));
+    assert_eq!(topic.write_queue_nums, Some(12));
+    assert_eq!(topic.read_queue_nums, None);
+    assert_eq!(topic.order, None);
+    assert!(topic.user_fields().is_empty());
     let mut partial = TopicProposalParams::default();
     assert_eq!(partial.user_fields(), ["topic", "target_type", "target"]);
     partial.perm = Some(0);
@@ -160,13 +161,17 @@ fn proposal_receipts_are_flat_typed_and_exclude_local_data() {
     receipt.status = ExecutionStatus::Unknown;
     receipt.seq = 3;
     receipt.proposal = Some(ProposalReceipt::executed(
-        serde_json::from_value(params()).unwrap(),
+        rocketmq_tui_protocol::ProposalParams::try_from(
+            serde_json::from_value::<TopicProposalParams>(params()).unwrap(),
+        )
+        .unwrap(),
         true,
         vec![ProposalTargetResult {
             broker_name: "broker-a".into(),
             result: ProposalOutcome::Applied,
         }],
         Some(ProposalOutcome::Unknown),
+        vec![],
     ));
     let result = Reply::TuiGetResult(receipt);
     assert_eq!(decode::<Reply>(&encode(&result).unwrap()).unwrap(), result);

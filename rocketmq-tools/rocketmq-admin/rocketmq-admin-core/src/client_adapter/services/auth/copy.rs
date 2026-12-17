@@ -163,6 +163,9 @@ pub(super) async fn copy_users(admin: &impl CopyAdmin, request: &CopyUsersReques
             {
                 Some(user) if user.username.as_ref() == Some(name) => users.push(user),
                 Some(_) => return Err(invalid_identity()),
+                // An approved proposal binds every item in the displayed
+                // list. A missing source invalidates the entire write plan.
+                None if super::super::operator::active() => return Err(invalid_identity()),
                 None => skipped_usernames.push(name.clone()),
             }
         }

@@ -46,13 +46,14 @@ pub(super) struct Permit {
     release: oneshot::Sender<()>,
 }
 
-pub(super) fn change_label(command_id: &str) -> &'static str {
+pub(super) fn change_label(command_id: &str) -> &str {
     match command_id {
         "consumer.update_subscription_group" => "Subscription group",
         "consumer.set_consume_mode" => "Consume mode",
         "broker.config.update_apply" => "Broker config",
         "offset.reset_by_time" => "Offset reset",
-        _ => "Topic update",
+        "topic.update" => "Topic update",
+        _ => command_id,
     }
 }
 

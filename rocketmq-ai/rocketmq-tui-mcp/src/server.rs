@@ -24,7 +24,9 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use rocketmq_runtime::ChildServiceContext;
-use rocketmq_tui_protocol::{CommandId, ErrorCode, ExecutionStatus, Failure, Reply, Request, Tool as SessionTool};
+use rocketmq_tui_protocol::{
+    CommandId, ErrorCode, ExecutionStatus, Failure, ProposalCommand, Reply, Request, Tool as SessionTool,
+};
 use serde_json::{json, Value};
 
 use crate::failure;
@@ -69,7 +71,7 @@ fn describe(tool: SessionTool) -> Tool {
         TuiExecute => ("tui_execute", "Submit a read-only query once per request_key. The user approves monitoring and chooses among message matches in the TUI. Offset previews never apply changes. Use tui_get_result to follow progress or recover an uncertain receipt.", true),
         TuiGetResult => ("tui_get_result", "Read a query or proposal by execution_id or request_key. Supply after_seq to wait for a change. For unknown writes, check actual state before another change.", true),
         TuiCancel => ("tui_cancel", "Stop this connection's query or withdraw a pending draft. Cannot stop the operator's execution. Cancelling an MCP wait does neither.", false),
-        TuiProposeChange => ("tui_propose_change", "Submit one topic.update draft for local review. Requires propose_change permission. Only the operator can execute it. Follow with tui_get_result and never resubmit an uncertain write.", false),
+        TuiProposeChange => ("tui_propose_change", "Submit one draft for local review. Requires propose_change permission. Use tui_list_commands to check availability and public fields. Only the operator can complete and execute a draft. Follow with tui_get_result and never resubmit an uncertain write.", false),
         TuiSetView => ("tui_set_view", "Switch this connection's visible result to a chart or table. Returns the actual view, which may be a table on a narrow screen.", false),
     };
     let mut descriptor = Tool::new(name, description, tool.input_schema().ensure_object().clone())
@@ -125,7 +127,7 @@ impl ServerHandler for Adapter {
         // Keep unsupported command IDs distinct from malformed arguments.
         let unsupported_command = arguments.get("command").and_then(Value::as_str).is_some_and(|tag| {
             let unsupported = match params.name.as_ref() {
-                "tui_propose_change" => tag != "topic.update",
+                "tui_propose_change" => tag.parse::<ProposalCommand>().is_err(),
                 "tui_execute" => !matches!(
                     tag,
                     "cluster.list"

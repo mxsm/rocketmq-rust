@@ -36,6 +36,7 @@ struct Window {
     id: SessionId,
     alias: String,
     context: String,
+    proposal_trial: bool,
     slot: Mutex<Slot>,
     available: watch::Sender<bool>,
 }
@@ -78,11 +79,12 @@ impl Slot {
 }
 
 impl Session {
-    pub(super) fn new(info: &SessionInfo, context: &str) -> Self {
+    pub(super) fn new(info: &SessionInfo, context: &str, proposal_trial: bool) -> Self {
         Self(Arc::new(Window {
             id: info.session_id.clone(),
             alias: info.alias.clone(),
             context: context.to_owned(),
+            proposal_trial,
             slot: Mutex::new(Slot::Listening),
             available: watch::Sender::new(true),
         }))
@@ -174,6 +176,10 @@ impl Grant {
             Slot::Disabled => Err(ErrorCode::ContextChanged),
             Slot::Listening | Slot::Pairing { .. } | Slot::Paired { .. } => Err(ErrorCode::NotPaired),
         }
+    }
+
+    pub(crate) fn proposal_trial(&self) -> bool {
+        self.session.0.proposal_trial
     }
 
     pub(crate) fn can_propose(&self, now: Instant) -> bool {

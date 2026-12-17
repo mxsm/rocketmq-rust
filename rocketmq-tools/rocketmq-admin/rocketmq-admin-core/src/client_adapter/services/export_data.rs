@@ -1344,7 +1344,11 @@ fn resolve_export_pop_record_targets_from_cluster_info(
             continue;
         };
 
-        for broker_addr in broker_data.broker_addrs().values() {
+        for (&id, broker_addr) in broker_data.broker_addrs() {
+            // Operator batches approve only the displayed pinned masters.
+            if super::operator::active() && id != mix_all::MASTER_ID {
+                continue;
+            }
             targets.push(ExportPopRecordBrokerTarget {
                 broker_name: broker_name.to_string(),
                 broker_addr: broker_addr.to_string(),

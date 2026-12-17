@@ -99,6 +99,19 @@ impl DoctorRequest {
         self.masters.keys().map(String::as_str)
     }
 
+    /// Resolve one logical name without consulting discovery or falling back to a replica.
+    pub fn master_address(&self, name: &str) -> Option<&str> {
+        self.masters.get(name).map(String::as_str)
+    }
+
+    /// Return a pinned name only for an exact canonical master endpoint.
+    pub fn master_name(&self, address: &str) -> Option<&str> {
+        let endpoint = canonical_remoting_endpoint(address)?;
+        self.masters
+            .iter()
+            .find_map(|(name, pin)| (pin == &endpoint).then_some(name.as_str()))
+    }
+
     pub(crate) fn pins(&self) -> &BTreeMap<String, String> {
         &self.masters
     }

@@ -132,7 +132,7 @@ fn build_consume_admin(
     consumer_group: Option<&CheetahString>,
     namesrv_addr: Option<&str>,
 ) -> CanonicalResult<DefaultMQAdminExt> {
-    let rpc_hook = credentials.as_ref().map(rpc_hook_from_credentials);
+    let rpc_hook = super::operator::guard_hook(credentials.as_ref().map(rpc_hook_from_credentials));
     let mut admin = match (rpc_hook, consumer_group) {
         (Some(hook), Some(group)) => {
             DefaultMQAdminExt::with_admin_ext_group_and_rpc_hook(client_runtime, group.clone(), hook)
@@ -147,6 +147,9 @@ fn build_consume_admin(
     admin
         .client_config_mut()
         .set_instance_name(current_millis().to_string().into());
+    if super::operator::active() {
+        admin.client_config_mut().set_vip_channel_enabled(false);
+    }
     crate::admin_transport::configure_service_client(admin.client_config_mut())?;
     Ok(admin)
 }

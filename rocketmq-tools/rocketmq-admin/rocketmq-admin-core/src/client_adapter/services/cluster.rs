@@ -422,16 +422,13 @@ impl ClusterService {
         let instance_name = format!("PID_ClusterRTCommand_{}", current_millis());
         let mut client_config = ClientConfig::default();
         client_config.set_instance_name(instance_name.into());
-        let mut builder = DefaultMQProducer::builder(client_runtime)
-            .producer_group(current_millis().to_string())
-            .client_config(super::producer::diagnostic_client_config(
-                client_config,
-                request.producer_namesrv_addr(),
-            )?);
-        if let Some(credentials) = credentials {
-            builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
-        }
-        let mut producer = builder.build();
+        let mut producer = super::producer::build_producer(
+            client_runtime,
+            credentials,
+            current_millis().to_string(),
+            Some(client_config),
+            request.producer_namesrv_addr(),
+        )?;
 
         let result = Self::send_message_rt_with_producer(&mut producer, &request, &broker_names).await;
         producer.shutdown().await;

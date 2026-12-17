@@ -20,15 +20,16 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::optional_object;
-use crate::proposal::{optional_tag, valid_target};
+use crate::proposal::{optional_tag, valid_target, WireFields};
 use crate::request::{object, present, string_tag};
-use crate::{ErrorCode, TopicProposalParams};
+use crate::{ErrorCode, ProposalCommand, ProposalParams};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposalOutcome {
     Applied,
+    /// Some items on this master applied, others failed or conflicted.
+    Partial,
     Unchanged,
     Conflict,
     Failed,
@@ -75,30 +76,26 @@ enum ExecutedBy {
     User,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct ProposalReceipt {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    #[schemars(with = "Vec<String>")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_fields")]
+    #[schemars(with = "Option<Vec<String>>", extend("maxItems" = 24, "uniqueItems" = true))]
     user_fields: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_tag")]
-    #[schemars(with = "ExecutedBy")]
+    // Topic receipts retain the original IPC v3 encoding. All other final
+    // projections name their command so a decoder can enforce the same policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposal_command: Option<ProposalCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     executed_by: Option<ExecutedBy>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    #[schemars(with = "bool")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     params_changed: Option<bool>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "optional_object"
-    )]
-    #[schemars(with = "TopicProposalParams")]
-    final_params: Option<TopicProposalParams>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "targets")]
-    #[schemars(with = "Vec<ProposalTargetResult>", extend("maxItems" = 64))]
-    targets: Option<Vec<ProposalTargetResult>>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_tag")]
-    #[schemars(with = "ProposalOutcome")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    final_params: Option<ProposalParams>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<ProposalTargetResult>>", extend("maxItems" = 65))]
+    targets: Option<Targets>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     nameserver_order: Option<ProposalOutcome>,
 }
 
@@ -112,59 +109,178 @@ impl ProposalReceipt {
     }
 
     /// Only the window may report an execution. Preserve per-broker outcomes
-    /// even if the separate NameServer order update failed.
+    /// even if the separate NameServer order update failed. Local inputs are
+    /// represented only by their field names.
     pub fn executed(
-        final_params: TopicProposalParams,
+        final_params: ProposalParams,
         params_changed: bool,
         targets: Vec<ProposalTargetResult>,
         nameserver_order: Option<ProposalOutcome>,
+        user_fields: Vec<String>,
     ) -> Box<Self> {
+        let command = final_params.command();
         Box::new(Self {
-            user_fields: None,
+            user_fields: (!user_fields.is_empty()).then_some(user_fields),
+            proposal_command: (command != ProposalCommand::TopicUpdate).then_some(command),
             executed_by: Some(ExecutedBy::User),
             params_changed: Some(params_changed),
             final_params: Some(final_params),
-            targets: Some(targets),
+            targets: Some(Targets { command, rows: targets }),
             nameserver_order,
         })
     }
 }
 
+fn valid_fields(command: ProposalCommand, fields: &[String]) -> bool {
+    fields.len() <= 24
+        && fields
+            .iter()
+            .enumerate()
+            .all(|(i, field)| command.accepts_field_name(field) && !fields[..i].contains(field))
+}
+
+fn known_fields(fields: &[String]) -> bool {
+    ProposalCommand::ALL
+        .iter()
+        .any(|&command| valid_fields(command, fields))
+}
+
+fn write_fields<S: serde::Serializer>(fields: &Option<Vec<String>>, s: S) -> Result<S::Ok, S::Error> {
+    if fields.as_deref().is_some_and(|fields| !known_fields(fields)) {
+        return Err(serde::ser::Error::custom(ErrorCode::InvalidArgument));
+    }
+    fields.serialize(s)
+}
+
+// A command can address up to 64 brokers plus a separate NameServer
+// deletion or a local export. Keep the original topic patch limit of 64.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Targets {
+    command: ProposalCommand,
+    rows: Vec<ProposalTargetResult>,
+}
+
+impl Targets {
+    fn valid(&self) -> bool {
+        use ProposalCommand::*;
+        let extra = match self.command {
+            TopicDelete => Some("nameserver"),
+            ExportConfigs | ExportMetrics | ExportMetadata | ExportPopRecord => Some("local"),
+            _ => None,
+        };
+        if self.rows.len() > 64
+            && (self.rows.len() != 65 || !self.rows.iter().any(|row| Some(row.broker_name.as_str()) == extra))
+        {
+            return false;
+        }
+        self.rows.iter().enumerate().all(|(i, row)| {
+            valid_target(&row.broker_name)
+                && (self.command != TopicUpdate || row.result != ProposalOutcome::Partial)
+                && !self.rows[..i]
+                    .iter()
+                    .any(|earlier| earlier.broker_name == row.broker_name)
+        })
+    }
+}
+
+impl Serialize for Targets {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if !self.valid() {
+            return Err(serde::ser::Error::custom(ErrorCode::InvalidArgument));
+        }
+        self.rows.serialize(s)
+    }
+}
+
 fn targets<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<ProposalTargetResult>>, D::Error> {
     let targets = super::objects(d)?;
-    if targets.len() > 64 {
+    if targets.len() > 65 {
         return Err(serde::de::Error::custom(ErrorCode::InvalidArgument));
     }
     Ok(Some(targets))
 }
 
-// Consume the entire map remaining after Execution fields. Decoding this
-// explicitly avoids flattening an Option, which could swallow invalid fields.
-pub(super) fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Box<ProposalReceipt>>, D::Error> {
-    let receipt: ProposalReceipt = object(d)?;
-    if receipt == ProposalReceipt::default() {
-        return Ok(None);
-    }
-    let pending = receipt.user_fields.as_ref().is_some_and(|fields| {
-        fields.len() <= 3
-            && fields
-                .iter()
-                .all(|field| matches!(field.as_str(), "topic" | "target_type" | "target"))
-    }) && receipt.executed_by.is_none()
-        && receipt.params_changed.is_none()
-        && receipt.final_params.is_none()
-        && receipt.targets.is_none()
-        && receipt.nameserver_order.is_none();
-    let executed = receipt.user_fields.is_none()
-        && receipt.executed_by.is_some()
-        && receipt.params_changed.is_some()
-        && receipt
+impl<'de> Deserialize<'de> for ProposalReceipt {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Receipt {
+            #[serde(default, deserialize_with = "present")]
+            user_fields: Option<Vec<String>>,
+            #[serde(default, deserialize_with = "optional_tag")]
+            proposal_command: Option<ProposalCommand>,
+            #[serde(default, deserialize_with = "optional_tag")]
+            executed_by: Option<ExecutedBy>,
+            #[serde(default, deserialize_with = "present")]
+            params_changed: Option<bool>,
+            #[serde(default, deserialize_with = "present")]
+            final_params: Option<WireFields>,
+            #[serde(default, deserialize_with = "targets")]
+            targets: Option<Vec<ProposalTargetResult>>,
+            #[serde(default, deserialize_with = "optional_tag")]
+            nameserver_order: Option<ProposalOutcome>,
+        }
+
+        let raw: Receipt = object(d)?;
+        let invalid = || <D::Error as serde::de::Error>::custom(ErrorCode::InvalidArgument);
+        if raw.executed_by.is_none() {
+            if raw.proposal_command.is_some()
+                || raw.params_changed.is_some()
+                || raw.final_params.is_some()
+                || raw.targets.is_some()
+                || raw.nameserver_order.is_some()
+                || raw.user_fields.as_deref().is_some_and(|fields| !known_fields(fields))
+            {
+                return Err(invalid());
+            }
+            return Ok(Self {
+                user_fields: raw.user_fields,
+                ..Self::default()
+            });
+        }
+        let command = raw.proposal_command.unwrap_or(ProposalCommand::TopicUpdate);
+        let params = raw
             .final_params
-            .as_ref()
-            .is_some_and(|params| params.user_fields().is_empty())
-        && receipt.targets.is_some();
-    if !pending && !executed {
-        return Err(serde::de::Error::custom(ErrorCode::InvalidArgument));
+            .ok_or_else(invalid)?
+            .bind(command)
+            .map_err(|_| invalid())?;
+        let targets = Targets {
+            command,
+            rows: raw.targets.ok_or_else(invalid)?,
+        };
+        if raw.params_changed.is_none()
+            || !targets.valid()
+            || raw
+                .user_fields
+                .as_deref()
+                .is_some_and(|fields| !valid_fields(command, fields))
+        {
+            return Err(invalid());
+        }
+        if command == ProposalCommand::TopicUpdate {
+            if raw.user_fields.is_some()
+                || raw.nameserver_order == Some(ProposalOutcome::Partial)
+                || !params.topic_params().map_err(|_| invalid())?.user_fields().is_empty()
+            {
+                return Err(invalid());
+            }
+        } else if raw.nameserver_order.is_some() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            user_fields: raw.user_fields,
+            proposal_command: raw.proposal_command,
+            executed_by: raw.executed_by,
+            params_changed: raw.params_changed,
+            final_params: Some(params),
+            targets: Some(targets),
+            nameserver_order: raw.nameserver_order,
+        })
     }
-    Ok(Some(Box::new(receipt)))
+}
+
+// Flattened optional structs can otherwise swallow invalid or unexpected fields.
+pub(super) fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Box<ProposalReceipt>>, D::Error> {
+    let receipt = ProposalReceipt::deserialize(d)?;
+    Ok((receipt != ProposalReceipt::default()).then(|| Box::new(receipt)))
 }
