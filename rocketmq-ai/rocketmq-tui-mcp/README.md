@@ -13,7 +13,8 @@ tool and per-broker receipts. Older peers are rejected at discovery or handshake
 ## Start a session
 
 Use a trusted host in the same local IPC environment as the TUI. A Windows host cannot
-discover a Unix socket inside WSL or a container. Keep one adapter process alive from
+discover a Unix socket inside WSL or a container. Sessions are tested on Windows and
+Linux. macOS uses the same Unix socket code but has not been verified yet. Keep one adapter process alive from
 discovery through shutdown. If the window already shows **Agent listening**, skip to
 [host configuration](#configure-the-host).
 
@@ -220,7 +221,8 @@ without another approval. The caller cannot change the target or save files.
 
 `doctor` checks identity, routes and master reads. It never tests write access.
 `diagnose.lag` compares two samples. `watch.lag` accepts 2–12 rounds (default 6).
-Both lag commands require one group and one business topic. Use an integer interval
+Both lag commands require one group and one business topic, each 1–127 ASCII letters,
+digits or `._-%`. Retry and dead-letter topics are rejected. Use an integer interval
 of 1–60 seconds (default 10). The watch must satisfy
 `(rounds - 1) * interval_seconds + 8 <= 600`.
 
@@ -330,6 +332,7 @@ uses `"target_type": "broker"` and its logical name, never its address.
 }
 ```
 
+The topic name uses 1–127 ASCII letters, digits or `_-%|`.
 The optional change fields are `read_queue_nums` and `write_queue_nums` (1–128),
 `perm` (2–7), `order` (boolean) and `message_type` (`normal`, `fifo`, `delay`,
 `transaction` or `unspecified`). Omit untouched fields to preserve each broker's
@@ -364,6 +367,16 @@ during pairing as described above.
 ```sh
 ./target/debug/rocketmq-admin-tui --context east-test --agent-session demo --agent-proposal-trial
 ```
+
+The trial includes 18 dangerous commands: `topic.delete`, `static_topic.remap`,
+`consumer.delete_subscription_group`, `offset.reset_by_time`, `offset.reset_by_time_old`,
+`offset.skip_accumulated`, `namesrv.kv.delete`, `namesrv.write_perm.wipe`,
+`auth.user.delete`, `auth.acl.delete`, `broker.clean_expired_cq`,
+`broker.delete_expired_commit_log`, `broker.clean_unused_topic`,
+`broker.reset_master_flush_offset`, `broker.cold_data_flow_ctr_remove`,
+`broker.switch_timer_engine`, `controller.elect_master` and `controller.metadata.clean`.
+`tui_list_commands` does not mark them. The operator still reviews, completes and confirms
+each one in the window, where it carries a **DANGER** label.
 
 Check the paired window's `tui_list_commands` result first. Request the exact command's
 `params_schema` before drafting. For example, if the window offers `auth.user.create`,
