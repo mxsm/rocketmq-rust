@@ -267,10 +267,45 @@ impl Effect {
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/diagnostic_evidence.rs"]
+mod diagnostic_evidence;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rocketmq_admin_core::diagnostics::DecimalCount;
     use serde_json::Value;
+
+    #[test]
+    fn the_shared_dataset_reports_the_same_status_values_and_gaps_as_the_tui() {
+        use super::diagnostic_evidence::Shown;
+
+        for case in super::diagnostic_evidence::cases() {
+            let operation = match case.operation {
+                "diagnose.lag" => Operation::DiagnoseLag,
+                "watch.lag" => Operation::WatchLag,
+                "inspect.message" => Operation::InspectMessage,
+                other => panic!("no CLI operation for {other}"),
+            };
+            let report = Report::diagnostic(operation, case.report);
+            let wire: Value = serde_json::from_slice(&report.summary_json().unwrap()).unwrap();
+            for fact in &case.facts {
+                // Outer None: the field is left out. Inner None: it is null.
+                let shown = wire.pointer(fact.cli).map(|field| match field {
+                    Value::Null => None,
+                    Value::String(text) => Some(text.clone()),
+                    Value::Number(_) | Value::Bool(_) => Some(field.to_string()),
+                    other => panic!("{}: {} is not a scalar: {other}", case.operation, fact.cli),
+                });
+                let expected = match fact.shown {
+                    Shown::Value(value) => Some(Some(value.to_owned())),
+                    Shown::Null => Some(None),
+                    Shown::Omitted => None,
+                };
+                assert_eq!(shown, expected, "{}: {}", case.operation, fact.cli);
+            }
+        }
+    }
 
     #[test]
     fn watch_summary_preserves_shared_evidence_and_does_not_fill_gaps() {

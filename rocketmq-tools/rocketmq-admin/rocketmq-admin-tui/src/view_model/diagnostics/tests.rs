@@ -252,3 +252,26 @@ fn doctor_reports_failed_checks_without_sharing_targets_or_implying_write_access
         );
     }
 }
+
+#[path = "../../../../tests/diagnostic_evidence.rs"]
+mod diagnostic_evidence;
+
+#[test]
+fn the_shared_dataset_shows_the_same_status_values_and_gaps_as_the_cli() {
+    for case in diagnostic_evidence::cases() {
+        let CommandResultViewModel::Table(table) = CommandResultViewModel::diagnostic(case.operation, &case.report)
+        else {
+            panic!("{}: a diagnostic must have an evidence table", case.operation);
+        };
+        for fact in &case.facts {
+            let (label, nth) = fact.tui;
+            let row = table
+                .rows
+                .iter()
+                .filter(|row| row[0] == label)
+                .nth(nth)
+                .unwrap_or_else(|| panic!("{}: no row {label} #{nth}", case.operation));
+            assert_eq!(row[1], fact.shown.cell(), "{}: {label} #{nth}", case.operation);
+        }
+    }
+}
