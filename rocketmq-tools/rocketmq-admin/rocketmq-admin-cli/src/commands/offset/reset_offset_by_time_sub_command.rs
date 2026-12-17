@@ -23,6 +23,7 @@ use rocketmq_runtime::common::time_utils::current_millis;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::confirm_or_proceed;
 use rocketmq_admin_core::client_adapter::services::offset::OffsetService;
 use rocketmq_admin_core::client_adapter::services::offset::ResetOffsetByTimeRequest;
 use rocketmq_admin_core::client_adapter::services::offset::ResetOffsetByTimeResult;
@@ -207,6 +208,17 @@ impl CommandExecute for ResetOffsetByTimeSubCommand {
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
         let request = self.request()?;
+        let scope = super::consumer_scope(request.group().as_str(), request.topic().as_str(), None);
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Reset offsets for",
+            format!("{scope} to timestamp {}", request.timestamp()),
+            self.common_args.skip_confirm,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result = OffsetService::reset_offset_by_time_by_request_with_credentials(
             request.clone(),
             credentials,

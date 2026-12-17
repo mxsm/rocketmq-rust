@@ -108,8 +108,52 @@ impl Answer {
     }
 }
 
-/// Show warnings even with `-y`. Never consume piped input or wait for an unseen prompt.
+/// Commands without CommonArgs opt in to the same explicit confirmation bypass.
+#[derive(Debug, Clone, clap::Args)]
+pub(crate) struct ConfirmationArgs {
+    #[arg(
+        short = 'y',
+        long = "yes",
+        help = "Skip confirmation prompts for dangerous operations"
+    )]
+    pub(crate) yes: bool,
+}
+
+/// Render only the selected identifier in an interactive question. Quote
+/// ambiguous labels and escape terminal control sequences and line breaks.
+pub(crate) fn prompt_label(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.%+@:/[]".contains(&byte))
+    {
+        value.to_owned()
+    } else {
+        format!("{value:?}")
+    }
+}
+
+pub(crate) fn broker_scope(broker: Option<&str>, cluster: Option<&str>) -> String {
+    match (broker, cluster) {
+        (Some(address), _) => format!("Broker {}", prompt_label(address)),
+        (None, Some(cluster)) => format!("every Broker of {}", prompt_label(cluster)),
+        (None, None) => "all discovered Brokers".to_owned(),
+    }
+}
+
+/// Ask only when the operator can see and answer the question. Declining
+/// finishes the command before the service is called.
 pub(crate) async fn confirm_or_proceed(
+    runtime: &ClientRuntime,
+    action: &'static str,
+    target: String,
+    yes: bool,
+) -> CanonicalResult<bool> {
+    confirm_with_warning(runtime, String::new(), format!("{action} {target}?"), yes).await
+}
+
+/// Show update warnings even with `-y`. Never consume piped input or wait for an unseen prompt.
+pub(crate) async fn confirm_with_warning(
     runtime: &ClientRuntime,
     warning: String,
     question: String,
@@ -118,6 +162,9 @@ pub(crate) async fn confirm_or_proceed(
     let ask = needs_confirmation(yes, io::stdin().is_terminal(), io::stderr().is_terminal());
     let lane = runtime.service_context().storage_io();
     let cancel = runtime.service_context().task_group().cancellation_token();
+    if !ask && warning.is_empty() {
+        return Ok(!cancel.is_cancelled());
+    }
     let shown = lane
         .spawn_io("admin-confirm-output", move || {
             let mut stderr = io::stderr().lock();
@@ -157,6 +204,15 @@ pub(crate) async fn confirm_or_proceed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_labels_cannot_inject_questions_or_change_the_display() {
+        assert_eq!(prompt_label("User:alice"), "User:alice");
+        assert_eq!(prompt_label("two words"), r#""two words""#);
+        let label = prompt_label("orders\r\n\x1b[2J\u{202e}suffix");
+        assert!(!label.contains(['\r', '\n', '\x1b', '\u{202e}']));
+        assert!(label.starts_with("\"orders") && label.ends_with("suffix\""));
+    }
 
     #[test]
     fn only_ask_when_both_streams_are_terminals_without_yes() {

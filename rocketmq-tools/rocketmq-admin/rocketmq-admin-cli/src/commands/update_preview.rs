@@ -20,7 +20,7 @@ use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::services::{BrokerPreview, CurrentConfig};
 use rocketmq_error::Result as CanonicalResult;
 
-use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::confirm_with_warning;
 
 #[derive(Default)]
 pub(super) struct Resets(String);
@@ -79,7 +79,7 @@ pub(super) async fn confirm_update<T>(
     if warning.is_empty() {
         return Ok(true);
     }
-    confirm_or_proceed(runtime, warning, format!("Continue with {command}?"), yes).await
+    confirm_with_warning(runtime, warning, format!("Continue with {command}?"), yes).await
 }
 
 #[cfg(test)]
