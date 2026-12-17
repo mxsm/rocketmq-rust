@@ -2697,9 +2697,9 @@ dependencies = [
 
 [[package]]
 name = "lz4rip"
-version = "0.12.20"
+version = "0.12.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbf31f03029a4a8b2dcf8839c57a193b5a2ebed6ddc4abceae80e906df300775"
+checksum = "c83e78442cc4f963b49b67b1813c791fa9b12f79c05acd9c66ecc7c731720c0f"
 dependencies = [
  "lz4rip-core",
  "lz4rip-decode",
