@@ -78,3 +78,54 @@ async fn changed_visibility_checkpoint_and_original_ack_use_absolute_timer_deadl
         ]
     );
 }
+
+#[tokio::test]
+async fn a_suspended_change_writes_a_suspended_checkpoint() {
+    use rocketmq_store::BrokerReadStore;
+
+    let mut fixture = Fixture::new().await;
+    let state = fixture.broker.runtime_state_mut();
+    let processor = ChangeInvisibleTimeProcessor::new(ChangeInvisibleTimeProcessorContext::new(
+        ChangeInvisibleTimePolicy::from_config(&state.broker_config(), state.store_host()),
+        state.topic_config_manager_handle(),
+        state.consumer_offset_manager_handle().query_capability(),
+        ChangeInvisibleTimeOrderCapability::new(&state.consumer_order_info_manager_handle()),
+        ChangeInvisibleTimeLiteCapability { processor: Weak::new() },
+        state.broker_stats_manager_handle(),
+        ChangeInvisibleTimeStoreCapability::new(&state.escape_bridge()),
+        ChangeInvisibleTimePopCapability::new(&fixture.merge),
+        fixture.processor.queue_lock_manager().clone(),
+    ));
+    let pop_time = current_millis();
+    let mut checkpoints = Vec::new();
+    for suspend in [false, true] {
+        let header = ChangeInvisibleTimeRequestHeader {
+            topic: "retirement-topic".into(),
+            consumer_group: "retirement-group".into(),
+            invisible_time: 90_000,
+            suspend,
+            ..Default::default()
+        };
+        let begin = fixture
+            .broker
+            .runtime_state_mut()
+            .message_store()
+            .unwrap()
+            .get_max_phy_offset();
+        let put = processor
+            .append_check_point(&header, 0, 0, 100, pop_time, "retirement-broker".into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+        fixture.flush();
+        let stored = fixture.appended_messages(begin);
+        assert_eq!(stored.len(), 1);
+        let checkpoint: PopCheckPoint = serde_json::from_slice(stored[0].body.as_ref().unwrap()).unwrap();
+        checkpoints.push(checkpoint.suspend);
+    }
+    drop(processor);
+    fixture.close().await;
+
+    assert_eq!(checkpoints, vec![false, true]);
+}
