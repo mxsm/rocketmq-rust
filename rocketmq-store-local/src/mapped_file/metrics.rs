@@ -576,7 +576,10 @@ impl MappedFileMetrics {
         self.start_time = Instant::now();
     }
 
-    /// Returns a formatted summary of all metrics.
+    /// Returns a human-readable summary of selected mapped-file metrics.
+    /// The summary includes the read count and cache hit rate. Use
+    /// `total_bytes_read()`, `cache_hits()` and `cache_misses()` to read
+    /// the raw counters separately.
     ///
     /// # Returns
     ///
