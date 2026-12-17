@@ -9,7 +9,7 @@ commit SHA; this document does not claim that a scheduled or release run succeed
 ## Toolchain and root workspace
 
 - Formal Rust toolchain and MSRV: `1.95.0`.
-- Root workspace packages: 29.
+- Root workspace packages: 31.
 - Full integration checks: `cargo fmt --all -- --check`, workspace Clippy, all-feature tests, and
   `cargo doc --workspace --no-deps --all-features`. Routine PR work is selected by changed paths
   through `scripts/ci_scope.py`.
@@ -45,6 +45,8 @@ commit SHA; this document does not claim that a scheduled or release run succeed
 | `rocketmq-store-rocksdb` | `rocketmq-store-rocksdb` |
 | `rocketmq-tieredstore` | `rocketmq-tieredstore` |
 | `rocketmq-transport` | `rocketmq-transport` |
+| `rocketmq-tui-protocol` | `rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol` |
+| `rocketmq-tui-transport` | `rocketmq-tools/rocketmq-admin/rocketmq-tui-transport` |
 
 ## Accepted code/system candidate
 
@@ -208,6 +210,7 @@ libraries inherit an explicit feature union rather than the `full` meta-feature.
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-core/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/Cargo.toml` | `tokio-stream` | `fs, io-util, net, signal, sync, time` | yes |
+| `rocketmq-tools/rocketmq-admin/rocketmq-tui-transport/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-transport/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-transport/Cargo.toml` | `tokio-util` | `codec, compat, io-util, net, rt, time` | yes |
 

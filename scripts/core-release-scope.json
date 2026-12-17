@@ -151,6 +151,16 @@
       "name": "rocketmq-transport",
       "path": "rocketmq-transport",
       "classification": "registry-publish"
+    },
+    {
+      "name": "rocketmq-tui-protocol",
+      "path": "rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol",
+      "classification": "registry-publish"
+    },
+    {
+      "name": "rocketmq-tui-transport",
+      "path": "rocketmq-tools/rocketmq-admin/rocketmq-tui-transport",
+      "classification": "registry-publish"
     }
   ],
   "workspace_exclusions": [

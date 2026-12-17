@@ -6,7 +6,7 @@ The repository defines a community distribution, a core package scope and deploy
 
 ## Follow the declared scope
 
-The release workflow selects 28 of the 29 root workspace members for crates.io. It includes the 27 packages classified as `registry-publish` in `scripts/core-release-scope.json` and adds `rocketmq-dashboard-common`. The remaining member, `rocketmq-dashboard-storage`, sets `publish = false`. The standalone Dashboard, MCP and SRE products have their own build and deployment documentation.
+The release workflow selects 30 of the 31 root workspace members for crates.io. It includes the 29 packages classified as `registry-publish` in `scripts/core-release-scope.json` and adds `rocketmq-dashboard-common`. The remaining member, `rocketmq-dashboard-storage`, sets `publish = false`. The standalone Dashboard, MCP and SRE products have their own build and deployment documentation.
 
 The identity is `RocketMQ Rust Community Distribution` with `unofficial-community` identity and `official_apache_release: false`. Use that identity consistently in release notes and downloads. Apache 2.0 licensing does not make an artifact an official Apache project release.
 

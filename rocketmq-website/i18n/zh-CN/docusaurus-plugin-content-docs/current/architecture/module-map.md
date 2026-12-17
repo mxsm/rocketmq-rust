@@ -6,7 +6,7 @@ title: "仓库与模块地图"
 
 ## workspace 成员与发行范围
 
-根 `Cargo.toml` 列出 **29 个工作区成员**。发布工作流选择 `scripts/core-release-scope.json` 中的 **27 个核心包**和 `rocketmq-dashboard-common`，共 **28 个 crates.io 发布包**。剩余成员 `rocketmq-dashboard-storage` 设置了 `publish = false`。
+根 `Cargo.toml` 列出 **31 个工作区成员**。发布工作流选择 `scripts/core-release-scope.json` 中的 **29 个核心包**和 `rocketmq-dashboard-common`，共 **30 个 crates.io 发布包**。剩余成员 `rocketmq-dashboard-storage` 设置了 `publish = false`。
 
 workspace 成员关系决定 Cargo 构建图。核心发行分类表示 registry 发布、仅二进制或内部使用等打包意图。任何一个数量，都不能证明全部包已经以源码版本发布。
 
@@ -33,6 +33,7 @@ workspace 成员关系决定 Cargo 构建图。核心发行分类表示 registry
 | `rocketmq-proxy`、`rocketmq-proxy-core`、`rocketmq-proxy-cluster`、`rocketmq-proxy-local` | Proxy 入口、共同契约以及远端/嵌入式适配器 | 不同模式的后端与运行时所有权 |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-core` | 可复用的类型化管理服务 | 只读/变更适配器选择 |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-cli` 及同父目录下的 `rocketmq-admin-tui` | 命令行与终端管理 | 工具调用和面向操作者的错误 |
+| `rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol`, `rocketmq-tui-transport` | Admin TUI 会话消息、发现和本地通信 | 会话协议与进程间通信 |
 | `rocketmq-tools/rocketmq-store-inspect` | 显式存储检查操作 | 离线访问与数据格式范围 |
 | `rocketmq-dashboard/rocketmq-dashboard-common` | Dashboard 共享领域模型与逻辑 | 共享库，不是 UI 或后端可执行程序 |
 | `rocketmq-dashboard/rocketmq-dashboard-storage` | 原生 Dashboard 持久化契约及可选 SQL 引擎 | 仅限工作区使用的库 |
