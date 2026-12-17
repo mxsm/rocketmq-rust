@@ -1906,16 +1906,15 @@ impl MappedFileQueue {
         });
     }
 
-    /// Get mapped file by timestamp
-    ///
-    /// Finds the mapped file that contains data for the given timestamp.
-    /// This is a simple lookup based on file modification time.
+    /// Selects a mapped file by its last modification time.
     ///
     /// # Arguments
     /// * `timestamp` - The timestamp to search for (milliseconds)
     ///
     /// # Returns
-    /// The mapped file containing data for that timestamp, or the last file
+    /// Returns the first file in queue order whose last modification time is
+    /// at least `timestamp`. If no file qualifies, returns the last file.
+    /// Returns `None` for an empty queue. This lookup does not inspect message timestamps.
     pub fn get_mapped_file_by_time(&self, timestamp: i64) -> Option<Arc<DefaultMappedFile>> {
         let files = self.snapshot();
         file_index_by_timestamp(&files, timestamp, |file| {
