@@ -21,6 +21,7 @@ use serde::Serialize;
 use crate::protocol::body::cm_result::CMResult;
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
 pub struct ConsumeMessageDirectlyResult {
     order: bool,
     #[serde(alias = "autoCommit")]
@@ -133,7 +134,7 @@ mod tests {
     use crate::protocol::RemotingDeserializable;
 
     #[test]
-    fn decode_java_direct_consume_result() {
+    fn round_trip_java_direct_consume_result() {
         let json =
             br#"{"autoCommit":false,"consumeResult":"CR_LATER","order":true,"remark":"retry","spentTimeMills":37}"#;
         let result = ConsumeMessageDirectlyResult::decode(json).unwrap();
@@ -143,6 +144,10 @@ mod tests {
         assert_eq!(result.consume_result(), Some(&CMResult::CRLater));
         assert_eq!(result.remark().map(|s| s.as_str()), Some("retry"));
         assert_eq!(result.spent_time_mills(), 37);
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(json).unwrap()
+        );
     }
 
     #[test]
