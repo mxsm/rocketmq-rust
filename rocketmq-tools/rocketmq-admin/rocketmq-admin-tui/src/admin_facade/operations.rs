@@ -652,6 +652,16 @@ impl TuiAdminFacade {
         size: u64,
         cluster_name: Option<String>,
     ) -> CanonicalResult<ClusterSendMessageRtRequest> {
+        // Without a cluster name Core probes every cluster on the NameServer.
+        // A named context may share that NameServer, so keep the probe on the
+        // context's own cluster and refuse any other before sending.
+        let cluster_name = match (self.context_scope(), cluster_name) {
+            (Some(scope), None) => Some(scope.cluster().to_owned()),
+            (Some(scope), Some(name)) if name.trim() != scope.cluster() => {
+                return Err(ClusterService::out_of_scope_error());
+            }
+            (_, name) => name,
+        };
         let request = ClusterSendMessageRtRequest::try_new(amount, size, cluster_name)?
             .with_optional_namesrv_addr(self.namesrv_addr.clone());
         Ok(if self.diagnostic_namesrv()?.is_some() {

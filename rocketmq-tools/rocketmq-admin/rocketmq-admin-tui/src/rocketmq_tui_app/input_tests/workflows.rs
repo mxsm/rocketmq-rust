@@ -325,6 +325,20 @@ fn cluster_rt_shows_the_count_per_broker_and_cancels_before_dispatch() {
     app.state.form.set_value("amount", padded.into());
     review_and_cancel(&mut app, "7");
     assert_eq!(app.state.form.raw_value("amount"), Some(padded));
+
+    // In a named context the facade fills in the context's cluster.
+    let dialog = draw_confirm(&mut app, 80);
+    assert!(dialog.contains("(empty)") && !dialog.contains("(this context's cluster)"));
+    app.state.context_name = Some("east".into());
+    let dialog = draw_confirm(&mut app, 80);
+    assert!(dialog.contains("(this context's cluster)"));
+}
+
+fn draw_confirm(app: &mut RocketmqTuiApp, width: u16) -> String {
+    ctrl(app, 'r');
+    let dialog = screen(draw_sized(app, width, 24).backend().buffer());
+    press(app, KeyCode::Esc);
+    dialog
 }
 
 #[test]

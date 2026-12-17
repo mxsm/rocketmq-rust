@@ -1269,3 +1269,28 @@ fn signed_config_results_hide_credentials_and_keep_ordinary_properties() {
         .unwrap()
         .contains("canary-"));
 }
+
+#[test]
+fn rt_probe_in_a_named_context_targets_only_the_context_cluster() {
+    use rocketmq_admin_core::client_adapter::services::cluster::ClusterService;
+
+    let plain = TuiAdminFacade::new(test_client_runtime());
+    // Without a context the probe keeps the CLI behaviour.
+    assert!(plain
+        .cluster_send_message_rt_request(2, 16, None)
+        .unwrap()
+        .cluster_name()
+        .is_none());
+
+    let scoped = plain.with_context("east".into(), "ns.example.test:9876".into(), None);
+    let filled = scoped.cluster_send_message_rt_request(2, 16, None).unwrap();
+    assert_eq!(filled.cluster_name().map(|name| name.as_str()), Some("East"));
+    let same = scoped
+        .cluster_send_message_rt_request(2, 16, Some("East".into()))
+        .unwrap();
+    assert_eq!(same.cluster_name().map(|name| name.as_str()), Some("East"));
+    let error = scoped
+        .cluster_send_message_rt_request(2, 16, Some("West".into()))
+        .unwrap_err();
+    assert!(ClusterService::is_out_of_scope(&error));
+}
