@@ -30,6 +30,7 @@ pub mod operations;
 pub(crate) mod report;
 mod scoped;
 pub mod types;
+mod update;
 
 // Re-export all public items from submodules
 pub use self::operations::TopicOperations;
@@ -63,6 +64,7 @@ pub use self::types::UpdateTopicPermRequest;
 pub use self::types::UpdateTopicPermResult;
 pub use self::types::UpdateTopicRequest;
 pub use self::types::UpdateTopicResult;
+pub use self::update::TopicUpdatePreview;
 pub use crate::core::topic::{
     TopicBrokerResult, TopicUpdateOutcome, TopicUpdateReport, TopicUpdateStatus, TopicUpdateStep,
 };

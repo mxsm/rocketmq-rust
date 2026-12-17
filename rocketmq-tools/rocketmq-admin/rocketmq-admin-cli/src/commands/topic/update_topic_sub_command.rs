@@ -18,10 +18,14 @@ use rocketmq_model::common::topic::TopicValidator;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::commands::update_preview::{Resets, confirm_update};
+use rocketmq_admin_core::client_adapter::services::topic::TopicConfig;
 use rocketmq_admin_core::client_adapter::services::topic::TopicService;
 use rocketmq_admin_core::client_adapter::services::topic::TopicTarget;
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicRequest;
 use rocketmq_admin_core::client_adapter::services::topic::UpdateTopicResult;
+use rocketmq_model::common::config::TopicConfig as BrokerTopicConfig;
+use rocketmq_model::common::{TopicFilterType, TopicSysFlag};
 
 #[derive(Debug, Clone, Parser)]
 pub struct UpdateTopicSubCommand {
@@ -53,21 +57,19 @@ pub struct UpdateTopicSubCommand {
         short = 'r',
         long = "readQueueNums",
         required = false,
-        default_value = "8",
         value_parser = clap::value_parser!(u32).range(1..=65535),
-        help = "set read queue nums"
+        help = "set read queue nums (default: 8)"
     )]
-    read_queue_nums: u32,
+    read_queue_nums: Option<u32>,
 
     #[arg(
         short = 'w',
         long = "writeQueueNums",
         required = false,
-        default_value = "8",
         value_parser = clap::value_parser!(u32).range(1..=65535),
-        help = "set write queue nums"
+        help = "set write queue nums (default: 8)"
     )]
-    write_queue_nums: u32,
+    write_queue_nums: Option<u32>,
 
     #[arg(
         short = 'p',
@@ -126,8 +128,8 @@ impl UpdateTopicSubCommand {
         UpdateTopicRequest::try_new(
             self.topic.clone(),
             target,
-            self.read_queue_nums,
-            self.write_queue_nums,
+            self.read_queue_nums.unwrap_or(8),
+            self.write_queue_nums.unwrap_or(8),
             perm,
             self.order,
             self.unit,
@@ -135,6 +137,51 @@ impl UpdateTopicSubCommand {
         )?
         .with_attribute_modification(self.attributes.clone())
         .map(|request| request.with_optional_namesrv_addr(self.common_args.namesrv_addr.clone()))
+    }
+
+    fn compare(&self, current: &BrokerTopicConfig, target: &TopicConfig, resets: &mut Resets) {
+        resets.omitted(
+            "read-queue-nums",
+            self.read_queue_nums.is_some(),
+            current.read_queue_nums,
+            target.read_queue_nums as u32,
+        );
+        resets.omitted(
+            "write-queue-nums",
+            self.write_queue_nums.is_some(),
+            current.write_queue_nums,
+            target.write_queue_nums as u32,
+        );
+        resets.omitted("perm", self.perm.is_some(), current.perm, target.perm as u32);
+        resets.omitted("order", self.order.is_some(), current.order, target.order);
+        let flags = target.topic_sys_flag.unwrap_or_default() as u32;
+        resets.omitted(
+            "unit",
+            self.unit.is_some(),
+            TopicSysFlag::has_unit_flag(current.topic_sys_flag),
+            TopicSysFlag::has_unit_flag(flags),
+        );
+        resets.omitted(
+            "has-unit-sub",
+            self.has_unit_sub.is_some(),
+            TopicSysFlag::has_unit_sub_flag(current.topic_sys_flag),
+            TopicSysFlag::has_unit_sub_flag(flags),
+        );
+        // The wire request replaces the entire mask, including bits without a CLI switch.
+        let other = !TopicSysFlag::build_sys_flag(true, true);
+        resets.omitted(
+            "other-topic-sys-flags",
+            false,
+            current.topic_sys_flag & other,
+            flags & other,
+        );
+        resets.omitted(
+            "topic-filter-type",
+            false,
+            current.topic_filter_type,
+            TopicFilterType::default(),
+        );
+        // Attributes are an explicit delta, not part of the full-field replacement.
     }
 
     fn print_result(result: UpdateTopicResult) {
@@ -163,12 +210,21 @@ impl CommandExecute for UpdateTopicSubCommand {
             )));
         }
 
-        let result = TopicService::create_or_update_topic_by_request_with_credentials(
-            self.request()?,
-            credentials,
-            client_runtime,
+        let request = self.request()?;
+        let config = request.config().clone();
+        let preview = TopicService::preview_topic_update(request, credentials.clone(), client_runtime.clone()).await?;
+        if !confirm_update(
+            &client_runtime,
+            "updateTopic",
+            preview.brokers(),
+            self.common_args.skip_confirm,
+            |current, resets| self.compare(current, &config, resets),
         )
-        .await?;
+        .await?
+        {
+            return Ok(());
+        }
+        let result = preview.execute(credentials, client_runtime).await?;
         Self::print_result(result);
         Ok(())
     }
@@ -200,8 +256,8 @@ mod tests {
         let cmd = cmd.unwrap();
         assert_eq!(cmd.topic, "test-topic");
         assert_eq!(cmd.broker_addr, Some("127.0.0.1:10911".to_string()));
-        assert_eq!(cmd.read_queue_nums, 8);
-        assert_eq!(cmd.write_queue_nums, 8);
+        assert_eq!(cmd.read_queue_nums, Some(8));
+        assert_eq!(cmd.write_queue_nums, Some(8));
         assert_eq!(cmd.perm, Some("6".to_string()));
     }
 
@@ -215,6 +271,11 @@ mod tests {
         let cmd = cmd.unwrap();
         assert_eq!(cmd.cluster_name, Some("DefaultCluster".to_string()));
         assert!(cmd.broker_addr.is_none());
+        assert_eq!(cmd.read_queue_nums, None);
+        assert_eq!(cmd.write_queue_nums, None);
+        let request = cmd.request().unwrap();
+        assert_eq!(request.config().read_queue_nums, 8);
+        assert_eq!(request.config().write_queue_nums, 8);
     }
 
     #[test]

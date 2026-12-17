@@ -52,3 +52,4 @@ pub mod topic;
 pub use self::error_view::stable_error_code;
 pub use self::error_view::stable_error_message;
 pub use self::error_view::AdminErrorView;
+pub use self::preview::current::{BrokerPreview, CurrentConfig};

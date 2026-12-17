@@ -45,7 +45,9 @@ use super::types::UpdateTopicPermRequest;
 use super::types::UpdateTopicPermResult;
 use super::types::UpdateTopicRequest;
 use super::types::UpdateTopicResult;
+use super::update::TopicUpdateTargets;
 use crate::client_adapter::services::admin::AdminBuilder;
+use crate::client_adapter::services::preview::{preview_cluster_masters, ConfigPlanMode};
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
@@ -510,11 +512,16 @@ impl TopicService {
         config: super::types::TopicConfig,
         target: super::types::TopicTarget,
     ) -> CanonicalResult<()> {
-        let topic_name = config.topic_name.clone();
-        let write_queue_nums = config.write_queue_nums as u32;
-        let order = config.order;
-        let internal_config = broker_config(config);
+        let targets = Self::resolve_update_targets(admin, target, config.order, ConfigPlanMode::Standard).await?;
+        Self::write_topic(admin, config, targets).await
+    }
 
+    pub(super) async fn resolve_update_targets(
+        admin: &DefaultMQAdminExt,
+        target: super::types::TopicTarget,
+        order: bool,
+        mode: ConfigPlanMode,
+    ) -> CanonicalResult<TopicUpdateTargets> {
         let (target_addrs, target_broker_names, cluster_wide) = match target {
             super::types::TopicTarget::Broker(addr) => {
                 let broker_names = if order {
@@ -537,8 +544,12 @@ impl TopicService {
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
 
-                let master_addrs =
-                    BrokerAddressResolver::fetch_master_addr_by_cluster_name(&cluster_info, &cluster_name)?;
+                let master_addrs = match mode {
+                    ConfigPlanMode::Standard => {
+                        BrokerAddressResolver::fetch_master_addr_by_cluster_name(&cluster_info, &cluster_name)?
+                    }
+                    ConfigPlanMode::Preview => preview_cluster_masters(&cluster_info, &cluster_name)?,
+                };
 
                 if master_addrs.is_empty() {
                     return Err(crate::client_adapter::services::errors::cluster_not_found(
@@ -554,7 +565,24 @@ impl TopicService {
             }
         };
 
-        for addr in target_addrs {
+        Ok(TopicUpdateTargets {
+            addresses: target_addrs,
+            broker_names: target_broker_names,
+            cluster_wide,
+        })
+    }
+
+    pub(super) async fn write_topic(
+        admin: &mut DefaultMQAdminExt,
+        config: super::types::TopicConfig,
+        targets: TopicUpdateTargets,
+    ) -> CanonicalResult<()> {
+        let topic_name = config.topic_name.clone();
+        let write_queue_nums = config.write_queue_nums as u32;
+        let order = config.order;
+        let internal_config = broker_config(config);
+
+        for addr in targets.addresses {
             admin
                 .create_and_update_topic_config(addr, internal_config.clone())
                 .await
@@ -562,9 +590,9 @@ impl TopicService {
         }
 
         if order {
-            let order_conf = build_order_conf(&target_broker_names, write_queue_nums);
+            let order_conf = build_order_conf(&targets.broker_names, write_queue_nums);
             admin
-                .create_or_update_order_conf(topic_name, order_conf.into(), cluster_wide)
+                .create_or_update_order_conf(topic_name, order_conf.into(), targets.cluster_wide)
                 .await
                 .map_err(crate::client_adapter::services::errors::internal_by)?;
         }
@@ -998,7 +1026,7 @@ pub(super) fn build_order_conf(broker_names: &HashSet<String>, write_queue_nums:
         .join(";")
 }
 
-fn admin_builder_with_credentials(
+pub(super) fn admin_builder_with_credentials(
     builder: AdminBuilder,
     credentials: Option<crate::core::security::AdminCredentials>,
     client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,

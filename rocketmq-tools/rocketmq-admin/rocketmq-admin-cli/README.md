@@ -587,6 +587,23 @@ cluster, topic and broker names remain visible. Review these names before sharin
 Rust callers constructing `Commands::Find` or `Commands::Explain` now supply
 `output: TaskOutput::default()` from `rocketmq_admin_cli::commands`, or include `..` when matching.
 
+## Check for resets before updating a group or topic
+
+`consumer updateSubGroup` and `topic updateTopic` send a full configuration. To keep an existing
+setting, pass it explicitly. For example, use `-s false -r 3 -q 2` to disable consumption while
+keeping three retries and two retry queues. To make a topic read-only and keep four read and
+four write queues, use `-p 4 -r 4 -w 4`. Omitting the queue counts sets both to eight.
+
+Before writing, the CLI checks each target Broker and lists omitted fields that would change on
+stderr. If it cannot read a configuration, it warns that the current values are unknown and the
+defaults will apply. Creating a missing object needs no warning. The check does not lock the
+configuration against concurrent changes.
+
+When a warning appears and both stdin and stderr are terminals, press Enter to cancel or type
+`yes` to continue. `-y` / `--yes` skips the question but keeps the warning. If either stream
+is redirected the command proceeds without prompting, so scripts must still supply the settings
+they want to keep.
+
 ## What a dry run checks
 
 | Command | Preview flags | Reads allowed during preview | Skipped action |
