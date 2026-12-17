@@ -538,6 +538,8 @@ where
             topic: request_header.topic.clone(),
             queue_id,
             broker_name: Some(broker_name),
+            // As in RocketMQ Java: the revived message then keeps its reconsume times.
+            suspend: request_header.suspend,
             ..Default::default()
         };
 
