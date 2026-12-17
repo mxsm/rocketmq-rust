@@ -208,10 +208,9 @@ impl MappedFileBuilder {
         self
     }
 
-    /// Enables the use of transient store pool for writes.
-    ///
-    /// Transient store pool provides a temporary write buffer that can improve
-    /// write performance by batching and reducing direct mmap writes.
+    /// Requests a transient store pool for writes. The default is `false`.
+    /// With this option enabled, [`Self::build`] returns a configuration error
+    /// before opening or creating the file.
     ///
     /// # Returns
     ///
@@ -219,9 +218,14 @@ impl MappedFileBuilder {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let builder = MappedFileBuilder::new("data/file")
-    ///     .enable_transient_store_pool();
+    /// ```rust
+    /// use rocketmq_store::MappedFileBuilder;
+    ///
+    /// let result = MappedFileBuilder::new("00000000000000000000")
+    ///     .size(4096)
+    ///     .enable_transient_store_pool()
+    ///     .build();
+    /// assert!(result.is_err());
     /// ```
     pub fn enable_transient_store_pool(mut self) -> Self {
         self.use_transient_store_pool = true;
