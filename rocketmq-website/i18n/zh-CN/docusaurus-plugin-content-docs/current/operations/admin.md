@@ -106,6 +106,10 @@ cargo run -p rocketmq-admin-cli -- offset resetOffsetByTime --help
 
 ## 错误与离线检查
 
+参数解析失败时，CLI 返回退出码 `64` 和错误码 `core.argument.invalid`。
+选项值不合法时，错误提示会指出选项名和可选值（如有）。选项或子命令拼写错误时，
+从可执行文件名后的第一个参数开始计数。CLI 可给出拼写建议，即使加上 `--verbose` 也不回显被拒绝的输入。
+
 记录命令领域、非秘密参数、端点、时间、退出码与稳定错误码。`--verbose` 增加受控诊断字段，不应因此打印完整凭据或消息正文。服务端不支持操作、认证拒绝、参数无效和 Broker 不可达，需要不同处理。
 
 `rocketmq-store-inspect` 是单独的离线工具包，二进制名称为 `rocketmq-cli-rust`，不连接集群。按[备份恢复](backup-recovery.md)与[升级回退](upgrade-rollback.md)的说明，用它检查已停止或一致性复制的存储状态，不把它当作在线 Admin 替代品。

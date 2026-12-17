@@ -719,6 +719,11 @@ The following paths ignore ACL credentials and remoting defaults, including an i
 
 ## Output and UX
 
+Argument errors use exit code `64` and `core.argument.invalid`. For a bad value, look for
+the option name and its allowed values. For an unknown option or subcommand, count arguments
+from one after the executable name. The CLI can suggest a correction without printing the
+rejected input, even with `--verbose`.
+
 This crate owns terminal-specific behavior:
 
 - `formatters/` contains table, JSON, and YAML formatting infrastructure.

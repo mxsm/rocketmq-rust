@@ -106,6 +106,11 @@ Its timestamp option is `-s` / `--timestamp`, accepting epoch milliseconds, a do
 
 ## Errors and offline inspection
 
+Argument errors use exit code `64` and `core.argument.invalid`. For a bad value, look for
+the option name and its allowed values. For an unknown option or subcommand, count arguments
+from one after the executable name. The CLI can suggest a correction without printing the
+rejected input, even with `--verbose`.
+
 Capture the command domain, non-secret arguments, endpoint, time, exit code, and stable error code. `--verbose` adds controlled diagnostics; it is not a request to print full credentials or message bodies. An unsupported server operation, authentication denial, invalid argument, and unreachable Broker require different responses.
 
 `rocketmq-store-inspect` is a separate offline package with binary `rocketmq-cli-rust`. It does not connect to the cluster. Use it on stopped or consistent copied store state as described in [backup/recovery](backup-recovery.md) and [upgrade/rollback](upgrade-rollback.md), not as an online Admin replacement.

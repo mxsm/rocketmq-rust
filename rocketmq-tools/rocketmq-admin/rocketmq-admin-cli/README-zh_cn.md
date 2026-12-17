@@ -604,6 +604,10 @@ rocketmq-admin-cli topic topicList
 
 ## 输出与交互
 
+参数解析失败时，CLI 返回退出码 `64` 和错误码 `core.argument.invalid`。
+选项值不合法时，错误提示会指出选项名和可选值（如有）。选项或子命令拼写错误时，
+从可执行文件名后的第一个参数开始计数。CLI 可给出拼写建议，即使加上 `--verbose` 也不回显被拒绝的输入。
+
 该 crate 持有终端专属行为：
 
 - `formatters/` 包含 table、JSON 和 YAML formatting infrastructure。
