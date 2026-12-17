@@ -86,9 +86,8 @@ pub trait EvaluationContext {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use rocketmq_filter::expression::evaluation_context::MessageEvaluationContext;
-/// use cheetah_string::CheetahString;
+/// ```rust
+/// use rocketmq_filter::expression::{EvaluationContext, MessageEvaluationContext};
 ///
 /// let mut context = MessageEvaluationContext::default();
 /// context.put("key1", "value1");
