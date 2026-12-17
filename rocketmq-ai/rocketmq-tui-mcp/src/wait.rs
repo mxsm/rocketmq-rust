@@ -103,8 +103,12 @@ pub(crate) async fn dispatch(wire: &(impl Wire + Sync), request: Request) -> Res
                     if execution_id != execution.execution_id {
                         return Err(failure(ErrorCode::RpcFailed));
                     }
+                    // Following an execution without a cursor waits for a
+                    // change from this snapshot until the execution settles.
+                    let after_seq = after_seq.or_else(|| (!settled(execution.status)).then_some(execution.seq));
                     (session_id, after_seq)
                 }
+                // Recovery by request key returns the receipt at once.
                 GetResult::ByRequest {
                     session_id, after_seq, ..
                 } => (session_id, after_seq),
@@ -114,6 +118,26 @@ pub(crate) async fn dispatch(wire: &(impl Wire + Sync), request: Request) -> Res
                 .map(Reply::TuiGetResult)
         }
         _ => Err(failure(ErrorCode::RpcFailed)),
+    }
+}
+
+// A settled execution changes only through a draw acknowledgement, which a
+// reader follows with an explicit cursor.
+fn settled(status: ExecutionStatus) -> bool {
+    match status {
+        ExecutionStatus::Accepted
+        | ExecutionStatus::Running
+        | ExecutionStatus::AwaitingApproval
+        | ExecutionStatus::Proposed => false,
+        ExecutionStatus::Withdrawn
+        | ExecutionStatus::Unknown
+        | ExecutionStatus::Partial
+        | ExecutionStatus::Rejected
+        | ExecutionStatus::Expired
+        | ExecutionStatus::Succeeded
+        | ExecutionStatus::Failed
+        | ExecutionStatus::TimedOut
+        | ExecutionStatus::Cancelled => true,
     }
 }
 
@@ -141,8 +165,8 @@ impl Goal {
                 | ExecutionStatus::TimedOut
                 | ExecutionStatus::Cancelled => false,
             },
-            // Without a cursor, return the first snapshot. A draw acknowledgement
-            // can still advance an explicit cursor after execution has finished.
+            // A draw acknowledgement can still advance an explicit cursor
+            // after execution has finished.
             Self::Progress(after) => after.is_some_and(|seq| current.seq <= seq),
         }
     }

@@ -168,13 +168,13 @@ async fn a_socket_must_be_private_and_cannot_be_redirected_or_replaced() {
     assert!(Listener::bind(&dir, &id).is_err());
     symlink(&path, &link).unwrap();
     assert_eq!(
-        connect(&dir, &alias).await.unwrap_err().kind(),
+        check_endpoint(&dir, &alias).unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
     fs::remove_file(link).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o660)).unwrap();
     assert_eq!(
-        connect(&dir, &id).await.unwrap_err().kind(),
+        check_endpoint(&dir, &id).unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
     fs::remove_file(&path).unwrap();

@@ -110,15 +110,18 @@ pub struct Target {
 }
 
 impl Target {
-    /// Reopen the private record by ID, independently of a prior listing.
+    /// Reopen the private record by ID, independently of a prior listing, and
+    /// check its endpoint. This performs blocking filesystem reads.
     ///
     /// # Errors
-    /// Rejects missing, invalid, inaccessible or incompatible records.
+    /// Rejects missing, invalid, inaccessible or incompatible records, and
+    /// endpoints that are not private to this user.
     pub fn select(id: &SessionId) -> io::Result<Self> {
         let dir = platform::directory(false)?;
         if read_record(&dir, id)?.protocol_version != PROTOCOL_VERSION {
             return Err(io::Error::new(io::ErrorKind::InvalidData, ErrorCode::VersionMismatch));
         }
+        platform::check_endpoint(&dir, id)?;
         Ok(Self { dir, id: id.clone() })
     }
 

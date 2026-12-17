@@ -86,6 +86,12 @@ fn view_requires_the_visible_version_and_reports_the_actual_written_layout() {
             assert_eq!(shown, switch(&mut app, &grant, table(), 160));
             assert_eq!(app.state.focus, FocusArea::CommandTree);
             assert_eq!(app.state.form, draft);
+            app.agent.last_input = Some(Instant::now());
+            let typing = app.admit(grant.clone(), chart()).unwrap_err();
+            assert_eq!(typing.code, ErrorCode::UserBusy);
+            assert!(typing.retry_after_ms.is_some());
+            assert_eq!(read(&mut app), shown);
+            app.agent.last_input = None;
             app.state.show_help = true;
             assert_eq!(app.admit(grant.clone(), chart()), Err(failure(ErrorCode::UserBusy)));
             app.state.show_help = false;
