@@ -44,6 +44,7 @@ pub use watch::{WatchCommands, WatchLagArgs};
 mod topic;
 mod watch;
 
+pub(crate) use catalog::domain_commands;
 pub(crate) use catalog::option_names;
 use clap::Parser;
 use clap::Subcommand;

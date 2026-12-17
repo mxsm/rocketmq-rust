@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+# Copyright 2026 The RocketMQ Rust Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Package the Admin CLI with a native tar hard link for mqadmin-rs."""
+
+import argparse
+import gzip
+import os
+from pathlib import Path
+import tarfile
+
+
+def add_file(archive: tarfile.TarFile, path: Path, name: str, mode: int) -> None:
+    entry = tarfile.TarInfo(name)
+    entry.mode = mode
+    entry.size = path.stat().st_size
+    with path.open("rb") as source:
+        archive.addfile(entry, source)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    binary = args.binary
+    if binary.name not in ("rocketmq-admin-cli", "rocketmq-admin-cli.exe") or not binary.is_file():
+        parser.error("--binary must point to rocketmq-admin-cli or rocketmq-admin-cli.exe")
+    if not args.output.name.endswith(".tar.gz"):
+        parser.error("--output must be a .tar.gz archive")
+
+    root = Path(os.environ.get("RELEASE_SOURCE_ROOT", Path(__file__).resolve().parents[1]))
+    with (
+        args.output.open("wb") as output,
+        gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w") as archive,
+    ):
+        for name in ("LICENSE-APACHE", "NOTICE"):
+            add_file(archive, root / name, name, 0o644)
+        target = f"bin/{binary.name}"
+        add_file(archive, binary, target, 0o755)
+        # Write the link after its target so streaming extractors can resolve it.
+        alias = tarfile.TarInfo(f"bin/mqadmin-rs{binary.suffix}")
+        alias.type = tarfile.LNKTYPE
+        alias.linkname = target
+        alias.mode = 0o755
+        archive.addfile(alias)
+
+
+if __name__ == "__main__":
+    main()
