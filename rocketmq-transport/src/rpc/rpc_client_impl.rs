@@ -503,10 +503,13 @@ impl RpcClient for RpcClientImpl {
 // ==================== Callback-based Async Extension ====================
 
 impl RpcClientImpl {
-    /// Invokes RPC request with callback (non-blocking)
+    /// Starts the RPC on the remoting worker task group and returns its `TaskId`.
+    /// When the invocation completes, the callback receives its `Result`, including
+    /// errors that occur before the request is sent.
     ///
-    /// Unlike `invoke()` which awaits the response, this method spawns an async task
-    /// and invokes the callback when the response arrives.
+    /// # Panics
+    ///
+    /// Panics if the remoting client cannot spawn the callback task.
     ///
     /// # Use Cases
     ///
