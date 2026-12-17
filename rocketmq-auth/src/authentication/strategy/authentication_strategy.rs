@@ -58,6 +58,24 @@ use std::pin::Pin;
 use crate::authorization::context::authentication_context::AuthenticationContext;
 use crate::AuthServiceResult;
 
+/// A pinned, boxed future that resolves to `AuthServiceResult<()>`.
+/// It can borrow the strategy and authentication context for `'a`.
+/// This alias does not require the future to be `Send`.
+///
+/// # Examples
+///
+/// ```
+/// use rocketmq_auth::{AuthenticationContext, AuthenticationFuture, AuthenticationStrategy};
+///
+/// fn pending<'a>(
+///     strategy: &'a dyn AuthenticationStrategy,
+///     context: &'a dyn AuthenticationContext,
+/// ) -> AuthenticationFuture<'a> {
+///     strategy.authenticate(context)
+/// }
+/// ```
+pub type AuthenticationFuture<'a> = Pin<Box<dyn Future<Output = AuthServiceResult<()>> + 'a>>;
+
 /// Authentication strategy trait.
 ///
 /// This trait defines the contract for authentication strategies in RocketMQ.
@@ -135,8 +153,6 @@ use crate::AuthServiceResult;
 ///     }
 /// }
 /// ```
-pub type AuthenticationFuture<'a> = Pin<Box<dyn Future<Output = AuthServiceResult<()>> + 'a>>;
-
 pub trait AuthenticationStrategy: Send + Sync {
     /// Authenticates a request based on the provided authentication context.
     ///
