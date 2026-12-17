@@ -398,10 +398,7 @@ pub trait Controller: Send + Sync {
 
     // ==================== Metadata Queries ====================
 
-    /// Get replica information for a broker
-    ///
-    /// Returns detailed replica topology including master, in-sync replicas,
-    /// and out-of-sync replicas.
+    /// Reads master information and the sync state set for the named broker set.
     ///
     /// # Arguments
     ///
@@ -409,12 +406,10 @@ pub trait Controller: Send + Sync {
     ///
     /// # Returns
     ///
-    /// RemotingCommand with:
-    /// - Master broker ID and address
-    /// - Master epoch
-    /// - In-sync replica list
-    /// - Out-of-sync replica list
-    /// - Sync state set epoch
+    /// On success, the header carries the master epoch and, when available, the
+    /// master ID and address. The body contains the in-sync broker IDs and the
+    /// sync state set epoch. Use [`Self::get_sync_state_data`] for separate lists
+    /// of in-sync and out-of-sync replicas.
     async fn get_replica_info(
         &self,
         request: &GetReplicaInfoRequestHeader,
