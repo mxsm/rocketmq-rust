@@ -765,13 +765,13 @@ impl<PR> TransportSession<PR> {
         {
             RequestEnqueueResult::Queued(progress) => Some(progress),
             RequestEnqueueResult::Settled(CommandWriteResult::Written) => None,
-            RequestEnqueueResult::Settled(outcome) => return unwritten_request_outcome(outcome, deadline),
+            RequestEnqueueResult::Settled(outcome) => return classify_request_write_failure(outcome, deadline),
         };
 
         match deadline.timeout(rx).await {
             Ok(Ok(PendingRequestCompletion::Response(response))) => Ok(OutboundRequestResult::Response(response)),
             Ok(Ok(PendingRequestCompletion::WriteFailed(failure))) => {
-                unwritten_request_outcome(request_write_failure(failure, deadline), deadline)
+                classify_request_write_failure(request_write_failure(failure, deadline), deadline)
             }
             Ok(Ok(PendingRequestCompletion::DeadlineExpired)) => Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::deadline_expired(
@@ -1486,9 +1486,10 @@ mod lifecycle_tests {
     }
 }
 
-/// The outcome of a request that was not written: rejected before or during the write, or failed
-/// by the writer. A failure after the write started may have reached the peer.
-fn unwritten_request_outcome(
+/// Classifies the outcome of a request whose write failed: rejected before or during the
+/// write, or failed by the writer. The write may have started before it failed, so a failure
+/// carrying `WriteProgress::PossiblyPartial` may have reached the peer.
+fn classify_request_write_failure(
     outcome: CommandWriteResult,
     deadline: RequestDeadline,
 ) -> Result<OutboundRequestResult, TransportError> {
