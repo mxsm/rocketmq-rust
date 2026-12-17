@@ -100,15 +100,15 @@ pub fn is_sys_consumer_group_for_no_cold_read_limit(consumer_group: &str) -> boo
 }
 
 pub fn get_retry_topic(consumer_group: &str) -> String {
-    format!("{RETRY_GROUP_TOPIC_PREFIX}{consumer_group}")
+    [RETRY_GROUP_TOPIC_PREFIX, consumer_group].concat()
 }
 
 pub fn get_reply_topic(cluster_name: &str) -> String {
-    format!("{cluster_name}_{REPLY_TOPIC_POSTFIX}")
+    [cluster_name, "_", REPLY_TOPIC_POSTFIX].concat()
 }
 
 pub fn get_dlq_topic(consumer_group: &str) -> String {
-    format!("{DLQ_GROUP_TOPIC_PREFIX}{consumer_group}")
+    [DLQ_GROUP_TOPIC_PREFIX, consumer_group].concat()
 }
 
 pub fn is_lmq(lmq_meta_data: Option<&str>) -> bool {
