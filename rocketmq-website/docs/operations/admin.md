@@ -24,7 +24,10 @@ $env:NAMESRV_ADDR = "127.0.0.1:9876"
 export NAMESRV_ADDR='127.0.0.1:9876'
 ```
 
-For multiple NameServers, use a quoted semicolon-separated list. This is `NAMESRV_ADDR`, not `ROCKETMQ_NAMESRV_ADDR`. `-n` is available on selected subcommands, not a global root option. In particular, `cluster clusterList` and `consumer updateSubGroup` use the environment for discovery.
+For multiple NameServers, quote a semicolon-separated list. Pass `-n` or `--namesrvAddr` before
+the domain or after the subcommand, including `cluster clusterList` and `consumer updateSubGroup`.
+The subcommand's address overrides the root address, which overrides `NAMESRV_ADDR`.
+Commands with a named context reject `-n` and `--namesrvAddr` to protect their pinned endpoints.
 
 For secured services, provide the paired `ROCKETMQ_ACL_ACCESS_KEY` and `ROCKETMQ_ACL_SECRET_KEY`, plus optional `ROCKETMQ_ACL_SECURITY_TOKEN`, through the operator's protected environment. See [deployment security](../deployment/security.md). Confirm the endpoint and identity before changing state.
 

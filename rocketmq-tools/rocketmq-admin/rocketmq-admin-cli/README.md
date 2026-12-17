@@ -661,18 +661,26 @@ rocketmq-admin-cli export exportMetrics -c DefaultCluster -f /tmp/rocketmq/expor
 rocketmq-admin-cli export rocksDBConfigToJson -p /tmp/rocketmq/config -t topics -j true
 ```
 
-Most cluster-facing commands accept `-n` or `--namesrvAddr`. Where the command
-path supports the standard RocketMQ environment variable, you can also set:
+Use `-n` or `--namesrvAddr` before the command domain or after the subcommand.
+For example, `rocketmq-admin-cli -n 127.0.0.1:9876 cluster clusterList` and
+`rocketmq-admin-cli cluster clusterList -n 127.0.0.1:9876` select the same NameServer.
+The subcommand's address overrides the root address. Without either flag, the SDK
+checks `rocketmq.namesrv.addr`, the deprecated `rocketmq.rocketmq-namesrv.addr`, then
+`NAMESRV_ADDR`. Commands with a named context reject `-n` and `--namesrvAddr` to protect their pinned endpoints.
+Supply an explicit address for `nameserver getNamesrvConfig` and
+`queue checkRocksdbCqWriteProgress`, which require one even with the environment set.
 
-```bash
-set ROCKETMQ_NAMESRV_ADDR=127.0.0.1:9876
+In Windows Command Prompt:
+
+```bat
+set NAMESRV_ADDR=127.0.0.1:9876
 rocketmq-admin-cli topic topicList
 ```
 
 On Unix shells:
 
 ```bash
-export ROCKETMQ_NAMESRV_ADDR=127.0.0.1:9876
+export NAMESRV_ADDR=127.0.0.1:9876
 rocketmq-admin-cli topic topicList
 ```
 

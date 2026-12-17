@@ -119,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Admin CLI commands accept `-n` and `--namesrvAddr` before the domain or after the command. A command address takes precedence over the runtime default and SDK discovery. Rust callers constructing `ClientRuntimeConfig` with every field should add `default_namesrv_addr: None` to retain environment discovery ([#14981](https://github.com/mxsm/rocketmq-rust/issues/14981)).
 - **feat(broker):** Add `broker.runtimeEventInterval` (`runtimeEventInterval` in Java properties), which sets Tokio's `event_interval` on the Broker runtime through the new `RuntimeConfig::event_interval`. Unset keeps Tokio's default of 61, so behavior does not change; zero is rejected. The Broker now reads and validates its configuration before it builds the runtime ([#14636](https://github.com/mxsm/rocketmq-rust/issues/14636)).
 - **feat(model):** Add `EncodedProperties`, a validated block of encoded message properties, and `Properties::set_encoded`, which sets all of its properties in one step ([#14458](https://github.com/mxsm/rocketmq-rust/issues/14458)).
 - **admin-tui:** Watch consumer lag by group and topic during monitoring. Select a sparkline to inspect the history, peak and change since the previous round. After completion, press `v` to switch to the original events without losing either selection ([#14240](https://github.com/mxsm/rocketmq-rust/issues/14240)).

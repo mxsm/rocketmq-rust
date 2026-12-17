@@ -50,22 +50,27 @@ impl RocketMQCli {
                 let options = task.options;
                 let report = match task.prepare() {
                     Prepared::Ready(report) => *report,
-                    Prepared::Remote(remote) => match with_client(config, |runtime| remote.run(runtime, interrupt())) {
-                        Ok(mut run) => {
-                            if !run.shutdown.unwrap_or(false) {
-                                run.value.shutdown_failed();
+                    Prepared::Remote(remote) => {
+                        match with_client(config, None, |runtime| remote.run(runtime, interrupt())) {
+                            Ok(mut run) => {
+                                if !run.shutdown.unwrap_or(false) {
+                                    run.value.shutdown_failed();
+                                }
+                                run.value
                             }
-                            run.value
+                            Err(error) if error.code() == rocketmq_error::CORE_CONFIGURATION_PARSE_FAILED.code() => {
+                                remote.runtime_failed(Status::Invalid, "remoting")
+                            }
+                            Err(_) => remote.runtime_failed(Status::Failed, "runtime"),
                         }
-                        Err(error) if error.code() == rocketmq_error::CORE_CONFIGURATION_PARSE_FAILED.code() => {
-                            remote.runtime_failed(Status::Invalid, "remoting")
-                        }
-                        Err(_) => remote.runtime_failed(Status::Failed, "runtime"),
-                    },
+                    }
                 };
                 return Ok(report.finish(options, self.verbosity()));
             }
-            Dispatch::Remote(commands) => with_client(config, |runtime| execute_remote(commands, runtime))?.legacy()?,
+            Dispatch::Remote(commands) => with_client(config, self.namesrv_addr.clone(), |runtime| {
+                execute_remote(commands, runtime)
+            })?
+            .legacy()?,
         };
         Ok(self.exit_code(result))
     }
@@ -93,7 +98,11 @@ impl<T> Run<T> {
     }
 }
 
-fn with_client<F, T>(config: RuntimeConfig, execute: impl FnOnce(Arc<ClientRuntime>) -> F) -> CanonicalResult<Run<T>>
+fn with_client<F, T>(
+    config: RuntimeConfig,
+    default_namesrv_addr: Option<String>,
+    execute: impl FnOnce(Arc<ClientRuntime>) -> F,
+) -> CanonicalResult<Run<T>>
 where
     F: Future<Output = T>,
 {
@@ -107,7 +116,10 @@ where
     let run = with_owner(config, |owner| -> CanonicalResult<_> {
         let client_runtime = ClientRuntime::try_new(
             owner.root_context().component("rocketmq-admin-client"),
-            ClientRuntimeConfig::default(),
+            ClientRuntimeConfig {
+                default_namesrv_addr,
+                ..ClientRuntimeConfig::default()
+            },
             TelemetryHandle::noop(),
         )
         .map_err(|error| error.into_error())?;

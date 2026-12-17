@@ -551,17 +551,26 @@ rocketmq-admin-cli export exportMetrics -c DefaultCluster -f /tmp/rocketmq/expor
 rocketmq-admin-cli export rocksDBConfigToJson -p /tmp/rocketmq/config -t topics -j true
 ```
 
-多数面向集群的命令支持 `-n` 或 `--namesrvAddr`。当命令路径支持标准 RocketMQ 环境变量时，也可以设置：
+可以在命令域之前或子命令之后指定 `-n` 或 `--namesrvAddr`。例如，
+`rocketmq-admin-cli -n 127.0.0.1:9876 cluster clusterList` 和
+`rocketmq-admin-cli cluster clusterList -n 127.0.0.1:9876` 选择同一台 NameServer。
+子命令指定的地址优先于根命令。两者都未指定时，SDK 依次检查 `rocketmq.namesrv.addr`、
+已弃用的 `rocketmq.rocketmq-namesrv.addr` 和 `NAMESRV_ADDR`。
+即使已设置环境变量，`nameserver getNamesrvConfig` 和 `queue checkRocksdbCqWriteProgress`
+仍需要在根命令或子命令中显式指定地址。
+使用命名上下文的命令会拒绝 `-n` 和 `--namesrvAddr`，以保护上下文中固定的端点。
 
-```bash
-set ROCKETMQ_NAMESRV_ADDR=127.0.0.1:9876
+在 Windows 命令提示符中设置环境变量：
+
+```bat
+set NAMESRV_ADDR=127.0.0.1:9876
 rocketmq-admin-cli topic topicList
 ```
 
 在 Unix shell 中：
 
 ```bash
-export ROCKETMQ_NAMESRV_ADDR=127.0.0.1:9876
+export NAMESRV_ADDR=127.0.0.1:9876
 rocketmq-admin-cli topic topicList
 ```
 

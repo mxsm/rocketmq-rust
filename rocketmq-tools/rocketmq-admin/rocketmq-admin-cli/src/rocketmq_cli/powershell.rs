@@ -30,9 +30,13 @@ pub(super) fn generate(root: &mut Command, out: &mut impl Write) -> io::Result<(
     $path = ''
     $prefix = ''
     $inPath = $true
+    $skipAddress = $false
     foreach ($token in ($commandAst.CommandElements | Select-Object -Skip 1)) {
         if ($token.Extent.EndOffset -gt ($cursorPosition - $wordToComplete.Length)) { break }
         $previous = $token.Extent.Text
+        if ($skipAddress) { $skipAddress = $false; continue }
+        if ($previous -cin '-n','--namesrvAddr') { $skipAddress = $true; continue }
+        if ($previous -cmatch '^(--namesrvAddr=|-n.)') { continue }
         if ($previous -ceq '--verbose') { continue }
         if ($previous.StartsWith('-') -or $path -cin 'find','explain') { $inPath = $false }
         if ($inPath) { $path = "$path $previous".Trim() }

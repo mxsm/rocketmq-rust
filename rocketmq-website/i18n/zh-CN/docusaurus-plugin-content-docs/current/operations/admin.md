@@ -24,7 +24,9 @@ $env:NAMESRV_ADDR = "127.0.0.1:9876"
 export NAMESRV_ADDR='127.0.0.1:9876'
 ```
 
-多个 NameServer 使用带引号的分号分隔列表。变量名是 `NAMESRV_ADDR`，不是 `ROCKETMQ_NAMESRV_ADDR`。`-n` 只由部分子命令提供，不是根命令的全局选项。特别是 `cluster clusterList`、`consumer updateSubGroup`，发现地址来自环境变量。
+多个 NameServer 地址用分号分隔，并用引号括起。可以在命令域之前或子命令之后传入
+`-n` 或 `--namesrvAddr`，包括 `cluster clusterList` 和 `consumer updateSubGroup`。
+地址按子命令、根命令、环境变量 `NAMESRV_ADDR` 的顺序选用。使用命名上下文的命令会拒绝 `-n` 和 `--namesrvAddr`，以保护上下文中固定的端点。
 
 服务启用认证时，通过运维人员受保护的环境成对提供 `ROCKETMQ_ACL_ACCESS_KEY`、`ROCKETMQ_ACL_SECRET_KEY`，以及可选的 `ROCKETMQ_ACL_SECURITY_TOKEN`，详见[部署安全](../deployment/security.md)。变更状态前确认端点与身份。
 
