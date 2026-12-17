@@ -388,3 +388,98 @@ async fn cluster_update_previews_both_masters_before_writing_and_retains_a_faile
     calls[3..].sort_unstable();
     assert_eq!(calls, [('n', 106), ('a', 201), ('b', 201), ('a', 200), ('b', 200)]);
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[path = "support/confirmation.rs"]
+mod confirmation;
+
+async fn delete_topic(run_cli: impl AsyncFnOnce(Command) -> String) -> (String, Vec<RemotingCommand>) {
+    let ns = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let broker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = broker.local_addr().unwrap().to_string();
+    let cluster = json!({
+        "clusterAddrTable": {"east": ["a"]},
+        "brokerAddrTable": {"a": {
+            "cluster": "east", "brokerName": "a", "brokerAddrs": {"0": address}, "enableActingMaster": false
+        }}
+    });
+    let writes = RefCell::new(Vec::new());
+    let nameserver = |request: RemotingCommand| match request.code() {
+        106 => RemotingCommand::create_success_response_command().set_body(serde_json::to_vec(&cluster).unwrap()),
+        216 => {
+            writes.borrow_mut().push(request);
+            RemotingCommand::create_success_response_command()
+        }
+        code => panic!("unexpected NameServer request {code}"),
+    };
+    let delete = |request: RemotingCommand| {
+        assert_eq!(request.code(), 5002);
+        writes.borrow_mut().push(request);
+        RemotingCommand::create_success_response_command()
+    };
+    let cli = command(
+        &["topic", "deleteTopic", "-c", "east", "-t", "Orders"],
+        &ns.local_addr().unwrap().to_string(),
+    );
+    let stderr = tokio::select! {
+        result = run_cli(cli) => result,
+        _ = serve(&ns, nameserver) => unreachable!(),
+        _ = serve(&broker, delete) => unreachable!(),
+    };
+    (stderr, writes.into_inner())
+}
+
+fn assert_topic_deleted(writes: &[RemotingCommand]) {
+    assert_eq!(codes(writes), [5002, 216]);
+    let body: Value = serde_json::from_slice(writes[0].body().unwrap()).unwrap();
+    assert_eq!(body, json!({"topicList": ["Orders"]}));
+    assert_eq!(writes[1].ext_field("topic"), Some("Orders"));
+    assert_eq!(writes[1].ext_field("clusterName"), Some("east"));
+}
+
+#[tokio::test]
+async fn delete_topic_in_a_script_sends_the_original_requests_without_prompting() {
+    let (_, writes) = delete_topic(async |mut cli| {
+        let output = tokio::time::timeout(Duration::from_secs(15), cli.output())
+            .await
+            .unwrap()
+            .unwrap();
+        diagnostics(output)
+    })
+    .await;
+    assert_topic_deleted(&writes);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[tokio::test]
+async fn delete_topic_in_a_terminal_requires_explicit_confirmation() {
+    for (answer, yes, allowed) in [
+        (b"\n".as_slice(), false, false),
+        (b"no\n", false, false),
+        (b"yes\n", false, true),
+        (b"", true, true),
+    ] {
+        let (stderr, writes) = delete_topic(async |mut cli| {
+            if yes {
+                cli.arg("-y");
+            }
+            let (status, stderr) = confirmation::run_in_terminal(cli, answer).await;
+            assert!(status.success(), "{status}: {stderr}");
+            stderr
+        })
+        .await;
+        if allowed {
+            assert_topic_deleted(&writes);
+        } else {
+            assert!(writes.is_empty(), "unexpected deletes: {:?}", codes(&writes));
+        }
+        if yes {
+            assert!(!stderr.contains("[y/N]"), "{stderr}");
+        } else {
+            assert!(
+                stderr.contains("Orders") && stderr.contains("east") && stderr.contains("[y/N]"),
+                "{stderr}"
+            );
+        }
+    }
+}

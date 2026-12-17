@@ -18,6 +18,9 @@ use rocketmq_admin_core::client_adapter::services::controller::ControllerService
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 
 #[derive(Debug, Clone, Parser)]
 pub struct CleanBrokerMetadataSubCommand {
@@ -61,6 +64,9 @@ pub struct CleanBrokerMetadataSubCommand {
         help = "Whether clean up living brokers, default value is false"
     )]
     clean_living_broker: bool,
+
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl CommandExecute for CleanBrokerMetadataSubCommand {
@@ -70,6 +76,44 @@ impl CommandExecute for CleanBrokerMetadataSubCommand {
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
         let request = self.request()?;
+        let mut target = prompt_label(request.broker_name().as_str());
+        target.push_str(&format!(
+            " on Controller {}",
+            prompt_label(request.controller_addr().as_str())
+        ));
+        // The Controller keys cleanup by Broker name. Cluster is an input to
+        // liveness checks, which --cleanLivingBroker bypasses together with IDs.
+        if let Some(cluster) = request.cluster_name() {
+            let cluster = prompt_label(cluster.as_str());
+            if request.clean_living_broker() {
+                target.push_str(&format!(" (cluster argument {cluster} does not limit cleanup)"));
+            } else {
+                target.push_str(&format!(" with cluster argument {cluster}"));
+            }
+        }
+        if request.clean_living_broker() {
+            target.push_str(" for all replicas, including live replicas");
+            if request.broker_controller_ids_to_clean().is_some() {
+                target.push_str(" (replica ID filter ignored)");
+            }
+        } else if let Some(ids) = request.broker_controller_ids_to_clean() {
+            target.push_str(&format!(
+                " for replica IDs {} if all are offline",
+                prompt_label(ids.as_str())
+            ));
+        } else {
+            target.push_str(" for all replicas if the set has no master");
+        }
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Clean metadata for Broker",
+            target,
+            self.confirmation.yes,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let broker_name = request.broker_name().to_string();
         ControllerService::clean_controller_metadata_by_request_with_credentials(
             request,

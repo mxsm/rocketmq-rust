@@ -540,6 +540,39 @@ Rust 调用方直接构造 `Commands::Find` 或 `Commands::Explain` 时需从 `r
 `-y` / `--yes` 跳过确认，仍显示警告。任一流被重定向时，命令无需确认便会执行，
 脚本也应显式传入需要保留的设置。
 
+## 删除、清理或修改位点前的确认
+
+当标准输入和标准错误都是终端时，以下命令会在联系服务前提示操作对象和范围。
+按回车即可取消。只有明确输入 `y` 或 `yes` 才会继续。取消后命令正常退出，不发送变更请求。
+
+```text
+$ rocketmq-admin-cli topic deleteTopic -t Orders -c east
+Delete topic Orders from every Broker of east? [y/N]
+```
+
+| 域 | 执行前需要确认的命令 |
+| --- | --- |
+| `topic` | `deleteTopic` |
+| `consumer` | `deleteSubGroup` |
+| `auth` | `deleteUser`、`deleteAcl` |
+| `nameserver` | `deleteKvConfig` |
+| `broker` | `cleanUnusedTopic`、`cleanExpiredCQ`、`deleteExpiredCommitLog`、`removeColdDataFlowCtrGroupConfig`、`resetMasterFlushOffset` |
+| `controller` | `cleanBrokerMetadata` |
+| `offset` | `resetOffsetByTime`、`resetOffsetByTimeOld`、`skipAccumulatedMessage` |
+
+可用 `-y` 或 `--yes` 在终端里跳过确认。重定向标准输入或标准错误后，命令会直接执行，
+不会读取回答。脚本应在调用前核对目标和权限。只重定向标准输出时，标准错误仍会显示问题。
+
+确认前请核对作用范围。使用 `deleteSubGroup -c` 时，所有主 Broker 删除成功后，
+CLI 还会尝试删除该组的重试和死信 Topic。用 `-b` 指定单台 Broker 时会跳过这一步。
+在 Rust Broker 上，即使不加 `-r`，删除绑定 Lite Topic 的组也会清理其位点。删除用户
+会一并删除其 ACL。删除 Topic 会清理相关位点，还可能删除关联的 POP 重试 Topic。
+所有主 Broker 删除成功后，CLI 会从 NameServer 删除该 Topic 的路由。
+
+`cleanExpiredCQ --dry-run` 预览时跳过确认。实际清理时，Topic 参数只用于筛选 Broker，
+清理范围覆盖所选 Broker 的全部 Topic。在 Rust Controller 上，`cleanBrokerMetadata -l`
+会按 Broker 名称清理整个副本集的元数据，包括存活副本。指定集群或副本 ID 都不会缩小清理范围。
+
 ## 预览会检查什么
 
 | 命令 | 预览参数 | 预览允许的读取 | 跳过的操作 |

@@ -650,6 +650,43 @@ When a warning appears and both stdin and stderr are terminals, press Enter to c
 is redirected the command proceeds without prompting, so scripts must still supply the settings
 they want to keep.
 
+## Confirm a deletion, cleanup or offset change
+
+When both stdin and stderr are terminals, these commands ask about the object and scope
+before contacting the service. Press Enter to cancel. Only an explicit `y` or `yes` continues.
+Cancellation exits successfully without sending a change.
+
+```text
+$ rocketmq-admin-cli topic deleteTopic -t Orders -c east
+Delete topic Orders from every Broker of east? [y/N]
+```
+
+| Domain | Commands that ask before execution |
+| --- | --- |
+| `topic` | `deleteTopic` |
+| `consumer` | `deleteSubGroup` |
+| `auth` | `deleteUser`, `deleteAcl` |
+| `nameserver` | `deleteKvConfig` |
+| `broker` | `cleanUnusedTopic`, `cleanExpiredCQ`, `deleteExpiredCommitLog`, `removeColdDataFlowCtrGroupConfig`, `resetMasterFlushOffset` |
+| `controller` | `cleanBrokerMetadata` |
+| `offset` | `resetOffsetByTime`, `resetOffsetByTimeOld`, `skipAccumulatedMessage` |
+
+Use `-y` or `--yes` to skip the question in a terminal. If stdin or stderr is redirected,
+the command proceeds without reading an answer. Check the target and permissions in your
+script before invoking it. Redirecting stdout alone still allows the question on stderr.
+
+Check the scope before answering. With `deleteSubGroup -c`, once deletion succeeds on
+all masters, the CLI also tries to delete the group's retry and dead-letter topics. A
+single-Broker deletion with `-b` skips that step. On a Rust Broker, deleting a group bound
+to a Lite topic clears its offsets even without `-r`. Deleting a user also removes its ACL.
+Deleting a topic clears its offsets and can remove related POP retry topics. After all
+master deletions succeed, the CLI removes the topic route from the NameServer.
+
+`cleanExpiredCQ --dry-run` skips confirmation. For a live cleanup, a topic filter selects
+Brokers and cleanup covers all topics on those Brokers. On the Rust Controller,
+`cleanBrokerMetadata -l` targets the whole replica set for the named Broker, including
+live replicas. Supplying a cluster or replica IDs does not narrow that cleanup.
+
 ## What a dry run checks
 
 | Command | Preview flags | Reads allowed during preview | Skipped action |

@@ -101,6 +101,13 @@ cargo run -p rocketmq-admin-cli -- consumer updateSubGroup -g docs_first_message
 
 ## 改变消费或移除状态的操作
 
+删除 Topic、消费组、用户、ACL、键或 Broker 配置前，请在终端提示中核对对象与范围。
+清理、重置位点和跳过积压时也会确认。按回车取消，输入 `yes` 继续。取消后命令正常退出，
+不发送请求。`cleanExpiredCQ --dry-run` 预览时跳过确认。
+
+只有标准输入和标准错误都是终端时才会提问。可用 `-y` 或 `--yes` 跳过确认。
+脚本重定向任一流后会直接执行，请在调用前核对操作目标。只重定向标准输出时仍会确认。
+
 | 命令类别 | 执行前需要明确的影响 |
 | --- | --- |
 | `offset resetOffsetByTime` | 修改组的队列位置；向前回退会重放保留数据，向后跳转会跳过处理 |

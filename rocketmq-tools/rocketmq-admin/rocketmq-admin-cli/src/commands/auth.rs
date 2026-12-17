@@ -38,8 +38,17 @@ use crate::commands::auth::list_acl_sub_command::ListAclSubCommand;
 use crate::commands::auth::list_users_sub_command::ListUsersSubCommand;
 use crate::commands::auth::update_acl_sub_command::UpdateAclSubCommand;
 use crate::commands::auth::update_user_sub_command::UpdateUserSubCommand;
+use crate::ui::prompt::broker_scope;
 use clap::Subcommand;
+use rocketmq_admin_core::client_adapter::services::auth::AuthTarget;
 use rocketmq_error::Result as CanonicalResult;
+
+fn deletion_scope(target: &AuthTarget) -> String {
+    match target {
+        AuthTarget::BrokerAddr(addr) => broker_scope(Some(addr.as_str()), None),
+        AuthTarget::ClusterName(name) => broker_scope(None, Some(name.as_str())),
+    }
+}
 
 #[derive(Subcommand)]
 pub enum AuthCommands {

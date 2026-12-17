@@ -103,6 +103,15 @@ stream redirected, the command still warns and proceeds without confirmation.
 
 ## Operations that change consumption or remove state
 
+Before deleting a Topic, group, user, ACL, key or Broker configuration, check the object
+and scope in the terminal question. Cleanup, offset resets and skipping a backlog use
+the same rule. Press Enter to cancel or type `yes` to continue. A cancellation sends no
+request and exits successfully. `cleanExpiredCQ --dry-run` skips the question.
+
+The CLI asks only when stdin and stderr are both terminals. `-y` or `--yes` skips the
+question. A script that redirects either stream proceeds automatically, so check the target
+before calling the command. Redirecting only stdout keeps confirmation active.
+
 | Command family | Effect to plan before execution |
 | --- | --- |
 | `offset resetOffsetByTime` | Changes the group's queue positions; older positions replay retained data, newer positions skip processing |

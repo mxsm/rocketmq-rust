@@ -17,6 +17,9 @@ use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::broker_scope;
+use crate::ui::prompt::confirm_or_proceed;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerBooleanOperationResult;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerOptionalTarget;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerService;
@@ -32,6 +35,9 @@ pub struct CleanUnusedTopicSubCommand {
 
     #[arg(short = 'c', long = "cluster", required = false, help = "Cluster name")]
     cluster_name: Option<String>,
+
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl CleanUnusedTopicSubCommand {
@@ -46,12 +52,17 @@ impl CommandExecute for CleanUnusedTopicSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        let result = BrokerService::clean_unused_topic_by_request_with_credentials(
-            self.request()?,
-            credentials,
-            client_runtime.clone(),
-        )
-        .await?;
+        let request = self.request()?;
+        let scope = broker_scope(
+            request.broker_addr().map(|addr| addr.as_str()),
+            request.cluster_name().map(|cluster| cluster.as_str()),
+        );
+        if !confirm_or_proceed(&client_runtime, "Clean unused topics on", scope, self.confirmation.yes).await? {
+            return Ok(());
+        }
+        let result =
+            BrokerService::clean_unused_topic_by_request_with_credentials(request, credentials, client_runtime.clone())
+                .await?;
         print_result(&result);
         Ok(())
     }

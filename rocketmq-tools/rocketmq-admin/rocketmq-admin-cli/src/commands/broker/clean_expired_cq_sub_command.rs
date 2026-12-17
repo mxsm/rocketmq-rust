@@ -17,6 +17,10 @@ use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::broker_scope;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerService;
 use rocketmq_admin_core::client_adapter::services::broker::CleanExpiredConsumeQueueReport;
 use rocketmq_admin_core::client_adapter::services::broker::CleanExpiredConsumeQueueRequest;
@@ -48,6 +52,9 @@ pub struct CleanExpiredCQSubCommand {
         help = "List brokers using cluster or route metadata as needed. No cleanup is requested"
     )]
     dry_run: bool,
+
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl CleanExpiredCQSubCommand {
@@ -99,6 +106,28 @@ impl CommandExecute for CleanExpiredCQSubCommand {
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
         let request = self.request()?;
+        if !request.dry_run() {
+            let mut scope = broker_scope(
+                request.broker_addr().map(|addr| addr.as_str()),
+                request.cluster_name().map(|cluster| cluster.as_str()),
+            );
+            if let Some(topic) = request.topic() {
+                scope.push_str(&format!(
+                    " selected by the route for topic {}",
+                    prompt_label(topic.as_str())
+                ));
+            }
+            if !confirm_or_proceed(
+                &client_runtime,
+                "Clean expired consume queues for all topics on",
+                scope,
+                self.confirmation.yes,
+            )
+            .await?
+            {
+                return Ok(());
+            }
+        }
         let report = BrokerService::clean_expired_consume_queue_by_request_with_credentials(
             request.clone(),
             credentials,

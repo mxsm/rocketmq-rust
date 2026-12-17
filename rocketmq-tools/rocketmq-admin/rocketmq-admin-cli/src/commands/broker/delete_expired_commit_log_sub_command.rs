@@ -17,6 +17,9 @@ use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::broker_scope;
+use crate::ui::prompt::confirm_or_proceed;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerBooleanOperationResult;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerOptionalTarget;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerService;
@@ -32,6 +35,9 @@ pub struct DeleteExpiredCommitLogSubCommand {
 
     #[arg(short = 'c', long = "cluster", required = false, help = "Cluster name")]
     cluster_name: Option<String>,
+
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl DeleteExpiredCommitLogSubCommand {
@@ -46,8 +52,23 @@ impl CommandExecute for DeleteExpiredCommitLogSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let request = self.request()?;
+        let scope = broker_scope(
+            request.broker_addr().map(|addr| addr.as_str()),
+            request.cluster_name().map(|cluster| cluster.as_str()),
+        );
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Delete expired commit log files on",
+            scope,
+            self.confirmation.yes,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result = BrokerService::delete_expired_commit_log_by_request_with_credentials(
-            self.request()?,
+            request,
             credentials,
             client_runtime.clone(),
         )

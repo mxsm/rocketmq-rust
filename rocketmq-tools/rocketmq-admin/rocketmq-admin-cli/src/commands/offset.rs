@@ -28,6 +28,15 @@ use crate::commands::offset::reset_offset_by_time_old_sub_command::ResetOffsetBy
 use crate::commands::offset::reset_offset_by_time_sub_command::ResetOffsetByTimeSubCommand;
 use crate::commands::offset::skip_accumulated_message_sub_command::SkipAccumulatedMessageSubCommand;
 
+fn consumer_scope(group: &str, topic: &str, route: Option<&str>) -> String {
+    use crate::ui::prompt::prompt_label;
+    let mut scope = format!("group {} on topic {}", prompt_label(group), prompt_label(topic));
+    if let Some(route) = route {
+        scope.push_str(&format!(" via {}", prompt_label(route)));
+    }
+    scope
+}
+
 #[derive(Subcommand)]
 pub enum OffsetCommands {
     #[command(

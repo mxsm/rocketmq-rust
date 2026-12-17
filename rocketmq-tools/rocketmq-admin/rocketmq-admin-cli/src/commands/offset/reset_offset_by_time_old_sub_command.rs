@@ -22,6 +22,7 @@ use rocketmq_runtime::common::time_utils::parse_date;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::confirm_or_proceed;
 use rocketmq_admin_core::client_adapter::services::offset::OffsetService;
 use rocketmq_admin_core::client_adapter::services::offset::ResetOffsetByTimeOldRequest;
 
@@ -134,6 +135,21 @@ impl CommandExecute for ResetOffsetByTimeOldSubCommand {
             return Ok(());
         };
 
+        let scope = super::consumer_scope(
+            request.group().as_str(),
+            request.topic().as_str(),
+            request.cluster().map(|name| name.as_str()),
+        );
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Reset offsets for",
+            format!("{scope} to timestamp {}", request.timestamp()),
+            self.common_args.skip_confirm,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let rollback_stats = OffsetService::reset_offset_by_time_old_by_request_with_credentials(
             request.clone(),
             credentials,
