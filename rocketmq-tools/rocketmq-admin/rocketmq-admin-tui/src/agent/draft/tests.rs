@@ -46,7 +46,7 @@ fn trial_is_closed_by_default_and_public_form_fields_match_the_catalog() {
     for &command in ProposalCommand::ALL {
         let spec = catalog.iter().find(|spec| spec.id == command.as_str()).unwrap();
         let trial = crate::agent::exposed_proposal(spec, None, true);
-        assert_eq!(trial.is_some(), spec.risk_level != RiskLevel::Dangerous, "{}", spec.id);
+        assert!(trial.is_some(), "{}", spec.id);
         assert_eq!(
             crate::agent::exposed_proposal(spec, None, false).is_some(),
             spec.id == TOPIC
@@ -63,8 +63,13 @@ fn trial_is_closed_by_default_and_public_form_fields_match_the_catalog() {
     }
     assert_eq!(
         catalog.iter().filter(|s| crate::agent::can_propose(s, true)).count(),
-        37
+        55
     );
+    let dangerous = catalog.iter().filter(|spec| spec.risk_level == RiskLevel::Dangerous);
+    assert_eq!(dangerous.clone().count(), 18);
+    for spec in dangerous {
+        assert!(draft(spec.id, &[]).dangerous());
+    }
 }
 
 #[test]

@@ -143,9 +143,7 @@ pub(crate) fn can_propose(command: &CommandSpec, trial: bool) -> bool {
     let enabled = if command.id == "topic.update" {
         command.risk_level == RiskLevel::Mutating
     } else {
-        trial
-            && command.risk_level != RiskLevel::Dangerous
-            && command.id.parse::<rocketmq_tui_protocol::ProposalCommand>().is_ok()
+        trial && command.id.parse::<rocketmq_tui_protocol::ProposalCommand>().is_ok()
     };
     enabled && classify(command.id, CLASSIFICATIONS) == Some(UserOnly)
 }
