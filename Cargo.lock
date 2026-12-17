@@ -4395,6 +4395,7 @@ dependencies = [
  "anyhow",
  "crossterm",
  "ratatui",
+ "rcgen",
  "rocketmq-admin-core",
  "rocketmq-error",
  "rocketmq-model",
@@ -4406,6 +4407,7 @@ dependencies = [
  "serde_json",
  "strum",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tracing",
 ]

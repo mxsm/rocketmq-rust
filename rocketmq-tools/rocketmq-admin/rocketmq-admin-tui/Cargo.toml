@@ -52,4 +52,6 @@ serde_json = { workspace = true }
 strum      = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+rcgen        = "0.14"
+tokio        = { workspace = true, features = ["test-util"] }
+tokio-rustls = "0.26"
