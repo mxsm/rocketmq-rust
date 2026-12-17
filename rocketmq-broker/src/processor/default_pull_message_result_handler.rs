@@ -309,7 +309,9 @@ fn store_result(
 }
 
 impl<MS: BrokerReadStore> DefaultPullMessageResultHandler<MS> {
-    /// Read message result and return (body bytes, last store timestamp)
+    /// Concatenates the mapped message buffers and returns the body as `Some(Bytes)`.
+    /// If the last parsed store timestamp is positive, records disk lag for the
+    /// consumer group, topic and queue.
     fn read_get_message_result(
         &self,
         get_message_result: &GetMessageResult,
