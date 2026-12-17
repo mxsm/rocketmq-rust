@@ -51,7 +51,9 @@ use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::Result as CanonicalResult;
 
 mod scoped;
+mod update;
 pub use scoped::{ScopedConsumerProgressRequest, ScopedConsumerProgressRow, ScopedMonitoringRequest};
+pub use update::SubscriptionGroupUpdatePreview;
 
 fn trim_optional_string(value: Option<String>) -> Option<String> {
     value
@@ -828,10 +830,16 @@ impl ConsumerService {
         request: &UpdateSubscriptionGroupRequest,
     ) -> CanonicalResult<ConsumerOperationResult> {
         request.validate()?;
+        let broker_addrs = resolve_master_targets(admin, request.target()).await?;
+        Ok(Self::write_subscription_group(admin, request, broker_addrs).await)
+    }
+
+    async fn write_subscription_group(
+        admin: &DefaultMQAdminExt,
+        request: &UpdateSubscriptionGroupRequest,
+        broker_addrs: Vec<CheetahString>,
+    ) -> ConsumerOperationResult {
         let mut result = ConsumerOperationResult::empty();
-        let broker_addrs = resolve_master_targets(admin, request.target())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
         crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
         for broker_addr in broker_addrs {
             match admin
@@ -844,7 +852,7 @@ impl ConsumerService {
                     .push(ConsumerOperationFailure::from_error(broker_addr, &error)),
             }
         }
-        Ok(result)
+        result
     }
 
     pub async fn update_subscription_group_list_by_request_with_credentials(

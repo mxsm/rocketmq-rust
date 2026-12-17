@@ -16,3 +16,4 @@ pub mod output;
 pub mod progress;
 pub mod prompt;
 pub mod styles;
+pub(crate) mod terminal;

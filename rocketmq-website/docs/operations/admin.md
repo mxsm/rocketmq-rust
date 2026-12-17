@@ -86,6 +86,15 @@ cargo run -p rocketmq-admin-cli -- consumer updateSubGroup -g docs_first_message
 
 Reusing an existing Topic/group can update its configuration. Query the route and group behavior after the operation. A cluster-targeted operation may affect multiple Brokers and is not a transaction across them; inspect failures and resulting state per target.
 
+Both commands replace the configuration. For example, omitting `-r` and `-w` from `updateTopic`
+resets both queue counts to eight. Before writing, check stderr for changes to omitted fields on
+each Broker. A failed read produces an unknown-configuration warning. A missing object is created
+without a warning.
+
+If a warning appears and both stdin and stderr are terminals, press Enter to cancel and specify
+the values you want to keep. Type `yes` to accept the defaults. With `-y` / `--yes` or either
+stream redirected, the command still warns and proceeds without confirmation.
+
 ## Operations that change consumption or remove state
 
 | Command family | Effect to plan before execution |

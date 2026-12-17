@@ -22,6 +22,7 @@ use rocketmq_protocol::protocol::subscription::group_retry_policy::GroupRetryPol
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
 
 use crate::commands::CommandExecute;
+use crate::commands::update_preview::{Resets, confirm_update};
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerOperationResult;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerService;
 use rocketmq_admin_core::client_adapter::services::consumer::UpdateSubscriptionGroupRequest;
@@ -111,6 +112,13 @@ pub struct UpdateSubGroupSubCommand {
 
     #[arg(long = "attributes", required = false, help = "attribute(+a=b,+c=d,-e)")]
     attributes: Option<String>,
+
+    #[arg(
+        short = 'y',
+        long = "yes",
+        help = "Skip confirmation but still warn about reset fields"
+    )]
+    skip_confirm: bool,
 }
 
 impl UpdateSubGroupSubCommand {
@@ -182,6 +190,90 @@ impl UpdateSubGroupSubCommand {
         )
     }
 
+    fn compare(&self, current: &SubscriptionGroupConfig, target: &SubscriptionGroupConfig, resets: &mut Resets) {
+        resets.omitted(
+            "consume-enable",
+            self.consume_enable.is_some(),
+            current.consume_enable(),
+            target.consume_enable(),
+        );
+        resets.omitted(
+            "consume-from-min-enable",
+            self.consume_from_min_enable.is_some(),
+            current.consume_from_min_enable(),
+            target.consume_from_min_enable(),
+        );
+        resets.omitted(
+            "consume-broadcast-enable",
+            self.consume_broadcast_enable.is_some(),
+            current.consume_broadcast_enable(),
+            target.consume_broadcast_enable(),
+        );
+        resets.omitted(
+            "consume-message-orderly",
+            self.consume_message_orderly.is_some(),
+            current.consume_message_orderly(),
+            target.consume_message_orderly(),
+        );
+        resets.omitted(
+            "retry-max-times",
+            self.retry_max_times.is_some(),
+            current.retry_max_times(),
+            target.retry_max_times(),
+        );
+        resets.omitted(
+            "retry-queue-nums",
+            self.retry_queue_nums.is_some(),
+            current.retry_queue_nums(),
+            target.retry_queue_nums(),
+        );
+        resets.omitted(
+            "broker-id",
+            self.broker_id.is_some(),
+            current.broker_id(),
+            target.broker_id(),
+        );
+        resets.omitted(
+            "which-broker-when-consume-slowly",
+            self.which_broker_when_consume_slowly.is_some(),
+            current.which_broker_when_consume_slowly(),
+            target.which_broker_when_consume_slowly(),
+        );
+        resets.omitted(
+            "notify-consumer-ids-changed",
+            self.notify_consumer_ids_changed.is_some(),
+            current.notify_consumer_ids_changed_enable(),
+            target.notify_consumer_ids_changed_enable(),
+        );
+        resets.omitted(
+            "group-sys-flag",
+            false,
+            current.group_sys_flag(),
+            target.group_sys_flag(),
+        );
+        resets.omitted(
+            "consume-timeout-minute",
+            false,
+            current.consume_timeout_minute(),
+            target.consume_timeout_minute(),
+        );
+
+        // Do not print subscription expressions, retry schedules or attributes.
+        // With no -p the target has the default policy and no custom schedules.
+        let policy = current.group_retry_policy();
+        if self.group_retry_policy.is_none()
+            && (policy.type_() != target.group_retry_policy().type_()
+                || policy.exponential_retry_policy().is_some()
+                || policy.customized_retry_policy().is_some())
+        {
+            resets.omitted("group-retry-policy", false, "configured", "default");
+        }
+        if current.subscription_data_set().is_some() {
+            resets.omitted("subscription-data-set", false, "configured", "unset");
+        }
+        // Attributes are applied as a delta by the Broker, so omitting them preserves them.
+    }
+
     fn print_result(
         subscription_group_config: &SubscriptionGroupConfig,
         result: ConsumerOperationResult,
@@ -213,12 +305,21 @@ impl CommandExecute for UpdateSubGroupSubCommand {
     ) -> CanonicalResult<()> {
         let request = self.request()?;
         let config = request.config().clone();
-        let result = ConsumerService::update_subscription_group_by_request_with_credentials(
-            request,
-            credentials,
-            client_runtime.clone(),
+        let preview =
+            ConsumerService::preview_subscription_group_update(request, credentials.clone(), client_runtime.clone())
+                .await?;
+        if !confirm_update(
+            &client_runtime,
+            "updateSubGroup",
+            preview.brokers(),
+            self.skip_confirm,
+            |current, resets| self.compare(current, &config, resets),
         )
-        .await?;
+        .await?
+        {
+            return Ok(());
+        }
+        let result = preview.execute(credentials, client_runtime).await?;
         Self::print_result(&config, result)
     }
 }

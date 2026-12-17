@@ -20,13 +20,17 @@ use std::collections::HashSet;
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::{BrokerAdmin, ClientResult, DefaultMQAdminExt, RouteAdmin, TopicAdmin};
 use rocketmq_error::Result;
+use rocketmq_model::common::config::TopicConfig;
+use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 
+pub(super) use self::current::{lookup_subscription_group, read_brokers, CurrentConfig};
 use super::errors;
 use super::resolver::BrokerAddressResolver;
 
+pub(super) mod current;
 #[cfg(test)]
 mod tests;
 
@@ -136,4 +140,35 @@ pub(super) fn validate_route(topic: &str, route: &TopicRouteData) -> Result<()> 
         ));
     }
     Ok(())
+}
+
+/// A partial master list is unsafe for a replacement, particularly when
+/// an ordered topic will also replace the whole NameServer order map.
+pub(super) fn preview_cluster_masters(info: &ClusterInfo, cluster: &str) -> Result<Vec<CheetahString>> {
+    validate_cluster(info, Some(cluster))?;
+    let mut masters = BrokerAddressResolver::fetch_master_addr_by_cluster_name(info, cluster)?;
+    let members = info.cluster_addr_table.as_ref().and_then(|table| table.get(cluster));
+    if members.is_none_or(|names| names.len() != masters.len()) {
+        return Err(errors::broker_metadata_unavailable("missing master"));
+    }
+    let mut endpoints = HashSet::new();
+    for addr in &masters {
+        let key =
+            super::cluster::endpoint_key(addr).ok_or_else(|| errors::broker_metadata_unavailable("invalid master"))?;
+        if !endpoints.insert(key) {
+            return Err(errors::broker_metadata_unavailable("duplicate master"));
+        }
+    }
+    masters.sort_unstable();
+    Ok(masters)
+}
+
+pub(super) fn current_topic(result: ClientResult<TopicConfig>, topic: &CheetahString) -> CurrentConfig<TopicConfig> {
+    match result {
+        Ok(config) if config.topic_name.as_ref() == Some(topic) => CurrentConfig::Present(config),
+        Err(error) if errors::mutation_response_code(&error) == Some(ResponseCode::TopicNotExist) => {
+            CurrentConfig::Missing
+        }
+        Ok(_) | Err(_) => CurrentConfig::Unknown,
+    }
 }

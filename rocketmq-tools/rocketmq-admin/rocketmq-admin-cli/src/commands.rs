@@ -42,6 +42,7 @@ use task::StatusExt;
 pub use task::TaskOutput;
 pub use watch::{WatchCommands, WatchLagArgs};
 mod topic;
+mod update_preview;
 mod watch;
 
 pub(crate) use catalog::option_names;
