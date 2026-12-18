@@ -314,10 +314,9 @@ pub(crate) fn normalize_queue_table_keys(input: &str, queue_tables: &[&str], cli
 
         output.push('{');
         index += 1;
-        let Some((normalized_map, next_index)) = normalize_object_key_map_body(&chars, index, keys) else {
+        let Some(next_index) = append_object_key_map_body(&chars, index, keys, &mut output) else {
             return input.to_owned();
         };
-        output.push_str(&normalized_map);
         index = next_index;
     }
     output
@@ -331,8 +330,7 @@ pub(crate) fn append_message_queue_object_key(output: &mut String, queue: &Messa
     Ok(())
 }
 
-fn normalize_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys) -> Option<(String, usize)> {
-    let mut output = String::new();
+fn append_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys, output: &mut String) -> Option<usize> {
     let mut expecting_key = true;
     let mut nested_value_depth = 0usize;
     let length = chars.len();
@@ -343,13 +341,13 @@ fn normalize_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys
             match current {
                 '}' => {
                     output.push('}');
-                    return Some((output, index + 1));
+                    return Some(index + 1);
                 }
                 '{' if matches!(keys, MapKeys::Clients) => return None,
                 '{' => {
                     let object_end = consume_balanced_object_end(chars, index)?;
                     let raw_key = chars[index..=object_end].iter().collect::<String>();
-                    append_json_string(&mut output, &raw_key);
+                    append_json_string(output, &raw_key);
                     index = object_end + 1;
                     expecting_key = false;
                 }
@@ -374,10 +372,8 @@ fn normalize_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys
                 index = string_end + 1;
             }
             '{' if matches!(keys, MapKeys::Clients) && nested_value_depth == 0 => {
-                let (offsets, next) = normalize_object_key_map_body(chars, index + 1, MapKeys::Queues)?;
                 output.push('{');
-                output.push_str(&offsets);
-                index = next;
+                index = append_object_key_map_body(chars, index + 1, MapKeys::Queues, output)?;
             }
             '{' | '[' => {
                 nested_value_depth += 1;
@@ -387,7 +383,7 @@ fn normalize_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys
             '}' => {
                 if nested_value_depth == 0 {
                     output.push('}');
-                    return Some((output, index + 1));
+                    return Some(index + 1);
                 }
                 nested_value_depth -= 1;
                 output.push('}');
@@ -410,7 +406,7 @@ fn normalize_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys
         }
     }
 
-    Some((output, index))
+    Some(index)
 }
 
 fn append_json_string(output: &mut String, value: &str) {
