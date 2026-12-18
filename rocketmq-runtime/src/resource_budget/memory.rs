@@ -119,12 +119,12 @@ impl ProcessMemoryLimit {
 
     /// Detects the effective process memory limit through an injectable file view.
     ///
-    /// The explicit environment override wins. Otherwise the cgroup membership
-    /// and mounts are read from the view when the platform uses them, and the
-    /// smallest finite hard limit wins over the host physical memory fallback.
-    /// A `HostPhysicalMemory` source on Linux means no finite cgroup hard limit
-    /// was visible from this process's membership, so the kernel may enforce a
-    /// tighter constraint than the reported one.
+    /// `ROCKETMQ_PROCESS_MEMORY_LIMIT_BYTES` takes precedence. Otherwise, the
+    /// effective limit is the smaller of host physical memory and the visible
+    /// cgroup hard limit, or the only one available. On Linux, a
+    /// `HostPhysicalMemory` source can mean the host limit was smaller than a
+    /// visible cgroup limit. The kernel may enforce a tighter limit outside
+    /// the visible cgroup hierarchy.
     ///
     /// # Errors
     ///
