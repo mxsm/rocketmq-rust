@@ -19,7 +19,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use rocketmq_model::message::{StoreMeta, StoredMessage};
+use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::{Properties, StoreMeta, StoredMessage, SystemKey};
 use rocketmq_model::utils::message_utils::build_message_id_cheetah;
 use rocketmq_protocol::message::frame::encode_frame;
 use rocketmq_protocol::protocol::RemotingCommand;
@@ -37,6 +38,7 @@ const BASE: &[&str] = &["message", "queryMsgById", "-t", "Orders"];
 const DIRECT: &[&str] = &["-g", "billing", "-d", "client-a"];
 const RESEND: &[&str] = &["-s", "true", "-u", "east-unit"];
 const PAYLOAD: &[u8] = b"caf\xe9";
+const VIP: &str = "%LMQ%$Orders$vip";
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -46,11 +48,16 @@ enum Case {
     DuplicateName,
     DuplicateAddress,
     WrongOffset,
+    Dispatched {
+        destinations: &'static str,
+        lite: Option<&'static str>,
+        offset: i64,
+    },
     NonPush,
     Unacknowledged,
 }
 
-fn response(cmd: &RemotingCommand, broker: SocketAddr, topic: &str, case: Case) -> RemotingCommand {
+fn response(cmd: &RemotingCommand, broker: SocketAddr, requested: &str, topic: &str, case: Case) -> RemotingCommand {
     if matches!(case,Case::Denied(code) if cmd.code()==code) {
         return RemotingCommand::create_response_command_with_code(16);
     }
@@ -77,13 +84,31 @@ fn response(cmd: &RemotingCommand, broker: SocketAddr, topic: &str, case: Case) 
             })).unwrap())
         }
         33 => {
-            assert_eq!(cmd.ext_field("offset"),Some("7"));
-            assert_eq!(cmd.ext_field("topic"),Some("Orders"));
+            assert_eq!(cmd.ext_field("offset"), Some("7"));
+            assert_eq!(cmd.ext_field("topic"), Some(requested));
+            let mut properties = Properties::default();
+            let offset = match case {
+                Case::WrongOffset => 8,
+                Case::Dispatched { destinations, lite, offset } => {
+                    properties.set(SystemKey::InnerMultiDispatch, destinations).unwrap();
+                    if let Some(lite) = lite {
+                        properties.set(MessageConst::PROPERTY_LITE_TOPIC, lite).unwrap();
+                    } else if destinations.contains(',') {
+                        properties.set(SystemKey::InnerMultiQueueOffset, "17,23,42").unwrap();
+                    }
+                    offset
+                }
+                _ => 7,
+            };
             let msg = StoredMessage {
                 topic: topic.into(),
                 body: Some(Bytes::from_static(PAYLOAD)),
-                meta: StoreMeta { store_host: broker.into(), commit_log_offset: if matches!(case,Case::WrongOffset){8}else{7}, ..Default::default() },
-                ..Default::default()
+                properties,
+                meta: StoreMeta {
+                    store_host: broker.into(),
+                    commit_log_offset: offset,
+                    ..Default::default()
+                },
             };
             let mut frame = BytesMut::new();
             encode_frame(&msg, &mut frame).unwrap();
@@ -117,14 +142,24 @@ async fn run_case(
     expected_code: i32,
     case: Case,
 ) -> (String, Vec<RemotingCommand>) {
+    query("Orders", options, stored_topic, expected_code, case).await
+}
+
+async fn query(
+    requested: &str,
+    options: &[&str],
+    stored_topic: &str,
+    expected_code: i32,
+    case: Case,
+) -> (String, Vec<RemotingCommand>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let id = build_message_id_cheetah(address, 7);
-    let mut cli = loopback::command(BASE, &address.to_string());
+    let mut cli = loopback::command(&["message", "queryMsgById", "-t", requested], &address.to_string());
     cli.args(["-i", id.as_str()]).args(options);
     let calls = RefCell::new(Vec::new());
     let reply = |cmd: RemotingCommand| {
-        let result = response(&cmd, address, stored_topic, case);
+        let result = response(&cmd, address, requested, stored_topic, case);
         calls.borrow_mut().push(cmd);
         result
     };
@@ -274,6 +309,140 @@ async fn scoped_reads_require_the_returned_topic_and_physical_offset() {
         let (out, requests) = run_case(&["-c", "east"], topic, 70, case).await;
         assert!(!out.contains("Message Body"));
         assert_eq!(requests.iter().map(|cmd| cmd.code()).collect::<Vec<_>>(), [105, 33]);
+    }
+}
+
+#[tokio::test]
+async fn lmq_lookup_checks_the_parent_dispatch_member_and_physical_offset() {
+    let dispatched = |destinations, offset| Case::Dispatched {
+        destinations,
+        lite: Some("vip"),
+        offset,
+    };
+    let record = dispatched(VIP, 7);
+    for (requested, scope) in [("Orders", "east"), (VIP, "Orders")] {
+        let (out, calls) = query(requested, &["-c", scope, "-p", "false"], "Orders", 0, record).await;
+        assert!(out.contains("Topic: Orders") && out.contains("Physical Offset: 7"));
+        assert_eq!(calls.iter().map(|r| r.code()).collect::<Vec<_>>(), [105, 33]);
+        assert_eq!(calls[0].ext_field("topic"), Some("Orders"));
+    }
+    let options = ["-c", "Orders"];
+    for (topic, case) in [
+        ("Orders", dispatched("%LMQ%$Orders$vip-extra", 7)),
+        ("Orders", dispatched("%LMQ%$Orders$other", 7)),
+        ("Orders", Case::Normal),
+        ("Payments", record),
+        ("Orders", dispatched(VIP, 8)),
+        (
+            "Orders",
+            Case::Dispatched {
+                destinations: VIP,
+                lite: Some("other"),
+                offset: 7,
+            },
+        ),
+    ] {
+        for mode in [&[][..], RESEND, DIRECT] {
+            let (out, calls) = query(VIP, &[&options[..], mode].concat(), topic, 70, case).await;
+            assert!(out.is_empty());
+            assert_eq!(calls.iter().map(|r| r.code()).collect::<Vec<_>>(), [105, 33]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn lmq_rejects_invalid_queue_and_parent_pairs_before_lookup() {
+    for (requested, options) in [
+        (VIP, &["-c", "Payments"][..]),
+        ("%LMQ%123", &[]),
+        ("%LMQ%$Orders$", &["-c", "Orders"]),
+        ("%LMQ%123,%LMQ%456", &["-c", "Orders"]),
+        ("%LMQ%123", &["-c", "%LMQ%456"]),
+    ] {
+        let (out, calls) = query(requested, options, "Orders", 64, Case::Normal).await;
+        assert!(out.is_empty() && calls.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn lmq_direct_delivery_preserves_the_verified_logical_topic() {
+    let record = Case::Dispatched {
+        destinations: VIP,
+        lite: Some("vip"),
+        offset: 7,
+    };
+    let (out, calls) = query(
+        VIP,
+        &["-c", "Orders", "-g", "billing", "-d", "client-a"],
+        "Orders",
+        0,
+        record,
+    )
+    .await;
+    assert!(out.contains("CR_SUCCESS"));
+    let direct: Vec<_> = calls.iter().filter(|r| r.code() == 309).collect();
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0].ext_field("topic"), Some(VIP));
+    assert_eq!(direct[0].ext_field("clientId"), Some("client-a"));
+    assert!(!calls.iter().any(|r| matches!(r.code(), 10 | 310)));
+}
+
+#[tokio::test]
+async fn lmq_scope_survives_a_parent_named_like_a_legacy_charset() {
+    let record = Case::Dispatched {
+        destinations: "%LMQ%123",
+        lite: None,
+        offset: 7,
+    };
+    let (out, calls) = query("%LMQ%123", &["-c", "ASCII", "-p", "false"], "ASCII", 0, record).await;
+    assert!(out.contains("Topic: ASCII"));
+    assert_eq!(calls.iter().map(|r| r.code()).collect::<Vec<_>>(), [105, 33]);
+    assert_eq!(calls[0].ext_field("topic"), Some("ASCII"));
+}
+
+#[tokio::test]
+async fn lmq_parent_alone_does_not_select_a_resend_destination() {
+    let record = Case::Dispatched {
+        destinations: "%LMQ%123,%LMQ%456",
+        lite: None,
+        offset: 7,
+    };
+    let (out, calls) = query("Orders", RESEND, "Orders", 64, record).await;
+    assert!(out.is_empty());
+    assert_eq!(calls.iter().map(|r| r.code()).collect::<Vec<_>>(), [33]);
+}
+
+#[tokio::test]
+async fn lmq_resend_targets_only_the_selected_destination_on_the_physical_parent() {
+    for (requested, destinations, lite) in [
+        (VIP, VIP, Some("vip")),
+        ("%LMQ%456", "%LMQ%123,%LMQ%456,%LMQ%789", None),
+    ] {
+        let case = Case::Dispatched {
+            destinations,
+            lite,
+            offset: 7,
+        };
+        let (out, calls) = query(requested, &["-c", "Orders", "-s", "true"], "Orders", 0, case).await;
+        assert!(out.contains("SEND_OK"));
+        let sends: Vec<_> = calls.iter().filter(|r| matches!(r.code(), 10 | 310)).collect();
+        assert_eq!(sends.len(), 1);
+        let send = sends[0];
+        assert_eq!(send.ext_field("topic").or_else(|| send.ext_field("b")), Some("Orders"));
+        assert_eq!(send.get_body().unwrap().as_ref(), PAYLOAD);
+        let props = send.ext_field("properties").or_else(|| send.ext_field("i")).unwrap();
+        assert_eq!(
+            Properties::get_from_text(props, MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
+            Some(requested)
+        );
+        assert_eq!(
+            Properties::get_from_text(props, MessageConst::PROPERTY_LITE_TOPIC),
+            lite
+        );
+        assert_eq!(
+            Properties::get_from_text(props, MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
+            None
+        );
     }
 }
 

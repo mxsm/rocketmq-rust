@@ -433,6 +433,10 @@ def _typed_names(source: str, suffix: str, excluded: frozenset[str]) -> list[str
     )
 
 
+def _admin_core_methods(rust_source: str) -> list[str]:
+    return sorted(set(re.findall(r"([A-Za-z][A-Za-z0-9_]*Service::[A-Za-z0-9_]+)", rust_source)))
+
+
 def generate_admin_operation_matrix(
     inventory: dict[str, Any],
     *,
@@ -488,9 +492,7 @@ def generate_admin_operation_matrix(
         if rust_cli_source is None:
             raise InventoryError(f"Rust Admin CLI type source is missing: {command_type}")
         rust_source = _rust_source(rust_root, rust_cli_source)
-        core_methods = sorted(
-            set(re.findall(r"([A-Za-z][A-Za-z0-9_]*Service::[A-Za-z0-9_]+)", rust_source))
-        )
+        core_methods = _admin_core_methods(rust_source)
         if not core_methods:
             raise InventoryError(f"Rust Admin Core method is missing for {cli_domain}.{command}")
 

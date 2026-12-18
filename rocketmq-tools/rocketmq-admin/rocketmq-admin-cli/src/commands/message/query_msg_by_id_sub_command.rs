@@ -75,7 +75,7 @@ pub struct QueryMsgByIdSubCommand {
         short = 'c',
         long = "cluster",
         requires = "topic",
-        help = "Restrict IDs to a cluster (or the parent route for an LMQ)"
+        help = "Restrict IDs to a cluster. For an LMQ, specify its parent topic. Resend targets only the selected LMQ."
     )]
     cluster: Option<String>,
 

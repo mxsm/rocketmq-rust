@@ -249,10 +249,14 @@ class AdminOptionsTests(unittest.TestCase):
             "resetOffsetByTime": "bqocf",
             "queryMsgById": "gdsufc",
         }.items():
-            options = {item["short"]: item for item in entries[command]["java_options"]}
+            entry = entries[command]
+            options = {item["short"]: item for item in entry["java_options"]}
             self.assertTrue(all(options[key]["takes_value"] for key in required))
+            source = self.generator._rust_source(ROOT, entry["rust_cli_source"])
+            self.assertEqual(self.generator._admin_core_methods(source), entry["rust_admin_core_methods"], command)
             if command == "resetOffsetByTime":
                 self.assertEqual("cluster", options["c"]["long"])
+                self.assertIn("ResetQueueOffsetRequest", entry["typed_request"])
         effects = entries["queryMsgById"]["expected_side_effects"]
         self.assertEqual("read-only-query", effects["class"])
         self.assertEqual([effect["class"] for effect in effects["option_effects"]], ["message-io", "message-io"])

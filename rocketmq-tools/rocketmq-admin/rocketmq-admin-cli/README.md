@@ -168,6 +168,13 @@ message. Native lookups still accept a legacy charset such as `-c ASCII`.
 Use `--cluster` for a cluster named like a charset and `-f` or `--charset` for
 the encoding. The Java entry point always interprets `-c` as the route selector.
 
+For a logical message queue (LMQ), specify both the exact queue and its parent,
+for example `mqadmin-rs queryMsgById -t '%LMQ%$Orders$vip' -c Orders -i "$ID" -p false`.
+Single quotes keep the shell from expanding the dollar signs. The CLI checks
+the physical offset, the parent topic and the queue's entry in the dispatch list.
+Resending a dispatched message requires selecting one LMQ. The producer writes
+to its parent with only that queue as the logical destination.
+
 **Delivery can run application code or create a duplicate.** `-g GROUP -d CLIENT`
 delivers to one online push client. `-s true` resends the original bytes to the
 topic with a new ID. `-u UNIT` selects the producer unit. The resend retains

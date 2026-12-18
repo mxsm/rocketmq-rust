@@ -595,7 +595,9 @@
       "exclusion_reason": null,
       "rust_admin_core_methods": [
         "BrokerService::apply_broker_config_update_plan_by_request_with_credentials",
-        "BrokerService::build_broker_config_update_plan_by_request_with_credentials"
+        "BrokerService::build_broker_config_update_plan_by_request_with_credentials",
+        "BrokerService::preview_broker_config_update_by_request_with_credentials",
+        "BrokerService::preview_broker_config_update_on_masters_with_credentials"
       ],
       "cli_command_id": "broker.updateBrokerConfig",
       "tui_command_id": null,
@@ -1094,6 +1096,7 @@
       "classification": "active",
       "exclusion_reason": null,
       "rust_admin_core_methods": [
+        "MessageService::deliver_message_by_id_with_credentials",
         "MessageService::query_message_by_id_by_request_with_credentials"
       ],
       "cli_command_id": "message.queryMsgById",
@@ -2589,7 +2592,8 @@
       "classification": "active",
       "exclusion_reason": null,
       "rust_admin_core_methods": [
-        "OffsetService::reset_offset_by_time_by_request_with_credentials"
+        "OffsetService::reset_offset_by_time_by_request_with_credentials",
+        "OffsetService::reset_queue_offset_by_request_with_credentials"
       ],
       "cli_command_id": "offset.resetOffsetByTime",
       "tui_command_id": null,
@@ -2603,7 +2607,8 @@
         "permission": "command-specific resource permission"
       },
       "typed_request": [
-        "ResetOffsetByTimeRequest"
+        "ResetOffsetByTimeRequest",
+        "ResetQueueOffsetRequest"
       ],
       "typed_response": [
         "LocalResult",

@@ -42,6 +42,8 @@ Admin CLI 归档里的 `bin/mqadmin-rs` 是 Rust CLI 的硬链接。运行 `mqad
 - `updateBrokerConfig -c DefaultCluster` 现在默认只选择主节点。加 `-a true` 才包含副本。写入前用 `--dry-run` 逐台核对。使用 `-b` 时只选择指定的 Broker。
 - `queryMsgById` 用 `-i` 指定物理消息 ID。指定 `-t` 后，可用 `-c` 校验集群或 LMQ 父 Topic 的路由。用 `-f` 或 `--charset` 指定编码，`-p false` 隐藏正文。
 
+查询逻辑消息队列（LMQ）时，用 `-t '%LMQ%$Orders$vip' -c Orders` 指定队列和父 Topic。CLI 会核对物理位点、父 Topic 和分发列表中的完整队列名。重发时须选定一个 LMQ，副本写入父 Topic，只向所选逻辑队列分发。
+
 **投递消息会产生写入。** 指定 Topic 和消息 ID 后，`-g GROUP -d CLIENT` 将消息直接交给一个在线的推送客户端。`-s true` 将副本重发到原 Topic，`-u UNIT` 指定生产者单元。两种模式均在终端询问，回车取消。重定向标准输入或标准错误的脚本和使用 `-y` 的调用会直接执行。遇到失败时，请先排查重复处理。
 
 ## 诊断客户端前先读取路由

@@ -191,6 +191,14 @@ fn preserve_native_message_charset(options: &mut [OsString]) {
     // Accept attached values on the original short options. Be conservative
     // about grouped flags (e.g. -ys) since they can enable delivery.
     if options.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        // An LMQ needs -c for parent selection even for a topic named ASCII.
+        let topic = arg
+            .strip_prefix("--topic=")
+            .or_else(|| arg.strip_prefix("-t"))
+            .unwrap_or(arg);
+        if rocketmq_model::common::mix_all::is_lmq(Some(topic.trim_start_matches('=').trim())) {
+            return true;
+        }
         if let Some(long) = arg.strip_prefix("--") {
             return !matches!(
                 long.split('=').next(),

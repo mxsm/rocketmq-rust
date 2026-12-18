@@ -19,7 +19,7 @@ use rocketmq_client_rust::{ClientConfig, ClientResult, ClientRuntime, SendResult
 use rocketmq_error::SharedError;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::message::{MessageQueue, StoredMessage, UserKey};
+use rocketmq_model::message::{MessageQueue, StoredMessage, SystemKey, UserKey};
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::RemotingCommand;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -80,6 +80,7 @@ impl ProducerService {
     /// One explicit resend gets one send attempt, even if the acknowledgement is lost.
     pub(in crate::client_adapter::services) async fn resend_stored_message_with_credentials(
         message: &StoredMessage,
+        logical_queue: Option<&str>,
         unit_name: Option<&str>,
         namesrv_addr: Option<&str>,
         target: Option<(MessageQueue, SocketAddr)>,
@@ -95,7 +96,7 @@ impl ProducerService {
                 "resend target does not match stored topic",
             ));
         }
-        let outgoing = resend_message(message)?;
+        let outgoing = resend_message(message, logical_queue)?;
         let mut config = resend_config(unit_name)?;
         if target.is_some() {
             config.set_vip_channel_enabled(false);
@@ -142,7 +143,7 @@ fn resend_config(unit_name: Option<&str>) -> CanonicalResult<ClientConfig> {
     Ok(config)
 }
 
-fn resend_message(source: &StoredMessage) -> CanonicalResult<Message> {
+fn resend_message(source: &StoredMessage, logical_queue: Option<&str>) -> CanonicalResult<Message> {
     let body = source
         .body()
         .ok_or_else(|| errors::broker_operation_failed("resend_message", "stored body unavailable"))?;
@@ -151,8 +152,19 @@ fn resend_message(source: &StoredMessage) -> CanonicalResult<Message> {
         .body(body.clone())
         .flag_bits(source.flag());
 
-    // A resend is a new message. Only tags and keys survive from the system
-    // properties, so the producer generates a fresh ID and delivery metadata.
+    // The producer sends to the verified physical parent. Rebuild the selected
+    // dispatch target only, never the list of siblings or stored queue offsets.
+    let lite_topic = source.property(MessageConst::PROPERTY_LITE_TOPIC);
+    if let Some(queue) = logical_queue {
+        builder = builder.property(SystemKey::InnerMultiDispatch, queue);
+    } else if lite_topic.is_some() || source.property(SystemKey::InnerMultiDispatch).is_some() {
+        return Err(errors::admin_validation_failed(
+            "topic",
+            "choose one logical queue for resend",
+        ));
+    }
+
+    // A resend needs a fresh ID and delivery metadata.
     if let Some(tags) = source.tags() {
         builder = builder.tags(tags);
     }
@@ -170,9 +182,15 @@ fn resend_message(source: &StoredMessage) -> CanonicalResult<Message> {
             .raw_property(key, value)
             .map_err(|error| errors::admin_validation_failed_by("message", error))?;
     }
-    builder
+    let mut message = builder
         .build()
-        .map_err(|error| errors::admin_validation_failed_by("message", error))
+        .map_err(|error| errors::admin_validation_failed_by("message", error))?;
+    if let Some(child) = lite_topic {
+        message
+            .put_property(MessageConst::PROPERTY_LITE_TOPIC, child)
+            .map_err(|error| errors::admin_validation_failed_by("message", error))?;
+    }
+    Ok(message)
 }
 
 fn acknowledged_send(result: ClientResult<Option<SendResult>>) -> CanonicalResult<SendMessageResult> {
@@ -192,7 +210,6 @@ fn acknowledged_send(result: ClientResult<Option<SendResult>>) -> CanonicalResul
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use rocketmq_model::message::SystemKey;
 
     use super::*;
 
@@ -292,7 +309,7 @@ mod tests {
         source.properties.set("TRANSACTION_STATE", "old").unwrap();
         source.properties.set("__RMQ.TRANSIENT.ROUTE", "old").unwrap();
 
-        let outgoing = resend_message(&source).unwrap();
+        let outgoing = resend_message(&source, None).unwrap();
         assert_eq!(outgoing.topic(), source.topic());
         assert_eq!(outgoing.body(), source.body);
         assert_eq!(outgoing.flag(), source.flag());
@@ -310,7 +327,7 @@ mod tests {
             topic: "Orders".into(),
             ..StoredMessage::default()
         };
-        assert!(resend_message(&source).is_err());
+        assert!(resend_message(&source, None).is_err());
     }
 
     #[test]

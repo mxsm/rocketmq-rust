@@ -43,6 +43,8 @@ The Admin CLI archive includes `bin/mqadmin-rs`, a hard link to the Rust CLI. Ru
 - `updateBrokerConfig -c DefaultCluster` now selects masters only. Add `-a true` to include replicas. Preview each target with `--dry-run` before applying. With `-b`, only the specified Broker is selected.
 - `queryMsgById` takes a physical ID with `-i`. With `-t`, use `-c` to check the cluster or LMQ parent route. Use `-f` or `--charset` for decoding and `-p false` to hide the body.
 
+For a logical message queue (LMQ), use `-t '%LMQ%$Orders$vip' -c Orders` to select the queue and its parent topic. The CLI checks the physical offset, parent and exact dispatch entry. To resend a dispatched message, select one LMQ. The copy goes to its parent and only the selected queue receives it.
+
 **Treat message delivery as a write.** With a topic and message ID, `-g GROUP -d CLIENT` delivers directly to one online push client. `-s true` resends a copy to the same topic. `-u UNIT` selects its producer unit. Both modes prompt in a terminal. Enter cancels. Scripts with redirected stdin or stderr and calls with `-y` proceed without prompting. Check for duplicate processing after a failure.
 
 ## Read the route before diagnosing a client
