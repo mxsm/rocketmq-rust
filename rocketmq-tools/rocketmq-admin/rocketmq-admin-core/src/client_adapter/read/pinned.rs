@@ -94,6 +94,40 @@ fn checked_topic(topic: &str) -> AdminResult<&str> {
     Ok(topic)
 }
 
+pub(super) async fn group_enablement(
+    client: &DefaultMQAdminExt,
+    request: &crate::core::consumer_observation::QueryConsumerGroupDetailsRequest,
+    masters: &BTreeMap<String, String>,
+) -> AdminResult<AdminQueryResult<BTreeMap<String, Option<bool>>>> {
+    validate_subscription_group_name(&request.consumer_group)
+        .map_err(|error| AdminError::invalid_argument_source("consumer_group", error))?;
+    collect(client, masters, |client, name, endpoint| async move {
+        client
+            .group_enablement_at(&endpoint, &request.consumer_group)
+            .await
+            .map_err(|err| {
+                source_failure_from_error(
+                    AdminQuerySource::ConsumerGroupConfig,
+                    &name,
+                    &err.into_canonical_error(),
+                )
+            })
+    })
+    .await
+}
+
+pub(super) async fn slow_consumer_protection(
+    client: &DefaultMQAdminExt,
+    masters: &BTreeMap<String, String>,
+) -> AdminResult<AdminQueryResult<BTreeMap<String, Option<bool>>>> {
+    collect(client, masters, |client, name, endpoint| async move {
+        client.slow_consumer_protection_at(&endpoint).await.map_err(|err| {
+            source_failure_from_error(AdminQuerySource::BrokerConfig, &name, &err.into_canonical_error())
+        })
+    })
+    .await
+}
+
 pub(super) async fn runtime(
     client: &DefaultMQAdminExt,
     masters: &BTreeMap<String, String>,

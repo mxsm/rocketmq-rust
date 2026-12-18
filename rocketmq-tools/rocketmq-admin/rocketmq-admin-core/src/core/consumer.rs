@@ -1263,6 +1263,28 @@ pub trait ConsumerQueryAdmin: Send {
     ) -> AdminFuture<'a, AdminQueryResult<QueryConsumerLagResult>> {
         Box::pin(async move { self.query_consumer_lag(request).await.map(AdminQueryResult::complete) })
     }
+
+    /// Read one Topic's lag once per pinned master without route discovery.
+    /// A successful empty reply has a map entry. Failed masters have none.
+    /// An invalid rate is represented by `consume_tps = -1.0` so that usable
+    /// offsets survive without suggesting that consumption has stopped.
+    ///
+    /// # Errors
+    /// Fails on invalid selectors, a client IP request, invalid targets, an
+    /// unsupported adapter, or when no master could supply a usable reply.
+    fn query_consumer_lag_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryConsumerLagRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, QueryConsumerLagResult>>> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "query_consumer_lag_pinned",
+                "pinned consumer lag is unavailable on this adapter",
+            ))
+        })
+    }
+
     fn query_dashboard_consumer_groups<'a>(
         &'a mut self,
         request: &'a DashboardConsumerGroupListRequest,

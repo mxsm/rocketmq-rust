@@ -129,6 +129,17 @@ pub enum ConsumerConsumeFromWhere {
     Unknown,
 }
 
+/// One Broker's successful connection observation. Offline has no mode fields.
+/// For online clients a missing mode is represented by its typed unknown value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsumerConnectionSummary {
+    pub state: ConsumerConnectionState,
+    pub connection_count: u64,
+    pub consume_type: Option<ConsumerConsumeType>,
+    pub message_model: Option<ConsumerMessageModel>,
+    pub consume_from_where: Option<ConsumerConsumeFromWhere>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumerGroupDetailsBrokerRow {
     pub broker_name: String,
@@ -195,6 +206,43 @@ pub trait ConsumerObservationQueryAdmin: Send {
         &'a mut self,
         request: &'a QueryConsumerGroupDetailsRequest,
     ) -> AdminFuture<'a, AdminQueryResult<QueryConsumerGroupDetailsResult>>;
+
+    /// One complete table read per pinned master. A key with `None`
+    /// confirms local absence. Failed masters have no entry.
+    ///
+    /// # Errors
+    /// Fails for invalid targets or group, unsupported adapters, or total failure.
+    fn query_group_enablement_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryConsumerGroupDetailsRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, Option<bool>>>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_group_enablement_pinned",
+                "pinned group enablement is unavailable",
+            ))
+        })
+    }
+
+    /// Read connections independently of group configuration, once per pinned
+    /// master. The map contains only answering Brokers, including offline ones.
+    ///
+    /// # Errors
+    /// Fails for an invalid group or target, an unsupported adapter, or when no
+    /// Broker replies successfully.
+    fn query_group_connections_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryConsumerGroupDetailsRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, ConsumerConnectionSummary>>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_group_connections_pinned",
+                "pinned group connection summaries are unavailable",
+            ))
+        })
+    }
 
     fn query_consumer_progress<'a>(
         &'a mut self,

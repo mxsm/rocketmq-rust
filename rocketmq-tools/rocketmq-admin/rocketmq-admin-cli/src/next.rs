@@ -16,6 +16,12 @@ mod address;
 mod catalog;
 mod columns;
 mod completion;
+// The collector is exercised directly until the command renderer is connected.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the group diagnosis command is wired separately")
+)]
+mod diagnosis;
 mod filter;
 mod list_plan;
 mod query;

@@ -738,6 +738,23 @@ pub trait BrokerAdmin: Send {
 
 /// Read-only broker administration capability.
 pub trait BrokerQueryAdmin: Send {
+    /// Read the slow-consumer protection flag once per pinned master. A reply
+    /// without the setting maps to `None`. Failed Brokers have no entry.
+    ///
+    /// # Errors
+    /// Fails on invalid targets, an unsupported adapter or no successful source.
+    fn query_slow_consumer_protection_pinned<'a>(
+        &'a mut self,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, Option<bool>>>> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "query_slow_consumer_protection_pinned",
+                "pinned slow-consumer protection reads are unavailable",
+            ))
+        })
+    }
+
     /// Read each pinned master exactly once, without resolving new endpoints.
     fn query_broker_runtime_pinned<'a>(
         &'a mut self,

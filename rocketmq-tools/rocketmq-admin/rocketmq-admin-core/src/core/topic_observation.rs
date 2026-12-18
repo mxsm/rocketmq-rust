@@ -122,6 +122,43 @@ pub struct QueryTopicConfigResult {
     pub inconsistent_fields: Vec<TopicConfigDifferenceField>,
 }
 
+impl QueryTopicConfigResult {
+    /// Compare the same semantic fields for routed and pinned reads. A
+    /// different metadata version alone is not a configuration difference.
+    pub fn from_brokers(topic: String, mut brokers: Vec<TopicConfigObservationRow>) -> Self {
+        brokers.sort_by(|left, right| left.broker_name.cmp(&right.broker_name));
+        let inconsistent_fields = topic_config_differences(&brokers);
+        Self {
+            topic,
+            brokers,
+            inconsistent_fields,
+        }
+    }
+}
+
+fn topic_config_differences(rows: &[TopicConfigObservationRow]) -> Vec<TopicConfigDifferenceField> {
+    let Some(baseline) = rows.first() else {
+        return Vec::new();
+    };
+    let mut differences = Vec::new();
+    if rows.iter().any(|row| row.read_queue_nums != baseline.read_queue_nums) {
+        differences.push(TopicConfigDifferenceField::ReadQueueNums);
+    }
+    if rows.iter().any(|row| row.write_queue_nums != baseline.write_queue_nums) {
+        differences.push(TopicConfigDifferenceField::WriteQueueNums);
+    }
+    if rows.iter().any(|row| row.perm != baseline.perm) {
+        differences.push(TopicConfigDifferenceField::Perm);
+    }
+    if rows.iter().any(|row| row.order != baseline.order) {
+        differences.push(TopicConfigDifferenceField::Order);
+    }
+    if rows.iter().any(|row| row.message_type != baseline.message_type) {
+        differences.push(TopicConfigDifferenceField::MessageType);
+    }
+    differences
+}
+
 /// Maximum Consumer Group names retained by one Topic subscriber observation.
 pub const MAX_TOPIC_SUBSCRIBER_GROUPS: usize = 10_000;
 /// Stable warning emitted when Consumer Group names are omitted by the retained-name cap.
