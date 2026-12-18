@@ -96,6 +96,25 @@ rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
 
 已有任务命令和 `mqadmin-rs` 保留原有的环境选择规则。
 
+### 筛选结果为“未知”是什么意思？
+
+`rocketmq-filter` 为管理查询提供 SQL92 严格求值模式。当前 `rocketmq-rs` 预览版
+尚未提供 `--where` 参数。消息过滤行为保持不变。
+
+如果 Broker 超时，严格模式会保留未读到的列可能产生的各种结果。
+所有结果都为真时，该行匹配。没有一个结果为真时，该行不匹配。其余情况为**未知**。
+
+| 条件 | 查到的数据 | 结果 |
+| --- | --- | --- |
+| `lag > 10000 AND clients = 0` | 积压 5 条，客户端数未读到 | 不匹配 |
+| `lag > 10000 AND clients = 0` | 积压 20,000 条，客户端数未读到 | 未知 |
+| `lag > 10000 AND clients = 0` | 积压 20,000 条，确认客户端数为 0 | 匹配 |
+| `owner IS NULL` | 确认队列未分配给任何消费者（`owner` 为 `NULL`） | 匹配 |
+| `owner IS NULL` | 查询队列分配情况时超时 | 未知 |
+
+同一列多次出现在条件中时，严格模式会分别判断每一处的可能结果。
+因此，未读到 `owner` 时，即使是 `owner IS NULL OR owner IS NOT NULL` 也可能返回未知。
+
 ## 复用脚本前核对 Java 命令
 
 Admin CLI 归档里的 `bin/mqadmin-rs` 是 Rust CLI 的硬链接。运行 `mqadmin-rs help topicRoute` 即可查看 `rocketmq-admin-cli topic topicRoute` 的选项。扁平命令名忽略大小写。切换脚本前请核对选项和输出格式。例如，`updateSubGroup` 输出的是 Rust 结构体。归档把 `mqadmin` 这个名称留给 Java 版使用。
