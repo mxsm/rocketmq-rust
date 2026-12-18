@@ -255,6 +255,31 @@ v1 格式使用 JSON Lines，默认不记录消息正文、属性值和凭据。
 文件仍包含真实对象名、物理消息 ID 和 Broker 地址，请妥善保管原目录。
 设置 `ROCKETMQ_ADMIN_CEILING=read` 后也可以将这些只读结果写到本机。
 
+### 离线回放故障现场
+
+`--at` 可以读取录制目录或单个私有 v1 文件。要排查 10:42 时哪些队列的积压在增长、
+增长的原因是什么，可以对同一份录制依次执行 `ls` 和 `why`。
+
+```bash
+rocketmq-rs ls queues --on group/order-service --at flight.rmqrec@10:42 --where 'growth > 0'
+rocketmq-rs why group/order-service --at flight.rmqrec@10:42
+rocketmq-rs get group/order-service --at flight.rmqrec@-10m
+rocketmq-rs refs group/order-service --at flight.rmqrec --output json
+```
+
+省略时刻时使用最新样本。`@-10m` 表示从最后一条读取记录的时刻往前推 10 分钟。
+`HH:MM` 和 `HH:MM:SS` 按本机时区解释。如果同一时刻在录制范围内出现多次，
+需写明日期和时区偏移，例如 `flight.rmqrec@2026-12-14T10:42:00+08:00`。
+
+表格首行 `AT … (recorded)` 显示实际采样时刻。JSON 输出仍是单个对象，
+`scope.recordedAt` 使用 RFC 3339 格式。如果缺少所需的读取记录，
+或该记录与指定时刻相隔超过两个采样间隔，CLI 会提示 `not recorded` 并退出 70。
+即使指定了 `--allow-unknown` 也一样。回放不会连接线上集群补查。
+
+回放无需凭据，忽略指定线上目标的环境变量。回放时不能使用 `-n`、`--context`、
+`--context-file` 或 `--cluster`。地址中的环境前缀必须与录制环境一致。
+写命令拒绝 `--at`，旧版快照文件仍由 `snapshot` 读取。
+
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
 在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档

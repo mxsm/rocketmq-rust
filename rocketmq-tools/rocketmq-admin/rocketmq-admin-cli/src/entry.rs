@@ -37,6 +37,7 @@ enum Entry {
 }
 
 enum Refusal {
+    InvalidReplay,
     InvalidCeiling,
     Denied,
 }
@@ -44,6 +45,7 @@ enum Refusal {
 impl Refusal {
     fn render(self, args: &[OsString]) -> i32 {
         let (code, reason) = match self {
+            Self::InvalidReplay => (CliExitCode::USAGE, "Use --at only with get, ls, refs or why."),
             Self::InvalidCeiling => (CliExitCode::USAGE, "ROCKETMQ_ADMIN_CEILING must be read when set."),
             Self::Denied => (
                 CliExitCode::PERMISSION,
@@ -98,6 +100,20 @@ impl Entry {
     // setup. A new verb must opt in here. Display-only catalog tags confer no access.
     fn select(args: &mut Vec<OsString>, ceiling: Option<&OsStr>) -> Result<Self, Refusal> {
         let Some(level) = ceiling else {
+            // Do not forward a recording selector (or a private path) through
+            // compatibility rewriting, even to a command that accepts trailing values.
+            if is_preview(args)
+                && !matches!(
+                    args.get(1).and_then(|v| v.to_str()),
+                    Some("get" | "ls" | "refs" | "why")
+                )
+                && args
+                    .iter()
+                    .skip(1)
+                    .any(|arg| arg == "--at" || arg.as_encoded_bytes().starts_with(b"--at="))
+            {
+                return Err(Refusal::InvalidReplay);
+            }
             return Ok(Self::unrestricted(args));
         };
         if level != "read" {

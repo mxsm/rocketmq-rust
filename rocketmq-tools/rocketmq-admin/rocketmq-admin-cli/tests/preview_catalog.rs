@@ -83,6 +83,10 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
     for name in ["ls", "get", "refs", "why"] {
         let verb = named(&data["verbs"], name);
         assert_eq!(verb["effect"], "read");
+        let at = named(&verb["arguments"], "at");
+        assert_eq!(at["flags"], serde_json::json!(["--at"]));
+        assert_eq!(at["takesValue"], true);
+        assert_eq!(at["required"], false);
         for flag in ["--output", "--allow-unknown", "--max-calls", "-n", "--namesrvAddr"] {
             assert!(has_flag(verb, flag), "{name} {flag}");
         }
@@ -133,7 +137,7 @@ fn recording_is_a_read_with_a_required_private_destination() {
             .iter()
             .any(|arg| { arg["required"] == true && arg["flags"].as_array().unwrap().iter().any(|flag| flag == "-o") })
     );
-    for flag in ["--output", "--apply", "--allow-unknown"] {
+    for flag in ["--output", "--apply", "--allow-unknown", "--at"] {
         assert!(!has_flag(record, flag), "{flag}");
     }
 }
@@ -154,7 +158,7 @@ fn polling_verbs_and_the_forwarded_watch_task_have_separate_contracts() {
         for flag in ["--until", "--hold", "--timeout"] {
             assert_eq!(has_flag(verb, flag), name == "wait", "{name} {flag}");
         }
-        for flag in ["--allow-unknown", "--rounds", "--apply"] {
+        for flag in ["--allow-unknown", "--rounds", "--apply", "--at"] {
             assert!(!has_flag(verb, flag), "{name} {flag}");
         }
     }
@@ -192,6 +196,7 @@ fn table_includes_commands_costs_and_exit_codes() {
     for item in [
         "--show-target",
         "--allow-unknown",
+        "--at",
         "watch lag",
         "query_broker_lag (317)",
         "B*O + C",

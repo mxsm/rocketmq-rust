@@ -81,7 +81,7 @@ enum Data {
     },
 }
 
-pub(super) fn query(operation: &str, scope: &Identity, report: Report, code: i32) -> i32 {
+pub(super) fn query(operation: &str, scope: impl Serialize, report: Report, code: i32) -> i32 {
     let status = if report.unknown.is_empty() {
         "complete"
     } else {

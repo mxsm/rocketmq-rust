@@ -411,6 +411,44 @@ pub(super) fn output(operation: &str, format: Format, scope: &Identity, report: 
     }
 }
 
+pub(super) fn recorded(
+    operation: &str,
+    format: Format,
+    identity: &Identity,
+    report: Report,
+    allow_unknown: bool,
+    at: chrono::DateTime<chrono::Utc>,
+) -> i32 {
+    let code = report.exit_code(allow_unknown);
+    match format {
+        Format::Table => {
+            let stamp = at
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S%.f %:z")
+                .to_string();
+            write_result(&format!("AT {stamp} (recorded)\n{}", report.table(identity)), code)
+        }
+        Format::Json => {
+            #[derive(Serialize)]
+            struct Recorded<'a> {
+                #[serde(flatten)]
+                identity: &'a Identity,
+                #[serde(rename = "recordedAt")]
+                at: String,
+            }
+            json::query(
+                operation,
+                Recorded {
+                    identity,
+                    at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                },
+                report,
+                code,
+            )
+        }
+    }
+}
+
 pub(crate) fn denied(code: i32, reason: &str) -> i32 {
     json::failure("preview", code, reason)
 }

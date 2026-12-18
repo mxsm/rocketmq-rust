@@ -222,7 +222,7 @@ impl TargetOptions {
     }
 }
 
-fn hint_option(args: &mut Vec<String>, flag: &str, value: &str) -> Option<()> {
+pub(super) fn hint_option(args: &mut Vec<String>, flag: &str, value: &str) -> Option<()> {
     if value.chars().any(char::is_control) {
         return None;
     }

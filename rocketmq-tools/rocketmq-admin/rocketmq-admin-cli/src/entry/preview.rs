@@ -57,6 +57,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   find, explain           Search or explain existing commands
   context, doctor         Check a named environment
 
+Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
 Use --show-target to inspect selection without querying the object.
 An address prefix selects a context. Otherwise use --context or -n,
 then ROCKETMQ_ADMIN_CONTEXT, then NAMESRV_ADDR. Ad-hoc targets are read-only.

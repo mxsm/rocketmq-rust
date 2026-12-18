@@ -98,6 +98,24 @@ impl<T> Run<T> {
     }
 }
 
+/// Run local storage work on the CLI owner without remoting defaults,
+/// a client runtime, credential lookup or a live admin session.
+pub(crate) fn with_local_runtime<F, T>(
+    config: RuntimeConfig,
+    execute: impl FnOnce(rocketmq_runtime::ChildServiceContext) -> F,
+) -> CanonicalResult<T>
+where
+    F: Future<Output = T>,
+{
+    let run = with_owner(config, |owner| {
+        owner.block_on(execute(owner.root_context().component("rocketmq-admin-local")))
+    })?;
+    if !run.shutdown? {
+        return Err(CanonicalError::new(&rocketmq_error::CORE_SERVICE_FAILED));
+    }
+    Ok(run.value)
+}
+
 /// Run one preview read on the same owned runtime as the existing task paths.
 /// A result is usable only after both the client and the owner shut down cleanly.
 pub(crate) fn with_preview_client<F, T>(

@@ -66,6 +66,7 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
         let text = offline(&["completion", shell]);
         for token in [
             "--where",
+            "--at",
             "groups",
             "catalog",
             "refs",
@@ -94,6 +95,7 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
         &["__complete", "group/private/config"],
         &["__complete", "topic/private\nvalue"],
         &["__complete", "group/ord", "--where", "private"],
+        &["__complete", "group/ord", "--at", "flight.rmqrec"],
         &["__complete", "prod:group/ord", "--context", "other"],
         &["__complete", "topic/ord", "-n", "invalid"],
     ] {
@@ -248,8 +250,8 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=4
         _rocketmq__rs rocketmq-rs group/f "$TEST_NS"
         printf '%s\n' "${COMPREPLY[@]}"
-        COMP_WORDS=(rocketmq-rs why group/orders --fail-on c)
-        COMP_CWORD=4
+        COMP_WORDS=(rocketmq-rs why group/orders --at flight.rmqrec --fail-on c)
+        COMP_CWORD=6
         _rocketmq__rs rocketmq-rs c --fail-on
         printf '%s\n' "${COMPREPLY[@]}"
         COMP_WORDS=(rocketmq-rs wait -n "$TEST_NS" group/ord)
@@ -290,6 +292,26 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_WORDS=(rocketmq-rs watch lag -n "$TEST_NS" group/ord)
         COMP_CWORD=5
         _rocketmq_rs_online && exit 1
+        # Replay never asks a configured live target for completion, even
+        # while completing a path or editing an address before the option.
+        export NAMESRV_ADDR="$TEST_NS"
+        for verb in get refs why; do
+            COMP_WORDS=(rocketmq-rs "$verb" --at flight.rmqrec group/ord)
+            COMP_CWORD=4
+            _rocketmq_rs_online && exit 1
+            COMP_WORDS=(rocketmq-rs "$verb" group/ord --at=flight.rmqrec@-10m)
+            COMP_CWORD=2
+            _rocketmq_rs_online && exit 1
+        done
+        COMP_WORDS=(rocketmq-rs ls queues --at = flight.rmqrec@10 : 42 --on group/ord)
+        COMP_CWORD=9
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs why group/orders --at group/ord)
+        COMP_CWORD=4
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs get '"--at=flight.rmqrec"' group/ord)
+        COMP_CWORD=3
+        _rocketmq_rs_online && exit 1
         exit 0
     "#;
     exercise_shell(
@@ -307,13 +329,15 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         . ([scriptblock]::Create((rocketmq-rs completion powershell | Out-String)))
         foreach ($line in 'rocketmq-rs ls gro','rocketmq-rs ls groups --output j',
                 "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",
-                "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --fail-on c',
+                "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --at flight.rmqrec --fail-on c',
                 "rocketmq-rs wait -n $env:TEST_NS group/ord","rocketmq-rs watch -n $env:TEST_NS broker/b",
                 'rocketmq-rs watch lag --rou',"rocketmq-rs record -n $env:TEST_NS -o east:group/path topic/Orders group/ord") {
             (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
         }
         # Probe the completer separately from the restricted broker name parser.
+        $script:lookups = 0
         function rocketmq-rs {
+            $script:lookups++
             if ($args[1] -cin 'topic/NoMatch','group/') { return }
             if ($args[1] -ceq 'east:group/ord') { return 'east:group/orders' }
             'broker/quote' + [char]0x201a + [char]0x201b
@@ -327,6 +351,17 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         if ($text -cne ("'broker/quote" + [char]0x201a + [char]0x201a + [char]0x201b + [char]0x201b + "'")) {
             throw 'Unescaped quote in broker name'
         }
+        $before = $script:lookups
+        foreach ($line in 'rocketmq-rs get --at flight.rmqrec group/ord',
+                'rocketmq-rs refs --at=flight.rmqrec@-10m topic/Ord',
+                'rocketmq-rs get "--at=flight.rmqrec" group/ord',
+                'rocketmq-rs why group/orders --at group/ord',
+                'rocketmq-rs ls queues --at flight.rmqrec@10:42 --on group/ord') {
+            $null = TabExpansion2 $line $line.Length
+        }
+        $line = 'rocketmq-rs why group/ord --at flight.rmqrec'
+        $null = TabExpansion2 $line $line.IndexOf(' --at')
+        if ($script:lookups -ne $before) { throw 'Replay completion attempted a live lookup' }
         $emptyCases = @(
             'rocketmq-rs get topic/NoMatch'
             'rocketmq-rs refs -n $env:TEST_NS topic/Ord'

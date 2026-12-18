@@ -1,0 +1,177 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Pin private files and index complete round boundaries on the storage
+//! lane. Selecting an instant rereads only the byte ranges in its window.
+//! New appends cannot change which samples were visible when the file opened.
+
+#[cfg(test)]
+mod tests;
+
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+
+use rocketmq_admin_core::core::broker::is_valid_remoting_endpoint;
+use rocketmq_admin_core::core::consumer_observation::QueueSampleRequest;
+
+use super::writer::segment_start;
+use super::{Error, Header, INVALID, IO_ERROR, Sample, read_round, scan};
+use crate::commands::snapshot::file::{PrivateDir, open_private_stream};
+use crate::next::Address;
+use crate::next::recording::replay::RecordedReads;
+use crate::next::recording::time::Moment;
+
+const EMPTY: Error = Error::Unavailable("not recorded: no complete sample");
+
+fn validate_identity(header: &Header) -> Result<(), Error> {
+    if !QueueSampleRequest::valid_identifier(&header.cluster)
+        || header.environment.as_deref().is_some_and(|name| {
+            format!("{name}:")
+                .parse::<Address>()
+                .ok()
+                .as_ref()
+                .and_then(Address::environment)
+                != Some(name)
+        })
+        || header.masters.iter().any(|(name, endpoint)| {
+            !QueueSampleRequest::valid_identifier(name) || !is_valid_remoting_endpoint(endpoint)
+        })
+    {
+        return Err(INVALID);
+    }
+    for target in &header.targets {
+        let address = target.parse::<Address>().map_err(|_| INVALID)?;
+        if address
+            .environment()
+            .is_some_and(|name| Some(name) != header.environment.as_deref())
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+struct Frame {
+    file: usize,
+    offset: u64,
+    size: u64,
+    start: i64,
+    last: i64,
+}
+
+fn last_read(sample: &Sample) -> i64 {
+    sample
+        .calls
+        .iter()
+        .filter_map(|row| row["t"].as_i64())
+        .max()
+        .unwrap_or(sample.t)
+        .max(sample.t)
+}
+
+pub(in crate::next) struct Archive {
+    pub(in crate::next) header: Header,
+    files: Vec<File>,
+    frames: Vec<Frame>,
+}
+
+impl Archive {
+    pub(in crate::next) fn open(path: &Path) -> Result<Self, Error> {
+        let mut files = Vec::new();
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut first: Option<Header> = None;
+        let mut add = |source: File, expected: Option<i64>| -> Result<(), Error> {
+            let size = source.metadata().map_err(|_| IO_ERROR)?.len();
+            let mut start = expected;
+            let found = scan((&source).take(size), |_, sample, offset, size| {
+                if start.take().is_some_and(|stamp| stamp != sample.t)
+                    || frames.last().is_some_and(|f| f.start > sample.t)
+                {
+                    return Err(INVALID);
+                }
+                frames.push(Frame {
+                    file: files.len(),
+                    offset,
+                    size,
+                    start: sample.t,
+                    last: last_read(&sample),
+                });
+                Ok(())
+            })?;
+            if let Some(header) = found {
+                if let Some(ref series) = first {
+                    if !series.same_series(&header) {
+                        return Err(Error::Unavailable("Incompatible recording segments."));
+                    }
+                } else {
+                    validate_identity(&header)?;
+                    first = Some(header);
+                }
+                files.push(source);
+            }
+            Ok(())
+        };
+        match PrivateDir::open(path) {
+            Ok(dir) => {
+                let mut names = dir.names().map_err(|_| IO_ERROR)?;
+                names.sort();
+                for name in names {
+                    if let Some(t) = segment_start(&name) {
+                        add(dir.open_file(&name).map_err(|_| IO_ERROR)?, Some(t))?;
+                    }
+                }
+            }
+            Err(_) => add(open_private_stream(path).map_err(|_| IO_ERROR)?, None)?,
+        }
+        if frames.is_empty() {
+            return Err(EMPTY);
+        }
+        Ok(Self {
+            header: first.ok_or(EMPTY)?,
+            files,
+            frames,
+        })
+    }
+
+    fn sample(&mut self, index: usize) -> Result<Sample, Error> {
+        let frame = self.frames.get(index).ok_or(INVALID)?;
+        let file = self.files.get_mut(frame.file).ok_or(INVALID)?;
+        file.seek(SeekFrom::Start(frame.offset)).map_err(|_| IO_ERROR)?;
+        let mut reader = BufReader::new(file.take(frame.size));
+        let (sample, size) = read_round(&mut reader, &self.header)?.ok_or(INVALID)?;
+        if size != frame.size || sample.t != frame.start || last_read(&sample) != frame.last {
+            return Err(INVALID);
+        }
+        Ok(sample)
+    }
+
+    pub(in crate::next) fn at(&mut self, time: &Moment) -> Result<(i64, RecordedReads), Error> {
+        let first = self.frames.first().ok_or(EMPTY)?.start;
+        let last = self.frames.last().ok_or(EMPTY)?.last;
+        let cutoff = time.resolve(first, last)?;
+        let mut reads = RecordedReads::new(self.header.clone(), cutoff);
+        let age = self.header.interval_ms.saturating_mul(2);
+        for i in 0..self.frames.len() {
+            let frame = &self.frames[i];
+            if frame.start > cutoff {
+                break;
+            }
+            if frame.last >= cutoff || cutoff.abs_diff(frame.last) <= age {
+                reads.include(self.sample(i)?)?;
+            }
+        }
+        Ok((cutoff, reads))
+    }
+}

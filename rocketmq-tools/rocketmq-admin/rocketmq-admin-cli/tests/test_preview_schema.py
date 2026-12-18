@@ -58,6 +58,9 @@ class PreviewSchemaTests(unittest.TestCase):
             (["ls", "groups", "--explain", "--where", "lag > 10000"], "ls", 0),
             (["get", "--allow-unknown"], "get", 64),
             (["refs", "broker/broker-a"], "refs", 64),
+            (["get", "group/Orders", "--at", "sample.rmqrec", "-n", "127.0.0.1:1"], "get", 64),
+            (["ls", "groups", "--at", "sample.rmqrec", "--columns"], "ls", 64),
+            (["why", "group/Orders", "--at", "absent.rmqrec"], "why", 70),
             (["why", "group/Orders", "--fail-on", "invalid"], "why", 64),
             (["wait", "group/Orders", "--timeout", "1m"], "wait", 64),
             (["watch", "group/Orders", "--interval", "1s"], "watch", 64),
@@ -75,6 +78,14 @@ class PreviewSchemaTests(unittest.TestCase):
                 VALIDATOR.validate(output)
                 self.assertEqual(output["operation"], operation)
                 self.assertEqual(output["exitCode"], process.returncode)
+
+    def test_recorded_queries_keep_one_envelope_and_a_zoned_timestamp(self):
+        recorded = self.result["scope"] | {"recordedAt": "2026-12-14T02:42:00.123Z"}
+        for action in ("ls", "get", "refs"):
+            replay = self.result | {"operation": action, "scope": recorded}
+            VALIDATOR.validate(replay)
+            for value in ("", "10:42", "2026-12-14T10:42:00", 1710000000000):
+                self.assertFalse(VALIDATOR.is_valid(replay | {"scope": recorded | {"recordedAt": value}}))
 
     def test_task_contract_stays_closed(self):
         task = example("diagnose-lag-partial.json")
@@ -236,6 +247,8 @@ class PreviewSchemaTests(unittest.TestCase):
                           "scope": {"context": None, "cluster": "Main", "registered": False}}
         VALIDATOR.validate(target)
         self.assertFalse(VALIDATOR.is_valid(target | {"scope": {}}))
+        stamped = target["scope"] | {"recordedAt": "2026-12-14T02:42:00.123Z"}
+        self.assertFalse(VALIDATOR.is_valid(target | {"scope": stamped}))
 
     def test_errors_need_consistent_status_code_and_failure(self):
         failure = {"target": "rocketmq-rs", "stage": "options", "retryable": False}

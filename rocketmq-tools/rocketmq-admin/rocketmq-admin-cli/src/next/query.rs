@@ -25,6 +25,8 @@ use rocketmq_error::CliExitCode;
 use rocketmq_runtime::RuntimeConfig;
 use serde_json::json;
 
+mod replay;
+
 use super::address::Object;
 use super::columns::Kind;
 use super::filter::{DEFAULT_MAX_CALLS, Plan};
@@ -39,6 +41,9 @@ use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
 
 #[derive(Args)]
 pub(super) struct Options {
+    /// Read a private recording offline. Use the latest sample or append @TIME.
+    #[arg(long, value_name = "RECORDING[@TIME]", conflicts_with_all = ["context", "context_file", "nameservers", "cluster"])]
+    at: Option<String>,
     /// Maximum number of calls the query may make.
     #[arg(long, value_name="N", default_value_t=DEFAULT_MAX_CALLS)]
     pub(super) max_calls: usize,
@@ -56,6 +61,7 @@ impl Options {
     pub(super) fn for_completion(target: TargetOptions) -> Self {
         Self {
             target,
+            at: None,
             max_calls: DEFAULT_MAX_CALLS,
             output: Format::Table,
             allow_unknown: false,
@@ -339,10 +345,13 @@ fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<
             (Verb::Refs(address), Some(address), options)
         }
     };
-    let target = options.target.live(selector).map_err(Error::Target)?;
     if options.max_calls == 0 {
         return Err(Error::Budget);
     }
+    if let Some(input) = &options.at {
+        return replay::run(input, selector, options, verb, operation, runtime);
+    }
+    let target = options.target.live(selector).map_err(Error::Target)?;
     let brokers_only = verb.brokers();
     if let Verb::Ls { plan, .. } = &mut verb {
         match &target {
@@ -435,12 +444,17 @@ async fn run_session(
             options.max_calls - usize::from(*kind != Kind::Brokers),
         )?;
     }
-    let mut report = verb.run(session, &mut scope).await?;
+    let report = observe(verb, session, &mut scope).await?;
+    Ok((identity, report))
+}
+
+async fn observe(verb: &Verb<'_>, session: &mut dyn Reads, scope: &mut Scope) -> Result<Report, Error> {
+    let mut report = verb.run(session, scope).await?;
     if scope.truncated {
         report.truncated = true;
         report.unknown("A source reached its observation limit");
     }
-    Ok((identity, report))
+    Ok(report)
 }
 
 pub(super) async fn resolve_scope(

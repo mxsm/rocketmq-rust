@@ -83,6 +83,12 @@ impl Drop for Temporary<'_> {
     }
 }
 
+/// Open an existing private stream without applying the snapshot size cap.
+pub(crate) fn open_private_stream(path: &Path) -> io::Result<File> {
+    let location = Destination::locate(path)?;
+    location.dir.open_private(&location.name)
+}
+
 pub(super) fn load(path: &Path) -> io::Result<String> {
     let location = Destination::locate(path)?;
     crate::private_file::read_limited(location.dir.open_file(&location.name)?, LIMIT)

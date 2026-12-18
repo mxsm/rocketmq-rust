@@ -36,6 +36,11 @@ const BASH: &str = r#"_rocketmq_rs_online() {
     local i flag value lead= scope= candidate escaped prefix
     local -a target=()
     if [[ $verb == watch && ${COMP_WORDS[2]-} == lag ]]; then return 1; fi
+    # An offline query must never consult live inventory. Check the full
+    # line because the cursor can be before the recording selector.
+    for flag in "${COMP_WORDS[@]:2}"; do
+        if [[ $flag =~ ^[\'\"]?--at([\'\"]?$|=) ]]; then return 1; fi
+    done
     # Bash normally splits both prod:group/x and host:port at ':'.
     if [[ ${COMP_WORDS[prev]} == : && $prev -ge 3 ]]; then
         lead="${COMP_WORDS[prev-1]}:"
@@ -193,6 +198,12 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         # PowerShell 7.7+ accepts a single empty string to suppress filename fallback.
         # Older versions throw on both null and empty strings, so emit no objects there.
         $noMatches = @(if ($PSVersionTable.PSVersion -ge [version]'7.7') { '' })
+        # Keep the static choices above, but never query a live inventory
+        # for a recording path or an address anywhere on a replay line.
+        foreach ($token in $tokens) {
+            if ($token.Extent.Text -cmatch '^--at(?:=|$)' -or
+                ($token -is [StringConstantExpressionAst] -and $token.Value -cmatch '^--at(?:=|$)')) { return $noMatches }
+        }
         $target = @()
         $scope = ''
         for ($i = 2; $i -lt $tokens.Count; $i++) {
