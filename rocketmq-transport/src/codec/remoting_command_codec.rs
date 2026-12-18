@@ -454,12 +454,12 @@ impl Encoder<RemotingCommand> for RemotingCommandCodec {
     ///
     /// # Returns
     ///
-    /// * `Result<(), Self::Error>` - Returns `Ok(())` if the encoding is successful, otherwise
-    ///   returns an `Err` with a `RemotingError`.
+    /// Returns `Ok(())` after appending a complete frame to `dst`.
     ///
     /// # Errors
     ///
-    /// This function will return an error if the encoding process fails.
+    /// Returns a `TransportError` if the limits are invalid, encoding fails or the
+    /// frame exceeds a configured limit. On error, `dst` remains unchanged.
     fn encode(&mut self, item: RemotingCommand, dst: &mut BytesMut) -> Result<(), Self::Error> {
         self.limits
             .encode_command(item)
