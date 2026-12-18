@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **perf(store):** Flush the index file being written every `flushIntervalIndex` milliseconds (default 10,000; `0` turns it off) and record how far it is flushed in unused bytes of the checkpoint file, which Java and older versions do not read. After a crash, recovery keeps the flushed part of the file and indexes only the messages after it again, instead of deleting the file and indexing everything in it again. The index file layout does not change ([#14638](https://github.com/mxsm/rocketmq-rust/issues/14638)).
+- **docs(controller):** Explain that `Controller::register_broker` registers a broker address using an ID assigned through `apply_broker_id`, and that the optional master ID in the success response may identify a different broker ([#15128](https://github.com/mxsm/rocketmq-rust/issues/15128)).
 - **docs(model):** Correct the message ID prefix comment: the last component is the Java string hash of `MessageClientIDSetter`, not a class-loader hash, and describe the timestamp fallback for the IP ([#14629](https://github.com/mxsm/rocketmq-rust/issues/14629)).
 - **docs(protocol):** Document extension field errors and buffer rollback in `RocketMQSerializable::try_rocketmq_protocol_encode` ([#14566](https://github.com/mxsm/rocketmq-rust/issues/14566)).
 - **docs(observability):** Clarify that standard OTLP protocol validation runs only when the endpoint is present and nonblank ([#14547](https://github.com/mxsm/rocketmq-rust/issues/14547)).
