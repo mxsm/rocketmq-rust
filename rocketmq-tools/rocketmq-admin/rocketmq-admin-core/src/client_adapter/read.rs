@@ -135,6 +135,9 @@ pub mod offset_plan;
 #[path = "read/inspect.rs"]
 pub mod inspect;
 
+#[path = "read/lag.rs"]
+mod lag;
+
 #[path = "read/pinned.rs"]
 pub(crate) mod pinned;
 
@@ -807,6 +810,16 @@ impl DerefMut for ReadAdminGuard {
 }
 
 impl BrokerQueryAdmin for ReadAdminSession {
+    fn query_slow_consumer_protection_pinned<'a>(
+        &'a mut self,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, Option<bool>>>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            pinned::slow_consumer_protection(&self.inner, masters).await
+        })
+    }
+
     fn query_broker_runtime_pinned<'a>(
         &'a mut self,
         masters: &'a BTreeMap<String, String>,
@@ -1780,6 +1793,29 @@ impl BrokerLagQueryAdmin for ReadAdminSession {
 }
 
 impl ConsumerObservationQueryAdmin for ReadAdminSession {
+    fn query_group_enablement_pinned<'a>(
+        &'a mut self,
+        request: &'a QueryConsumerGroupDetailsRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, Option<bool>>>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            pinned::group_enablement(&self.inner, request, masters).await
+        })
+    }
+
+    fn query_group_connections_pinned<'a>(
+        &'a mut self,
+        request: &'a QueryConsumerGroupDetailsRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, crate::core::consumer_observation::ConsumerConnectionSummary>>>
+    {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::consumer_observation::query_group_connections_pinned(&self.inner, request, masters).await
+        })
+    }
+
     fn query_consumer_group_details<'a>(
         &'a mut self,
         request: &'a QueryConsumerGroupDetailsRequest,
@@ -2044,6 +2080,17 @@ fn normalize_topic_inventory(topics: Vec<CheetahString>, cluster_scoped: bool) -
 }
 
 impl ConsumerQueryAdmin for ReadAdminSession {
+    fn query_consumer_lag_pinned<'a>(
+        &'a mut self,
+        request: &'a consumer::QueryConsumerLagRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, consumer::QueryConsumerLagResult>>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            lag::sample(&self.inner, request, masters).await
+        })
+    }
+
     fn cluster_consumer_inventory<'a>(
         &'a mut self,
         cluster: &'a str,

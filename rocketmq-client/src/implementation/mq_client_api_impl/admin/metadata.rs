@@ -301,6 +301,48 @@ impl MetadataRead {
     }
 }
 
+// SubscriptionGroupConfig supplies creation defaults on decode. For
+// diagnosis we need to distinguish a missing field from an explicit true.
+// Decode only the evidence relevant to the selected group.
+#[cfg(feature = "admin-read")]
+#[derive(serde::Deserialize)]
+struct EnablementPage {
+    #[serde(rename = "subscriptionGroupTable")]
+    groups: HashMap<String, EnablementRow>,
+}
+
+#[cfg(feature = "admin-read")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnablementRow {
+    group_name: String,
+    consume_enable: Option<bool>,
+}
+
+#[cfg(feature = "admin-read")]
+impl EnablementPage {
+    fn observed(&self, group: &str) -> ClientResult<Option<bool>> {
+        if self
+            .groups
+            .iter()
+            .any(|(name, row)| name.is_empty() || row.group_name != *name)
+        {
+            return Err(ClientError::response_process_failed(
+                "getAllSubscriptionGroup",
+                "invalid group identity",
+            ));
+        }
+        self.groups
+            .get(group)
+            .map(|row| {
+                row.consume_enable.ok_or_else(|| {
+                    ClientError::response_process_failed("getAllSubscriptionGroup", "missing consumeEnable")
+                })
+            })
+            .transpose()
+    }
+}
+
 impl MQClientAPIImpl {
     /// A planned bulk read reserves exactly one call. A legacy Broker omits
     /// the total, while a paginating Broker can report a larger table.
@@ -330,15 +372,40 @@ impl MQClientAPIImpl {
         addr: &CheetahString,
         timeout_millis: u64,
     ) -> ClientResult<HashMap<CheetahString, SubscriptionGroupConfig>> {
+        let (read, total, body) = self.subscription_page(addr, timeout_millis).await?;
+        let table = SubscriptionGroupWrapper::decode(&body)?.subscription_group_table;
+        read.check_complete(total, table.len())?;
+        Ok(table)
+    }
+
+    #[cfg(feature = "admin-read")]
+    async fn subscription_page(
+        &self,
+        addr: &CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<(MetadataRead, Option<i32>, Bytes)> {
         let read = MetadataRead::new(MetadataKind::Subscriptions, self, timeout_millis)?;
         let request = self.create_request_command(
             RequestCode::GetAllSubscriptionGroupConfig,
             subscription_metadata_request_header(&SubscriptionMetadataAccumulator::default(), read.page_size)?,
         );
         let (total, body) = read.fetch(self, addr, request).await?;
-        let table = SubscriptionGroupWrapper::decode(&body)?.subscription_group_table;
-        read.check_complete(total, table.len())?;
-        Ok(table)
+        Ok((read, total, body))
+    }
+
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn group_enablement(
+        &self,
+        addr: &CheetahString,
+        group: &str,
+        timeout_millis: u64,
+    ) -> ClientResult<Option<bool>> {
+        let (read, total, body) = self.subscription_page(addr, timeout_millis).await?;
+        let page: EnablementPage = serde_json::from_slice(&body).map_err(|_| {
+            ClientError::response_process_failed(read.kind.operation(), "invalid group configuration table")
+        })?;
+        read.check_complete(total, page.groups.len())?;
+        page.observed(group)
     }
 
     pub(crate) async fn get_all_topic_config(
@@ -400,6 +467,37 @@ impl MetadataRead {
 #[cfg(test)]
 mod metadata_pagination_tests {
     use super::*;
+
+    #[cfg(feature = "admin-read")]
+    #[test]
+    fn group_enablement_distinguishes_absent_unmeasured_and_observed() {
+        let page: EnablementPage = serde_json::from_value(serde_json::json!({
+            "subscriptionGroupTable": {
+                "a": {"groupName": "a", "consumeEnable": true},
+                "b": {"groupName": "b", "consumeEnable": false},
+                "c": {"groupName": "c"},
+                "d": {"groupName": "d", "consumeEnable": null}
+            }
+        }))
+        .unwrap();
+        assert_eq!(page.observed("a").unwrap(), Some(true));
+        assert_eq!(page.observed("b").unwrap(), Some(false));
+        assert!(page.observed("c").is_err());
+        assert!(page.observed("d").is_err());
+        assert_eq!(page.observed("absent").unwrap(), None);
+    }
+
+    #[cfg(feature = "admin-read")]
+    #[test]
+    fn group_enablement_never_uses_a_mismatched_identity() {
+        let page: EnablementPage = serde_json::from_value(serde_json::json!({
+            "subscriptionGroupTable": {"a": {"groupName": "different", "consumeEnable": false}}
+        }))
+        .unwrap();
+        let error = page.observed("a").unwrap_err();
+        assert!(!error.to_string().contains("different"));
+        assert!(page.observed("different").is_err());
+    }
 
     #[cfg(feature = "admin-read")]
     #[test]

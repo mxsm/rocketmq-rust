@@ -78,6 +78,43 @@ impl DefaultMQAdminExt {
             .await
     }
 
+    /// Observe one group's consumeEnable value through a single complete
+    /// table read. Only a confirmed absent group returns `None`.
+    ///
+    /// # Errors
+    /// Rejects malformed or partial tables, omitted enablement, invalid
+    /// targets and transport failures.
+    pub async fn group_enablement_at(
+        &self,
+        endpoint: &CheetahString,
+        group: &str,
+    ) -> crate::ClientResult<Option<bool>> {
+        self.check_metadata_target(endpoint)?;
+        if group.trim().is_empty() {
+            return Err(crate::ClientError::illegal_argument("a consumer group is required"));
+        }
+        self.inner()
+            .mq_client_api()?
+            .group_enablement(endpoint, group, self.inner().remoting_timeout_millis()?)
+            .await
+    }
+
+    /// Read only the slow-consumer protection flag on one pinned Broker.
+    /// An omitted flag returns `None`. Older Brokers can expose the flag
+    /// without exposing a configuration generation.
+    ///
+    /// # Errors
+    /// Rejects missing or redirected targets, failed reads and malformed values.
+    pub async fn slow_consumer_protection_at(&self, endpoint: &CheetahString) -> crate::ClientResult<Option<bool>> {
+        self.check_metadata_target(endpoint)?;
+        let snapshot = self
+            .inner()
+            .mq_client_api()?
+            .get_broker_config_snapshot(endpoint, self.inner().remoting_timeout_millis()?)
+            .await?;
+        parse_slow_consumer_protection(&snapshot.properties)
+    }
+
     fn check_metadata_target(&self, endpoint: &str) -> crate::ClientResult<()> {
         if self.client_config().is_vip_channel_enabled() || endpoint.trim().is_empty() {
             return Err(crate::ClientError::response_process_failed(
@@ -806,6 +843,12 @@ where
     }
 }
 
+fn parse_slow_consumer_protection(
+    properties: &std::collections::HashMap<CheetahString, CheetahString>,
+) -> crate::ClientResult<Option<bool>> {
+    parse_allowlisted_value(properties, "disableConsumeIfConsumerReadSlowly")
+}
+
 fn parse_client_event_limit_runtime_version(
     properties: &std::collections::HashMap<CheetahString, CheetahString>,
 ) -> Option<u32> {
@@ -1097,6 +1140,30 @@ mod tests {
 
         let error = parse_allowlisted_value::<u64>(&properties, "flushDelayOffsetInterval").unwrap_err();
         assert_invalid_argument(&error);
+    }
+
+    #[test]
+    fn slow_consumer_protection_requires_an_explicit_boolean_for_the_exact_key() {
+        let mut properties = HashMap::from([("disableConsumeIfConsumerReadSlowlyOther".into(), "true".into())]);
+        assert_eq!(super::parse_slow_consumer_protection(&properties).unwrap(), None);
+        for (value, expected) in [("true", true), ("false", false)] {
+            properties.insert("disableConsumeIfConsumerReadSlowly".into(), value.into());
+            assert_eq!(
+                super::parse_slow_consumer_protection(&properties).unwrap(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_slow_consumer_protection_never_exposes_broker_values() {
+        let mut properties = HashMap::from([("accessKey".into(), "unrelated-marker".into())]);
+        for value in ["", "1", "TRUE", " false", "invalid-marker"] {
+            properties.insert("disableConsumeIfConsumerReadSlowly".into(), value.into());
+            let error = super::parse_slow_consumer_protection(&properties).unwrap_err();
+            assert_invalid_argument(&error);
+            assert!(!format!("{error} {error:?}").contains("marker"));
+        }
     }
 
     #[test]

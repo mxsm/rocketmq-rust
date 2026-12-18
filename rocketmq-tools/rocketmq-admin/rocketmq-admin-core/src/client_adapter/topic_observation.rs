@@ -37,6 +37,7 @@ use crate::core::topic_observation::QueryTopicConfigRequest;
 use crate::core::topic_observation::QueryTopicConfigResult;
 use crate::core::topic_observation::QueryTopicStatsRequest;
 use crate::core::topic_observation::QueryTopicStatsResult;
+#[cfg(test)]
 use crate::core::topic_observation::TopicConfigDifferenceField;
 use crate::core::topic_observation::TopicConfigObservationRow;
 use crate::core::topic_observation::TopicStatsQueueRow;
@@ -186,14 +187,8 @@ async fn query_topic_config_from<S: TopicObservationSource>(
             Err(error) => failures.push(source_failure(AdminQuerySource::TopicConfig, &broker_name, &error)),
         }
     }
-    brokers.sort_by(|left, right| left.broker_name.cmp(&right.broker_name));
-    let inconsistent_fields = topic_config_differences(&brokers);
     AdminQueryResult::from_sources(
-        QueryTopicConfigResult {
-            topic: request.topic,
-            brokers,
-            inconsistent_fields,
-        },
+        QueryTopicConfigResult::from_brokers(request.topic, brokers),
         successful_sources,
         failures,
     )
@@ -351,29 +346,6 @@ fn config_row(broker_name: String, snapshot: TopicConfigVersioned) -> TopicConfi
         order: config.order,
         message_type: config.get_topic_message_type().to_string(),
     }
-}
-
-fn topic_config_differences(rows: &[TopicConfigObservationRow]) -> Vec<TopicConfigDifferenceField> {
-    let Some(baseline) = rows.first() else {
-        return Vec::new();
-    };
-    let mut differences = Vec::new();
-    if rows.iter().any(|row| row.read_queue_nums != baseline.read_queue_nums) {
-        differences.push(TopicConfigDifferenceField::ReadQueueNums);
-    }
-    if rows.iter().any(|row| row.write_queue_nums != baseline.write_queue_nums) {
-        differences.push(TopicConfigDifferenceField::WriteQueueNums);
-    }
-    if rows.iter().any(|row| row.perm != baseline.perm) {
-        differences.push(TopicConfigDifferenceField::Perm);
-    }
-    if rows.iter().any(|row| row.order != baseline.order) {
-        differences.push(TopicConfigDifferenceField::Order);
-    }
-    if rows.iter().any(|row| row.message_type != baseline.message_type) {
-        differences.push(TopicConfigDifferenceField::MessageType);
-    }
-    differences
 }
 
 fn safe_broker_name(name: &str) -> bool {
