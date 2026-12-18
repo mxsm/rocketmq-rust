@@ -592,12 +592,15 @@ mod tests {
         let encoded_text = std::str::from_utf8(&encoded).expect("encoded body should be utf8");
         assert!(encoded_text.contains("\"mqTable\":{{\"topic\":\"topic\""));
 
-        let java_body = encoded_text.replace("cachedMsgSizeInMib", "cachedMsgSizeInMiB");
-        let java_info = ConsumerRunningInfo::decode(java_body.as_bytes()).expect("decode Java queue statistics");
-        assert_eq!(java_info.mq_table[&mq].cached_msg_size_in_mib, 1);
+        assert!(encoded_text.contains("\"cachedMsgSizeInMiB\":1"));
+
+        let legacy_body = encoded_text.replace("cachedMsgSizeInMiB", "cachedMsgSizeInMib");
+        let legacy_info = ConsumerRunningInfo::decode(legacy_body.as_bytes()).expect("decode legacy queue statistics");
+        assert_eq!(legacy_info.mq_table[&mq].cached_msg_size_in_mib, 1);
 
         let decoded = ConsumerRunningInfo::decode(&encoded).expect("consumer running info should decode");
         assert_eq!(decoded.mq_table.get(&mq).map(|item| item.commit_offset), Some(100));
+        assert_eq!(decoded.mq_table[&mq].cached_msg_size_in_mib, 1);
         assert_eq!(decoded.mq_pop_table.get(&mq).map(|item| item.wait_ack_count()), Some(2));
         assert_eq!(
             decoded
