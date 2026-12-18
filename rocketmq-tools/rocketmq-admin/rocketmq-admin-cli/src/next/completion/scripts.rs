@@ -154,6 +154,9 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         if ($previous -ceq '--on') {
             if ($verb -cnotin 'ls','get' -or $kind -cne 'group') { return }
         } elseif ($verb -cne 'get' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
+        # PowerShell 7.7+ accepts a single empty string to suppress filename fallback.
+        # Older versions throw on both null and empty strings, so emit no objects there.
+        $noMatches = @(if ($PSVersionTable.PSVersion -ge [version]'7.7') { '' })
         $target = @()
         $scope = ''
         for ($i = 2; $i -lt $tokens.Count; $i++) {
@@ -163,7 +166,7 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
             }
             if ($flag -cin '-n','--namesrvAddr','--context','--context-file','--cluster') {
                 $i++
-                if ($i -ge $tokens.Count -or $tokens[$i] -isnot [StringConstantExpressionAst]) { return $null }
+                if ($i -ge $tokens.Count -or $tokens[$i] -isnot [StringConstantExpressionAst]) { return $noMatches }
                 $target += $flag, $tokens[$i].Value
             } elseif ($flag -cmatch '^(--(namesrvAddr|context|context-file|cluster)=|-n.)') {
                 # -n127.0.0.1:9876 is two adjacent AST nodes.
@@ -176,16 +179,17 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         }
         if ($wordToComplete.StartsWith($scope, [StringComparison]::Ordinal)) {
             $scope = ''
-        } elseif ($wordToComplete -cnotmatch '^group/') { return $null }
+        } elseif ($wordToComplete -cnotmatch '^group/') { return $noMatches }
         $wordToComplete = $scope + $wordToComplete
-        & rocketmq-rs __complete $wordToComplete @target 2>$null | ForEach-Object {
-            $name = $_.Substring($scope.Length)
+        $candidates = @(& rocketmq-rs __complete $wordToComplete @target 2>$null)
+        if ($candidates.Count -eq 0) { return $noMatches }
+        foreach ($candidate in $candidates) {
+            $name = $candidate.Substring($scope.Length)
             $value = $name
             if ($value -cmatch '[^a-zA-Z0-9_./:%-]') {
                 $value = "'" + ($value -replace "(['\u2018-\u201B])", '$1$1') + "'"
             }
             [CompletionResult]::new($value, $name, 'ParameterValue', $name)
         }
-        # A bare return falls back to filenames when there are no matches.
-        return $null
+        return
     }"#;

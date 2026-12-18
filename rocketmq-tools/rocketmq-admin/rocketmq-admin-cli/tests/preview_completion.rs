@@ -248,11 +248,26 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
             (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
         }
         # Probe the completer separately from the restricted broker name parser.
-        function rocketmq-rs { 'broker/quote' + [char]0x201a + [char]0x201b }
+        function rocketmq-rs {
+            if ($args[1] -cin 'topic/NoMatch','group/') { return }
+            'broker/quote' + [char]0x201a + [char]0x201b
+        }
         $line = 'rocketmq-rs get broker/quote'
         $text = (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
         if ($text -cne ("'broker/quote" + [char]0x201a + [char]0x201a + [char]0x201b + [char]0x201b + "'")) {
             throw 'Unescaped quote in broker name'
+        }
+        $emptyCases = @(
+            'rocketmq-rs get topic/NoMatch'
+            'rocketmq-rs refs -n $env:TEST_NS topic/Ord'
+            'rocketmq-rs get east:client/id --on west:group/ord'
+            # With an empty word, filename fallback would list the working directory.
+            if ($PSVersionTable.PSVersion -ge [version]'7.7') { 'rocketmq-rs ls clients --on ' }
+        )
+        foreach ($line in $emptyCases) {
+            if ((TabExpansion2 $line $line.Length).CompletionMatches.Count -ne 0) {
+                throw "Unexpected completion for $line"
+            }
         }
     "#;
     let args = ["-NoProfile", "-NonInteractive", "-Command"];
