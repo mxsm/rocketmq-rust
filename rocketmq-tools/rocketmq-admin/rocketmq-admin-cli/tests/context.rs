@@ -28,6 +28,8 @@ mod lag;
 mod loopback;
 #[path = "context/plan.rs"]
 mod plan;
+#[path = "context/query_cost.rs"]
+mod query_cost;
 #[path = "context/snapshot.rs"]
 mod snapshot;
 #[path = "context/target.rs"]

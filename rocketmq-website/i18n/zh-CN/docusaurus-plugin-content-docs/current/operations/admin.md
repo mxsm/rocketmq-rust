@@ -65,7 +65,7 @@ cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerPro
 在 Bash 和 PowerShell 中，名字含竖线时要用单引号包住整个地址，如
 `'topic/Orders|EU'`。`lite/` 写法避开了内部名称中的美元符号，防止 shell 展开变量。
 
-当前预览版已支持本地解析地址。对象查询命令仍在规划中，连接集群查询时请继续使用现有命令的参数。
+当前预览版支持在本地解析地址和生成查询计划。查询集群的实时数据时，请继续使用已有的管理命令。
 
 ### 查询前核对目标环境
 
@@ -96,10 +96,52 @@ rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
 
 已有任务命令和 `mqadmin-rs` 保留原有的环境选择规则。
 
+### 一次查询需要多少次调用？
+
+用 `--columns` 查看 `groups`、`topics`、`queues` 或 `brokers` 的列名、类型、
+读取方法和调用次数。用 `--explain` 查看查询计划，可以通过 `--where` 指定 SQL92 条件。
+两种操作都在本地完成，不访问集群。列名拼错时，命令会在本地报错并提示相近的列名。
+
+```bash
+rocketmq-rs ls groups --columns
+rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object-count 500
+rocketmq-rs ls queues --on group/orders --explain --where "growth > 0"
+```
+
+第二条命令的查询计划需要 **11 次调用**。先用 1 次调用列出 500 个消费组，
+再向 10 台 Broker 各发 1 次 317 号请求，每台一次返回所有消费组的积压量。
+
+使用 `--explain` 时，可以提供以下数量来计算调用次数上限。未知数量在计划中保留为变量。
+
+- `B`（`--broker-count`）表示已指定的 Broker 数量。显式选择上下文时，可从本地配置中读取这一数量。
+- `O`（`--object-count`）表示筛选前的候选对象数。
+- `C`（`--client-count`）表示所有候选对象涉及的客户端数，按消费组和客户端 ID 的组合去重。
+
+计算总调用次数时，除下表所列的调用外，还要加上获取集群内对象清单的 1 次调用。
+同一次读取能提供多列数据时，只计 1 次调用。一个消费组或 Topic 可以分布在多台 Broker 上，
+所以按对象查询时，要为每个对象在每台 Broker 上各预留 1 次调用（`B × O`）。队列计划按单个消费组计算。
+
+| 对象 | 列 | 调用次数 |
+| --- | --- | --- |
+| 消费组 | `lag` | `B` |
+| 消费组 | `topics`（数量）、`consume_enabled` | 两列共 `B` 次 |
+| 消费组 | `clients`、`owner` | 读取连接需要 `B × O` 次，查询归属再加 `C` 次 |
+| Topic | `queues`、`perm`、`type` | 三列共 `B` 次 |
+| Topic | `groups` | `B × O` |
+| Topic | `idle_days`、`rate` | 首次采样需要 `B × O` 次，计算速率共需 `2 × B × O` 次 |
+| 队列 | `lag`、`offset`、`idle`、`growth` | 队列查询都需要 `B` 次进度读取。计算增长量需再采样一次，合计最多 `2B` 次 |
+| 队列 | `owner` | 读取指定消费组的连接和客户端运行信息，共 `B + C` 次 |
+| Broker | `disk`、`version`、`role` | 三列共 `B` 次 |
+| Broker | `in_sync` | 筛选后每台 Broker 再查 1 次，最多增加 `B` 次 |
+
+默认预算为 **200 次调用**。如果调用次数上限超过预算，命令会在发出请求前停止，
+并提示需要的调用次数。可以用 `--max-calls N` 提高预算。计划优先使用代价较低的列筛选，
+所以实际调用次数可能更少。例如，对条件 `lag > 10000 AND clients = 0`，
+积压只有 5 条的消费组可以直接排除，无需再查客户端。
+
 ### 筛选结果为“未知”是什么意思？
 
-`rocketmq-filter` 为管理查询提供 SQL92 严格求值模式。当前 `rocketmq-rs` 预览版
-尚未提供 `--where` 参数。消息过滤行为保持不变。
+管理查询使用 `rocketmq-filter` 的 SQL92 严格求值模式。消息过滤行为保持不变。
 
 如果 Broker 超时，严格模式会保留未读到的列可能产生的各种结果。
 所有结果都为真时，该行匹配。没有一个结果为真时，该行不匹配。其余情况为**未知**。
