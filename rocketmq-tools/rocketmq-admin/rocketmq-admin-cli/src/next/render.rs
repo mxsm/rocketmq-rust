@@ -32,6 +32,7 @@ use super::Address;
 use super::filter::Plan;
 use super::reads::Error;
 use super::target::write_result;
+use super::verbs::why::Explanation;
 
 mod json;
 pub(super) use json::{local, target};
@@ -95,7 +96,7 @@ impl fmt::Display for Cell {
     }
 }
 
-fn printable(s: &str) -> String {
+pub(super) fn printable(s: &str) -> String {
     s.chars().map(|ch| if ch.is_control() { '�' } else { ch }).collect()
 }
 
@@ -173,6 +174,7 @@ struct Unknown {
 #[derive(Default)]
 pub(super) struct Report {
     pub(super) rows: Vec<Record>,
+    pub(super) diagnosis: Option<Box<Explanation>>,
     unknown: BTreeSet<Unknown>,
     pub(super) truncated: bool,
     next: Vec<String>,
@@ -213,9 +215,13 @@ impl Report {
     }
 
     pub(super) fn unknown(&mut self, note: impl Into<String>) {
+        self.unresolved("observation", note.into());
+    }
+
+    pub(super) fn unresolved(&mut self, subject: &str, reason: String) {
         self.unknown.insert(Unknown {
-            subject: "observation".into(),
-            reason: note.into(),
+            subject: subject.to_owned(),
+            reason,
         });
     }
 
@@ -270,18 +276,17 @@ impl Report {
         {
             self.next.insert(0, "rocketmq-rs".to_owned());
             self.next.extend(target_args);
+        } else if let Some(view) = &mut self.diagnosis {
+            // Never reconstruct an unrepresentable context path lossily.
+            self.next = vec!["rocketmq-rs".into(), "get".into(), "--help".into()];
+            view.next_reason = "Check target options. The current target cannot be copied safely.";
         } else {
             self.next.clear();
         }
         Ok(())
     }
 
-    fn table(&self, scope: &Identity) -> String {
-        let mut out = format!(
-            "Environment {}  Cluster {}\n",
-            scope.context.as_deref().unwrap_or("<ad-hoc, read-only>"),
-            scope.cluster
-        );
+    fn write_rows(&self, out: &mut String) {
         let mut table = Builder::default();
         let fields: BTreeSet<_> = self.rows.iter().flat_map(|r| r.fields.keys().copied()).collect();
         let broker = self.rows.iter().any(|r| r.broker.is_some());
@@ -322,6 +327,19 @@ impl Report {
             self.unmatched,
             self.uncertain
         );
+    }
+
+    pub(super) fn table(&self, scope: &Identity) -> String {
+        let mut out = format!(
+            "Environment {}  Cluster {}\n",
+            scope.context.as_deref().unwrap_or("<ad-hoc, read-only>"),
+            scope.cluster
+        );
+        if let Some(view) = &self.diagnosis {
+            view.write_table(&mut out);
+        } else {
+            self.write_rows(&mut out);
+        }
         for item in &self.unknown {
             let _ = writeln!(
                 out,
@@ -337,9 +355,22 @@ impl Report {
                 .map(|part| shell_word(part))
                 .collect::<Vec<_>>()
                 .join(" ");
+            if let Some(view) = &self.diagnosis {
+                let _ = writeln!(out, "\nNote  {}", view.next_reason);
+            }
             let _ = writeln!(out, "Next  {command}");
         }
         out
+    }
+
+    pub(super) fn exit_code(&self, allow_unknown: bool) -> i32 {
+        if self.diagnosis.as_ref().is_some_and(|view| view.fail) {
+            1
+        } else if self.unknown.is_empty() || allow_unknown {
+            0
+        } else {
+            CliExitCode::SOFTWARE.as_i32()
+        }
     }
 }
 
@@ -364,11 +395,7 @@ pub(super) struct Identity {
 }
 
 pub(super) fn output(operation: &str, format: Format, scope: &Identity, report: Report, allow_unknown: bool) -> i32 {
-    let code = if report.unknown.is_empty() || allow_unknown {
-        0
-    } else {
-        CliExitCode::SOFTWARE.as_i32()
-    };
+    let code = report.exit_code(allow_unknown);
     match format {
         Format::Table => write_result(&report.table(scope), code),
         Format::Json => json::query(operation, scope, report, code),

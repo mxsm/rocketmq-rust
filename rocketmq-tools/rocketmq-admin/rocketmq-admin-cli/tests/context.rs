@@ -38,6 +38,8 @@ mod snapshot;
 mod target;
 #[path = "context/watch.rs"]
 mod watch;
+#[path = "context/why.rs"]
+mod why;
 
 const REFERENCES: &str = r#"
 [contexts.east-test.credentials]

@@ -80,7 +80,7 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
     for flag in ["--show-target", "--generate-completion", "--version", "--verbose"] {
         assert!(has_flag(&data, flag), "{flag}");
     }
-    for name in ["ls", "get", "refs"] {
+    for name in ["ls", "get", "refs", "why"] {
         let verb = named(&data["verbs"], name);
         assert_eq!(verb["effect"], "read");
         for flag in ["--output", "--allow-unknown", "--max-calls", "-n", "--namesrvAddr"] {
@@ -90,6 +90,11 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
     let ls = named(&data["verbs"], "ls");
     assert!(has_flag(ls, "--where"));
     assert_eq!(named(&ls["arguments"], "kind")["required"], true);
+    let why = named(&data["verbs"], "why");
+    for flag in ["--topic", "--all", "--fail-on"] {
+        assert!(has_flag(why, flag), "{flag}");
+    }
+    assert!(!has_flag(why, "--apply"));
     for name in ["catalog", "completion"] {
         assert_eq!(named(&data["verbs"], name)["effect"], "local");
     }
@@ -99,6 +104,7 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
     assert_eq!(named(&data["verbs"], "mqadmin-rs")["effect"], "compatibility");
     assert_eq!(data["defaultMaxCalls"], 200);
     assert_eq!(data["exitCodes"]["0"], "success");
+    assert!(data["exitCodes"]["1"].as_str().unwrap().contains("--fail-on cause"));
     assert!(data["exitCodes"]["70"].as_str().unwrap().contains("unknown"));
     assert_eq!(data["exitCodes"]["77"], "denied");
 }

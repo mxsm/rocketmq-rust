@@ -42,6 +42,8 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
     let help = String::from_utf8(preview.stdout).unwrap();
     for example in [
         "[env:]kind/name[/facet]",
+        "rocketmq-rs why group/NAME",
+        "--fail-on cause",
         "prod:group/order-service/config",
         "queue/OrderCreated@broker-b:4",
         "msg/OrderCreated@broker-b:4#3201",

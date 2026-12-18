@@ -46,12 +46,12 @@ const BASH: &str = r#"_rocketmq_rs_online() {
     fi
     case "${COMP_WORDS[prev]}" in
         --on) word="${word:-group/}" ;;
-        -n|--namesrvAddr|--context|--context-file|--cluster|--where|--output) return 1 ;;
+        -n|--namesrvAddr|--context|--context-file|--cluster|--where|--output|--max-calls|--topic|--fail-on) return 1 ;;
     esac
     case "$verb:${COMP_WORDS[prev]}:${word#*:}" in
         get:--on:group/*|ls:--on:group/*) ;;
         *:--on:*) return 1 ;;
-        get:*:topic/*|get:*:group/*|get:*:broker/*|refs:*:topic/*|refs:*:group/*) ;;
+        get:*:topic/*|get:*:group/*|get:*:broker/*|refs:*:topic/*|refs:*:group/*|why:*:group/*) ;;
         *) return 1 ;;
     esac
     # No filename fallback on a missing target or a timed-out lookup.
@@ -131,7 +131,7 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     $commandElements = $tokens
     $verb = if ($tokens.Count -gt 1) { $tokens[1].Extent.Text } else { '' }
     # The static generator treats positional values as nested verbs.
-    if ($verb -cin 'ls','get','refs','catalog','completion') { $commandElements = $tokens[0,1] }
+    if ($verb -cin 'ls','get','refs','why','catalog','completion') { $commandElements = $tokens[0,1] }
     $previous = ''
     foreach ($token in $tokens) {
         if ($token.Extent.EndOffset -gt ($cursorPosition - $wordToComplete.Length)) { break }
@@ -149,10 +149,12 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     }
     if ($previous -ceq '--on' -and !$wordToComplete) { $wordToComplete = 'group/' }
     if ($wordToComplete -cmatch '^(?:[A-Za-z0-9_.-]+:)?(topic|group|broker)/' -and
-        $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output') {
+        $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output','--max-calls','--topic','--fail-on') {
         $kind = $Matches[1]
         if ($previous -ceq '--on') {
             if ($verb -cnotin 'ls','get' -or $kind -cne 'group') { return }
+        } elseif ($verb -ceq 'why') {
+            if ($kind -cne 'group') { return }
         } elseif ($verb -cne 'get' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
         # PowerShell 7.7+ accepts a single empty string to suppress filename fallback.
         # Older versions throw on both null and empty strings, so emit no objects there.

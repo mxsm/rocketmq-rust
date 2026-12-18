@@ -119,6 +119,7 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
         &["ls", "groups", "--explain", "--where", "lag > 10000"],
         &["get", "--help"],
         &["refs", "--help"],
+        &["why", "--help"],
         &["--show-target", "--help"],
         &["catalog", "--output", "json"],
         &["--generate-completion=bash"],
@@ -129,5 +130,19 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
             output.stderr.is_empty() && !output.stdout.is_empty(),
             "{args:?}: {output:?}"
         );
+    }
+}
+
+#[test]
+fn why_rejects_unsupported_targets_and_options_before_discovery() {
+    for args in [
+        &["why", "topic/secret-marker"][..],
+        &["why", "group/secret-marker/config"],
+        &["why", "group/orders", "--topic", "topic/secret-marker"],
+        &["why", "group/secret-marker", "--apply"],
+        &["why", "group/orders", "--fail-on", "secret-marker"],
+    ] {
+        let output = run(RS, "read", args, 64);
+        assert!(output.stdout.is_empty() && !output.stderr.is_empty());
     }
 }

@@ -57,6 +57,12 @@
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
     { "properties": { "operation": { "$ref": "#/$defs/previewOperation" }, "status": { "const": "partial" }, "exitCode": { "const": 0 } } },
+    {
+      "properties": {
+        "operation": { "const": "why" }, "status": { "enum": ["complete", "partial"] }, "exitCode": { "const": 1 },
+        "data": { "properties": { "causes": { "minItems": 1 } } }
+      }
+    },
     { "properties": { "status": { "const": "timeout" }, "exitCode": { "const": 75 } } },
     { "properties": { "status": { "const": "denied" }, "exitCode": { "const": 77 } } },
     { "properties": { "status": { "const": "cancelled" }, "exitCode": { "const": 130 } } }
@@ -183,7 +189,7 @@
         "topic": { "$ref": "#/$defs/name" }
       }
     },
-    "previewOperation": { "enum": ["ls", "get", "refs", "catalog", "show-target", "preview"] },
+    "previewOperation": { "enum": ["ls", "get", "refs", "why", "catalog", "show-target", "preview"] },
     "previewText": { "type": "string", "minLength": 1 },
     "previewScope": {
       "type": "object",
@@ -246,6 +252,53 @@
             }
           }
         }
+      }
+    },
+    "whyFinding": {
+      "type": "object",
+      "required": ["rule", "reason", "evidence"],
+      "properties": {
+        "rule": { "$ref": "#/$defs/previewText" },
+        "reason": { "$ref": "#/$defs/previewText" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/previewText" } }
+      }
+    },
+    "whyCause": {
+      "$ref": "#/$defs/whyFinding",
+      "unevaluatedProperties": false,
+      "required": ["topic", "explains"],
+      "properties": {
+        "topic": { "type": ["string", "null"], "minLength": 1 },
+        "explains": { "type": "array", "items": { "$ref": "#/$defs/whyFinding", "unevaluatedProperties": false } }
+      }
+    },
+    "whyComparison": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["topic", "rule", "metric", "actual", "condition", "threshold", "unit"],
+      "properties": {
+        "topic": { "type": ["string", "null"], "minLength": 1 },
+        "rule": { "$ref": "#/$defs/previewText" },
+        "metric": { "$ref": "#/$defs/previewText" },
+        "condition": { "enum": ["==", ">=", "<=", "<"] },
+        "unit": { "enum": ["count", "messages", "ms", "messages/s", "share", "flag"] }
+      },
+      "if": { "properties": { "unit": { "const": "flag" } } },
+      "then": { "properties": { "actual": { "type": "boolean" }, "threshold": { "type": "boolean" } } },
+      "else": { "properties": { "actual": { "type": "number" }, "threshold": { "type": "number" } } }
+    },
+    "previewWhy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group", "topics", "skipped", "causes", "ruledOut", "ruledOutTotal", "possibleAutoDisable"],
+      "properties": {
+        "group": { "$ref": "#/$defs/previewText" },
+        "topics": { "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
+        "skipped": { "type": "array", "items": { "$ref": "#/$defs/previewText" } },
+        "causes": { "type": "array", "items": { "$ref": "#/$defs/whyCause" } },
+        "ruledOut": { "type": "array", "items": { "$ref": "#/$defs/whyComparison" } },
+        "ruledOutTotal": { "type": "integer", "minimum": 0 },
+        "possibleAutoDisable": { "type": "array", "items": { "$ref": "#/$defs/previewText" } }
       }
     },
     "previewReads": {
@@ -349,6 +402,15 @@
               "status": { "enum": ["complete", "partial"] },
               "scope": { "$ref": "#/$defs/previewScope" },
               "data": { "$ref": "#/$defs/previewRows" }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "why" },
+              "status": { "enum": ["complete", "partial"] },
+              "scope": { "$ref": "#/$defs/previewScope" },
+              "data": { "$ref": "#/$defs/previewWhy" },
+              "next": { "minItems": 1, "maxItems": 1 }
             }
           },
           {

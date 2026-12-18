@@ -84,7 +84,7 @@ fn verbs(command: &Command, inherited: Option<&'static str>) -> Vec<Verb> {
             // Compatibility commands keep their own dispatch and permission
             // checks. Never advertise a forwarded command as a safe read.
             let effect = inherited.unwrap_or_else(|| match child.get_name() {
-                "ls" | "get" | "refs" => "read",
+                "ls" | "get" | "refs" | "why" => "read",
                 "catalog" | "completion" => "local",
                 _ => "compatibility",
             });
@@ -137,6 +137,7 @@ pub(super) fn columns(kind: Kind) -> Value {
 fn exit_codes() -> BTreeMap<i32, &'static str> {
     BTreeMap::from([
         (Status::Complete.exit(), "success"),
+        (1, "confirmed cause with why --fail-on cause"),
         (Status::Invalid.exit(), "invalid arguments or budget"),
         (Status::NotFound.exit(), "not found"),
         (Status::Failed.exit(), "software failure or unknown result"),

@@ -32,7 +32,7 @@ use super::list_plan::ListPlan;
 use super::reads::{Error, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
-use super::verbs::{get, ls, refs};
+use super::verbs::{get, ls, refs, why};
 use super::{Address, catalog, completion};
 use crate::entry::forwarded_task;
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
@@ -93,12 +93,33 @@ enum Action {
         #[command(flatten)]
         options: Options,
     },
+    /// Explain consumer lag, missing evidence and one next read.
+    Why {
+        #[arg(value_name = "group/NAME")]
+        address: Address,
+        /// Diagnose one topic. By default, check the three with the most lag.
+        #[arg(long)]
+        topic: Option<String>,
+        /// Show every ruled-out rule (default: two).
+        #[arg(long)]
+        all: bool,
+        /// Exit 1 if a root cause holds, even with incomplete evidence.
+        #[arg(long, value_enum)]
+        fail_on: Option<FailOn>,
+        #[command(flatten)]
+        options: Options,
+    },
     /// Show the groups for a topic or the clients and topics of a group.
     Refs {
         address: Address,
         #[command(flatten)]
         options: Options,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FailOn {
+    Cause,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -160,6 +181,7 @@ enum Verb<'a> {
     },
     Get(&'a Address, Option<&'a Address>),
     Refs(&'a Address),
+    Why(why::Request<'a>),
 }
 
 impl Verb<'_> {
@@ -178,6 +200,7 @@ impl Verb<'_> {
             Self::Ls { kind, plan, group } => ls::run(reads, scope, *kind, plan, *group).await,
             Self::Get(address, on) => get::run(reads, scope, address, *on).await,
             Self::Refs(address) => refs::run(reads, scope, address).await,
+            Self::Why(request) => request.run(reads, scope).await,
         }
     }
 }
@@ -186,7 +209,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
     let operation = args
         .first()
         .and_then(|arg| arg.to_str())
-        .filter(|verb| matches!(*verb, "ls" | "get" | "refs" | "catalog"))
+        .filter(|verb| matches!(*verb, "ls" | "get" | "refs" | "why" | "catalog"))
         .unwrap_or("preview");
     let command =
         match Command::try_parse_from(std::iter::once(OsString::from("rocketmq-rs")).chain(args.iter().cloned())) {
@@ -206,7 +229,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         };
     let format = match &command.action {
         Action::Ls(list) => list.options.output,
-        Action::Get { options, .. } | Action::Refs { options, .. } => options.output,
+        Action::Get { options, .. } | Action::Refs { options, .. } | Action::Why { options, .. } => options.output,
         Action::Catalog { output } => *output,
         Action::Completion { .. } => Format::Table,
     };
@@ -263,6 +286,22 @@ fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<
                 options,
             )
         }
+        Action::Why {
+            address,
+            topic,
+            all,
+            fail_on,
+            options,
+        } => (
+            Verb::Why(why::Request::new(
+                address,
+                topic.as_deref(),
+                *all,
+                matches!(fail_on, Some(FailOn::Cause)),
+            )?),
+            Some(address),
+            options,
+        ),
         Action::Refs { address, options } => {
             if address.has_facet() || !matches!(address.object(), Object::Group(_) | Object::Topic(_)) {
                 return Err(Error::Usage("Use refs topic/<name> or refs group/<name>."));

@@ -77,7 +77,7 @@ fn read_command(arguments: &[OsString]) -> bool {
         return true;
     }
     match first.to_str() {
-        Some("ls" | "get" | "refs" | "--show-target") => true,
+        Some("ls" | "get" | "refs" | "why" | "--show-target") => true,
         Some("catalog" | "completion" | "__complete" | "--generate-completion") => true,
         Some("-h" | "--help" | "help") => arguments.len() == 1,
         Some(arg) => arg.starts_with("--generate-completion="),
@@ -362,6 +362,7 @@ mod tests {
             "ls",
             "get",
             "refs",
+            "why",
             "--show-target",
             "catalog",
             "completion",

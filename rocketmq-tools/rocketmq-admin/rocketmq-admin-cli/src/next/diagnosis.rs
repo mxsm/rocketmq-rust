@@ -58,9 +58,17 @@ pub(super) struct Diagnosis {
 }
 
 #[derive(Debug)]
+pub(super) struct LagTotals {
+    pub(super) total: i64,
+    pub(super) top_broker: i64,
+}
+
+#[derive(Debug)]
 pub(super) struct TopicDiagnosis {
     /// No Topic could be selected. Group-only findings are still useful.
     pub(super) topic: Option<String>,
+    /// Keep exact counts for a more precise CLI share than the whole percentage in the MCP text.
+    pub(super) lag: Option<LagTotals>,
     pub(super) rules: Vec<RuleAssessment>,
     pub(super) explains: Vec<(&'static str, &'static str)>,
     pub(super) coverage: EvidenceCoverage,
@@ -79,7 +87,7 @@ fn timestamp(millis: i64) -> Option<String> {
     DateTime::<Utc>::from_timestamp_millis(millis).map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
-fn valid_topic(topic: &str) -> bool {
+pub(super) fn valid_topic(topic: &str) -> bool {
     format!("topic/{topic}")
         .parse::<Address>()
         .is_ok_and(|addr| !addr.has_facet() && matches!(addr.object(), Object::Topic(name) if name == topic))
@@ -362,6 +370,12 @@ fn decide(
     .collect();
     TopicDiagnosis {
         topic,
+        lag: evidence.lag.ok().and_then(|sample| {
+            Some(LagTotals {
+                total: sample.total_lag,
+                top_broker: sample.queues.brokers.first()?.lag,
+            })
+        }),
         rules,
         explains,
         coverage,

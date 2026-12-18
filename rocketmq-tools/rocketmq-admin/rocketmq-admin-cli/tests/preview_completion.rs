@@ -69,6 +69,9 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
             "groups",
             "catalog",
             "refs",
+            "why",
+            "--fail-on",
+            "cause",
             "--context-file",
             "rocketmq-rs __complete",
         ] {
@@ -209,7 +212,7 @@ async fn exercise_shell(shell: &str, args: &[&str], expected: &str) {
     cli.env("PATH", std::env::join_paths(paths).unwrap())
         .env("TEST_NS", listener.local_addr().unwrap().to_string())
         .env("POWERSHELL_TELEMETRY_OPTOUT", "1");
-    assert_eq!(run(&listener, cli, &[106, 224, 106, 201]).await, expected);
+    assert_eq!(run(&listener, cli, &[106, 224, 106, 201, 106, 201]).await, expected);
 }
 
 #[cfg(unix)]
@@ -229,11 +232,19 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=5
         _rocketmq__rs rocketmq-rs group/ord "${TEST_NS#*:}"
         printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs why -n "$TEST_NS" group/f)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs group/f "$TEST_NS"
+        printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs why group/orders --fail-on c)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs c --fail-on
+        printf '%s\n' "${COMPREPLY[@]}"
     "#;
     exercise_shell(
         "bash",
         &["--noprofile", "--norc", "-c", script],
-        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\n",
+        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\n",
     )
     .await;
 }
@@ -244,7 +255,8 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         $ErrorActionPreference = 'Stop'
         . ([scriptblock]::Create((rocketmq-rs completion powershell | Out-String)))
         foreach ($line in 'rocketmq-rs ls gro','rocketmq-rs ls groups --output j',
-                "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord") {
+                "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",
+                "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --fail-on c') {
             (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
         }
         # Probe the completer separately from the restricted broker name parser.
@@ -281,7 +293,7 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
     exercise_shell(
         "pwsh",
         &[args[0], args[1], args[2], script],
-        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\n",
+        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\n",
     )
     .await;
 }

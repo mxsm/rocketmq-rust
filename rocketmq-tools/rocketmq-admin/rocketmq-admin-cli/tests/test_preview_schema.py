@@ -58,6 +58,7 @@ class PreviewSchemaTests(unittest.TestCase):
             (["ls", "groups", "--explain", "--where", "lag > 10000"], "ls", 0),
             (["get", "--allow-unknown"], "get", 64),
             (["refs", "broker/broker-a"], "refs", 64),
+            (["why", "group/Orders", "--fail-on", "invalid"], "why", 64),
             (["--show-target", "--invalid-option"], "show-target", 64),
             (["find", "lag"], "preview", 77),
         ):
@@ -103,6 +104,53 @@ class PreviewSchemaTests(unittest.TestCase):
         row["fields"]["topics"] = [1]
         self.assertFalse(VALIDATOR.is_valid(result))
 
+    def test_why_separates_causes_from_partial_evidence(self):
+        symptom = {"rule": "consume_delay", "reason": "Queues are idle.", "evidence": ["consumer_lag"]}
+        cause = {
+            "rule": "consumption_disabled", "topic": "Orders", "reason": "Disabled on broker-b.",
+            "evidence": ["consumer_group"], "explains": [symptom],
+        }
+        comparison = {
+            "topic": "Orders", "rule": "no_online_consumer", "metric": "online_broker_count",
+            "actual": 2, "condition": "==", "threshold": 0, "unit": "count",
+        }
+        data = {
+            "group": "Orders", "topics": ["Orders"], "skipped": [], "possibleAutoDisable": ["broker-b"],
+            "causes": [cause], "ruledOut": [comparison], "ruledOutTotal": 3,
+        }
+        partial = self.result | {
+            "operation": "why", "data": data,
+            "unknown": [{"subject": "retry_queue_growing", "reason": "Orders missing broker-a"}],
+        }
+        complete = partial | {"status": "complete", "unknown": []}
+        for result, codes in ((partial, [0, 1, 70]), (complete, [0, 1])):
+            for code in codes:
+                with self.subTest(status=result["status"], code=code):
+                    VALIDATOR.validate(result | {"exitCode": code})
+            no_cause = result | {"data": data | {"causes": []}}
+            VALIDATOR.validate(no_cause | {"exitCode": 0})
+            self.assertFalse(VALIDATOR.is_valid(no_cause | {"exitCode": 1}))
+        self.assertFalse(VALIDATOR.is_valid(complete | {"exitCode": 70}))
+        self.assertFalse(VALIDATOR.is_valid(self.result | {"exitCode": 1}))
+        group = data | {
+            "topics": [], "causes": [cause | {"topic": None, "explains": []}],
+            "ruledOut": [comparison | {"topic": None}],
+        }
+        VALIDATOR.validate(partial | {"data": group})
+        flag = comparison | {
+            "rule": "pop_inflight_high", "metric": "uses_pop", "unit": "flag", "actual": False, "threshold": True,
+        }
+        VALIDATOR.validate(partial | {"data": data | {"ruledOut": [flag]}})
+        for change in ({"unknown": []}, {"next": []}, {"next": partial["next"] * 2},
+                       {"data": self.result["data"]}, {"operation": "ls"}):
+            with self.subTest(change=change):
+                self.assertFalse(VALIDATOR.is_valid(partial | change))
+        for change in ({"topics": ["a", "b", "c", "d"]}, {"causes": [cause | {"explains": [cause]}]},
+                       {"ruledOut": [comparison | {"actual": None}]}, {"ruledOutTotal": -1},
+                       {"ruledOut": [comparison | {"actual": True}]}, {"ruledOut": [flag | {"threshold": 0}]}):
+            with self.subTest(change=change):
+                self.assertFalse(VALIDATOR.is_valid(partial | {"data": data | change}))
+
     def test_read_suggestions_must_be_structured(self):
         action = self.result["next"][0]
         for invalid in ("rocketmq-rs get group/Orders", action["argv"], action | {"effect": "write"},
@@ -126,7 +174,7 @@ class PreviewSchemaTests(unittest.TestCase):
             "verbs": [{"name": "ls", "arguments": [], "effect": "read", "subcommands": []}],
             "arguments": [], "columns": {"groups": columns}, "units": "B = Brokers",
             "inventory": {"groups": {"plain": [], "filtered": []}},
-            "exitCodes": {"0": "success"}, "defaultMaxCalls": 200,
+            "exitCodes": {"0": "success", "1": "cause found"}, "defaultMaxCalls": 200,
         }
         result = local | {"operation": "catalog", "data": catalog}
         VALIDATOR.validate(result)

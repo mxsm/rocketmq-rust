@@ -258,6 +258,58 @@ rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object
 For one group, the client columns `client_id`, `group` and `online` share one
 connection read per master, plus one group inventory call.
 
+### Explain lag in a consumer group
+
+Run `rocketmq-rs why east-test:group/order-service` to check up to three
+business topics, largest observed backlog first. The report lists the topics
+it checked and any it skipped. Use `--topic OrderCreated` to pick one.
+All reads share the query budget of 200 calls by default.
+
+In this two-Broker test, consumption is disabled on `broker-b`. That explains
+both the concentration of lag and the delay. The slow-consumer setting can
+explain how consumption was disabled, but it cannot identify who changed it.
+
+```text
+$ rocketmq-rs why east-test:group/order-service
+Environment east-test  Cluster EastTestCluster
+Group order-service  Topics OrderCreated
+CAUSE      consumption_disabled
+           consume_enable is false on 1 of 2 Brokers that hold the configuration of the group: broker-b.
+  explains lag_concentrated_on_broker  broker-b holds 27500 of 27600 messages (99.6%, threshold >= 70.0%).
+  explains consume_delay  At least half of the backlog sits on queues whose last consumed message was stored 9 min ago or earlier; the threshold is 5 min. The backlog built up at about 52.2 messages per second.
+broker-b may have disabled consumption automatically (disableConsumeIfConsumerReadSlowly is on).
+RULED OUT  8 (use --all for all exclusions)
+           no_online_consumer  online_broker_count = 2, threshold == 0
+           read_permission_missing  read_denied_broker_count = 0, threshold >= 1
+
+Note  Compare settings first. Legacy consumer updateSubGroup replaces the full configuration. Omitted fields may reset to defaults.
+Next  rocketmq-rs get group/order-service/config --context east-test
+```
+
+With `broker-a` stopped, the same command keeps the positive finding and
+exits 70. These lines show the missing retry evidence and the single next read.
+
+```text
+UNKNOWN  retry_queue_growing  [OrderCreated] retry_topic_stats 1/2 Brokers answered, broker-a (did not return a usable reply)
+Next  rocketmq-rs get broker/broker-a --context east-test
+```
+
+The default report shows two exclusions and their thresholds. Use `--all`
+to list every exclusion. Rules whose prerequisites do not apply are omitted.
+The command runs no updates. Before using `consumer updateSubGroup` or
+`topic updateTopic`, review the full configuration. Omitted settings can reset
+to defaults.
+
+```bash
+rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --output json --fail-on cause
+```
+
+In JSON, check `data.causes` and each cause's `explains` list. Compare
+`data.ruledOut` with `data.ruledOutTotal` and inspect `unknown` before
+using `next[0].argv`. A complete diagnosis exits 0 even when it finds a cause.
+`--allow-unknown` preserves missing evidence and changes a partial exit to 0.
+With `--fail-on cause`, a cause takes precedence and returns 1 in both cases.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its
@@ -307,7 +359,7 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
-accepts commands in this mode. It allows `ls`, `get`, `refs`, `catalog`,
+accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `catalog`,
 `completion`, `--show-target`, help and version information. Writes, older
 tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other

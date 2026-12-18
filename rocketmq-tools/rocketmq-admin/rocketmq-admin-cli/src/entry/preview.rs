@@ -34,11 +34,13 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs ls <KIND> [--on ADDRESS] [--where SQL92] [--output json]
        rocketmq-rs get <ADDRESS> [--on group/NAME] [--output json]
        rocketmq-rs refs <ADDRESS> [--output json]
+       rocketmq-rs why group/NAME [--topic TOPIC] [--all] [--fail-on cause] [--output json]
        rocketmq-rs --show-target [ADDRESS] [--context NAME | -n ADDR] [--cluster NAME]
 
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   refs                    Show the clients and topics of a group or the groups using a topic
+  why                     Explain consumer lag and suggest one next step
   catalog                 List verbs, arguments, columns and costs (--output json)
   completion <shell>      Generate Bash or PowerShell completion (--generate-completion <shell>)
   mqadmin-rs <command>    Run an existing admin command
@@ -51,7 +53,8 @@ Use --show-target to inspect selection without querying the object.
 An address prefix selects a context. Otherwise use --context or -n,
 then ROCKETMQ_ADMIN_CONTEXT, then NAMESRV_ADDR. Ad-hoc targets are read-only.
 
-Partial results exit 70. Use --allow-unknown with ls, get or refs to keep the evidence and exit 0.
+Partial results exit 70. Use --allow-unknown with ls, get, refs or why to keep the evidence and exit 0.
+With --fail-on cause, why exits 1 on a confirmed cause even if some evidence is missing.
 ROCKETMQ_ADMIN_CEILING=read blocks compatibility commands and writes before connecting.
 Run 'rocketmq-rs mqadmin-rs help <command>' for command options.
 Use --version or --verbose --version for release information.
@@ -72,7 +75,7 @@ Use 'rocketmq-rs ls --help' for queries and offline plans.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
     match args.first().and_then(|arg| arg.to_str()) {
-        Some("ls" | "get" | "refs" | "catalog" | "completion") => {
+        Some("ls" | "get" | "refs" | "why" | "catalog" | "completion") => {
             return crate::next::query(args, super::admin_cli_runtime_config());
         }
         Some("--show-target") => return crate::next::show_target(args, super::admin_cli_runtime_config()),
