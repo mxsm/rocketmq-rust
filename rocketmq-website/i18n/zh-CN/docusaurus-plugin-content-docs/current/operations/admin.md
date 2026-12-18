@@ -217,6 +217,53 @@ rocketmq-rs ls clients --columns
 同一列多次出现在条件中时，严格模式会分别判断每一处的可能结果。
 因此，未读到 `owner` 时，即使是 `owner IS NULL OR owner IS NOT NULL` 也可能返回未知。
 
+### 诊断消费组积压
+
+运行 `rocketmq-rs why east-test:group/order-service`，命令按已观察到的积压量从高到低
+诊断最多三个业务 Topic，并列出诊断和略过的 Topic。可用 `--topic OrderCreated` 指定一个。
+整次查询默认最多调用 200 次。
+
+下面的输出来自两个模拟 Broker。`broker-b` 上的消费已关闭，能解释积压集中和消费延迟。
+慢消费保护已开启，Broker 有可能自动关闭消费。单凭这个设置无法确定操作来源。
+
+```text
+$ rocketmq-rs why east-test:group/order-service
+Environment east-test  Cluster EastTestCluster
+Group order-service  Topics OrderCreated
+CAUSE      consumption_disabled
+           consume_enable is false on 1 of 2 Brokers that hold the configuration of the group: broker-b.
+  explains lag_concentrated_on_broker  broker-b holds 27500 of 27600 messages (99.6%, threshold >= 70.0%).
+  explains consume_delay  At least half of the backlog sits on queues whose last consumed message was stored 9 min ago or earlier; the threshold is 5 min. The backlog built up at about 52.2 messages per second.
+broker-b may have disabled consumption automatically (disableConsumeIfConsumerReadSlowly is on).
+RULED OUT  8 (use --all for all exclusions)
+           no_online_consumer  online_broker_count = 2, threshold == 0
+           read_permission_missing  read_denied_broker_count = 0, threshold >= 1
+
+Note  Compare settings first. Legacy consumer updateSubGroup replaces the full configuration. Omitted fields may reset to defaults.
+Next  rocketmq-rs get group/order-service/config --context east-test
+```
+
+停掉 `broker-a` 后再次运行，命令保留已确认的根因，退出码变为 70。
+下面摘录了重试规则缺失的证据和唯一一条后续读命令。
+
+```text
+UNKNOWN  retry_queue_growing  [OrderCreated] retry_topic_stats 1/2 Brokers answered, broker-a (did not return a usable reply)
+Next  rocketmq-rs get broker/broker-a --context east-test
+```
+
+默认显示两条已排除的规则及其阈值，传入 `--all` 可查看所有已排除的规则。
+不满足适用前提的规则会略过。诊断只读。使用旧命令 `consumer updateSubGroup` 或
+`topic updateTopic` 前请核对完整配置，省略的字段可能会重置为默认值。
+
+```bash
+rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --output json --fail-on cause
+```
+
+读取 JSON 时，先看 `data.causes` 和每条根因下的 `explains`，再对照 `data.ruledOut`
+与 `data.ruledOutTotal`。采纳 `next[0].argv` 前请检查顶层的 `unknown`。
+证据完整时，即使查出根因也退出 0。加上 `--allow-unknown` 会保留未知项并把部分结果的退出码改为 0。
+若使用 `--fail-on cause`，查出根因时优先退出 1，无论证据是否完整。
+
 ### 在脚本中读取 JSON 结果
 
 使用 `catalog` 可离线查看当前版本支持的命令。结果的 `data` 对象列出动词及其操作类型、
@@ -262,7 +309,7 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 在 PowerShell 中使用 `$env:ROCKETMQ_ADMIN_CEILING = 'read'`。此时只允许通过
-`rocketmq-rs` 运行 `ls`、`get`、`refs`、`catalog`、`completion`、`--show-target`
+`rocketmq-rs` 运行 `ls`、`get`、`refs`、`why`、`catalog`、`completion`、`--show-target`
 及查看帮助和版本。写操作、原有任务以及 `mqadmin-rs`、`rocketmq-admin-cli` 等兼容入口
 都会在建立会话前以 77 退出。变量值只能为 `read`，其他值（包括空字符串）都会返回 64。
 未设置该变量时，已有命令保留原有输出和退出码。

@@ -21,3 +21,4 @@ pub(super) mod ls;
 mod queues;
 pub(super) mod refs;
 mod topics;
+pub(super) mod why;

@@ -123,7 +123,7 @@ Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`。将归档解�
 在 Bash 和 PowerShell 中，名字含竖线时要用单引号包住整个地址，如
 `'topic/Orders|EU'`。`lite/` 写法避开了内部名称中的美元符号，防止 shell 展开变量。
 
-当前预览版已支持本地解析地址。对象查询命令仍在规划中，连接集群查询时请继续使用现有命令的参数。
+当前预览版可用 `ls`、`get`、`refs` 和 `why` 读取集群。支持的对象和侧面取决于命令，请用 `--help` 查询。
 
 ### 查询前核对目标环境
 
@@ -153,6 +153,53 @@ rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
 临时环境对应 `null`。`scope.cluster` 是选中的集群名，`scope.registered` 表示环境是否已登记。
 
 已有任务命令和 `mqadmin-rs` 保留原有的环境选择规则。
+
+### 诊断消费组积压
+
+运行 `rocketmq-rs why east-test:group/order-service`，命令按已观察到的积压量从高到低
+诊断最多三个业务 Topic，并列出诊断和略过的 Topic。可用 `--topic OrderCreated` 指定一个。
+整次查询默认最多调用 200 次。
+
+下面的输出来自两个模拟 Broker。`broker-b` 上的消费已关闭，能解释积压集中和消费延迟。
+慢消费保护已开启，Broker 有可能自动关闭消费。单凭这个设置无法确定操作来源。
+
+```text
+$ rocketmq-rs why east-test:group/order-service
+Environment east-test  Cluster EastTestCluster
+Group order-service  Topics OrderCreated
+CAUSE      consumption_disabled
+           consume_enable is false on 1 of 2 Brokers that hold the configuration of the group: broker-b.
+  explains lag_concentrated_on_broker  broker-b holds 27500 of 27600 messages (99.6%, threshold >= 70.0%).
+  explains consume_delay  At least half of the backlog sits on queues whose last consumed message was stored 9 min ago or earlier; the threshold is 5 min. The backlog built up at about 52.2 messages per second.
+broker-b may have disabled consumption automatically (disableConsumeIfConsumerReadSlowly is on).
+RULED OUT  8 (use --all for all exclusions)
+           no_online_consumer  online_broker_count = 2, threshold == 0
+           read_permission_missing  read_denied_broker_count = 0, threshold >= 1
+
+Note  Compare settings first. Legacy consumer updateSubGroup replaces the full configuration. Omitted fields may reset to defaults.
+Next  rocketmq-rs get group/order-service/config --context east-test
+```
+
+停掉 `broker-a` 后再次运行，命令保留已确认的根因，退出码变为 70。
+下面摘录了重试规则缺失的证据和唯一一条后续读命令。
+
+```text
+UNKNOWN  retry_queue_growing  [OrderCreated] retry_topic_stats 1/2 Brokers answered, broker-a (did not return a usable reply)
+Next  rocketmq-rs get broker/broker-a --context east-test
+```
+
+默认显示两条已排除的规则及其阈值，传入 `--all` 可查看所有已排除的规则。
+不满足适用前提的规则会略过。诊断只读。使用旧命令 `consumer updateSubGroup` 或
+`topic updateTopic` 前请核对完整配置，省略的字段可能会重置为默认值。
+
+```bash
+rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --output json --fail-on cause
+```
+
+读取 JSON 时，先看 `data.causes` 和每条根因下的 `explains`，再对照 `data.ruledOut`
+与 `data.ruledOutTotal`。采纳 `next[0].argv` 前请检查顶层的 `unknown`。
+证据完整时，即使查出根因也退出 0。加上 `--allow-unknown` 会保留未知项并把部分结果的退出码改为 0。
+若使用 `--fail-on cause`，查出根因时优先退出 1，无论证据是否完整。
 
 ## 用 mqadmin-rs 执行 Java 风格的命令
 

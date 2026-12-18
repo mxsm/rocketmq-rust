@@ -21,7 +21,7 @@ use rocketmq_error::CliExitCode;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Identity, Record, Report, Unknown, write_result};
+use super::{Explanation, Identity, Record, Report, Unknown, write_result};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,10 +71,14 @@ impl<'a, S: Serialize, D: Serialize> Envelope<'a, S, D> {
 }
 
 #[derive(Serialize)]
-struct Rows {
-    rows: Vec<Record>,
-    matched: usize,
-    unmatched: usize,
+#[serde(untagged)]
+enum Data {
+    Diagnosis(Box<Explanation>),
+    Rows {
+        rows: Vec<Record>,
+        matched: usize,
+        unmatched: usize,
+    },
 }
 
 pub(super) fn query(operation: &str, scope: &Identity, report: Report, code: i32) -> i32 {
@@ -83,21 +87,25 @@ pub(super) fn query(operation: &str, scope: &Identity, report: Report, code: i32
     } else {
         "partial"
     };
-    let data = Rows {
-        matched: report.rows.len() - report.uncertain,
-        unmatched: report.unmatched,
-        rows: report.rows,
+    let reason = report.diagnosis.as_ref().map(|view| view.next_reason);
+    let data = match report.diagnosis {
+        Some(view) => Data::Diagnosis(view),
+        None => Data::Rows {
+            matched: report.rows.len() - report.uncertain,
+            unmatched: report.unmatched,
+            rows: report.rows,
+        },
     };
     let mut response = Envelope::new(operation, status, scope, data);
     response.exit_code = code;
     response.coverage["truncated"] = report.truncated.into();
     response.unknown = report.unknown;
     if let Some(verb) = report.next.get(1) {
-        let why = match verb.as_str() {
+        let why = reason.unwrap_or(match verb.as_str() {
             "refs" => "Inspect related objects.",
             "ls" => "List the related objects.",
             _ => "Inspect the object.",
-        };
+        });
         response
             .next
             .push(json!({"argv":report.next,"effect":"read","why":why}));

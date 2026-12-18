@@ -49,7 +49,8 @@ const TOPICS: [(&str, i64); 5] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Case {
+enum Case<'a> {
+    Mcp { lag: &'a Value, group: &'a Value },
     Disabled,
     DeniedRoute,
     AllTopics,
@@ -139,11 +140,31 @@ fn offsets(broker: &str, topic: &str) -> Value {
     json!({"consumeTps":2.0,"offsetTable":table})
 }
 
+fn mcp_offsets(lag: &Value, broker: &str, topic: &str) -> Value {
+    let mut table = json!({});
+    for row in lag["worst_queues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|q| q["broker_name"] == broker)
+    {
+        assert_eq!(row["topic"], topic);
+        assert!(row["last_observed_at"].is_null());
+        let id = i32::try_from(row["queue_id"].as_i64().unwrap()).unwrap();
+        table[queue(topic, broker, id)] = json!({
+            "brokerOffset":row["broker_offset"],"consumerOffset":row["consumer_offset"],
+            "pullOffset":row["consumer_offset"],"lastTimestamp":0
+        });
+    }
+    // The snapshot rate is a sum over both masters.
+    json!({"consumeTps":lag["consume_tps"].as_f64().unwrap()/2.0,"offsetTable":table})
+}
+
 fn denied() -> RemotingCommand {
     RemotingCommand::create_response_command_with_code(ResponseCode::NoPermission.to_i32()).set_remark("denied")
 }
 
-fn broker_reply(broker: &str, case: Case, code: RequestCode, topic: &str) -> RemotingCommand {
+fn broker_reply(broker: &str, case: Case<'_>, code: RequestCode, topic: &str) -> RemotingCommand {
     if matches!(
         (case, code),
         (Case::NoTables, RequestCode::GetAllSubscriptionGroupConfig)
@@ -154,12 +175,20 @@ fn broker_reply(broker: &str, case: Case, code: RequestCode, topic: &str) -> Rem
     ) {
         return denied();
     }
-    let incident = matches!(
-        case,
-        Case::Disabled | Case::NoConnections | Case::NoProgress | Case::NoSetting
-    );
-    if code == RequestCode::GetConsumerConnectionList && case == Case::GroupOnlyOnA {
-        if broker == B {
+    let (disabled, offline, clients) = match case {
+        Case::Mcp { group, .. } => (
+            group["consume_disabled_brokers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(broker)),
+            group["offline_brokers"].as_array().unwrap().contains(&json!(broker)),
+            2,
+        ),
+        Case::Disabled | Case::NoConnections | Case::NoProgress | Case::NoSetting => (broker == B, false, 1),
+        _ => (false, false, 1),
+    };
+    if code == RequestCode::GetConsumerConnectionList && (offline || case == Case::GroupOnlyOnA) {
+        if case == Case::GroupOnlyOnA && broker == B {
             return denied();
         }
         return RemotingCommand::create_response_command_with_code(ResponseCode::ConsumerNotOnline.to_i32());
@@ -167,7 +196,7 @@ fn broker_reply(broker: &str, case: Case, code: RequestCode, topic: &str) -> Rem
     let groups = match (case, broker) {
         (Case::GroupOnlyOnA, B) => json!({}),
         (Case::MissingEnablement, A) => json!({(GROUP):{"groupName":GROUP}}),
-        _ => json!({(GROUP):{"groupName":GROUP,"consumeEnable": !(incident && broker == B)}}),
+        _ => json!({(GROUP):{"groupName":GROUP,"consumeEnable": !disabled}}),
     };
     let version = json!({"counter":1,"timestamp":1,"stateVersion":0});
     response(match code {
@@ -175,19 +204,31 @@ fn broker_reply(broker: &str, case: Case, code: RequestCode, topic: &str) -> Rem
             "subscriptionGroupTable":groups,
             "forbiddenTable":{},"dataVersion":version
         }),
-        RequestCode::GetConsumerConnectionList => json!({
-            "connectionSet":[{"clientId":"consumer","clientAddr":"loopback","language":"RUST","version":1}],
-            "consumeType":"CONSUME_PASSIVELY","subscriptionTable":{}
-        }),
+        RequestCode::GetConsumerConnectionList => {
+            let connections = (0..clients).map(|id| {
+                json!({"clientId":format!("consumer-{id}"),"clientAddr":"loopback","language":"RUST","version":1})
+            }).collect::<Vec<_>>();
+            json!({"connectionSet":connections,"consumeType":"CONSUME_PASSIVELY","messageModel":"CLUSTERING","subscriptionTable":{}})
+        }
         RequestCode::GetAllTopicConfig => {
             let mut table = json!({});
-            for (name, _) in TOPICS {
-                table[name] = json!({"topicName":name,"readQueueNums":5,"writeQueueNums":5,"perm": if case == Case::StaleTopic && broker == A { 2 } else { 6 },
+            let (topics, count): (&[_], _) = match case {
+                Case::Mcp { lag, .. } => (&[(lag["topic"].as_str().unwrap(), 0)], 4),
+                _ => (&TOPICS, 5),
+            };
+            for &(name, _) in topics {
+                table[name] = json!({"topicName":name,"readQueueNums":count,"writeQueueNums":count,"perm": if case == Case::StaleTopic && broker == A { 2 } else { 6 },
                     "topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,"attributes":{}});
             }
             json!({"topicConfigTable":table,"dataVersion":version})
         }
-        RequestCode::GetConsumeStats => offsets(broker, topic),
+        RequestCode::GetConsumeStats => match case {
+            Case::Mcp { lag, .. } => mcp_offsets(lag, broker, topic),
+            _ => offsets(broker, topic),
+        },
+        RequestCode::GetTopicStatsInfo if matches!(case, Case::Mcp { .. }) => {
+            json!({"topicPutTps":0.0,"offsetTable":{}})
+        }
         RequestCode::GetTopicStatsInfo => {
             assert!(matches!(topic, RETRY | DLQ));
             if case == Case::Disabled && broker == A && topic == RETRY {
@@ -198,21 +239,30 @@ fn broker_reply(broker: &str, case: Case, code: RequestCode, topic: &str) -> Rem
             }}})
         }
         RequestCode::GetBrokerConfig => {
-            assert!(incident && broker == B);
+            assert!(disabled);
+            let protection = !matches!(case, Case::Mcp { .. });
             return RemotingCommand::create_response_command_with_code(0)
-                .set_body(b"disableConsumeIfConsumerReadSlowly=true\n".to_vec());
+                .set_body(format!("disableConsumeIfConsumerReadSlowly={protection}\n").into_bytes());
         }
         _ => panic!("unexpected Broker RPC {code:?}"),
     })
 }
 
-async fn run(case: Case) -> (Diagnosis, Calls) {
+async fn run(case: Case<'_>) -> (Diagnosis, Calls) {
     let names = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pins = [(A, a.local_addr().unwrap()), (B, b.local_addr().unwrap())];
+    let (cluster, topic, count) = match case {
+        Case::Mcp { lag, .. } => (lag["cluster"].as_str().unwrap(), lag["topic"].as_str(), 4),
+        _ => (
+            "East",
+            (!matches!(case, Case::AllTopics | Case::NoProgress)).then_some(ORDERS),
+            5,
+        ),
+    };
     let mut scope = Scope {
-        cluster: "East".into(),
+        cluster: cluster.into(),
         masters: pins.map(|(name, addr)| (name.to_owned(), addr.to_string())).into(),
         now_millis: NOW,
         remaining: 100,
@@ -228,7 +278,6 @@ async fn run(case: Case) -> (Diagnosis, Calls) {
         .await
         .unwrap();
     let calls = Calls::default();
-    let topic = (!matches!(case, Case::AllTopics | Case::NoProgress)).then_some(ORDERS);
     let collected = tokio::select! {
         result = Box::pin(collect(&mut session, &mut scope, GROUP, topic)) => result,
         _ = calls.serve(&names, "names", |code, _| {
@@ -237,11 +286,11 @@ async fn run(case: Case) -> (Diagnosis, Calls) {
                 return denied();
             }
             let brokers = pins.map(|(name, addr)| json!({
-                "cluster":"East","brokerName":name,"enableActingMaster":false,
+                "cluster":cluster,"brokerName":name,"enableActingMaster":false,
                 "brokerAddrs":{"0":addr.to_string()}
             }));
             let queues = pins.map(|(name, _)| json!({
-                "brokerName":name,"readQueueNums":5,"writeQueueNums":5,"perm":6,"topicSysFlag":0
+                "brokerName":name,"readQueueNums":count,"writeQueueNums":count,"perm":6,"topicSysFlag":0
             }));
             let start = usize::from(case == Case::StaleTopic);
             response(json!({"brokerDatas":&brokers[start..],"queueDatas":&queues[start..],"filterServerTable":{}}))
@@ -272,6 +321,61 @@ async fn run(case: Case) -> (Diagnosis, Calls) {
 
 fn verdict<'a>(report: &'a Diagnosis, id: &str) -> &'a RuleOutcome {
     &report.topics[0].rules.iter().find(|r| r.rule_id == id).unwrap().outcome
+}
+
+#[tokio::test]
+async fn why_matches_mcp_causes_for_the_same_observations() {
+    // The standalone MCP workspace is present in a checkout, outside the published CLI crate.
+    let query = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rocketmq-ai/rocketmq-mcp-query");
+    if !tokio::fs::try_exists(query.join("Cargo.toml")).await.unwrap() {
+        return;
+    }
+    for name in [
+        "disabled_on_one_broker",
+        "missing_on_one_broker",
+        "offline",
+        "low_throughput",
+        "broker_concentration",
+    ] {
+        let path = query.join("tests/fixtures/consumer_lag").join(format!("{name}.json"));
+        let report: Value = serde_json::from_slice(&tokio::fs::read(path).await.unwrap()).unwrap();
+        compare_report(name, &report).await;
+    }
+}
+
+async fn compare_report(name: &str, report: &Value) {
+    let items = report["evidence_snapshot"]["items"].as_array().unwrap();
+    let observation = |name: &str| &items.iter().find(|item| item["id"] == name).unwrap()["payload"]["data"];
+    let group = observation("consumer_group");
+    let lag = observation("consumer_lag");
+    // Only replay small, complete snapshots whose entire queue set is present.
+    assert_eq!(group["consumer_group"], GROUP);
+    assert_eq!(group["configured_broker_count"], 2);
+    assert_eq!(
+        group["online_consumer_count"],
+        2 * group["online_broker_count"].as_u64().unwrap()
+    );
+    assert_eq!(lag["queue_count"], lag["worst_queues"].as_array().unwrap().len());
+    assert_eq!(lag["inflight_total"], 0);
+    assert_eq!(observation("retry_topic_stats")["exists"], false);
+    assert_eq!(observation("dead_letter_topic_stats")["exists"], false);
+
+    let (diagnosis, _) = run(Case::Mcp { lag, group }).await;
+    assert!(diagnosis.topics[0].coverage.values().all(|source| source.is_complete()));
+    assert!(matches!(verdict(&diagnosis, "consume_delay"), RuleOutcome::Unknown(_)));
+    let result = crate::next::verbs::why::report(GROUP, diagnosis, true, false);
+    let data = serde_json::to_value(result.diagnosis.unwrap()).unwrap();
+    assert_eq!(data["topics"], json!([report["target"]["topic"]]));
+    let causes = data["causes"].as_array().unwrap();
+    let expected = report["root_causes"].as_array().unwrap();
+    assert!(!expected.is_empty());
+    assert_eq!(causes.len(), expected.len(), "{name}");
+    for (actual, mcp) in causes.iter().zip(expected) {
+        assert_eq!(actual["rule"], mcp["rule_id"], "{name}");
+        assert_eq!(actual["reason"], mcp["reasoning"], "{name}");
+        assert_eq!(actual["evidence"], mcp["evidence_refs"], "{name}");
+        assert_eq!(actual["explains"], json!([]), "{name}");
+    }
 }
 
 #[tokio::test]
