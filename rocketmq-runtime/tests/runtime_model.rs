@@ -203,8 +203,9 @@ fn owned_runtime_entrypoints_use_runtime_owner() {
         );
     }
 
-    // The CLI dispatches synchronous commands before creating a runtime.
-    let admin_cli = "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/main.rs";
+    // Both CLI binaries delegate to the shared entry point, where the dispatcher
+    // can run synchronous commands without creating a runtime.
+    let admin_cli = "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/entry.rs";
     let source = entrypoint_source(admin_cli);
     assert!(
         source.contains("cli.run(admin_cli_runtime_config())"),
