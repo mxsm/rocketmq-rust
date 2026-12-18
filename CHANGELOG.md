@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store-local):** Clarify when `TimelineRunReader::read_next_checked` verifies the full body checksum: only for scans that start at record zero; after a nonzero seek, each record read still has its own checksum checked ([#15129](https://github.com/mxsm/rocketmq-rust/issues/15129)).
 - **docs(filter):** Clarify when `MessageEvaluationContext` needs synchronization: the context implements `Send` and `Sync`, so multiple threads can read it through shared references or an `Arc`, while updates require `&mut self` and shared mutation needs a `Mutex` or `RwLock` ([#14999](https://github.com/mxsm/rocketmq-rust/issues/14999)).
 - `updateSubGroup` and `updateTopic` warn before resetting omitted fields. Interactive terminals ask for confirmation and default to cancel. Scripts and `-y` retain the warning and proceed ([#14979](https://github.com/mxsm/rocketmq-rust/issues/14979)).
 - Admin CLI delete, removal, cleanup, offset reset and backlog skip commands now ask for confirmation in a terminal. Enter cancels. Scripts and `-y` retain their existing behavior ([#14997](https://github.com/mxsm/rocketmq-rust/issues/14997)).

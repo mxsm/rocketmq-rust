@@ -350,7 +350,10 @@ impl TimelineRunReader {
         })
     }
 
-    /// Returns the next verified record, or `None` after validating the full body checksum.
+    /// Reads and verifies the next record, or returns `Ok(None)` at the end.
+    /// The reader checks the full body checksum at the end only for scans that
+    /// start at record zero. After a nonzero seek, each record read still has
+    /// its own checksum checked.
     pub(crate) fn read_next_checked(&mut self) -> Result<Option<TimelineSegmentRecord>, TimelineSegmentFailure> {
         if self.next_record == self.descriptor.record_count {
             if self.verifies_full_body && self.body_crc.finish() != self.descriptor.body_checksum {
