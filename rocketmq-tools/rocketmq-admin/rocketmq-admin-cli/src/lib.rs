@@ -15,6 +15,7 @@
 #![recursion_limit = "256"]
 
 pub mod commands;
+pub mod entry;
 pub(crate) mod errors;
 pub mod formatters;
 use rocketmq_admin_core::private_file;

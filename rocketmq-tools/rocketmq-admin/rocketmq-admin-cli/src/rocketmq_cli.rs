@@ -33,7 +33,7 @@ use crate::commands::CommandExecute;
 use crate::commands::Commands;
 use crate::commands::Dispatch;
 
-mod flat;
+pub(crate) mod flat;
 mod powershell;
 mod process;
 
@@ -67,7 +67,11 @@ impl RocketMQCli {
     /// Returns Clap's structured parse error for invalid arguments and display
     /// outcomes such as help or version output.
     pub fn try_parse_from_java_compatible_args() -> Result<Self, clap::Error> {
-        Self::try_parse_from(normalize_java_compatible_args(std::env::args_os()))
+        Self::parse_args(std::env::args_os())
+    }
+
+    pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Self, clap::Error> {
+        Self::try_parse_from(normalize_java_compatible_args(args))
     }
 
     fn verbosity(&self) -> CliVerbosity {

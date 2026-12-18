@@ -1,0 +1,225 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Only explicit task and compatibility entry points can enter the existing CLI.
+//! Migration examples are display text, never arguments to execute.
+
+use std::ffi::OsString;
+use std::io::Write;
+
+use clap::CommandFactory;
+use rocketmq_error::CliExitCode;
+
+use crate::commands::domain_commands;
+use crate::rocketmq_cli::{RocketMQCli, flat};
+
+const HELP: &str = "\
+RocketMQ administration (preview)
+
+Usage: rocketmq-rs <COMMAND> [OPTIONS]
+
+  mqadmin-rs <command>    Run an existing admin command
+  diagnose, watch lag     Diagnose or monitor consumer lag
+  inspect, plan, snapshot Inspect messages, preview changes or compare evidence
+  find, explain           Search or explain existing commands
+  context, doctor         Check a named environment
+
+Run 'rocketmq-rs mqadmin-rs help <command>' for command options.
+Use --version or --verbose --version for release information.
+New forms in migration hints describe the planned syntax.";
+
+pub(super) fn run(args: &[OsString]) -> i32 {
+    if args.is_empty() || matches!(args[0].to_str(), Some("-h" | "--help" | "help")) {
+        println!("{HELP}");
+        return 0;
+    }
+    let message = guidance(args).unwrap_or_else(|| "ERROR  unknown verb. Run 'rocketmq-rs --help'.".to_owned());
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+    CliExitCode::USAGE.as_i32()
+}
+
+fn guidance(args: &[OsString]) -> Option<String> {
+    let first = args.first()?.to_str()?;
+    if let Some(message) = flat::unavailable_command(first) {
+        return Some(message);
+    }
+
+    let root = RocketMQCli::command();
+    let next = args.get(1);
+    let route = if first.eq_ignore_ascii_case("mqadmin") {
+        next.and_then(|value| value.to_str())
+            .and_then(|name| flat::command(&root, name))
+    } else {
+        flat::child(&root, first, next).or_else(|| flat::command(&root, first))
+    };
+
+    // Never interpolate an input token. Even a positional value may be secret.
+    if let Some((_, name)) = route {
+        let mut message = format!(
+            "ERROR  {name} is a mqadmin-rs command, not a rocketmq-rs verb.\n\
+             Use    rocketmq-rs mqadmin-rs {name} <same options>"
+        );
+        if let Some((_, form)) = FORMS.iter().find(|(command, _)| *command == name) {
+            message.push_str("\nNew    rocketmq-rs ");
+            message.push_str(form);
+        }
+        return Some(message);
+    }
+    if first.eq_ignore_ascii_case("mqadmin") {
+        return Some("ERROR  unknown verb mqadmin.\nUse    rocketmq-rs mqadmin-rs <command> <same options>".into());
+    }
+    let (domain, _) = domain_commands(&root).find(|(domain, _)| domain.get_name().eq_ignore_ascii_case(first))?;
+    let domain = domain.get_name();
+    Some(format!(
+        "ERROR  {domain} is an admin command group.\n\
+         Use    rocketmq-rs mqadmin-rs {domain} <command> <same options>"
+    ))
+}
+
+// Keyed by canonical leaf name. Compatibility-only commands have no new form.
+const FORMS: &[(&str, &str)] = &[
+    ("copyAcl", "new acl/<subject> --like <env>:acl/<subject>"),
+    ("copyUser", "new user/<user> --like <env>:user/<user>"),
+    ("createAcl", "new acl/<subject>"),
+    ("createUser", "new user/<user>"),
+    ("deleteAcl", "rm acl/<subject>"),
+    ("deleteUser", "rm user/<user>"),
+    ("getAcl", "get acl/<subject>"),
+    ("getUser", "get user/<user>"),
+    ("listAcl", "ls acls"),
+    ("listUser", "ls users"),
+    ("updateAcl", "set acl/<subject>"),
+    ("updateUser", "set user/<user>"),
+    ("brokerConsumeStats", "ls queues --on broker/<name>"),
+    ("brokerStatus", "get broker/<name>"),
+    ("cleanExpiredCQ", "run clean-cq broker/<name>"),
+    ("cleanUnusedTopic", "run clean-topics broker/<name>"),
+    ("deleteExpiredCommitLog", "run clean-log broker/<name>"),
+    ("getBrokerConfig", "get broker/<name>/config"),
+    ("getBrokerEpoch", "get broker/<name>/epoch"),
+    ("getColdDataFlowCtrInfo", "get broker/<name>/cold-flow"),
+    (
+        "removeColdDataFlowCtrGroupConfig",
+        "rm broker/<name>/cold-flow --group <group>",
+    ),
+    ("resetMasterFlushOffset", "run reset-flush-offset broker/<name>"),
+    ("sendMsgStatus", "run send-check broker/<name>"),
+    ("switchTimerEngine", "run switch-timer broker/<name>"),
+    (
+        "updateColdDataFlowCtrGroupConfig",
+        "set broker/<name>/cold-flow --group <group>",
+    ),
+    ("updateBrokerConfig", "set broker/<name>/config"),
+    ("setCommitLogReadAheadMode", "set broker/<name>/read-ahead"),
+    ("clusterList", "ls brokers"),
+    ("clusterRT", "run send-check cluster/<name>"),
+    ("consumerConnection", "ls clients --on group/<group>"),
+    ("producerConnection", "ls clients --on topic/<name> --role producer"),
+    ("consumerStatus", "why group/<group>"),
+    ("consumer", "get client/<id>"),
+    ("deleteSubGroup", "rm group/<group>"),
+    ("getConsumerConfig", "get group/<group>/config"),
+    ("setConsumeMode", "set group/<group> mode=pop --topic <name>"),
+    ("startMonitoring", "watch groups"),
+    ("updateSubGroupList", "new -f groups.yaml"),
+    ("updateSubGroup", "new group/<group> or rocketmq-rs set group/<group>"),
+    ("consumerProgress", "ls queues --on group/<group>"),
+    ("cleanBrokerMetadata", "run clean-metadata controller/<name>"),
+    ("electMaster", "run elect broker/<name>"),
+    ("getControllerConfig", "get controller/<name>/config"),
+    ("getControllerMetaData", "get controller/<name>"),
+    ("updateControllerConfig", "set controller/<name>/config"),
+    ("exportConfigs", "record cluster/<name> --only config --once"),
+    ("exportMetrics", "record cluster/<name> --only metrics --once"),
+    ("exportMetadata", "record cluster/<name> --only metadata --once"),
+    ("getSyncStateSet", "get broker/<name>/replicas"),
+    ("haStatus", "get broker/<name>/replicas"),
+    ("getBrokerLiteInfo", "get broker/<name>/lite"),
+    ("getLiteClientInfo", "get client/<id>/lite"),
+    ("getLiteGroupInfo", "get group/<group>/lite"),
+    ("getLiteTopicInfo", "get topic/<name>/lite"),
+    ("getParentTopicInfo", "get topic/<name>/lite"),
+    ("triggerLiteDispatch", "run lite-dispatch broker/<name>"),
+    ("checkMsgSendRT", "run send-check topic/<name>"),
+    ("consumeMessage", "tail topic/<name>"),
+    ("decodeMessageId", "get msg/<id> --offline"),
+    ("printMsg", "tail topic/<name> --from --to"),
+    ("printMsgByQueue", "tail queue/<name>@<broker>:<queue>"),
+    ("queryMsgById", "get msg/<id>"),
+    ("queryMsgByKey", "ls msgs --on topic/<name> --key <key>"),
+    ("queryMsgByOffset", "get msg/<name>@<broker>:<queue>#<offset>"),
+    ("queryMsgByUniqueKey", "get msg/<unique-id> or rocketmq-rs run deliver"),
+    ("queryMsgTraceById", "get msg/<id>/trace"),
+    ("sendMessage", "run send topic/<name>"),
+    ("addWritePerm", "set broker/<name> writable=true"),
+    ("deleteKvConfig", "rm ns/kv/<namespace>/<key>"),
+    ("getNamesrvConfig", "get ns/config"),
+    ("updateKvConfig", "set ns/kv/<namespace>/<key>"),
+    ("updateNamesrvConfig", "set ns/config"),
+    ("wipeWritePerm", "set broker/<name> writable=false"),
+    ("cloneGroupOffset", "set group/<target> offset=@group/<source>"),
+    ("getConsumerStatus", "get client/<id>/offsets"),
+    ("resetOffsetByTime", "set group/<group> offset=<time> --topic <name>"),
+    (
+        "skipAccumulatedMessage",
+        "set group/<group> offset=latest --topic <name>",
+    ),
+    ("producer", "ls clients --on broker/<name> --role producer"),
+    ("checkRocksdbCqWriteProgress", "get broker/<name>/cq-progress"),
+    ("queryCq", "get queue/<name>@<broker>:<queue>/cq"),
+    ("statsAll", "ls topics --cols tps"),
+    ("allocateMQ", "get topic/<name>/assignment"),
+    ("deleteTopic", "rm topic/<name>"),
+    ("remappingStaticTopic", "set topic/<name>/mapping"),
+    ("topicClusterList", "get topic/<name>"),
+    ("topicList", "ls topics"),
+    ("topicRoute", "get topic/<name>/route"),
+    ("topicStatus", "ls queues --on topic/<name>"),
+    ("updateOrderConf", "set topic/<name>/order"),
+    ("updateStaticTopic", "set topic/<name>/mapping"),
+    ("updateTopicList", "new -f topics.yaml"),
+    ("updateTopicPerm", "set topic/<name> perm=<value>"),
+    ("updateTopic", "new topic/<name> or rocketmq-rs set topic/<name>"),
+];
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_domain_command_has_one_form_or_is_compatibility_only() {
+        let root = RocketMQCli::command();
+        let mut commands: BTreeSet<_> = domain_commands(&root).map(|(_, leaf)| leaf.get_name()).collect();
+        for &(name, form) in FORMS {
+            assert!(commands.remove(name), "duplicate or stale migration hint: {name}");
+            assert!(!form.is_empty());
+        }
+        assert_eq!(
+            commands,
+            BTreeSet::from([
+                "capabilities",
+                "create-set",
+                "dumpCompactionLog",
+                "exportMetadataInRocksDB",
+                "exportPopRecord",
+                "resetOffsetByTimeOld",
+                "restore-verify",
+                "rocksDBConfigToJson",
+                "verify-set",
+            ])
+        );
+    }
+}

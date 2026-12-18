@@ -162,7 +162,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
           SOURCE_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: python target/release-tooling/scripts/publish_core_crates.py --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT" --mode verify --output target/release/crates-verified.json
-      - name: Package the Admin CLI with its mqadmin-rs hard link
+      - name: Package and verify the Admin CLI entry points
         id: admin_cli
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -185,6 +185,11 @@ jobs:
           [[ "$check_dir/bin/mqadmin-rs" -ef "$check_dir/bin/rocketmq-admin-cli" ]]
           "$check_dir/bin/mqadmin-rs" help consumerProgress > "$check_dir/help.txt"
           grep -F 'consumer consumerProgress' "$check_dir/help.txt"
+          if [[ -f rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/bin/rocketmq_rs.rs ]]; then
+            [[ "$check_dir/bin/rocketmq-rs" -ef "$check_dir/bin/rocketmq-admin-cli" ]]
+            "$check_dir/bin/rocketmq-rs" mqadmin-rs help consumerProgress | cmp - "$check_dir/help.txt"
+            "$check_dir/bin/rocketmq-rs" --version | grep -Fx 'rocketmq-rs'
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Upload the Admin CLI archive
         if: steps.admin_cli.outputs.name != ''

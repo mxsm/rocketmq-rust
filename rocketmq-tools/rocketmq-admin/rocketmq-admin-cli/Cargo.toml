@@ -15,6 +15,7 @@
 
 [package]
 name                   = "rocketmq-admin-cli"
+default-run            = "rocketmq-admin-cli"
 version.workspace      = true
 authors.workspace      = true
 edition                = "2024"
@@ -83,3 +84,7 @@ windows-sys = { workspace = true, features = [
 [[bin]]
 name = "rocketmq-admin-cli"
 path = "src/main.rs"
+
+[[bin]]
+name = "rocketmq-rs"
+path = "src/bin/rocketmq_rs.rs"
