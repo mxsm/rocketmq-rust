@@ -198,7 +198,7 @@ impl NameServerHealth {
         }
     }
 
-    pub(super) fn record_outcome_if_current(
+    pub(super) fn record_latency_or_error_if_current(
         &self,
         identity: &CheetahString,
         lease: &EndpointLease,
@@ -282,7 +282,9 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
             return;
         };
         self.nameserver_health
-            .record_outcome_if_current(addr, lease, latency, success, || self.endpoint_state.is_current(lease));
+            .record_latency_or_error_if_current(addr, lease, latency, success, || {
+                self.endpoint_state.is_current(lease)
+            });
     }
 
     pub(super) fn apply_name_server_endpoint_snapshot(
@@ -468,10 +470,13 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
                 Err(error) => {
                     self.telemetry
                         .record_nameserver_failover(TransportNameServerFailoverReason::ConnectFailure);
-                    self.nameserver_health
-                        .record_outcome_if_current(&identity, &lease, Duration::ZERO, false, || {
-                            self.endpoint_state.is_current(&lease)
-                        });
+                    self.nameserver_health.record_latency_or_error_if_current(
+                        &identity,
+                        &lease,
+                        Duration::ZERO,
+                        false,
+                        || self.endpoint_state.is_current(&lease),
+                    );
                     last_error = Some(error);
                 }
             }
