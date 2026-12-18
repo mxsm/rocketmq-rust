@@ -4338,6 +4338,34 @@ impl MQClientAPIImpl {
         ))
     }
 
+    pub(super) fn lmq_dispatch_offset(topic: &str, dispatch: &str, message: &StoredMessage) -> Option<i64> {
+        let Some(position) = dispatch
+            .split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER)
+            .position(|q| q == topic)
+        else {
+            warn!(
+                "LMQ dispatch queue does not contain topic={}, dispatch={}",
+                topic, dispatch
+            );
+            return None;
+        };
+        let offsets = message
+            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
+            .unwrap_or_default();
+        let Some(value) = offsets.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).nth(position) else {
+            warn!(
+                "LMQ queue offset is missing for topic={}, dispatch={}, offsets={}",
+                topic, dispatch, offsets
+            );
+            return None;
+        };
+        let Ok(offset) = value.parse::<i64>() else {
+            warn!("LMQ queue offset is invalid for topic={}, offset={}", topic, value);
+            return None;
+        };
+        Some(offset)
+    }
+
     pub(super) fn build_queue_offset_sorted_map(
         topic: &str,
         msg_found_list: &[StoredMessage],
@@ -4349,35 +4377,10 @@ impl MQClientAPIImpl {
                 .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                 .unwrap_or_default();
             if mix_all::is_lmq(Some(topic)) && message_ext.reconsume_times() == 0 && !dispatch.is_empty() {
-                // process LMQ
-                let queues: Vec<&str> = dispatch.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                let data = message_ext
-                    .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
-                    .unwrap_or_default();
-                let queue_offsets: Vec<&str> = data.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                // LMQ topic has only 1 queue, which queue id is 0
+                let Some(offset) = Self::lmq_dispatch_offset(topic, dispatch, message_ext) else {
+                    continue;
+                };
                 key = ExtraInfoUtil::get_start_offset_info_map_key(topic, mix_all::LMQ_QUEUE_ID as i64);
-                let Some(position) = queues.iter().position(|&q| q == topic) else {
-                    warn!(
-                        "LMQ dispatch queue does not contain topic={}, dispatch={}",
-                        topic, dispatch
-                    );
-                    continue;
-                };
-                let Some(offset_value) = queue_offsets.get(position) else {
-                    warn!(
-                        "LMQ queue offset is missing for topic={}, dispatch={}, offsets={}",
-                        topic, dispatch, data
-                    );
-                    continue;
-                };
-                let Ok(offset) = offset_value.parse::<i64>() else {
-                    warn!(
-                        "LMQ queue offset is invalid for topic={}, offset={}",
-                        topic, offset_value
-                    );
-                    continue;
-                };
                 sort_map
                     .entry(key)
                     .or_insert_with(|| Vec::with_capacity(4))

@@ -738,30 +738,7 @@ impl MQClientAPIImpl {
                         .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                         .unwrap_or_default();
                     if mix_all::is_lmq(Some(topic.as_str())) && message.reconsume_times() == 0 && !dispatch.is_empty() {
-                        let queues: Vec<&str> = dispatch.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                        let data = message
-                            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
-                            .unwrap_or_default();
-                        let queue_offsets: Vec<&str> = data.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                        let Some(position) = queues.iter().position(|&q| q == topic.as_str()) else {
-                            warn!(
-                                "LMQ dispatch queue does not contain topic={}, dispatch={}",
-                                topic, dispatch
-                            );
-                            continue;
-                        };
-                        let Some(offset_value) = queue_offsets.get(position) else {
-                            warn!(
-                                "LMQ queue offset is missing for topic={}, dispatch={}, offsets={}",
-                                topic, dispatch, data
-                            );
-                            continue;
-                        };
-                        let Ok(offset) = offset_value.parse::<i64>() else {
-                            warn!(
-                                "LMQ queue offset is invalid for topic={}, offset={}",
-                                topic, offset_value
-                            );
+                        let Some(offset) = Self::lmq_dispatch_offset(topic.as_str(), dispatch, message) else {
                             continue;
                         };
                         ExtraInfoUtil::write_start_offset_info_map_key(
