@@ -359,7 +359,7 @@ async fn send_deferred_network(
             )))
         }
         ResponseSendResult::Rejected(outcome) => {
-            response_claim.finish(terminal_for_outcome(outcome));
+            response_claim.finish(terminal_state_for_completion(outcome));
             Ok(outcome)
         }
         ResponseSendResult::OperationalFailure(error) => {
@@ -425,7 +425,7 @@ async fn send_network_response(
             )))
         }
         ResponseSendResult::Rejected(outcome) => {
-            claim.finish(terminal_for_outcome(outcome));
+            claim.finish(terminal_state_for_completion(outcome));
             Ok(outcome)
         }
         ResponseSendResult::OperationalFailure(error) => {
@@ -506,7 +506,7 @@ fn current_stop(control: &RequestControlView) -> Option<ResponseStop> {
     }
 }
 
-fn terminal_for_outcome(outcome: ResponseCompletionResult) -> ResponseTerminalState {
+fn terminal_state_for_completion(outcome: ResponseCompletionResult) -> ResponseTerminalState {
     match outcome {
         ResponseCompletionResult::Completed(_) => ResponseTerminalState::Completed,
         ResponseCompletionResult::AlreadyCompleted(state) => state,
