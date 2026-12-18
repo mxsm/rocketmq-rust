@@ -31,6 +31,19 @@ Commands with a named context reject `-n` and `--namesrvAddr` to protect their p
 
 For secured services, provide the paired `ROCKETMQ_ACL_ACCESS_KEY` and `ROCKETMQ_ACL_SECRET_KEY`, plus optional `ROCKETMQ_ACL_SECURITY_TOKEN`, through the operator's protected environment. See [deployment security](../deployment/security.md). Confirm the endpoint and identity before changing state.
 
+## Try the rocketmq-rs preview
+
+The package builds two executables. Existing scripts and the default `cargo run` continue to use `rocketmq-admin-cli`. To try the new entry point locally, run these commands from the repository root.
+
+```bash
+cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- diagnose lag --help
+cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerProgress
+```
+
+Tasks such as `diagnose lag` and `watch lag` keep their output and exit codes. Use the `mqadmin-rs` prefix for existing domain or flat commands. Omitting it in `rocketmq-rs consumerProgress` returns 64 without a connection. The diagnostic shows the compatible invocation and a preview of the planned syntax with placeholders.
+
+Extract the Linux archive into an empty directory. Run `./install.sh "$HOME/.local/bin"` there to install the commands. The installer leaves an existing `rocketmq-rs` on PATH untouched and prints a hint.
+
 ## Check a Java command before reusing a script
 
 The Admin CLI archive includes `bin/mqadmin-rs`, a hard link to the Rust CLI. Run `mqadmin-rs help topicRoute` to see the options for `rocketmq-admin-cli topic topicRoute`. Flat command names ignore case. Check flags and parsed output before switching scripts. For example, `updateSubGroup` prints a Rust structure. The archive leaves Java's `mqadmin` name free.

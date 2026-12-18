@@ -23,7 +23,7 @@ services.
 
 The CLI separates local dispatch from remote execution.
 
-- `main.rs` handles the release version flags and parses arguments once on the dedicated 16 MiB stack.
+- Both binaries call `entry::main`. It handles the release version flags and parses commands on the dedicated 16 MiB stack.
   `RocketMQCli` normalizes Java-compatible options such as `-bn`, `-pdf` and space-separated booleans.
 - `show`, `find`, `explain`, `context show`, help, usage errors and all four completion generators run
   before runtime startup. Remote domain commands validate the legacy ACL environment variables.
@@ -82,19 +82,45 @@ cargo run -p rocketmq-admin-cli -- --generate-completion fish
 cargo run -p rocketmq-admin-cli -- --generate-completion powershell
 ```
 
-Build a release binary:
+Build both release binaries:
 
 ```bash
 cargo build --release -p rocketmq-admin-cli
 ```
 
-The binary is written to:
+Cargo writes the following executables:
 
 ```text
 target/release/rocketmq-admin-cli
+target/release/rocketmq-rs
 ```
 
 On Windows, Cargo adds the `.exe` suffix.
+
+## Try the rocketmq-rs preview
+
+`cargo run -p rocketmq-admin-cli --` still selects the original CLI. Choose
+`--bin rocketmq-rs` to try the new entry point. The executable name selects
+the syntax, including when one executable is a hard link to the other.
+
+```bash
+cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- diagnose lag --help
+rocketmq-rs find lag --output=json
+rocketmq-rs mqadmin-rs help consumerProgress
+```
+
+`diagnose`, `watch lag`, `inspect`, `plan`, `snapshot`, `find`, `explain`,
+`context` and `doctor` retain their existing output and exit codes. Prefix a
+domain command or a Java-style command with `mqadmin-rs`. For example,
+`rocketmq-rs consumerProgress` exits with code 64 before connecting. The error
+shows the compatible command and, when available, the planned syntax with
+placeholders. The preview does not execute these suggestions.
+
+The Linux archive contains hard links for both `rocketmq-rs` and `mqadmin-rs`.
+Extract into an empty directory and run `./install.sh "$HOME/.local/bin"` there.
+The installer preserves existing files and skips `rocketmq-rs` with a hint if it
+is already on PATH. Cargo installs both binaries by default. If you already use
+another `rocketmq-rs`, run `cargo install rocketmq-admin-cli --bin rocketmq-admin-cli`.
 
 ## Use Java command names with mqadmin-rs
 
@@ -932,7 +958,9 @@ reused by TUI or future adapters.
 
 ```text
 rocketmq-admin-cli/
-  src/main.rs             process entry point, release version and parsing
+  src/main.rs             default rocketmq-admin-cli binary
+  src/bin/rocketmq_rs.rs  rocketmq-rs preview binary
+  src/entry.rs            shared release version, routing and error handling
   src/rocketmq_cli.rs     root parser, completion generation, Java-compatible args
   src/commands.rs         command domain enum, CommandExecute and dispatch
   src/commands/catalog.rs Clap inventory and reviewed command effects

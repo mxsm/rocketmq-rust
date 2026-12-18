@@ -18,7 +18,7 @@ RocketMQ admin 命令面、shell completion 生成、确认提示、进度显示
 
 CLI 将本地分派和远端执行分开处理。
 
-- `main.rs` 处理发布版本参数，在使用 16 MiB 栈的独立线程上解析一次命令行。
+- 两个二进制都调用 `entry::main`，由它处理发布版本参数，在使用 16 MiB 栈的独立线程上解析命令行。
   `RocketMQCli` 保留 Java 兼容写法，包括 `-bn`、`-pdf` 和以空格分隔的布尔值。
 - `show`、`find`、`explain`、`context show`、帮助、用法错误和四种补全脚本的生成在创建运行时前处理完毕。
   远端域命令校验原有 ACL 环境变量。`doctor` 仅使用所选环境的凭据引用。
@@ -65,19 +65,41 @@ cargo run -p rocketmq-admin-cli -- --generate-completion fish
 cargo run -p rocketmq-admin-cli -- --generate-completion powershell
 ```
 
-构建 release binary：
+构建两个发布版二进制：
 
 ```bash
 cargo build --release -p rocketmq-admin-cli
 ```
 
-生成的 binary 位于：
+生成的可执行文件位于：
 
 ```text
 target/release/rocketmq-admin-cli
+target/release/rocketmq-rs
 ```
 
 在 Windows 上，Cargo 会添加 `.exe` 后缀。
+
+## 试用 rocketmq-rs 预览入口
+
+`cargo run -p rocketmq-admin-cli --` 仍默认运行原来的 CLI。加上
+`--bin rocketmq-rs` 可以试用新入口。程序按可执行文件名选择语法，使用硬链接时也一样。
+
+```bash
+cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- diagnose lag --help
+rocketmq-rs find lag --output=json
+rocketmq-rs mqadmin-rs help consumerProgress
+```
+
+`diagnose`、`watch lag`、`inspect`、`plan`、`snapshot`、`find`、`explain`、
+`context` 和 `doctor` 保持原有输出和退出码。使用命令域或 Java 扁平命令时，请加
+`mqadmin-rs` 前缀。例如，`rocketmq-rs consumerProgress` 会在连接集群前以 64 退出。
+错误信息给出兼容写法，有对应新语法时也用占位符展示规划中的写法。程序不会自动执行建议。
+
+Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`。将归档解压到空目录，
+在该目录执行 `./install.sh "$HOME/.local/bin"`。安装脚本保留已有文件。
+如果 PATH 中已有 `rocketmq-rs`，脚本会提示并跳过该名称。Cargo 默认安装两个二进制。
+如果已有另一个同名程序，可以执行 `cargo install rocketmq-admin-cli --bin rocketmq-admin-cli`。
 
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
@@ -790,7 +812,9 @@ rocketmq-admin-cli topic topicList
 
 ```text
 rocketmq-admin-cli/
-  src/main.rs             进程入口、发布版本和参数解析
+  src/main.rs             默认的 rocketmq-admin-cli 入口
+  src/bin/rocketmq_rs.rs  rocketmq-rs 预览入口
+  src/entry.rs            共用的发布版本处理、命令分流和错误处理
   src/rocketmq_cli.rs     root parser、completion generation、Java-compatible args
   src/commands.rs         命令域、CommandExecute 和命令分派
   src/commands/catalog.rs Clap 目录和逐项核查的副作用

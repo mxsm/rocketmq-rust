@@ -9,6 +9,7 @@ on:
       - docker/Dockerfile.base
       - scripts/publish_core_crates.py
       - scripts/package_admin_cli.py
+      - scripts/install_admin_cli.sh
       - scripts/publish_dockerhub_images.py
       - scripts/dockerhub_tags.py
       - scripts/publish_ghcr_images.py
@@ -22,6 +23,7 @@ on:
       - docker/Dockerfile.base
       - scripts/publish_core_crates.py
       - scripts/package_admin_cli.py
+      - scripts/install_admin_cli.sh
       - scripts/publish_dockerhub_images.py
       - scripts/dockerhub_tags.py
       - scripts/publish_ghcr_images.py

@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Package the Admin CLI with a native tar hard link for mqadmin-rs."""
+"""Package the Admin CLI and the entry points supported by the tagged source."""
 
 import argparse
 import gzip
@@ -42,6 +42,11 @@ def main() -> None:
         parser.error("--output must be a .tar.gz archive")
 
     root = Path(os.environ.get("RELEASE_SOURCE_ROOT", Path(__file__).resolve().parents[1]))
+    # A release retry can use this packager on a tag predating the second binary.
+    preview = root / "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/bin/rocketmq_rs.rs"
+    aliases = ["mqadmin-rs"]
+    if preview.is_file():
+        aliases.append("rocketmq-rs")
     with (
         args.output.open("wb") as output,
         gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed,
@@ -51,12 +56,15 @@ def main() -> None:
             add_file(archive, root / name, name, 0o644)
         target = f"bin/{binary.name}"
         add_file(archive, binary, target, 0o755)
-        # Write the link after its target so streaming extractors can resolve it.
-        alias = tarfile.TarInfo(f"bin/mqadmin-rs{binary.suffix}")
-        alias.type = tarfile.LNKTYPE
-        alias.linkname = target
-        alias.mode = 0o755
-        archive.addfile(alias)
+        # Write links after their target so streaming extractors can resolve them.
+        for name in aliases:
+            alias = tarfile.TarInfo(f"bin/{name}{binary.suffix}")
+            alias.type = tarfile.LNKTYPE
+            alias.linkname = target
+            alias.mode = 0o755
+            archive.addfile(alias)
+        if preview.is_file() and not binary.suffix:
+            add_file(archive, Path(__file__).with_name("install_admin_cli.sh"), "install.sh", 0o755)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,19 @@ export NAMESRV_ADDR='127.0.0.1:9876'
 
 服务启用认证时，通过运维人员受保护的环境成对提供 `ROCKETMQ_ACL_ACCESS_KEY`、`ROCKETMQ_ACL_SECRET_KEY`，以及可选的 `ROCKETMQ_ACL_SECURITY_TOKEN`，详见[部署安全](../deployment/security.md)。变更状态前确认端点与身份。
 
+## 试用 rocketmq-rs 预览入口
+
+这个包会构建两个可执行文件。现有脚本和默认的 `cargo run` 仍使用 `rocketmq-admin-cli`。在仓库根目录运行以下命令即可试用新入口。
+
+```bash
+cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- diagnose lag --help
+cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerProgress
+```
+
+`diagnose lag` 和 `watch lag` 等任务保留原有输出和退出码。使用已有的命令域或扁平命令时，请加 `mqadmin-rs` 前缀。直接运行 `rocketmq-rs consumerProgress` 会以 64 退出，不会连接集群。错误信息会给出兼容写法，并用占位符展示规划中的新语法。
+
+将 Linux 归档解压到空目录，在该目录执行 `./install.sh "$HOME/.local/bin"`。如果 PATH 中已有 `rocketmq-rs`，安装脚本会保留原程序并给出提示。
+
 ## 复用脚本前核对 Java 命令
 
 Admin CLI 归档里的 `bin/mqadmin-rs` 是 Rust CLI 的硬链接。运行 `mqadmin-rs help topicRoute` 即可查看 `rocketmq-admin-cli topic topicRoute` 的选项。扁平命令名忽略大小写。切换脚本前请核对选项和输出格式。例如，`updateSubGroup` 输出的是 Rust 结构体。归档把 `mqadmin` 这个名称留给 Java 版使用。

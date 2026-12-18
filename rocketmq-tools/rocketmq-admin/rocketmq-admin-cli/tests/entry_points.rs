@@ -1,0 +1,177 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Check the observable CLI contract before any remoting or runtime setup.
+
+use std::io::ErrorKind;
+use std::net::TcpListener;
+use std::process::{Command, Output};
+
+const ADMIN: &str = env!("CARGO_BIN_EXE_rocketmq-admin-cli");
+const RS: &str = env!("CARGO_BIN_EXE_rocketmq-rs");
+
+fn command(bin: &str) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.env("NO_COLOR", "1")
+        .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
+        .env_remove("ROCKETMQ_ACL_SECRET_KEY")
+        .env_remove("NAMESRV_ADDR");
+    cmd
+}
+
+fn invoke(bin: &str, args: &[&str]) -> Output {
+    command(bin).args(args).output().unwrap()
+}
+
+#[test]
+fn shared_entry_keeps_task_output_byte_identical() {
+    for args in [
+        &["diagnose", "lag", "--help"][..],
+        &["watch", "lag", "--help"],
+        &["inspect", "--help"],
+        &["plan", "--help"],
+        &["snapshot", "--help"],
+        &["find", "lag", "--output=json"],
+        &["explain", "--help"],
+        &["context", "--help"],
+        &["doctor", "--help"],
+    ] {
+        let legacy = invoke(ADMIN, args);
+        assert_eq!(invoke(RS, args), legacy, "{args:?}");
+        assert!(legacy.status.success() && !legacy.stdout.is_empty(), "{legacy:?}");
+    }
+}
+
+#[test]
+fn diagnose_lag_preserves_structured_failures() {
+    let args = [
+        "diagnose",
+        "lag",
+        "--topic",
+        "Orders",
+        "--group",
+        "orders",
+        "--context",
+        "local",
+        "--context-file",
+        "missing-context-file",
+        "--output=json",
+    ];
+    let legacy = invoke(ADMIN, &args);
+    assert_eq!(legacy.status.code(), Some(64));
+    assert!(String::from_utf8_lossy(&legacy.stdout).contains("diagnose.lag"));
+    assert_eq!(invoke(RS, &args), legacy);
+}
+
+#[test]
+fn legacy_names_are_never_dispatched_implicitly() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    for (path, expected) in [
+        (&["cOnSuMeRpRoGrEsS"][..], "consumerProgress"),
+        (&["consumer", "consumerProgress"], "consumerProgress"),
+        (&["mqadmin", "consumerProgress"], "consumerProgress"),
+        (&["deleteTopic"], "deleteTopic"),
+        (&["topic", "deleteTopic"], "deleteTopic"),
+    ] {
+        let output = command(RS)
+            .args(path)
+            .args([
+                "-n",
+                &address,
+                if expected == "deleteTopic" { "-t" } else { "-g" },
+                "secret-marker",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(64), "{path:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains(&format!("Use    rocketmq-rs mqadmin-rs {expected} <same options>")));
+        let new_form = if expected == "consumerProgress" {
+            "ls queues --on group/<group>"
+        } else {
+            "rm topic/<name>"
+        };
+        assert!(diagnostic.contains(&format!("New    rocketmq-rs {new_form}")));
+        assert!(!diagnostic.contains("secret-marker") && !diagnostic.contains(&address));
+    }
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn help_and_legacy_guidance_are_scoped_to_the_requested_entry() {
+    let help = invoke(RS, &["--help"]);
+    assert!(help.status.success());
+    let page = String::from_utf8(help.stdout).unwrap();
+    assert!(page.contains("Usage: rocketmq-rs") && page.contains("mqadmin-rs"));
+    let version = invoke(RS, &["--verbose", "--version"]);
+    assert!(version.status.success());
+    assert!(version.stdout.starts_with(b"rocketmq-rs\nversion="));
+    for name in [
+        "mqadmin",
+        "topic",
+        "dumpCompactionLog",
+        "release-checkpoint",
+        "verify-set",
+    ] {
+        let result = invoke(RS, &[name, "--help", "secret-marker"]);
+        assert_eq!(result.status.code(), Some(64), "{name}");
+        assert!(result.stdout.is_empty());
+        let text = String::from_utf8(result.stderr).unwrap();
+        assert!(text.contains("Use    rocketmq-rs mqadmin-rs") && !text.contains("New    "));
+        assert!(!text.contains("secret-marker"));
+    }
+    for args in [
+        &["watch", "group/secret-marker"][..],
+        &["unknown-secret-marker"],
+        &["--bad=secret-marker"],
+    ] {
+        let result = invoke(RS, args);
+        assert_eq!(result.status.code(), Some(64));
+        assert!(result.stdout.is_empty());
+        let text = String::from_utf8(result.stderr).unwrap();
+        assert!(text.contains("unknown verb") && !text.contains("secret-marker") && !text.contains("mqadmin-rs"));
+    }
+}
+
+#[test]
+fn flat_prefix_preserves_help_diagnostics_and_versions() {
+    let root = std::path::Path::new(ADMIN)
+        .parent()
+        .unwrap()
+        .join(format!("flat-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let alias = root.join(format!("mqadmin-rs{}", std::env::consts::EXE_SUFFIX));
+    std::fs::hard_link(ADMIN, &alias).unwrap();
+    for args in [
+        &["--version", "--verbose"][..],
+        &["--help"],
+        &["help", "TOPICLIST"],
+        &["-n", "topic", "consumer", "consumerProgress", "--help"],
+        &["consumerProgress", "--groupNme=secret-marker"],
+        &["printMsgByQueue", "-p", "false", "-d", "true", "--help"],
+        &["addBroker", "--help"],
+        &["help", "removeBroker"],
+        &["find", "lag", "--output=json"],
+    ] {
+        let direct = command(alias.to_str().unwrap()).args(args).output().unwrap();
+        let prefixed = command(RS).arg("mqadmin-rs").args(args).output().unwrap();
+        assert_eq!(prefixed, direct, "{args:?}");
+        assert!(!String::from_utf8_lossy(&direct.stderr).contains("secret-marker"));
+    }
+    std::fs::remove_file(alias).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}

@@ -13,25 +13,31 @@
 // limitations under the License.
 
 //! Translate the command path only. Option values can look like command names.
-use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
+use clap::Command;
 use clap::CommandFactory;
 
 use super::RocketMQCli;
 use crate::commands::domain_commands;
 
-pub(super) fn command_index(args: &[OsString]) -> Option<usize> {
-    // Also recognize a Windows invocation in arguments supplied on Unix.
-    let executable = args
-        .first()?
+pub(crate) fn invoked_as(program: &OsStr, name: &str) -> bool {
+    // Recognize a Windows invocation on Unix and tolerate non-UTF-8 parents.
+    let executable = program
         .as_encoded_bytes()
         .rsplit(|b| matches!(b, b'/' | b'\\'))
-        .next()?;
-    if !["mqadmin-rs", "mqadmin", "mqadmin-rs.exe", "mqadmin.exe"]
-        .iter()
-        .any(|name| executable.eq_ignore_ascii_case(name.as_bytes()))
-    {
+        .next()
+        .unwrap_or_default();
+    let stem = match executable.split_last_chunk::<4>() {
+        Some((stem, suffix)) if suffix.eq_ignore_ascii_case(b".exe") => stem,
+        _ => executable,
+    };
+    stem.eq_ignore_ascii_case(name.as_bytes())
+}
+
+pub(super) fn command_index(args: &[OsString]) -> Option<usize> {
+    let program = args.first()?;
+    if !invoked_as(program, "mqadmin-rs") && !invoked_as(program, "mqadmin") {
         return None;
     }
     let index = operand_index(args, 1)?;
@@ -59,6 +65,18 @@ pub(super) fn operand_index(args: &[OsString], start: usize) -> Option<usize> {
     None
 }
 
+// Resolve only the one or two requested names. Both dispatch and migration
+// hints use the same canonical spellings from the CLI's command tree.
+pub(crate) fn command<'a>(root: &'a Command, name: &str) -> Option<(&'a str, &'a str)> {
+    domain_commands(root)
+        .find(|(_, leaf)| leaf.get_name().eq_ignore_ascii_case(name))
+        .map(|(domain, leaf)| (domain.get_name(), leaf.get_name()))
+}
+
+pub(crate) fn child<'a>(root: &'a Command, domain: &str, next: Option<&OsString>) -> Option<(&'a str, &'a str)> {
+    command(root, next?.to_str()?).filter(|(parent, _)| parent.eq_ignore_ascii_case(domain))
+}
+
 pub(super) fn expand(args: &mut Vec<OsString>) {
     let Some(index) = command_index(args) else {
         return;
@@ -67,24 +85,13 @@ pub(super) fn expand(args: &mut Vec<OsString>) {
         return;
     };
     let root = RocketMQCli::command();
-    let commands: HashMap<_, _> = domain_commands(&root)
-        .map(|(domain, leaf)| {
-            (
-                leaf.get_name().to_ascii_lowercase(),
-                (domain.get_name(), leaf.get_name()),
-            )
-        })
-        .collect();
-    let Some(&(domain, command)) = commands.get(&name.to_ascii_lowercase()) else {
+    let Some((domain, command)) = command(&root, name) else {
         return;
     };
 
     // A name such as "consumer" is both a domain and a leaf. An explicit
     // path wins only if its next token is a child of that same domain.
-    if let Some(child) = args.get(index + 1).and_then(|arg| arg.to_str())
-        && let Some(&(parent, leaf)) = commands.get(&child.to_ascii_lowercase())
-        && parent.eq_ignore_ascii_case(name)
-    {
+    if let Some((parent, leaf)) = child(&root, name, args.get(index + 1)) {
         args[index] = parent.into();
         args[index + 1] = leaf.into();
         return;
@@ -93,23 +100,29 @@ pub(super) fn expand(args: &mut Vec<OsString>) {
     args.insert(index, domain.into());
 }
 
+pub(crate) fn unavailable(args: &[OsString]) -> Option<String> {
+    unavailable_command(args[command_index(args)?].to_str()?)
+}
+
+pub(crate) fn unavailable_command(command: &str) -> Option<String> {
+    let name = if command.eq_ignore_ascii_case("addBroker") {
+        "addBroker"
+    } else if command.eq_ignore_ascii_case("removeBroker") {
+        "removeBroker"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "NOT AVAILABLE  {name} needs BrokerContainer, which RocketMQ-Rust does not include.\n\
+         Instead        run each Broker as its own process"
+    ))
+}
+
 impl RocketMQCli {
     /// Returns fixed guidance for an unavailable flat command in the current
     /// invocation. No rejected argument or option value is echoed.
     pub fn unavailable_java_command() -> Option<String> {
-        let args: Vec<_> = std::env::args_os().collect();
-        let command = args[command_index(&args)?].to_str()?;
-        let name = if command.eq_ignore_ascii_case("addBroker") {
-            "addBroker"
-        } else if command.eq_ignore_ascii_case("removeBroker") {
-            "removeBroker"
-        } else {
-            return None;
-        };
-        Some(format!(
-            "NOT AVAILABLE  {name} needs BrokerContainer, which RocketMQ-Rust does not include.\n\
-             Instead        run each Broker as its own process"
-        ))
+        unavailable(&std::env::args_os().collect::<Vec<_>>())
     }
 }
 
