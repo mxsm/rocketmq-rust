@@ -20,8 +20,8 @@
 //!
 //! # Design
 //!
-//! The `Filter` trait provides a pluggable architecture for different filter
-//! implementations (SQL92, Tag-based, etc.). Each filter type:
+//! The `Filter` trait provides a pluggable architecture for registered
+//! expression compilers such as `SQL92`. Each compiler:
 //! - Compiles expression strings into executable expression objects
 //! - Identifies its type through a unique type identifier
 //! - Supports thread-safe concurrent filtering operations
@@ -37,11 +37,9 @@ use rocketmq_error::FilterCompileError;
 
 use crate::expression::Expression;
 
-/// Core trait for message filter implementations.
-///
-/// This trait defines the service provider interface (SPI) for pluggable
-/// filter implementations. Each filter type (SQL92, Tag, etc.) must implement
-/// this trait to participate in the message filtering pipeline.
+/// `Filter` is the interface for registered expression compilers such as
+/// `SQL92`. The broker handles built-in `TAG` subscriptions directly using
+/// consume-queue tag codes, without requiring a registered compiler.
 ///
 /// # Type Parameters
 ///
@@ -79,9 +77,7 @@ pub trait Filter: Send + Sync + fmt::Debug {
     ///
     /// # Returns
     ///
-    /// A string slice identifying the filter type. Common values:
-    /// - `"SQL92"` - SQL-92 expression filter
-    /// - `"TAG"` - Tag-based filter
+    /// Returns the compiler's registration key, for example `SQL92`.
     ///
     /// # Examples
     ///
