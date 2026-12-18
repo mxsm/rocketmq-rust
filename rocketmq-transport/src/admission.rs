@@ -202,14 +202,14 @@ enum AdmissionEventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmissionEvent {
     pub resource: AdmissionResource,
-    outcome: AdmissionEventKind,
+    kind: AdmissionEventKind,
     pub bytes: usize,
 }
 
 #[cfg(test)]
 impl AdmissionEvent {
     pub(crate) const fn is_release(self) -> bool {
-        matches!(self.outcome, AdmissionEventKind::Released)
+        matches!(self.kind, AdmissionEventKind::Released)
     }
 }
 
@@ -441,7 +441,7 @@ impl PartialFramePermit {
             if let Some(observer) = &handle.observer {
                 let _ = observer.try_send(AdmissionEvent {
                     resource,
-                    outcome: AdmissionEventKind::Rejected,
+                    kind: AdmissionEventKind::Rejected,
                     bytes: self.permit.release.bytes,
                 });
             }
@@ -450,12 +450,12 @@ impl PartialFramePermit {
         if let Some(observer) = &self.permit.release.observer {
             let _ = observer.try_send(AdmissionEvent {
                 resource: self.permit.release.resource,
-                outcome: AdmissionEventKind::Released,
+                kind: AdmissionEventKind::Released,
                 bytes: self.permit.release.bytes,
             });
             let _ = observer.try_send(AdmissionEvent {
                 resource,
-                outcome: AdmissionEventKind::Acquired,
+                kind: AdmissionEventKind::Acquired,
                 bytes: self.permit.release.bytes,
             });
         }
@@ -554,13 +554,9 @@ impl AdmissionScopeHandle {
         })
     }
 
-    fn observe(&self, resource: AdmissionResource, outcome: AdmissionEventKind, bytes: usize) {
+    fn observe(&self, resource: AdmissionResource, kind: AdmissionEventKind, bytes: usize) {
         if let Some(observer) = &self.observer {
-            let _ = observer.try_send(AdmissionEvent {
-                resource,
-                outcome,
-                bytes,
-            });
+            let _ = observer.try_send(AdmissionEvent { resource, kind, bytes });
         }
     }
 }
@@ -580,7 +576,7 @@ impl Drop for AdmissionRelease {
         if let Some(observer) = &self.observer {
             let _ = observer.try_send(AdmissionEvent {
                 resource: self.resource,
-                outcome: AdmissionEventKind::Released,
+                kind: AdmissionEventKind::Released,
                 bytes: self.bytes,
             });
         }
@@ -722,7 +718,7 @@ impl AdmissionController {
                 if let Some(observer) = &self.observer {
                     let _ = observer.try_send(AdmissionEvent {
                         resource,
-                        outcome: AdmissionEventKind::Rejected,
+                        kind: AdmissionEventKind::Rejected,
                         bytes,
                     });
                 }
@@ -732,7 +728,7 @@ impl AdmissionController {
         if let Some(observer) = &self.observer {
             let _ = observer.try_send(AdmissionEvent {
                 resource,
-                outcome: AdmissionEventKind::Acquired,
+                kind: AdmissionEventKind::Acquired,
                 bytes,
             });
         }
