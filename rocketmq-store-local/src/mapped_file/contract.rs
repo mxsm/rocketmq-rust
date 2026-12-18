@@ -253,18 +253,12 @@ pub trait MappedFile {
     /// The file offset as a `u64`.
     fn get_file_from_offset(&self) -> u64;
 
-    /// Flushes the mapped file to disk.
+    /// Flushes eligible data and returns the durable byte position within the file.
     ///
-    /// This method flushes the contents of the mapped file to disk based on the specified least
-    /// number of pages. It ensures that data written to the mapped file is safely stored on
-    /// disk, which is crucial for preventing data loss.
-    ///
-    /// # Arguments
-    /// * `flush_least_pages` - The minimum number of pages to flush. If set to 0, all pages are
-    ///   flushed.
-    ///
-    /// # Returns
-    /// The number of pages flushed as an `i32`.
+    /// `flush_least_pages` sets the page threshold for attempting a flush.
+    /// A zero threshold allows a flush whenever readable data is pending.
+    /// If a flush fails, `DefaultMappedFile` logs the error and returns the
+    /// current flushed position. Use [`Self::try_flush`] for error details.
     fn flush(&self, flush_least_pages: i32) -> i32;
 
     /// Persist eligible bytes and return the last durable position.
