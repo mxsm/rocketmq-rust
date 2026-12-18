@@ -1094,7 +1094,7 @@ fn nameserver_differences(rows: &[NameserverConfigObservation]) -> Vec<Nameserve
     differences
 }
 
-fn observation_failure(
+pub(crate) fn observation_failure(
     source: AdminQuerySource,
     logical_target: &str,
     error: InfrastructureObservationReadError,

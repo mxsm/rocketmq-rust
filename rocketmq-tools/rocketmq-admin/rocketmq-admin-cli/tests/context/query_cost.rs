@@ -20,7 +20,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use rocketmq_admin_core::core::broker_lag::{BrokerLagQueryAdmin, GroupLag, QueryBrokerLagRequest};
-use rocketmq_admin_core::core::consumer::{ConsumerQueryAdmin, ListConsumerGroupsRequest};
+use rocketmq_admin_core::core::consumer::ConsumerQueryAdmin;
 use rocketmq_admin_core::core::security::AdminCredentials;
 use rocketmq_admin_core::read_client_adapter::{ClientRuntime, ClientRuntimeConfig, ReadAdminBuilder, TelemetryHandle};
 use rocketmq_model::common::mq_version::CURRENT_VERSION;
@@ -85,14 +85,10 @@ fn offline_group_lag_bound_matches_inventory_and_broker_rpcs() {
         let topics: Vec<_> = (0..GROUPS).map(|i| format!("%RETRY%group-{i}")).collect();
         let (mut names, mut first, mut second) = (vec![], vec![], vec![]);
         let reads = async {
-            let inventory = session
-                .list_consumer_group_inventory_with_evidence(&ListConsumerGroupsRequest)
-                .await
-                .unwrap();
-            assert_eq!(inventory.data.groups.len(), GROUPS);
+            let inventory = session.cluster_consumer_inventory("EastTestCluster").await.unwrap();
+            assert_eq!(inventory.groups.len(), GROUPS);
             let brokers = [("broker-a".to_owned(), a_addr), ("broker-b".to_owned(), b_addr)].into();
-            let groups = inventory.data.groups.into_iter().collect();
-            let query = QueryBrokerLagRequest::try_new(brokers, groups, Duration::from_secs(5)).unwrap();
+            let query = QueryBrokerLagRequest::try_new(brokers, inventory.groups, Duration::from_secs(5)).unwrap();
             let mut remaining = 2;
             let result = session.query_broker_lag(&query, &mut remaining).await.unwrap();
             assert_eq!(remaining, 0);
@@ -108,7 +104,7 @@ fn offline_group_lag_bound_matches_inventory_and_broker_rpcs() {
             _ = tokio::time::sleep(Duration::from_secs(12)) => panic!("inventory or lag query stalled"),
         }
         Box::pin(session.shutdown()).await;
-        assert_eq!(names, [206]);
+        assert_eq!(names, [224]);
         assert_eq!(first, [317]);
         assert_eq!(second, [317]);
         names.len() + first.len() + second.len()

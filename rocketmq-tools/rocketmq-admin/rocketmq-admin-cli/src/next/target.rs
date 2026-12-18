@@ -58,7 +58,7 @@ enum Source {
     NameServers(String),
 }
 
-enum Target {
+pub(super) enum Target {
     Registered(NamedContext),
     AdHoc(String),
 }
@@ -68,6 +68,7 @@ struct Resolved {
     cluster: String,
 }
 
+#[derive(Debug)]
 pub(super) enum Failure {
     Invalid(&'static str),
     Address(super::address::AddressError),
@@ -178,18 +179,39 @@ impl TargetOptions {
         }
     }
 
-    fn resolve(&self, address: Option<&Address>, runtime: RuntimeConfig) -> Result<Resolved, Failure> {
-        let target = match self.checked_source(address, |key| std::env::var_os(key))? {
+    pub(super) fn live(&self, address: Option<&Address>) -> Result<Target, Failure> {
+        match self.checked_source(address, |key| std::env::var_os(key))? {
             Source::Missing => {
                 let names = NamedContext::names(self.context_file.as_deref()).unwrap_or_default();
-                return Err(Failure::Missing(names));
+                Err(Failure::Missing(names))
             }
-            Source::Context(name) => Target::Registered(self.registered(&name)?),
-            Source::NameServers(endpoints) => Target::AdHoc(endpoints),
-        };
+            Source::Context(name) => self.registered(&name).map(Target::Registered),
+            Source::NameServers(endpoints) => Ok(Target::AdHoc(endpoints)),
+        }
+    }
+
+    pub(super) fn choose(&self, names: Vec<String>) -> Result<String, Failure> {
+        choose_cluster(names, self.cluster.as_deref())
+    }
+
+    pub(super) fn follow_up(&self, target: &Target, cluster: &str) -> Vec<String> {
+        match target {
+            Target::Registered(context) => {
+                let mut args = vec!["--context".into(), context.name().into()];
+                if let Some(path) = &self.context_file {
+                    args.extend(["--context-file".into(), path.to_string_lossy().into_owned()]);
+                }
+                args
+            }
+            Target::AdHoc(address) => vec!["-n".into(), address.clone(), "--cluster".into(), cluster.into()],
+        }
+    }
+
+    fn resolve(&self, address: Option<&Address>, runtime: RuntimeConfig) -> Result<Resolved, Failure> {
+        let target = self.live(address)?;
         let cluster = match &target {
             Target::Registered(context) => context.request().cluster().to_owned(),
-            Target::AdHoc(endpoints) => choose_cluster(discover(runtime, endpoints)?, self.cluster.as_deref())?,
+            Target::AdHoc(endpoints) => self.choose(discover(runtime, endpoints)?)?,
         };
         Ok(Resolved { target, cluster })
     }

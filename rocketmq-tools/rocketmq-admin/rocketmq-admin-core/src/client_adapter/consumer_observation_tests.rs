@@ -386,6 +386,35 @@ async fn details_map_offline_and_all_absent_or_no_valid_config_semantics() {
 }
 
 #[tokio::test]
+async fn pinned_progress_charges_one_read_per_selected_master_and_skips_configuration() {
+    let fake = FakeSource::default();
+    let masters = BTreeMap::from([
+        ("broker-a".into(), ADDRESS_A.into()),
+        ("broker-b".into(), ADDRESS_B.into()),
+    ]);
+    fake.progress.lock().unwrap().extend([
+        (
+            ADDRESS_A.to_string(),
+            ProgressReply::Observed(stats("broker-a", &[(0, 20, 10, 15, 9)], 1.0)),
+        ),
+        (ADDRESS_B.to_string(), ProgressReply::Failure("private")),
+    ]);
+    let request = progress_request(10);
+    assert!(query_pinned_progress_from(&fake, &request, &BTreeMap::new())
+        .await
+        .is_err());
+    assert!(fake.progress_calls.lock().unwrap().is_empty());
+    let result = query_pinned_progress_from(&fake, &request, &masters).await.unwrap();
+    assert!(result.partial);
+    assert_eq!(result.source_failures[0].logical_target(), "broker-b");
+    assert_eq!(result.data.queues.len(), 1);
+    assert_eq!(result.data.queues[0].lag, 10);
+    assert!(fake.config_calls.lock().unwrap().is_empty());
+    assert!(fake.connection_calls.lock().unwrap().is_empty());
+    assert_eq!(*fake.progress_calls.lock().unwrap(), [ADDRESS_A, ADDRESS_B]);
+}
+
+#[tokio::test]
 async fn progress_distinguishes_empty_zero_and_nonzero_lag_and_preserves_partial() {
     let mut empty = source(&[("cluster-a", "broker-a", ADDRESS_A)]);
     empty.configs.insert(ADDRESS_A.to_string(), config(1));

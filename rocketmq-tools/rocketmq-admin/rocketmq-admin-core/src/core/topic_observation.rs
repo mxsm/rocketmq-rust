@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Typed, address-free Topic observation contracts.
+//! Typed Topic observations. Pinned requests take trusted master addresses
+//! as input only. Ordinary requests and all results use logical identifiers.
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -153,6 +156,20 @@ pub struct QueryTopicSubscribersResult {
 /// The answer joins what every selected-cluster master of the Topic route records, because one
 /// Broker knows only the groups it has seen. A Broker that fails is reported as a source failure.
 pub trait TopicSubscriberQueryAdmin: Send {
+    /// Query a preselected inventory, with one request per master and no discovery.
+    fn query_topic_subscribers_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryTopicSubscribersRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryTopicSubscribersResult>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_topic_subscribers_pinned",
+                "pinned Topic subscriber reads are unavailable",
+            ))
+        })
+    }
+
     fn query_topic_subscribers<'a>(
         &'a mut self,
         request: &'a QueryTopicSubscribersRequest,
@@ -161,6 +178,20 @@ pub trait TopicSubscriberQueryAdmin: Send {
 
 /// Evidence-aware read-only Topic observations.
 pub trait TopicObservationQueryAdmin: Send {
+    /// Sample queue offsets once at each pinned master without route lookups.
+    fn query_topic_stats_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryTopicStatsRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryTopicStatsResult>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_topic_stats_pinned",
+                "pinned Topic stats reads are unavailable",
+            ))
+        })
+    }
+
     fn query_topic_stats<'a>(
         &'a mut self,
         request: &'a QueryTopicStatsRequest,

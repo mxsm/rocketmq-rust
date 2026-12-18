@@ -281,7 +281,11 @@ pub(crate) fn selected_cluster_route_masters(
     Ok((targets, failures))
 }
 
-fn normalize_topic_stats(broker_name: &str, topic: &str, stats: TopicStatsTable) -> (Vec<TopicStatsQueueRow>, bool) {
+pub(crate) fn normalize_topic_stats(
+    broker_name: &str,
+    topic: &str,
+    stats: TopicStatsTable,
+) -> (Vec<TopicStatsQueueRow>, bool) {
     let mut rows = BTreeMap::<i32, TopicStatsQueueRow>::new();
     let mut invalid = false;
     for (queue, offset) in stats.into_offset_table() {

@@ -172,7 +172,7 @@ fn remaining_queues_share_one_resample_per_broker_and_one_report_per_client() {
     assert_eq!(
         observer.calls,
         [
-            (Read::Topology, Cluster),
+            (Read::GroupInventory, Cluster),
             (Read::QueueProgress, Broker(0)),
             (Read::QueueProgress, Broker(1)),
             (Read::QueueConnections, Broker(0)),

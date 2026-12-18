@@ -25,7 +25,9 @@ use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::message::StoredMessage;
+use rocketmq_protocol::common::message::message_decoder::decode_message_id;
 use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
+use rocketmq_protocol::protocol::body::query_consume_queue_response_body::QueryConsumeQueueResponseBody;
 use rocketmq_protocol::protocol::header::query_message_request_header::QueryMessageRequestHeader;
 use rocketmq_protocol::protocol::header::view_message_request_header::ViewMessageRequestHeader;
 
@@ -111,6 +113,53 @@ fn index_hash(prefix: i32, kind: Option<&str>, value: &str) -> i32 {
 }
 
 impl DefaultMQAdminExt {
+    /// Resolve one logical offset with a group-free ConsumeQueue read (321),
+    /// then inspect that physical record (33) on the same verified master.
+    /// No consumer is registered and no offset is committed.
+    ///
+    /// # Errors
+    /// Returns an error for invalid positions, failed reads or mismatched records.
+    pub async fn inspect_queue_position_at(
+        &self,
+        endpoint: &str,
+        topic: &str,
+        queue_id: i32,
+        offset: i64,
+    ) -> ClientResult<Option<MessageMetadataRead>> {
+        self.check_sample_target(endpoint, topic)?;
+        if queue_id < 0 || offset < 0 {
+            return Err(ClientError::illegal_argument("negative queue position"));
+        }
+        let source = endpoint
+            .parse::<std::net::SocketAddr>()
+            .map_err(|_| ClientError::illegal_argument("a pinned master IP is required"))?;
+        let page = self
+            .inner()
+            .mq_client_api()?
+            .query_consume_queue(
+                &endpoint.into(),
+                topic.into(),
+                queue_id,
+                offset,
+                1,
+                CheetahString::default(),
+                self.inner().remoting_timeout_millis()?,
+            )
+            .await?;
+        let Some(physical) = physical_offset(&page, offset)? else {
+            return Ok(None);
+        };
+        let record = self.inspect_physical_at(endpoint, topic, physical).await?;
+        if record.topic != topic
+            || record.queue_id != queue_id
+            || record.queue_offset != offset
+            || !decode_message_id(&record.message_id).is_ok_and(|id| id.address == source && id.offset == physical)
+        {
+            return Err(invalid());
+        }
+        Ok(Some(record))
+    }
+
     /// Read one stored record (33) through an already verified endpoint.
     /// The result retains its actual topic and both identifiers. The caller
     /// must compare them to the request and redact them before presentation.
@@ -124,6 +173,31 @@ impl DefaultMQAdminExt {
         offset: i64,
     ) -> ClientResult<MessageMetadataRead> {
         self.check_sample_target(endpoint, topic)?;
+        self.inspect_record(endpoint, Some(topic.into()), offset).await
+    }
+
+    /// Read a physical ID only at the already verified master encoded in it.
+    ///
+    /// # Errors
+    /// Rejects rewritten targets, invalid IDs, failed RPCs and mismatched frames.
+    pub async fn inspect_physical_id_at(&self, endpoint: &str, message_id: &str) -> ClientResult<MessageMetadataRead> {
+        let id = decode_message_id(message_id).map_err(|_| ClientError::illegal_argument("invalid physical ID"))?;
+        if self.client_config().is_vip_channel_enabled() || endpoint.parse().ok() != Some(id.address) {
+            return Err(ClientError::illegal_argument("an exact master is required"));
+        }
+        let record = self.inspect_record(endpoint, None, id.offset).await?;
+        if !record.message_id.eq_ignore_ascii_case(message_id) {
+            return Err(invalid());
+        }
+        Ok(record)
+    }
+
+    async fn inspect_record(
+        &self,
+        endpoint: &str,
+        topic: Option<CheetahString>,
+        offset: i64,
+    ) -> ClientResult<MessageMetadataRead> {
         if offset < 0 {
             return Err(ClientError::illegal_argument("negative physical offset"));
         }
@@ -132,10 +206,7 @@ impl DefaultMQAdminExt {
             .mq_client_api()?
             .view_message_bytes(
                 &endpoint.into(),
-                ViewMessageRequestHeader {
-                    topic: Some(topic.into()),
-                    offset,
-                },
+                ViewMessageRequestHeader { topic, offset },
                 self.inner().remoting_timeout_millis()?,
             )
             .await?;
@@ -324,6 +395,18 @@ impl DefaultMQAdminExt {
     }
 }
 
+fn physical_offset(page: &QueryConsumeQueueResponseBody, offset: i64) -> ClientResult<Option<i64>> {
+    if page.min_queue_index < 0 || page.max_queue_index < page.min_queue_index {
+        return Err(invalid());
+    }
+    let in_range = (page.min_queue_index..page.max_queue_index).contains(&offset);
+    match page.queue_data.as_deref() {
+        None | Some([]) if !in_range => Ok(None),
+        Some([unit]) if in_range && unit.physic_offset >= 0 && unit.physic_size > 0 => Ok(Some(unit.physic_offset)),
+        _ => Err(invalid()),
+    }
+}
+
 fn invalid() -> ClientError {
     ClientError::response_process_failed("inspect_message", "invalid message response")
 }
@@ -356,6 +439,35 @@ fn bounded_frames(body: &Bytes, limit: usize, max_bytes: usize) -> ClientResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_valid_index_entry_can_authorize_a_physical_read() {
+        use rocketmq_protocol::protocol::body::consume_queue_data::ConsumeQueueData;
+
+        let mut page = QueryConsumeQueueResponseBody {
+            min_queue_index: 4,
+            max_queue_index: 8,
+            ..Default::default()
+        };
+        assert_eq!(physical_offset(&page, 3).unwrap(), None);
+        assert_eq!(physical_offset(&page, 8).unwrap(), None);
+        assert!(physical_offset(&page, 4).is_err());
+        let unit = ConsumeQueueData {
+            physic_offset: 101,
+            physic_size: 128,
+            ..Default::default()
+        };
+        page.queue_data = Some(vec![unit.clone()]);
+        assert_eq!(physical_offset(&page, 4).unwrap(), Some(101));
+        assert!(physical_offset(&page, 8).is_err());
+        page.queue_data = Some(vec![unit.clone(), unit.clone()]);
+        assert!(physical_offset(&page, 4).is_err());
+        page.queue_data = Some(vec![ConsumeQueueData {
+            physic_offset: -1,
+            ..unit
+        }]);
+        assert!(physical_offset(&page, 4).is_err());
+    }
 
     #[test]
     fn slots_use_the_full_java_utf16_hash_and_store_normalization() {

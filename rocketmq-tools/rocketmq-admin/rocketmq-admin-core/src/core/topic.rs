@@ -91,6 +91,19 @@ pub struct TopicInventoryResult {
     pub topics: Vec<String>,
 }
 
+/// Allowlisted settings from one Broker's topic table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicConfigSummary {
+    pub read_queue_nums: u32,
+    pub write_queue_nums: u32,
+    pub perm: u32,
+    pub message_type: String,
+    pub order: bool,
+}
+
+/// Logical Broker name, then topic name. Failed Brokers have no table.
+pub type TopicConfigTables = BTreeMap<String, BTreeMap<String, TopicConfigSummary>>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetTopicRouteRequest {
     pub topic: String,
@@ -939,6 +952,19 @@ pub trait TopicAdmin: Send {
 
 /// Topic queries that are safe for read-only SRE integrations.
 pub trait TopicQueryAdmin: Send {
+    /// Fetch each pinned master's complete topic table in one request per master.
+    fn get_all_topic_config<'a>(
+        &'a mut self,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, crate::core::query::AdminQueryResult<TopicConfigTables>> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "get_all_topic_config",
+                "topic configuration tables are unavailable on this adapter",
+            ))
+        })
+    }
+
     fn list_topics<'a>(&'a mut self, request: &'a ListTopicsRequest) -> AdminFuture<'a, ListTopicsResult>;
     fn get_topic_route<'a>(&'a mut self, request: &'a GetTopicRouteRequest) -> AdminFuture<'a, Option<TopicRoute>>;
     fn get_topic_catalog<'a>(&'a mut self, request: &'a TopicCatalogRequest) -> AdminFuture<'a, TopicCatalog>;

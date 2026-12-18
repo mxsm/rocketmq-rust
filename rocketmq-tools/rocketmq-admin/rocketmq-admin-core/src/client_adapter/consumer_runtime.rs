@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Read-client implementation of the address-free consumer client runtime read.
+//! Read-client implementation of consumer connection and runtime observations.
 
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::DefaultMQAdminExt;
@@ -36,6 +36,9 @@ use crate::core::AdminError;
 use crate::core::AdminResult;
 use crate::exact_broker::resolve_exact_broker_targets;
 use crate::topic_observation::promote_to_admin_error;
+
+#[path = "consumer_runtime/pinned.rs"]
+pub(crate) mod pinned;
 
 const OPERATION: &str = "query_consumer_client_runtime";
 const MAX_NAME_BYTES: usize = 255;

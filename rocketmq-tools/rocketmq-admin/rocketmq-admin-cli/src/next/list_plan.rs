@@ -12,101 +12,93 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Preview the read plan before any runtime, credentials or discovery.
+//! The same list options drive the offline plan and a live query.
 
-use std::ffi::OsString;
-use std::fmt;
-use std::io::Write;
-
-use clap::{ArgGroup, Parser};
-use rocketmq_error::CliExitCode;
+use clap::Args;
 
 use super::Address;
+use super::address::Object;
 use super::columns::Kind;
-use super::filter::{DEFAULT_MAX_CALLS, Plan, Sizes};
-use super::target::{TargetOptions, write_result};
+use super::filter::{Plan, Sizes};
+use super::query::Options;
+use super::reads::Error;
 
-#[derive(Parser)]
+#[derive(Args)]
 #[command(
-    bin_name = "rocketmq-rs ls",
-    about = "List queryable columns or explain a query offline",
-    group(ArgGroup::new("mode").required(true).args(["columns", "explain"])),
     after_help = "Unknown counts stay symbolic. Use --context or an address prefix to count pinned Brokers.\n\n\
                   Examples\n  rocketmq-rs ls queues --columns\n  \
-                  rocketmq-rs ls groups --explain --where 'lag > 10000' --broker-count 10"
+                  rocketmq-rs ls groups --explain --where 'lag > 10000' --broker-count 10\n  \
+                  rocketmq-rs ls clients --on group/orders --context prod"
 )]
-struct ListPlan {
+pub(super) struct ListPlan {
     #[arg(value_enum)]
-    kind: Kind,
-    /// Show column names, types, read methods and costs.
-    #[arg(long)]
+    pub(super) kind: Kind,
+    /// Show column names, types, read methods and costs without sending requests.
+    #[arg(long,conflicts_with_all=["explain","condition","max_calls"])]
     columns: bool,
     /// Show the execution order and call budget without sending requests.
     #[arg(long)]
     explain: bool,
-    /// Validate a scope address such as group/orders or prod:group/orders.
+    /// Scope clients and queues to group/orders or prod:group/orders.
     #[arg(long, value_name = "ADDRESS")]
-    on: Option<Address>,
-    /// SQL92 condition to plan.
-    #[arg(long = "where", value_name = "SQL92", conflicts_with = "columns")]
+    pub(super) on: Option<Address>,
+    /// SQL92 condition over the names from --columns.
+    #[arg(long = "where", value_name = "SQL92")]
     condition: Option<String>,
-    /// Maximum number of calls the query may make.
-    #[arg(long, value_name = "N", conflicts_with = "columns", default_value_t = DEFAULT_MAX_CALLS)]
-    max_calls: usize,
-    /// Number of Brokers in the target cluster.
-    #[arg(long, value_name = "N", conflicts_with = "columns")]
+    /// Number of Brokers to use for an offline estimate.
+    #[arg(long, requires = "explain", value_name = "N")]
     broker_count: Option<usize>,
     /// Upper bound on objects before filtering.
-    #[arg(long, value_name = "N", conflicts_with = "columns")]
+    #[arg(long, requires = "explain", value_name = "N")]
     object_count: Option<usize>,
     /// Upper bound on clients to query.
-    #[arg(long, value_name = "N", conflicts_with = "columns")]
+    #[arg(long, requires = "explain", value_name = "N")]
     client_count: Option<usize>,
     #[command(flatten)]
-    target: TargetOptions,
+    pub(super) options: Options,
 }
 
-pub(crate) fn list_plan(args: &[OsString]) -> i32 {
-    let request = match ListPlan::try_parse_from(args) {
-        Ok(request) => request,
-        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
-            return write_result(&error.to_string(), 0);
-        }
-        // Clap errors can contain rejected arguments, including SQL literals.
-        Err(_) => return usage("Use either --columns or --explain. Run 'rocketmq-rs ls --help' for options."),
-    };
-    let plan = if request.columns {
-        None
-    } else {
-        match Plan::compile(request.kind, request.condition.as_deref(), request.max_calls) {
-            Ok(plan) => Some(plan),
-            Err(error) => return usage(error),
-        }
-    };
-    let pinned = match request.target.offline_brokers(request.on.as_ref(), request.explain) {
-        Ok(count) => count,
-        Err(error) => return usage(error),
-    };
-    let Some(plan) = plan else {
-        return write_result(&request.kind.table(), 0);
-    };
-    if let (Some(expected), Some(count)) = (pinned, request.broker_count)
-        && expected != count
-    {
-        return usage("--broker-count must match the registered context's pinned Broker count.");
+impl ListPlan {
+    pub(super) fn compile(&self) -> Result<Plan, Error> {
+        Plan::compile(self.kind, self.condition.as_deref(), self.options.max_calls).map_err(Error::Plan)
     }
-    let sizes = Sizes {
-        brokers: pinned.or(request.broker_count),
-        objects: request.object_count,
-        clients: request.client_count,
-    };
-    match plan.explain(sizes) {
-        Ok(text) => write_result(&text, 0),
-        Err(error) => usage(error),
-    }
-}
 
-fn usage(error: impl fmt::Display) -> i32 {
-    let _ = writeln!(std::io::stderr().lock(), "ERROR  {error}");
-    CliExitCode::USAGE.as_i32()
+    pub(super) fn offline(&self, plan: &Plan) -> Result<Option<String>, Error> {
+        if !self.columns && !self.explain {
+            return Ok(None);
+        }
+        let pinned = self
+            .options
+            .target
+            .offline_brokers(self.on.as_ref(), self.explain)
+            .map_err(Error::Target)?;
+        if self.columns {
+            return Ok(Some(self.kind.table()));
+        }
+        if let (Some(expected), Some(count)) = (pinned, self.broker_count)
+            && expected != count
+        {
+            return Err(Error::Usage(
+                "--broker-count must match the registered context's pinned Broker count.",
+            ));
+        }
+        let sizes = Sizes {
+            brokers: pinned.or(self.broker_count),
+            objects: self.object_count,
+            clients: self.client_count,
+        };
+        Ok(Some(plan.explain(sizes)?))
+    }
+
+    pub(super) fn group(&self) -> Result<Option<&str>, Error> {
+        let scoped = matches!(self.kind, Kind::Clients | Kind::Queues);
+        match self.on.as_ref().map(Address::object) {
+            Some(Object::Group(name)) if scoped && !self.on.as_ref().is_some_and(Address::has_facet) => Ok(Some(name)),
+            Some(Object::Environment) | None if !scoped => Ok(None),
+            _ if scoped => Err(Error::Usage("Use --on group/<name> to list queues or clients.")),
+            _ => Err(Error::Usage(
+                "Use a context or an environment prefix to select the cluster.",
+            )),
+        }
+    }
 }

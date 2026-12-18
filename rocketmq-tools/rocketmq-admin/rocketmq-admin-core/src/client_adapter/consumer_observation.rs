@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use cheetah_string::CheetahString;
+use futures::{stream, StreamExt};
 use rocketmq_client_rust::ConsumerConnectionRead;
 use rocketmq_client_rust::ConsumerGroupConfigRead;
 use rocketmq_client_rust::ConsumerProgressRead;
@@ -33,6 +34,7 @@ use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 
 use crate::core::broker::is_valid_remoting_endpoint;
 use crate::core::consumer_observation::*;
@@ -267,14 +269,56 @@ async fn query_consumer_progress_from<S: ConsumerObservationSource>(
         }
     }
 
+    collect_progress(source, &request, configured, failures, 1).await
+}
+
+pub(crate) async fn query_pinned_consumer_progress(
+    admin: &DefaultMQAdminExt,
+    request: &QueryConsumerProgressRequest,
+    masters: &BTreeMap<String, String>,
+) -> AdminResult<AdminQueryResult<QueryConsumerProgressResult>> {
+    query_pinned_progress_from(admin, request, masters).await
+}
+
+async fn query_pinned_progress_from(
+    source: &impl ConsumerObservationSource,
+    request: &QueryConsumerProgressRequest,
+    masters: &BTreeMap<String, String>,
+) -> AdminResult<AdminQueryResult<QueryConsumerProgressResult>> {
+    let request = QueryConsumerProgressRequest::try_new(&request.cluster, &request.consumer_group, request.max_rows)?;
+    validate_subscription_group_name(&request.consumer_group)
+        .map_err(|error| AdminError::invalid_argument_source("consumer_group", error))?;
+    crate::core::broker::validate_pinned_masters(masters)?;
+    let targets = masters
+        .iter()
+        .map(|(name, addr)| (name.clone(), addr.as_str().into()))
+        .collect();
+    collect_progress(source, &request, targets, Vec::new(), 8).await
+}
+
+async fn collect_progress(
+    source: &impl ConsumerObservationSource,
+    request: &QueryConsumerProgressRequest,
+    targets: Vec<BrokerTarget>,
+    mut failures: Vec<AdminSourceFailure>,
+    concurrency: usize,
+) -> AdminResult<AdminQueryResult<QueryConsumerProgressResult>> {
     let mut collector = BoundedProgressCollector::new(request.max_rows);
     let mut successful_statistics = 0usize;
     let mut observed_nonempty = false;
     let mut consume_tps = 0.0f64;
     let mut invalid_tps = false;
     let mut tps_saturated = false;
-    for (broker_name, broker_addr) in configured {
-        match source.progress(broker_addr, &request.consumer_group).await {
+    // Preserve source order for deterministic row limits, even when several
+    // pinned reads can be in flight at once.
+    let group = &request.consumer_group;
+    let jobs = targets
+        .into_iter()
+        .map(|(name, addr)| async move { (name, source.progress(addr, group).await) })
+        .collect::<Vec<_>>();
+    let mut replies = stream::iter(jobs).buffered(concurrency);
+    while let Some((broker_name, reply)) = replies.next().await {
+        match reply {
             Ok(ConsumerProgressRead::Absent) => failures.push(AdminSourceFailure::new(
                 AdminQuerySource::ConsumerStatistics,
                 AdminQueryFailureCode::NotFound,
@@ -328,7 +372,7 @@ async fn query_consumer_progress_from<S: ConsumerObservationSource>(
     let result_total_inflight = collector.total_inflight.min(u128::from(u64::MAX)) as u64;
     let queues = collector.into_rows();
     let result = QueryConsumerProgressResult {
-        consumer_group: request.consumer_group,
+        consumer_group: request.consumer_group.clone(),
         state: if observed_nonempty {
             ConsumerProgressState::Observed
         } else {

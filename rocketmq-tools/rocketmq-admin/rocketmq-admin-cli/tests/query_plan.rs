@@ -43,7 +43,7 @@ fn offline(args: &[&str], status: i32) -> String {
 }
 
 #[test]
-fn offline_tables_cover_the_first_four_kinds() {
+fn offline_tables_cover_every_list_kind() {
     for (kind, names) in [
         (
             "groups",
@@ -52,6 +52,7 @@ fn offline_tables_cover_the_first_four_kinds() {
         ("topics", &["queues", "perm", "type", "groups", "idle_days", "rate"]),
         ("queues", &["lag", "offset", "idle", "growth", "owner"]),
         ("brokers", &["disk", "version", "role", "in_sync"]),
+        ("clients", &["client_id", "group", "online"]),
     ] {
         let table = offline(&["ls", kind, "--columns"], 0);
         for column in names {
@@ -60,6 +61,22 @@ fn offline_tables_cover_the_first_four_kinds() {
                 "{table}"
             );
         }
+    }
+}
+
+#[test]
+fn invalid_live_queries_are_rejected_before_discovery() {
+    for args in [
+        &["ls", "queues"][..],
+        &["ls", "clients", "--on", "topic/private-literal"],
+        &["ls", "groups", "--where", "lag = 'private-literal' AND )"],
+        &["get", "topic/private-literal", "--on", "group/orders"],
+        &["get", "client/private-literal", "--on", "topic/Orders"],
+        &["get", "a:client/private-literal", "--on", "b:group/orders"],
+        &["refs", "client/private-literal"],
+        &["refs", "group/private-literal/config"],
+    ] {
+        assert!(!offline(args, 64).contains("private-literal"));
     }
 }
 
@@ -115,13 +132,21 @@ fn budget_failures_and_typo_suggestions_are_local() {
     );
     assert!(typo.contains("idle_days"), "{typo}");
     assert!(!typo.contains("private-literal"));
-    let zero = offline(&["ls", "groups", "--explain", "--max-calls", "0"], 64);
+    let plain = offline(&["ls", "groups", "--explain", "--broker-count", "2"], 0);
+    assert!(
+        plain.contains("get_all_subscription_group") && plain.contains("2 calls"),
+        "{plain}"
+    );
+    let zero = offline(
+        &["ls", "groups", "--explain", "--broker-count", "1", "--max-calls", "0"],
+        64,
+    );
     assert!(
         zero.contains("needs 1 call,") && zero.contains("--max-calls to 1"),
         "{zero}"
     );
     for args in [
-        &["ls", "groups", "--where", "lag = 0"][..],
+        &["ls", "groups", "--object-count", "1", "--where", "lag = 0"][..],
         &["ls", "groups", "--columns", "--explain"],
         &["ls", "groups", "--columns", "--where", "lag = 0"],
         &["ls", "groups", "--columns", "--max-calls", "1"],

@@ -14,6 +14,8 @@
 
 //! Consumer capability contracts.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 use serde::Deserialize;
 use serde::Serialize;
@@ -47,6 +49,36 @@ pub struct ListConsumerGroupsResult {
 pub struct ConsumerGroupInventoryResult {
     pub groups: Vec<String>,
 }
+
+/// Topics and consumer groups derived from the same cluster-scoped NameServer reply.
+/// Group membership here means a registered retry topic, not a local Broker config.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClusterConsumerInventory {
+    pub groups: BTreeSet<String>,
+    /// All registered topics, including retry and dead-letter destinations.
+    pub topics: BTreeSet<String>,
+}
+
+/// Allowlisted settings from one Broker's subscription group table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupConfigSummary {
+    pub retry_max_times: i32,
+    pub retry_queue_nums: i32,
+    pub consume_timeout_minutes: i32,
+    pub consume_enabled: bool,
+    pub consume_from_min_enable: bool,
+    pub consume_broadcast_enable: bool,
+    pub consume_message_orderly: bool,
+    pub broker_id: u64,
+    pub which_broker_when_consume_slowly: u64,
+    pub notify_consumer_ids_changed_enable: bool,
+    pub group_sys_flag: i32,
+    /// A missing subscription set is distinct from a confirmed empty set.
+    pub topics: Option<BTreeSet<String>>,
+}
+
+/// Logical Broker name, then group name. Failed Brokers have no table.
+pub type GroupConfigTables = BTreeMap<String, BTreeMap<String, GroupConfigSummary>>;
 
 /// Validated logical groups selected for bounded exact enrichment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1154,6 +1186,17 @@ pub trait ConsumerAdmin: Send {
 
 /// Consumer queries available to read-only integrations.
 pub trait ConsumerQueryAdmin: Send {
+    /// Read the selected cluster's inventory in one request. A global list cannot
+    /// establish membership when several clusters share a NameServer.
+    fn cluster_consumer_inventory<'a>(&'a mut self, _cluster: &'a str) -> AdminFuture<'a, ClusterConsumerInventory> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "cluster_consumer_inventory",
+                "cluster-scoped inventory is unavailable on this adapter",
+            ))
+        })
+    }
+
     fn query_config_cas_state<'a>(
         &'a mut self,
         _request: &'a QuerySubscriptionGroupConfigCasRequest,

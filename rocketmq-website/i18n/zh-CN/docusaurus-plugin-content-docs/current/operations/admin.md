@@ -65,7 +65,7 @@ cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerPro
 在 Bash 和 PowerShell 中，名字含竖线时要用单引号包住整个地址，如
 `'topic/Orders|EU'`。`lite/` 写法避开了内部名称中的美元符号，防止 shell 展开变量。
 
-当前预览版支持在本地解析地址和生成查询计划。查询集群的实时数据时，请继续使用已有的管理命令。
+地址解析器能识别的对象和侧面多于下文实时查询支持的范围。
 
 ### 查询前核对目标环境
 
@@ -96,9 +96,62 @@ rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
 
 已有任务命令和 `mqadmin-rs` 保留原有的环境选择规则。
 
+### 查询实时数据并查看对象关联
+
+用 `ls` 列出选定集群中 Broker 主节点上的对象。第一条命令通过本地 NameServer
+发现集群。其余示例使用已登记的 `east-test` 环境，按环境配置固定主节点并使用
+配置中引用的凭据对请求签名。请将环境名、对象名和 ID 换成实际值。
+
+```bash
+rocketmq-rs ls brokers -n 127.0.0.1:9876
+rocketmq-rs ls topics --context east-test --where "queues > 0"
+rocketmq-rs ls groups --context east-test --where "lag > 10000" --max-calls 200 --output json
+rocketmq-rs ls queues --on group/order-service --context east-test --where "growth > 0"
+rocketmq-rs ls clients --on group/order-service --context east-test
+```
+
+Topic 的 `queues` 列表示写队列数。列出队列或在线客户端时，用 `--on group/NAME` 指定一个消费组。
+
+在同一环境下，把结果中的地址传给 `get` 即可查看详情。查询单个队列或客户端时无需指定消费组。
+如果已知客户端所属的消费组，可加上 `--on group/NAME`，避免逐组查找。
+用队列位点或选定主节点上的消息物理 ID 可查看消息元数据，输出不含消息正文。
+
+```bash
+rocketmq-rs get east-test:broker/broker-b
+rocketmq-rs get east-test:topic/OrderCreated
+rocketmq-rs get east-test:group/order-service
+rocketmq-rs get east-test:queue/OrderCreated@broker-b:4
+rocketmq-rs get 'east-test:client/host@worker#1'
+rocketmq-rs get 'client/host@worker#1' --on group/order-service --context east-test
+rocketmq-rs get 'east-test:msg/OrderCreated@broker-b:4#3201'
+rocketmq-rs get east-test:msg/7F00000100002A9F000000000000002A
+```
+
+对 Topic 执行 `refs` 可查看消费组、在线客户端数和已提交位置对应的消息时间。
+Broker 返回各队列已提交位点前一条消息的存储时间，`last_commit` 取其中的最新值，
+以 Unix 毫秒表示。该值无法说明消费者实际发送提交请求的时刻。
+对消费组执行 `refs` 可查看客户端、订阅的 Topic、重试 Topic 和死信 Topic。
+后两项按命名规则生成地址，即使 Topic 尚未创建也会列出。
+结果中如有 `Next`，可直接执行建议的命令，继续查询同一环境。
+
+```bash
+rocketmq-rs refs east-test:topic/OrderCreated
+rocketmq-rs refs east-test:group/order-service
+```
+
+不带过滤条件的 `ls groups`、`get group/NAME` 和 `refs group/NAME` 各读取每台主节点的
+完整组清单一次，能查到尚未连接过客户端的新组，也能避免在 Java Broker 上意外建组。
+带过滤条件的消费组列表通过所选集群的重试 Topic 发现消费组。按组配置过滤时还会纳入
+主节点配置表中的组。按组列出队列或客户端时，如果未发现重试 Topic，
+会在同一预算内额外读取每台主节点的组清单一次。
+
+配置值一致时，结果合并为一行。有差异时，按 Broker 分行列出并标记为 `DIFFERENT`。
+未读到的值标记为 `UNKNOWN`。脚本可用 `--output json` 获取结果，即使有数据返回也应检查退出码。
+退出码 70 表示读取不完整，66 表示对象不存在，64 表示用法错误或调用次数超出预算。
+
 ### 一次查询需要多少次调用？
 
-用 `--columns` 查看 `groups`、`topics`、`queues` 或 `brokers` 的列名、类型、
+用 `--columns` 查看 `groups`、`topics`、`queues`、`clients` 或 `brokers` 的列名、类型、
 读取方法和调用次数。用 `--explain` 查看查询计划，可以通过 `--where` 指定 SQL92 条件。
 两种操作都在本地完成，不访问集群。列名拼错时，命令会在本地报错并提示相近的列名。
 
@@ -106,37 +159,44 @@ rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
 rocketmq-rs ls groups --columns
 rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object-count 500
 rocketmq-rs ls queues --on group/orders --explain --where "growth > 0"
+rocketmq-rs ls clients --columns
 ```
 
 第二条命令的查询计划需要 **11 次调用**。先用 1 次调用列出 500 个消费组，
 再向 10 台 Broker 各发 1 次 317 号请求，每台一次返回所有消费组的积压量。
 
-使用 `--explain` 时，可以提供以下数量来计算调用次数上限。未知数量在计划中保留为变量。
+以下可选参数仅适用于 `--explain`，用于计算调用次数上限。未知数量在计划中保留为变量。
 
-- `B`（`--broker-count`）表示已指定的 Broker 数量。显式选择上下文时，可从本地配置中读取这一数量。
+- `B`（`--broker-count`）表示已指定的 Broker 主节点数量。显式选择环境时，可从本地配置中读取这一数量。
 - `O`（`--object-count`）表示筛选前的候选对象数。
 - `C`（`--client-count`）表示所有候选对象涉及的客户端数，按消费组和客户端 ID 的组合去重。
 
-计算总调用次数时，除下表所列的调用外，还要加上获取集群内对象清单的 1 次调用。
+计算带过滤条件的列表调用次数时，除下表所列的调用外，还要加上获取清单的 1 次调用。
+例如，列出客户端时，先获取 1 次消费组清单，再向每个主节点各查询 1 次连接。
 同一次读取能提供多列数据时，只计 1 次调用。一个消费组或 Topic 可以分布在多台 Broker 上，
-所以按对象查询时，要为每个对象在每台 Broker 上各预留 1 次调用（`B × O`）。队列计划按单个消费组计算。
+所以按对象查询时，要为每个对象在每台 Broker 上各预留 1 次调用（`B × O`）。
+队列和客户端列表都按单个消费组计算。
 
 | 对象 | 列 | 调用次数 |
 | --- | --- | --- |
 | 消费组 | `lag` | `B` |
 | 消费组 | `topics`（数量）、`consume_enabled` | 两列共 `B` 次 |
 | 消费组 | `clients`、`owner` | 读取连接需要 `B × O` 次，查询归属再加 `C` 次 |
-| Topic | `queues`、`perm`、`type` | 三列共 `B` 次 |
+| Topic | `queues`（写队列数）、`perm`、`type` | 三列共 `B` 次 |
 | Topic | `groups` | `B × O` |
 | Topic | `idle_days`、`rate` | 首次采样需要 `B × O` 次，计算速率共需 `2 × B × O` 次 |
 | 队列 | `lag`、`offset`、`idle`、`growth` | 队列查询都需要 `B` 次进度读取。计算增长量需再采样一次，合计最多 `2B` 次 |
 | 队列 | `owner` | 读取指定消费组的连接和客户端运行信息，共 `B + C` 次 |
+| 客户端 | `client_id`、`group`、`online` | 三列共 `B` 次 |
 | Broker | `disk`、`version`、`role` | 三列共 `B` 次 |
 | Broker | `in_sync` | 筛选后每台 Broker 再查 1 次，最多增加 `B` 次 |
 
-默认预算为 **200 次调用**。如果调用次数上限超过预算，命令会在发出请求前停止，
-并提示需要的调用次数。可以用 `--max-calls N` 提高预算。计划优先使用代价较低的列筛选，
-所以实际调用次数可能更少。例如，对条件 `lag > 10000 AND clients = 0`，
+默认预算为 **200 次调用**，可用 `--max-calls N` 调整。实时查询临时环境时，
+通过 NameServer 发现集群会占用 1 次调用。`ls brokers` 直接用这次调用获取清单，
+其他查询则在原有计划上增加这 1 次调用。命令在读取前检查已知的调用次数，
+取得对象数和客户端数后会再次检查。如果下一步读取将超出预算，命令会停止。
+计划优先使用代价较低的列筛选，所以实际调用次数可能更少。
+例如，对条件 `lag > 10000 AND clients = 0`，
 积压只有 5 条的消费组可以直接排除，无需再查客户端。
 
 ### 筛选结果为“未知”是什么意思？

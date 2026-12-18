@@ -26,6 +26,8 @@ mod inspect;
 mod lag;
 #[path = "context/loopback.rs"]
 mod loopback;
+#[path = "context/object_queries.rs"]
+mod object_queries;
 #[path = "context/plan.rs"]
 mod plan;
 #[path = "context/query_cost.rs"]

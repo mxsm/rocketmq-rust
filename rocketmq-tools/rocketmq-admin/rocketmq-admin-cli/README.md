@@ -146,8 +146,8 @@ and `/trace` to a message. In Bash and PowerShell, quote the entire address
 when a name contains a pipe, as in `'topic/Orders|EU'`. The `lite/` form
 keeps the internal dollar signs out of the shell.
 
-This preview parses addresses locally. Object queries are still planned.
-Continue to use the existing command options for live queries.
+The address parser recognizes more objects and facets than the live queries
+below support.
 
 ### Check the target before a query
 
@@ -180,6 +180,83 @@ or `null` for an ad-hoc target. `scope.cluster` names the chosen cluster and
 `scope.registered` identifies a registered context.
 
 Existing task commands and `mqadmin-rs` keep their own selection rules.
+
+### Read live objects and follow their references
+
+Use `ls` to find objects on the selected cluster's master Brokers. The first
+example discovers the cluster through a local NameServer. The others use the
+registered `east-test` context, which pins the masters and signs requests with
+the configured credentials. Substitute your own context, names and IDs.
+
+```bash
+rocketmq-rs ls brokers -n 127.0.0.1:9876
+rocketmq-rs ls topics --context east-test --where "queues > 0"
+rocketmq-rs ls groups --context east-test --where "lag > 10000" --max-calls 200 --output json
+rocketmq-rs ls queues --on group/order-service --context east-test --where "growth > 0"
+rocketmq-rs ls clients --on group/order-service --context east-test
+```
+
+The Topic column `queues` counts write queues. To list queues or connected
+clients, select one consumer group with `--on group/NAME`.
+
+Pass an address from the result to `get` on the same target. A queue or
+client address works on its own. For clients, add `--on group/NAME` to avoid
+searching every group. To read message metadata without displaying the body,
+use a queue offset or a physical message ID from a selected master.
+
+```bash
+rocketmq-rs get east-test:broker/broker-b
+rocketmq-rs get east-test:topic/OrderCreated
+rocketmq-rs get east-test:group/order-service
+rocketmq-rs get east-test:queue/OrderCreated@broker-b:4
+rocketmq-rs get 'east-test:client/host@worker#1'
+rocketmq-rs get 'client/host@worker#1' --on group/order-service --context east-test
+rocketmq-rs get 'east-test:msg/OrderCreated@broker-b:4#3201'
+rocketmq-rs get east-test:msg/7F00000100002A9F000000000000002A
+```
+
+Use `refs` on a Topic to see each consumer group's online client count and
+the timestamp of the last committed message. The Broker reports the store
+time of the message just before each committed offset. `last_commit` takes
+the latest of these times in Unix milliseconds. It cannot tell you when the
+consumer sent the commit. Follow a group to its clients, subscriptions, retry and
+dead-letter Topics. The last two addresses are conventional destinations
+and can appear before the Topics exist. When a result shows `Next`, you
+can run the suggested command on the same target.
+
+```bash
+rocketmq-rs refs east-test:topic/OrderCreated
+rocketmq-rs refs east-test:group/order-service
+```
+
+Plain `ls groups`, `get group/NAME` and `refs group/NAME` read the complete
+group table once per master. This includes groups that have never connected
+and avoids a lookup that can create a missing group. Filtered listings start
+from retry Topics in the selected cluster. Filters on group configuration
+also include groups found in the master tables.
+For a scoped queue or client list, an inventory miss costs one extra
+table read per master, within the same call budget.
+
+Matching configuration values share a row. Differences appear per Broker
+with `DIFFERENT`. An unread value appears as `UNKNOWN`. Use `--output json`
+for scripts and check the exit code even if the command printed rows.
+Code 70 indicates an incomplete read, 66 a missing object and 64 invalid
+usage or a call budget violation.
+
+Use `--columns` to check the available filters and `--explain` to estimate
+calls offline. Only `--explain` accepts the optional counts `--broker-count`,
+`--object-count` and `--client-count`. The default limit is 200 calls per
+query. Ad-hoc discovery through `-n` uses one call against this limit.
+For `ls brokers` it also supplies the inventory. Other queries count it
+separately.
+
+```bash
+rocketmq-rs ls clients --columns
+rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object-count 500
+```
+
+For one group, the client columns `client_id`, `group` and `online` share one
+connection read per master, plus one group inventory call.
 
 ## Use Java command names with mqadmin-rs
 
