@@ -122,6 +122,33 @@ The installer preserves existing files and skips `rocketmq-rs` with a hint if it
 is already on PATH. Cargo installs both binaries by default. If you already use
 another `rocketmq-rs`, run `cargo install rocketmq-admin-cli --bin rocketmq-admin-cli`.
 
+### Read an object address
+
+`rocketmq-rs --help` shows addresses in the form `[env:]kind/name[/facet]`.
+For example, `prod:group/order-service/config` selects the configuration of
+the `order-service` consumer group in `prod`. Omit `/config` to name the group
+itself. Use `prod:` alone for the whole environment.
+
+| Address | Target |
+| --- | --- |
+| `topic/OrderCreated` | Topic |
+| `group/order-service/retry`, `group/order-service/dlq` | Retry or dead-letter topic for a group |
+| `queue/OrderCreated@broker-b:4` | Queue 4 on broker-b |
+| `msg/OrderCreated@broker-b:4#3201`, `msg/7F00ABCD/trace` | Message at offset 3201 or trace by ID |
+| `broker/broker-b`, `broker/broker-b:1`, `broker/broker-b/replicas` | Master, replica 1 or replica set |
+| `client/host@worker#1`, `proxy/proxy.example:8081` | Client ID or Proxy endpoint |
+| `lite/Orders/eu` | Child topic eu under Orders |
+| `controller/ctrl`, `ns/[::1]:9876`, `cluster/east` | Controller, NameServer or cluster |
+| `user/alice`, `acl/User:alice`, `op/7e91` | User, ACL subject or change ID |
+
+Use a slash before a facet. For instance, `/replicas` applies to a Broker
+and `/trace` to a message. In Bash and PowerShell, quote the entire address
+when a name contains a pipe, as in `'topic/Orders|EU'`. The `lite/` form
+keeps the internal dollar signs out of the shell.
+
+This preview parses addresses locally. Object queries are still planned.
+Continue to use the existing command options for live queries.
+
 ## Use Java command names with mqadmin-rs
 
 When the release workflow includes crate publication, its GitHub Actions

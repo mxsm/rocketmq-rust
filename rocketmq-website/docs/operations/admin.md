@@ -44,6 +44,33 @@ Tasks such as `diagnose lag` and `watch lag` keep their output and exit codes. U
 
 Extract the Linux archive into an empty directory. Run `./install.sh "$HOME/.local/bin"` there to install the commands. The installer leaves an existing `rocketmq-rs` on PATH untouched and prints a hint.
 
+### Read an object address
+
+`rocketmq-rs --help` shows addresses in the form `[env:]kind/name[/facet]`.
+For example, `prod:group/order-service/config` selects the configuration of
+the `order-service` consumer group in `prod`. Omit `/config` to name the group
+itself. Use `prod:` alone for the whole environment.
+
+| Address | Target |
+| --- | --- |
+| `topic/OrderCreated` | Topic |
+| `group/order-service/retry`, `group/order-service/dlq` | Retry or dead-letter topic for a group |
+| `queue/OrderCreated@broker-b:4` | Queue 4 on broker-b |
+| `msg/OrderCreated@broker-b:4#3201`, `msg/7F00ABCD/trace` | Message at offset 3201 or trace by ID |
+| `broker/broker-b`, `broker/broker-b:1`, `broker/broker-b/replicas` | Master, replica 1 or replica set |
+| `client/host@worker#1`, `proxy/proxy.example:8081` | Client ID or Proxy endpoint |
+| `lite/Orders/eu` | Child topic eu under Orders |
+| `controller/ctrl`, `ns/[::1]:9876`, `cluster/east` | Controller, NameServer or cluster |
+| `user/alice`, `acl/User:alice`, `op/7e91` | User, ACL subject or change ID |
+
+Use a slash before a facet. For instance, `/replicas` applies to a Broker
+and `/trace` to a message. In Bash and PowerShell, quote the entire address
+when a name contains a pipe, as in `'topic/Orders|EU'`. The `lite/` form
+keeps the internal dollar signs out of the shell.
+
+This preview parses addresses locally. Object queries are still planned.
+Continue to use the existing command options for live queries.
+
 ## Check a Java command before reusing a script
 
 The Admin CLI archive includes `bin/mqadmin-rs`, a hard link to the Rust CLI. Run `mqadmin-rs help topicRoute` to see the options for `rocketmq-admin-cli topic topicRoute`. Flat command names ignore case. Check flags and parsed output before switching scripts. For example, `updateSubGroup` prints a Rust structure. The archive leaves Java's `mqadmin` name free.

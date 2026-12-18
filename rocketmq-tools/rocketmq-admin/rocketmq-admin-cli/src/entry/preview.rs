@@ -22,6 +22,7 @@ use clap::CommandFactory;
 use rocketmq_error::CliExitCode;
 
 use crate::commands::domain_commands;
+use crate::next::Address;
 use crate::rocketmq_cli::{RocketMQCli, flat};
 
 const HELP: &str = "\
@@ -39,9 +40,22 @@ Run 'rocketmq-rs mqadmin-rs help <command>' for command options.
 Use --version or --verbose --version for release information.
 New forms in migration hints describe the planned syntax.";
 
+const ADDRESS_EXAMPLES: &str = "
+  prod:                             Entire named environment
+  prod:group/order-service/config   Consumer group configuration
+  topic/OrderCreated                Topic (quote names containing '|')
+  queue/OrderCreated@broker-b:4     Queue 4 on broker-b
+  msg/OrderCreated@broker-b:4#3201  Message at queue offset 3201
+  msg/7F00ABCD/trace                Trace by message ID
+  broker/broker-b:1                 Broker replica 1
+  lite/Orders/eu                    Lite topic under Orders
+
+Use /facet as in group/order-service/retry or broker/broker-b/replicas.
+Object queries are planned for a later preview.";
+
 pub(super) fn run(args: &[OsString]) -> i32 {
     if args.is_empty() || matches!(args[0].to_str(), Some("-h" | "--help" | "help")) {
-        println!("{HELP}");
+        println!("{HELP}\n\nObject addresses  {}{ADDRESS_EXAMPLES}", Address::SYNTAX);
         return 0;
     }
     let message = guidance(args).unwrap_or_else(|| "ERROR  unknown verb. Run 'rocketmq-rs --help'.".to_owned());

@@ -18,6 +18,7 @@ pub mod commands;
 pub mod entry;
 pub(crate) mod errors;
 pub mod formatters;
+mod next;
 use rocketmq_admin_core::private_file;
 pub mod rocketmq_cli;
 pub mod ui;
