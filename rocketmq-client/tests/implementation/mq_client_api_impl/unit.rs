@@ -636,11 +636,14 @@ fn build_queue_offset_sorted_map_preserves_lmq_java_long_offsets() {
     message.meta.reconsume_times = 0;
     message
         .properties
-        .set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, "Other,%LMQ%TopicA")
+        .set(
+            MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
+            "Other,,%LMQ%TopicA,%LMQ%TopicA",
+        )
         .unwrap();
     message
         .properties
-        .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, "11,-9")
+        .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, "11,22,-9,33")
         .unwrap();
 
     let sort_map =
