@@ -21,7 +21,7 @@ use clap::CommandFactory;
 use super::RocketMQCli;
 use crate::commands::domain_commands;
 
-fn command_index(args: &[OsString]) -> Option<usize> {
+pub(super) fn command_index(args: &[OsString]) -> Option<usize> {
     // Also recognize a Windows invocation in arguments supplied on Unix.
     let executable = args
         .first()?
@@ -34,7 +34,17 @@ fn command_index(args: &[OsString]) -> Option<usize> {
     {
         return None;
     }
-    let mut arguments = args.iter().enumerate().skip(1);
+    let index = operand_index(args, 1)?;
+    if args[index] == "help" {
+        args.get(index + 1).map(|_| index + 1)
+    } else {
+        Some(index)
+    }
+}
+
+/// Find a path component after skipping global options, including an address value.
+pub(super) fn operand_index(args: &[OsString], start: usize) -> Option<usize> {
+    let mut arguments = args.iter().enumerate().skip(start);
     while let Some((index, arg)) = arguments.next() {
         match arg.to_str()? {
             "--verbose" => continue,
@@ -43,7 +53,6 @@ fn command_index(args: &[OsString]) -> Option<usize> {
             }
             value if value.starts_with("--namesrvAddr=") || value.starts_with("-n") => continue,
             value if value.starts_with('-') => return None,
-            "help" => return arguments.next().map(|(i, _)| i),
             _ => return Some(index),
         }
     }

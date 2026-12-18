@@ -121,6 +121,41 @@ if ($env:CARGO_HOME) { $bin = Join-Path $env:CARGO_HOME "bin" }
 New-Item -ItemType HardLink -Path "$bin\mqadmin-rs.exe" -Target "$bin\rocketmq-admin-cli.exe"
 ```
 
+## 选择 Java 风格命令的操作范围
+
+| 命令 | 选项和实际效果 |
+| --- | --- |
+| `listAcl` | 用 `-r Topic:Orders` 按资源过滤。可加 `-s User:alice` 同时限定主体。 |
+| `updateBrokerConfig` | `-c` 默认只选集群的主节点。加 `-a true` 或单独加 `-a` 才包含副本。`-a false` 仍只选主节点。`-b` 始终只选指定地址。 |
+| `resetOffsetByTime` | 用 `-c CLUSTER` 限定集群，或用 `-b ADDRESS -q QUEUE` 选择单个队列。单队列模式可用 `-o OFFSET` 指定位点，省略时按 `-s TIME` 查找。 |
+| `queryMsgById` | 多个物理消息 ID 可用逗号分隔或重复传入 `-i`。`-c` 校验集群或 LMQ 父 Topic 的路由。`-f` / `--bodyFormat` 指定字符集。`-p false` 隐藏正文。 |
+
+以下命令只读取信息，可用于核对参数和目标 Broker。
+
+```bash
+mqadmin-rs listAcl -c DefaultCluster -s User:alice -r Topic:Orders
+mqadmin-rs updateBrokerConfig -c DefaultCluster -a true -k flushDiskType -v ASYNC_FLUSH --dry-run
+rocketmq-admin-cli explain message queryMsgById --flags=-g,-d
+```
+
+**升级旧脚本时**，若想像以前一样同时更新集群的主节点和副本，请加 `-a true`。
+Java 5.5.0 仅检查是否传入 `-a`。如果两种工具都只需更新主节点，请完全省略该选项。
+
+`queryMsgById` 选择集群或投递消息时需指定 `-t TOPIC`。
+原生入口的普通查询仍接受 `-c ASCII` 等原有字符集写法。集群与字符集同名时，
+请用 `--cluster` 指定集群，`-f` 或 `--charset` 指定编码。Java 风格入口的 `-c` 始终用于选择路由。
+
+查询逻辑消息队列（LMQ）时，请同时指定完整队列名和父 Topic，例如
+`mqadmin-rs queryMsgById -t '%LMQ%$Orders$vip' -c Orders -i "$ID" -p false`。
+单引号可以防止 Shell 展开队列名中的美元符号。CLI 会核对物理位点、父 Topic 和分发列表中的队列名。
+重发分发到逻辑队列的消息时，必须选定一个 LMQ。生产者会写入父 Topic，只向所选逻辑队列分发。
+
+**投递可能触发业务处理或产生重复消息。** `-g GROUP -d CLIENT` 将消息直接交给一个在线的推送客户端。
+`-s true` 把原始字节重发到原 Topic，生成新 ID。`-u UNIT` 指定生产者单元。
+重发保留业务属性、键和标签，移除原投递记录、事务及定时元数据。`-s false` 不执行操作。
+标准输入和标准错误均为终端时，两种写入都会先询问，回车取消。
+`-y` 或重定向任一流会跳过确认。多条消息中途失败时，重试前先核对之前的消息。
+
 ## 搜索命令并检查副作用
 
 ```bash
@@ -594,7 +629,7 @@ CLI 还会尝试删除该组的重试和死信 Topic。用 `-b` 指定单台 Bro
 | 命令 | 预览参数 | 预览允许的读取 | 跳过的操作 |
 | --- | --- | --- | --- |
 | `topic updateTopicList` | `--dry-run` | 只检查本地 JSON 或 YAML 文件和目标参数，不查询集群。 | 不更新 Topic。 |
-| `broker updateBrokerConfig` | `--dryRun`、`--dry-run` | 指定 `-c` 时先读集群成员，再读每个目标 Broker 的当前配置，包括副本。指定 `-b` 时仅读取该 Broker 的配置。 | 即使指定 `--yes` 也不更新或回滚。CLI 隐藏新旧配置值。 |
+| `broker updateBrokerConfig` | `--dryRun`、`--dry-run` | 指定 `-c` 时先读集群成员，再读每个主节点的当前配置。加 `-a true` 时也读取副本。指定 `-b` 时仅读取该 Broker 的配置。 | 即使指定 `--yes` 也不更新或回滚。CLI 隐藏新旧配置值。 |
 | `broker cleanExpiredCQ` | `--dryRun`、`--dry-run` | 指定 `-c` 或全局范围时读集群成员，指定 `-t` 时读 Topic 路由。单独指定 `-b` 时仅列出给定地址。 | 不执行清理。Topic 仅筛选 Broker，正式清理作用于**每台选中的 Broker 整体**。 |
 | `export exportPopRecord` | `-d`、`--dryRun` | 指定 `-c` 时读集群成员，指定 `-b` 时读取 Broker 配置以解析名称。 | 不导出 POP 记录。 |
 
@@ -619,7 +654,12 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
   每个指定的源端主体必须精确匹配唯一记录。目标端列表查询成功后，精确匹配唯一记录时更新，没有精确匹配时创建。
 - 查询被拒或全部写入均被拒时，CLI 以 `77` 退出。写入部分成功时保留逐项结果并以 `70` 退出。
   已成功的写入不会回滚。请先核对目标端，再单独重试失败项。
-- 执行 `resetOffsetByTime` 时，NameServer 明确返回 Topic 不存在则退出 `66`。首次重置和回退前都要核对
+- 重置单个物理队列时，同时指定 `-b ADDRESS` 和 `-q QUEUE`。用 `-o OFFSET` 直接设置位点，允许为零。
+  同时指定 `-s` 时以 `-o` 为准，省略 `-o` 时按时间查找。CLI 写入前读取配置和队列范围，
+  请指定启用了 `useServerSideResetOffset=true` 的主节点。配置缺失、读取被拒绝或位点越界时停止。
+  单队列模式不会回退到整个 Topic。通知客户端失败时位点可能已提交，重试前请核对实际位置。
+- 按 Topic 执行 `resetOffsetByTime` 时，`-c` 在首次重置和回退时都限定目标集群。
+  单队列模式不能搭配 `-c` 或 `-f`。NameServer 明确返回 Topic 不存在则退出 `66`。首次重置和回退前都要核对
   全部目标。Broker 名称不得为空白，且必须与队列配置一一匹配。每个 Broker 的主节点（ID 为 0）地址
   必须唯一，不能同时用作副本地址。路由为空或不一致时退出 `70`。以上失败均不打印成功摘要。
   Broker 成功处理请求后，返回的队列表可以为空。原有 SDK 方法 `MQAdminMutationExt::reset_consumer_offset`
@@ -627,8 +667,8 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
 - 仅当 Broker 明确返回 `ConsumerNotOnline`（206）时才回退到旧重置接口。回退前重新查询路由，
   只使用新路由中 ID 为 0 的主节点。Topic 不存在仍退出 `66`。任一 Broker 读队列数为零时，
   在回退路径向 Broker 发送任何请求前退出 `70`。
-  单独调用 `resetOffsetByTimeOld` 的行为不变。两条重置路径都使用 `force=false`，
-  即使指定 `now`，也可能保留原有位点。206 只反映一台 Broker 的情况，其他 Broker 可能已执行重置。
+  单独调用 `resetOffsetByTimeOld` 的行为不变。按 Topic 重置的两条路径默认都发送 `force=false`，Java 5.5 默认发送 true。
+  用 `-f true` 请求允许位点前移。服务端重置可能忽略此标志，请核对实际位点。206 只反映一台 Broker 的情况，其他 Broker 可能已执行重置。
   超时或权限拒绝时命令停止，权限拒绝的退出码为 `77`。重试前请先核对各队列位点。
 
 ## 集群示例

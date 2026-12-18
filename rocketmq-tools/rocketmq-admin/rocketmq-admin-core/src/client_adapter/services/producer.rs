@@ -21,6 +21,7 @@ use cheetah_string::CheetahString;
 use rocketmq_client_rust::ClientConfig;
 use rocketmq_client_rust::ConsumerAdmin as _;
 use rocketmq_client_rust::DefaultMQProducer;
+use rocketmq_client_rust::SendResult;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_protocol::protocol::body::producer_table_info::ProducerTableInfo;
@@ -32,6 +33,8 @@ use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::errors;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
+
+mod resend;
 
 const SEND_MESSAGE_STATUS_PRODUCER_GROUP: &str = "PID_SMSC";
 
@@ -409,6 +412,10 @@ impl ProducerService {
         }
         .map_err(|error| errors::broker_operation_failed_by("send_message", error))?;
 
+        Ok(Self::send_message_result(send_result))
+    }
+
+    fn send_message_result(send_result: Option<SendResult>) -> SendMessageResult {
         let row = if let Some(result) = send_result {
             SendMessageResultRow {
                 broker_name: result
@@ -437,7 +444,7 @@ impl ProducerService {
             }
         };
 
-        Ok(SendMessageResult { row })
+        SendMessageResult { row }
     }
 
     pub async fn send_message_status_by_request_with_credentials(

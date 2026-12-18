@@ -58,19 +58,30 @@ pub enum OffsetCommands {
         about = "Reset consumer group offsets to a specific timestamp.",
         long_about = r#"Reset consumer group offsets to a specific timestamp.
 
-A missing topic exits 66. Both paths check all broker names and queue owners.
+Use -b ADDR and -q ID together to reset just one queue. Supply -o OFFSET
+to skip the time lookup, or -s TIMESTAMP to search on that Broker first.
+The CLI requires useServerSideResetOffset=true, rejects a reported SLAVE,
+and checks the physical queue before any search. It verifies the position
+against that Broker's topic statistics before writing. After the commit,
+the Broker must acknowledge the exact queue and offset. A failed reset
+may already have committed the offset. Verify before retrying. There is
+no topic-wide fallback. The -c and -f options apply only to topic-wide resets.
+
+For a topic-wide reset, -c CLUSTER limits both attempts to that cluster.
+A missing topic or cluster exits 66. Both paths check all broker names and queue owners.
 Each broker needs a unique ID-zero master address that no replica claims.
 An empty or inconsistent route exits 70 before dispatch. A successful
 broker may report zero queues.
 
 Only a broker response of ConsumerNotOnline (206) triggers a legacy reset.
 The fallback refreshes the route and also requires a positive read queue
-count for each broker.
+count for each selected broker.
 
 The 206 response describes one broker. Other brokers may already have applied
-the reset. A legacy reset requires a consumer restart. Both paths use force=false
-and may retain existing offsets, even with "now". After a timeout or denial,
-verify queue offsets before retrying.
+the reset. A legacy reset requires a consumer restart. Both paths default to
+force=false and may retain existing offsets, even with "now". Use -f true to
+request a forced reset. Server-side mode may ignore the force flag. Verify
+queue offsets before retrying after a timeout or denial.
 
 TIMESTAMP FORMATS:
   now                           - current system time
@@ -78,6 +89,9 @@ TIMESTAMP FORMATS:
   yyyy-MM-dd#HH:mm:ss:SSS       - formatted datetime        (e.g. 2024-02-19#10:00:00:000)
 
 EXAMPLES:
+  # Reset one queue to an explicit position
+  resetOffsetByTime -g orderGroup -t orderTopic -b broker.example:10911 -q 3 -o 42
+
   # Replay from a specific date
   resetOffsetByTime -g orderGroup -t orderTopic -s "2024-02-19#10:00:00:000"
 

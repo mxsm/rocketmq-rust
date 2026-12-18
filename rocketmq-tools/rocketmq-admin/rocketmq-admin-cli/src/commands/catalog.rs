@@ -211,6 +211,7 @@ fn effect(path: &str) -> Option<Effect> {
         | "consumer.consumerStatus" => ("LOCAL FILE", "Remote read, may write local files"),
         "export.rocksDBConfigToJson" => ("EXPORT", "Local file read/write or broker export"),
         "export.exportPopRecord" => ("EXPORT", "Broker export or remote preview"),
+        "message.queryMsgById" => ("READ / WRITE", "Read by ID, deliver to a client or resend to the topic"),
         "message.queryMsgByUniqueKey" => (
             "DIRECT DELIVERY",
             "May write a local body file or deliver directly to a consumer",
@@ -283,7 +284,6 @@ fn effect(path: &str) -> Option<Effect> {
         | "lite.getLiteGroupInfo"
         | "lite.getLiteTopicInfo"
         | "lite.getParentTopicInfo"
-        | "message.queryMsgById"
         | "message.queryMsgByKey"
         | "message.queryMsgByOffset"
         | "message.queryMsgTraceById"

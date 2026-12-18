@@ -18,6 +18,7 @@ use cheetah_string::CheetahString;
 use regex::Regex;
 use rocketmq_client_rust::{BrokerAdmin as _, ConsumerAdmin as _, OffsetAdmin as _, RouteAdmin as _, TopicAdmin as _};
 use rocketmq_protocol::protocol::admin::consume_stats_list::ConsumeStatsList;
+use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use std::collections::HashMap;
 
 use super::types::validate_update_value;
@@ -64,6 +65,7 @@ use super::types::ResetMasterFlushOffsetRequest;
 use super::types::SwitchTimerEngineRequest;
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::admin::ServiceAdminSession;
+use crate::client_adapter::services::cluster::endpoint_key;
 use crate::client_adapter::services::errors;
 use crate::client_adapter::services::preview::{self, BrokerReads, ConfigPlanMode};
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
@@ -71,6 +73,12 @@ use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
 
 pub struct BrokerService;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConfigTargets {
+    Masters,
+    All,
+}
 
 const COMMIT_LOG_READ_AHEAD_MODE_KEY: &str = "commitLogReadAheadMode";
 const DATA_READ_AHEAD_ENABLE_KEY: &str = "dataReadAheadEnable";
@@ -755,7 +763,14 @@ impl BrokerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
-        Self::config_plan_in_session(request, credentials, client_runtime, ConfigPlanMode::Standard).await
+        Self::config_plan_in_session(
+            request,
+            credentials,
+            client_runtime,
+            ConfigPlanMode::Standard,
+            ConfigTargets::All,
+        )
+        .await
     }
 
     /// Reads every selected Broker's configuration without applying changes.
@@ -770,7 +785,36 @@ impl BrokerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
-        Self::config_plan_in_session(request, credentials, client_runtime, ConfigPlanMode::Preview).await
+        Self::config_plan_in_session(
+            request,
+            credentials,
+            client_runtime,
+            ConfigPlanMode::Preview,
+            ConfigTargets::All,
+        )
+        .await
+    }
+
+    /// Builds a read-only plan for cluster masters. A direct broker address stays a single target.
+    /// Redact configuration values before displaying the plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any cluster member lacks a master, discovery is incomplete,
+    /// configuration snapshots cannot be read, or a requested change is invalid.
+    pub async fn preview_broker_config_update_on_masters_with_credentials(
+        request: BrokerConfigUpdateRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
+        Self::config_plan_in_session(
+            request,
+            credentials,
+            client_runtime,
+            ConfigPlanMode::Preview,
+            ConfigTargets::Masters,
+        )
+        .await
     }
 
     async fn config_plan_in_session(
@@ -778,11 +822,12 @@ impl BrokerService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
         mode: ConfigPlanMode,
+        targets: ConfigTargets,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
         let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
             .build_and_start()
             .await?;
-        let result = Self::build_broker_config_update_plan_with_admin(&*admin, &request, mode).await;
+        let result = Self::build_config_plan(&*admin, &request, mode, targets).await;
         admin.shutdown().await;
         result
     }
@@ -792,7 +837,16 @@ impl BrokerService {
         request: &BrokerConfigUpdateRequest,
         mode: ConfigPlanMode,
     ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
-        let targets = Self::resolve_update_targets(admin, request, mode).await?;
+        Self::build_config_plan(admin, request, mode, ConfigTargets::All).await
+    }
+
+    async fn build_config_plan(
+        admin: &impl BrokerReads,
+        request: &BrokerConfigUpdateRequest,
+        mode: ConfigPlanMode,
+        scope: ConfigTargets,
+    ) -> CanonicalResult<BrokerConfigUpdatePlanResult> {
+        let targets = Self::resolve_update_targets(admin, request, mode, scope).await?;
         let configs =
             futures::future::try_join_all(targets.iter().map(|target| fetch_broker_config_snapshot(admin, target)))
                 .await?;
@@ -940,6 +994,7 @@ impl BrokerService {
         admin: &impl BrokerReads,
         request: &BrokerConfigUpdateRequest,
         mode: ConfigPlanMode,
+        scope: ConfigTargets,
     ) -> CanonicalResult<Vec<CheetahString>> {
         match request.target() {
             BrokerTarget::BrokerAddr(addr) => Ok(vec![addr.clone()]),
@@ -948,15 +1003,19 @@ impl BrokerService {
                     .cluster_info()
                     .await
                     .map_err(|error| errors::broker_operation_failed_by("examine_broker_cluster_info", error))?;
+                let mut broker_addrs = match scope {
+                    ConfigTargets::Masters => preview::preview_cluster_masters(&cluster_info, cluster_name)?,
+                    ConfigTargets::All => {
+                        if mode == ConfigPlanMode::Preview {
+                            preview::validate_cluster(&cluster_info, Some(cluster_name))?;
+                        }
+                        BrokerAddressResolver::fetch_master_and_slave_addr_by_cluster_name(&cluster_info, cluster_name)?
+                    }
+                };
                 if mode == ConfigPlanMode::Preview {
-                    preview::validate_cluster(&cluster_info, Some(cluster_name))?;
+                    validate_config_ownership(&cluster_info, cluster_name, &broker_addrs)?;
                 }
-
-                let mut broker_addrs =
-                    BrokerAddressResolver::fetch_master_and_slave_addr_by_cluster_name(&cluster_info, cluster_name)?
-                        .into_iter()
-                        .filter(|addr| addr.as_str() != BrokerAddressResolver::NO_MASTER_PLACEHOLDER)
-                        .collect::<Vec<_>>();
+                broker_addrs.retain(|addr| addr.as_str() != BrokerAddressResolver::NO_MASTER_PLACEHOLDER);
                 broker_addrs.sort();
                 broker_addrs.dedup();
 
@@ -1356,6 +1415,43 @@ fn build_broker_consume_stats_result(source: ConsumeStatsList, diff_level: i64) 
         total_inflight_diff: source.total_inflight_diff,
         rows,
     }
+}
+
+// An address advertised under two roles or clusters cannot be safely targeted.
+// Compare normalized endpoints while retaining the advertised names for transport.
+fn validate_config_ownership(info: &ClusterInfo, cluster: &str, targets: &[CheetahString]) -> CanonicalResult<()> {
+    let clusters = info
+        .cluster_addr_table
+        .as_ref()
+        .ok_or_else(|| errors::cluster_metadata_unavailable("missing cluster membership"))?;
+    let members = clusters
+        .get(cluster)
+        .ok_or_else(|| errors::cluster_not_found(cluster))?;
+    if clusters
+        .iter()
+        .any(|(name, others)| name.as_str() != cluster && !members.is_disjoint(others))
+    {
+        return Err(errors::cluster_metadata_unavailable("ambiguous broker membership"));
+    }
+
+    let brokers = info
+        .broker_addr_table
+        .as_ref()
+        .ok_or_else(|| errors::broker_metadata_unavailable("missing broker addresses"))?;
+    let mut owners = HashMap::with_capacity(targets.len());
+    for addr in targets {
+        let key = endpoint_key(addr).ok_or_else(|| errors::broker_metadata_unavailable("invalid broker endpoint"))?;
+        owners.insert(key, 0usize);
+    }
+    for addr in brokers.values().flat_map(|broker| broker.broker_addrs().values()) {
+        if let Some(count) = endpoint_key(addr).and_then(|key| owners.get_mut(&key)) {
+            *count += 1;
+        }
+    }
+    if owners.values().any(|&count| count != 1) {
+        return Err(errors::broker_metadata_unavailable("ambiguous broker endpoint"));
+    }
+    Ok(())
 }
 
 async fn fetch_broker_config_snapshot(

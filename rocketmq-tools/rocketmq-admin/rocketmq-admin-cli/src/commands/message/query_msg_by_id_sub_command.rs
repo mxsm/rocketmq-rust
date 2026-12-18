@@ -23,6 +23,8 @@ use rocketmq_protocol::common::message::message_decoder::validate_message_id;
 use super::format_message_timestamp;
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::{confirm_or_proceed, prompt_label};
+use rocketmq_admin_core::client_adapter::services::message::MessageDelivery;
 use rocketmq_admin_core::client_adapter::services::message::MessageIdLookupStatus;
 use rocketmq_admin_core::client_adapter::services::message::MessageService;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdRequest;
@@ -34,16 +36,18 @@ pub struct QueryMsgByIdSubCommand {
     #[arg(
         short = 'i',
         long = "messageId",
+        visible_alias = "msgId",
+        value_delimiter = ',',
         required = true,
         action = clap::ArgAction::Append,
-        help = "Message ID to query (32-char hex for IPv4, 56-char for IPv6). Can be specified multiple times."
+        help = "Physical message IDs (32 or 56 hex digits). Repeat -i or use commas."
     )]
     message_ids: Vec<String>,
 
     #[arg(
         short = 't',
         long = "topic",
-        help = "Topic name (optional, used as hint for broker lookup)"
+        help = "Topic name. Required for cluster selection, direct delivery and resending."
     )]
     topic: Option<String>,
 
@@ -59,12 +63,54 @@ pub struct QueryMsgByIdSubCommand {
     print_body: bool,
 
     #[arg(
-        short = 'c',
-        long = "charset",
+        short = 'f',
+        long = "bodyFormat",
+        visible_alias = "charset",
         default_value = "UTF-8",
-        help = "Character set for body decoding (supported: UTF-8, ASCII, ISO-8859-1)"
+        help = "Decode the body as UTF-8, ASCII, ISO-8859-1, GBK or another supported encoding"
     )]
     charset: String,
+
+    #[arg(
+        short = 'c',
+        long = "cluster",
+        requires = "topic",
+        help = "Restrict IDs to a cluster. For an LMQ, specify its parent topic. Resend targets only the selected LMQ."
+    )]
+    cluster: Option<String>,
+
+    #[arg(
+        short = 'g',
+        long = "consumerGroup",
+        requires_all = ["client_id", "topic"],
+        conflicts_with = "send_message",
+        help = "Push consumer group for direct delivery with -d"
+    )]
+    consumer_group: Option<String>,
+
+    #[arg(
+        short = 'd',
+        long = "clientId",
+        requires_all = ["consumer_group", "topic"],
+        help = "Deliver directly to this online push client with -g"
+    )]
+    client_id: Option<String>,
+
+    #[arg(
+        short = 's',
+        long = "sendMessage",
+        action = clap::ArgAction::Set,
+        help = "Pass true to resend to the original topic. Explicit false does nothing."
+    )]
+    send_message: Option<bool>,
+
+    #[arg(
+        short = 'u',
+        long = "unitName",
+        requires = "send_message",
+        help = "Producer unit for resending (-s true)"
+    )]
+    unit_name: Option<String>,
 
     #[arg(
         short = 'T',
@@ -86,6 +132,71 @@ struct MessageOutputConfig<'a> {
 }
 
 impl QueryMsgByIdSubCommand {
+    fn delivery(&self) -> CanonicalResult<Option<MessageDelivery>> {
+        let nonblank = |value: &str| {
+            let value = value.trim();
+            if value.is_empty() {
+                Err(crate::errors::argument_invalid(
+                    "delivery requires nonblank option values",
+                ))
+            } else {
+                Ok(value.to_owned())
+            }
+        };
+        match (
+            &self.consumer_group,
+            &self.client_id,
+            self.send_message,
+            &self.unit_name,
+        ) {
+            (Some(group), Some(client), None, None) => Ok(Some(MessageDelivery::Direct {
+                consumer_group: nonblank(group)?,
+                client_id: nonblank(client)?,
+            })),
+            (None, None, Some(true), unit) => Ok(Some(MessageDelivery::Resend {
+                unit_name: unit.as_deref().map(nonblank).transpose()?,
+            })),
+            (None, None, None, None) => Ok(None),
+            _ => Err(crate::errors::argument_invalid(
+                "select either direct delivery or resend",
+            )),
+        }
+    }
+
+    fn delivery_scope(&self, delivery: &MessageDelivery) -> CanonicalResult<String> {
+        let topic = self
+            .topic
+            .as_deref()
+            .map(str::trim)
+            .filter(|topic| !topic.is_empty())
+            .ok_or_else(|| crate::errors::argument_invalid("delivery requires a topic"))?;
+        let mut scope = if let [id] = self.message_ids.as_slice() {
+            format!("message {} from topic {}", prompt_label(id.trim()), prompt_label(topic))
+        } else {
+            format!("{} messages from topic {}", self.message_ids.len(), prompt_label(topic))
+        };
+        if let Some(cluster) = &self.cluster {
+            scope.push_str(&format!(" via {}", prompt_label(cluster.trim())));
+        }
+        match delivery {
+            MessageDelivery::Direct {
+                consumer_group,
+                client_id,
+            } => scope.push_str(&format!(
+                " to client {} in group {}",
+                prompt_label(client_id),
+                prompt_label(consumer_group)
+            )),
+            MessageDelivery::Resend { unit_name } => {
+                scope.push_str(" to the same topic");
+                if let Some(unit) = unit_name {
+                    scope.push_str(&format!(" using unit {}", prompt_label(unit)));
+                }
+            }
+        }
+        Ok(scope)
+    }
+
     fn is_system_property(key: &str) -> bool {
         // Retain the two transaction metadata names historically grouped by this command.
         UserKey::is_reserved(key) || matches!(key, "TRANSACTION_PREPARED" | "TRANSACTION_STATE")
@@ -194,6 +305,7 @@ impl QueryMsgByIdSubCommand {
             || charset.eq_ignore_ascii_case("iso-8859-1")
             || charset.eq_ignore_ascii_case("latin1")
             || charset.eq_ignore_ascii_case("latin-1")
+            || encoding_rs::Encoding::for_label_no_replacement(charset.as_bytes()).is_some()
     }
 
     fn decode_body_with_charset(body: &[u8], charset: &str) -> Result<String, String> {
@@ -210,7 +322,7 @@ impl QueryMsgByIdSubCommand {
             return Ok(body.iter().map(|&b| b as char).collect());
         }
 
-        if charset.eq_ignore_ascii_case("ascii") {
+        if charset.eq_ignore_ascii_case("ascii") || charset.eq_ignore_ascii_case("US-ASCII") {
             return body
                 .iter()
                 .map(|&b| {
@@ -223,12 +335,15 @@ impl QueryMsgByIdSubCommand {
                 .collect::<Result<String, String>>();
         }
 
-        std::str::from_utf8(body).map(|s| s.to_string()).map_err(|_| {
-            format!(
-                "Unsupported charset: {}. Only UTF-8, ASCII, and ISO-8859-1 are supported.",
-                charset
-            )
-        })
+        if let Some(encoding) = encoding_rs::Encoding::for_label_no_replacement(charset.as_bytes()) {
+            return encoding
+                .decode_without_bom_handling_and_without_replacement(body)
+                .map(|decoded| decoded.into_owned())
+                .ok_or_else(|| "Invalid encoded message body".to_owned());
+        }
+        std::str::from_utf8(body)
+            .map(str::to_owned)
+            .map_err(|_| "Unsupported charset".to_owned())
     }
 
     fn print_body(msg: &StoredMessage, charset: &str, print_body: bool) {
@@ -332,15 +447,35 @@ impl CommandExecute for QueryMsgByIdSubCommand {
             validate_message_id(msg_id).map_err(crate::errors::argument_invalid)?;
         }
 
-        if !Self::is_supported_charset(&self.charset) {
-            return Err(crate::errors::argument_invalid(format!(
-                "Unsupported charset: '{}'. Supported charsets are: UTF-8, ASCII, ISO-8859-1 (also: latin1, latin-1)",
-                self.charset
-            )));
+        // Java treats an explicit false as a no-op. Falling through to the
+        // lookup path here could disclose a body in a delivery script.
+        if self.send_message == Some(false) {
+            return Ok(());
         }
-
-        let request = QueryMessageByIdRequest::try_new(self.message_ids.clone(), self.topic.clone(), self.timeout)?
+        if !Self::is_supported_charset(&self.charset) {
+            return Err(crate::errors::argument_invalid("unsupported body encoding"));
+        }
+        let mut request = QueryMessageByIdRequest::try_new(self.message_ids.clone(), self.topic.clone(), self.timeout)?
             .with_optional_namesrv_addr(self.common_args.namesrv_addr.clone());
+        if let Some(cluster) = &self.cluster {
+            request = request.with_cluster(cluster.as_str())?;
+        }
+        if let Some(delivery) = self.delivery()? {
+            let scope = self.delivery_scope(&delivery)?;
+            let (verb, success) = match &delivery {
+                MessageDelivery::Direct { .. } => ("Deliver", "CR_SUCCESS"),
+                MessageDelivery::Resend { .. } => ("Resend", "SEND_OK"),
+            };
+            if !confirm_or_proceed(&client_runtime, verb, scope, self.common_args.skip_confirm).await? {
+                return Ok(());
+            }
+            MessageService::deliver_message_by_id_with_credentials(request, delivery, credentials, client_runtime)
+                .await?;
+            let count = self.message_ids.len();
+            let noun = if count == 1 { "message" } else { "messages" };
+            println!("{success} ({count} {noun})");
+            return Ok(());
+        }
         let result = MessageService::query_message_by_id_by_request_with_credentials(
             request,
             credentials,
@@ -381,7 +516,7 @@ impl CommandExecute for QueryMsgByIdSubCommand {
                 }
                 MessageIdLookupStatus::Failed { .. } => {}
                 MessageIdLookupStatus::TimedOut => {
-                    eprintln!("Query timed out for message ID: {}", entry.message_id);
+                    eprintln!("Query timed out for message {}", index + 1);
                 }
             }
         }

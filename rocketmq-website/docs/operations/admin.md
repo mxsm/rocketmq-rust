@@ -37,6 +37,16 @@ The Admin CLI archive includes `bin/mqadmin-rs`, a hard link to the Rust CLI. Ru
 
 `addBroker` and `removeBroker` depend on Java's BrokerContainer. Run each Rust Broker as a separate process.
 
+### Check the targets before running a command
+
+- `listAcl -s User:alice -r Topic:Orders` combines the subject and resource filters. Supply a Broker or cluster as well.
+- `updateBrokerConfig -c DefaultCluster` now selects masters only. Add `-a true` to include replicas. Preview each target with `--dry-run` before applying. With `-b`, only the specified Broker is selected.
+- `queryMsgById` takes a physical ID with `-i`. With `-t`, use `-c` to check the cluster or LMQ parent route. Use `-f` or `--charset` for decoding and `-p false` to hide the body.
+
+For a logical message queue (LMQ), use `-t '%LMQ%$Orders$vip' -c Orders` to select the queue and its parent topic. The CLI checks the physical offset, parent and exact dispatch entry. To resend a dispatched message, select one LMQ. The copy goes to its parent and only the selected queue receives it.
+
+**Treat message delivery as a write.** With a topic and message ID, `-g GROUP -d CLIENT` delivers directly to one online push client. `-s true` resends a copy to the same topic. `-u UNIT` selects its producer unit. Both modes prompt in a terminal. Enter cancels. Scripts with redirected stdin or stderr and calls with `-y` proceed without prompting. Check for duplicate processing after a failure.
+
 ## Read the route before diagnosing a client
 
 These commands observe the [tutorial cluster](../getting-started/local-source.md):
@@ -147,7 +157,9 @@ Before resetting offsets, stop or coordinate affected consumers, record existing
 cargo run -p rocketmq-admin-cli -- offset resetOffsetByTime --help
 ```
 
-Its timestamp option is `-s` / `--timestamp`, accepting epoch milliseconds, a documented formatted time, or `now`. `now` deliberately skips current backlog. Online notification and legacy offline fallback depend on the server/client path; verify the resulting positions and application behavior. A successful CLI invocation is not a replacement for that observation.
+`-s` / `--timestamp` accepts epoch milliseconds, the format shown in help or `now`. Use `-c CLUSTER` to restrict a topic-wide reset, including its legacy fallback. The CLI requests `-f false` by default. Server-side resets can ignore the force flag. Verify each resulting position.
+
+For one physical queue, use `-b ADDRESS -q QUEUE` on a master with `useServerSideResetOffset=true`. Supply `-o OFFSET` for a specific position or `-s TIME` to look it up. An explicit offset takes precedence. This mode checks the queue bounds and never falls back to a topic-wide reset. If notification fails, check whether the position changed before retrying.
 
 ## Errors and offline inspection
 

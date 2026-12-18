@@ -53,6 +53,9 @@ use crate::client_adapter::services::stable_error_message;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
 
+mod by_id;
+pub use by_id::MessageDelivery;
+
 const PULL_BATCH_SIZE: i32 = 32;
 const PULL_TIMEOUT_MILLIS: u64 = 3000;
 const QUERY_MAX_NUM: i32 = 32;
@@ -326,6 +329,8 @@ pub struct QueryMessageByIdRequest {
     topic: CheetahString,
     timeout_millis: u64,
     namesrv_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cluster: Option<CheetahString>,
 }
 
 impl QueryMessageByIdRequest {
@@ -348,6 +353,7 @@ impl QueryMessageByIdRequest {
             topic: CheetahString::from(trim_optional_string(topic).unwrap_or_default()),
             timeout_millis,
             namesrv_addr: None,
+            cluster: None,
         })
     }
 
@@ -1253,13 +1259,18 @@ impl MessageService {
     ) -> CanonicalResult<QueryMessageByIdResult> {
         crate::client_adapter::security::record_aggregate_size(request.message_ids.len());
         let mut entries = Vec::with_capacity(request.message_ids.len());
+        request.resolve_scope(admin, None).await?;
         for message_id in &request.message_ids {
-            let query_future = Self::query_single_message_by_id(admin, message_id, &request.topic, None);
-            let outcome = match tokio::time::timeout(Duration::from_millis(request.timeout_millis), query_future).await
-            {
-                Ok(outcome) => outcome,
-                Err(_) => MessageIdLookupStatus::TimedOut,
+            let query_future = async {
+                if request.cluster.is_some() {
+                    request.scoped_lookup(admin, message_id).await
+                } else {
+                    Ok(Self::query_single_message_by_id(admin, message_id, &request.topic, None).await)
+                }
             };
+            let outcome = tokio::time::timeout(Duration::from_millis(request.timeout_millis), query_future)
+                .await
+                .unwrap_or(Ok(MessageIdLookupStatus::TimedOut))?;
             entries.push(QueryMessageByIdEntry {
                 message_id: message_id.clone(),
                 outcome,
@@ -1441,41 +1452,13 @@ impl MessageService {
         admin: &DefaultMQAdminExt,
         request: &DirectConsumeMessageRequest,
     ) -> CanonicalResult<DirectConsumeMessageResult> {
-        let running_info = admin
-            .get_consumer_running_info(
-                request.consumer_group.clone(),
-                request.client_id.clone(),
-                false,
-                Some(false),
-            )
-            .await;
-
-        let status = match running_info {
-            Ok(info) if info.is_push_type() => {
-                let cluster = request
-                    .cluster
-                    .clone()
-                    .unwrap_or_else(|| CheetahString::from_static_str(DEFAULT_CLUSTER));
-                match admin
-                    .consume_message_directly_ext(
-                        cluster,
-                        request.consumer_group.clone(),
-                        request.client_id.clone(),
-                        request.topic.clone(),
-                        request.msg_id.clone(),
-                    )
-                    .await
-                {
-                    Ok(result) => {
-                        DirectConsumeMessageStatus::Consumed(DirectConsumeMessageResultDetail::from_result(&result))
-                    }
-                    Err(error) => DirectConsumeMessageStatus::Failed {
-                        error: stable_error_message(&error),
-                    },
-                }
-            }
-            Ok(_) => DirectConsumeMessageStatus::NotPushConsumer,
-            Err(error) => DirectConsumeMessageStatus::RunningInfoFailed {
+        let status = match Self::try_direct_consume(admin, request).await {
+            Ok(Some(detail)) => DirectConsumeMessageStatus::Consumed(detail),
+            Ok(None) => DirectConsumeMessageStatus::NotPushConsumer,
+            Err(by_id::DirectConsumeError::RunningInfo(error)) => DirectConsumeMessageStatus::RunningInfoFailed {
+                error: stable_error_message(&error),
+            },
+            Err(by_id::DirectConsumeError::Delivery(error)) => DirectConsumeMessageStatus::Failed {
                 error: stable_error_message(&error),
             },
         };

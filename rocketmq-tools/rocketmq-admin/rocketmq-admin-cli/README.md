@@ -142,6 +142,47 @@ if ($env:CARGO_HOME) { $bin = Join-Path $env:CARGO_HOME "bin" }
 New-Item -ItemType HardLink -Path "$bin\mqadmin-rs.exe" -Target "$bin\rocketmq-admin-cli.exe"
 ```
 
+## Select the scope of a Java-style command
+
+| Command | Options and effect |
+| --- | --- |
+| `listAcl` | Filter by resource with `-r Topic:Orders`. Combine with `-s User:alice` to narrow the results further. |
+| `updateBrokerConfig` | `-c` selects the cluster's masters. Add `-a true` to include replicas. A bare `-a` means true. `-a false` keeps masters only. `-b` always selects one address. |
+| `resetOffsetByTime` | Use `-c CLUSTER` for a cluster or `-b ADDRESS -q QUEUE` for one queue. The single-queue form takes `-o OFFSET` or looks up a position using `-s TIME`. |
+| `queryMsgById` | Supply physical IDs with repeated `-i` or a comma-separated list. `-c` checks the cluster or LMQ parent route. `-f` / `--bodyFormat` selects a charset. Use `-p false` to suppress body output. |
+
+Use these read-only examples to inspect the options and check the Broker list before a change.
+
+```bash
+mqadmin-rs listAcl -c DefaultCluster -s User:alice -r Topic:Orders
+mqadmin-rs updateBrokerConfig -c DefaultCluster -a true -k flushDiskType -v ASYNC_FLUSH --dry-run
+rocketmq-admin-cli explain message queryMsgById --flags=-g,-d
+```
+
+**Before upgrading scripts**, add `-a true` to keep the previous cluster-wide
+configuration update behavior. Java 5.5.0 checks whether `-a` is present, so omit
+it entirely for master-only updates across both tools.
+
+For `queryMsgById`, use `-t TOPIC` when selecting a cluster or delivering a
+message. Native lookups still accept a legacy charset such as `-c ASCII`.
+Use `--cluster` for a cluster named like a charset and `-f` or `--charset` for
+the encoding. The Java entry point always interprets `-c` as the route selector.
+
+For a logical message queue (LMQ), specify both the exact queue and its parent,
+for example `mqadmin-rs queryMsgById -t '%LMQ%$Orders$vip' -c Orders -i "$ID" -p false`.
+Single quotes keep the shell from expanding the dollar signs. The CLI checks
+the physical offset, the parent topic and the queue's entry in the dispatch list.
+Resending a dispatched message requires selecting one LMQ. The producer writes
+to its parent with only that queue as the logical destination.
+
+**Delivery can run application code or create a duplicate.** `-g GROUP -d CLIENT`
+delivers to one online push client. `-s true` resends the original bytes to the
+topic with a new ID. `-u UNIT` selects the producer unit. The resend retains
+business properties, keys and tags and drops stored delivery, transaction and
+timer metadata. `-s false` does nothing. Both write modes ask for confirmation
+when stdin and stderr are terminals. Enter cancels. `-y` or redirecting either
+stream skips the question. After an error, check earlier IDs before retrying.
+
 ## Find a command and check its effects
 
 ```bash
@@ -710,7 +751,7 @@ live replicas. Supplying a cluster or replica IDs does not narrow that cleanup.
 | Command | Preview flags | Reads allowed during preview | Skipped action |
 | --- | --- | --- | --- |
 | `topic updateTopicList` | `--dry-run` | Only the local JSON or YAML file and target arguments. No cluster lookup. | No topic updates. |
-| `broker updateBrokerConfig` | `--dryRun`, `--dry-run` | Cluster membership for `-c`, then current config on each selected broker, including replicas. With `-b`, only that broker's config. | No updates or rollback, even with `--yes`. The CLI hides both old and new values. |
+| `broker updateBrokerConfig` | `--dryRun`, `--dry-run` | Cluster membership for `-c`, then current config on each master. Add `-a true` to include replicas. With `-b`, only that broker's config. | No updates or rollback, even with `--yes`. The CLI hides both old and new values. |
 | `broker cleanExpiredCQ` | `--dryRun`, `--dry-run` | Cluster membership for `-c` or global scope, topic route for `-t`. A lone `-b` just lists the supplied address. | No cleanup. The topic filters brokers. A live cleanup affects the **entire selected broker**. |
 | `export exportPopRecord` | `-d`, `--dryRun` | Cluster membership for `-c`, or the broker configuration for `-b` to resolve its name. | No POP export. |
 
@@ -738,7 +779,15 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
 - A denied lookup or denial of every attempted write returns exit code `77`. Partial writes return `70`
   with individual results. Successful writes are not rolled back. Check the destination before retrying
   only failed items.
-- For `resetOffsetByTime`, a NameServer report that the topic does not exist returns `66`.
+- For one physical queue, supply both `-b ADDRESS` and `-q QUEUE`. Use `-o OFFSET`
+  to set the position directly (including zero). This takes precedence over `-s`.
+  Otherwise the Broker looks up the position by timestamp. The CLI checks the Broker
+  configuration and queue range before writing. Use a master with
+  `useServerSideResetOffset=true`. A missing setting, a denied read or an invalid
+  position stops the operation. The single-queue path never falls back to a topic-wide reset.
+  Check the position before retrying because the commit can succeed before notification fails.
+- For a topic-wide `resetOffsetByTime`, `-c` selects a cluster on both the initial and
+  fallback paths. Omit `-c` and `-f` in single-queue mode. A NameServer report that the topic does not exist returns `66`.
   Before either reset path contacts a broker, the route must pair each nonblank broker name with
   exactly one queue configuration. Every broker needs a distinct ID-zero master address that no replica
   claims. An empty or inconsistent route returns `70`. Neither failure prints a success summary.
@@ -748,8 +797,9 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
   the route and uses only the new route's ID-zero masters. A missing topic still returns `66`. The fallback
   also requires a positive read queue count per broker or exits `70` before any legacy broker request.
   The standalone `resetOffsetByTimeOld` command is unchanged.
-  Both paths use `force=false`. The requested timestamp, including `now`, can leave existing offsets
-  unchanged. The 206 response describes one broker. Others may already have applied the reset.
+  Both topic-wide paths request `force=false` by default. Java 5.5 defaults to true.
+  Pass `-f true` to request an advance where supported. Server-side resets can ignore
+  this flag. Always verify the final offsets. The 206 response describes one broker. Others may already have applied the reset.
   A timeout or permission denial stops the command.
   Permission denial returns `77`. Verify queue offsets before retrying.
 

@@ -114,7 +114,7 @@ fn values(path: &str, arg: &Arg) -> Vec<String> {
     // Custom parsers do not expose their finite choices to Clap.
     let custom: &[&str] = match (path, arg.get_long()) {
         ("", Some("generate-completion")) => &["bash", "zsh", "fish", "powershell"],
-        ("message queryMsgById", Some("charset")) => &["UTF-8", "ASCII", "ISO-8859-1"],
+        ("message queryMsgById", Some("charset" | "bodyFormat")) => &["UTF-8", "ASCII", "ISO-8859-1", "GBK"],
         ("consumer setConsumeMode", Some("mode")) => &["PULL", "POP"],
         ("message printMsg" | "message printMessage" | "message printMsgByQueue", Some("charsetName")) => {
             &["UTF-8", "GBK", "ISO-8859-1", "ASCII"]
