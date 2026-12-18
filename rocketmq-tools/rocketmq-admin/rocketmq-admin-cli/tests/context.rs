@@ -30,6 +30,8 @@ mod loopback;
 mod plan;
 #[path = "context/snapshot.rs"]
 mod snapshot;
+#[path = "context/target.rs"]
+mod target;
 #[path = "context/watch.rs"]
 mod watch;
 

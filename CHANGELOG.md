@@ -123,6 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `rocketmq-rs --show-target` reports the selected environment and cluster. It checks the address prefix, command options and environment variables in order. A NameServer address alone selects a read-only target ([#15046](https://github.com/mxsm/rocketmq-rust/issues/15046)).
 - The `rocketmq-rs` preview parses and formats object addresses locally. See `rocketmq-rs --help` for examples such as `prod:group/order-service/config` ([#15044](https://github.com/mxsm/rocketmq-rust/issues/15044)).
 - The Admin CLI package adds a `rocketmq-rs` preview entry point. It forwards existing tasks and accepts Java-style commands with the `mqadmin-rs` prefix. The default executable remains `rocketmq-admin-cli` ([#15026](https://github.com/mxsm/rocketmq-rust/issues/15026)).
 - Admin CLI commands accept `-n` and `--namesrvAddr` before the domain or after the command. A command address takes precedence over the runtime default and SDK discovery. Rust callers constructing `ClientRuntimeConfig` with every field should add `default_namesrv_addr: None` to retain environment discovery ([#14981](https://github.com/mxsm/rocketmq-rust/issues/14981)).

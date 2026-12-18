@@ -96,6 +96,10 @@ fn invalid(segment: &'static str, expected: &'static str) -> AddressError {
 
 impl Address {
     pub(crate) const SYNTAX: &'static str = "[env:]kind/name[/facet]";
+
+    pub(super) fn environment(&self) -> Option<&str> {
+        self.env.as_deref()
+    }
 }
 
 impl FromStr for Address {

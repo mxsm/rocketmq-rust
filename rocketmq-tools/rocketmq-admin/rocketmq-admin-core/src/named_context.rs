@@ -143,6 +143,24 @@ impl NamedContext {
     /// # Errors
     /// Rejects inaccessible or non-private files, invalid definitions and unknown names.
     pub fn load(name: &str, file: Option<&Path>) -> Result<Self, ContextLoadError> {
+        Self::validated(file)?
+            .into_iter()
+            .find(|context| context.name == name)
+            .ok_or(ContextLoadError(
+                "Unknown context. Check its exact name in contexts.toml.",
+            ))
+    }
+
+    /// List the registered names in sorted order, without resolving credentials.
+    /// Uses the same blocking, owner-only file read and validation as [Self::load].
+    ///
+    /// # Errors
+    /// Rejects an unreadable or non-private file and any invalid definition.
+    pub fn names(file: Option<&Path>) -> Result<Vec<String>, ContextLoadError> {
+        Ok(Self::validated(file)?.into_iter().map(|context| context.name).collect())
+    }
+
+    fn validated(file: Option<&Path>) -> Result<Vec<Self>, ContextLoadError> {
         let profile;
         let path = if let Some(path) = file {
             path
@@ -155,16 +173,16 @@ impl NamedContext {
         let text = private_file::read(path, FILE_LIMIT).map_err(|_| {
             ContextLoadError("Check the file path, owner-only permissions, regular file type and 64 KiB limit.")
         })?;
-        Self::parse(name, &text).map_err(ContextLoadError)
+        Self::parse(&text).map_err(ContextLoadError)
     }
 
-    fn parse(selected_name: &str, text: &str) -> Result<Self, &'static str> {
+    fn parse(text: &str) -> Result<Vec<Self>, &'static str> {
         let config: Config = toml::from_str(text)
             .map_err(|_| "Check contexts.toml for invalid fields, duplicate names or incomplete references.")?;
         if config.contexts.is_empty() || config.contexts.len() > MAX_CONTEXTS {
             return Err("Define between 1 and 32 contexts.");
         }
-        let mut selected = None;
+        let mut contexts = Vec::with_capacity(config.contexts.len());
         let mut names = BTreeSet::new();
         for (name, definition) in config.contexts {
             if !matches!(name.as_bytes().first(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'))
@@ -184,16 +202,14 @@ impl NamedContext {
                 definition.expected_masters,
             )
             .map_err(|_| "Check the expected cluster, route topic, NameServer and 1 to 64 unique master endpoints.")?;
-            if name == selected_name {
-                selected = Some(Self {
-                    name,
-                    request,
-                    tls: definition.tls,
-                    credentials: definition.credentials,
-                });
-            }
+            contexts.push(Self {
+                name,
+                request,
+                tls: definition.tls,
+                credentials: definition.credentials,
+            });
         }
-        selected.ok_or("Unknown context. Check its exact name in contexts.toml.")
+        Ok(contexts)
     }
 
     pub fn name(&self) -> &str {

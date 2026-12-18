@@ -149,6 +149,38 @@ keeps the internal dollar signs out of the shell.
 This preview parses addresses locally. Object queries are still planned.
 Continue to use the existing command options for live queries.
 
+### Check the target before a query
+
+Run `rocketmq-rs --show-target [ADDRESS]` to see the environment and cluster.
+A prefix such as `prod:` selects that exact registered context. A matching
+`--context prod` is allowed. A different context or `-n` conflicts with the prefix.
+
+Without a prefix, selection uses the first available source in this order.
+
+1. `--context NAME` or `-n HOST:PORT`. Choose one.
+2. `ROCKETMQ_ADMIN_CONTEXT`, the name of a registered context.
+3. `NAMESRV_ADDR`, a NameServer address or a semicolon-separated list.
+
+A missing selection lists the available context names. An invalid selection
+stops the command. There is no fallback to another cluster. Keep the existing
+private `contexts.toml` format and set the default in the environment.
+Use `--context-file` for an absolute path to a different private file.
+
+```bash
+rocketmq-rs --show-target prod:group/order-service/config
+rocketmq-rs --show-target --context prod --output json
+rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
+```
+
+A registered context reports its configured cluster locally. An address alone
+selects a read-only, ad-hoc target. The CLI asks the NameServer for cluster
+names. It selects a single result automatically. For multiple results, choose
+an exact name with `--cluster`. In JSON, `scope.context` is the context name
+or `null` for an ad-hoc target. `scope.cluster` names the chosen cluster and
+`scope.registered` identifies a registered context.
+
+Existing task commands and `mqadmin-rs` keep their own selection rules.
+
 ## Use Java command names with mqadmin-rs
 
 When the release workflow includes crate publication, its GitHub Actions

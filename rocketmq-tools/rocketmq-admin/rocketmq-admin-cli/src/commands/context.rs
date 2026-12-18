@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! CLI selection and presentation for shared admin contexts.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use rocketmq_admin_core::diagnostics::Target;
@@ -54,10 +54,13 @@ pub(crate) struct Selected {
     explicit: bool,
 }
 
+pub(crate) fn load_named_context(name: &str, file: Option<&Path>) -> Result<NamedContext, &'static str> {
+    NamedContext::load(name, file).map_err(|error| error.message())
+}
+
 impl ContextSelection {
     pub(super) fn load(&self) -> Result<Selected, &'static str> {
-        let target =
-            NamedContext::load(&self.context, self.context_file.as_deref()).map_err(|error| error.message())?;
+        let target = load_named_context(&self.context, self.context_file.as_deref())?;
         Ok(Selected {
             target,
             explicit: self.context_file.is_some(),

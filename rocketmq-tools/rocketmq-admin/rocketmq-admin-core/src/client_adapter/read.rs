@@ -401,6 +401,33 @@ fn nameserver_observation_target_configured(endpoints: &[CheetahString], request
 }
 
 impl ReadAdminSession {
+    /// Read sorted logical cluster names from the NameServer in one discovery
+    /// request. No Broker endpoint from the response is contacted or returned.
+    ///
+    /// # Errors
+    /// Rejects a closed session, a failed read, or any malformed cluster name.
+    /// Discarding an invalid name could make an ambiguous selection look unique.
+    pub async fn cluster_names(&mut self) -> AdminResult<Vec<String>> {
+        self.ensure_open()?;
+        let info = self
+            .inner
+            .examine_broker_cluster_info()
+            .await
+            .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
+        let mut names = Vec::new();
+        for name in info.cluster_addr_table.unwrap_or_default().into_keys() {
+            if !crate::core::consumer_observation::QueueSampleRequest::valid_identifier(name.as_str()) {
+                return Err(AdminError::operation_failed(
+                    "examine_broker_cluster_info",
+                    "invalid cluster name",
+                ));
+            }
+            names.push(name.to_string());
+        }
+        names.sort_unstable();
+        Ok(names)
+    }
+
     /// One uncached native NameServer read to a member of this session's
     /// configured allowlist. The request cannot select an arbitrary request code.
     ///

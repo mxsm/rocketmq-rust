@@ -50,6 +50,7 @@ pub(crate) use catalog::domain_commands;
 pub(crate) use catalog::option_names;
 use clap::Parser;
 use clap::Subcommand;
+pub(crate) use context::load_named_context;
 pub use context::{ContextArgs, ContextCommands};
 pub use diagnose::{DiagnoseCommands, LagArgs};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
