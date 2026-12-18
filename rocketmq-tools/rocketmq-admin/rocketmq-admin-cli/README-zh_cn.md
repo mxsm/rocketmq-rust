@@ -101,6 +101,30 @@ Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`。将归档解�
 如果 PATH 中已有 `rocketmq-rs`，脚本会提示并跳过该名称。Cargo 默认安装两个二进制。
 如果已有另一个同名程序，可以执行 `cargo install rocketmq-admin-cli --bin rocketmq-admin-cli`。
 
+### 读懂对象地址
+
+`rocketmq-rs --help` 会列出对象地址的写法 `[env:]kind/name[/facet]`。
+例如，`prod:group/order-service/config` 表示 `prod` 环境中消费组
+`order-service` 的配置。去掉 `/config` 就指向消费组本身。只写 `prod:` 表示整个环境。
+
+| 地址 | 指向的对象 |
+| --- | --- |
+| `topic/OrderCreated` | Topic |
+| `group/order-service/retry`、`group/order-service/dlq` | 消费组的重试 Topic 或死信 Topic |
+| `queue/OrderCreated@broker-b:4` | broker-b 上的 4 号队列 |
+| `msg/OrderCreated@broker-b:4#3201`、`msg/7F00ABCD/trace` | 位点 3201 的消息，或指定 ID 的消息轨迹 |
+| `broker/broker-b`、`broker/broker-b:1`、`broker/broker-b/replicas` | 主节点、1 号副本或副本集合 |
+| `client/host@worker#1`、`proxy/proxy.example:8081` | 客户端 ID 或 Proxy 地址 |
+| `lite/Orders/eu` | 父 Topic Orders 下的子 Topic eu |
+| `controller/ctrl`、`ns/[::1]:9876`、`cluster/east` | Controller、NameServer 或集群 |
+| `user/alice`、`acl/User:alice`、`op/7e91` | 用户、ACL 主体或变更编号 |
+
+用斜杠指定对象的某个侧面，例如 Broker 的 `/replicas`、消息的 `/trace`。
+在 Bash 和 PowerShell 中，名字含竖线时要用单引号包住整个地址，如
+`'topic/Orders|EU'`。`lite/` 写法避开了内部名称中的美元符号，防止 shell 展开变量。
+
+当前预览版已支持本地解析地址。对象查询命令仍在规划中，连接集群查询时请继续使用现有命令的参数。
+
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
 在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档

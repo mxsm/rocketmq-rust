@@ -35,6 +35,26 @@ fn invoke(bin: &str, args: &[&str]) -> Output {
 }
 
 #[test]
+fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
+    let preview = invoke(RS, &["--help"]);
+    assert!(preview.status.success() && preview.stderr.is_empty());
+    assert_eq!(invoke(RS, &["-h"]), preview);
+    let help = String::from_utf8(preview.stdout).unwrap();
+    for example in [
+        "[env:]kind/name[/facet]",
+        "prod:group/order-service/config",
+        "queue/OrderCreated@broker-b:4",
+        "msg/OrderCreated@broker-b:4#3201",
+        "lite/Orders/eu",
+    ] {
+        assert!(help.contains(example), "missing {example}");
+    }
+    let admin = invoke(ADMIN, &["--help"]);
+    assert!(admin.status.success());
+    assert!(!String::from_utf8(admin.stdout).unwrap().contains("[/facet]"));
+}
+
+#[test]
 fn shared_entry_keeps_task_output_byte_identical() {
     for args in [
         &["diagnose", "lag", "--help"][..],
