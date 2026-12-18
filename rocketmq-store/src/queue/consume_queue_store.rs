@@ -167,13 +167,13 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// The beginning offset of the next file
     fn roll_next_file(&self, consume_queue: &dyn ConsumeQueueTrait, offset: i64) -> i64;
 
-    /// Truncate dirty data
+    /// Requests truncation of dirty data at `offset_to_truncate`.
+    ///
+    /// This method returns `()` and provides no completion status. Use
+    /// [`Self::truncate_dirty_with_outcome`] when the caller needs a status.
     ///
     /// # Parameters
     /// * `offset_to_truncate` - The offset to truncate
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn truncate_dirty(&self, offset_to_truncate: i64);
 
     /// Truncates dirty data and reports whether every queue retained a retryable, contiguous
