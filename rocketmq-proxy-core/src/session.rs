@@ -1353,7 +1353,9 @@ impl<C> ClientSessionRegistry<C> {
         self.receipt_renewals.wait_until_due().await;
     }
 
-    /// Claims at most `limit` due receipts and installs `lease` before returning them.
+    /// Claims up to `limit` due receipts, treating a limit of zero as one.
+    /// Before returning, the registry installs a lease on each claimed receipt.
+    /// The lease cannot extend past the receipt's expiry.
     pub fn claim_due_receipt_handles(&self, limit: usize, lease: Duration) -> Vec<ClaimedReceiptHandle> {
         let batch = self
             .receipt_renewals
