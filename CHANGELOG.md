@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **docs(store):** Correct the `MappedFile::flush` Rustdoc: it returns the durable byte position within the file, `flush_least_pages` is the page threshold for attempting a flush, a zero threshold flushes whenever readable data is pending, and a failed flush leaves the flushed position unchanged ([#14989](https://github.com/mxsm/rocketmq-rust/issues/14989)).
 - **docs(observability):** Stop describing `StatsItem::increment` and `StatsItem::add` as atomic: the value and times counters are updated separately, so a concurrent reader may observe one update before the other ([#14863](https://github.com/mxsm/rocketmq-rust/issues/14863)).
 - **docs(filter):** Document the dimension checks in `BloomFilter::is_valid` and add a runnable example that does not imply filter provenance ([#14848](https://github.com/mxsm/rocketmq-rust/issues/14848)).
 - **docs(observability):** Correct the Rust method name in the `StatsItemSet::del_value_by_infix_key` example and show which keys are removed or retained ([#14785](https://github.com/mxsm/rocketmq-rust/issues/14785)).
