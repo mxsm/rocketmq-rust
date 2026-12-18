@@ -98,6 +98,71 @@ mod tests {
     }
 
     #[test]
+    fn decodes_legacy_snake_case_producer_table_entries() {
+        let body = br#"{"data":{"orders":[{"client_id":"producer-a","remote_ip":"127.0.0.1:20911",
+            "language":"JAVA","version":33,"last_update_timestamp":1700000000123}]}}"#;
+        let table = ProducerTableInfo::decode(body).unwrap();
+        let producer = &table.data()["orders"][0];
+        assert_eq!(producer.client_id(), "producer-a");
+        assert_eq!(producer.remote_ip(), "127.0.0.1:20911");
+        assert_eq!(producer.language(), LanguageCode::JAVA);
+        assert_eq!(producer.version(), 33);
+        assert_eq!(producer.last_update_timestamp(), 1700000000123);
+    }
+
+    #[test]
+    fn encodes_java_producer_table_field_names() {
+        let mut data = HashMap::new();
+        data.insert(
+            "orders".to_string(),
+            vec![ProducerInfo::new(
+                "producer-a",
+                "127.0.0.1:20911",
+                LanguageCode::JAVA,
+                33,
+                1700000000123,
+            )],
+        );
+        let bytes = ProducerTableInfo::new(data).encode().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let producer = value["data"]["orders"][0].as_object().unwrap();
+
+        let mut keys: Vec<&str> = producer.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["clientId", "language", "lastUpdateTimestamp", "remoteIP", "version"]
+        );
+        assert_eq!(producer["clientId"], "producer-a");
+        assert_eq!(producer["remoteIP"], "127.0.0.1:20911");
+        assert_eq!(producer["language"], "JAVA");
+        assert_eq!(producer["version"], 33);
+        assert_eq!(producer["lastUpdateTimestamp"], 1700000000123_i64);
+    }
+
+    #[test]
+    fn producer_table_round_trips_through_java_field_names() {
+        let mut data = HashMap::new();
+        data.insert(
+            "orders".to_string(),
+            vec![ProducerInfo::new(
+                "producer-a",
+                "127.0.0.1:20911",
+                LanguageCode::RUST,
+                7,
+                42,
+            )],
+        );
+        let decoded = ProducerTableInfo::decode(&ProducerTableInfo::new(data).encode().unwrap()).unwrap();
+        let producer = &decoded.data()["orders"][0];
+        assert_eq!(producer.client_id(), "producer-a");
+        assert_eq!(producer.remote_ip(), "127.0.0.1:20911");
+        assert_eq!(producer.language(), LanguageCode::RUST);
+        assert_eq!(producer.version(), 7);
+        assert_eq!(producer.last_update_timestamp(), 42);
+    }
+
+    #[test]
     fn test_producer_table_info() {
         let mut table = ProducerTableInfo::default();
         assert!(table.data().is_empty());
