@@ -34,10 +34,10 @@ pub(super) struct ListPlan {
     #[arg(value_enum)]
     pub(super) kind: Kind,
     /// Show column names, types, read methods and costs without sending requests.
-    #[arg(long,conflicts_with_all=["explain","condition","max_calls"])]
+    #[arg(long,conflicts_with_all=["explain","condition","max_calls","at"])]
     pub(super) columns: bool,
     /// Show the execution order and call budget without sending requests.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "at")]
     explain: bool,
     /// Scope clients and queues to group/orders or prod:group/orders.
     #[arg(long, value_name = "ADDRESS")]

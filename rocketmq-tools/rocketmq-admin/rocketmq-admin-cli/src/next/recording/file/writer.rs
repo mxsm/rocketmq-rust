@@ -33,6 +33,14 @@ fn segment_name(t: i64) -> Result<OsString, Error> {
     Ok(time.format(NAME).to_string().into())
 }
 
+pub(super) fn segment_start(name: &std::ffi::OsStr) -> Option<i64> {
+    let start = NaiveDateTime::parse_from_str(name.to_str()?, NAME)
+        .ok()?
+        .and_utc()
+        .timestamp_millis();
+    (segment_name(start).ok()? == name).then_some(start)
+}
+
 struct Segment {
     name: OsString,
     first: i64,
@@ -69,13 +77,7 @@ impl Writer {
         for name in names {
             // Only fully identified v1 files for this same observation are
             // eligible for retention. Never delete an unrelated directory entry.
-            let Some(time) = name.to_str().and_then(|s| NaiveDateTime::parse_from_str(s, NAME).ok()) else {
-                continue;
-            };
-            let first = time.and_utc().timestamp_millis();
-            if segment_name(first)? != name {
-                continue;
-            }
+            let Some(first) = segment_start(&name) else { continue };
             let file = dir.open_file(&name).map_err(|_| IO_ERROR)?;
             let size = file.metadata().map_err(|_| IO_ERROR)?.len();
             let mut last = None;

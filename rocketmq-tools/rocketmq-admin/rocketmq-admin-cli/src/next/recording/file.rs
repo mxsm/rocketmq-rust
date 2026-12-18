@@ -16,6 +16,7 @@
 //! one JSON value. A round is visible only when all of its calls are present.
 //! All file operations here run on the caller's storage I/O lane.
 
+pub(in crate::next) mod archive;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -138,6 +139,13 @@ pub(super) fn read_segment(
     source: impl Read,
     mut visit: impl FnMut(&Header, Sample) -> Result<(), Error>,
 ) -> Result<Option<Header>, Error> {
+    scan(source, |header, sample, _, _| visit(header, sample))
+}
+
+fn scan(
+    source: impl Read,
+    mut visit: impl FnMut(&Header, Sample, u64, u64) -> Result<(), Error>,
+) -> Result<Option<Header>, Error> {
     let mut reader = BufReader::new(source);
     let mut limit = LINE_LIMIT;
     let Some(header) = line::<Header>(&mut reader, &mut limit)? else {
@@ -145,41 +153,45 @@ pub(super) fn read_segment(
     };
     header.validate()?;
     let mut last = None;
-    loop {
-        limit = ROUND_LIMIT;
-        let Some(round) = line::<Round>(&mut reader, &mut limit)? else {
-            break;
-        };
-        if last.is_some_and(|time| round.t < time) {
+    let mut offset = (LINE_LIMIT - limit) as u64;
+    while let Some((sample, size)) = read_round(&mut reader, &header)? {
+        if last.is_some_and(|time| sample.t < time) {
             return Err(INVALID);
         }
-        // Never reserve an untrusted number of entries.
-        let mut calls = Vec::new();
-        for _ in 0..round.calls {
-            let Some(call) = line::<Value>(&mut reader, &mut limit)? else {
-                return Ok(Some(header));
-            };
-            if !call["q"].is_string()
-                || !call["req"].is_object()
-                || !call["t"].is_i64()
-                || !call["ms"].is_u64()
-                || call.get("ok").is_some() == call.get("err").is_some()
-                || call["target"].as_u64().is_none_or(|i| i >= header.targets.len() as u64)
-            {
-                return Err(INVALID);
-            }
-            calls.push(call);
-        }
-        last = Some(round.t);
-        visit(
-            &header,
-            Sample {
-                t: round.t,
-                calls,
-                rpc_calls: round.rpc_calls,
-                skipped: round.skipped,
-            },
-        )?;
+        last = Some(sample.t);
+        visit(&header, sample, offset, size)?;
+        offset = offset.checked_add(size).ok_or(INVALID)?;
     }
     Ok(Some(header))
+}
+
+fn read_round(reader: &mut impl BufRead, header: &Header) -> Result<Option<(Sample, u64)>, Error> {
+    let mut limit = ROUND_LIMIT;
+    let Some(round) = line::<Round>(reader, &mut limit)? else {
+        return Ok(None);
+    };
+    // Never reserve an untrusted number of entries.
+    let mut calls = Vec::new();
+    for _ in 0..round.calls {
+        let Some(call) = line::<Value>(reader, &mut limit)? else {
+            return Ok(None);
+        };
+        if !call["q"].is_string()
+            || !call["req"].is_object()
+            || !call["t"].is_i64()
+            || !call["ms"].is_u64()
+            || call.get("ok").is_some() == call.get("err").is_some()
+            || call["target"].as_u64().is_none_or(|i| i >= header.targets.len() as u64)
+        {
+            return Err(INVALID);
+        }
+        calls.push(call);
+    }
+    let sample = Sample {
+        t: round.t,
+        calls,
+        rpc_calls: round.rpc_calls,
+        skipped: round.skipped,
+    };
+    Ok(Some((sample, (ROUND_LIMIT - limit) as u64)))
 }

@@ -397,6 +397,36 @@ samples occupied 436,129 bytes in one file. Version 1 keeps uncompressed
 records without deduplication. Start with the affected group, check the
 estimate and increase the interval or storage budget before widening the scope.
 
+### Replay an incident offline
+
+Use `--at` with a recording directory or a single private v1 file. To see
+which queues were falling behind at 10:42 and why, run both queries against
+the same recording.
+
+```bash
+rocketmq-rs ls queues --on group/order-service --at flight.rmqrec@10:42 --where 'growth > 0'
+rocketmq-rs why group/order-service --at flight.rmqrec@10:42
+rocketmq-rs get group/order-service --at flight.rmqrec@-10m
+rocketmq-rs refs group/order-service --at flight.rmqrec --output json
+```
+
+Omit the time to use the latest sample. `@-10m` means ten minutes before
+the last recorded read. The CLI interprets `HH:MM` and `HH:MM:SS` in the
+local time zone. If the time occurs more than once, include the date and
+offset, for example `flight.rmqrec@2026-12-14T10:42:00+08:00`.
+
+The first table line, `AT … (recorded)`, shows the actual sample time.
+JSON output stays a single object with an RFC 3339 timestamp in
+`scope.recordedAt`. If a required read is absent or more than two sampling
+intervals old at the requested time, the CLI reports `not recorded` and
+exits 70 even with `--allow-unknown`. It never queries a live cluster to
+fill a gap.
+
+Replay needs no credentials and ignores live target environment variables.
+It rejects `-n`, `--context`, `--context-file` and `--cluster`. An address prefix
+must match the recorded context. Write commands reject `--at`. Use
+`snapshot` for legacy snapshot files.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its
