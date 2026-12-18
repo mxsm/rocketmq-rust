@@ -24,7 +24,7 @@ use rocketmq_admin_core::core::{
     consumer_runtime, infrastructure_observation, lite, message, message_index, proxy, queue, security, topic,
     topic_observation,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, to_value};
 use tokio::time::Instant;
 
@@ -150,9 +150,9 @@ fn arguments<const N: usize>(fields: [(&str, serde_json::Result<Value>); N]) -> 
 }
 
 // The inventory belongs to Core and intentionally has no wire contract.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "consumer::ClusterConsumerInventory")]
-struct Inventory {
+pub(super) struct Inventory {
     groups: BTreeSet<String>,
     topics: BTreeSet<String>,
 }
@@ -175,6 +175,8 @@ macro_rules! method_name {
         stringify!($method)
     };
 }
+
+pub(super) use method_name;
 
 macro_rules! forward {
     ($($module:ident::$capability:ident {

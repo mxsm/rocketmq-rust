@@ -21,8 +21,6 @@ mod filter;
 mod list_plan;
 mod query;
 mod reads;
-// The recording engine is exercised internally until the private segment writer is wired in.
-#[cfg(test)]
 mod recording;
 mod render;
 mod target;

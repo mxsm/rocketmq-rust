@@ -49,6 +49,7 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
         "--hold",
         "--timeout",
         "rocketmq-rs watch <ADDRESS>",
+        "rocketmq-rs record <ADDRESS>... -o DIR",
         "watch lag",
         "NDJSON",
         "prod:group/order-service/config",

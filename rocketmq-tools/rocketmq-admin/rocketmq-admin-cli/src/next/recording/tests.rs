@@ -21,7 +21,7 @@ use tokio::time::{Instant, sleep};
 
 use super::Recording;
 use crate::next::diagnosis::loopback::with_group;
-use crate::next::verbs::record::{capture, drive, validate};
+use crate::next::verbs::record::round::{capture, drive, validate};
 
 #[tokio::test]
 async fn forwarding_keeps_typed_answers_errors_and_broker_charges() {

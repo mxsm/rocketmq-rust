@@ -19,12 +19,13 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, Prefix};
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{LocalFree, GENERIC_WRITE};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     EqualSid, GetAce, GetTokenInformation, IsValidAcl, IsValidSid, IsWellKnownSid, TokenUser,
     WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
+    TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_TYPE_DISK,
@@ -80,7 +81,13 @@ pub fn open_disk(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn verify_private(file: File) -> io::Result<File> {
+/// Verify the owner and DACL of an already opened file or directory.
+/// The caller checks the handle type and rejects reparse points separately.
+///
+/// # Errors
+/// Rejects inaccessible security descriptors, foreign owners and grants to
+/// principals other than the current owner, SYSTEM and administrators.
+pub fn verify_private(file: File) -> io::Result<File> {
     let mut owner = null_mut();
     let mut acl = null_mut();
     let mut descriptor = null_mut();
@@ -197,14 +204,75 @@ fn with_user_sid<T>(f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
 /// # Errors
 /// Fails if the protected descriptor or exclusive new file cannot be created.
 pub fn create_private(path: &Path) -> io::Result<File> {
+    new_file(path, GENERIC_WRITE, 0)
+}
+
+/// Create a protected recording file that readers can open while it grows.
+///
+/// # Errors
+/// Fails if the protected descriptor or exclusive new file cannot be created.
+pub fn create_private_stream(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, READ_CONTROL};
+
+    // The writer verifies the file's link count and DACL on this same handle.
+    new_file(
+        path,
+        GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+        FILE_SHARE_READ,
+    )
+}
+
+fn new_file(path: &Path, access: u32, share: u32) -> io::Result<File> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
+
+    with_private_policy(path, |name, attributes| {
+        // SAFETY: The path is NUL terminated and the descriptor remains live
+        // through the synchronous, exclusive creation call.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                access,
+                share,
+                attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW returned a new, exclusively owned disk handle.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    })
+}
+
+/// Create a new directory with the same protected DACL as a private file.
+///
+/// # Errors
+/// Rejects existing paths and any failure to create a protected directory.
+pub fn create_private_directory(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
+    with_private_policy(path, |name, attributes| {
+        // SAFETY: The NUL-terminated name and the descriptor are valid for
+        // this synchronous call.
+        if unsafe { CreateDirectoryW(name.as_ptr(), attributes) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
+fn with_private_policy<T>(
+    path: &Path,
+    create: impl FnOnce(&[u16], &SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::FromRawHandle;
-    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
 
     let sid = with_user_sid(|sid| {
         let mut output = null_mut();
@@ -250,22 +318,5 @@ pub fn create_private(path: &Path) -> io::Result<File> {
         return Err(denied());
     }
     name.push(0);
-    // SAFETY: the absolute local path is NUL terminated. Both security structures
-    // remain alive through the synchronous, exclusive creation call.
-    let handle = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_WRITE,
-            0,
-            &attributes,
-            CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL,
-            null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: CreateFileW returned a new, exclusively owned disk handle.
-    Ok(unsafe { File::from_raw_handle(handle) })
+    create(&name, &attributes)
 }

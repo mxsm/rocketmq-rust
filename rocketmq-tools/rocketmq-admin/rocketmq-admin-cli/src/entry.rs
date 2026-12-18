@@ -77,7 +77,7 @@ fn read_command(arguments: &[OsString]) -> bool {
         return true;
     }
     match first.to_str() {
-        Some("ls" | "get" | "refs" | "why" | "wait" | "--show-target") => true,
+        Some("ls" | "get" | "refs" | "why" | "wait" | "record" | "--show-target") => true,
         Some("watch") => !forwarded_task("watch", arguments.get(1).and_then(|arg| arg.to_str())),
         Some("catalog" | "completion" | "__complete" | "--generate-completion") => true,
         Some("-h" | "--help" | "help") => arguments.len() == 1,
@@ -367,6 +367,7 @@ mod tests {
             "why",
             "wait",
             "watch",
+            "record",
             "--show-target",
             "catalog",
             "completion",

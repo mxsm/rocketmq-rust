@@ -107,6 +107,38 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
 }
 
 #[test]
+fn recording_is_a_read_with_a_required_private_destination() {
+    let data = catalog();
+    let record = named(&data["verbs"], "record");
+    assert_eq!(record["effect"], "read");
+    let help = offline(&["record", "--help"]);
+    for flag in [
+        "--every",
+        "--keep",
+        "--max-size",
+        "--once",
+        "--max-calls",
+        "-n",
+        "--context",
+        "-o",
+        "--directory",
+    ] {
+        assert!(has_flag(record, flag), "{flag}");
+        assert!(help.contains(flag), "{flag}");
+    }
+    assert!(
+        record["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| { arg["required"] == true && arg["flags"].as_array().unwrap().iter().any(|flag| flag == "-o") })
+    );
+    for flag in ["--output", "--apply", "--allow-unknown"] {
+        assert!(!has_flag(record, flag), "{flag}");
+    }
+}
+
+#[test]
 fn polling_verbs_and_the_forwarded_watch_task_have_separate_contracts() {
     let data = catalog();
     let verbs = &data["verbs"];

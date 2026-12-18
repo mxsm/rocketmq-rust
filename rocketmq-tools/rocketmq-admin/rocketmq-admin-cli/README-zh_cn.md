@@ -234,6 +234,27 @@ rocketmq-rs watch east-test:group/order-service --interval 10s
 和 `unknown`。按 Ctrl+C 停止观察，退出码为 130。
 原有 `watch lag` 任务仍按固定轮数执行。
 
+### 将只读查询录到私有目录
+
+```bash
+rocketmq-rs record east-test:group/order-service -o flight.rmqrec --every 10s --keep 2h
+rocketmq-rs record group/order-service -n 127.0.0.1:9876 --once -o sample.rmqrec
+```
+
+使用已登记的环境或 `-n` 指定目标。父目录必须已存在。CLI 会创建私有目录，
+写完首轮后打印实际大小、预计每小时的调用量和磁盘占用，然后在前台继续运行。
+按 Ctrl+C 停止，退出码为 130。只录一轮时使用 `--once`。
+同一目录只允许一个写入进程。
+
+默认每 10 秒采样一次，保留 2 小时。时长使用正整数，单位为 `s`、`m` 或 `h`。
+慢轮次会跳过错过的采样点。多个对象共用一个集群和每轮的 `--max-calls` 预算，
+默认 200 次。超过 `--max-size` 时会提前整段删除旧数据。默认上限为 `1GiB`，
+可输入字节数，或加 `KiB`、`MiB`、`GiB` 后缀。
+
+v1 格式使用 JSON Lines，默认不记录消息正文、属性值和凭据。
+文件仍包含真实对象名、物理消息 ID 和 Broker 地址，请妥善保管原目录。
+设置 `ROCKETMQ_ADMIN_CEILING=read` 后也可以将这些只读结果写到本机。
+
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
 在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档

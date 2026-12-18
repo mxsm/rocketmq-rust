@@ -14,7 +14,9 @@
 
 //! The recording layer only sees the typed read boundary.
 
+pub(super) mod file;
 mod methods;
+mod privacy;
 mod session;
 #[cfg(test)]
 mod tests;

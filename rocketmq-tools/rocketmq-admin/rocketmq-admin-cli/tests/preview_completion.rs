@@ -72,6 +72,12 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
             "why",
             "wait",
             "watch",
+            "record",
+            "--every",
+            "--keep",
+            "--max-size",
+            "--once",
+            "--directory",
             "--until",
             "--hold",
             "--rounds",
@@ -217,7 +223,7 @@ async fn exercise_shell(shell: &str, args: &[&str], expected: &str) {
     cli.env("PATH", std::env::join_paths(paths).unwrap())
         .env("TEST_NS", listener.local_addr().unwrap().to_string())
         .env("POWERSHELL_TELEMETRY_OPTOUT", "1");
-    let requests = &[106, 224, 106, 201, 106, 201, 106, 201, 106];
+    let requests = &[106, 224, 106, 201, 106, 201, 106, 201, 106, 106, 201];
     assert_eq!(run(&listener, cli, requests).await, expected);
 }
 
@@ -258,6 +264,26 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=3
         _rocketmq__rs rocketmq-rs --rou lag
         printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs record -n "$TEST_NS" -o east:group/path topic/Orders group/ord)
+        COMP_CWORD=7
+        _rocketmq__rs rocketmq-rs group/ord topic/Orders
+        printf '%s\n' "${COMPREPLY[@]}"
+        for flag in -o --directory --every --keep --max-size; do
+            COMP_WORDS=(rocketmq-rs record group/orders -n "$TEST_NS" "$flag" group/ord)
+            COMP_CWORD=6
+            _rocketmq_rs_online && exit 1
+        done
+        COMP_WORDS=(rocketmq-rs record group/orders --directory = east : group/ord)
+        COMP_CWORD=7
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs record group/orders --directory=east:group/ord)
+        COMP_CWORD=3
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs record -n "$TEST_NS" east : topic/Orders group/ord)
+        COMP_CWORD=7
+        COMPREPLY=()
+        _rocketmq_rs_online
+        [[ ${#COMPREPLY[@]} -eq 0 ]] || exit 1
         COMP_WORDS=(rocketmq-rs wait -n "$TEST_NS" --until group/ord)
         COMP_CWORD=5
         _rocketmq_rs_online && exit 1
@@ -269,7 +295,7 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
     exercise_shell(
         "bash",
         &["--noprofile", "--norc", "-c", script],
-        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\ngroup/orders\nbroker/broker-a\n--rounds\n",
+        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
     )
     .await;
 }
@@ -283,13 +309,18 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
                 "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",
                 "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --fail-on c',
                 "rocketmq-rs wait -n $env:TEST_NS group/ord","rocketmq-rs watch -n $env:TEST_NS broker/b",
-                'rocketmq-rs watch lag --rou') {
+                'rocketmq-rs watch lag --rou',"rocketmq-rs record -n $env:TEST_NS -o east:group/path topic/Orders group/ord") {
             (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
         }
         # Probe the completer separately from the restricted broker name parser.
         function rocketmq-rs {
             if ($args[1] -cin 'topic/NoMatch','group/') { return }
+            if ($args[1] -ceq 'east:group/ord') { return 'east:group/orders' }
             'broker/quote' + [char]0x201a + [char]0x201b
+        }
+        $line = 'rocketmq-rs record east:topic/Orders group/ord'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne 'group/orders') {
+            throw 'Recording completion used the wrong context'
         }
         $line = 'rocketmq-rs get broker/quote'
         $text = (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
@@ -301,6 +332,13 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
             'rocketmq-rs refs -n $env:TEST_NS topic/Ord'
             'rocketmq-rs get east:client/id --on west:group/ord'
             'rocketmq-rs wait --until group/ord'
+            'rocketmq-rs record group/orders -o group/ord'
+            'rocketmq-rs record group/orders -oeast:group/ord'
+            'rocketmq-rs record group/orders --directory east:topic/ord'
+            'rocketmq-rs record group/orders --every group/ord'
+            'rocketmq-rs record group/orders --keep group/ord'
+            'rocketmq-rs record group/orders --max-size group/ord'
+            'rocketmq-rs record east:topic/Orders west:group/ord'
             'rocketmq-rs watch lag group/ord'
             # With an empty word, filename fallback would list the working directory.
             if ($PSVersionTable.PSVersion -ge [version]'7.7') { 'rocketmq-rs ls clients --on ' }
@@ -322,7 +360,7 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
     exercise_shell(
         "pwsh",
         &[args[0], args[1], args[2], script],
-        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\ngroup/orders\nbroker/broker-a\n--rounds\n",
+        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
     )
     .await;
 }

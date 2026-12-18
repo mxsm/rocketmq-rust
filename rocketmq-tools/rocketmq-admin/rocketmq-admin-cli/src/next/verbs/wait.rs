@@ -73,7 +73,7 @@ pub(in crate::next) struct Wait {
     timeout: Duration,
 }
 
-fn duration(value: &str) -> Result<Duration, &'static str> {
+pub(super) fn duration(value: &str) -> Result<Duration, &'static str> {
     let (digits, scale) = match value.as_bytes().last() {
         Some(b's') => (&value[..value.len() - 1], 1),
         Some(b'm') => (&value[..value.len() - 1], 60),

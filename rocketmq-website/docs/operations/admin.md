@@ -329,6 +329,74 @@ one `rocketmq.admin/v1` JSON object per line (NDJSON). Check `data.sample`,
 `data.rows` and `unknown` on each line. Ctrl+C stops the stream with 130.
 The separate `watch lag` task still uses a fixed number of rounds.
 
+### Record reads in a private directory
+
+```bash
+rocketmq-rs record east-test:group/order-service -o flight.rmqrec --every 10s --keep 2h
+rocketmq-rs record group/order-service -n 127.0.0.1:9876 --once -o sample.rmqrec
+```
+
+Use a registered context or `-n`. The directory's parent must exist. The CLI
+creates a private directory and prints the first sample's size and projected
+hourly load. It then runs in the foreground until Ctrl+C (exit 130).
+Use `--once` to stop after one sample. One writer owns a directory at a time.
+
+The interval defaults to 10 seconds and retention to two hours. Use positive
+whole durations in `s`, `m` or `h`. Slow rounds skip ticks. All targets share one
+cluster and the same `--max-calls` budget per round (default 200). The CLI drops
+old segments when the directory exceeds `--max-size` (default `1GiB`). Supply
+bytes or use the suffix `KiB`, `MiB` or `GiB`.
+
+The v1 JSON Lines files omit message bodies, property values and credentials.
+They contain real object names, physical message IDs and Broker addresses.
+Keep the original directory private. The read ceiling permits this local write.
+
+Each round runs the read paths of `get`, `ls`, `refs` and `why` that apply to
+the target. For a group this includes the two progress samples for queue
+growth. Use the same target list, interval and pinned masters when restarting
+in an existing directory. Each restart opens a new file.
+
+#### Recording format v1
+
+The filename gives the UTC start time, for example
+`20270115T080000.000Z.jsonl`. A segment spans up to ten minutes. A shorter
+retention window or the size cap can start the next segment earlier.
+The last sample in a segment must expire before age-based deletion.
+A single sample larger than the cap stops the recording without evicting
+the previous sample.
+
+1. The header records `format`, `cli_version`, `environment`, `cluster`,
+   `interval_ms`, `targets` and the pinned `masters`.
+2. A round starts with its observation time `t` in Unix milliseconds,
+   `calls` (the number of following records), `rpc_calls` and `skipped`.
+3. Each read stores its start `t`, method `q`, request `req`, result `ok` or
+   error code `err`, and duration `ms`. The target index, verb and list kind
+   disambiguate repeated requests. The batched lag read includes its RPC cost.
+
+After an interrupted write, readers ignore an unterminated last line and
+its incomplete round. A damaged complete line fails validation. On Unix the
+directory uses mode `0700` and files use `0600`. Windows uses a protected ACL.
+Avoid symlinks and shared directories.
+
+#### Estimate disk use
+
+A local Rust cluster had one Broker, 100 application groups with retry topics,
+eight system groups and no connected consumers. One queue had a lag of one.
+The following are measured first samples, including the header. The hourly
+figures assume a sample starts every 10 seconds.
+
+| Targets | Typed reads | First sample | Projected bytes per hour |
+| --- | ---: | ---: | ---: |
+| One group | 19 | 145,495 B | 52,315,896 |
+| All 100 application groups | 1,603 | 14,330,191 B | 5,158,175,628 |
+
+The 100-target run used `--max-calls 5000 --once` and took about 16 seconds.
+A 10-second schedule would skip ticks under that load. The single-group
+run used about 49.9 MiB per projected hour. Three consecutive 10-second
+samples occupied 436,129 bytes in one file. Version 1 keeps uncompressed
+records without deduplication. Start with the affected group, check the
+estimate and increase the interval or storage budget before widening the scope.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its
@@ -379,7 +447,7 @@ rocketmq-rs --show-target --context east-test --output json
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
 accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
-`catalog`,
+`record`, `catalog`,
 `completion`, `--show-target`, help and version information. Writes, older
 tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other

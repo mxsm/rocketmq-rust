@@ -33,7 +33,7 @@ pub(super) fn bash(script: String) -> String {
 
 const BASH: &str = r#"_rocketmq_rs_online() {
     local verb="${COMP_WORDS[1]}" word="${COMP_WORDS[COMP_CWORD]}" prev=$((COMP_CWORD - 1))
-    local i flag value lead= scope= candidate escaped
+    local i flag value lead= scope= candidate escaped prefix
     local -a target=()
     if [[ $verb == watch && ${COMP_WORDS[2]-} == lag ]]; then return 1; fi
     # Bash normally splits both prod:group/x and host:port at ':'.
@@ -45,22 +45,47 @@ const BASH: &str = r#"_rocketmq_rs_online() {
     if [[ ${COMP_WORDS[prev]} == = && $prev -ge 2 ]]; then
         prev=$((prev - 1))
     fi
+    if [[ $verb == record && $word == -* ]]; then return 1; fi
     case "${COMP_WORDS[prev]}" in
         --on) word="${word:-group/}" ;;
         -n|--namesrvAddr|--context|--context-file|--cluster|--where|--output|--max-calls|--topic|--fail-on) return 1 ;;
         --until|--hold|--timeout|--interval) return 1 ;;
+        -o|--directory|--every|--keep|--max-size) return 1 ;;
     esac
     case "$verb:${COMP_WORDS[prev]}:${word#*:}" in
         get:--on:group/*|ls:--on:group/*) ;;
         *:--on:*) return 1 ;;
         get:*:topic/*|get:*:group/*|get:*:broker/*|refs:*:topic/*|refs:*:group/*|why:*:group/*) ;;
         wait:*:topic/*|wait:*:group/*|wait:*:broker/*|watch:*:topic/*|watch:*:group/*|watch:*:broker/*) ;;
+        record:*:topic/*|record:*:group/*|record:*:broker/*) ;;
         *) return 1 ;;
     esac
     # No filename fallback on a missing target or a timed-out lookup.
     compopt +o default +o bashdefault 2>/dev/null || :
     for ((i=2; i<${#COMP_WORDS[@]}; i++)); do
         flag="${COMP_WORDS[i]}"
+        if [[ $verb == record ]]; then
+            # Collect the shared context from positional addresses only.
+            # A directory can look like a second, prefixed address.
+            case "$flag" in
+                -o|--directory|--every|--keep|--max-size|--max-calls)
+                    i=$((i+1))
+                    if [[ ${COMP_WORDS[i]-} == = ]]; then i=$((i+1)); fi
+                    while [[ ${COMP_WORDS[i+1]-} == : ]]; do i=$((i+2)); done
+                    continue ;;
+            esac
+            prefix=
+            if [[ $flag =~ ^([a-zA-Z0-9][a-zA-Z0-9_.-]*:)(topic|group|broker|queue|client|msg)/ ]]; then
+                prefix="${BASH_REMATCH[1]}"
+            elif [[ $flag =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && ${COMP_WORDS[i+1]-} == : &&
+                    ${COMP_WORDS[i+2]-} =~ ^(topic|group|broker|queue|client|msg)/ ]]; then
+                prefix="$flag:"
+            fi
+            if [[ -n $prefix ]]; then
+                [[ -z $scope || $scope == "$prefix" ]] || return 0
+                scope="$prefix"
+            fi
+        fi
         # get prod:client/id --on group/x inherits prod from the client.
         if [[ $verb == get && ${COMP_WORDS[prev]} == --on ]]; then
             if [[ $flag == *:client/* ]]; then
@@ -90,7 +115,7 @@ const BASH: &str = r#"_rocketmq_rs_online() {
         target+=("$flag" "$value")
     done
     if [[ -n $scope && $word != "$scope"* ]]; then
-        [[ $word == group/* ]] || return 0
+        [[ $word == group/* || ( $verb == record && $word != *:* ) ]] || return 0
         lead="$scope"
         word="$scope$word"
     fi
@@ -136,9 +161,12 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     # Preserve the forwarded lag subcommand. Other watch positionals are addresses.
     if ($verb -ceq 'watch' -and $tokens.Count -gt 2 -and $tokens[2].Extent.Text -ceq 'lag') { $verb = 'watch lag' }
     # The static generator treats positional values as nested verbs.
-    if ($verb -cin 'ls','get','refs','why','wait','watch','catalog','completion') { $commandElements = $tokens[0,1] }
+    if ($verb -cin 'ls','get','refs','why','wait','watch','record','catalog','completion') { $commandElements = $tokens[0,1] }
     $previous = ''
     foreach ($token in $tokens) {
+        # PowerShell may offer only the suffix after a colon in -oeast:group/x.
+        if ($verb -ceq 'record' -and $token.Extent.StartOffset -lt $cursorPosition -and
+            $token.Extent.EndOffset -ge $cursorPosition -and $token.Extent.Text -cmatch '^-o.+') { return }
         if ($token.Extent.EndOffset -gt ($cursorPosition - $wordToComplete.Length)) { break }
         $previous = $token.Extent.Text
     }
@@ -155,13 +183,13 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     if ($previous -ceq '--on' -and !$wordToComplete) { $wordToComplete = 'group/' }
     if ($wordToComplete -cmatch '^(?:[A-Za-z0-9_.-]+:)?(topic|group|broker)/' -and
         $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output','--max-calls','--topic','--fail-on' -and
-        $previous -cnotin '--until','--hold','--timeout','--interval') {
+        $previous -cnotin '--until','--hold','--timeout','--interval','-o','--directory','--every','--keep','--max-size') {
         $kind = $Matches[1]
         if ($previous -ceq '--on') {
             if ($verb -cnotin 'ls','get' -or $kind -cne 'group') { return }
         } elseif ($verb -ceq 'why') {
             if ($kind -cne 'group') { return }
-        } elseif ($verb -cnotin 'get','wait','watch' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
+        } elseif ($verb -cnotin 'get','wait','watch','record' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
         # PowerShell 7.7+ accepts a single empty string to suppress filename fallback.
         # Older versions throw on both null and empty strings, so emit no objects there.
         $noMatches = @(if ($PSVersionTable.PSVersion -ge [version]'7.7') { '' })
@@ -169,6 +197,14 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         $scope = ''
         for ($i = 2; $i -lt $tokens.Count; $i++) {
             $flag = $tokens[$i].Extent.Text
+            if ($verb -ceq 'record') {
+                if ($flag -cin '-o','--directory','--every','--keep','--max-size','--max-calls') { $i++; continue }
+                if ($tokens[$i] -is [StringConstantExpressionAst] -and
+                    $tokens[$i].Value -cmatch '^([A-Za-z0-9][A-Za-z0-9_.-]*:)(topic|group|broker|queue|client|msg)/') {
+                    if ($scope -and $scope -cne $Matches[1]) { return $noMatches }
+                    $scope = $Matches[1]
+                }
+            }
             if ($previous -ceq '--on' -and $flag -cmatch '^([A-Za-z0-9_.-]+:)client/') {
                 $scope = $Matches[1]
             }
@@ -187,7 +223,7 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         }
         if ($wordToComplete.StartsWith($scope, [StringComparison]::Ordinal)) {
             $scope = ''
-        } elseif ($wordToComplete -cnotmatch '^group/') { return $noMatches }
+        } elseif ($wordToComplete -cnotmatch '^(topic|group|broker)/') { return $noMatches }
         $wordToComplete = $scope + $wordToComplete
         $candidates = @(& rocketmq-rs __complete $wordToComplete @target 2>$null)
         if ($candidates.Count -eq 0) { return $noMatches }

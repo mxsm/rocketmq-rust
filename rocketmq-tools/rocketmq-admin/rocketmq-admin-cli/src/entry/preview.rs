@@ -38,6 +38,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs wait <ADDRESS> --until SQL92 [--hold DURATION] --timeout DURATION
                         [--interval DURATION] [--output json]
        rocketmq-rs watch <ADDRESS> [--interval DURATION] [--output json]
+       rocketmq-rs record <ADDRESS>... -o DIR [--every DURATION] [--keep DURATION]
+                          [--max-size SIZE] [--once]
        rocketmq-rs --show-target [ADDRESS] [--context NAME | -n ADDR] [--cluster NAME]
 
   ls                      List objects, show columns or explain a query
@@ -46,6 +48,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   why                     Explain consumer lag and suggest one next step
   wait                    Wait for a condition to stay true
   watch                   Refresh an object in a terminal or stream NDJSON to a pipe
+  record                  Save read observations in a private, rotating directory
   catalog                 List verbs, arguments, columns and costs (--output json)
   completion <shell>      Generate Bash or PowerShell completion (--generate-completion <shell>)
   mqadmin-rs <command>    Run an existing admin command
@@ -62,7 +65,7 @@ Partial results exit 70. Use --allow-unknown with ls, get, refs or why to keep t
 With --fail-on cause, why exits 1 on a confirmed cause even if some evidence is missing.
 wait and watch poll every 10s by default (minimum 2s). At timeout, wait exits 70 for an
 unknown result or 75 if the condition did not hold long enough. Ctrl+C exits 130.
-ROCKETMQ_ADMIN_CEILING=read blocks compatibility commands and writes before connecting.
+ROCKETMQ_ADMIN_CEILING=read blocks compatibility commands and cluster writes before connecting.
 Run 'rocketmq-rs mqadmin-rs help <command>' for command options.
 Use --version or --verbose --version for release information.
 New forms in migration hints describe the planned syntax.";
@@ -82,7 +85,7 @@ Use 'rocketmq-rs ls --help' for queries and offline plans.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
     match args.first().and_then(|arg| arg.to_str()) {
-        Some("ls" | "get" | "refs" | "why" | "wait" | "watch" | "catalog" | "completion") => {
+        Some("ls" | "get" | "refs" | "why" | "wait" | "watch" | "record" | "catalog" | "completion") => {
             return crate::next::query(args, super::admin_cli_runtime_config());
         }
         Some("--show-target") => return crate::next::show_target(args, super::admin_cli_runtime_config()),
