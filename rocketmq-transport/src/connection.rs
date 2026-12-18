@@ -1668,7 +1668,6 @@ impl Connection {
     ///
     /// Similar to `send_command`, but borrows the command mutably instead of
     /// consuming it. Use when the caller needs to retain ownership.
-    /// **Automatically marks connection as Degraded on I/O errors.**
     ///
     /// # Arguments
     ///
@@ -1677,12 +1676,14 @@ impl Connection {
     /// # Returns
     ///
     /// - `Ok(())`: Command successfully sent
-    /// - `Err(e)`: Network I/O error occurred (connection marked as Degraded)
+    /// - `Err(e)` if encoding, frame validation, writer admission or writing fails.
     ///
     /// # Note
     ///
-    /// This method may consume the command's body (`take_body()`), modifying
-    /// the original command.
+    /// Encoding and frame validation run on a clone. If either fails, the caller's
+    /// command retains its body. After encoding succeeds, this method takes the
+    /// body from the caller's command before submitting the frame. A later error
+    /// leaves the command without a body.
     pub async fn send_command_ref(&mut self, command: &mut RemotingCommand) -> Result<(), rocketmq_error::SharedError> {
         let class = self
             .response_class()
