@@ -24,6 +24,7 @@ use crate::protocol::LanguageCode;
 /// This structure contains metadata about a producer, such as its identity,
 /// network location, programming language, client version, and last heartbeat time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
 pub struct ProducerInfo {
     /// Unique identifier for the producer client
     #[serde(alias = "clientId")]
@@ -32,7 +33,7 @@ pub struct ProducerInfo {
     /// Address text recorded for this producer.
     ///
     /// Broker snapshots can contain a socket endpoint, `embedded`, or a `session:` label.
-    #[serde(alias = "remoteIP")]
+    #[serde(rename(serialize = "remoteIP"), alias = "remoteIP")]
     remote_ip: String,
 
     /// Programming language of the producer client SDK
