@@ -312,7 +312,9 @@ impl StatefulAuthorizationStrategy {
         }
     }
 
-    /// Evicts oldest entries if cache is over capacity.
+    /// When the cache is at or above capacity, removes up to
+    /// `(cache_max_size / 10).max(1)` entries in arbitrary map iteration order.
+    /// Expiration is handled separately by [`Self::evict_expired`].
     fn evict_if_full(&self) {
         let mut cache = self.write_cache_recovering();
 
