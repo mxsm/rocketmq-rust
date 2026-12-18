@@ -35,7 +35,7 @@ use super::target::write_result;
 use super::verbs::why::Explanation;
 
 mod json;
-pub(super) use json::{local, target};
+pub(super) use json::{local, poll, target};
 
 pub(crate) fn wants_json(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == "--output=json")
@@ -142,6 +142,11 @@ pub(super) struct Record {
 }
 
 impl Record {
+    pub(super) fn retain_fields(&mut self, keep: impl Fn(&str) -> bool) {
+        self.fields.retain(|name, _| keep(name));
+        self.unknown.retain(|name| keep(name));
+    }
+
     pub(super) fn new(address: impl Into<String>) -> Self {
         Self {
             address: address.into(),
@@ -165,7 +170,7 @@ impl Record {
     }
 }
 
-#[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct Unknown {
     subject: String,
     reason: String,
@@ -183,6 +188,10 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub(super) fn has_unknown(&self) -> bool {
+        self.truncated || !self.unknown.is_empty() || self.rows.iter().any(|row| !row.unknown.is_empty())
+    }
+
     pub(super) fn push(&mut self, row: Record) {
         self.rows.push(row);
     }
@@ -387,7 +396,7 @@ fn shell_word(s: &str) -> String {
     format!("'{quoted}'")
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Identity {
     pub(super) context: Option<String>,
     pub(super) cluster: String,

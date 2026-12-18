@@ -36,7 +36,7 @@ use crate::commands::Dispatch;
 pub(crate) mod flat;
 mod powershell;
 mod process;
-pub(crate) use process::with_preview_client;
+pub(crate) use process::{interrupt, with_preview_client};
 
 #[derive(Parser)]
 #[command(name = "rocketmq-admin-cli")]

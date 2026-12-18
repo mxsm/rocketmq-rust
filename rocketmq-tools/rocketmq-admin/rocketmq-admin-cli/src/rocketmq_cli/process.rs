@@ -78,7 +78,7 @@ impl RocketMQCli {
 
 // Register the interrupt listener only for an owned remote task. The embedded
 // handle instead observes cancellation from its caller's task group.
-async fn interrupt() {
+pub(crate) async fn interrupt() {
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
     }

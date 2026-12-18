@@ -189,7 +189,7 @@
         "topic": { "$ref": "#/$defs/name" }
       }
     },
-    "previewOperation": { "enum": ["ls", "get", "refs", "why", "catalog", "show-target", "preview"] },
+    "previewOperation": { "enum": ["ls", "get", "refs", "why", "wait", "watch", "catalog", "show-target", "preview"] },
     "previewText": { "type": "string", "minLength": 1 },
     "previewScope": {
       "type": "object",
@@ -227,6 +227,24 @@
         "why": { "$ref": "#/$defs/previewText" }
       }
     },
+    "previewRowList": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address", "fields", "different"],
+        "properties": {
+          "address": { "$ref": "#/$defs/previewText" },
+          "broker": { "$ref": "#/$defs/previewText" },
+          "different": { "type": "boolean" },
+          "unknown": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
+          "fields": {
+            "type": "object",
+            "additionalProperties": { "type": ["string", "number", "boolean", "null", "array"], "items": { "type": "string" } }
+          }
+        }
+      }
+    },
     "previewRows": {
       "type": "object",
       "additionalProperties": false,
@@ -234,25 +252,77 @@
       "properties": {
         "matched": { "type": "integer", "minimum": 0 },
         "unmatched": { "type": "integer", "minimum": 0 },
-        "rows": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["address", "fields", "different"],
-            "properties": {
-              "address": { "$ref": "#/$defs/previewText" },
-              "broker": { "$ref": "#/$defs/previewText" },
-              "different": { "type": "boolean" },
-              "unknown": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
-              "fields": {
-                "type": "object",
-                "additionalProperties": { "type": ["string", "number", "boolean", "null", "array"], "items": { "type": "string" } }
-              }
-            }
+        "rows": { "$ref": "#/$defs/previewRowList" }
+      }
+    },
+    "previewPoll": {
+      "properties": {
+        "operation": { "enum": ["wait", "watch"] },
+        "next": { "maxItems": 0 },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rows", "sample", "elapsedMs"],
+          "properties": {
+            "rows": { "$ref": "#/$defs/previewRowList" },
+            "sample": { "type": "integer", "minimum": 0 },
+            "elapsedMs": { "type": "integer", "minimum": 0 },
+            "condition": { "enum": ["true", "false", "unknown"] },
+            "heldMs": { "type": "integer", "minimum": 0 }
           }
         }
-      }
+      },
+      "if": { "properties": { "operation": { "const": "wait" } } },
+      "then": {
+        "properties": {
+          "data": {
+            "required": ["condition", "heldMs"],
+            "allOf": [
+              {
+                "if": { "properties": { "condition": { "enum": ["true", "false"] } } },
+                "then": { "properties": { "sample": { "minimum": 1 } } }
+              },
+              {
+                "if": { "properties": { "condition": { "enum": ["false", "unknown"] } } },
+                "then": { "properties": { "heldMs": { "const": 0 } } }
+              }
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "status": { "enum": ["complete", "partial"] },
+          "data": { "properties": { "sample": { "minimum": 1 }, "condition": false, "heldMs": false } }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "status": { "const": "complete" }, "scope": { "$ref": "#/$defs/previewScope" },
+            "data": { "properties": { "condition": { "const": "true" } } }
+          }
+        },
+        {
+          "properties": {
+            "status": { "const": "timeout" }, "scope": { "$ref": "#/$defs/previewScope" },
+            "data": { "properties": { "condition": { "enum": ["true", "false"] } } }
+          }
+        },
+        {
+          "properties": {
+            "status": { "const": "partial" }, "exitCode": { "const": 70 },
+            "scope": { "oneOf": [{ "$ref": "#/$defs/previewScope" }, { "const": {} }] },
+            "data": { "properties": { "condition": { "const": "unknown" } } }
+          }
+        },
+        {
+          "properties": {
+            "status": { "const": "cancelled" },
+            "scope": { "oneOf": [{ "$ref": "#/$defs/previewScope" }, { "const": {} }] }
+          }
+        }
+      ]
     },
     "whyFinding": {
       "type": "object",
@@ -384,18 +454,22 @@
     "previewResult": {
       "required": ["unknown", "next"],
       "properties": { "warnings": { "maxItems": 0 } },
-      "if": { "properties": { "status": { "enum": ["complete", "local", "partial"] } } },
+      "if": { "properties": { "status": { "enum": ["complete", "local", "partial", "timeout", "cancelled"] } } },
       "then": {
         "properties": { "error": false, "failures": { "maxItems": 0 } },
         "if": { "properties": { "status": { "const": "partial" } } },
         "then": { "properties": { "unknown": { "minItems": 1 } } },
         "else": {
-          "properties": {
-            "unknown": { "maxItems": 0 },
-            "data": { "properties": { "rows": { "items": { "properties": { "unknown": false } } } } }
+          "if": { "properties": { "status": { "enum": ["complete", "local", "timeout"] } } },
+          "then": {
+            "properties": {
+              "unknown": { "maxItems": 0 },
+              "data": { "properties": { "rows": { "items": { "properties": { "unknown": false } } } } }
+            }
           }
         },
         "oneOf": [
+          { "$ref": "#/$defs/previewPoll" },
           {
             "properties": {
               "operation": { "enum": ["ls", "get", "refs"] },

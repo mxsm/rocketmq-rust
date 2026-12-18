@@ -201,6 +201,39 @@ rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --outpu
 证据完整时，即使查出根因也退出 0。加上 `--allow-unknown` 会保留未知项并把部分结果的退出码改为 0。
 若使用 `--fail-on cause`，查出根因时优先退出 1，无论证据是否完整。
 
+### 等待恢复或持续观察对象
+
+用 `wait` 确认积压持续低于阈值。用 `watch` 查看该组每轮的积压量。
+
+```bash
+rocketmq-rs wait east-test:group/order-service --until "lag < 100" --hold 2m --timeout 15m
+rocketmq-rs watch east-test:group/order-service --interval 10s
+```
+
+两条命令各自复用一个只读会话。每轮执行一次查询，单独计算 `--max-calls` 预算。
+默认每隔 10 秒开始一次查询，`--interval` 最短为 2 秒。时长用整数加单位表示，
+例如 `2s`、`2m`、`1h`。断连时本轮记为未知，下一轮重试。
+
+`wait` 用严格 SQL92 模式求值。消费组可用 `ls groups --columns` 列出的字段，
+其他地址（包括 `group/order-service/config`）可用 `get` 返回的标量字段。
+对象的所有结果行都要满足条件。不成立或未知都会清零计时。
+省略 `--hold` 时第一次成立就成功。指定后，连续成立的采样必须覆盖保持时间，
+并在必填的 `--timeout` 到期前完成。
+
+| 等待结果 | 退出码 |
+| --- | --- |
+| 条件成立且保持时间足够 | 0 |
+| 到期时条件不成立，或保持时间不足 | 75 |
+| 到期时最后一轮未知，或没有任何一轮完成 | 70 |
+| 按下 Ctrl+C | 130 |
+
+脚本使用 `wait --output json` 时只收到一个结果，可读取 `data.condition`
+（字符串 `true`、`false` 或 `unknown`）和 `data.heldMs`。
+`watch` 在终端刷新显示，接入管道或使用 `--output json` 时每轮输出一行
+`rocketmq.admin/v1` JSON（NDJSON）。请逐行查看 `data.sample`、`data.rows`
+和 `unknown`。按 Ctrl+C 停止观察，退出码为 130。
+原有 `watch lag` 任务仍按固定轮数执行。
+
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
 在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档

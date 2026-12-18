@@ -70,6 +70,11 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
             "catalog",
             "refs",
             "why",
+            "wait",
+            "watch",
+            "--until",
+            "--hold",
+            "--rounds",
             "--fail-on",
             "cause",
             "--context-file",
@@ -212,7 +217,8 @@ async fn exercise_shell(shell: &str, args: &[&str], expected: &str) {
     cli.env("PATH", std::env::join_paths(paths).unwrap())
         .env("TEST_NS", listener.local_addr().unwrap().to_string())
         .env("POWERSHELL_TELEMETRY_OPTOUT", "1");
-    assert_eq!(run(&listener, cli, &[106, 224, 106, 201, 106, 201]).await, expected);
+    let requests = &[106, 224, 106, 201, 106, 201, 106, 201, 106];
+    assert_eq!(run(&listener, cli, requests).await, expected);
 }
 
 #[cfg(unix)]
@@ -240,11 +246,30 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=4
         _rocketmq__rs rocketmq-rs c --fail-on
         printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs wait -n "$TEST_NS" group/ord)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs group/ord "$TEST_NS"
+        printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs watch -n "$TEST_NS" broker/b)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs broker/b "$TEST_NS"
+        printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs watch lag --rou)
+        COMP_CWORD=3
+        _rocketmq__rs rocketmq-rs --rou lag
+        printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs wait -n "$TEST_NS" --until group/ord)
+        COMP_CWORD=5
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs watch lag -n "$TEST_NS" group/ord)
+        COMP_CWORD=5
+        _rocketmq_rs_online && exit 1
+        exit 0
     "#;
     exercise_shell(
         "bash",
         &["--noprofile", "--norc", "-c", script],
-        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\n",
+        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\ngroup/orders\nbroker/broker-a\n--rounds\n",
     )
     .await;
 }
@@ -256,7 +281,9 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         . ([scriptblock]::Create((rocketmq-rs completion powershell | Out-String)))
         foreach ($line in 'rocketmq-rs ls gro','rocketmq-rs ls groups --output j',
                 "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",
-                "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --fail-on c') {
+                "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --fail-on c',
+                "rocketmq-rs wait -n $env:TEST_NS group/ord","rocketmq-rs watch -n $env:TEST_NS broker/b",
+                'rocketmq-rs watch lag --rou') {
             (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
         }
         # Probe the completer separately from the restricted broker name parser.
@@ -273,6 +300,8 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
             'rocketmq-rs get topic/NoMatch'
             'rocketmq-rs refs -n $env:TEST_NS topic/Ord'
             'rocketmq-rs get east:client/id --on west:group/ord'
+            'rocketmq-rs wait --until group/ord'
+            'rocketmq-rs watch lag group/ord'
             # With an empty word, filename fallback would list the working directory.
             if ($PSVersionTable.PSVersion -ge [version]'7.7') { 'rocketmq-rs ls clients --on ' }
         )
@@ -293,7 +322,7 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
     exercise_shell(
         "pwsh",
         &[args[0], args[1], args[2], script],
-        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\n",
+        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\ngroup/orders\nbroker/broker-a\n--rounds\n",
     )
     .await;
 }

@@ -120,6 +120,8 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
         &["get", "--help"],
         &["refs", "--help"],
         &["why", "--help"],
+        &["wait", "--help"],
+        &["watch", "--help"],
         &["--show-target", "--help"],
         &["catalog", "--output", "json"],
         &["--generate-completion=bash"],
@@ -130,6 +132,30 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
             output.stderr.is_empty() && !output.stdout.is_empty(),
             "{args:?}: {output:?}"
         );
+    }
+}
+
+#[test]
+fn polling_rejects_unsupported_options_before_discovery() {
+    for args in [
+        &[
+            "wait",
+            "group/secret-marker",
+            "--until",
+            "lag < 1",
+            "--timeout",
+            "1m",
+            "--allow-unknown",
+        ][..],
+        &["watch", "group/secret-marker", "--allow-unknown"],
+        &["watch", "group/secret-marker", "--apply"],
+        &["watch", "group/secret-marker", "--rounds", "3"],
+    ] {
+        let output = run(RS, "read", &[args, &["--output=json"]].concat(), 64);
+        assert!(output.stderr.is_empty());
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["operation"], args[0]);
+        assert_eq!(response["status"], "invalid");
     }
 }
 

@@ -30,6 +30,8 @@ mod loopback;
 mod object_queries;
 #[path = "context/plan.rs"]
 mod plan;
+#[path = "context/poll.rs"]
+mod poll;
 #[path = "context/query_cost.rs"]
 mod query_cost;
 #[path = "context/snapshot.rs"]

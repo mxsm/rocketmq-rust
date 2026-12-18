@@ -113,6 +113,25 @@ pub(super) fn query(operation: &str, scope: &Identity, report: Report, code: i32
     response.write()
 }
 
+pub(in crate::next) fn poll(
+    operation: &str,
+    status: &'static str,
+    code: i32,
+    identity: Option<&Identity>,
+    report: &Report,
+    data: impl Serialize,
+) -> Result<String, crate::next::reads::Error> {
+    let scope = identity.map_or_else(|| json!({}), |scope| json!(scope));
+    let mut response = Envelope::new(operation, status, scope, data);
+    response.exit_code = code;
+    response.unknown.clone_from(&report.unknown);
+    response.coverage["truncated"] = report.truncated.into();
+    let mut text = serde_json::to_string(&response)
+        .map_err(|_| crate::next::reads::Error::Unavailable("Could not encode the observation."))?;
+    text.push('\n');
+    Ok(text)
+}
+
 pub(in crate::next) fn local(operation: &str, data: Value) -> i32 {
     Envelope::new(operation, "local", json!({}), data).write()
 }

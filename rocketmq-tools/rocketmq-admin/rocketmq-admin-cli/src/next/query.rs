@@ -32,7 +32,7 @@ use super::list_plan::ListPlan;
 use super::reads::{Error, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
-use super::verbs::{get, ls, refs, why};
+use super::verbs::{get, ls, refs, wait, why};
 use super::{Address, catalog, completion};
 use crate::entry::forwarded_task;
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
@@ -93,6 +93,10 @@ enum Action {
         #[command(flatten)]
         options: Options,
     },
+    /// Wait until a condition holds across consecutive samples.
+    Wait(wait::Wait),
+    /// Refresh an object in the terminal or stream NDJSON in a pipe.
+    Watch(wait::Polling),
     /// Explain consumer lag, missing evidence and one next read.
     Why {
         #[arg(value_name = "group/NAME")]
@@ -134,6 +138,9 @@ pub(super) fn command_tree() -> clap::Command {
     let target = ShowTarget::command();
     let admin = RocketMQCli::command();
     let tasks = admin.get_subcommands().filter(|child| {
+        if child.get_name() == "watch" {
+            return false;
+        }
         forwarded_task(child.get_name(), None)
             || child
                 .get_subcommands()
@@ -165,6 +172,21 @@ pub(super) fn command_tree() -> clap::Command {
                 .long("generate-completion")
                 .value_parser(clap::value_parser!(CompletionShell)),
         )
+        .mut_subcommand("watch", |watch| {
+            // The real dispatcher intercepts only "watch lag". Advertise both
+            // spellings without forwarding an object to the legacy session.
+            if let Some(lag) = admin
+                .find_subcommand("watch")
+                .and_then(|cmd| cmd.find_subcommand("lag"))
+            {
+                watch
+                    .subcommand_negates_reqs(true)
+                    .args_conflicts_with_subcommands(true)
+                    .subcommand(lag.clone())
+            } else {
+                watch
+            }
+        })
         .subcommands(tasks.cloned())
         .subcommand(
             clap::Command::new("mqadmin-rs")
@@ -209,7 +231,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
     let operation = args
         .first()
         .and_then(|arg| arg.to_str())
-        .filter(|verb| matches!(*verb, "ls" | "get" | "refs" | "why" | "catalog"))
+        .filter(|verb| matches!(*verb, "ls" | "get" | "refs" | "why" | "wait" | "watch" | "catalog"))
         .unwrap_or("preview");
     let command =
         match Command::try_parse_from(std::iter::once(OsString::from("rocketmq-rs")).chain(args.iter().cloned())) {
@@ -228,6 +250,8 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
             }
         };
     let format = match &command.action {
+        Action::Wait(wait) => wait.polling.output,
+        Action::Watch(polling) => polling.output,
         Action::Ls(list) => list.options.output,
         Action::Get { options, .. } | Action::Refs { options, .. } | Action::Why { options, .. } => options.output,
         Action::Catalog { output } => *output,
@@ -253,6 +277,8 @@ fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<
                 CompletionShell::Powershell => Shell::PowerShell,
             }));
         }
+        Action::Wait(wait) => return wait.polling.run(Some(wait), runtime),
+        Action::Watch(polling) => return polling.run(None, runtime),
         Action::Ls(list) => {
             let plan = list.compile()?;
             if let Some(text) = list.offline(&plan)? {
@@ -395,11 +421,35 @@ async fn run_session(
     options: &Options,
     verb: &mut Verb<'_>,
 ) -> Result<(Identity, Report), Error> {
-    let budget = options.max_calls;
+    let (identity, mut scope) =
+        resolve_scope(session, target, &options.target, options.max_calls, verb.brokers()).await?;
+    if matches!(target, Target::AdHoc(_))
+        && let Verb::Ls { plan, kind, .. } = verb
+    {
+        plan.prepare(
+            Some(scope.masters.len()),
+            options.max_calls - usize::from(*kind != Kind::Brokers),
+        )?;
+    }
+    let mut report = verb.run(session, &mut scope).await?;
+    if scope.truncated {
+        report.truncated = true;
+        report.unknown("A source reached its observation limit");
+    }
+    Ok((identity, report))
+}
+
+pub(super) async fn resolve_scope(
+    session: &mut ReadAdminSession,
+    target: &Target,
+    options: &TargetOptions,
+    budget: usize,
+    brokers_only: bool,
+) -> Result<(Identity, Scope), Error> {
     let (context, cluster, masters, discovery) = match target {
         Target::Registered(context) => {
             let request = context.request();
-            if verb.brokers() && !matches!(session.check_context_identity(request).await, Ok(DoctorStatus::Passed)) {
+            if brokers_only && !matches!(session.check_context_identity(request).await, Ok(DoctorStatus::Passed)) {
                 return Err(Error::Unavailable("Could not verify the pinned Broker inventory."));
             }
             let pins = request
@@ -414,7 +464,7 @@ async fn run_session(
                 Some(context.name().to_owned()),
                 request.cluster().to_owned(),
                 pins,
-                usize::from(verb.brokers()),
+                usize::from(brokers_only),
             )
         }
         Target::AdHoc(_) => {
@@ -422,38 +472,27 @@ async fn run_session(
                 .cluster_master_inventory()
                 .await
                 .map_err(|_| Error::Unavailable("Could not discover the cluster master inventory."))?;
-            let name = options
-                .target
-                .choose(all.keys().cloned().collect())
-                .map_err(Error::Target)?;
+            let name = options.choose(all.keys().cloned().collect()).map_err(Error::Target)?;
             let pins = all
                 .remove(&name)
                 .filter(|p| !p.is_empty())
                 .ok_or(Error::Unavailable("No master available in the selected cluster."))?;
-            if let Verb::Ls { plan, kind, .. } = verb {
-                plan.prepare(Some(pins.len()), budget - usize::from(*kind != Kind::Brokers))?;
-            }
             (None, name, pins, 1)
         }
     };
-    let mut scope = Scope {
+    let scope = Scope {
         cluster,
         masters,
         remaining: budget - discovery,
         now_millis: chrono::Utc::now().timestamp_millis(),
         truncated: false,
     };
-    let mut report = verb.run(session, &mut scope).await?;
-    if scope.truncated {
-        report.truncated = true;
-        report.unknown("A source reached its observation limit");
-    }
     let identity = Identity {
-        cluster: scope.cluster,
+        cluster: scope.cluster.clone(),
         registered: context.is_some(),
         context,
     };
-    Ok((identity, report))
+    Ok((identity, scope))
 }
 
 #[test]

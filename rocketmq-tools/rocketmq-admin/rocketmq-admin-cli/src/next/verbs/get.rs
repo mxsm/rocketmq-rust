@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use rocketmq_admin_core::core::consumer::GroupConfigSummary;
 use rocketmq_model::common::topic::TopicValidator;
 
-use super::{brokers, clients};
+use super::{brokers, clients, groups};
 use crate::next::address::{Address, Message, Object};
 use crate::next::reads::{self, Error, Reads, Scope};
 use crate::next::render::{Record, Report};
@@ -52,20 +52,70 @@ pub(in crate::next) async fn run(
     address: &Address,
     on: Option<&Address>,
 ) -> Result<Report, Error> {
+    select(reads, scope, address, on, None).await
+}
+
+pub(super) async fn select(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    address: &Address,
+    on: Option<&Address>,
+    fields: Option<&BTreeSet<String>>,
+) -> Result<Report, Error> {
+    let requested = |name: &str| fields.is_none_or(|fields| fields.contains(name));
     match address.object() {
-        Object::Topic(name) => topic::get(reads, scope, name).await,
+        Object::Topic(name) => topic::get(reads, scope, name, fields).await,
         Object::Queue(queue) => topic::queue(reads, scope, queue).await,
-        Object::Group(name) => group(reads, scope, name).await,
+        Object::Group(name) => group(reads, scope, name, fields).await,
         Object::Broker { name, id } => brokers::get_broker(reads, scope, name, *id).await,
-        Object::Client(id) => client(reads, scope, id, on).await,
+        Object::Client(id) => {
+            client(
+                reads,
+                scope,
+                id,
+                on,
+                requested("queues") || requested("version") || requested("topics"),
+            )
+            .await
+        }
         Object::Message(selector) => message::get(reads, scope, selector).await,
         _ => Err(Error::Usage("Unsupported get address.")),
     }
 }
 
-async fn group(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<Report, Error> {
-    let tables = reads::group_tables(reads, scope, group).await?;
+async fn group(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    group: &str,
+    fields: Option<&BTreeSet<String>>,
+) -> Result<Report, Error> {
     let mut report = Report::default();
+    let strict = fields.is_some_and(|names| names.contains("consume_enabled"));
+    if strict {
+        if fields.is_some_and(|names| {
+            names
+                .iter()
+                .all(|name| matches!(name.as_str(), "configured" | "consume_enabled"))
+        }) {
+            let flags = groups::enablement(reads, scope, group, None).await?;
+            let rows = flags
+                .into_iter()
+                .map(|(name, enabled)| {
+                    let mut row = Record::new(format!("group/{group}")).broker(name);
+                    row.set("configured", enabled.is_some());
+                    row.set("consume_enabled", enabled);
+                    row
+                })
+                .collect();
+            report.merge(rows);
+            return Ok(report);
+        }
+        scope.ensure(scope.masters.len().checked_mul(2).ok_or(Error::Budget)?)?;
+    }
+    let tables = reads::group_tables(reads, scope, group).await?;
+    if strict {
+        groups::enablement(reads, scope, group, Some(&tables)).await?;
+    }
     let mut rows = Vec::new();
     for name in scope.masters.keys() {
         let mut row = Record::new(format!("group/{group}")).broker(name);
@@ -80,6 +130,9 @@ async fn group(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<
                 row.set("configured", None::<bool>);
                 report.unknown(format!("Group configuration unavailable on {name}"));
             }
+        }
+        if let Some(fields) = fields {
+            row.retain_fields(|field| fields.contains(field));
         }
         rows.push(row);
     }
@@ -102,7 +155,13 @@ fn group_config(row: &mut Record, state: &GroupConfigSummary) {
     row.set("group_sys_flag", state.group_sys_flag);
 }
 
-async fn client(reads: &mut dyn Reads, scope: &mut Scope, id: &str, on: Option<&Address>) -> Result<Report, Error> {
+async fn client(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    id: &str,
+    on: Option<&Address>,
+    with_runtime: bool,
+) -> Result<Report, Error> {
     let groups = if let Some(Object::Group(group)) = on.map(Address::object) {
         reads::require_group(reads, scope, group).await?;
         BTreeSet::from([group.clone()])
@@ -116,7 +175,9 @@ async fn client(reads: &mut dyn Reads, scope: &mut Scope, id: &str, on: Option<&
         if on.is_some() {
             error
         } else {
-            Error::Usage("Client lookup exceeds --max-calls. Narrow it with --on group/<name> or raise the budget.")
+            Error::Usage(
+                "Client lookup exceeds --max-calls. Try 'get client/<id> --on group/<name>' or raise the budget.",
+            )
         }
     })?;
     let mut report = Report::default();
@@ -134,6 +195,11 @@ async fn client(reads: &mut dyn Reads, scope: &mut Scope, id: &str, on: Option<&
         let mut row = Record::new(format!("client/{id}"));
         row.set("group", group.clone());
         row.set("online", true);
+        if !with_runtime {
+            report.push(row);
+            found = true;
+            continue;
+        }
         let runtime = clients::runtime(reads, scope, &group, broker, id).await?;
         let topics = runtime.as_ref().filter(|r| !r.truncated).and_then(|r| {
             r.subscriptions

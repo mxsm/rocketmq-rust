@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use rocketmq_admin_core::core::broker_lag::{BROKER_LAG_BUDGET_WARNING, GroupLag, QueryBrokerLagRequest};
 use rocketmq_admin_core::core::consumer::GroupConfigTables;
+use rocketmq_admin_core::core::consumer_observation::QueryConsumerGroupDetailsRequest;
 use rocketmq_admin_core::core::consumer_runtime::ConsumerClientQueueRuntime;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 
@@ -30,6 +31,7 @@ use crate::next::render::{Cell, Record, Report};
 
 type LagByBroker = BTreeMap<String, GroupLag>;
 type LagByGroup = BTreeMap<String, LagByBroker>;
+type Enablement = BTreeMap<String, Option<bool>>;
 
 pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, plan: &Plan) -> Result<Report, Error> {
     let mut report = Report::default();
@@ -71,6 +73,93 @@ pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, plan
         return Ok(report);
     }
     plan.check_inventory(brokers, groups.len())?;
+    project(reads, scope, plan, groups, configs, None, report).await
+}
+
+// The full configuration decoder supplies defaults for omitted fields. A
+// hold on consume_enabled needs an explicit value from the Broker. When a
+// second projection is required, a changed answer is inconclusive.
+pub(super) async fn enablement(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    group: &str,
+    tables: Option<&GroupConfigTables>,
+) -> Result<Enablement, Error> {
+    let request = QueryConsumerGroupDetailsRequest::try_new(&scope.cluster, group)
+        .map_err(|_| Error::Usage("Invalid consumer group or cluster."))?;
+    scope.charge(scope.masters.len())?;
+    let result = reads
+        .query_group_enablement_pinned(&request, &scope.masters)
+        .await
+        .map_err(|_| Error::Unavailable("Cannot check consumer group enablement."))?;
+    if result.partial || !scope.masters.keys().eq(result.data.keys()) {
+        return Err(Error::Unavailable("Incomplete consumer group enablement."));
+    }
+    if tables.is_some_and(|tables| !agrees(group, tables, &result.data)) {
+        return Err(Error::Unavailable(
+            "Cannot verify a consistent consumer group configuration.",
+        ));
+    }
+    if result.data.values().all(Option::is_none) {
+        return Err(Error::Missing("Consumer group not found."));
+    }
+    Ok(result.data)
+}
+
+fn agrees(group: &str, tables: &GroupConfigTables, flags: &Enablement) -> bool {
+    flags.iter().all(|(name, enabled)| {
+        tables
+            .get(name)
+            .is_some_and(|table| table.get(group).map(|config| config.consume_enabled) == *enabled)
+    })
+}
+
+pub(super) async fn observe(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    group: &str,
+    plan: &Plan,
+) -> Result<Report, Error> {
+    // The first sample may already have spent a call on discovery. Reserve
+    // every known batch before issuing any reads for this one group.
+    let strict = plan.references("consume_enabled");
+    let details = plan.needs(Read::GroupConfig) && (!strict || plan.references("topics"));
+    let batches = [Read::GroupLag, Read::GroupConnections]
+        .into_iter()
+        .filter(|batch| plan.needs(*batch))
+        .count()
+        + usize::from(strict)
+        + usize::from(details);
+    scope.ensure(scope.masters.len().checked_mul(batches).ok_or(Error::Budget)?)?;
+    let mut report = Report::default();
+    let configs = if details {
+        let tables = reads::group_tables(reads, scope, group).await?;
+        if !scope.masters.keys().all(|broker| tables.contains_key(broker)) {
+            report.unknown("Incomplete consumer group inventory");
+        }
+        tables
+    } else {
+        BTreeMap::new()
+    };
+    let enabled = if strict {
+        Some(enablement(reads, scope, group, details.then_some(&configs)).await?)
+    } else {
+        None
+    };
+    let groups = BTreeSet::from([group.to_owned()]);
+    project(reads, scope, plan, groups, configs, enabled, report).await
+}
+
+async fn project(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    plan: &Plan,
+    groups: BTreeSet<String>,
+    configs: GroupConfigTables,
+    enabled: Option<Enablement>,
+    mut report: Report,
+) -> Result<Report, Error> {
+    let brokers = scope.masters.len();
     let lag = if plan.needs(Read::GroupLag) {
         // No per-group fallback may spend the slots reserved for later reads.
         let batches = if plan.needs(Read::GroupConnections) {
@@ -84,7 +173,14 @@ pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, plan
         BTreeMap::new()
     };
     for group in groups {
-        let mut rows = group_rows(&group, &scope.masters, &configs, lag.get(&group), plan);
+        let mut rows = group_rows(
+            &group,
+            &scope.masters,
+            &configs,
+            enabled.as_ref(),
+            lag.get(&group),
+            plan,
+        );
         if plan.needs(Read::GroupConnections) && plan.any_pending(&rows)? {
             let connections = clients::connections(reads, scope, &group).await?;
             if connections.partial {
@@ -170,6 +266,7 @@ fn group_rows(
     group: &str,
     masters: &BTreeMap<String, String>,
     configs: &GroupConfigTables,
+    enabled: Option<&Enablement>,
     lag: Option<&LagByBroker>,
     plan: &Plan,
 ) -> Vec<Record> {
@@ -186,7 +283,11 @@ fn group_rows(
             let config = configs.get(broker).and_then(|entries| entries.get(group));
             let mut row = record.clone().broker(broker.clone());
             if plan.references("consume_enabled") {
-                row.set("consume_enabled", config.map(|value| value.consume_enabled));
+                let flag = match enabled {
+                    Some(flags) => flags.get(broker).copied().flatten(),
+                    None => config.map(|value| value.consume_enabled),
+                };
+                row.set("consume_enabled", flag);
             }
             if plan.references("topics") {
                 row.set(
@@ -287,11 +388,32 @@ mod tests {
             ..Default::default()
         };
         let configs = GroupConfigTables::from([("a".into(), BTreeMap::from([("orders".into(), config)]))]);
-        let rows = group_rows("orders", &masters, &configs, Some(&lag), &plan);
+        let rows = group_rows("orders", &masters, &configs, None, Some(&lag), &plan);
         assert_eq!(plan.match_record(&rows[0]).unwrap(), StrictMatch::Match);
         assert_eq!(plan.match_record(&rows[1]).unwrap(), StrictMatch::Unknown);
         assert_eq!(rows[1].fields["topics"], Cell::Unknown);
         assert_eq!(rows[1].fields["consume_enabled"], Cell::Unknown);
+    }
+
+    #[test]
+    fn explicit_enablement_requires_a_consistent_complete_configuration() {
+        let masters = BTreeMap::from([("a".into(), "a:1000".into()), ("b".into(), "b:1000".into())]);
+        let flags = Enablement::from([("a".into(), Some(true)), ("b".into(), None)]);
+        let config = GroupConfigSummary {
+            consume_enabled: true,
+            ..Default::default()
+        };
+        let mut tables = GroupConfigTables::from([("a".into(), BTreeMap::from([("orders".into(), config)]))]);
+        assert!(!agrees("orders", &tables, &flags));
+        tables.insert("b".into(), BTreeMap::new());
+        assert!(agrees("orders", &tables, &flags));
+        tables.get_mut("a").unwrap().get_mut("orders").unwrap().consume_enabled = false;
+        assert!(!agrees("orders", &tables, &flags));
+
+        let plan = Plan::for_group_observation(Some("consume_enabled = TRUE"), 2).unwrap();
+        let rows = group_rows("orders", &masters, &GroupConfigTables::new(), Some(&flags), None, &plan);
+        assert_eq!(plan.match_record(&rows[0]).unwrap(), StrictMatch::Match);
+        assert_eq!(plan.match_record(&rows[1]).unwrap(), StrictMatch::Unknown);
     }
 
     #[test]

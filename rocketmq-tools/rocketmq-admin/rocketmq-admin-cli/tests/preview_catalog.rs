@@ -98,15 +98,39 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
     for name in ["catalog", "completion"] {
         assert_eq!(named(&data["verbs"], name)["effect"], "local");
     }
-    let watch = named(&data["verbs"], "watch");
-    assert_eq!(watch["effect"], "compatibility");
-    assert_eq!(named(&watch["subcommands"], "lag")["effect"], "compatibility");
     assert_eq!(named(&data["verbs"], "mqadmin-rs")["effect"], "compatibility");
     assert_eq!(data["defaultMaxCalls"], 200);
     assert_eq!(data["exitCodes"]["0"], "success");
     assert!(data["exitCodes"]["1"].as_str().unwrap().contains("--fail-on cause"));
     assert!(data["exitCodes"]["70"].as_str().unwrap().contains("unknown"));
     assert_eq!(data["exitCodes"]["77"], "denied");
+}
+
+#[test]
+fn polling_verbs_and_the_forwarded_watch_task_have_separate_contracts() {
+    let data = catalog();
+    let verbs = &data["verbs"];
+    for name in ["wait", "watch"] {
+        let entries = verbs.as_array().unwrap().iter().filter(|item| item["name"] == name);
+        assert_eq!(entries.count(), 1, "{name}");
+        let verb = named(verbs, name);
+        assert_eq!(verb["effect"], "read");
+        assert_eq!(named(&verb["arguments"], "address")["required"], true);
+        for flag in ["--output", "--interval", "--max-calls", "--context", "-n"] {
+            assert!(has_flag(verb, flag), "{name} {flag}");
+        }
+        for flag in ["--until", "--hold", "--timeout"] {
+            assert_eq!(has_flag(verb, flag), name == "wait", "{name} {flag}");
+        }
+        for flag in ["--allow-unknown", "--rounds", "--apply"] {
+            assert!(!has_flag(verb, flag), "{name} {flag}");
+        }
+    }
+    let lag = named(&named(verbs, "watch")["subcommands"], "lag");
+    assert_eq!(lag["effect"], "compatibility");
+    assert!(has_flag(lag, "--rounds"));
+    assert_eq!(data["exitCodes"]["75"], "timeout");
+    assert_eq!(data["exitCodes"]["130"], "cancelled");
 }
 
 #[test]
