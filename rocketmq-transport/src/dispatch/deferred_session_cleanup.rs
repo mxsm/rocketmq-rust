@@ -208,7 +208,7 @@ pub(crate) enum DeferredSessionCleanupCloseStatus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DeferredSessionCleanupReport {
-    pub(crate) outcome: DeferredSessionCleanupCloseStatus,
+    pub(crate) close_status: DeferredSessionCleanupCloseStatus,
     pub(crate) registered_waiters: usize,
     pub(crate) removed_waiters: usize,
     pub(crate) remaining_wait_permits: usize,
@@ -217,20 +217,20 @@ pub(crate) struct DeferredSessionCleanupReport {
 
 impl PartialEq<DeferredSessionCleanupCloseStatus> for DeferredSessionCleanupReport {
     fn eq(&self, other: &DeferredSessionCleanupCloseStatus) -> bool {
-        self.outcome == *other
+        self.close_status == *other
     }
 }
 
 impl PartialEq<DeferredSessionCleanupReport> for DeferredSessionCleanupCloseStatus {
     fn eq(&self, other: &DeferredSessionCleanupReport) -> bool {
-        *self == other.outcome
+        *self == other.close_status
     }
 }
 
 impl DeferredSessionCleanupReport {
     pub(crate) const fn empty_completed() -> Self {
         Self {
-            outcome: DeferredSessionCleanupCloseStatus::Completed,
+            close_status: DeferredSessionCleanupCloseStatus::Completed,
             registered_waiters: 0,
             removed_waiters: 0,
             remaining_wait_permits: 0,
@@ -239,7 +239,7 @@ impl DeferredSessionCleanupReport {
     }
 
     pub(crate) const fn is_healthy(self) -> bool {
-        matches!(self.outcome, DeferredSessionCleanupCloseStatus::Completed) && self.panicked_targets == 0
+        matches!(self.close_status, DeferredSessionCleanupCloseStatus::Completed) && self.panicked_targets == 0
     }
 }
 
@@ -411,7 +411,7 @@ impl CleanupCoordinator {
         completion.complete();
         let remaining_wait_permits = self.live_enrollment_count();
         DeferredSessionCleanupReport {
-            outcome: DeferredSessionCleanupCloseStatus::Completed,
+            close_status: DeferredSessionCleanupCloseStatus::Completed,
             registered_waiters,
             removed_waiters,
             remaining_wait_permits,
@@ -501,13 +501,13 @@ fn live_enrollment_count(state: &CleanupState) -> usize {
 }
 
 fn cleanup_report(
-    outcome: DeferredSessionCleanupCloseStatus,
+    close_status: DeferredSessionCleanupCloseStatus,
     state: &CleanupState,
     removed_waiters: usize,
 ) -> DeferredSessionCleanupReport {
     let remaining_wait_permits = live_enrollment_count(state);
     DeferredSessionCleanupReport {
-        outcome,
+        close_status,
         registered_waiters: remaining_wait_permits,
         removed_waiters,
         remaining_wait_permits,
@@ -684,7 +684,7 @@ mod tests {
         };
         assert_eq!(owner.target_counts(), (1, 1));
         let report = owner.close();
-        assert_eq!(report.outcome, DeferredSessionCleanupCloseStatus::Completed);
+        assert_eq!(report.close_status, DeferredSessionCleanupCloseStatus::Completed);
         assert_eq!(report.registered_waiters, 1);
         assert_eq!(report.removed_waiters, 1);
         assert_eq!(cleanup_calls.load(Ordering::SeqCst), 1);
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(factory_calls.load(Ordering::SeqCst), 1);
         assert_eq!(owner.target_counts(), (1, 2));
         let report = owner.close();
-        assert_eq!(report.outcome, DeferredSessionCleanupCloseStatus::Completed);
+        assert_eq!(report.close_status, DeferredSessionCleanupCloseStatus::Completed);
         assert_eq!(report.registered_waiters, 2);
         assert_eq!(report.removed_waiters, 0);
         assert_eq!(report.remaining_wait_permits, 2);
@@ -815,7 +815,7 @@ mod tests {
         }
 
         fn remove_session(&self, session_id: SessionId) -> usize {
-            let observed = match self.registration.coordinator.close(session_id).outcome {
+            let observed = match self.registration.coordinator.close(session_id).close_status {
                 DeferredSessionCleanupCloseStatus::InProgress => 1,
                 DeferredSessionCleanupCloseStatus::Completed | DeferredSessionCleanupCloseStatus::AlreadyClosed => 2,
             };
@@ -924,7 +924,7 @@ mod tests {
         assert_eq!(admission.snapshot().waiting_count(), 1);
 
         let report = owner.close();
-        assert_eq!(report.outcome, DeferredSessionCleanupCloseStatus::Completed);
+        assert_eq!(report.close_status, DeferredSessionCleanupCloseStatus::Completed);
         assert_eq!(report.panicked_targets, 1);
         assert!(!report.is_healthy());
         assert_eq!(observed.load(Ordering::SeqCst), 1);

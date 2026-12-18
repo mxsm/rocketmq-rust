@@ -1255,7 +1255,7 @@ fn session_cleanup_detaches_multiple_registries_once_and_preserves_other_session
     harness.session.close();
     let cleanup_report = cleanup.close();
     assert_eq!(
-        cleanup_report.outcome,
+        cleanup_report.close_status,
         crate::dispatch::deferred_session_cleanup::DeferredSessionCleanupCloseStatus::Completed
     );
     assert_eq!(cleanup_report.registered_waiters, 3);
