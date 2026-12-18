@@ -35,7 +35,7 @@ use super::target::write_result;
 use super::verbs::why::Explanation;
 
 mod json;
-pub(super) use json::{local, poll, target};
+pub(super) use json::{diff, local, poll, target};
 
 pub(crate) fn wants_json(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == "--output=json")
@@ -152,6 +152,10 @@ impl Record {
             address: address.into(),
             ..Self::default()
         }
+    }
+
+    pub(super) fn broker_name(&self) -> Option<&str> {
+        self.broker.as_deref()
     }
 
     pub(super) fn broker(mut self, name: impl Into<String>) -> Self {

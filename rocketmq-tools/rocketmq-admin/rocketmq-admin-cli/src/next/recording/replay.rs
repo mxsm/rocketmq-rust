@@ -104,6 +104,7 @@ pub(in crate::next) struct RecordedReads {
     missing: BTreeSet<&'static str>,
     invalid: bool,
     exhausted: bool,
+    mixed_rounds: bool,
 }
 
 impl RecordedReads {
@@ -119,6 +120,7 @@ impl RecordedReads {
             missing: BTreeSet::new(),
             invalid: false,
             exhausted: false,
+            mixed_rounds: false,
         }
     }
 
@@ -197,6 +199,12 @@ impl RecordedReads {
         })
     }
 
+    /// Reading the latest value of each method is valid at a cutoff. Assigning
+    /// all values to the same transition window also requires one round clock.
+    pub(in crate::next) fn single_round(&self) -> bool {
+        !self.mixed_rounds
+    }
+
     /// Commands can translate query errors into unknown evidence. Missing
     /// data must still be reported, even with --allow-unknown.
     pub(in crate::next) fn finish<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
@@ -257,6 +265,7 @@ impl RecordedReads {
         decode: impl FnOnce(Value) -> serde_json::Result<T>,
     ) -> AdminResult<T> {
         let request = key.map_err(|_| self.invalid_read())?;
+        let selected = self.selected_at.or(self.observed);
         let Some(entry) = self.lookup(name, &request) else {
             self.missing.insert(name);
             return Err(AdminError::operation_failed("replay", "not recorded"));
@@ -271,7 +280,10 @@ impl RecordedReads {
             };
             *budget = left;
         }
-        decode(entry.reply.clone()?).map_err(|_| self.invalid_read())
+        let different = selected != Some(entry.observed);
+        let reply = entry.reply.clone();
+        self.mixed_rounds |= different;
+        decode(reply?).map_err(|_| self.invalid_read())
     }
 
     fn invalid_read(&mut self) -> AdminError {

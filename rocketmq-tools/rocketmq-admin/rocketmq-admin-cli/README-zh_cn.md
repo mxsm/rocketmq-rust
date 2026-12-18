@@ -280,6 +280,25 @@ rocketmq-rs refs group/order-service --at flight.rmqrec --output json
 `--context-file` 或 `--cluster`。地址中的环境前缀必须与录制环境一致。
 写命令拒绝 `--at`，旧版快照文件仍由 `snapshot` 读取。
 
+### 比较两次观测结果
+
+`diff` 使用与 `get` 相同的对象地址。下面依次比较录制与 `prod` 环境的现状、
+同一录制中的两个时刻，以及两个已登记环境中的消费组配置。
+
+```bash
+rocketmq-rs diff prod:group/order-service --from flight.rmqrec@10:30
+rocketmq-rs diff group/order-service --from flight.rmqrec@10:30 --to flight.rmqrec@10:42
+rocketmq-rs diff group/order-service/config --from context:east-test --to prod: --output json
+```
+
+用必填的 `--from` 指定左侧，用 `--to` 指定右侧。两侧都可使用 `live`、已登记环境
+（`context:NAME` 或 `NAME:`）或录制路径。录制路径后可加 `@TIME` 指定时刻。
+右侧默认使用地址前缀或目标选项选中的线上环境。右侧使用录制时，
+`--to` 和 `--at` 二选一。两侧都使用录制时无需联网。可用 `--max-calls` 限制调用预算。
+
+相同退出 0，有差异退出 1。任一侧存在未知值时，`diff` 会提示 `cannot compare`
+并退出 70，即使其他字段已有明确差异。该命令不接受 `--allow-unknown`。
+
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
 在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档

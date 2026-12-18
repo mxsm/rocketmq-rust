@@ -79,6 +79,23 @@ async fn exact_key_and_latest_nonfuture_call_win_regardless_of_scan_order() {
 }
 
 #[tokio::test]
+async fn older_method_fallback_cannot_establish_a_single_observation_clock() {
+    let mut session = RecordedReads::new(header(), AT);
+    session
+        .include(frame(AT - 10_000, vec![inventory(AT - 10_000, "orders")]))
+        .unwrap();
+    let mut recent = inventory(AT, "stock");
+    recent["req"]["cluster"] = json!("West");
+    session.include(frame(AT, vec![recent])).unwrap();
+    session.select(Some(0), Verb::Ls(Kind::Groups));
+    session.cluster_consumer_inventory("West").await.unwrap();
+    assert!(session.single_round());
+    session.cluster_consumer_inventory("East").await.unwrap();
+    assert!(!session.single_round());
+    session.finish(Ok(())).unwrap();
+}
+
+#[tokio::test]
 async fn interrupted_recordings_never_fall_back_or_disclose_requests() {
     for (age, usable) in [(20_000, true), (20_001, false), (-1, false)] {
         let mut session = RecordedReads::new(header(), AT);

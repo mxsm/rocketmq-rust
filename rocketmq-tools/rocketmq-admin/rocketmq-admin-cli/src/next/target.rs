@@ -179,6 +179,28 @@ impl TargetOptions {
         }
     }
 
+    /// Explicit comparison contexts share only the private file location
+    /// with a separately selected live endpoint. Never inherit its pins.
+    pub(super) fn named_source(&self, name: &str) -> Result<Target, Failure> {
+        load_named_context(name, self.context_file.as_deref())
+            .map(Target::Registered)
+            .map_err(Failure::Invalid)
+    }
+
+    pub(super) fn check_diff(&self, live: bool, named: bool) -> Result<(), Failure> {
+        if !live
+            && (self.nameservers.is_some()
+                || self.context.is_some()
+                || self.cluster.is_some()
+                || (!named && self.context_file.is_some()))
+        {
+            return Err(Failure::Invalid(
+                "Target options require a matching live comparison source.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn live(&self, address: Option<&Address>) -> Result<Target, Failure> {
         match self.checked_source(address, |key| std::env::var_os(key))? {
             Source::Missing => {

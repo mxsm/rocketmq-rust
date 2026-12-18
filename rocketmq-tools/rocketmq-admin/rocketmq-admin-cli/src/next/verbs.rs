@@ -15,6 +15,7 @@
 //! Read verbs return typed observations without writing to either output stream.
 mod brokers;
 mod clients;
+pub(super) mod diff;
 pub(super) mod get;
 mod groups;
 pub(super) mod ls;
