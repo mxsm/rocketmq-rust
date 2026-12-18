@@ -32,7 +32,7 @@ use super::list_plan::ListPlan;
 use super::reads::{Error, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
-use super::verbs::{get, ls, refs, wait, why};
+use super::verbs::{get, ls, record, refs, wait, why};
 use super::{Address, catalog, completion};
 use crate::entry::forwarded_task;
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
@@ -93,6 +93,8 @@ enum Action {
         #[command(flatten)]
         options: Options,
     },
+    /// Record typed reads in private rotating files for later analysis.
+    Record(record::Record),
     /// Wait until a condition holds across consecutive samples.
     Wait(wait::Wait),
     /// Refresh an object in the terminal or stream NDJSON in a pipe.
@@ -250,6 +252,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
             }
         };
     let format = match &command.action {
+        Action::Record(_) => Format::Table,
         Action::Wait(wait) => wait.polling.output,
         Action::Watch(polling) => polling.output,
         Action::Ls(list) => list.options.output,
@@ -277,6 +280,7 @@ fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<
                 CompletionShell::Powershell => Shell::PowerShell,
             }));
         }
+        Action::Record(options) => return options.run(runtime),
         Action::Wait(wait) => return wait.polling.run(Some(wait), runtime),
         Action::Watch(polling) => return polling.run(None, runtime),
         Action::Ls(list) => {

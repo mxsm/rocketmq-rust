@@ -26,7 +26,7 @@ mod plan;
 pub use plan::{PlanCommands, PlanOffsetArgs};
 mod inspect;
 pub use inspect::{InspectArgs, InspectCommands};
-mod snapshot;
+pub(crate) mod snapshot;
 pub use snapshot::SnapshotCommands;
 mod export;
 pub(crate) mod group_state;

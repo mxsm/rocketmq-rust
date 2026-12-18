@@ -20,7 +20,6 @@ mod groups;
 pub(super) mod ls;
 pub(super) mod observe;
 mod queues;
-#[cfg(test)]
 pub(super) mod record;
 pub(super) mod refs;
 mod topics;

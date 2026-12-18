@@ -34,6 +34,8 @@ mod plan;
 mod poll;
 #[path = "context/query_cost.rs"]
 mod query_cost;
+#[path = "context/record.rs"]
+mod record;
 #[path = "context/snapshot.rs"]
 mod snapshot;
 #[path = "context/target.rs"]

@@ -122,6 +122,7 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
         &["why", "--help"],
         &["wait", "--help"],
         &["watch", "--help"],
+        &["record", "--help"],
         &["--show-target", "--help"],
         &["catalog", "--output", "json"],
         &["--generate-completion=bash"],
@@ -132,6 +133,18 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
             output.stderr.is_empty() && !output.stdout.is_empty(),
             "{args:?}: {output:?}"
         );
+    }
+}
+
+#[test]
+fn recording_rejects_missing_destinations_and_write_flags_before_discovery() {
+    for args in [
+        &["record", "group/secret-marker", "--once"][..],
+        &["record", "group/orders", "-o", "secret-marker", "--apply"],
+        &["record", "group/orders", "-o", "secret-marker", "--every", "0s"],
+    ] {
+        let result = run(RS, "read", args, 64);
+        assert!(result.stdout.is_empty() && !result.stderr.is_empty());
     }
 }
 
