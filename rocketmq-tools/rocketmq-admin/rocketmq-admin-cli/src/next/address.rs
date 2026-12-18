@@ -35,7 +35,7 @@ pub(crate) struct Address {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum Object {
+pub(super) enum Object {
     Environment,
     Topic(String),
     Group(String),
@@ -54,13 +54,13 @@ enum Object {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum Message {
+pub(super) enum Message {
     Id(String),
     Position { queue: QueueRef, offset: i64 },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum NameServer {
+pub(super) enum NameServer {
     Endpoint(String),
     Config,
     KeyValue { namespace: String, key: String },
@@ -99,6 +99,18 @@ impl Address {
 
     pub(super) fn environment(&self) -> Option<&str> {
         self.env.as_deref()
+    }
+
+    pub(super) fn object(&self) -> &Object {
+        &self.object
+    }
+
+    pub(super) fn facet(&self) -> Option<&'static str> {
+        self.facet.map(Facet::name)
+    }
+
+    pub(super) fn has_facet(&self) -> bool {
+        self.facet.is_some()
     }
 }
 

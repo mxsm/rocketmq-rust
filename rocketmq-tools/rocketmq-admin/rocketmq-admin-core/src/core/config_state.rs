@@ -14,11 +14,12 @@
 
 //! Logical, address-free configuration state queries.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::core::consumer::GroupConfigTables;
 use crate::core::error::required;
 use crate::core::query::AdminQueryResult;
 use crate::core::AdminError;
@@ -128,6 +129,20 @@ pub trait ConfigStateQueryAdmin: Send {
         &'a mut self,
         request: &'a ConsumerGroupConfigStateRequest,
     ) -> AdminFuture<'a, AdminQueryResult<ConsumerGroupConfigStateResult>>;
+
+    /// Read each pinned master's complete group table with one request (201).
+    /// A single-group query may create a missing group on some Brokers.
+    fn get_all_subscription_group<'a>(
+        &'a mut self,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<GroupConfigTables>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "get_all_subscription_group",
+                "group configuration tables are unavailable on this adapter",
+            ))
+        })
+    }
 }
 
 fn canonical_broker_names<Names, Name>(broker_names: Names) -> AdminResult<Vec<String>>

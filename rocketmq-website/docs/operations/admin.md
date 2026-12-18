@@ -68,8 +68,8 @@ and `/trace` to a message. In Bash and PowerShell, quote the entire address
 when a name contains a pipe, as in `'topic/Orders|EU'`. The `lite/` form
 keeps the internal dollar signs out of the shell.
 
-This preview parses addresses and plans queries locally. Continue to use the
-existing admin commands to read live data.
+The address parser recognizes more objects and facets than the live queries
+below support.
 
 ### Check the target before a query
 
@@ -103,10 +103,72 @@ or `null` for an ad-hoc target. `scope.cluster` names the chosen cluster and
 
 Existing task commands and `mqadmin-rs` keep their own selection rules.
 
+### Read live objects and follow their references
+
+Use `ls` to find objects on the selected cluster's master Brokers. The first
+example discovers the cluster through a local NameServer. The others use the
+registered `east-test` context, which pins the masters and signs requests with
+the configured credentials. Substitute your own context, names and IDs.
+
+```bash
+rocketmq-rs ls brokers -n 127.0.0.1:9876
+rocketmq-rs ls topics --context east-test --where "queues > 0"
+rocketmq-rs ls groups --context east-test --where "lag > 10000" --max-calls 200 --output json
+rocketmq-rs ls queues --on group/order-service --context east-test --where "growth > 0"
+rocketmq-rs ls clients --on group/order-service --context east-test
+```
+
+The Topic column `queues` counts write queues. To list queues or connected
+clients, select one consumer group with `--on group/NAME`.
+
+Pass an address from the result to `get` on the same target. A queue or
+client address works on its own. For clients, add `--on group/NAME` to avoid
+searching every group. To read message metadata without displaying the body,
+use a queue offset or a physical message ID from a selected master.
+
+```bash
+rocketmq-rs get east-test:broker/broker-b
+rocketmq-rs get east-test:topic/OrderCreated
+rocketmq-rs get east-test:group/order-service
+rocketmq-rs get east-test:queue/OrderCreated@broker-b:4
+rocketmq-rs get 'east-test:client/host@worker#1'
+rocketmq-rs get 'client/host@worker#1' --on group/order-service --context east-test
+rocketmq-rs get 'east-test:msg/OrderCreated@broker-b:4#3201'
+rocketmq-rs get east-test:msg/7F00000100002A9F000000000000002A
+```
+
+Use `refs` on a Topic to see each consumer group's online client count and
+the timestamp of the last committed message. The Broker reports the store
+time of the message just before each committed offset. `last_commit` takes
+the latest of these times in Unix milliseconds. It cannot tell you when the
+consumer sent the commit. Follow a group to its clients, subscriptions, retry and
+dead-letter Topics. The last two addresses are conventional destinations
+and can appear before the Topics exist. When a result shows `Next`, you
+can run the suggested command on the same target.
+
+```bash
+rocketmq-rs refs east-test:topic/OrderCreated
+rocketmq-rs refs east-test:group/order-service
+```
+
+Plain `ls groups`, `get group/NAME` and `refs group/NAME` read the complete
+group table once per master. This includes groups that have never connected
+and avoids a lookup that can create a missing group. Filtered listings start
+from retry Topics in the selected cluster. Filters on group configuration
+also include groups found in the master tables.
+For a scoped queue or client list, an inventory miss costs one extra
+table read per master, within the same call budget.
+
+Matching configuration values share a row. Differences appear per Broker
+with `DIFFERENT`. An unread value appears as `UNKNOWN`. Use `--output json`
+for scripts and check the exit code even if the command printed rows.
+Code 70 indicates an incomplete read, 66 a missing object and 64 invalid
+usage or a call budget violation.
+
 ### How many calls would a query make?
 
 Use `--columns` to list column names, types, read methods and costs for
-`groups`, `topics`, `queues` or `brokers`. Use `--explain` to plan a query
+`groups`, `topics`, `queues`, `clients` or `brokers`. Use `--explain` to plan a query
 with an optional SQL92 condition. Both work offline. A misspelled column
 produces a local error with a suggested name.
 
@@ -114,41 +176,47 @@ produces a local error with a suggested name.
 rocketmq-rs ls groups --columns
 rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object-count 500
 rocketmq-rs ls queues --on group/orders --explain --where "growth > 0"
+rocketmq-rs ls clients --columns
 ```
 
 The second command plans **11 calls** for 500 groups on 10 Brokers. One call
 lists the groups. Each Broker receives a single request (code 317) for the lag
 of all its groups.
 
-Use these optional counts with `--explain` to calculate an upper bound.
-The plan keeps unknown counts as variables.
+Only `--explain` accepts the optional counts below. The plan uses them
+to calculate an upper bound and keeps unknown counts as variables.
 
-- `B` (`--broker-count`) counts the pinned Brokers. An explicit context can
+- `B` (`--broker-count`) counts the pinned master Brokers. An explicit context can
   supply this count from its local configuration.
 - `O` (`--object-count`) counts candidate objects before filtering.
 - `C` (`--client-count`) counts distinct pairs of consumer group and client ID across those objects.
 
-Add one cluster inventory call to the costs below. Columns that use the
-same read share its cost. A group or Topic can span several Brokers.
-The upper bound reserves one call per object per Broker (`B × O`) for
-each of these reads. A queue plan covers one consumer group.
+For a filtered list, add one inventory call to the costs below. A client list
+checks the group inventory once and reads connections once per master.
+Columns that use the same read share its cost. For a group or Topic that
+can span several Brokers, each per-object read reserves up to `B × O` calls.
+Queue and client lists cover one consumer group.
 
 | Object | Columns | Calls |
 | --- | --- | --- |
 | Group | `lag` | `B` |
 | Group | `topics` (count), `consume_enabled` | `B` for both |
 | Group | `clients`, `owner` | `B × O` for connections, plus `C` for ownership |
-| Topic | `queues`, `perm`, `type` | `B` for all three |
+| Topic | `queues` (write queues), `perm`, `type` | `B` for all three |
 | Topic | `groups` | `B × O` |
 | Topic | `idle_days`, `rate` | `B × O` for the first sample, `2 × B × O` total for a rate |
 | Queue | `lag`, `offset`, `idle`, `growth` | Every queue plan reads progress in `B` calls. A second sample for growth brings the total to `2B` at most. |
 | Queue | `owner` | `B + C` for the selected group's connections and client reports |
+| Client | `client_id`, `group`, `online` | `B` for all three |
 | Broker | `disk`, `version`, `role` | `B` for all three |
 | Broker | `in_sync` | One per remaining Broker, up to `B` more |
 
-The default budget is **200 calls**. If the upper bound exceeds the budget,
-the planner stops before any reads and reports how many calls are needed.
-Use `--max-calls N` to raise the limit. The plan checks cheaper columns
+The default budget is **200 calls**. Use `--max-calls N` to change it.
+On a live ad-hoc target, NameServer discovery uses one call against this
+budget. For `ls brokers` it also supplies the inventory. Other queries count
+it separately. The CLI checks known costs before reading and checks
+again as it learns how many objects and clients exist. If the next read
+would exceed the budget, it stops. The plan checks cheaper columns
 first, so actual calls can be lower. For example, with
 `lag > 10000 AND clients = 0`, a group with lag of 5 needs no client lookup.
 

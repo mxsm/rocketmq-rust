@@ -135,6 +135,12 @@ pub mod offset_plan;
 #[path = "read/inspect.rs"]
 pub mod inspect;
 
+#[path = "read/pinned.rs"]
+pub(crate) mod pinned;
+
+#[path = "read/bulk.rs"]
+mod bulk;
+
 #[path = "read/doctor.rs"]
 mod doctor;
 pub use crate::consumer_observation::sample::{SnapshotField, SnapshotMapping};
@@ -358,6 +364,16 @@ pub struct ReadAdminSession {
 }
 
 impl InfrastructureObservationQueryAdmin for ReadAdminSession {
+    fn query_ha_pinned<'a>(
+        &'a mut self,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, bool>>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            pinned::ha(&self.inner, masters).await
+        })
+    }
+
     fn query_ha_status<'a>(
         &'a mut self,
         request: &'a QueryHaStatusRequest,
@@ -427,6 +443,44 @@ impl ReadAdminSession {
         }
         names.sort_unstable();
         Ok(names)
+    }
+
+    /// Discover cluster membership and master addresses in one NameServer read.
+    /// Never probe runtime statistics or substitute a replica for a missing master.
+    ///
+    /// # Errors
+    /// Returns an error for failed discovery, conflicting memberships, invalid
+    /// names, duplicate endpoints or a missing ID-zero Broker.
+    pub async fn cluster_master_inventory(&mut self) -> AdminResult<BTreeMap<String, BTreeMap<String, String>>> {
+        self.ensure_open()?;
+        let info = self
+            .inner
+            .examine_broker_cluster_info()
+            .await
+            .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
+        let invalid = || AdminError::operation_failed("examine_broker_cluster_info", "invalid master inventory");
+        let brokers = info.broker_addr_table.ok_or_else(invalid)?;
+        let mut result = BTreeMap::new();
+        for (cluster, names) in info.cluster_addr_table.ok_or_else(invalid)? {
+            if !crate::core::consumer_observation::QueueSampleRequest::valid_identifier(&cluster) {
+                return Err(invalid());
+            }
+            let mut pins = BTreeMap::new();
+            for name in names {
+                let data = brokers.get(&name).ok_or_else(invalid)?;
+                if data.cluster() != cluster || data.broker_name() != &name {
+                    return Err(invalid());
+                }
+                let master = data.broker_addrs().get(&0).ok_or_else(invalid)?;
+                let endpoint = crate::core::broker::canonical_remoting_endpoint(master).ok_or_else(invalid)?;
+                pins.insert(name.to_string(), endpoint);
+            }
+            if !pins.is_empty() {
+                crate::core::broker::validate_pinned_masters(&pins)?;
+            }
+            result.insert(cluster.to_string(), pins);
+        }
+        Ok(result)
     }
 
     /// One uncached native NameServer read to a member of this session's
@@ -753,6 +807,16 @@ impl DerefMut for ReadAdminGuard {
 }
 
 impl BrokerQueryAdmin for ReadAdminSession {
+    fn query_broker_runtime_pinned<'a>(
+        &'a mut self,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<Vec<crate::core::broker::BrokerRuntimeRow>>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            pinned::runtime(&self.inner, masters).await
+        })
+    }
+
     fn list_brokers<'a>(&'a mut self, request: &'a ListBrokersRequest) -> AdminFuture<'a, ListBrokersResult> {
         Box::pin(async move {
             self.ensure_open()?;
@@ -1182,6 +1246,17 @@ impl BrokerQueryAdmin for ReadAdminSession {
 }
 
 impl ClientConnectionQueryAdmin for ReadAdminSession {
+    fn query_consumer_connections_pinned<'a>(
+        &'a mut self,
+        request: &'a QueryConsumerConnectionsRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<crate::core::client_connection::PinnedConsumerConnections>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::consumer_runtime::pinned::connections(&self.inner, request, masters).await
+        })
+    }
+
     fn query_consumer_connections<'a>(
         &'a mut self,
         request: &'a QueryConsumerConnectionsRequest,
@@ -1490,6 +1565,48 @@ impl MessageMetadataQueryAdmin for ReadAdminSession {
             crate::read_queries::query_message_metadata(&self.inner, request).await
         })
     }
+
+    fn query_message_metadata_pinned<'a>(
+        &'a mut self,
+        request: &'a MessageMetadataRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, crate::core::message::MessageMetadata> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::core::broker::validate_pinned_masters(masters)?;
+            let source = crate::read_queries::decode_message_endpoint(&request.message_id)?;
+            let endpoint = masters
+                .values()
+                .find(|endpoint| endpoint.parse().ok() == Some(source))
+                .ok_or_else(|| AdminError::invalid_argument("message_id", "unregistered master"))?;
+            self.inner
+                .inspect_physical_id_at(endpoint, &request.message_id)
+                .await
+                .map(crate::message_index::metadata)
+                .map_err(|source| promote_to_admin_error("query_message_metadata_pinned", source))
+        })
+    }
+
+    fn query_queue_message_metadata<'a>(
+        &'a mut self,
+        queue: &'a crate::core::queue::QueueRef,
+        offset: i64,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, Option<crate::core::message::MessageMetadata>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::core::broker::validate_pinned_masters(masters)?;
+            let endpoint = masters
+                .get(&queue.broker_name)
+                .ok_or_else(|| AdminError::invalid_argument("broker", "unregistered master"))?;
+            let metadata = self
+                .inner
+                .inspect_queue_position_at(endpoint, &queue.topic, queue.queue_id, offset)
+                .await
+                .map_err(|source| promote_to_admin_error("query_queue_message_metadata", source))?;
+            Ok(metadata.map(crate::message_index::metadata))
+        })
+    }
 }
 
 impl ConfigStateQueryAdmin for ReadAdminSession {
@@ -1512,9 +1629,30 @@ impl ConfigStateQueryAdmin for ReadAdminSession {
             crate::read_queries::query_consumer_group_config_state(&self.inner, request).await
         })
     }
+
+    fn get_all_subscription_group<'a>(
+        &'a mut self,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<consumer::GroupConfigTables>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            bulk::groups(&self.inner, masters).await
+        })
+    }
 }
 
 impl TopicObservationQueryAdmin for ReadAdminSession {
+    fn query_topic_stats_pinned<'a>(
+        &'a mut self,
+        request: &'a QueryTopicStatsRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryTopicStatsResult>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            pinned::stats(&self.inner, request, masters).await
+        })
+    }
+
     fn query_topic_stats<'a>(
         &'a mut self,
         request: &'a QueryTopicStatsRequest,
@@ -1537,6 +1675,17 @@ impl TopicObservationQueryAdmin for ReadAdminSession {
 }
 
 impl crate::core::consumer_runtime::ConsumerRuntimeQueryAdmin for ReadAdminSession {
+    fn query_consumer_client_runtime_pinned<'a>(
+        &'a mut self,
+        request: &'a crate::core::consumer_runtime::QueryConsumerClientRuntimeRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, crate::core::consumer_runtime::ConsumerClientRuntime> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::consumer_runtime::pinned::runtime(&self.inner, request, masters).await
+        })
+    }
+
     fn query_consumer_client_runtime<'a>(
         &'a mut self,
         request: &'a crate::core::consumer_runtime::QueryConsumerClientRuntimeRequest,
@@ -1595,6 +1744,17 @@ impl crate::core::message_index::MessageIndexQueryAdmin for ReadAdminSession {
 }
 
 impl TopicSubscriberQueryAdmin for ReadAdminSession {
+    fn query_topic_subscribers_pinned<'a>(
+        &'a mut self,
+        request: &'a QueryTopicSubscribersRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryTopicSubscribersResult>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            pinned::subscribers(&self.inner, request, masters).await
+        })
+    }
+
     fn query_topic_subscribers<'a>(
         &'a mut self,
         request: &'a QueryTopicSubscribersRequest,
@@ -1639,9 +1799,36 @@ impl ConsumerObservationQueryAdmin for ReadAdminSession {
             crate::consumer_observation::query_consumer_progress(&self.inner, request).await
         })
     }
+
+    fn query_pinned_consumer_progress<'a>(
+        &'a mut self,
+        request: &'a QueryConsumerProgressRequest,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryConsumerProgressResult>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            if self.inner.client_config().is_vip_channel_enabled() {
+                return Err(AdminError::invalid_argument(
+                    "vip_channel_enabled",
+                    "progress requires exact Broker targets",
+                ));
+            }
+            crate::consumer_observation::query_pinned_consumer_progress(&self.inner, request, masters).await
+        })
+    }
 }
 
 impl TopicQueryAdmin for ReadAdminSession {
+    fn get_all_topic_config<'a>(
+        &'a mut self,
+        masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<crate::core::topic::TopicConfigTables>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            bulk::topics(&self.inner, masters).await
+        })
+    }
+
     fn list_topics<'a>(&'a mut self, request: &'a ListTopicsRequest) -> AdminFuture<'a, ListTopicsResult> {
         Box::pin(async move {
             self.ensure_open()?;
@@ -1857,6 +2044,32 @@ fn normalize_topic_inventory(topics: Vec<CheetahString>, cluster_scoped: bool) -
 }
 
 impl ConsumerQueryAdmin for ReadAdminSession {
+    fn cluster_consumer_inventory<'a>(
+        &'a mut self,
+        cluster: &'a str,
+    ) -> AdminFuture<'a, consumer::ClusterConsumerInventory> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            if !crate::core::consumer_observation::QueueSampleRequest::valid_identifier(cluster) {
+                return Err(AdminError::operation_failed(
+                    "cluster_consumer_inventory",
+                    "invalid cluster",
+                ));
+            }
+            let raw = MQAdminTopicInventoryReadExt::fetch_topic_inventory(&self.inner, Some(cluster.into()))
+                .await
+                .map_err(|source| promote_to_admin_error("fetch_topic_inventory", source))?;
+            let mut inventory = consumer::ClusterConsumerInventory::default();
+            for topic in raw.topic_list {
+                if topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
+                    inventory.groups.insert(KeyBuilder::parse_group(topic.as_str()));
+                }
+                inventory.topics.insert(topic.to_string());
+            }
+            Ok(inventory)
+        })
+    }
+
     fn query_config_cas_state<'a>(
         &'a mut self,
         request: &'a consumer::QuerySubscriptionGroupConfigCasRequest,

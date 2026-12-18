@@ -77,6 +77,16 @@ pub struct ListBrokersResult {
     pub brokers: Vec<BrokerSummary>,
 }
 
+/// Only fields explicitly reported by a pinned Broker. A missing observation
+/// remains distinct from a healthy Broker with a zero disk usage ratio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrokerRuntimeRow {
+    pub broker_name: String,
+    pub disk: Option<StoreUsageRatio>,
+    pub version: Option<String>,
+    pub role: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeBrokerRuntimeRequest {
     pub cluster: String,
@@ -728,6 +738,19 @@ pub trait BrokerAdmin: Send {
 
 /// Read-only broker administration capability.
 pub trait BrokerQueryAdmin: Send {
+    /// Read each pinned master exactly once, without resolving new endpoints.
+    fn query_broker_runtime_pinned<'a>(
+        &'a mut self,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<Vec<BrokerRuntimeRow>>> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "query_broker_runtime_pinned",
+                "pinned Broker runtime reads are unavailable",
+            ))
+        })
+    }
+
     fn list_brokers<'a>(&'a mut self, request: &'a ListBrokersRequest) -> AdminFuture<'a, ListBrokersResult>;
 
     /// Evidence-aware sibling of [`Self::list_brokers`].
@@ -1015,6 +1038,28 @@ pub(super) fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult
     } else {
         Ok(broker_name)
     }
+}
+
+/// Validate a bounded, one-to-one mapping of logical Brokers to master endpoints.
+/// Callers supply trusted pins for the selected cluster. The check only verifies
+/// syntax and uniqueness and never resolves a hostname.
+///
+/// # Errors
+/// Rejects empty or oversized inventories, invalid names or endpoints, and
+/// aliases of the same canonical endpoint.
+pub fn validate_pinned_masters(masters: &BTreeMap<String, String>) -> AdminResult<()> {
+    let invalid = || crate::core::AdminError::invalid_argument("masters", "invalid or duplicate Broker target");
+    if !(1..=super::infrastructure_observation::MAX_HA_BROKER_TARGETS).contains(&masters.len()) {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, endpoint) in masters {
+        let canonical = canonical_remoting_endpoint(endpoint).ok_or_else(invalid)?;
+        if logical_broker_name(name)? != *name || !seen.insert(canonical) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 /// Returns whether a value is one bounded RocketMQ remoting `host:port` endpoint.
@@ -1534,6 +1579,20 @@ mod tests {
         ] {
             assert!(QueryBrokerLogFilterStateTargetRequest::try_new("DefaultCluster", "broker-a", invalid).is_err());
         }
+    }
+
+    #[test]
+    fn pinned_masters_reject_aliases_before_dispatch() {
+        let mut masters = BTreeMap::new();
+        assert!(validate_pinned_masters(&masters).is_err());
+        masters.insert("alpha".to_owned(), "broker.internal:10911".to_owned());
+        validate_pinned_masters(&masters).unwrap();
+        masters.insert("beta".to_owned(), "BROKER.internal:010911".to_owned());
+        assert!(validate_pinned_masters(&masters).is_err());
+        masters.insert("beta".to_owned(), "[2001:db8::1]:10911".to_owned());
+        validate_pinned_masters(&masters).unwrap();
+        masters.insert("10.0.0.1".to_owned(), "broker3.internal:10911".to_owned());
+        assert!(validate_pinned_masters(&masters).is_err());
     }
 
     #[test]

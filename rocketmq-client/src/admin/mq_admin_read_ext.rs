@@ -47,6 +47,48 @@ use rocketmq_protocol::protocol::subscription::subscription_group_config::Subscr
 
 use super::default_mq_admin_ext::DefaultMQAdminExt;
 
+impl DefaultMQAdminExt {
+    /// Read one complete topic table from a pinned Broker using request 21.
+    ///
+    /// # Errors
+    /// Rejects missing or redirected targets, incomplete pages and transport or decoding failures.
+    pub async fn topic_config_table_at(
+        &self,
+        endpoint: &CheetahString,
+    ) -> crate::ClientResult<std::collections::HashMap<CheetahString, TopicConfig>> {
+        self.check_metadata_target(endpoint)?;
+        self.inner()
+            .mq_client_api()?
+            .single_topic_table(endpoint, self.inner().remoting_timeout_millis()?)
+            .await
+    }
+
+    /// Read one complete subscription table using request 201 without probing individual groups.
+    ///
+    /// # Errors
+    /// Rejects missing or redirected targets, incomplete pages and transport or decoding failures.
+    pub async fn subscription_group_table_at(
+        &self,
+        endpoint: &CheetahString,
+    ) -> crate::ClientResult<std::collections::HashMap<CheetahString, SubscriptionGroupConfig>> {
+        self.check_metadata_target(endpoint)?;
+        self.inner()
+            .mq_client_api()?
+            .single_subscription_table(endpoint, self.inner().remoting_timeout_millis()?)
+            .await
+    }
+
+    fn check_metadata_target(&self, endpoint: &str) -> crate::ClientResult<()> {
+        if self.client_config().is_vip_channel_enabled() || endpoint.trim().is_empty() {
+            return Err(crate::ClientError::response_process_failed(
+                "read_metadata_table",
+                "an exact Broker target is required",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Sanitized allowlisted Broker fields required by supervised configuration
 /// patching. Arbitrary Broker properties never cross this read boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

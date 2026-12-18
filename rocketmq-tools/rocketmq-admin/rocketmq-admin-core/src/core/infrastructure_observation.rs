@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Closed, address-free infrastructure observation contracts.
+//! Closed infrastructure observations. Pinned queries take trusted master
+//! addresses as input only and return logical names.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -203,6 +204,20 @@ pub struct QueryNameserverConfigSummaryResult {
 }
 
 pub trait InfrastructureObservationQueryAdmin: Send {
+    /// Query only the supplied masters for the sync state of their HA connections.
+    /// Results contain logical names only. Missing evidence is never reported as healthy.
+    fn query_ha_pinned<'a>(
+        &'a mut self,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, bool>>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_ha_pinned",
+                "pinned HA reads are unavailable",
+            ))
+        })
+    }
+
     fn query_ha_status<'a>(
         &'a mut self,
         request: &'a QueryHaStatusRequest,

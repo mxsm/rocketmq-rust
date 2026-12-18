@@ -16,8 +16,12 @@ mod address;
 mod columns;
 mod filter;
 mod list_plan;
+mod query;
+mod reads;
+mod render;
 mod target;
+mod verbs;
 
 pub(crate) use address::Address;
-pub(crate) use list_plan::list_plan;
+pub(crate) use query::query;
 pub(crate) use target::show_target;

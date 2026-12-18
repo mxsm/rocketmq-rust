@@ -225,3 +225,53 @@ async fn ad_hoc_targets_require_an_exact_cluster_and_never_claim_registration() 
     discover(false, &[], &[], 64).await;
     discover(false, &["East", "secret-marker\n"], &[], 70).await;
 }
+
+#[tokio::test]
+async fn ad_hoc_brokers_reuse_one_discovery_and_respect_cluster_selection() {
+    let ns = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ns.local_addr().unwrap().to_string();
+    let broker = |cluster, name, endpoint| {
+        json!({
+            "cluster":cluster, "brokerName":name, "brokerAddrs":{"0":endpoint}, "enableActingMaster":false
+        })
+    };
+    let inventory = json!({
+        "clusterAddrTable":{"East":["a"], "West":["b"]},
+        "brokerAddrTable":{
+            "a":broker("East", "a", "127.0.0.1:10911"),
+            "b":broker("West", "b", "127.0.0.1:20911")
+        }
+    });
+    for (selection, code) in [(&["--cluster", "East"][..], 0), (&[][..], 64)] {
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"));
+        child
+            .kill_on_drop(true)
+            .args(["ls", "brokers", "-n", &addr, "--max-calls", "1", "--output", "json"])
+            .args(selection)
+            .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
+            .env_remove("ROCKETMQ_ACL_SECRET_KEY")
+            .env_remove("ROCKETMQ_ADMIN_CONTEXT");
+        let mut seen = vec![];
+        let output = tokio::select! {
+            _ = super::loopback::serve(&ns, &mut seen, false, |request| {
+                assert_eq!(request,106);
+                Some((0,inventory.clone()))
+            }) => unreachable!(),
+            out = child.output() => out.unwrap(),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => panic!("broker inventory stalled"),
+        };
+        assert_eq!(seen, [106], "{output:?}");
+        let reply: Value = serde_json::from_str(&verify(output, code)).unwrap();
+        if code == 0 {
+            assert_eq!(
+                reply["scope"],
+                json!({"context":null,"cluster":"East","registered":false})
+            );
+            let rows = reply["data"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["address"], "broker/a");
+        } else {
+            assert!(reply["error"].as_str().unwrap().contains("--cluster"));
+        }
+    }
+}

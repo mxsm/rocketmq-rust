@@ -1,0 +1,398 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A confirmed SQL null and a failed observation have different meanings.
+//! The JSON projection names unread fields alongside their null placeholders.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Write as _};
+use std::io::Write;
+
+use clap::ValueEnum;
+use rocketmq_error::CliExitCode;
+use rocketmq_filter::expression::Value;
+use rocketmq_filter::filter::StrictMatch;
+use serde::Serialize;
+use tabled::builder::Builder;
+use tabled::settings::Style;
+
+use super::Address;
+use super::filter::Plan;
+use super::reads::Error;
+use super::target::write_result;
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Format {
+    Table,
+    Json,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(super) enum Cell {
+    Integer(i64),
+    Unsigned(u64),
+    Number(f64),
+    Bool(bool),
+    Text(String),
+    List(Vec<String>),
+    Null,
+    Unknown,
+}
+
+impl Cell {
+    pub(super) fn value(&self) -> Option<Value> {
+        match self {
+            Self::Integer(n) => Some(Value::Long(*n)),
+            Self::Unsigned(n) => i64::try_from(*n).ok().map(Value::Long),
+            Self::Number(n) => Some(Value::Double(*n)),
+            Self::Bool(b) => Some(Value::Boolean(*b)),
+            Self::Text(s) => Some(Value::String(s.as_str().into())),
+            Self::Null => Some(Value::Null),
+            Self::List(_) | Self::Unknown => None,
+        }
+    }
+}
+
+impl fmt::Display for Cell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Integer(n) => n.fmt(f),
+            Self::Unsigned(n) => n.fmt(f),
+            Self::Number(n) => n.fmt(f),
+            Self::Bool(b) => b.fmt(f),
+            Self::Text(s) => f.write_str(&printable(s)),
+            Self::List(items) => write!(f, "[{}]", printable(&items.join(", "))),
+            Self::Null => f.write_str("NULL"),
+            Self::Unknown => f.write_str("UNKNOWN"),
+        }
+    }
+}
+
+fn printable(s: &str) -> String {
+    s.chars().map(|ch| if ch.is_control() { '�' } else { ch }).collect()
+}
+
+macro_rules! cells {
+    ($($t:ty => $variant:ident),+ $(,)?) => {
+        $(impl From<$t> for Cell {
+            fn from(value:$t) -> Self { Self::$variant(value.into()) }
+        })+
+    };
+}
+cells!(
+    i32 => Integer, i64 => Integer, u32 => Unsigned, u64 => Unsigned, bool => Bool,
+    String => Text, &str => Text, Vec<String> => List,
+);
+
+impl From<f64> for Cell {
+    fn from(value: f64) -> Self {
+        if value.is_finite() {
+            Self::Number(value)
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+impl<T: Into<Cell>> From<Option<T>> for Cell {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Unknown, Into::into)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub(super) struct Record {
+    pub(super) address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broker: Option<String>,
+    pub(super) fields: BTreeMap<&'static str, Cell>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    unknown: BTreeSet<&'static str>,
+    different: bool,
+    #[serde(skip)]
+    uncertain: bool,
+}
+
+impl Record {
+    pub(super) fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn broker(mut self, name: impl Into<String>) -> Self {
+        self.broker = Some(name.into());
+        self
+    }
+
+    pub(super) fn set(&mut self, field: &'static str, value: impl Into<Cell>) {
+        let cell = value.into();
+        if cell == Cell::Unknown {
+            self.unknown.insert(field);
+        } else {
+            self.unknown.remove(field);
+        }
+        self.fields.insert(field, cell);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Report {
+    pub(super) rows: Vec<Record>,
+    unknown: BTreeSet<String>,
+    next: Vec<String>,
+    unmatched: usize,
+    uncertain: usize,
+}
+
+impl Report {
+    pub(super) fn push(&mut self, row: Record) {
+        self.rows.push(row);
+    }
+
+    /// Compare only like objects and never infer agreement from absent evidence.
+    pub(super) fn merge(&mut self, mut rows: Vec<Record>) {
+        let Some(first) = rows.first() else {
+            return;
+        };
+        let same = rows
+            .iter()
+            .all(|r| r.address == first.address && r.fields == first.fields && r.unknown.is_empty());
+        if same && rows.len() > 1 {
+            rows.truncate(1);
+            rows[0].broker = None;
+        } else if rows.len() > 1 {
+            // Missing evidence alone cannot establish a difference. Compare
+            // known projections per field, independently of the reply order.
+            let mut known = BTreeMap::new();
+            let different = rows.iter().any(|row| {
+                row.fields.iter().any(|(field, value)| {
+                    *value != Cell::Unknown && known.insert(*field, value).is_some_and(|old| old != value)
+                })
+            });
+            for row in &mut rows {
+                row.different = different;
+            }
+        }
+        self.rows.extend(rows);
+    }
+
+    pub(super) fn unknown(&mut self, note: impl Into<String>) {
+        self.unknown.insert(note.into());
+    }
+
+    pub(super) fn next(&mut self, args: Vec<String>) {
+        self.next = args;
+    }
+
+    pub(super) fn select(&mut self, plan: &Plan) -> Result<(), Error> {
+        let mut selected = Vec::with_capacity(self.rows.len());
+        for mut row in std::mem::take(&mut self.rows) {
+            match plan.match_record(&row)? {
+                StrictMatch::Match => selected.push(row),
+                StrictMatch::NoMatch => self.unmatched += 1,
+                StrictMatch::Unknown => {
+                    row.uncertain = true;
+                    self.unknown.insert(row.address.clone());
+                    selected.push(row);
+                }
+            }
+        }
+        self.rows = selected;
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, target_args: Vec<String>) -> Result<(), Error> {
+        for row in &mut self.rows {
+            // A malformed remote identifier cannot become an executable hint.
+            if row.address.parse::<Address>().is_err() {
+                return Err(Error::Unavailable("The cluster returned an invalid object address."));
+            }
+            if !row.unknown.is_empty() || row.uncertain {
+                row.uncertain = true;
+                self.uncertain += 1;
+                self.unknown.insert(row.address.clone());
+            }
+        }
+        if !self.next.is_empty() {
+            self.next.insert(0, "rocketmq-rs".to_owned());
+            self.next.extend(target_args);
+        }
+        Ok(())
+    }
+
+    fn table(&self, scope: &Identity) -> String {
+        let mut out = format!(
+            "Environment {}  Cluster {}\n",
+            scope.context.as_deref().unwrap_or("<ad-hoc, read-only>"),
+            scope.cluster
+        );
+        let mut table = Builder::default();
+        let fields: BTreeSet<_> = self.rows.iter().flat_map(|r| r.fields.keys().copied()).collect();
+        let broker = self.rows.iter().any(|r| r.broker.is_some());
+        let mut header = vec![String::from("ADDRESS")];
+        if broker {
+            header.push("BROKER".into());
+        }
+        header.extend(fields.iter().map(|field| field.to_ascii_uppercase()));
+        header.push("STATUS".into());
+        table.push_record(header);
+        for row in &self.rows {
+            let mut line = vec![row.address.clone()];
+            if broker {
+                line.push(row.broker.clone().unwrap_or_else(|| "—".into()));
+            }
+            line.extend(
+                fields
+                    .iter()
+                    .map(|field| row.fields.get(field).map_or_else(|| "—".into(), ToString::to_string)),
+            );
+            line.push(
+                match (row.uncertain, row.different) {
+                    (true, _) => "UNKNOWN",
+                    (false, true) => "DIFFERENT",
+                    (false, false) => "OK",
+                }
+                .into(),
+            );
+            table.push_record(line);
+        }
+        if !self.rows.is_empty() {
+            let _ = writeln!(out, "{}", table.build().with(Style::blank()));
+        }
+        let _ = writeln!(
+            out,
+            "{} matched, {} unmatched, {} unknown rows",
+            self.rows.len() - self.uncertain,
+            self.unmatched,
+            self.uncertain
+        );
+        for reason in &self.unknown {
+            let _ = writeln!(out, "UNKNOWN  {}", printable(reason));
+        }
+        if !self.next.is_empty() {
+            let command = self
+                .next
+                .iter()
+                .map(|part| shell_word(part))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = writeln!(out, "Next  {command}");
+        }
+        out
+    }
+}
+
+// Quote only at the presentation boundary. A literal pipe in a valid topic
+// name, for example, must never introduce a shell pipeline.
+fn shell_word(s: &str) -> String {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"@_./:-".contains(&b)) {
+        return s.to_owned();
+    }
+    #[cfg(windows)]
+    let quoted = s.replace('\'', "''");
+    #[cfg(not(windows))]
+    let quoted = s.replace('\'', "'\\''");
+    format!("'{quoted}'")
+}
+
+#[derive(Serialize)]
+pub(super) struct Identity {
+    pub(super) context: Option<String>,
+    pub(super) cluster: String,
+    pub(super) registered: bool,
+}
+
+pub(super) fn output(format: Format, scope: &Identity, report: Report) -> i32 {
+    let code = if report.unknown.is_empty() {
+        0
+    } else {
+        CliExitCode::SOFTWARE.as_i32()
+    };
+    let text = match format {
+        Format::Table => report.table(scope),
+        Format::Json => {
+            let value = serde_json::json!({
+                "scope":scope,
+                "data":{"rows":report.rows, "matched":report.rows.len()-report.uncertain, "unmatched":report.unmatched},
+                "unknown":report.unknown,
+                "next":report.next,
+            });
+            format!("{value}\n")
+        }
+    };
+    write_result(&text, code)
+}
+
+pub(super) fn failure(format: Format, code: i32, reason: impl fmt::Display) -> i32 {
+    match format {
+        Format::Json => write_result(&format!("{}\n", serde_json::json!({"error":reason.to_string()})), code),
+        Format::Table => {
+            let _ = writeln!(std::io::stderr().lock(), "ERROR  {reason}");
+            code
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::next::columns::Kind;
+
+    fn sample(broker: &str, value: impl Into<Cell>) -> Record {
+        let mut row = Record::new("group/Orders|EU").broker(broker);
+        row.set("clients", value);
+        row
+    }
+
+    #[test]
+    fn agreement_requires_evidence_and_unknown_is_not_drift() {
+        let mut report = Report::default();
+        report.merge(vec![sample("a", 1), sample("b", 1)]);
+        assert_eq!(report.rows.len(), 1);
+        assert!(report.rows[0].broker.is_none());
+        report.merge(vec![sample("a", Cell::Unknown), sample("b", 1)]);
+        assert_eq!(report.rows.len(), 3);
+        assert!(!report.rows.iter().any(|r| r.different));
+        report.merge(vec![sample("a", 1), sample("b", 2)]);
+        assert!(report.rows[3..].iter().all(|r| r.different));
+    }
+
+    #[test]
+    fn table_keeps_unread_distinct_from_confirmed_null_and_zero() {
+        let mut report = Report::default();
+        report.push(sample("a", Cell::Null));
+        report.push(sample("b", Cell::Unknown));
+        report.push(sample("c", 0));
+        let plan = Plan::compile(Kind::Groups, Some("clients IS NULL"), 200).unwrap();
+        report.select(&plan).unwrap();
+        report.next(vec!["get".into(), "group/Orders|EU".into()]);
+        report.finish(vec!["--context".into(), "prod".into()]).unwrap();
+        let text = report.table(&Identity {
+            context: Some("prod".into()),
+            cluster: "Main".into(),
+            registered: true,
+        });
+        assert!(text.starts_with("Environment prod  Cluster Main"), "{text}");
+        assert!(text.contains("NULL") && text.contains("UNKNOWN"));
+        assert_eq!((report.rows.len(), report.uncertain, report.unmatched), (2, 1, 1));
+        assert!(
+            text.ends_with("Next  rocketmq-rs get 'group/Orders|EU' --context prod\n"),
+            "{text}"
+        );
+        assert_eq!(report.next[2], "group/Orders|EU");
+    }
+}

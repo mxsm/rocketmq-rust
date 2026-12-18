@@ -14,6 +14,8 @@
 
 //! Typed, address-free Consumer observation contracts.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -198,6 +200,25 @@ pub trait ConsumerObservationQueryAdmin: Send {
         &'a mut self,
         request: &'a QueryConsumerProgressRequest,
     ) -> AdminFuture<'a, AdminQueryResult<QueryConsumerProgressResult>>;
+
+    /// Read one progress sample per pinned master, without route discovery or
+    /// a single-group configuration read. The caller supplies the complete
+    /// selection of masters for this sample and verifies group existence first.
+    ///
+    /// # Errors
+    /// Fails on invalid targets, an unsupported adapter or no successful source.
+    fn query_pinned_consumer_progress<'a>(
+        &'a mut self,
+        _request: &'a QueryConsumerProgressRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryConsumerProgressResult>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_pinned_consumer_progress",
+                "pinned consumer progress is not supported by this adapter",
+            ))
+        })
+    }
 }
 
 #[cfg(test)]

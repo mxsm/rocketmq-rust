@@ -21,6 +21,8 @@ use rocketmq_filter::expression::Value;
 use rocketmq_filter::filter::{FilterCompileError, StrictExpression, StrictMatch, compile_strict};
 
 use super::columns::{Kind, Read, UNITS, Unit};
+use super::reads::Error;
+use super::render::Record;
 
 #[cfg(test)]
 mod tests;
@@ -120,12 +122,72 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn references(&self, name: &str) -> bool {
+        self.condition
+            .as_ref()
+            .is_some_and(|expr| expr.columns().contains(name))
+    }
+
+    pub(super) fn needs(&self, read: Read) -> bool {
+        self.reads.contains(&read)
+    }
+
+    pub(super) fn match_record(&self, record: &Record) -> Result<StrictMatch, Error> {
+        match &self.condition {
+            None => Ok(StrictMatch::Match),
+            Some(expr) => expr
+                .evaluate(|name| record.fields.get(name)?.value())
+                .map_err(|_| Error::Plan(PlanError::Evaluation)),
+        }
+    }
+
+    pub(super) fn pending(&self, record: &Record) -> Result<bool, Error> {
+        Ok(self.match_record(record)? == StrictMatch::Unknown)
+    }
+
+    pub(super) fn any_pending(&self, rows: &[Record]) -> Result<bool, Error> {
+        for row in rows {
+            if self.pending(row)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Re-check after inventory and before issuing a per-object read.
+    pub(super) fn check_inventory(&self, brokers: usize, objects: usize) -> Result<(), Error> {
+        self.preflight(Sizes {
+            brokers: Some(brokers),
+            objects: Some(objects),
+            clients: None,
+        })?;
+        Ok(())
+    }
+
+    /// An offline expression can leave some counts symbolic. While executing,
+    /// each newly sized batch also has to fit the remaining call budget.
+    pub(super) fn prepare(&mut self, brokers: Option<usize>, budget: usize) -> Result<(), Error> {
+        self.max_calls = budget;
+        let schedule = self.preflight(Sizes {
+            brokers,
+            ..Sizes::default()
+        })?;
+        self.reads = schedule.steps.into_iter().map(|(read, _)| read).collect();
+        Ok(())
+    }
+
     pub(super) fn compile(kind: Kind, condition: Option<&str>, max_calls: usize) -> Result<Self, PlanError> {
         let condition = condition
             .map(compile_strict)
             .transpose()
             .map_err(PlanError::Condition)?;
-        let mut reads = BTreeSet::from_iter(kind.inventory().iter().copied());
+        // A plain group listing includes configured groups that have never
+        // connected and therefore have no retry topic yet.
+        let mut reads = if kind == Kind::Groups && condition.is_none() {
+            BTreeSet::from([Read::GroupConfig])
+        } else {
+            BTreeSet::from_iter(kind.inventory().iter().copied())
+        };
         if let Some(expr) = &condition {
             for name in expr.columns() {
                 let Some(column) = kind.columns().iter().find(|column| column.name == name) else {
@@ -181,7 +243,7 @@ impl Plan {
         };
         let undecided = self.decide(&Row::default())? == StrictMatch::Unknown && candidates != Some(0);
         for &read in &self.reads {
-            if !undecided && !self.kind.inventory().contains(&read) {
+            if self.condition.is_some() && !undecided && !self.kind.inventory().contains(&read) {
                 continue;
             }
             schedule.push(read, sizes.count(read.unit())?)?;

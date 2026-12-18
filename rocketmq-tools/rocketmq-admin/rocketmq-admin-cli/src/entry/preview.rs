@@ -31,9 +31,14 @@ RocketMQ administration (preview)
 Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs ls <KIND> --columns
        rocketmq-rs ls <KIND> --explain [--where SQL92] [--max-calls N]
+       rocketmq-rs ls <KIND> [--on ADDRESS] [--where SQL92] [--output json]
+       rocketmq-rs get <ADDRESS> [--on group/NAME] [--output json]
+       rocketmq-rs refs <ADDRESS> [--output json]
        rocketmq-rs --show-target [ADDRESS] [--context NAME | -n ADDR] [--cluster NAME]
 
-  ls                      List columns or explain a query offline
+  ls                      List objects, show columns or explain a query
+  get                     Read one object by address
+  refs                    Show the clients and topics of a group or the groups using a topic
   mqadmin-rs <command>    Run an existing admin command
   diagnose, watch lag     Diagnose or monitor consumer lag
   inspect, plan, snapshot Inspect messages, preview changes or compare evidence
@@ -59,11 +64,11 @@ const ADDRESS_EXAMPLES: &str = "
   lite/Orders/eu                    Lite topic under Orders
 
 Use /facet as in group/order-service/retry or broker/broker-b/replicas.
-Use 'rocketmq-rs ls --help' for offline plans. Live object queries are planned for a later preview.";
+Use 'rocketmq-rs ls --help' for queries and offline plans.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
-    if args.first().is_some_and(|arg| arg == "ls") {
-        return crate::next::list_plan(args);
+    if matches!(args.first().and_then(|arg| arg.to_str()), Some("ls" | "get" | "refs")) {
+        return crate::next::query(args, super::admin_cli_runtime_config());
     }
     if args.first().is_some_and(|arg| arg == "--show-target") {
         return crate::next::show_target(args, super::admin_cli_runtime_config());

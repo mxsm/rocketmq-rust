@@ -22,6 +22,7 @@ use clap::ValueEnum;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(super) enum Kind {
     Groups,
+    Clients,
     Topics,
     Queues,
     Brokers,
@@ -53,11 +54,12 @@ pub(super) enum Read {
     GroupInventory,
     TopicInventory,
     Topology,
-    GroupLag,
     GroupConfig,
+    GroupLag,
     TopicConfig,
     QueueProgress,
     BrokerRuntime,
+    ClientConnections,
     GroupConnections,
     QueueConnections,
     TopicSubscribers,
@@ -71,7 +73,7 @@ pub(super) enum Read {
 impl Read {
     pub(super) fn method(self) -> &'static str {
         match self {
-            Self::GroupInventory => "list_consumer_group_inventory_with_evidence",
+            Self::GroupInventory => "cluster_consumer_inventory",
             Self::TopicInventory => "get_topic_inventory",
             Self::Topology => "cluster_observation_at",
             Self::GroupLag => "query_broker_lag (317)",
@@ -79,7 +81,7 @@ impl Read {
             Self::TopicConfig => "get_all_topic_config",
             Self::QueueProgress => "consumer_progress_at",
             Self::BrokerRuntime => "fetch_broker_runtime_stats",
-            Self::GroupConnections | Self::QueueConnections => "consumer_connection_at",
+            Self::GroupConnections | Self::QueueConnections | Self::ClientConnections => "consumer_connection_at",
             Self::TopicSubscribers => "topic_consumer_groups_at",
             Self::TopicStats => "topic_stats_at",
             Self::BrokerHa => "broker_ha_runtime_at",
@@ -97,6 +99,7 @@ impl Read {
             | Self::TopicConfig
             | Self::QueueProgress
             | Self::QueueConnections
+            | Self::ClientConnections
             | Self::BrokerRuntime
             | Self::BrokerHa
             | Self::QueueGrowth => Unit::Broker,
@@ -126,6 +129,12 @@ static GROUPS: &[Column] = &[
     column("consume_enabled", "boolean", &[Read::GroupConfig]),
     column("clients", "integer", &[Read::GroupConnections]),
     column("owner", "string", &[Read::GroupConnections, Read::ClientRuntime]),
+];
+
+static CLIENTS: &[Column] = &[
+    column("client_id", "string", &[Read::ClientConnections]),
+    column("group", "string", &[Read::ClientConnections]),
+    column("online", "boolean", &[Read::ClientConnections]),
 ];
 
 static TOPICS: &[Column] = &[
@@ -158,6 +167,7 @@ impl Kind {
     pub(super) fn columns(self) -> &'static [Column] {
         match self {
             Self::Groups => GROUPS,
+            Self::Clients => CLIENTS,
             Self::Topics => TOPICS,
             Self::Queues => QUEUES,
             Self::Brokers => BROKERS,
@@ -167,8 +177,9 @@ impl Kind {
     pub(super) fn inventory(self) -> &'static [Read] {
         match self {
             Self::Groups => &[Read::GroupInventory],
+            Self::Clients => &[Read::GroupInventory, Read::ClientConnections],
             Self::Topics => &[Read::TopicInventory],
-            Self::Queues => &[Read::Topology, Read::QueueProgress],
+            Self::Queues => &[Read::GroupInventory, Read::QueueProgress],
             Self::Brokers => &[Read::Topology],
         }
     }
@@ -195,6 +206,8 @@ impl Kind {
             "Inventory: {}",
             if self == Self::Queues {
                 "1 + B (includes queue progress for one group)"
+            } else if self == Self::Clients {
+                "1 + B (includes connections for one group)"
             } else {
                 "1"
             }

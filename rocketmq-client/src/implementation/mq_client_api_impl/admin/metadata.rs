@@ -302,6 +302,45 @@ impl MetadataRead {
 }
 
 impl MQClientAPIImpl {
+    /// A planned bulk read reserves exactly one call. A legacy Broker omits
+    /// the total, while a paginating Broker can report a larger table.
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn single_topic_table(
+        &self,
+        addr: &CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<HashMap<CheetahString, TopicConfig>> {
+        let read = MetadataRead::new(MetadataKind::Topics, self, timeout_millis)?;
+        let request = self.create_request_command(
+            RequestCode::GetAllTopicConfig,
+            topic_metadata_request_header(&TopicMetadataAccumulator::default(), read.page_size)?,
+        );
+        let (total, body) = read.fetch(self, addr, request).await?;
+        let mut page = TopicConfigSerializeWrapper::decode(&body)?;
+        let table = page.take_topic_config_table().ok_or_else(|| {
+            ClientError::response_process_failed(read.kind.operation(), "missing topic configuration table")
+        })?;
+        read.check_complete(total, table.len())?;
+        Ok(table)
+    }
+
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn single_subscription_table(
+        &self,
+        addr: &CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<HashMap<CheetahString, SubscriptionGroupConfig>> {
+        let read = MetadataRead::new(MetadataKind::Subscriptions, self, timeout_millis)?;
+        let request = self.create_request_command(
+            RequestCode::GetAllSubscriptionGroupConfig,
+            subscription_metadata_request_header(&SubscriptionMetadataAccumulator::default(), read.page_size)?,
+        );
+        let (total, body) = read.fetch(self, addr, request).await?;
+        let table = SubscriptionGroupWrapper::decode(&body)?.subscription_group_table;
+        read.check_complete(total, table.len())?;
+        Ok(table)
+    }
+
     pub(crate) async fn get_all_topic_config(
         &self,
         addr: &CheetahString,
@@ -345,9 +384,41 @@ impl MQClientAPIImpl {
     }
 }
 
+#[cfg(feature = "admin-read")]
+impl MetadataRead {
+    fn check_complete(&self, total: Option<i32>, received: usize) -> ClientResult<()> {
+        if total.is_some_and(|count| usize::try_from(count) != Ok(received)) {
+            return Err(ClientError::response_process_failed(
+                self.kind.operation(),
+                "incomplete metadata table in a single-request read",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod metadata_pagination_tests {
     use super::*;
+
+    #[cfg(feature = "admin-read")]
+    #[test]
+    fn a_single_request_only_accepts_complete_or_legacy_tables() {
+        for kind in [MetadataKind::Topics, MetadataKind::Subscriptions] {
+            let read = MetadataRead {
+                kind,
+                started: Instant::now(),
+                timeout_millis: 1_000,
+                page_size: 2,
+            };
+            assert!(read.check_complete(None, 2).is_ok());
+            assert!(read.check_complete(Some(0), 0).is_ok());
+            assert!(read.check_complete(Some(2), 2).is_ok());
+            assert!(read.check_complete(Some(3), 2).is_err());
+            assert!(read.check_complete(Some(1), 2).is_err());
+            assert!(read.check_complete(Some(-1), 0).is_err());
+        }
+    }
 
     #[test]
     fn metadata_response_validation_preserves_legacy_bodies_and_rejects_incomplete_pages() {
