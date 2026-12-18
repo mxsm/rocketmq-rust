@@ -196,15 +196,12 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
         request: &DispatchRequest,
     );
 
-    /// Apply the dispatched request
+    /// Applies the dispatch request to the consume queue for its topic and queue ID.
     ///
-    /// This function should be idempotent.
+    /// This method returns no completion status. It should be idempotent.
     ///
     /// # Parameters
     /// * `request` - The dispatch request
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn put_message_position_info_wrapper(&self, request: &DispatchRequest);
 
     /// Reads encoded consume queue units starting at `start_index`.
