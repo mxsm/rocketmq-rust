@@ -233,11 +233,12 @@ pub trait BrokerHeartbeatManager: Send + Sync {
     /// The broker live information if the broker is registered, None otherwise
     fn get_broker_live_info(&self, cluster_name: &str, broker_name: &str, broker_id: i64) -> Option<BrokerLiveInfo>;
 
-    /// Check if a broker is active
+    /// Checks whether a broker is active.
     ///
-    /// A broker is considered active if:
-    /// 1. It is registered in the live table
-    /// 2. Its last heartbeat timestamp plus timeout is >= current time
+    /// `DefaultBrokerHeartbeatManager` requires an entry in the live table,
+    /// an open transport session, and a heartbeat deadline at or after the
+    /// current time. A closed session makes the broker inactive immediately,
+    /// even before the next scan removes its entry.
     ///
     /// # Arguments
     ///
