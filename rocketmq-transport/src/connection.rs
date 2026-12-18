@@ -1463,10 +1463,7 @@ impl Connection {
         guard: &PendingRequestGuard,
     ) -> RequestEnqueueResult {
         if self.queued_writer().is_none() {
-            return RequestEnqueueResult::Settled(
-                self.send_command_outcome_with_deadline(command, deadline, "request")
-                    .await,
-            );
+            return RequestEnqueueResult::Settled(self.write_command_with_deadline(command, deadline, "request").await);
         }
         let settled = RequestEnqueueResult::Settled;
         if deadline.is_expired() {
@@ -1534,7 +1531,7 @@ impl Connection {
         }
     }
 
-    pub(crate) async fn send_command_outcome_with_deadline(
+    pub(crate) async fn write_command_with_deadline(
         &mut self,
         command: RemotingCommand,
         deadline: RequestDeadline,
