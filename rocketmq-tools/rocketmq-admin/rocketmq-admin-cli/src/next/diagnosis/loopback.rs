@@ -22,7 +22,7 @@ use std::time::Duration;
 use bytes::BytesMut;
 use futures::stream::{FuturesUnordered, StreamExt};
 use rocketmq_admin_core::core::diagnosis::{EvidenceSource, RuleOutcome};
-use rocketmq_admin_core::read_client_adapter::ReadAdminBuilder;
+use rocketmq_admin_core::read_client_adapter::{ReadAdminBuilder, ReadAdminSession};
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::{EncodedFrame, RemotingCommand};
@@ -248,24 +248,66 @@ fn broker_reply(broker: &str, case: Case<'_>, code: RequestCode, topic: &str) ->
     })
 }
 
-async fn run(case: Case<'_>) -> (Diagnosis, Calls) {
+enum Fixture<'a> {
+    Diagnosis(Case<'a>),
+    Recording,
+}
+
+impl Calls {
+    fn recording_reply(&self, broker: &str, code: RequestCode, topic: &str) -> RemotingCommand {
+        if code == RequestCode::GetBrokerConsumeStats {
+            let stats = offsets(broker, "");
+            let total = stats["offsetTable"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|row| row["brokerOffset"].as_i64().unwrap() - row["consumerOffset"].as_i64().unwrap())
+                .sum::<i64>();
+            return response(json!({
+                "consumeStatsList":[{(GROUP):[stats]}],"totalDiff":total,"totalInflightDiff":0
+            }));
+        }
+        // Only the second unfiltered sample grows. Reusing the later why
+        // observation for both reads would silently erase that difference.
+        if broker == B
+            && code == RequestCode::GetConsumeStats
+            && topic.is_empty()
+            && self.topics(B, code).iter().filter(|t| t.is_empty()).count() == 2
+        {
+            let mut stats = offsets(B, "");
+            let offset = &mut stats["offsetTable"][queue(ORDERS, B, 0)]["brokerOffset"];
+            *offset = json!(offset.as_i64().unwrap() + 1);
+            return response(stats);
+        }
+        broker_reply(broker, Case::Disabled, code, topic)
+    }
+}
+
+pub(in crate::next) async fn with_group(test: impl AsyncFnOnce(&mut ReadAdminSession, &mut Scope)) {
+    exercise(Fixture::Recording, test).await;
+}
+
+async fn exercise<T>(
+    fixture: Fixture<'_>,
+    test: impl AsyncFnOnce(&mut ReadAdminSession, &mut Scope) -> T,
+) -> (T, Calls, usize) {
     let names = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pins = [(A, a.local_addr().unwrap()), (B, b.local_addr().unwrap())];
-    let (cluster, topic, count) = match case {
-        Case::Mcp { lag, .. } => (lag["cluster"].as_str().unwrap(), lag["topic"].as_str(), 4),
-        _ => (
-            "East",
-            (!matches!(case, Case::AllTopics | Case::NoProgress)).then_some(ORDERS),
-            5,
-        ),
+    let (case, budget) = match fixture {
+        Fixture::Diagnosis(case) => (case, 100),
+        Fixture::Recording => (Case::Disabled, 200),
+    };
+    let (cluster, count) = match case {
+        Case::Mcp { lag, .. } => (lag["cluster"].as_str().unwrap(), 4),
+        _ => ("East", 5),
     };
     let mut scope = Scope {
         cluster: cluster.into(),
         masters: pins.map(|(name, addr)| (name.to_owned(), addr.to_string())).into(),
         now_millis: NOW,
-        remaining: 100,
+        remaining: budget,
         truncated: false,
     };
     let address = names.local_addr().unwrap();
@@ -278,9 +320,18 @@ async fn run(case: Case<'_>) -> (Diagnosis, Calls) {
         .await
         .unwrap();
     let calls = Calls::default();
-    let collected = tokio::select! {
-        result = Box::pin(collect(&mut session, &mut scope, GROUP, topic)) => result,
+    let reply = |broker: &str, code, topic: &str| match fixture {
+        Fixture::Diagnosis(case) => broker_reply(broker, case, code, topic),
+        Fixture::Recording => calls.recording_reply(broker, code, topic),
+    };
+    let result = tokio::select! {
+        result = Box::pin(test(&mut session, &mut scope)) => result,
         _ = calls.serve(&names, "names", |code, _| {
+            if matches!(fixture, Fixture::Recording) && code == RequestCode::GetTopicsByCluster {
+                let mut topics = TOPICS.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+                topics.extend([RETRY, DLQ]);
+                return response(json!({"topicList":topics}));
+            }
             assert_eq!(code, RequestCode::GetRouteinfoByTopic);
             if case == Case::DeniedRoute {
                 return denied();
@@ -295,12 +346,25 @@ async fn run(case: Case<'_>) -> (Diagnosis, Calls) {
             let start = usize::from(case == Case::StaleTopic);
             response(json!({"brokerDatas":&brokers[start..],"queueDatas":&queues[start..],"filterServerTable":{}}))
         }) => unreachable!(),
-        _ = calls.serve(&a, A, |code, topic| broker_reply(A, case, code, topic)) => unreachable!(),
-        _ = calls.serve(&b, B, |code, topic| broker_reply(B, case, code, topic)) => unreachable!(),
+        _ = calls.serve(&a, A, |code, topic| reply(A, code, topic)) => unreachable!(),
+        _ = calls.serve(&b, B, |code, topic| reply(B, code, topic)) => unreachable!(),
         _ = tokio::time::sleep(Duration::from_secs(15)) => panic!("collector stalled"),
     };
     session.shutdown().await;
-    assert_eq!(100 - scope.remaining, calls.0.borrow().len());
+    (result, calls, scope.remaining)
+}
+
+async fn run(case: Case<'_>) -> (Diagnosis, Calls) {
+    let topic = match case {
+        Case::Mcp { lag, .. } => lag["topic"].as_str(),
+        Case::AllTopics | Case::NoProgress => None,
+        _ => Some(ORDERS),
+    };
+    let (collected, calls, remaining) = exercise(Fixture::Diagnosis(case), async |session, scope| {
+        collect(session, scope, GROUP, topic).await
+    })
+    .await;
+    assert_eq!(100 - remaining, calls.0.borrow().len());
     for peer in [A, B] {
         for code in [
             RequestCode::GetAllSubscriptionGroupConfig,

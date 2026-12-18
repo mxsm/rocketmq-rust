@@ -19,7 +19,7 @@ mod coverage;
 mod group;
 mod lag;
 #[cfg(test)]
-mod loopback;
+pub(in crate::next) mod loopback;
 mod relations;
 #[cfg(test)]
 mod tests;
