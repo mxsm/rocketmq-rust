@@ -592,9 +592,13 @@ mod tests {
         let encoded_text = std::str::from_utf8(&encoded).expect("encoded body should be utf8");
         assert!(encoded_text.contains("\"mqTable\":{{\"topic\":\"topic\""));
 
-        let java_body = encoded_text.replace("cachedMsgSizeInMib", "cachedMsgSizeInMiB");
-        let java_info = ConsumerRunningInfo::decode(java_body.as_bytes()).expect("decode Java queue statistics");
+        assert!(encoded_text.contains("\"cachedMsgSizeInMiB\":1"));
+        let java_info = ConsumerRunningInfo::decode(&encoded).expect("decode Java queue statistics");
         assert_eq!(java_info.mq_table[&mq].cached_msg_size_in_mib, 1);
+
+        let legacy_body = encoded_text.replace("cachedMsgSizeInMiB", "cachedMsgSizeInMib");
+        let legacy_info = ConsumerRunningInfo::decode(legacy_body.as_bytes()).expect("decode legacy queue statistics");
+        assert_eq!(legacy_info.mq_table[&mq].cached_msg_size_in_mib, 1);
 
         let decoded = ConsumerRunningInfo::decode(&encoded).expect("consumer running info should decode");
         assert_eq!(decoded.mq_table.get(&mq).map(|item| item.commit_offset), Some(100));
@@ -608,5 +612,29 @@ mod tests {
         );
         assert!(decoded.consume_orderly);
         assert_eq!(decoded.prop_consumer_start_timestamp, 12345);
+    }
+
+    #[test]
+    fn consumer_running_info_java_compatible_encode_writes_cached_msg_size_in_mib_java_key() {
+        let mut info = ConsumerRunningInfo::new();
+        let mq = MessageQueue::from_parts("topic", "broker", 1);
+        info.mq_table.insert(
+            mq.clone(),
+            ProcessQueueInfo {
+                commit_offset: 100,
+                cached_msg_count: 3,
+                cached_msg_size_in_mib: 7,
+                ..Default::default()
+            },
+        );
+
+        let encoded = info
+            .to_java_compatible_json()
+            .expect("consumer running info should encode");
+        assert!(encoded.contains("\"cachedMsgSizeInMiB\":7"), "{encoded}");
+        assert!(!encoded.contains("cachedMsgSizeInMib"), "{encoded}");
+
+        let decoded = ConsumerRunningInfo::decode(encoded.as_bytes()).expect("consumer running info should decode");
+        assert_eq!(decoded.mq_table[&mq].cached_msg_size_in_mib, 7);
     }
 }

@@ -22,7 +22,7 @@ pub struct ProcessQueueInfo {
     pub cached_msg_min_offset: u64,
     pub cached_msg_max_offset: u64,
     pub cached_msg_count: u32,
-    #[serde(alias = "cachedMsgSizeInMiB")]
+    #[serde(rename = "cachedMsgSizeInMiB", alias = "cachedMsgSizeInMib")]
     pub cached_msg_size_in_mib: u32,
 
     pub transaction_msg_min_offset: u64,
@@ -103,5 +103,53 @@ mod tests {
         assert!(display_output.contains("droped: false"));
         assert!(display_output.contains("last_pull_timestamp: 1620000100"));
         assert!(display_output.contains("last_consume_timestamp: 1620000200"));
+    }
+
+    #[test]
+    fn serializes_cached_msg_size_with_java_field_name() {
+        let info = ProcessQueueInfo {
+            cached_msg_size_in_mib: 7,
+            ..Default::default()
+        };
+
+        let json = serde_json::to_string(&info).expect("serialize process queue info");
+        assert!(json.contains("\"cachedMsgSizeInMiB\":7"), "{json}");
+        assert!(!json.contains("cachedMsgSizeInMib"), "{json}");
+    }
+
+    fn json_with_cached_msg_size_key(key: &str) -> String {
+        format!(
+            "{{\"commitOffset\":100,\"cachedMsgMinOffset\":10,\"cachedMsgMaxOffset\":100,\"cachedMsgCount\":3,\"{key}\":7,\
+             \"transactionMsgMinOffset\":0,\"transactionMsgMaxOffset\":0,\"transactionMsgCount\":0,\"locked\":true,\
+             \"tryUnlockTimes\":0,\"lastLockTimestamp\":7,\"droped\":false,\"lastPullTimestamp\":8,\"lastConsumeTimestamp\":9}}"
+        )
+    }
+
+    #[test]
+    fn deserializes_java_cached_msg_size_field_name() {
+        let info: ProcessQueueInfo =
+            serde_json::from_str(&json_with_cached_msg_size_key("cachedMsgSizeInMiB")).expect("decode Java spelling");
+        assert_eq!(info.cached_msg_size_in_mib, 7);
+        assert_eq!(info.commit_offset, 100);
+    }
+
+    #[test]
+    fn deserializes_legacy_cached_msg_size_field_name() {
+        let info: ProcessQueueInfo =
+            serde_json::from_str(&json_with_cached_msg_size_key("cachedMsgSizeInMib")).expect("decode legacy spelling");
+        assert_eq!(info.cached_msg_size_in_mib, 7);
+        assert_eq!(info.commit_offset, 100);
+    }
+
+    #[test]
+    fn cached_msg_size_round_trips() {
+        let info = ProcessQueueInfo {
+            cached_msg_size_in_mib: 7,
+            ..Default::default()
+        };
+
+        let json = serde_json::to_string(&info).expect("serialize process queue info");
+        let decoded: ProcessQueueInfo = serde_json::from_str(&json).expect("deserialize process queue info");
+        assert_eq!(decoded.cached_msg_size_in_mib, 7);
     }
 }
