@@ -43,8 +43,14 @@ use crate::core::query::AdminSourceFailure;
 use crate::core::AdminError;
 use crate::core::AdminResult;
 
+#[path = "consumer_observation/broker_lag.rs"]
+pub(crate) mod broker_lag;
 #[path = "consumer_observation/sample.rs"]
 pub(crate) mod sample;
+
+#[cfg(test)]
+#[path = "consumer_observation/broker_lag_tests.rs"]
+mod broker_lag_tests;
 
 type BrokerTarget = (String, CheetahString);
 const MAX_CONSUMER_PROGRESS_SOURCE_ROWS: usize = 50_000;

@@ -24,6 +24,7 @@ use std::pin::Pin;
 pub mod acl_workspace;
 pub mod admin;
 pub mod broker;
+pub mod broker_lag;
 pub mod client_connection;
 pub mod clock;
 pub mod config_state;

@@ -895,6 +895,8 @@ pub(crate) trait AuthorizedFrameRoute: Sync + 'static {
 
     async fn response(&self, state: &Self::SessionState, session: SessionHandle, command: RemotingCommand);
 
+    fn read_failed(&self, _state: &Self::SessionState, _session: &SessionHandle, _error: SharedError) {}
+
     #[allow(clippy::too_many_arguments)]
     async fn request(
         &self,
@@ -1641,7 +1643,11 @@ async fn run_authorized_framed_session_with_request_sequence<R>(
             };
             let decoded = match next {
                 Ok(Some(Ok(decoded))) => decoded,
-                Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+                Ok(Some(Err(error))) => {
+                    route.read_failed(&route_state, &session, error.into_shared_error());
+                    break;
+                }
+                Ok(None) | Err(_) => break,
             };
             read_turn.record(decoded.retained_frame_bytes);
             let received_at = std::time::Instant::now();

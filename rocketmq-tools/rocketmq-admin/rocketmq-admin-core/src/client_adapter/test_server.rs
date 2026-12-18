@@ -28,7 +28,21 @@ pub(crate) async fn serve(listener: &TcpListener, mut respond: impl FnMut(&Remot
 /// Returning None simulates a lost reply while the peer stays connected.
 pub(crate) async fn serve_optional(
     listener: &TcpListener,
-    respond: impl FnMut(&RemotingCommand) -> Option<RemotingCommand>,
+    mut respond: impl FnMut(&RemotingCommand) -> Option<RemotingCommand>,
+) {
+    serve_frames(listener, |command| {
+        let response = respond(command)?
+            .set_opaque(command.opaque())
+            .set_remark("remote-secret-marker");
+        Some(EncodedFrame::from_command(response).unwrap().into_bytes())
+    })
+    .await
+}
+
+/// Exercise transport rejection paths that cannot be encoded as a valid command.
+pub(crate) async fn serve_frames(
+    listener: &TcpListener,
+    respond: impl FnMut(&RemotingCommand) -> Option<bytes::Bytes>,
 ) {
     use futures::stream::{FuturesUnordered, StreamExt};
     // The SDK may connect an idle channel before opening the request channel.
@@ -45,8 +59,7 @@ pub(crate) async fn serve_optional(
                     while stream.read_buf(&mut input).await.unwrap() != 0 {
                         while let Some(command) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
                             let Some(response) = responder.borrow_mut()(&command) else {continue};
-                            let response = response.set_opaque(command.opaque()).set_remark("remote-secret-marker");
-                            stream.write_all(&EncodedFrame::from_command(response).unwrap().into_bytes()).await.unwrap();
+                            stream.write_all(&response).await.unwrap();
                         }
                     }
                 });
