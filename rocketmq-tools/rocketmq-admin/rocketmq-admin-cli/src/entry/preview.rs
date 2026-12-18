@@ -29,12 +29,17 @@ const HELP: &str = "\
 RocketMQ administration (preview)
 
 Usage: rocketmq-rs <COMMAND> [OPTIONS]
+       rocketmq-rs --show-target [ADDRESS] [--context NAME | -n ADDR] [--cluster NAME]
 
   mqadmin-rs <command>    Run an existing admin command
   diagnose, watch lag     Diagnose or monitor consumer lag
   inspect, plan, snapshot Inspect messages, preview changes or compare evidence
   find, explain           Search or explain existing commands
   context, doctor         Check a named environment
+
+Use --show-target to inspect selection without querying the object.
+An address prefix selects a context. Otherwise use --context or -n,
+then ROCKETMQ_ADMIN_CONTEXT, then NAMESRV_ADDR. Ad-hoc targets are read-only.
 
 Run 'rocketmq-rs mqadmin-rs help <command>' for command options.
 Use --version or --verbose --version for release information.
@@ -54,6 +59,9 @@ Use /facet as in group/order-service/retry or broker/broker-b/replicas.
 Object queries are planned for a later preview.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
+    if args.first().is_some_and(|arg| arg == "--show-target") {
+        return crate::next::show_target(args, super::admin_cli_runtime_config());
+    }
     if args.is_empty() || matches!(args[0].to_str(), Some("-h" | "--help" | "help")) {
         println!("{HELP}\n\nObject addresses  {}{ADDRESS_EXAMPLES}", Address::SYNTAX);
         return 0;

@@ -98,6 +98,22 @@ impl<T> Run<T> {
     }
 }
 
+/// Run one preview read on the same owned runtime as the existing task paths.
+/// A result is usable only after both the client and the owner shut down cleanly.
+pub(crate) fn with_preview_client<F, T>(
+    config: RuntimeConfig,
+    execute: impl FnOnce(Arc<ClientRuntime>) -> F,
+) -> CanonicalResult<T>
+where
+    F: Future<Output = T>,
+{
+    let run = with_client(config, None, execute)?;
+    if !run.shutdown? {
+        return Err(CanonicalError::new(&rocketmq_error::CORE_SERVICE_FAILED));
+    }
+    Ok(run.value)
+}
+
 fn with_client<F, T>(
     config: RuntimeConfig,
     default_namesrv_addr: Option<String>,

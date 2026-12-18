@@ -125,6 +125,35 @@ Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`。将归档解�
 
 当前预览版已支持本地解析地址。对象查询命令仍在规划中，连接集群查询时请继续使用现有命令的参数。
 
+### 查询前核对目标环境
+
+运行 `rocketmq-rs --show-target [ADDRESS]` 查看环境和集群。
+地址带有 `prod:` 前缀时，选择同名的已登记环境。此时可以重复指定
+`--context prod`，指定不同的环境或同时使用 `-n` 会报错。
+
+地址没有环境前缀时，按以下顺序选择第一个已提供的来源。
+
+1. 命令行参数 `--context NAME` 或 `-n HOST:PORT`，两者互斥。
+2. 环境变量 `ROCKETMQ_ADMIN_CONTEXT` 指定的已登记环境名。
+3. 环境变量 `NAMESRV_ADDR` 指定的 NameServer 地址，多个地址用分号隔开。
+
+未提供任何来源时，命令会列出可用的环境名。选中的来源无效时，命令会报错并停止，
+不会切换到其他集群。私有配置文件 `contexts.toml` 的格式保持不变，默认环境通过环境变量设置。
+可以用 `--context-file` 指定另一份私有配置文件的绝对路径。
+
+```bash
+rocketmq-rs --show-target prod:group/order-service/config
+rocketmq-rs --show-target --context prod --output json
+rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
+```
+
+对于已登记环境，命令在本地读取配置中的集群名。只提供 NameServer 地址时，
+目标是只读的临时环境。命令会向 NameServer 查询集群列表，只有一个集群时自动选择，
+有多个集群时需要用 `--cluster` 指定准确名称。JSON 的 `scope.context` 是环境名，
+临时环境对应 `null`。`scope.cluster` 是选中的集群名，`scope.registered` 表示环境是否已登记。
+
+已有任务命令和 `mqadmin-rs` 保留原有的环境选择规则。
+
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
 在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档
