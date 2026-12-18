@@ -408,9 +408,13 @@ impl RemotingCommandCodec {
             .flatten()
             .unwrap_or(usize::MAX);
         if total > 0 && total_wire_bytes > self.limits.max_frame_bytes {
-            return Err(crate::error_helpers::decoding_error(
-                total_wire_bytes,
-                self.limits.max_frame_bytes,
+            return Err(crate::error_helpers::serialization_failed_caused_by(
+                "decode",
+                "binary",
+                crate::contract::TransportContractViolation::InboundFrameTooLarge {
+                    actual: total_wire_bytes as u64,
+                    maximum: self.limits.max_frame_bytes as u64,
+                },
             ));
         }
         if src.len() < 8 {

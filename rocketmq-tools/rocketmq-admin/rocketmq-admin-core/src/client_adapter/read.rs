@@ -63,6 +63,7 @@ use crate::core::broker::QueryBrokerDiagnosticsResult;
 use crate::core::broker::QueryBrokerDiagnosticsTargetRequest;
 use crate::core::broker::QueryBrokerLogFilterStateRequest;
 use crate::core::broker::QueryBrokerLogFilterStateTargetRequest;
+use crate::core::broker_lag::{BrokerLagQueryAdmin, GroupLagRow, QueryBrokerLagRequest};
 use crate::core::client_connection::ClientConnectionObservation;
 use crate::core::client_connection::ClientConnectionQueryAdmin;
 use crate::core::client_connection::ListProducerConnectionsRequest;
@@ -1601,6 +1602,19 @@ impl TopicSubscriberQueryAdmin for ReadAdminSession {
         Box::pin(async move {
             self.ensure_open()?;
             crate::topic_subscribers::query_topic_subscribers(&self.inner, request).await
+        })
+    }
+}
+
+impl BrokerLagQueryAdmin for ReadAdminSession {
+    fn query_broker_lag<'a>(
+        &'a mut self,
+        request: &'a QueryBrokerLagRequest,
+        remaining_calls: &'a mut usize,
+    ) -> AdminFuture<'a, AdminQueryResult<Vec<GroupLagRow>>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::consumer_observation::broker_lag::query(&self.inner, request, remaining_calls).await
         })
     }
 }

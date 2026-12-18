@@ -997,7 +997,7 @@ fn broker_logger(logger: impl Into<String>) -> AdminResult<String> {
     }
 }
 
-fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult<String> {
+pub(super) fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult<String> {
     let broker_name = required("broker_name", broker_name)?;
     if broker_name.len() > 100
         || broker_name.parse::<std::net::IpAddr>().is_ok()
