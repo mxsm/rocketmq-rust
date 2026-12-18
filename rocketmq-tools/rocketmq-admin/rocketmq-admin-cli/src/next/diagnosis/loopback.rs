@@ -308,6 +308,7 @@ async fn exercise<T>(
         masters: pins.map(|(name, addr)| (name.to_owned(), addr.to_string())).into(),
         now_millis: NOW,
         remaining: budget,
+        source: crate::next::reads::Source::Live,
         truncated: false,
     };
     let address = names.local_addr().unwrap();

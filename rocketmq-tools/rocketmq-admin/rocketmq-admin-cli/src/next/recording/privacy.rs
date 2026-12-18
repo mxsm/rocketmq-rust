@@ -270,7 +270,10 @@ pub(super) fn scrub(call: &mut Value) -> Result<(), Error> {
     }
     project_read(&method, &mut request, answer.as_mut())?;
     check_addresses(&method, &request, answer.as_ref())?;
+    let lifecycle =
+        fields.get("err").and_then(Value::as_str) == Some(rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED.code().as_str());
     fields.retain(|key, value| match key.as_str() {
+        "promoted" => lifecycle && value.as_bool() == Some(true),
         "t" => value.is_i64(),
         "target" | "ms" | "cost" => value.is_u64(),
         "verb" => matches!(value.as_str(), Some("get" | "ls" | "refs" | "why")),
