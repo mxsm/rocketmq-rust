@@ -561,10 +561,10 @@ where
         .await
         .map_err(map_processor_error)?;
     let InternalProcessorCandidate { action, failure } = candidate;
-    let outcome = processor
+    let resolved_action = processor
         .resolve_embedded_response_action(&mut request, action)
         .map_err(map_resolve_error)?;
-    if matches!(&outcome, EmbeddedResponseAction::OneWay) {
+    if matches!(&resolved_action, EmbeddedResponseAction::OneWay) {
         if let Some(failure) = failure {
             core.report_failure_category(failure.category());
         }
@@ -574,7 +574,7 @@ where
         request.control().clone(),
         original,
         request_started,
-        outcome,
+        resolved_action,
         commit_deferred,
     )
     .await
@@ -606,10 +606,10 @@ where
 {
     let control = builder.control().clone();
     let mut request = builder.build().map_err(EmbeddedDispatchError::request_construction)?;
-    let outcome = processor
+    let resolved_action = processor
         .resolve_embedded_response_action(&mut request, candidate.action)
         .map_err(map_resolve_error)?;
-    finish_resolved(processor, control, original, request_started, outcome, false).await
+    finish_resolved(processor, control, original, request_started, resolved_action, false).await
 }
 
 async fn finish_rejected_candidate<P>(
@@ -627,13 +627,13 @@ where
             crate::contract::TransportContractViolation::OneWayInvalidRejection,
         ));
     };
-    let outcome = if original.is_one_way() {
+    let resolved_action = if original.is_one_way() {
         drop(response);
         EmbeddedResponseAction::OneWay
     } else {
         EmbeddedResponseAction::Reply(response)
     };
-    finish_resolved(processor, control, original, request_started, outcome, false).await
+    finish_resolved(processor, control, original, request_started, resolved_action, false).await
 }
 
 async fn finish_resolved<P>(
@@ -641,13 +641,13 @@ async fn finish_resolved<P>(
     control: RequestControlView,
     original: OriginalRequestIdentity,
     request_started: Instant,
-    outcome: EmbeddedResponseAction,
+    resolved_action: EmbeddedResponseAction,
     commit_deferred: bool,
 ) -> TerminalResult
 where
     P: RequestProcessor + Clone + Sync + 'static,
 {
-    match outcome {
+    match resolved_action {
         EmbeddedResponseAction::OneWay => Ok(EmbeddedDispatchResult::OneWay {
             request_id: original.request_id(),
         }),
