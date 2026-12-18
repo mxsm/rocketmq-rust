@@ -47,7 +47,6 @@ use crate::service::diagnosis_evidence::DEAD_LETTER_TOPIC_PREFIX;
 use crate::service::diagnosis_evidence::LISTED_BROKER_LIMIT;
 use crate::service::diagnosis_evidence::RETRY_TOPIC_PREFIX;
 use crate::service::diagnosis_rules::conclusion;
-use crate::service::diagnosis_rules::severity;
 use crate::service::diagnosis_rules::ConsumerLagPolicy;
 use crate::service::diagnosis_rules::Finding;
 use crate::service::diagnosis_rules::Thresholds;
@@ -59,6 +58,7 @@ use crate::tools::consumer_tools::QueueLag;
 use crate::tools::executor::NotFoundEntity;
 use crate::tools::executor::ToolFailure;
 use crate::tools::message_tools::MessageMetadataOutput;
+use rocketmq_admin_core::core::diagnosis;
 
 pub(crate) const MESSAGE_DELIVERY_EVIDENCE_VERSION: &str = "rocketmq-mcp.evidence.message-delivery.v1";
 pub(crate) const MESSAGE_DELIVERY_RULES_VERSION: &str = "rocketmq-mcp.rules.message-delivery.v1";
@@ -708,7 +708,7 @@ fn group_without_progress(input: &RuleInput<'_>) -> Option<HealthFinding> {
 
 fn consumer_backlog(input: &RuleInput<'_>) -> Option<HealthFinding> {
     let lag = input.lag?;
-    let severity = severity::grade(lag.figures(), input.thresholds, input.consumption_stopped());
+    let severity: Severity = diagnosis::grade(lag.figures(), input.thresholds, input.consumption_stopped()).into();
     if matches!(severity, Severity::Healthy | Severity::Unknown) {
         return None;
     }

@@ -19,6 +19,9 @@
 
 use std::future::Future;
 
+use rocketmq_admin_core::core::diagnosis::TopicRouteBroker;
+use rocketmq_admin_core::core::topic::TopicQueue;
+
 use super::completeness_for_error;
 use super::WorkflowControl;
 use crate::adapter::admin_session::ResolvedCluster;
@@ -30,11 +33,12 @@ use crate::model::contract::QueryCompleteness;
 use crate::model::contract::QueryPayload;
 use crate::model::contract::QuerySource;
 use crate::model::diagnosis::DiagnosisReport;
-use crate::service::diagnosis_collector::ConsumeDelay;
+use crate::service::diagnosis_collector::lag_breakdown;
+use crate::service::diagnosis_collector::measure_delay;
 use crate::service::diagnosis_collector::ConsumerLagSummary;
-use crate::service::diagnosis_collector::QueueLagBreakdown;
 use crate::service::diagnosis_collector::TopicRouteSummary;
 use crate::service::diagnosis_evidence::TopicActivity;
+use crate::service::diagnosis_evidence::TopicActivityExt;
 pub(super) use crate::service::diagnosis_evidence::DEAD_LETTER_TOPIC_PREFIX;
 pub(super) use crate::service::diagnosis_evidence::RETRY_TOPIC_PREFIX;
 use crate::tools::executor::NotFoundEntity;
@@ -153,8 +157,8 @@ pub(super) fn consumer_lag_summary(
         total_lag: lag.total_lag,
         consume_tps: lag.consume_tps,
         inflight_total: lag.inflight_total,
-        delay: ConsumeDelay::measure(&lag.queues, now_millis),
-        queues: QueueLagBreakdown::from_queues(lag.queues),
+        delay: measure_delay(&lag.queues, now_millis),
+        queues: lag_breakdown(lag.queues),
         generated_at: observed_at(),
     }
 }
@@ -170,8 +174,27 @@ pub(super) fn topic_route_summary(
         topic: topic.to_string(),
         read_queue_count: route.queues.iter().map(|queue| queue.read_queue_nums).sum(),
         write_queue_count: route.queues.iter().map(|queue| queue.write_queue_nums).sum(),
-        brokers: route.brokers,
-        queues: route.queues,
+        brokers: route
+            .brokers
+            .into_iter()
+            .map(|broker| TopicRouteBroker {
+                cluster: broker.cluster,
+                broker_name: broker.broker_name,
+                zone_name: broker.zone_name,
+                enable_acting_master: broker.enable_acting_master,
+            })
+            .collect(),
+        queues: route
+            .queues
+            .into_iter()
+            .map(|queue| TopicQueue {
+                broker_name: queue.broker_name,
+                read_queue_nums: queue.read_queue_nums,
+                write_queue_nums: queue.write_queue_nums,
+                perm: queue.perm,
+                topic_sys_flag: queue.topic_sys_flag,
+            })
+            .collect(),
         generated_at: observed_at(),
     }
 }

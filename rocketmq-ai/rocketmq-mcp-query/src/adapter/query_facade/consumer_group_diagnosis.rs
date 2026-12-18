@@ -40,9 +40,10 @@ use crate::service::consumer_group_diagnosis;
 use crate::service::consumer_group_diagnosis::ConsumerGroupEvidence;
 use crate::service::consumer_group_diagnosis::ConsumerProgressSummary;
 use crate::service::consumer_group_diagnosis::TopicLag;
-use crate::service::diagnosis_collector::ConsumeDelay;
-use crate::service::diagnosis_collector::QueueLagBreakdown;
+use crate::service::diagnosis_collector::lag_breakdown;
+use crate::service::diagnosis_collector::measure_delay;
 use crate::service::diagnosis_evidence::ConsumerGroupState;
+use crate::service::diagnosis_evidence::ConsumerGroupStateExt;
 use crate::service::diagnosis_rules::ConsumerLagPolicy;
 use crate::tools::consumer_tools::QueueLag;
 use crate::tools::diagnosis_tools::DiagnoseConsumerGroupArgs;
@@ -172,9 +173,9 @@ fn progress_summary(
             client_ip: None,
         })
         .collect::<Vec<_>>();
-    let delay = ConsumeDelay::measure(&queues, now_millis);
+    let delay = measure_delay(&queues, now_millis);
     let topics = TopicLag::worst(&queues);
-    let mut breakdown = QueueLagBreakdown::from_queues(queues);
+    let mut breakdown = lag_breakdown(queues);
     // The totals of the source cover every queue, also those beyond the rows it returned.
     breakdown.queue_count = progress.queue_count;
     breakdown.max_queue_lag = saturating(progress.max_queue_lag);

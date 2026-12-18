@@ -594,7 +594,7 @@ mod tests {
     use super::*;
     use crate::service::diagnosis_collector::fixtures;
     use crate::service::diagnosis_collector::fixtures::queue;
-    use crate::service::diagnosis_collector::ConsumerLagEvidence;
+    use crate::service::diagnosis_collector::LagSources;
     use crate::service::diagnosis_rules::consumer_lag_report;
 
     const THRESHOLDS: Thresholds = Thresholds {
@@ -604,7 +604,7 @@ mod tests {
         retry_activity_window_ms: 600_000,
     };
 
-    fn report(evidence: &ConsumerLagEvidence, assessment: Assessment) -> DiagnosisReport {
+    fn report(evidence: &LagSources, assessment: Assessment) -> DiagnosisReport {
         consumer_lag_report(
             &fixtures::args(),
             "production-default",

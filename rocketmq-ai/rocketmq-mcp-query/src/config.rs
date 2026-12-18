@@ -1160,52 +1160,33 @@ pub struct DiagnosisConfig {
     pub overrides: Vec<DiagnosisOverride>,
 }
 
-/// Replaces diagnosis thresholds for one Topic, one Consumer Group, or one Topic and Consumer Group
-/// pair. A threshold the override leaves out keeps the value it would otherwise have.
-///
-/// Every override that selects a diagnosis applies, the least specific first: a Topic override,
-/// then a Consumer Group override, then the override that names both.
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DiagnosisOverride {
-    #[serde(default)]
-    pub topic: Option<String>,
-    #[serde(default)]
-    pub consumer_group: Option<String>,
-    #[serde(default)]
-    pub consumer_lag_threshold: Option<i64>,
-    #[serde(default)]
-    pub consume_delay_threshold_ms: Option<u64>,
-    #[serde(default)]
-    pub pop_inflight_threshold: Option<i64>,
-    #[serde(default)]
-    pub retry_activity_window_ms: Option<u64>,
-}
+pub use rocketmq_admin_core::core::diagnosis::DiagnosisOverride;
 
 /// A diagnosis looks every override up, so the list stays short enough to scan.
 const MAX_DIAGNOSIS_OVERRIDES: usize = 1_000;
 
 const fn default_consume_delay_threshold_ms() -> u64 {
-    5 * 60 * 1_000
+    rocketmq_admin_core::core::diagnosis::Thresholds::DEFAULT.consume_delay_ms
 }
 
 const fn default_pop_inflight_threshold() -> i64 {
-    1_000
+    rocketmq_admin_core::core::diagnosis::Thresholds::DEFAULT.pop_inflight
 }
 
 const fn default_retry_activity_window_ms() -> u64 {
-    10 * 60 * 1_000
+    rocketmq_admin_core::core::diagnosis::Thresholds::DEFAULT.retry_activity_window_ms
 }
 
 impl Default for DiagnosisConfig {
     fn default() -> Self {
+        let policy = rocketmq_admin_core::core::diagnosis::ConsumerLagPolicy::default();
         Self {
-            consumer_lag_policy_profile: "production-default".to_string(),
-            consumer_lag_threshold: 1_000,
-            consume_delay_threshold_ms: default_consume_delay_threshold_ms(),
-            pop_inflight_threshold: default_pop_inflight_threshold(),
-            retry_activity_window_ms: default_retry_activity_window_ms(),
-            overrides: Vec::new(),
+            consumer_lag_policy_profile: policy.profile,
+            consumer_lag_threshold: policy.defaults.lag,
+            consume_delay_threshold_ms: policy.defaults.consume_delay_ms,
+            pop_inflight_threshold: policy.defaults.pop_inflight,
+            retry_activity_window_ms: policy.defaults.retry_activity_window_ms,
+            overrides: policy.overrides,
         }
     }
 }
