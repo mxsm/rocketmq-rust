@@ -73,6 +73,12 @@ pub struct ConsumerGroupState {
     pub consume_types: Vec<ConsumerConsumeType>,
     pub message_models: Vec<ConsumerMessageModel>,
     pub generated_at: String,
+    // Missing fields cannot serve as a negative observation. Keep these
+    // details internal to the rules, outside the report payload.
+    #[serde(skip)]
+    pub(super) enablement_known: bool,
+    #[serde(skip)]
+    pub(super) consume_types_known: bool,
     #[serde(skip)]
     offline: BTreeSet<String>,
     #[serde(skip)]
@@ -93,11 +99,17 @@ impl ConsumerGroupState {
         let mut configured_broker_count = 0;
         let mut online_broker_count = 0;
         let mut connections_complete = sources_complete;
+        let mut enablement_known = true;
+        let mut consume_types_known = true;
         for row in &details.brokers {
             if row.config_state != ConsumerGroupConfigState::Present {
                 continue;
             }
             configured_broker_count += 1;
+            enablement_known &= row.consume_enable.is_some();
+            if row.connection_state == Some(ConsumerConnectionState::Online) {
+                consume_types_known &= !matches!(row.consume_type, None | Some(ConsumerConsumeType::Unknown));
+            }
             if row.consume_enable == Some(false) {
                 consume_disabled.insert(row.broker_name.clone());
             }
@@ -150,6 +162,8 @@ impl ConsumerGroupState {
             consume_types,
             message_models,
             generated_at,
+            enablement_known,
+            consume_types_known,
             offline,
             consume_disabled,
         }
