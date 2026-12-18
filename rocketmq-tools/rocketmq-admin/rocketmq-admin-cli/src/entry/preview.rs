@@ -39,6 +39,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   refs                    Show the clients and topics of a group or the groups using a topic
+  catalog                 List verbs, arguments, columns and costs (--output json)
+  completion <shell>      Generate Bash or PowerShell completion (--generate-completion <shell>)
   mqadmin-rs <command>    Run an existing admin command
   diagnose, watch lag     Diagnose or monitor consumer lag
   inspect, plan, snapshot Inspect messages, preview changes or compare evidence
@@ -49,6 +51,8 @@ Use --show-target to inspect selection without querying the object.
 An address prefix selects a context. Otherwise use --context or -n,
 then ROCKETMQ_ADMIN_CONTEXT, then NAMESRV_ADDR. Ad-hoc targets are read-only.
 
+Partial results exit 70. Use --allow-unknown with ls, get or refs to keep the evidence and exit 0.
+ROCKETMQ_ADMIN_CEILING=read blocks compatibility commands and writes before connecting.
 Run 'rocketmq-rs mqadmin-rs help <command>' for command options.
 Use --version or --verbose --version for release information.
 New forms in migration hints describe the planned syntax.";
@@ -67,15 +71,28 @@ Use /facet as in group/order-service/retry or broker/broker-b/replicas.
 Use 'rocketmq-rs ls --help' for queries and offline plans.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
-    if matches!(args.first().and_then(|arg| arg.to_str()), Some("ls" | "get" | "refs")) {
-        return crate::next::query(args, super::admin_cli_runtime_config());
-    }
-    if args.first().is_some_and(|arg| arg == "--show-target") {
-        return crate::next::show_target(args, super::admin_cli_runtime_config());
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("ls" | "get" | "refs" | "catalog" | "completion") => {
+            return crate::next::query(args, super::admin_cli_runtime_config());
+        }
+        Some("--show-target") => return crate::next::show_target(args, super::admin_cli_runtime_config()),
+        Some("__complete") => return crate::next::complete(&args[1..], super::admin_cli_runtime_config()),
+        Some(arg) if arg == "--generate-completion" || arg.starts_with("--generate-completion=") => {
+            let mut command = vec![OsString::from("completion")];
+            if let Some(shell) = arg.strip_prefix("--generate-completion=") {
+                command.push(shell.into());
+            }
+            command.extend_from_slice(&args[1..]);
+            return crate::next::query(&command, super::admin_cli_runtime_config());
+        }
+        _ => {}
     }
     if args.is_empty() || matches!(args[0].to_str(), Some("-h" | "--help" | "help")) {
         println!("{HELP}\n\nObject addresses  {}{ADDRESS_EXAMPLES}", Address::SYNTAX);
         return 0;
+    }
+    if crate::next::wants_json(args) {
+        return crate::next::denied(CliExitCode::USAGE.as_i32(), "Unknown verb. Run 'rocketmq-rs --help'.");
     }
     let message = guidance(args).unwrap_or_else(|| "ERROR  unknown verb. Run 'rocketmq-rs --help'.".to_owned());
     let _ = writeln!(std::io::stderr().lock(), "{message}");

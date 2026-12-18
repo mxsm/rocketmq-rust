@@ -129,11 +129,14 @@ where
                 .with_secret_presence(fields::REASON_PRESENT),
         )
     })?;
+    // Shell completion has a shorter teardown budget than interactive commands.
+    let shutdown_timeout = config.shutdown_timeout;
     let run = with_owner(config, |owner| -> CanonicalResult<_> {
         let client_runtime = ClientRuntime::try_new(
             owner.root_context().component("rocketmq-admin-client"),
             ClientRuntimeConfig {
                 default_namesrv_addr,
+                shutdown_timeout,
                 ..ClientRuntimeConfig::default()
             },
             TelemetryHandle::noop(),

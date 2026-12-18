@@ -14,15 +14,15 @@
 
 //! Shared process boundary for the two Admin CLI executables.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use rocketmq_error::CliVerbosity;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::ErrorContext;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_error::fields;
+use rocketmq_error::{CliExitCode, CliVerbosity};
 use rocketmq_runtime::RuntimeConfig;
 
 use crate::rocketmq_cli::{RocketMQCli, flat, render_cli_error};
@@ -36,14 +36,82 @@ enum Entry {
     Preview,
 }
 
+enum Refusal {
+    InvalidCeiling,
+    Denied,
+}
+
+impl Refusal {
+    fn render(self, args: &[OsString]) -> i32 {
+        let (code, reason) = match self {
+            Self::InvalidCeiling => (CliExitCode::USAGE, "ROCKETMQ_ADMIN_CEILING must be read when set."),
+            Self::Denied => (
+                CliExitCode::PERMISSION,
+                "ROCKETMQ_ADMIN_CEILING=read only permits rocketmq-rs read commands.",
+            ),
+        };
+        if is_preview(args) {
+            // Completion stdout contains only candidates, even on a configuration error.
+            if args.get(1).is_some_and(|arg| arg == "__complete") {
+                return code.as_i32();
+            }
+            if crate::next::wants_json(&args[1..]) {
+                return crate::next::denied(code.as_i32(), reason);
+            }
+        }
+        let _ = writeln!(std::io::stderr().lock(), "ERROR  {reason}");
+        code.as_i32()
+    }
+}
+
+fn is_preview(args: &[OsString]) -> bool {
+    args.first()
+        .is_some_and(|program| flat::invoked_as(program, "rocketmq-rs"))
+}
+
+fn read_command(arguments: &[OsString]) -> bool {
+    let Some(first) = arguments.first() else {
+        return true; // The bare preview prints help.
+    };
+    if is_release_version(arguments) {
+        return true;
+    }
+    match first.to_str() {
+        Some("ls" | "get" | "refs" | "--show-target") => true,
+        Some("catalog" | "completion" | "__complete" | "--generate-completion") => true,
+        Some("-h" | "--help" | "help") => arguments.len() == 1,
+        Some(arg) => arg.starts_with("--generate-completion="),
+        None => false,
+    }
+}
+
+pub(crate) fn forwarded_task(verb: &str, subcommand: Option<&str>) -> bool {
+    matches!(
+        verb,
+        "diagnose" | "inspect" | "plan" | "snapshot" | "find" | "explain" | "context" | "doctor"
+    ) || (verb == "watch" && subcommand == Some("lag"))
+}
+
 impl Entry {
+    // Choose the read-only dispatcher before compatibility rewriting, Clap or runtime
+    // setup. A new verb must opt in here. Display-only catalog tags confer no access.
+    fn select(args: &mut Vec<OsString>, ceiling: Option<&OsStr>) -> Result<Self, Refusal> {
+        let Some(level) = ceiling else {
+            return Ok(Self::unrestricted(args));
+        };
+        if level != "read" {
+            return Err(Refusal::InvalidCeiling);
+        }
+        if is_preview(args) && read_command(&args[1..]) {
+            return Ok(Self::Preview);
+        }
+        Err(Refusal::Denied)
+    }
+
     // Rewrite argv before version handling, Clap and diagnostics. In particular
     // the explicit flat prefix becomes argv[0], so argument positions still match.
-    fn select(args: &mut Vec<OsString>) -> Self {
-        if !args
-            .first()
-            .is_some_and(|program| flat::invoked_as(program, "rocketmq-rs"))
-        {
+    fn unrestricted(args: &mut Vec<OsString>) -> Self {
+        if !is_preview(args) {
             return Self::Admin;
         }
         match (
@@ -53,8 +121,7 @@ impl Entry {
             (Some("mqadmin-rs"), _) => {
                 args.remove(0);
             }
-            (Some("diagnose" | "inspect" | "plan" | "snapshot" | "find" | "explain" | "context" | "doctor"), _)
-            | (Some("watch"), Some("lag")) => {
+            (Some(verb), subcommand) if forwarded_task(verb, subcommand) => {
                 args[0] = "rocketmq-admin-cli".into();
             }
             _ => return Self::Preview,
@@ -63,14 +130,17 @@ impl Entry {
     }
 }
 
-fn print_release_version_if_requested(component: &str, arguments: &[OsString]) -> bool {
-    let version = std::ffi::OsStr::new("--version");
-    let verbose = std::ffi::OsStr::new("--verbose");
-    let requested = (arguments.len() == 1 && arguments[0].as_os_str() == version)
+fn is_release_version(arguments: &[OsString]) -> bool {
+    let version = OsStr::new("--version");
+    let verbose = OsStr::new("--verbose");
+    (arguments.len() == 1 && arguments[0].as_os_str() == version)
         || (arguments.len() == 2
             && arguments.iter().any(|argument| argument.as_os_str() == version)
-            && arguments.iter().any(|argument| argument.as_os_str() == verbose));
-    if !requested {
+            && arguments.iter().any(|argument| argument.as_os_str() == verbose))
+}
+
+fn print_release_version_if_requested(component: &str, arguments: &[OsString]) -> bool {
+    if !is_release_version(arguments) {
         return false;
     }
     println!("{component}");
@@ -96,7 +166,9 @@ fn print_release_version_if_requested(component: &str, arguments: &[OsString]) -
 /// Intended for executable entry points only.
 pub fn main() {
     let mut args: Vec<_> = std::env::args_os().collect();
-    let entry = Entry::select(&mut args);
+    let ceiling = std::env::var_os("ROCKETMQ_ADMIN_CEILING");
+    let entry = Entry::select(&mut args, ceiling.as_deref())
+        .unwrap_or_else(|refusal| std::process::exit(refusal.render(&args)));
     let component = match entry {
         Entry::Admin => "rocketmq-admin-cli",
         Entry::Preview => "rocketmq-rs",
@@ -268,10 +340,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_ceiling_cannot_select_an_admin_session_or_rewrite_arguments() {
+        for (program, command) in [
+            ("rocketmq-admin-cli", "ls"),
+            ("mqadmin-rs", "topicList"),
+            ("mqadmin", "topicList"),
+            (r"C:\tools\MQADMIN-RS.EXE", "find"),
+            ("rocketmq-rs", "mqadmin-rs"),
+            ("rocketmq-rs", "diagnose"),
+            ("rocketmq-rs", "future-verb"),
+        ] {
+            let original = vec![OsString::from(program), command.into(), "lag".into()];
+            let mut args = original.clone();
+            assert!(matches!(
+                Entry::select(&mut args, Some(OsStr::new("read"))),
+                Err(Refusal::Denied)
+            ));
+            assert_eq!(args, original);
+        }
+        for command in [
+            "ls",
+            "get",
+            "refs",
+            "--show-target",
+            "catalog",
+            "completion",
+            "--generate-completion",
+            "--generate-completion=bash",
+            "__complete",
+        ] {
+            let mut args = vec![OsString::from("rocketmq-rs"), command.into()];
+            assert!(matches!(
+                Entry::select(&mut args, Some(OsStr::new("read"))),
+                Ok(Entry::Preview)
+            ));
+        }
+    }
+
+    #[test]
     fn only_the_exact_preview_basename_selects_new_syntax() {
         for program in ["rocketmq-rs", "/opt/bin/rocketmq-rs", r"C:\tools\RocketMQ-RS.EXE"] {
             let mut args = vec![OsString::from(program), "consumerProgress".into()];
-            assert!(matches!(Entry::select(&mut args), Entry::Preview));
+            assert!(matches!(Entry::select(&mut args, None), Ok(Entry::Preview)));
         }
         for program in [
             "rocketmq-admin-cli",
@@ -280,7 +390,7 @@ mod tests {
             "mqadmin-rs",
         ] {
             let mut args = vec![OsString::from(program), "mqadmin-rs".into()];
-            assert!(matches!(Entry::select(&mut args), Entry::Admin));
+            assert!(matches!(Entry::select(&mut args, None), Ok(Entry::Admin)));
             assert_eq!(args, [program, "mqadmin-rs"]);
         }
     }

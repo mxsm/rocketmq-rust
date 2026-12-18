@@ -1,0 +1,140 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Exercise discovery through the installed parser, without a live cluster.
+
+use std::io::ErrorKind;
+use std::net::TcpListener;
+use std::process::Command;
+
+use serde_json::Value;
+
+fn offline(args: &[&str]) -> String {
+    let nameserver = TcpListener::bind("127.0.0.1:0").unwrap();
+    nameserver.set_nonblocking(true).unwrap();
+    let endpoint = nameserver.local_addr().unwrap().to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"))
+        .args(args)
+        .env("NAMESRV_ADDR", &endpoint)
+        .env("ROCKETMQ_ADMIN_CEILING", "read")
+        .env("ROCKETMQ_ADMIN_CONTEXT", "private-context-marker")
+        .env("ROCKETMQ_ACL_ACCESS_KEY", "private-credential-marker")
+        .env_remove("ROCKETMQ_ACL_SECRET_KEY")
+        .output()
+        .unwrap();
+    assert_eq!(nameserver.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(output.status.code(), Some(0), "{args:?} {output:?}");
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for hidden in [
+        &endpoint[..],
+        "private-context-marker",
+        "private-credential-marker",
+        "__complete",
+    ] {
+        assert!(!text.contains(hidden));
+    }
+    text
+}
+
+fn catalog() -> Value {
+    let mut report: Value = serde_json::from_str(&offline(&["catalog", "--output", "json"])).unwrap();
+    assert_eq!(report["schema"], "rocketmq.admin/v1");
+    assert_eq!(report["operation"], "catalog");
+    assert_eq!(report["status"], "local");
+    assert_eq!(report["exitCode"], 0);
+    report["data"].take()
+}
+
+fn named<'a>(items: &'a Value, name: &str) -> &'a Value {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+}
+
+fn has_flag(command: &Value, flag: &str) -> bool {
+    command["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|arg| arg["flags"].as_array().unwrap().iter().any(|value| value == flag))
+}
+
+#[test]
+fn discovery_lists_public_arguments_effects_and_status_codes() {
+    let data = catalog();
+    for flag in ["--show-target", "--generate-completion", "--version", "--verbose"] {
+        assert!(has_flag(&data, flag), "{flag}");
+    }
+    for name in ["ls", "get", "refs"] {
+        let verb = named(&data["verbs"], name);
+        assert_eq!(verb["effect"], "read");
+        for flag in ["--output", "--allow-unknown", "--max-calls", "-n", "--namesrvAddr"] {
+            assert!(has_flag(verb, flag), "{name} {flag}");
+        }
+    }
+    let ls = named(&data["verbs"], "ls");
+    assert!(has_flag(ls, "--where"));
+    assert_eq!(named(&ls["arguments"], "kind")["required"], true);
+    for name in ["catalog", "completion"] {
+        assert_eq!(named(&data["verbs"], name)["effect"], "local");
+    }
+    let watch = named(&data["verbs"], "watch");
+    assert_eq!(watch["effect"], "compatibility");
+    assert_eq!(named(&watch["subcommands"], "lag")["effect"], "compatibility");
+    assert_eq!(named(&data["verbs"], "mqadmin-rs")["effect"], "compatibility");
+    assert_eq!(data["defaultMaxCalls"], 200);
+    assert_eq!(data["exitCodes"]["0"], "success");
+    assert!(data["exitCodes"]["70"].as_str().unwrap().contains("unknown"));
+    assert_eq!(data["exitCodes"]["77"], "denied");
+}
+
+#[test]
+fn list_columns_match_catalog_for_every_advertised_kind() {
+    let data = catalog();
+    let ls = named(&data["verbs"], "ls");
+    let kinds = named(&ls["arguments"], "kind")["values"].as_array().unwrap();
+    assert!(!kinds.is_empty());
+    assert_eq!(kinds.len(), data["columns"].as_object().unwrap().len());
+    for kind in kinds {
+        let name = kind.as_str().unwrap();
+        let report: Value = serde_json::from_str(&offline(&["ls", name, "--columns", "--output", "json"])).unwrap();
+        assert_eq!(report["data"]["columns"], data["columns"][name], "{name}");
+    }
+    let groups = &data["columns"]["groups"];
+    assert_eq!(named(groups, "lag")["type"], "integer");
+    assert_eq!(named(groups, "lag")["reads"][0]["method"], "query_broker_lag (317)");
+    assert_eq!(named(groups, "owner")["cost"], "B*O + C");
+    assert_eq!(named(&data["columns"]["queues"], "growth")["cost"], "B + B");
+    assert_eq!(data["inventory"]["groups"]["plain"][0]["cost"], "B");
+    assert_eq!(data["inventory"]["groups"]["filtered"][0]["cost"], "1");
+}
+
+#[test]
+fn table_includes_commands_costs_and_exit_codes() {
+    let text = offline(&["catalog"]);
+    for item in [
+        "--show-target",
+        "--allow-unknown",
+        "watch lag",
+        "query_broker_lag (317)",
+        "B*O + C",
+        "denied",
+    ] {
+        assert!(text.contains(item), "{item}");
+    }
+}

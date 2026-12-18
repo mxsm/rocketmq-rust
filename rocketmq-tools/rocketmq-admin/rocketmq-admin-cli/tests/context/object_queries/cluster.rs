@@ -25,7 +25,7 @@ use rocketmq_protocol::protocol::RemotingCommand;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_protocol::protocol::body::process_queue_info::ProcessQueueInfo;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::process::Command;
 
 use super::super::{Fixture, REFERENCES, lag::serve_frames, verify};
@@ -47,10 +47,32 @@ pub(super) enum Case {
     ManyGroups,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Outcome {
+    Complete,
+    Partial,
+    Invalid,
+    NotFound,
+    Failed,
+}
+
+impl Outcome {
+    fn status_and_exit(self, allow_unknown: bool) -> (&'static str, i32) {
+        match self {
+            Self::Complete => ("complete", 0),
+            Self::Partial => ("partial", if allow_unknown { 0 } else { 70 }),
+            Self::Invalid => ("invalid", 64),
+            Self::NotFound => ("not_found", 66),
+            Self::Failed => ("failed", 70),
+        }
+    }
+}
+
 pub(super) struct Cluster {
     fixture: Fixture,
     nameserver: TcpListener,
     brokers: Vec<TcpListener>,
+    _stopped: Option<TcpSocket>,
     addresses: Vec<SocketAddr>,
     groups: Vec<String>,
     case: Case,
@@ -63,6 +85,61 @@ pub(super) struct Run {
 }
 
 impl Run {
+    fn check_envelope(&self, operation: &str, status: &str) {
+        let result = &self.result;
+        assert_eq!(result["schema"], "rocketmq.admin/v1");
+        assert_eq!(result["operation"], operation);
+        assert_eq!(result["status"], status, "{operation}");
+        let coverage = &result["coverage"];
+        for key in ["expectedSources", "observedSources"] {
+            assert!(
+                coverage.get(key).is_some_and(|v| v.is_null() || v.is_u64()),
+                "{coverage}"
+            );
+        }
+        assert!(coverage["truncated"].is_boolean());
+        assert_eq!(result["warnings"], json!([]));
+        let failures = result["failures"].as_array().unwrap();
+        let unknown = result["unknown"].as_array().unwrap();
+        let next = result["next"].as_array().unwrap();
+        assert_eq!(!unknown.is_empty(), status == "partial");
+        for item in unknown {
+            for key in ["subject", "reason"] {
+                assert!(item[key].as_str().is_some_and(|s| !s.trim().is_empty()), "{item}");
+            }
+        }
+        if matches!(status, "complete" | "partial") {
+            assert!(failures.is_empty());
+            assert_eq!(result["scope"]["context"], "east-test");
+            assert_eq!(result["scope"]["cluster"], "EastTestCluster");
+            assert_eq!(result["scope"]["registered"], true);
+            let data = &result["data"];
+            assert!(data["unmatched"].is_u64());
+            let matched = data["matched"].as_u64().unwrap();
+            assert!(matched <= self.rows().len() as u64);
+            if status == "complete" {
+                assert_eq!(matched, self.rows().len() as u64);
+            }
+        } else {
+            assert!(!failures.is_empty());
+            assert!(result["error"].as_str().is_some_and(|s| !s.is_empty()));
+            assert_eq!(result.get("data"), Some(&Value::Null));
+            assert!(next.is_empty());
+        }
+        for hint in next {
+            assert_eq!(hint["effect"], "read");
+            assert!(hint["why"].as_str().is_some_and(|s| !s.trim().is_empty()));
+            let argv = hint["argv"].as_array().unwrap();
+            assert!(argv.iter().all(Value::is_string));
+            assert_eq!(argv[0], "rocketmq-rs");
+            assert!(
+                argv.windows(2)
+                    .any(|args| args[0] == "--context" && args[1] == "east-test")
+            );
+            assert!(argv.iter().any(|arg| arg == "--context-file"));
+        }
+    }
+
     pub(super) fn rows(&self) -> &[Value] {
         self.result["data"]["rows"].as_array().unwrap()
     }
@@ -80,13 +157,21 @@ impl Cluster {
         let count = if case == Case::ManyGroups { MASTERS.len() } else { 2 };
         let nameserver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut brokers = Vec::new();
-        for _ in 0..count {
+        for _ in 0..count - usize::from(case == Case::Down) {
             brokers.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
         }
-        let addresses = brokers
+        let mut addresses = brokers
             .iter()
             .map(|peer| peer.local_addr().unwrap())
             .collect::<Vec<_>>();
+        // Reserve the unavailable master's port without listening. Parallel
+        // tests cannot accidentally revive it while the CLI reconnects.
+        let stopped = (case == Case::Down).then(|| {
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+            addresses.push(socket.local_addr().unwrap());
+            socket
+        });
         let masters = addresses
             .iter()
             .zip(MASTERS)
@@ -104,10 +189,6 @@ expected_masters = {{ {masters} }}
             nameserver.local_addr().unwrap()
         );
         let fixture = Fixture::new(&config);
-        if case == Case::Down {
-            // The NameServer and context still include the unavailable master.
-            drop(brokers.pop());
-        }
         let groups = if case == Case::ManyGroups {
             (0..500).map(|i| format!("orders-{i}")).collect()
         } else {
@@ -117,6 +198,7 @@ expected_masters = {{ {masters} }}
             fixture,
             nameserver,
             brokers,
+            _stopped: stopped,
             addresses,
             groups,
             case,
@@ -127,7 +209,21 @@ expected_masters = {{ {masters} }}
         format!("7F000001{:08X}{:016X}", self.addresses[0].port(), 42)
     }
 
-    pub(super) async fn run(&self, args: &[&str], exit: i32) -> Run {
+    pub(super) async fn run(&self, args: &[&str], outcome: Outcome) -> Run {
+        let (status, exit) = outcome.status_and_exit(args.contains(&"--allow-unknown"));
+        let (text, discovery, calls) = self.invoke(args, exit).await;
+        let result: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("invalid JSON for {args:?}"));
+        assert_eq!(result["exitCode"], exit, "{args:?}");
+        let run = Run {
+            result,
+            discovery,
+            calls,
+        };
+        run.check_envelope(args[0], status);
+        run
+    }
+
+    pub(super) async fn invoke(&self, args: &[&str], exit: i32) -> (String, Vec<i32>, Vec<Vec<i32>>) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"));
         command.kill_on_drop(true).args(args);
         if !args.contains(&"--context") {
@@ -141,6 +237,7 @@ expected_masters = {{ {masters} }}
         command
             .env_remove("NAMESRV_ADDR")
             .env_remove("ROCKETMQ_ADMIN_CONTEXT")
+            .env("ROCKETMQ_ADMIN_CEILING", "read")
             .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
             .env_remove("ROCKETMQ_ACL_SECRET_KEY")
             .env("DOCTOR_TEST_ACCESS", "access-secret-marker")
@@ -167,12 +264,7 @@ expected_masters = {{ {masters} }}
         };
         let text = verify(output, exit);
         assert!(!text.contains("127.0.0.1") && !text.contains(&self.physical_id()));
-        let result = serde_json::from_str(&text).unwrap_or_else(|_| panic!("invalid JSON for {args:?}"));
-        Run {
-            result,
-            discovery,
-            calls,
-        }
+        (text, discovery, calls)
     }
 
     fn names(&self, code: i32) -> Value {
@@ -204,15 +296,20 @@ expected_masters = {{ {masters} }}
     }
 
     fn broker(&self, index: usize, request: &RemotingCommand) -> RemotingCommand {
-        let queue = queue_key(index);
+        let queue = match request.code() {
+            202 => queue_key(index, request.ext_field("topic").unwrap()),
+            _ => queue_key(index, "Orders"),
+        };
         let read_queues = if self.case == Case::Different && index == 1 {
             2
         } else {
             1
         };
-        let topic = json!({"topicName":"Orders","readQueueNums":read_queues,"writeQueueNums":1,"perm":6,
+        let topic = |name: &str| {
+            json!({"topicName":name,"readQueueNums":read_queues,"writeQueueNums":1,"perm":6,
             "topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,
-            "attributes":{"message.type":"NORMAL"}});
+            "attributes":{"message.type":"NORMAL"}})
+        };
         let group = json!({"groupName":"orders","consumeEnable":true,"subscriptionDataSet":[
             {"topic":"Orders","expressionType":"TAG","expression":"*","version":0}
         ]});
@@ -226,7 +323,9 @@ expected_masters = {{ {masters} }}
             }}})
         };
         let body = match request.code() {
-            21 => json!({"topicConfigTable":{"Orders":topic},"dataVersion":version}),
+            21 => json!({"topicConfigTable":{
+                "Orders":topic("Orders"), "%RETRY%orders":topic("%RETRY%orders"), "%DLQ%orders":topic("%DLQ%orders")
+            },"dataVersion":version}),
             28 => {
                 let ratio = if index == 0 { "0.7" } else { "0.9" };
                 json!({"table":{"brokerVersionDesc":"V5_3_1","commitLogDiskRatio":ratio,"brokerRole":"ASYNC_MASTER"}})
@@ -265,7 +364,7 @@ expected_masters = {{ {masters} }}
                 };
                 json!({"properties":{"PROP_CLIENT_VERSION":"V5_3_1","PROP_CONSUME_TYPE":"CONSUME_PASSIVELY",
                     "PROP_CONSUMER_START_TIMESTAMP":"1700000000000","private":"secret-marker"},
-                    "subscriptionSet":[subscription],"mqTable":{(queue_key(0)):process,(queue_key(1)):process}})
+                    "subscriptionSet":[subscription],"mqTable":{(queue_key(0,"Orders")):process,(queue_key(1,"Orders")):process}})
             }
             317 => {
                 let observation = stats();
@@ -284,7 +383,7 @@ expected_masters = {{ {masters} }}
                 json!({"minQueueIndex":0,"maxQueueIndex":12006,"queueData":[
                     {"physicOffset":42,"physicSize":100,"tagsCode":0,"eval":false}]})
             }
-            351 => topic,
+            351 => topic("Orders"),
             907 => json!(HARuntimeInfo {
                 master: true,
                 ..Default::default()
@@ -300,8 +399,8 @@ expected_masters = {{ {masters} }}
     }
 }
 
-fn queue_key(index: usize) -> String {
-    json!({"topic":"Orders","brokerName":MASTERS[index],"queueId":0}).to_string()
+fn queue_key(index: usize, topic: &str) -> String {
+    json!({"topic":topic,"brokerName":MASTERS[index],"queueId":0}).to_string()
 }
 
 fn response(body: Value) -> RemotingCommand {

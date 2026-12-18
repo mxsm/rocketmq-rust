@@ -1,0 +1,191 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Keep static words in clap_complete. Ask the hidden helper only for an
+//! address, forwarding literal target options, never shell source or filters.
+
+use std::fmt::Write;
+
+use clap::Command;
+
+pub(super) fn bash(script: String) -> String {
+    // As with rocketmq-admin-cli, clap_complete 4.6 uses different encodings
+    // for the hyphen in the executable name in its case labels and transitions.
+    let script = script.replace("rocketmq__subcmd__rs__subcmd__", "rocketmq__rs__subcmd__");
+    let script = script.replacen(
+        "    prev=\"$3\"",
+        "    _rocketmq_rs_online && return 0\n    prev=\"$3\"",
+        1,
+    );
+    format!("{script}\n{BASH}")
+}
+
+const BASH: &str = r#"_rocketmq_rs_online() {
+    local verb="${COMP_WORDS[1]}" word="${COMP_WORDS[COMP_CWORD]}" prev=$((COMP_CWORD - 1))
+    local i flag value lead= scope= candidate escaped
+    local -a target=()
+    # Bash normally splits both prod:group/x and host:port at ':'.
+    if [[ ${COMP_WORDS[prev]} == : && $prev -ge 3 ]]; then
+        lead="${COMP_WORDS[prev-1]}:"
+        word="$lead$word"
+        prev=$((prev - 2))
+    fi
+    if [[ ${COMP_WORDS[prev]} == = && $prev -ge 2 ]]; then
+        prev=$((prev - 1))
+    fi
+    case "${COMP_WORDS[prev]}" in
+        --on) word="${word:-group/}" ;;
+        -n|--namesrvAddr|--context|--context-file|--cluster|--where|--output) return 1 ;;
+    esac
+    case "$verb:${COMP_WORDS[prev]}:${word#*:}" in
+        get:--on:group/*|ls:--on:group/*) ;;
+        *:--on:*) return 1 ;;
+        get:*:topic/*|get:*:group/*|get:*:broker/*|refs:*:topic/*|refs:*:group/*) ;;
+        *) return 1 ;;
+    esac
+    # No filename fallback on a missing target or a timed-out lookup.
+    compopt +o default +o bashdefault 2>/dev/null || :
+    for ((i=2; i<${#COMP_WORDS[@]}; i++)); do
+        flag="${COMP_WORDS[i]}"
+        # get prod:client/id --on group/x inherits prod from the client.
+        if [[ $verb == get && ${COMP_WORDS[prev]} == --on ]]; then
+            if [[ $flag == *:client/* ]]; then
+                scope="${flag%%:*}:"
+            elif [[ ${COMP_WORDS[i+1]-} == : && ${COMP_WORDS[i+2]-} == client/* ]]; then
+                scope="$flag:"
+            fi
+        fi
+        case "$flag" in
+            -n|--namesrvAddr|--context|--context-file|--cluster)
+                i=$((i+1))
+                if [[ ${COMP_WORDS[i]-} == = ]]; then i=$((i+1)); fi
+                value="${COMP_WORDS[i]-}"
+                ;;
+            -n?*) value="${flag#-n}"; value="${value#=}"; flag=-n ;;
+            --namesrvAddr=*|--context=*|--context-file=*|--cluster=*)
+                value="${flag#*=}"
+                flag="${flag%%=*}"
+                ;;
+            *) continue ;;
+        esac
+        while [[ ${COMP_WORDS[i+1]-} == : ]]; do
+            value+=":${COMP_WORDS[i+2]-}"
+            i=$((i+2))
+        done
+        [[ -n $value ]] || return 0
+        target+=("$flag" "$value")
+    done
+    if [[ -n $scope && $word != "$scope"* ]]; then
+        [[ $word == group/* ]] || return 0
+        lead="$scope"
+        word="$scope$word"
+    fi
+    while IFS= read -r candidate; do
+        printf -v escaped '%q' "${candidate#"$lead"}"
+        COMPREPLY+=("$escaped")
+    done < <(command rocketmq-rs __complete "$word" "${target[@]}" 2>/dev/null)
+    return 0
+}
+"#;
+
+pub(super) fn powershell(script: String, tree: &Command) -> String {
+    // PowerShell's static generator skips finite argument values. Derive
+    // those from the same tree, without inserting any defaults into the script.
+    let mut choices = String::new();
+    for command in tree.get_subcommands() {
+        let verb = command.get_name();
+        for arg in command.get_arguments().filter(|a| !a.is_hide_set()) {
+            let values = arg
+                .get_possible_values()
+                .into_iter()
+                .filter(|v| !v.is_hide_set())
+                .map(|v| format!("'{}'", v.get_name().replace('\'', "''")))
+                .collect::<Vec<_>>();
+            if !values.is_empty() {
+                let previous = arg.get_long().map_or_else(|| verb.into(), |flag| format!("--{flag}"));
+                let _ = writeln!(choices, "        '{verb};{previous}' {{ @({}) }}", values.join(", "));
+            }
+        }
+    }
+    let hook = POWERSHELL.replace("        # finite choices", choices.trim_end());
+    script
+        .replace(
+            "-CommandName 'rocketmq-rs'",
+            "-CommandName 'rocketmq-rs','rocketmq-rs.exe'",
+        )
+        .replacen("    $commandElements = $commandAst.CommandElements", &hook, 1)
+}
+
+const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
+    $commandElements = $tokens
+    $verb = if ($tokens.Count -gt 1) { $tokens[1].Extent.Text } else { '' }
+    # The static generator treats positional values as nested verbs.
+    if ($verb -cin 'ls','get','refs','catalog','completion') { $commandElements = $tokens[0,1] }
+    $previous = ''
+    foreach ($token in $tokens) {
+        if ($token.Extent.EndOffset -gt ($cursorPosition - $wordToComplete.Length)) { break }
+        $previous = $token.Extent.Text
+    }
+    if (!$wordToComplete.StartsWith('-')) {
+        $choices = switch -CaseSensitive ("$verb;$previous") {
+        # finite choices
+        }
+        foreach ($value in $choices) {
+            if ($value.StartsWith($wordToComplete, [StringComparison]::Ordinal)) {
+                [CompletionResult]::new($value, $value, 'ParameterValue', $value)
+            }
+        }
+    }
+    if ($previous -ceq '--on' -and !$wordToComplete) { $wordToComplete = 'group/' }
+    if ($wordToComplete -cmatch '^(?:[A-Za-z0-9_.-]+:)?(topic|group|broker)/' -and
+        $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output') {
+        $kind = $Matches[1]
+        if ($previous -ceq '--on') {
+            if ($verb -cnotin 'ls','get' -or $kind -cne 'group') { return }
+        } elseif ($verb -cne 'get' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
+        $target = @()
+        $scope = ''
+        for ($i = 2; $i -lt $tokens.Count; $i++) {
+            $flag = $tokens[$i].Extent.Text
+            if ($previous -ceq '--on' -and $flag -cmatch '^([A-Za-z0-9_.-]+:)client/') {
+                $scope = $Matches[1]
+            }
+            if ($flag -cin '-n','--namesrvAddr','--context','--context-file','--cluster') {
+                $i++
+                if ($i -ge $tokens.Count -or $tokens[$i] -isnot [StringConstantExpressionAst]) { return $null }
+                $target += $flag, $tokens[$i].Value
+            } elseif ($flag -cmatch '^(--(namesrvAddr|context|context-file|cluster)=|-n.)') {
+                # -n127.0.0.1:9876 is two adjacent AST nodes.
+                while ($i + 1 -lt $tokens.Count -and $tokens[$i+1].Extent.StartOffset -eq $tokens[$i].Extent.EndOffset) {
+                    $i++
+                    $flag += $tokens[$i].Extent.Text
+                }
+                $target += $flag
+            }
+        }
+        if ($wordToComplete.StartsWith($scope, [StringComparison]::Ordinal)) {
+            $scope = ''
+        } elseif ($wordToComplete -cnotmatch '^group/') { return $null }
+        $wordToComplete = $scope + $wordToComplete
+        & rocketmq-rs __complete $wordToComplete @target 2>$null | ForEach-Object {
+            $name = $_.Substring($scope.Length)
+            $value = $name
+            if ($value -cmatch '[^a-zA-Z0-9_./:%-]') {
+                $value = "'" + ($value -replace "(['\u2018-\u201B])", '$1$1') + "'"
+            }
+            [CompletionResult]::new($value, $name, 'ParameterValue', $name)
+        }
+        # A bare return falls back to filenames when there are no matches.
+        return $null
+    }"#;

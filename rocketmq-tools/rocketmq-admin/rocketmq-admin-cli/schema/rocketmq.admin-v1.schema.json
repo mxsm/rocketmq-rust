@@ -6,19 +6,17 @@
   "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures"],
   "properties": {
     "schema": { "const": "rocketmq.admin/v1" },
-    "operation": { "enum": ["find", "explain", "context.show", "doctor", "plan.offset", "inspect.message", "diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] },
-    "status": { "type": "string" },
-    "scope": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "cluster": { "type": "string", "pattern": "^cluster-[0-9a-f]{64}$" },
-        "command": { "$ref": "#/$defs/name" },
-        "context": { "$ref": "#/$defs/name" },
-        "group": { "$ref": "#/$defs/name" },
-        "topic": { "$ref": "#/$defs/name" }
-      }
+    "operation": {
+      "anyOf": [
+        { "enum": ["find", "explain", "context.show", "doctor", "plan.offset", "inspect.message", "diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] },
+        { "$ref": "#/$defs/previewOperation" }
+      ]
     },
+    "status": { "type": "string" },
+    "scope": { "type": "object" },
+    "unknown": { "type": "array", "items": { "$ref": "#/$defs/previewUnknown" } },
+    "next": { "type": "array", "items": { "$ref": "#/$defs/previewAction" } },
+    "error": { "$ref": "#/$defs/previewText" },
     "coverage": {
       "type": "object",
       "additionalProperties": false,
@@ -58,11 +56,22 @@
     { "properties": { "status": { "const": "invalid" }, "exitCode": { "const": 64 } } },
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
+    { "properties": { "operation": { "$ref": "#/$defs/previewOperation" }, "status": { "const": "partial" }, "exitCode": { "const": 0 } } },
     { "properties": { "status": { "const": "timeout" }, "exitCode": { "const": 75 } } },
     { "properties": { "status": { "const": "denied" }, "exitCode": { "const": 77 } } },
     { "properties": { "status": { "const": "cancelled" }, "exitCode": { "const": 130 } } }
   ],
   "allOf": [
+    {
+      "if": { "properties": { "operation": { "$ref": "#/$defs/previewOperation" } } },
+      "then": { "$ref": "#/$defs/previewResult" },
+      "else": {
+        "properties": {
+          "scope": { "$ref": "#/$defs/taskScope" },
+          "unknown": false, "next": false, "error": false
+        }
+      }
+    },
     {
       "if": { "anyOf": [{ "required": ["event"] }, { "required": ["seq"] }, { "required": ["round"] }] },
       "then": { "required": ["event", "seq", "round"], "properties": { "operation": { "const": "watch.lag" } } }
@@ -152,7 +161,10 @@
         } } } },
         "else": { "properties": { "data": { "properties": { "windowIds": { "maxItems": 1 }, "timeBasis": { "const": "monotonic" } } } } }
       },
-      "else": { "properties": { "scope": { "not": { "required": ["cluster"] } } } }
+      "else": {
+        "if": { "not": { "properties": { "operation": { "$ref": "#/$defs/previewOperation" } } } },
+        "then": { "properties": { "scope": { "not": { "required": ["cluster"] } } } }
+      }
     },
     {
       "if": { "properties": { "operation": { "enum": ["diagnose.lag", "snapshot.diff", "snapshot.replay"] } } },
@@ -160,6 +172,225 @@
     }
   ],
   "$defs": {
+    "taskScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cluster": { "type": "string", "pattern": "^cluster-[0-9a-f]{64}$" },
+        "command": { "$ref": "#/$defs/name" },
+        "context": { "$ref": "#/$defs/name" },
+        "group": { "$ref": "#/$defs/name" },
+        "topic": { "$ref": "#/$defs/name" }
+      }
+    },
+    "previewOperation": { "enum": ["ls", "get", "refs", "catalog", "show-target", "preview"] },
+    "previewText": { "type": "string", "minLength": 1 },
+    "previewScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["context", "cluster", "registered"],
+      "properties": {
+        "context": { "type": ["string", "null"], "minLength": 1 },
+        "cluster": { "$ref": "#/$defs/previewText" },
+        "registered": { "type": "boolean" }
+      },
+      "if": { "properties": { "registered": { "const": true } } },
+      "then": { "properties": { "context": { "type": "string" } } },
+      "else": { "properties": { "context": { "type": "null" } } }
+    },
+    "previewUnknown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subject", "reason"],
+      "properties": {
+        "subject": { "$ref": "#/$defs/previewText" },
+        "reason": { "$ref": "#/$defs/previewText" }
+      }
+    },
+    "previewAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argv", "effect", "why"],
+      "properties": {
+        "argv": {
+          "type": "array", "minItems": 3,
+          "prefixItems": [{ "const": "rocketmq-rs" }, { "enum": ["ls", "get", "refs"] }],
+          "items": { "$ref": "#/$defs/previewText" }
+        },
+        "effect": { "const": "read" },
+        "why": { "$ref": "#/$defs/previewText" }
+      }
+    },
+    "previewRows": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rows", "matched", "unmatched"],
+      "properties": {
+        "matched": { "type": "integer", "minimum": 0 },
+        "unmatched": { "type": "integer", "minimum": 0 },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["address", "fields", "different"],
+            "properties": {
+              "address": { "$ref": "#/$defs/previewText" },
+              "broker": { "$ref": "#/$defs/previewText" },
+              "different": { "type": "boolean" },
+              "unknown": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
+              "fields": {
+                "type": "object",
+                "additionalProperties": { "type": ["string", "number", "boolean", "null", "array"], "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "previewReads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "cost"],
+        "properties": {
+          "method": { "$ref": "#/$defs/previewText" },
+          "cost": { "$ref": "#/$defs/previewText" }
+        }
+      }
+    },
+    "previewColumns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type", "cost", "reads"],
+        "properties": {
+          "name": { "$ref": "#/$defs/previewText" },
+          "type": { "enum": ["string", "number", "integer", "boolean"] },
+          "cost": { "$ref": "#/$defs/previewText" },
+          "reads": { "$ref": "#/$defs/previewReads" }
+        }
+      }
+    },
+    "previewArguments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "flags", "required", "takesValue", "values"],
+        "properties": {
+          "name": { "$ref": "#/$defs/previewText" },
+          "flags": { "type": "array", "items": { "$ref": "#/$defs/previewText" } },
+          "required": { "type": "boolean" },
+          "takesValue": { "type": "boolean" },
+          "values": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "previewVerbs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "effect", "arguments", "subcommands"],
+        "properties": {
+          "name": { "$ref": "#/$defs/previewText" },
+          "effect": { "enum": ["read", "local", "compatibility"] },
+          "arguments": { "$ref": "#/$defs/previewArguments" },
+          "subcommands": { "$ref": "#/$defs/previewVerbs" }
+        }
+      }
+    },
+    "previewCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verbs", "arguments", "columns", "inventory", "units", "exitCodes", "defaultMaxCalls"],
+      "properties": {
+        "verbs": { "$ref": "#/$defs/previewVerbs" },
+        "arguments": { "$ref": "#/$defs/previewArguments" },
+        "columns": { "type": "object", "additionalProperties": { "$ref": "#/$defs/previewColumns" } },
+        "inventory": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["plain", "filtered"],
+            "properties": {
+              "plain": { "$ref": "#/$defs/previewReads" },
+              "filtered": { "$ref": "#/$defs/previewReads" }
+            }
+          }
+        },
+        "units": { "$ref": "#/$defs/previewText" },
+        "exitCodes": { "type": "object", "propertyNames": { "pattern": "^[0-9]+$" }, "additionalProperties": { "$ref": "#/$defs/previewText" } },
+        "defaultMaxCalls": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "previewResult": {
+      "required": ["unknown", "next"],
+      "properties": { "warnings": { "maxItems": 0 } },
+      "if": { "properties": { "status": { "enum": ["complete", "local", "partial"] } } },
+      "then": {
+        "properties": { "error": false, "failures": { "maxItems": 0 } },
+        "if": { "properties": { "status": { "const": "partial" } } },
+        "then": { "properties": { "unknown": { "minItems": 1 } } },
+        "else": {
+          "properties": {
+            "unknown": { "maxItems": 0 },
+            "data": { "properties": { "rows": { "items": { "properties": { "unknown": false } } } } }
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "operation": { "enum": ["ls", "get", "refs"] },
+              "status": { "enum": ["complete", "partial"] },
+              "scope": { "$ref": "#/$defs/previewScope" },
+              "data": { "$ref": "#/$defs/previewRows" }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "show-target" }, "status": { "const": "complete" },
+              "scope": { "$ref": "#/$defs/previewScope" }, "data": { "const": {} }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "catalog" }, "status": { "const": "local" },
+              "scope": { "const": {} }, "data": { "$ref": "#/$defs/previewCatalog" }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "ls" }, "status": { "const": "local" },
+              "scope": { "const": {} },
+              "data": {
+                "maxProperties": 1,
+                "oneOf": [
+                  { "required": ["columns"], "properties": { "columns": { "$ref": "#/$defs/previewColumns" } } },
+                  { "required": ["plan"], "properties": { "plan": { "$ref": "#/$defs/previewText" } } }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "else": {
+        "required": ["error"],
+        "properties": {
+          "status": { "enum": ["invalid", "not_found", "failed", "denied"] },
+          "scope": { "const": {} }, "data": { "const": null },
+          "unknown": { "maxItems": 0 }, "next": { "maxItems": 0 },
+          "failures": {
+            "minItems": 1, "maxItems": 1,
+            "items": { "properties": { "target": { "const": "rocketmq-rs" }, "retryable": { "const": false } } }
+          }
+        }
+      }
+    },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
     "planInteger": {
       "description": "A signed i64 decimal. Negative offset evidence is never eligible.",

@@ -65,6 +65,7 @@ pub(super) async fn connections(reads: &mut dyn Reads, scope: &mut Scope, group:
             ..Connections::default()
         });
     };
+    scope.truncated |= observed.data.truncated;
     let mut result = Connections {
         partial: observed.partial || observed.data.truncated,
         subscriptions: observed.data.subscriptions,
@@ -98,7 +99,8 @@ pub(super) async fn runtime(
     Ok(reads
         .query_consumer_client_runtime_pinned(&request, &scope.masters)
         .await
-        .ok())
+        .ok()
+        .inspect(|runtime| scope.truncated |= runtime.truncated))
 }
 
 pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<Report, Error> {

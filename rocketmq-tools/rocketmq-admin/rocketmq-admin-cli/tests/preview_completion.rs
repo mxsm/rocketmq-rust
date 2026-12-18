@@ -1,0 +1,272 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Exercise the shell protocol against a real preview process. Only the
+//! NameServer and Broker inventory requests are permitted on the loopback socket.
+
+use std::cell::RefCell;
+use std::io::ErrorKind;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use rocketmq_protocol::protocol::RemotingCommand;
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+
+#[path = "support/loopback.rs"]
+#[expect(dead_code, reason = "the shared command builder targets the other binary")]
+mod loopback;
+
+const RS: &str = env!("CARGO_BIN_EXE_rocketmq-rs");
+
+fn command(program: &str, args: &[&str]) -> Command {
+    let mut cli = Command::new(program);
+    cli.args(args)
+        .env("ROCKETMQ_ADMIN_CEILING", "read")
+        .env_remove("ROCKETMQ_ADMIN_CONTEXT")
+        .env_remove("NAMESRV_ADDR")
+        .env_remove("rocketmq.serialize.type")
+        .env_remove("ROCKETMQ_SERIALIZE_TYPE")
+        .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
+        .env_remove("ROCKETMQ_ACL_SECRET_KEY")
+        .env_remove("ROCKETMQ_ACL_SECURITY_TOKEN");
+    cli
+}
+
+fn stdout(output: Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n")
+}
+
+#[test]
+fn generation_and_invalid_prefixes_never_contact_the_cluster() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let offline = |args: &[&str]| {
+        let mut cli = command(RS, args);
+        cli.env("NAMESRV_ADDR", listener.local_addr().unwrap().to_string());
+        let result = stdout(cli.output().unwrap());
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        result
+    };
+    for shell in ["bash", "powershell"] {
+        let text = offline(&["completion", shell]);
+        for token in [
+            "--where",
+            "groups",
+            "catalog",
+            "refs",
+            "--context-file",
+            "rocketmq-rs __complete",
+        ] {
+            assert!(text.contains(token), "missing {token} in {shell}");
+        }
+    }
+    for args in [
+        &["__complete"][..],
+        &["__complete", "group/private/config"],
+        &["__complete", "topic/private\nvalue"],
+        &["__complete", "group/ord", "--where", "private"],
+        &["__complete", "prod:group/ord", "--context", "other"],
+        &["__complete", "topic/ord", "-n", "invalid"],
+    ] {
+        assert!(offline(args).is_empty());
+    }
+}
+
+async fn run(listener: &TcpListener, cli: Command, expected: &[i32]) -> String {
+    let addr = listener.local_addr().unwrap().to_string();
+    let seen = RefCell::new(Vec::new());
+    let reply = |request: RemotingCommand| {
+        seen.borrow_mut().push(request.code());
+        let body = match request.code() {
+            106 => json!({
+                "clusterAddrTable":{"East":["broker-a"]},
+                "brokerAddrTable":{"broker-a":{
+                    "cluster":"East","brokerName":"broker-a","brokerAddrs":{"0":addr},"enableActingMaster":false
+                }}
+            }),
+            201 => json!({
+                "subscriptionGroupTable":{
+                    "orders":{"groupName":"orders","consumeEnable":true},
+                    "fresh":{"groupName":"fresh","consumeEnable":false}
+                },
+                "forbiddenTable":{}, "dataVersion":{"counter":1,"timestamp":1,"stateVersion":0}
+            }),
+            224 => {
+                assert_eq!(request.ext_field("cluster"), Some("East"));
+                json!({"topicList":["Orders", "Order|New", "Other", "%RETRY%orders", "Orders"]})
+            }
+            code => panic!("unexpected completion request {code}"),
+        };
+        RemotingCommand::create_success_response_command().set_body(serde_json::to_vec(&body).unwrap())
+    };
+    let mut child = tokio::process::Command::from(cli);
+    child.kill_on_drop(true);
+    let output = tokio::select! {
+        output = child.output() => output.unwrap(),
+        _ = loopback::serve(listener, reply) => unreachable!(),
+        _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("completion did not finish"),
+    };
+    let text = stdout(output);
+    assert_eq!(seen.into_inner(), expected);
+    text
+}
+
+#[tokio::test]
+async fn one_cluster_inventory_supplies_only_matching_addresses() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    for (prefix, text, requests) in [
+        ("broker/b", "broker/broker-a\n", &[106][..]),
+        ("group/ord", "group/orders\n", &[106, 201]),
+        ("group/fre", "group/fresh\n", &[106, 201]),
+        ("topic/Ord", "topic/Orders\ntopic/Order|New\n", &[106, 224]),
+        ("topic/ord", "", &[106, 224]),
+    ] {
+        let cli = command(RS, &["__complete", prefix, "-n", &addr, "--cluster", "East"]);
+        assert_eq!(run(&listener, cli, requests).await, text);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_prefixed_address_selects_the_pinned_broker_and_keeps_the_prefix() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ns = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let path = std::env::temp_dir().join(format!("rocketmq completion {}.toml", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    write!(
+        file,
+        r#"[contexts.east]
+expected_cluster = "East"
+nameserver = "{}"
+route_topic = "Orders"
+tls = "disabled"
+expected_masters = {{ broker-a = "{}" }}
+"#,
+        ns.local_addr().unwrap(),
+        listener.local_addr().unwrap()
+    )
+    .unwrap();
+    drop(file);
+    let mut cli = command(RS, &["__complete", "east:group/ord", "--context-file"]);
+    cli.arg(&path).env("ROCKETMQ_ADMIN_CONTEXT", "wrong-default");
+    let result = run(&listener, cli, &[201]).await;
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(result, "east:group/orders\n");
+}
+
+#[tokio::test]
+async fn a_silent_nameserver_has_no_candidates_or_diagnostics() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cli = command(RS, &["__complete", "group/ord"]);
+    cli.env("NAMESRV_ADDR", listener.local_addr().unwrap().to_string());
+    let child = tokio::process::Command::from(cli)
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (_socket, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    // Leave scheduling headroom around 300 ms, well below the normal 2 s RPC.
+    let result = timeout(Duration::from_millis(500), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stdout(result).is_empty());
+}
+
+async fn exercise_shell(shell: &str, args: &[&str], expected: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut paths = vec![std::path::Path::new(RS).parent().unwrap().to_path_buf()];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    let mut cli = command(shell, args);
+    cli.env("PATH", std::env::join_paths(paths).unwrap())
+        .env("TEST_NS", listener.local_addr().unwrap().to_string())
+        .env("POWERSHELL_TELEMETRY_OPTOUT", "1");
+    assert_eq!(run(&listener, cli, &[106, 224, 106, 201]).await, expected);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_completes_static_choices_and_a_split_endpoint() {
+    let script = r#"
+        source <(rocketmq-rs completion bash)
+        COMP_WORDS=(rocketmq-rs ls gro)
+        COMP_CWORD=2
+        _rocketmq__rs rocketmq-rs gro ls
+        printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs get -n "${TEST_NS%:*}" : "${TEST_NS#*:}" topic/Ord)
+        COMP_CWORD=6
+        _rocketmq__rs rocketmq-rs topic/Ord "${TEST_NS#*:}"
+        printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs get "-n${TEST_NS%:*}" : "${TEST_NS#*:}" group/ord)
+        COMP_CWORD=5
+        _rocketmq__rs rocketmq-rs group/ord "${TEST_NS#*:}"
+        printf '%s\n' "${COMPREPLY[@]}"
+    "#;
+    exercise_shell(
+        "bash",
+        &["--noprofile", "--norc", "-c", script],
+        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\n",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn powershell_completes_static_choices_and_quoted_addresses_when_installed() {
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        . ([scriptblock]::Create((rocketmq-rs completion powershell | Out-String)))
+        foreach ($line in 'rocketmq-rs ls gro','rocketmq-rs ls groups --output j',
+                "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord") {
+            (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
+        }
+        # Probe the completer separately from the restricted broker name parser.
+        function rocketmq-rs { 'broker/quote' + [char]0x201a + [char]0x201b }
+        $line = 'rocketmq-rs get broker/quote'
+        $text = (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
+        if ($text -cne ("'broker/quote" + [char]0x201a + [char]0x201a + [char]0x201b + [char]0x201b + "'")) {
+            throw 'Unescaped quote in broker name'
+        }
+    "#;
+    let args = ["-NoProfile", "-NonInteractive", "-Command"];
+    if command("pwsh", &args)
+        .arg("exit")
+        .output()
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    {
+        return;
+    }
+    exercise_shell(
+        "pwsh",
+        &[args[0], args[1], args[2], script],
+        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\n",
+    )
+    .await;
+}
