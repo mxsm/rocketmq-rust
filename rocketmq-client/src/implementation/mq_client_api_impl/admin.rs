@@ -3726,10 +3726,7 @@ impl MQClientAPIImpl {
                 let broker_member_group = response
                     .body()
                     .ok_or_else(|| mq_client_err!("elect_master response body is empty".to_string()))
-                    .and_then(|body| {
-                        serde_json::from_slice::<BrokerMemberGroup>(body)
-                            .map_err(|source| ClientError::response_process_source("decode BrokerMemberGroup", source))
-                    })?;
+                    .and_then(|body| decode_elect_master_group(body))?;
                 Ok((response_header, broker_member_group))
             }
             _ => Err(mq_client_err!(
@@ -4598,6 +4595,19 @@ pub(super) fn controller_leader_address(header: GetMetaDataResponseHeader) -> Cl
     header
         .controller_leader_address
         .ok_or_else(|| mq_client_err!("Controller leader address is not available".to_string()))
+}
+
+#[cfg(feature = "admin-mutation")]
+pub(super) fn decode_elect_master_group(body: &[u8]) -> ClientResult<BrokerMemberGroup> {
+    // Controller and NameServer responses share the brokerMemberGroup field and Java's numeric broker keys.
+    let response = GetBrokerMemberGroupResponseBody::decode(body)
+        .map_err(|source| ClientError::response_process_source("decode ElectMasterResponseBody", source))?;
+    match response.broker_member_group {
+        Some(group) => Ok(group),
+        // Keep accepting the bare group handled by earlier clients.
+        None => serde_json::from_slice(body)
+            .map_err(|source| ClientError::response_process_source("decode BrokerMemberGroup", source)),
+    }
 }
 
 pub(super) fn controller_config_from_response_body(body: &[u8]) -> ClientResult<HashMap<CheetahString, CheetahString>> {
