@@ -103,6 +103,26 @@ or `null` for an ad-hoc target. `scope.cluster` names the chosen cluster and
 
 Existing task commands and `mqadmin-rs` keep their own selection rules.
 
+### What does an unknown filter result mean?
+
+`rocketmq-filter` provides strict SQL92 evaluation for admin queries. The
+`rocketmq-rs` preview does not yet expose `--where`. Message filtering is unchanged.
+
+If a Broker times out, the evaluator keeps the possible outcomes for each
+unread column. A row matches if every outcome is true. It fails to match if
+none is true. Otherwise the result is **unknown**.
+
+| Condition | Observed data | Result |
+| --- | --- | --- |
+| `lag > 10000 AND clients = 0` | Lag is 5, client count unread | No match |
+| `lag > 10000 AND clients = 0` | Lag is 20,000, client count unread | Unknown |
+| `lag > 10000 AND clients = 0` | Lag is 20,000, zero clients confirmed | Match |
+| `owner IS NULL` | Queue is unassigned (`owner` confirmed `NULL`) | Match |
+| `owner IS NULL` | Owner lookup timed out | Unknown |
+
+The evaluator considers each use of an unread column independently. Even
+`owner IS NULL OR owner IS NOT NULL` can therefore return unknown.
+
 ## Check a Java command before reusing a script
 
 The Admin CLI archive includes `bin/mqadmin-rs`, a hard link to the Rust CLI. Run `mqadmin-rs help topicRoute` to see the options for `rocketmq-admin-cli topic topicRoute`. Flat command names ignore case. Check flags and parsed output before switching scripts. For example, `updateSubGroup` prints a Rust structure. The archive leaves Java's `mqadmin` name free.

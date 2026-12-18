@@ -26,6 +26,9 @@ use crate::expression::Expression;
 use crate::expression::Value;
 
 mod compile_error;
+// The admin evaluator shares the private parser and tree without exposing either.
+#[path = "strict.rs"]
+pub(super) mod strict;
 
 use compile_error::SpannedToken;
 
