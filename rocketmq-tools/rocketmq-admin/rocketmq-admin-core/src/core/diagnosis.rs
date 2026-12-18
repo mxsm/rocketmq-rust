@@ -17,6 +17,7 @@
 
 mod lag;
 mod observations;
+mod outcome;
 mod policy;
 mod severity;
 mod table;
@@ -29,9 +30,12 @@ pub use observations::{
     duration_text, elapsed_millis, permits_read, permits_write, rate_text, ConsumerGroupState, TopicActivity,
     TopicConfigSummary, LISTED_BROKER_LIMIT,
 };
+pub use outcome::{
+    BrokerCoverage, Comparison, Condition, EvidenceCoverage, MissingEvidence, RuleAssessment, RuleOutcome, RuleValue,
+};
 pub use policy::{ConsumerLagPolicy, DiagnosisOverride, Thresholds};
 pub use severity::{grade, Severity};
-pub use table::{conclusion, share, Finding, CONCENTRATION_RATIO};
+pub use table::{assess_rules, conclusion, share, Finding, CONCENTRATION_RATIO};
 
 /// Stable report version. Moving the evaluator does not revise the diagnostic contract.
 pub const CONSUMER_LAG_RULES_VERSION: &str = "rocketmq-mcp.rules.consumer-lag.v3";
@@ -43,18 +47,21 @@ pub mod evidence_id {
     pub const TOPIC_ROUTE: &str = "topic_route";
     pub const BROKER_SUMMARY: &str = "broker_summary";
     pub const CONSUMER_GROUP: &str = "consumer_group";
+    pub const CONSUMER_CONNECTIONS: &str = "consumer_connections";
     pub const TOPIC_CONFIG: &str = "topic_config";
     pub const RETRY_TOPIC_STATS: &str = "retry_topic_stats";
     pub const DEAD_LETTER_TOPIC_STATS: &str = "dead_letter_topic_stats";
 }
 
 /// One lookup in the lag evidence set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EvidenceSource {
     ConsumerLag,
     TopicRoute,
     BrokerSummary,
     ConsumerGroup,
+    /// Connection coverage can differ from configuration coverage on the same Broker.
+    ConsumerConnections,
     TopicConfig,
     RetryTopicStats,
     DeadLetterTopicStats,
@@ -67,6 +74,7 @@ impl EvidenceSource {
             Self::TopicRoute => evidence_id::TOPIC_ROUTE,
             Self::BrokerSummary => evidence_id::BROKER_SUMMARY,
             Self::ConsumerGroup => evidence_id::CONSUMER_GROUP,
+            Self::ConsumerConnections => evidence_id::CONSUMER_CONNECTIONS,
             Self::TopicConfig => evidence_id::TOPIC_CONFIG,
             Self::RetryTopicStats => evidence_id::RETRY_TOPIC_STATS,
             Self::DeadLetterTopicStats => evidence_id::DEAD_LETTER_TOPIC_STATS,
@@ -182,6 +190,7 @@ pub fn assess_group(
         retry,
         dead_letter,
         thresholds,
+        coverage: None,
     };
     evaluate(&input)
 }
