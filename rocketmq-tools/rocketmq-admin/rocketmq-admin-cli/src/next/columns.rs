@@ -115,8 +115,12 @@ impl Read {
 
 pub(super) struct Column {
     pub(super) name: &'static str,
-    datatype: &'static str,
+    pub(super) datatype: &'static str,
     pub(super) reads: &'static [Read],
+}
+
+pub(super) fn calls(reads: &[Read]) -> String {
+    reads.iter().map(|r| r.unit().label()).collect::<Vec<_>>().join(" + ")
 }
 
 const fn column(name: &'static str, datatype: &'static str, reads: &'static [Read]) -> Column {
@@ -174,8 +178,11 @@ impl Kind {
         }
     }
 
-    pub(super) fn inventory(self) -> &'static [Read] {
+    pub(super) fn inventory_for(self, filtered: bool) -> &'static [Read] {
         match self {
+            // A plain group listing includes configured groups that have never
+            // connected and therefore have no retry topic yet.
+            Self::Groups if !filtered => &[Read::GroupConfig],
             Self::Groups => &[Read::GroupInventory],
             Self::Clients => &[Read::GroupInventory, Read::ClientConnections],
             Self::Topics => &[Read::TopicInventory],
@@ -187,12 +194,7 @@ impl Kind {
     pub(super) fn table(self) -> String {
         let mut text = format!("{:<18} {:<10} {:<10} READ METHOD\n", "COLUMN", "TYPE", "CALLS");
         for column in self.columns() {
-            let calls = column
-                .reads
-                .iter()
-                .map(|r| r.unit().label())
-                .collect::<Vec<_>>()
-                .join(" + ");
+            let calls = calls(column.reads);
             let sources = column.reads.iter().map(|r| r.method()).collect::<Vec<_>>().join(", ");
             let _ = writeln!(
                 text,
@@ -201,17 +203,17 @@ impl Kind {
             );
         }
         let _ = writeln!(text, "{UNITS}. Shared reads count once.");
-        let _ = writeln!(
-            text,
-            "Inventory: {}",
-            if self == Self::Queues {
-                "1 + B (includes queue progress for one group)"
-            } else if self == Self::Clients {
-                "1 + B (includes connections for one group)"
-            } else {
-                "1"
-            }
-        );
+        let plain = self.inventory_for(false);
+        let filtered = self.inventory_for(true);
+        let _ = write!(text, "Inventory: {}", calls(plain));
+        if plain != filtered {
+            let _ = write!(text, " (plain), {} (with --where)", calls(filtered));
+        } else if self == Self::Queues {
+            text.push_str(" (includes queue progress for one group)");
+        } else if self == Self::Clients {
+            text.push_str(" (includes connections for one group)");
+        }
+        text.push('\n');
         text
     }
 }

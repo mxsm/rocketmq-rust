@@ -57,6 +57,7 @@ pub(super) async fn get(reads: &mut dyn Reads, scope: &mut Scope, topic: &str) -
     if !targets.is_empty() {
         scope.charge(targets.len())?;
         let stats = reads.query_topic_stats_pinned(&request, &targets).await.ok();
+        scope.truncated |= stats.as_ref().is_some_and(|s| s.data.truncated);
         let samples = stats.as_ref().filter(|s| !s.data.truncated && s.data.topic == topic);
         for name in targets.keys() {
             let Some(config) = configs.data.get(name).and_then(|table| table.get(topic)) else {
@@ -99,6 +100,7 @@ pub(super) async fn queue(reads: &mut dyn Reads, scope: &mut Scope, queue: &Queu
     let request = stats_request(scope, &queue.topic)?;
     scope.charge(1)?;
     let stats = reads.query_topic_stats_pinned(&request, &master).await.ok();
+    scope.truncated |= stats.as_ref().is_some_and(|s| s.data.truncated);
     let sample = stats.as_ref().filter(|s| s.data.topic == queue.topic).and_then(|s| {
         s.data
             .queues

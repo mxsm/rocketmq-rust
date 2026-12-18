@@ -13,7 +13,9 @@
 // limitations under the License.
 
 mod address;
+mod catalog;
 mod columns;
+mod completion;
 mod filter;
 mod list_plan;
 mod query;
@@ -23,5 +25,7 @@ mod target;
 mod verbs;
 
 pub(crate) use address::Address;
+pub(crate) use completion::complete;
 pub(crate) use query::query;
+pub(crate) use render::{denied, wants_json};
 pub(crate) use target::show_target;

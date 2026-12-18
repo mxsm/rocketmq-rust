@@ -16,6 +16,7 @@
 //! The JSON projection names unread fields alongside their null placeholders.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt::{self, Write as _};
 use std::io::Write;
 
@@ -31,6 +32,20 @@ use super::Address;
 use super::filter::Plan;
 use super::reads::Error;
 use super::target::write_result;
+
+mod json;
+pub(super) use json::{local, target};
+
+pub(crate) fn wants_json(args: &[OsString]) -> bool {
+    args.iter().any(|arg| arg == "--output=json")
+        || args.windows(2).any(|pair| pair[0] == "--output" && pair[1] == "json")
+}
+
+impl Format {
+    pub(super) fn requested(args: &[OsString]) -> Self {
+        if wants_json(args) { Self::Json } else { Self::Table }
+    }
+}
 
 #[derive(Clone, Copy, ValueEnum)]
 pub(super) enum Format {
@@ -149,10 +164,17 @@ impl Record {
     }
 }
 
+#[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
+struct Unknown {
+    subject: String,
+    reason: String,
+}
+
 #[derive(Default)]
 pub(super) struct Report {
     pub(super) rows: Vec<Record>,
-    unknown: BTreeSet<String>,
+    unknown: BTreeSet<Unknown>,
+    pub(super) truncated: bool,
     next: Vec<String>,
     unmatched: usize,
     uncertain: usize,
@@ -191,7 +213,10 @@ impl Report {
     }
 
     pub(super) fn unknown(&mut self, note: impl Into<String>) {
-        self.unknown.insert(note.into());
+        self.unknown.insert(Unknown {
+            subject: "observation".into(),
+            reason: note.into(),
+        });
     }
 
     pub(super) fn next(&mut self, args: Vec<String>) {
@@ -206,7 +231,6 @@ impl Report {
                 StrictMatch::NoMatch => self.unmatched += 1,
                 StrictMatch::Unknown => {
                     row.uncertain = true;
-                    self.unknown.insert(row.address.clone());
                     selected.push(row);
                 }
             }
@@ -215,7 +239,7 @@ impl Report {
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, target_args: Vec<String>) -> Result<(), Error> {
+    pub(super) fn finish(&mut self, target_args: Option<Vec<String>>) -> Result<(), Error> {
         for row in &mut self.rows {
             // A malformed remote identifier cannot become an executable hint.
             if row.address.parse::<Address>().is_err() {
@@ -224,12 +248,30 @@ impl Report {
             if !row.unknown.is_empty() || row.uncertain {
                 row.uncertain = true;
                 self.uncertain += 1;
-                self.unknown.insert(row.address.clone());
+                let mut reason = if row.unknown.is_empty() {
+                    "The filter result is unknown".to_owned()
+                } else {
+                    format!(
+                        "Missing fields: {}",
+                        row.unknown.iter().copied().collect::<Vec<_>>().join(", ")
+                    )
+                };
+                if let Some(broker) = &row.broker {
+                    let _ = write!(reason, " on {broker}");
+                }
+                self.unknown.insert(Unknown {
+                    subject: row.address.clone(),
+                    reason,
+                });
             }
         }
-        if !self.next.is_empty() {
+        if let Some(target_args) = target_args
+            && !self.next.is_empty()
+        {
             self.next.insert(0, "rocketmq-rs".to_owned());
             self.next.extend(target_args);
+        } else {
+            self.next.clear();
         }
         Ok(())
     }
@@ -280,8 +322,13 @@ impl Report {
             self.unmatched,
             self.uncertain
         );
-        for reason in &self.unknown {
-            let _ = writeln!(out, "UNKNOWN  {}", printable(reason));
+        for item in &self.unknown {
+            let _ = writeln!(
+                out,
+                "UNKNOWN  {}  {}",
+                printable(&item.subject),
+                printable(&item.reason)
+            );
         }
         if !self.next.is_empty() {
             let command = self
@@ -316,30 +363,25 @@ pub(super) struct Identity {
     pub(super) registered: bool,
 }
 
-pub(super) fn output(format: Format, scope: &Identity, report: Report) -> i32 {
-    let code = if report.unknown.is_empty() {
+pub(super) fn output(operation: &str, format: Format, scope: &Identity, report: Report, allow_unknown: bool) -> i32 {
+    let code = if report.unknown.is_empty() || allow_unknown {
         0
     } else {
         CliExitCode::SOFTWARE.as_i32()
     };
-    let text = match format {
-        Format::Table => report.table(scope),
-        Format::Json => {
-            let value = serde_json::json!({
-                "scope":scope,
-                "data":{"rows":report.rows, "matched":report.rows.len()-report.uncertain, "unmatched":report.unmatched},
-                "unknown":report.unknown,
-                "next":report.next,
-            });
-            format!("{value}\n")
-        }
-    };
-    write_result(&text, code)
+    match format {
+        Format::Table => write_result(&report.table(scope), code),
+        Format::Json => json::query(operation, scope, report, code),
+    }
 }
 
-pub(super) fn failure(format: Format, code: i32, reason: impl fmt::Display) -> i32 {
+pub(crate) fn denied(code: i32, reason: &str) -> i32 {
+    json::failure("preview", code, reason)
+}
+
+pub(super) fn failure(operation: &str, format: Format, code: i32, reason: impl fmt::Display) -> i32 {
     match format {
-        Format::Json => write_result(&format!("{}\n", serde_json::json!({"error":reason.to_string()})), code),
+        Format::Json => json::failure(operation, code, &reason.to_string()),
         Format::Table => {
             let _ = writeln!(std::io::stderr().lock(), "ERROR  {reason}");
             code
@@ -380,7 +422,7 @@ mod tests {
         let plan = Plan::compile(Kind::Groups, Some("clients IS NULL"), 200).unwrap();
         report.select(&plan).unwrap();
         report.next(vec!["get".into(), "group/Orders|EU".into()]);
-        report.finish(vec!["--context".into(), "prod".into()]).unwrap();
+        report.finish(Some(vec!["--context".into(), "prod".into()])).unwrap();
         let text = report.table(&Identity {
             context: Some("prod".into()),
             cluster: "Main".into(),
@@ -394,5 +436,13 @@ mod tests {
             "{text}"
         );
         assert_eq!(report.next[2], "group/Orders|EU");
+    }
+
+    #[test]
+    fn never_suggest_a_follow_up_without_its_original_target() {
+        let mut report = Report::default();
+        report.next(vec!["get".into(), "group/orders".into()]);
+        report.finish(None).unwrap();
+        assert!(report.next.is_empty());
     }
 }

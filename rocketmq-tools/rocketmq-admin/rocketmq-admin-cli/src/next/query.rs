@@ -17,28 +17,34 @@
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Arg, ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
 use rocketmq_admin_core::named_context::ContextOpenError;
 use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorStatus, ReadAdminBuilder, ReadAdminSession};
 use rocketmq_error::CliExitCode;
 use rocketmq_runtime::RuntimeConfig;
+use serde_json::json;
 
-use super::Address;
 use super::address::Object;
 use super::columns::Kind;
 use super::filter::{DEFAULT_MAX_CALLS, Plan};
 use super::list_plan::ListPlan;
 use super::reads::{Error, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
-use super::target::{Target, TargetOptions, write_result};
+use super::target::{ShowTarget, Target, TargetOptions, write_result};
 use super::verbs::{get, ls, refs};
-use crate::rocketmq_cli::with_preview_client;
+use super::{Address, catalog, completion};
+use crate::entry::forwarded_task;
+use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
 
 #[derive(Args)]
 pub(super) struct Options {
     /// Maximum number of calls the query may make.
     #[arg(long, value_name="N", default_value_t=DEFAULT_MAX_CALLS)]
     pub(super) max_calls: usize,
+    /// Exit 0 on partial evidence, keeping unknown items visible.
+    #[arg(long)]
+    pub(super) allow_unknown: bool,
     /// Render the result as a table or JSON.
     #[arg(long, value_enum, default_value = "table")]
     output: Format,
@@ -46,8 +52,19 @@ pub(super) struct Options {
     pub(super) target: TargetOptions,
 }
 
+impl Options {
+    pub(super) fn for_completion(target: TargetOptions) -> Self {
+        Self {
+            target,
+            max_calls: DEFAULT_MAX_CALLS,
+            output: Format::Table,
+            allow_unknown: false,
+        }
+    }
+}
+
 #[derive(Parser)]
-#[command(bin_name = "rocketmq-rs")]
+#[command(name = "rocketmq-rs", disable_help_subcommand = true)]
 struct Command {
     #[command(subcommand)]
     action: Action,
@@ -55,6 +72,16 @@ struct Command {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Describe available commands, columns and query costs without connecting.
+    Catalog {
+        #[arg(long, value_enum, default_value = "table")]
+        output: Format,
+    },
+    /// Generate a shell completion script.
+    Completion {
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
     /// List objects or inspect the plan offline.
     Ls(ListPlan),
     /// Read a topic, group, queue, broker, client or message by address.
@@ -72,6 +99,57 @@ enum Action {
         #[command(flatten)]
         options: Options,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CompletionShell {
+    Bash,
+    Powershell,
+}
+
+// These routes use separate dispatchers. Include them in discovery without
+// granting the object parser a path to an unrestricted admin session.
+pub(super) fn command_tree() -> clap::Command {
+    let target = ShowTarget::command();
+    let admin = RocketMQCli::command();
+    let tasks = admin.get_subcommands().filter(|child| {
+        forwarded_task(child.get_name(), None)
+            || child
+                .get_subcommands()
+                .any(|sub| forwarded_task(child.get_name(), Some(sub.get_name())))
+    });
+    Command::command()
+        .arg(Arg::new("version").long("version").action(ArgAction::SetTrue))
+        .arg(
+            Arg::new("verbose")
+                .long("verbose")
+                .requires("version")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("show-target")
+                .long("show-target")
+                .num_args(0..=1)
+                .value_name("ADDRESS"),
+        )
+        .args(
+            target
+                .get_arguments()
+                .filter(|arg| arg.get_long().is_some())
+                .cloned()
+                .map(|arg| arg.requires("show-target")),
+        )
+        .arg(
+            Arg::new("generate-completion")
+                .long("generate-completion")
+                .value_parser(clap::value_parser!(CompletionShell)),
+        )
+        .subcommands(tasks.cloned())
+        .subcommand(
+            clap::Command::new("mqadmin-rs")
+                .about("Run an existing admin command")
+                .arg(Arg::new("command").required(true).num_args(1..).trailing_var_arg(true)),
+        )
 }
 
 enum Verb<'a> {
@@ -105,40 +183,61 @@ impl Verb<'_> {
 }
 
 pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
-    let command = match Command::try_parse_from(
-        std::iter::once(OsString::from("rocketmq-rs")).chain(args.iter().cloned()),
-    ) {
-        Ok(command) => command,
-        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
-            return write_result(&error.to_string(), 0);
-        }
-        Err(_) => {
-            // Never forward raw clap diagnostics containing a SQL literal, path or address.
-            let json = args.iter().any(|arg| arg == "--output=json")
-                || args.windows(2).any(|pair| pair[0] == "--output" && pair[1] == "json");
-            return render::failure(
-                if json { Format::Json } else { Format::Table },
-                CliExitCode::USAGE.as_i32(),
-                "Invalid object query. Run 'rocketmq-rs ls --help', 'rocketmq-rs get --help' or 'rocketmq-rs refs --help'.",
-            );
-        }
+    let operation = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .filter(|verb| matches!(*verb, "ls" | "get" | "refs" | "catalog"))
+        .unwrap_or("preview");
+    let command =
+        match Command::try_parse_from(std::iter::once(OsString::from("rocketmq-rs")).chain(args.iter().cloned())) {
+            Ok(command) => command,
+            Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
+                return write_result(&error.to_string(), 0);
+            }
+            Err(_) => {
+                // Never forward raw clap diagnostics containing a SQL literal, path or address.
+                return render::failure(
+                    operation,
+                    Format::requested(args),
+                    CliExitCode::USAGE.as_i32(),
+                    "Invalid object query. Run 'rocketmq-rs --help' for available commands.",
+                );
+            }
+        };
+    let format = match &command.action {
+        Action::Ls(list) => list.options.output,
+        Action::Get { options, .. } | Action::Refs { options, .. } => options.output,
+        Action::Catalog { output } => *output,
+        Action::Completion { .. } => Format::Table,
     };
-    let options = match &command.action {
-        Action::Ls(list) => &list.options,
-        Action::Get { options, .. } | Action::Refs { options, .. } => options,
-    };
-    match dispatch(&command.action, options, runtime) {
+    match dispatch(&command.action, operation, runtime) {
         Ok(code) => code,
-        Err(error) => render::failure(options.output, error.code(), error),
+        Err(error) => render::failure(operation, format, error.code(), error),
     }
 }
 
-fn dispatch(action: &Action, options: &Options, runtime: RuntimeConfig) -> Result<i32, Error> {
-    let (mut verb, selector) = match action {
+fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<i32, Error> {
+    let (mut verb, selector, options) = match action {
+        Action::Catalog { output } => {
+            return Ok(match output {
+                Format::Table => write_result(&catalog::table(), 0),
+                Format::Json => render::local("catalog", catalog::data()),
+            });
+        }
+        Action::Completion { shell } => {
+            return Ok(completion::generate(match shell {
+                CompletionShell::Bash => Shell::Bash,
+                CompletionShell::Powershell => Shell::PowerShell,
+            }));
+        }
         Action::Ls(list) => {
             let plan = list.compile()?;
             if let Some(text) = list.offline(&plan)? {
-                return Ok(write_result(&text, 0));
+                return Ok(match list.options.output {
+                    Format::Table => write_result(&text, 0),
+                    Format::Json if list.columns => render::local("ls", json!({"columns":catalog::columns(list.kind)})),
+                    Format::Json => render::local("ls", json!({"plan":text})),
+                });
             }
             (
                 Verb::Ls {
@@ -147,9 +246,10 @@ fn dispatch(action: &Action, options: &Options, runtime: RuntimeConfig) -> Resul
                     group: list.group()?,
                 },
                 list.on.as_ref(),
+                &list.options,
             )
         }
-        Action::Get { address, on, .. } => {
+        Action::Get { address, on, options } => {
             get::validate(address, on.as_ref())?;
             let bound = on.as_ref().and_then(Address::environment);
             if let (Some(a), Some(b)) = (address.environment(), bound)
@@ -160,13 +260,14 @@ fn dispatch(action: &Action, options: &Options, runtime: RuntimeConfig) -> Resul
             (
                 Verb::Get(address, on.as_ref()),
                 if bound.is_some() { on.as_ref() } else { Some(address) },
+                options,
             )
         }
-        Action::Refs { address, .. } => {
+        Action::Refs { address, options } => {
             if address.has_facet() || !matches!(address.object(), Object::Group(_) | Object::Topic(_)) {
                 return Err(Error::Usage("Use refs topic/<name> or refs group/<name>."));
             }
-            (Verb::Refs(address), Some(address))
+            (Verb::Refs(address), Some(address), options)
         }
     };
     let target = options.target.live(selector).map_err(Error::Target)?;
@@ -185,7 +286,13 @@ fn dispatch(action: &Action, options: &Options, runtime: RuntimeConfig) -> Resul
         with_preview_client(runtime, |client| execute(client, &target, options, &mut verb))
             .map_err(|_| Error::Unavailable("The read runtime could not start or shut down cleanly."))??;
     report.finish(options.target.follow_up(&target, &identity.cluster))?;
-    Ok(render::output(options.output, &identity, report))
+    Ok(render::output(
+        operation,
+        options.output,
+        &identity,
+        report,
+        options.allow_unknown,
+    ))
 }
 
 async fn execute(
@@ -194,7 +301,15 @@ async fn execute(
     options: &Options,
     verb: &mut Verb<'_>,
 ) -> Result<(Identity, Report), Error> {
-    let mut session = match target {
+    let mut session = open_session(client, target).await?;
+    // Keep shutdown outside the fallible discovery and query paths.
+    let result = Box::pin(run_session(&mut session, target, options, verb)).await;
+    Box::pin(session.shutdown()).await;
+    result
+}
+
+pub(super) async fn open_session(client: Arc<ClientRuntime>, target: &Target) -> Result<ReadAdminSession, Error> {
+    Ok(match target {
         Target::Registered(context) => {
             Box::pin(context.open(client))
                 .await
@@ -216,11 +331,23 @@ async fn execute(
         )
         .await
         .map_err(|_| Error::Unavailable("Could not start a read-only session."))?,
+    })
+}
+
+pub(super) async fn completion_list(
+    session: &mut ReadAdminSession,
+    target: &Target,
+    options: &Options,
+    kind: Kind,
+) -> Result<Report, Error> {
+    let mut verb = Verb::Ls {
+        kind,
+        plan: Plan::compile(kind, None, options.max_calls)?,
+        group: None,
     };
-    // Keep shutdown outside the fallible discovery and query paths.
-    let result = Box::pin(run_session(&mut session, target, options, verb)).await;
-    Box::pin(session.shutdown()).await;
-    result
+    run_session(session, target, options, &mut verb)
+        .await
+        .map(|(_, report)| report)
 }
 
 async fn run_session(
@@ -275,12 +402,22 @@ async fn run_session(
         masters,
         remaining: budget - discovery,
         now_millis: chrono::Utc::now().timestamp_millis(),
+        truncated: false,
     };
-    let report = verb.run(session, &mut scope).await?;
+    let mut report = verb.run(session, &mut scope).await?;
+    if scope.truncated {
+        report.truncated = true;
+        report.unknown("A source reached its observation limit");
+    }
     let identity = Identity {
         cluster: scope.cluster,
         registered: context.is_some(),
         context,
     };
     Ok((identity, report))
+}
+
+#[test]
+fn discovery_tree_is_consistent() {
+    command_tree().debug_assert();
 }

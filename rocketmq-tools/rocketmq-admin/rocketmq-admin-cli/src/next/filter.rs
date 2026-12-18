@@ -181,13 +181,7 @@ impl Plan {
             .map(compile_strict)
             .transpose()
             .map_err(PlanError::Condition)?;
-        // A plain group listing includes configured groups that have never
-        // connected and therefore have no retry topic yet.
-        let mut reads = if kind == Kind::Groups && condition.is_none() {
-            BTreeSet::from([Read::GroupConfig])
-        } else {
-            BTreeSet::from_iter(kind.inventory().iter().copied())
-        };
+        let mut reads = BTreeSet::from_iter(kind.inventory_for(condition.is_some()).iter().copied());
         if let Some(expr) = &condition {
             for name in expr.columns() {
                 let Some(column) = kind.columns().iter().find(|column| column.name == name) else {
@@ -242,8 +236,9 @@ impl Plan {
             sizes.objects
         };
         let undecided = self.decide(&Row::default())? == StrictMatch::Unknown && candidates != Some(0);
+        let inventory = self.kind.inventory_for(self.condition.is_some());
         for &read in &self.reads {
-            if self.condition.is_some() && !undecided && !self.kind.inventory().contains(&read) {
+            if !undecided && !inventory.contains(&read) {
                 continue;
             }
             schedule.push(read, sizes.count(read.unit())?)?;

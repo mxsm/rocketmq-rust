@@ -17,6 +17,7 @@
 use rocketmq_admin_core::core::consumer_observation::ConsumerProgressQueueRow;
 use rocketmq_admin_core::core::topic_observation::QueryTopicSubscribersRequest;
 use rocketmq_model::common::mix_all::{get_dlq_topic, get_retry_topic};
+use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 
 use super::{clients, queues};
@@ -48,6 +49,7 @@ async fn topic(reads: &mut dyn Reads, scope: &mut Scope, topic: &str) -> Result<
         report.unknown(format!("Unavailable subscribers for topic/{topic}"));
         return Ok(report);
     };
+    scope.truncated |= subscribers.data.truncated;
     if subscribers.partial || subscribers.data.truncated {
         report.unknown(format!("Incomplete subscribers for topic/{topic}"));
     }
@@ -163,12 +165,12 @@ async fn group(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<
     subscriptions.remove(&retry);
     subscriptions.remove(&dlq);
     for name in subscriptions {
-        report.push(link(name, "subscription"));
+        link(&mut report, name, "subscription");
     }
     // These two links are conventional destinations. No existence or
     // message count is inferred from their names.
-    report.push(link(retry, "retry"));
-    report.push(link(dlq, "dead_letter"));
+    link(&mut report, retry, "retry");
+    link(&mut report, dlq, "dead_letter");
     report.next(vec![
         "ls".into(),
         "clients".into(),
@@ -178,15 +180,33 @@ async fn group(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<
     Ok(report)
 }
 
-fn link(topic: String, relation: &'static str) -> Record {
+fn link(report: &mut Report, topic: String, relation: &'static str) {
+    // A valid group name can exceed the Topic limit after adding a retry prefix.
+    // Keep valid links and client evidence when one destination cannot be addressed.
+    if !TopicValidator::validate_topic(&topic).valid() {
+        report.unknown(format!("Unaddressable {relation} topic"));
+        return;
+    }
     let mut row = Record::new(format!("topic/{topic}"));
     row.set("relation", relation);
-    row
+    report.push(row);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_group_does_not_discard_other_references() {
+        let name = "a".repeat(121);
+        assert!(format!("group/{name}").parse::<Address>().is_ok());
+        let mut report = Report::default();
+        link(&mut report, get_retry_topic(&name), "retry");
+        link(&mut report, get_dlq_topic(&name), "dead_letter");
+        report.finish(None).unwrap();
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].address, format!("topic/%DLQ%{name}"));
+    }
 
     fn queue(topic: &str, broker: &str, timestamp: i64) -> ConsumerProgressQueueRow {
         ConsumerProgressQueueRow {

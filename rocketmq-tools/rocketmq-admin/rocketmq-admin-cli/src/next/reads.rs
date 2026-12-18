@@ -72,6 +72,7 @@ pub(super) struct Scope {
     pub(super) masters: BTreeMap<String, String>,
     pub(super) remaining: usize,
     pub(super) now_millis: i64,
+    pub(super) truncated: bool,
 }
 
 impl Scope {

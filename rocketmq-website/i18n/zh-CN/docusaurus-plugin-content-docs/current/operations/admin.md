@@ -217,6 +217,76 @@ rocketmq-rs ls clients --columns
 同一列多次出现在条件中时，严格模式会分别判断每一处的可能结果。
 因此，未读到 `owner` 时，即使是 `owner IS NULL OR owner IS NOT NULL` 也可能返回未知。
 
+### 在脚本中读取 JSON 结果
+
+使用 `catalog` 可离线查看当前版本支持的命令。结果的 `data` 对象列出动词及其操作类型、
+选项、可筛选的列及其调用开销、单位和退出码。前三条命令在本地运行，
+最后一条使用已注册的 `east-test` 上下文。
+
+```bash
+rocketmq-rs catalog --output json
+rocketmq-rs ls groups --columns --output json
+rocketmq-rs ls groups --explain --where "lag > 10000" --output json
+rocketmq-rs ls groups --context east-test --where "lag > 10000" --allow-unknown --output json
+```
+
+读取 `data` 前，先确认 `schema` 为 [`rocketmq.admin/v1`](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/schema/rocketmq.admin-v1.schema.json)，
+并核对 `operation` 是否与执行的命令一致。
+前三条命令成功时，`status` 均为 `local`，退出码为 0。
+`--columns` 将列定义写入 `data.columns`，`--explain` 将调用估算写入 `data.plan`。
+使用 `--show-target` 时，从 `scope` 读取所选目标。使用 `ls`、`get` 和 `refs`
+实时查询时，应结合 `scope` 解读 `data.rows`。
+
+| 查询结果 | `status` | `exitCode` 和进程退出码 |
+| --- | --- | --- |
+| 所需数据全部读到 | `complete` | 0 |
+| 部分结果无法确定 | `partial` | 70 |
+| 同样的部分结果，加上 `--allow-unknown` | `partial` | 0 |
+
+只有脚本能处理不完整的结果时才使用 `--allow-unknown`。
+例如，[消费组查询结果](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/schema/examples/preview-ls-partial.json)
+中无法确定的内容会保留，退出码从 70 变为 0。遇到致命错误时仍返回非零值。
+顶层 `unknown` 数组中的每一项都用 `subject` 和 `reason` 标明无法确定的内容和原因。
+`next` 数组中的每条建议都包含原因 `why`、值为 `read` 的操作类型 `effect`，
+以及以 `rocketmq-rs` 开头的参数数组 `argv`。采纳建议前请核对目标和参数，
+将参数逐个传给可信的可执行文件，切勿将数组拼接成 Shell 代码执行。
+
+### 限制当前终端只能运行只读命令
+
+使用仅有集群读取权限的账号。还可以在运行 CLI 的终端中设置
+`ROCKETMQ_ADMIN_CEILING=read`，增加一道本地检查。
+
+```bash
+export ROCKETMQ_ADMIN_CEILING=read
+rocketmq-rs --show-target --context east-test --output json
+```
+
+在 PowerShell 中使用 `$env:ROCKETMQ_ADMIN_CEILING = 'read'`。此时只允许通过
+`rocketmq-rs` 运行 `ls`、`get`、`refs`、`catalog`、`completion`、`--show-target`
+及查看帮助和版本。写操作、原有任务以及 `mqadmin-rs`、`rocketmq-admin-cli` 等兼容入口
+都会在建立会话前以 77 退出。变量值只能为 `read`，其他值（包括空字符串）都会返回 64。
+未设置该变量时，已有命令保留原有输出和退出码。
+
+### 补全命令和对象名称
+
+每次打开终端后，加载一次由已安装的 `rocketmq-rs` 生成的补全脚本。在 Bash 中执行以下命令。
+
+```bash
+source <(rocketmq-rs completion bash)
+```
+
+在 PowerShell 中，选择自己管理的目录保存并加载脚本。
+
+```powershell
+rocketmq-rs completion powershell | Set-Content -Encoding utf8 .\rocketmq-rs-completion.ps1
+. .\rocketmq-rs-completion.ps1
+```
+
+`--generate-completion` 是 `completion` 的别名。脚本可在本地补全命令和选项。
+设置默认目标后，输入 `rocketmq-rs get group/ord` 并按 Tab 键即可查找匹配的消费组名。
+脚本调用内部命令 `__complete`，以只读方式查询消费组、Topic 或 Broker 名称。
+查询的时间预算为 300 毫秒。超时时不返回候选项，也不输出提示。
+
 ## 复用脚本前核对 Java 命令
 
 Admin CLI 归档里的 `bin/mqadmin-rs` 是 Rust CLI 的硬链接。运行 `mqadmin-rs help topicRoute` 即可查看 `rocketmq-admin-cli topic topicRoute` 的选项。扁平命令名忽略大小写。切换脚本前请核对选项和输出格式。例如，`updateSubGroup` 输出的是 Rust 结构体。归档把 `mqadmin` 这个名称留给 Java 版使用。

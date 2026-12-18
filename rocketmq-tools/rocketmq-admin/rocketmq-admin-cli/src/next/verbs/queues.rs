@@ -35,7 +35,9 @@ type Sample = AdminQueryResult<QueryConsumerProgressResult>;
 /// statistics, never a single group's configuration.
 pub(super) async fn progress(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<Sample, Error> {
     scope.charge(scope.masters.len())?;
-    read_progress(reads, &scope.cluster, &scope.masters, group).await
+    let sample = read_progress(reads, &scope.cluster, &scope.masters, group).await?;
+    scope.truncated |= sample.data.truncated;
+    Ok(sample)
 }
 
 async fn read_progress(
@@ -187,6 +189,7 @@ async fn add_growth(
     tokio::time::sleep(Duration::from_secs(1)).await;
     let second = match read_progress(reads, &scope.cluster, &selected, group).await {
         Ok(sample) => {
+            scope.truncated |= sample.data.truncated;
             note_missing(&sample, report);
             sample.data.queues.into_iter().map(|q| (identity(&q), q)).collect()
         }

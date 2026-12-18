@@ -17,10 +17,9 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Write;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, ValueEnum};
+use clap::{Args, Parser};
 use rocketmq_admin_core::core::broker::canonical_remoting_endpoint;
 use rocketmq_admin_core::core::consumer_observation::QueueSampleRequest;
 use rocketmq_admin_core::core::infrastructure_observation::MAX_NAMESERVER_TARGETS;
@@ -31,6 +30,7 @@ use rocketmq_runtime::RuntimeConfig;
 use serde::Serialize;
 
 use super::Address;
+use super::render::{self, Format};
 use crate::commands::load_named_context;
 use crate::rocketmq_cli::{with_preview_client, write_local_output};
 
@@ -194,17 +194,22 @@ impl TargetOptions {
         choose_cluster(names, self.cluster.as_deref())
     }
 
-    pub(super) fn follow_up(&self, target: &Target, cluster: &str) -> Vec<String> {
+    pub(super) fn follow_up(&self, target: &Target, cluster: &str) -> Option<Vec<String>> {
+        let mut args = Vec::new();
         match target {
             Target::Registered(context) => {
-                let mut args = vec!["--context".into(), context.name().into()];
+                hint_option(&mut args, "--context", context.name())?;
                 if let Some(path) = &self.context_file {
-                    args.extend(["--context-file".into(), path.to_string_lossy().into_owned()]);
+                    // A lossy path could select a different file and different credentials.
+                    hint_option(&mut args, "--context-file", path.to_str()?)?;
                 }
-                args
             }
-            Target::AdHoc(address) => vec!["-n".into(), address.clone(), "--cluster".into(), cluster.into()],
+            Target::AdHoc(address) => {
+                hint_option(&mut args, "-n", address)?;
+                hint_option(&mut args, "--cluster", cluster)?;
+            }
         }
+        Some(args)
     }
 
     fn resolve(&self, address: Option<&Address>, runtime: RuntimeConfig) -> Result<Resolved, Failure> {
@@ -215,6 +220,18 @@ impl TargetOptions {
         };
         Ok(Resolved { target, cluster })
     }
+}
+
+fn hint_option(args: &mut Vec<String>, flag: &str, value: &str) -> Option<()> {
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    if value.starts_with('-') {
+        args.push(format!("{flag}={value}"));
+    } else {
+        args.extend([flag.into(), value.into()]);
+    }
+    Some(())
 }
 
 fn validate_endpoints(value: &str) -> Result<String, Failure> {
@@ -286,18 +303,12 @@ impl Resolved {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum Format {
-    Table,
-    Json,
-}
-
 #[derive(Parser)]
 #[command(
     bin_name = "rocketmq-rs --show-target",
     about = "Show the selected environment and cluster without querying an object"
 )]
-struct ShowTarget {
+pub(super) struct ShowTarget {
     /// Optional object address or an environment prefix such as prod:
     address: Option<String>,
     #[command(flatten)]
@@ -314,13 +325,11 @@ pub(crate) fn show_target(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         }
         Err(_) => {
             // Clap diagnostics can interpolate rejected arguments.
-            let json = args.iter().any(|arg| arg == "--output=json")
-                || args.windows(2).any(|pair| pair[0] == "--output" && pair[1] == "json");
             return render(
                 Err(Failure::Invalid(
                     "Invalid target options. Run 'rocketmq-rs --show-target --help'.",
                 )),
-                if json { Format::Json } else { Format::Table },
+                Format::requested(args),
             );
         }
     };
@@ -349,12 +358,8 @@ fn render(result: Result<Resolved, Failure>, format: Format) -> i32 {
                 scope.cluster
             )
         }
-        (Format::Table, Err(error)) => {
-            let _ = writeln!(std::io::stderr().lock(), "ERROR  {error}");
-            return code;
-        }
-        (Format::Json, Ok(resolved)) => format!("{}\n", serde_json::json!({"scope":resolved.scope()})),
-        (Format::Json, Err(error)) => format!("{}\n", serde_json::json!({"error":error.to_string()})),
+        (Format::Json, Ok(resolved)) => return render::target(resolved.scope()),
+        (_, Err(error)) => return render::failure("show-target", format, code, error),
     };
     write_result(&text, code)
 }
@@ -370,6 +375,16 @@ pub(super) fn write_result(text: &str, code: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follow_up_values_cannot_become_flags_or_terminal_controls() {
+        let options = TargetOptions::default();
+        let target = Target::AdHoc("127.0.0.1:9876".into());
+        let args = options.follow_up(&target, "-east").unwrap();
+        let parsed = ShowTarget::try_parse_from(std::iter::once("--show-target".to_owned()).chain(args)).unwrap();
+        assert_eq!(parsed.options.cluster.as_deref(), Some("-east"));
+        assert!(hint_option(&mut Vec::new(), "--context-file", "file\nname").is_none());
+    }
 
     #[cfg(unix)]
     #[test]

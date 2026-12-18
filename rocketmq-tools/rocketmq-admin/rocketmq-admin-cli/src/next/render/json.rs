@@ -1,0 +1,133 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The preview extends the v1 envelope only for its own operations.
+//! Legacy task serializers and their consumers stay independent.
+
+use std::collections::BTreeSet;
+
+use rocketmq_error::CliExitCode;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::{Identity, Record, Report, Unknown, write_result};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Envelope<'a, S, D> {
+    schema: &'static str,
+    operation: &'a str,
+    status: &'static str,
+    exit_code: i32,
+    scope: S,
+    coverage: Value,
+    data: D,
+    failures: Vec<Value>,
+    warnings: Vec<String>,
+    unknown: BTreeSet<Unknown>,
+    next: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+impl<'a, S: Serialize, D: Serialize> Envelope<'a, S, D> {
+    fn new(operation: &'a str, status: &'static str, scope: S, data: D) -> Self {
+        Self {
+            schema: "rocketmq.admin/v1",
+            operation,
+            status,
+            exit_code: 0,
+            scope,
+            // These queries can join multiple inventories and per-object reads.
+            // A count of returned rows would misrepresent source coverage.
+            coverage: json!({"expectedSources":null,"observedSources":null,"truncated":false}),
+            data,
+            failures: Vec::new(),
+            warnings: Vec::new(),
+            unknown: BTreeSet::new(),
+            next: Vec::new(),
+            error: None,
+        }
+    }
+
+    fn write(self) -> i32 {
+        let Ok(mut text) = serde_json::to_string(&self) else {
+            return CliExitCode::SOFTWARE.as_i32();
+        };
+        text.push('\n');
+        write_result(&text, self.exit_code)
+    }
+}
+
+#[derive(Serialize)]
+struct Rows {
+    rows: Vec<Record>,
+    matched: usize,
+    unmatched: usize,
+}
+
+pub(super) fn query(operation: &str, scope: &Identity, report: Report, code: i32) -> i32 {
+    let status = if report.unknown.is_empty() {
+        "complete"
+    } else {
+        "partial"
+    };
+    let data = Rows {
+        matched: report.rows.len() - report.uncertain,
+        unmatched: report.unmatched,
+        rows: report.rows,
+    };
+    let mut response = Envelope::new(operation, status, scope, data);
+    response.exit_code = code;
+    response.coverage["truncated"] = report.truncated.into();
+    response.unknown = report.unknown;
+    if let Some(verb) = report.next.get(1) {
+        let why = match verb.as_str() {
+            "refs" => "Inspect related objects.",
+            "ls" => "List the related objects.",
+            _ => "Inspect the object.",
+        };
+        response
+            .next
+            .push(json!({"argv":report.next,"effect":"read","why":why}));
+    }
+    response.write()
+}
+
+pub(in crate::next) fn local(operation: &str, data: Value) -> i32 {
+    Envelope::new(operation, "local", json!({}), data).write()
+}
+
+pub(in crate::next) fn target(scope: impl Serialize) -> i32 {
+    Envelope::new("show-target", "complete", scope, json!({})).write()
+}
+
+pub(super) fn failure(operation: &str, code: i32, reason: &str) -> i32 {
+    let (status, stage) = if code == CliExitCode::USAGE.as_i32() {
+        ("invalid", "options")
+    } else if code == CliExitCode::NOT_FOUND.as_i32() {
+        ("not_found", "lookup")
+    } else if code == CliExitCode::SOFTWARE.as_i32() {
+        ("failed", "read")
+    } else {
+        ("denied", "ceiling")
+    };
+    let mut response = Envelope::new(operation, status, json!({}), Value::Null);
+    response.exit_code = code;
+    response.error = Some(reason);
+    response
+        .failures
+        .push(json!({"target":"rocketmq-rs","stage":stage,"retryable":false}));
+    response.write()
+}

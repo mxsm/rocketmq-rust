@@ -173,6 +173,7 @@ async fn subscribers(reads: &mut dyn Reads, scope: &mut Scope, topic: &str) -> R
         .query_topic_subscribers_pinned(&request, &scope.masters)
         .await
         .ok()
+        .inspect(|result| scope.truncated |= result.data.truncated)
         .filter(|result| !result.partial && !result.data.truncated)
         .map(|result| result.data.consumer_groups.len() as u64))
 }
@@ -190,6 +191,7 @@ async fn sample(reads: &mut dyn Reads, scope: &mut Scope, topic: &str) -> Result
         .query_topic_stats_pinned(&request, &scope.masters)
         .await
         .ok()
+        .inspect(|result| scope.truncated |= result.data.truncated)
         .filter(|result| !result.partial && !result.data.truncated && !result.data.queues.is_empty())
         .map(|result| Sample {
             at: Instant::now(),

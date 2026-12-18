@@ -35,7 +35,7 @@ pub(super) struct ListPlan {
     pub(super) kind: Kind,
     /// Show column names, types, read methods and costs without sending requests.
     #[arg(long,conflicts_with_all=["explain","condition","max_calls"])]
-    columns: bool,
+    pub(super) columns: bool,
     /// Show the execution order and call budget without sending requests.
     #[arg(long)]
     explain: bool,
