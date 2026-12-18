@@ -29,8 +29,11 @@ const HELP: &str = "\
 RocketMQ administration (preview)
 
 Usage: rocketmq-rs <COMMAND> [OPTIONS]
+       rocketmq-rs ls <KIND> --columns
+       rocketmq-rs ls <KIND> --explain [--where SQL92] [--max-calls N]
        rocketmq-rs --show-target [ADDRESS] [--context NAME | -n ADDR] [--cluster NAME]
 
+  ls                      List columns or explain a query offline
   mqadmin-rs <command>    Run an existing admin command
   diagnose, watch lag     Diagnose or monitor consumer lag
   inspect, plan, snapshot Inspect messages, preview changes or compare evidence
@@ -56,9 +59,12 @@ const ADDRESS_EXAMPLES: &str = "
   lite/Orders/eu                    Lite topic under Orders
 
 Use /facet as in group/order-service/retry or broker/broker-b/replicas.
-Object queries are planned for a later preview.";
+Use 'rocketmq-rs ls --help' for offline plans. Live object queries are planned for a later preview.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
+    if args.first().is_some_and(|arg| arg == "ls") {
+        return crate::next::list_plan(args);
+    }
     if args.first().is_some_and(|arg| arg == "--show-target") {
         return crate::next::show_target(args, super::admin_cli_runtime_config());
     }

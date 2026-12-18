@@ -35,7 +35,7 @@ use crate::commands::load_named_context;
 use crate::rocketmq_cli::{with_preview_client, write_local_output};
 
 #[derive(Args, Default)]
-struct TargetOptions {
+pub(super) struct TargetOptions {
     /// Registered context name. Must agree with an address prefix.
     #[arg(long, value_name = "NAME")]
     context: Option<String>,
@@ -68,7 +68,7 @@ struct Resolved {
     cluster: String,
 }
 
-enum Failure {
+pub(super) enum Failure {
     Invalid(&'static str),
     Address(super::address::AddressError),
     Missing(Vec<String>),
@@ -139,30 +139,57 @@ impl TargetOptions {
         Ok(Source::Missing)
     }
 
-    fn resolve(&self, address: Option<&Address>, runtime: RuntimeConfig) -> Result<Resolved, Failure> {
-        let requested = self.cluster.as_deref();
-        if requested.is_some_and(|s| !QueueSampleRequest::valid_identifier(s)) {
+    fn checked_source(
+        &self,
+        address: Option<&Address>,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Source, Failure> {
+        if self
+            .cluster
+            .as_deref()
+            .is_some_and(|s| !QueueSampleRequest::valid_identifier(s))
+        {
             return Err(Failure::Invalid("Invalid --cluster name."));
         }
-        let target = match self.select(address, |key| std::env::var_os(key))? {
+        match self.select(address, env)? {
+            Source::NameServers(endpoints) => validate_endpoints(&endpoints).map(Source::NameServers),
+            source => Ok(source),
+        }
+    }
+
+    fn registered(&self, name: &str) -> Result<NamedContext, Failure> {
+        let context = load_named_context(name, self.context_file.as_deref()).map_err(Failure::Invalid)?;
+        if self
+            .cluster
+            .as_deref()
+            .is_some_and(|requested| context.request().cluster() != requested)
+        {
+            return Err(Failure::Invalid("--cluster does not match the registered context."));
+        }
+        Ok(context)
+    }
+
+    // Only an explicitly selected context can supply a count without discovery.
+    // Listing the static columns never needs the context file.
+    pub(super) fn offline_brokers(&self, address: Option<&Address>, explain: bool) -> Result<Option<usize>, Failure> {
+        match self.checked_source(address, |_| None)? {
+            Source::Context(name) if explain => Ok(Some(self.registered(&name)?.request().masters().len())),
+            Source::Context(_) | Source::Missing | Source::NameServers(_) => Ok(None),
+        }
+    }
+
+    fn resolve(&self, address: Option<&Address>, runtime: RuntimeConfig) -> Result<Resolved, Failure> {
+        let target = match self.checked_source(address, |key| std::env::var_os(key))? {
             Source::Missing => {
                 let names = NamedContext::names(self.context_file.as_deref()).unwrap_or_default();
                 return Err(Failure::Missing(names));
             }
-            Source::Context(name) => {
-                Target::Registered(load_named_context(&name, self.context_file.as_deref()).map_err(Failure::Invalid)?)
-            }
-            Source::NameServers(endpoints) => Target::AdHoc(validate_endpoints(&endpoints)?),
+            Source::Context(name) => Target::Registered(self.registered(&name)?),
+            Source::NameServers(endpoints) => Target::AdHoc(endpoints),
         };
         let cluster = match &target {
-            Target::Registered(context) => {
-                let name = context.request().cluster();
-                if requested.is_some_and(|requested| name != requested) {
-                    return Err(Failure::Invalid("--cluster does not match the registered context."));
-                }
-                name.to_owned()
-            }
-            Target::AdHoc(endpoints) => choose_cluster(discover(runtime, endpoints)?, requested)?,
+            Target::Registered(context) => context.request().cluster().to_owned(),
+            Target::AdHoc(endpoints) => choose_cluster(discover(runtime, endpoints)?, self.cluster.as_deref())?,
         };
         Ok(Resolved { target, cluster })
     }
@@ -310,7 +337,7 @@ fn render(result: Result<Resolved, Failure>, format: Format) -> i32 {
     write_result(&text, code)
 }
 
-fn write_result(text: &str, code: i32) -> i32 {
+pub(super) fn write_result(text: &str, code: i32) -> i32 {
     if write_local_output(text.as_bytes()).is_err() {
         CliExitCode::SOFTWARE.as_i32()
     } else {

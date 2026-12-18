@@ -68,8 +68,8 @@ and `/trace` to a message. In Bash and PowerShell, quote the entire address
 when a name contains a pipe, as in `'topic/Orders|EU'`. The `lite/` form
 keeps the internal dollar signs out of the shell.
 
-This preview parses addresses locally. Object queries are still planned.
-Continue to use the existing command options for live queries.
+This preview parses addresses and plans queries locally. Continue to use the
+existing admin commands to read live data.
 
 ### Check the target before a query
 
@@ -103,10 +103,59 @@ or `null` for an ad-hoc target. `scope.cluster` names the chosen cluster and
 
 Existing task commands and `mqadmin-rs` keep their own selection rules.
 
+### How many calls would a query make?
+
+Use `--columns` to list column names, types, read methods and costs for
+`groups`, `topics`, `queues` or `brokers`. Use `--explain` to plan a query
+with an optional SQL92 condition. Both work offline. A misspelled column
+produces a local error with a suggested name.
+
+```bash
+rocketmq-rs ls groups --columns
+rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object-count 500
+rocketmq-rs ls queues --on group/orders --explain --where "growth > 0"
+```
+
+The second command plans **11 calls** for 500 groups on 10 Brokers. One call
+lists the groups. Each Broker receives a single request (code 317) for the lag
+of all its groups.
+
+Use these optional counts with `--explain` to calculate an upper bound.
+The plan keeps unknown counts as variables.
+
+- `B` (`--broker-count`) counts the pinned Brokers. An explicit context can
+  supply this count from its local configuration.
+- `O` (`--object-count`) counts candidate objects before filtering.
+- `C` (`--client-count`) counts distinct pairs of consumer group and client ID across those objects.
+
+Add one cluster inventory call to the costs below. Columns that use the
+same read share its cost. A group or Topic can span several Brokers.
+The upper bound reserves one call per object per Broker (`B × O`) for
+each of these reads. A queue plan covers one consumer group.
+
+| Object | Columns | Calls |
+| --- | --- | --- |
+| Group | `lag` | `B` |
+| Group | `topics` (count), `consume_enabled` | `B` for both |
+| Group | `clients`, `owner` | `B × O` for connections, plus `C` for ownership |
+| Topic | `queues`, `perm`, `type` | `B` for all three |
+| Topic | `groups` | `B × O` |
+| Topic | `idle_days`, `rate` | `B × O` for the first sample, `2 × B × O` total for a rate |
+| Queue | `lag`, `offset`, `idle`, `growth` | Every queue plan reads progress in `B` calls. A second sample for growth brings the total to `2B` at most. |
+| Queue | `owner` | `B + C` for the selected group's connections and client reports |
+| Broker | `disk`, `version`, `role` | `B` for all three |
+| Broker | `in_sync` | One per remaining Broker, up to `B` more |
+
+The default budget is **200 calls**. If the upper bound exceeds the budget,
+the planner stops before any reads and reports how many calls are needed.
+Use `--max-calls N` to raise the limit. The plan checks cheaper columns
+first, so actual calls can be lower. For example, with
+`lag > 10000 AND clients = 0`, a group with lag of 5 needs no client lookup.
+
 ### What does an unknown filter result mean?
 
-`rocketmq-filter` provides strict SQL92 evaluation for admin queries. The
-`rocketmq-rs` preview does not yet expose `--where`. Message filtering is unchanged.
+Admin queries use strict SQL92 evaluation from `rocketmq-filter`.
+Message filtering is unchanged.
 
 If a Broker times out, the evaluator keeps the possible outcomes for each
 unread column. A row matches if every outcome is true. It fails to match if
