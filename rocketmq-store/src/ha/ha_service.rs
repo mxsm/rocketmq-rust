@@ -132,16 +132,14 @@ pub trait HAService: Sync {
     /// * `new_addr` - New HA master address
     async fn update_ha_master_address(&self, new_addr: &str);
 
-    /// Get the number of replicas whose commit logs are not far behind the master
+    /// Returns the number of replicas considered in sync.
     ///
-    /// This includes the master itself. Returns syncStateSet size if this service
-    /// is an AutoSwitchService.
+    /// The default service counts the master and each connection in its snapshot
+    /// whose acknowledged offset is at least `master_put_where`.
     ///
-    /// # Parameters
-    /// * `master_put_where` - Current write position of the master
-    ///
-    /// # Returns
-    /// Number of in-sync replicas
+    /// The auto-switch service ignores `master_put_where`. It uses the tracked
+    /// sync state set size, falling back to the number of live replicas in the
+    /// group when that size is unavailable. It returns at least one.
     fn in_sync_replicas_nums(&self, master_put_where: i64) -> i32;
 
     /// Get the connection count
