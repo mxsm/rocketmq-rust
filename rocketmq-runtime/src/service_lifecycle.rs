@@ -659,7 +659,11 @@ impl ServiceLifecycle {
         Duration::from_millis(now.saturating_sub(last))
     }
 
-    /// Marks startup dependencies ready without allowing a drain request to be reversed.
+    /// Moves the service lifecycle from `Starting` to `Ready`.
+    /// Calling this method again in `Ready` succeeds. A drain request cannot be reversed.
+    ///
+    /// Dependency readiness and maintenance suspension still affect [`Self::is_ready`], which
+    /// can return `false` after this method succeeds.
     ///
     /// # Errors
     ///
