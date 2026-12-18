@@ -247,10 +247,8 @@ pub trait Controller: Send + Sync {
 
     // ==================== Broker Management ====================
 
-    /// Register a new broker or update existing broker information
-    ///
-    /// Assigns a unique broker ID and records broker metadata in the cluster.
-    /// This operation is replicated via Raft/DLedger for consistency.
+    /// Registers a broker address using an ID assigned through [`Self::apply_broker_id`].
+    /// An unknown broker set or ID yields `ControllerBrokerNeedToBeRegistered`.
     ///
     /// # Arguments
     ///
@@ -258,10 +256,8 @@ pub trait Controller: Send + Sync {
     ///
     /// # Returns
     ///
-    /// RemotingCommand with:
-    /// - Response code (SUCCESS or error)
-    /// - Assigned broker ID
-    /// - Master broker address (if applicable)
+    /// On success, the header identifies the cluster and broker set. The master
+    /// ID, address and epoch are optional. The body carries the sync state set.
     ///
     /// # Errors
     ///
