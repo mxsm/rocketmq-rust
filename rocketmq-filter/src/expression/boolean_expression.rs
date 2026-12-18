@@ -121,8 +121,8 @@ pub trait BooleanExpression: Send + Sync + Expression {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use rocketmq_filter::expression::{BooleanExpression, AlwaysTrueExpression};
+/// ```rust
+/// use rocketmq_filter::expression::{AlwaysTrueExpression, BooleanExpression, MessageEvaluationContext};
 ///
 /// let expr = AlwaysTrueExpression;
 /// let context = MessageEvaluationContext::new();
