@@ -44,6 +44,13 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
         "[env:]kind/name[/facet]",
         "rocketmq-rs why group/NAME",
         "--fail-on cause",
+        "rocketmq-rs wait <ADDRESS>",
+        "--until",
+        "--hold",
+        "--timeout",
+        "rocketmq-rs watch <ADDRESS>",
+        "watch lag",
+        "NDJSON",
         "prod:group/order-service/config",
         "queue/OrderCreated@broker-b:4",
         "msg/OrderCreated@broker-b:4#3201",
@@ -54,6 +61,18 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
     let admin = invoke(ADMIN, &["--help"]);
     assert!(admin.status.success());
     assert!(!String::from_utf8(admin.stdout).unwrap().contains("[/facet]"));
+}
+
+#[test]
+fn polling_help_distinguishes_a_final_result_from_a_stream() {
+    for (verb, example) in [("wait", "lag < 100"), ("watch", "NDJSON")] {
+        let output = invoke(RS, &[verb, "--help"]);
+        assert!(output.status.success() && output.stderr.is_empty());
+        let help = String::from_utf8(output.stdout).unwrap();
+        for hint in ["group/order-service", "minimum 2s", "default: 10s", example] {
+            assert!(help.contains(hint), "{verb} missing {hint}");
+        }
+    }
 }
 
 #[test]
@@ -156,12 +175,8 @@ fn help_and_legacy_guidance_are_scoped_to_the_requested_entry() {
         assert!(text.contains("Use    rocketmq-rs mqadmin-rs") && !text.contains("New    "));
         assert!(!text.contains("secret-marker"));
     }
-    for args in [
-        &["watch", "group/secret-marker"][..],
-        &["unknown-secret-marker"],
-        &["--bad=secret-marker"],
-    ] {
-        let result = invoke(RS, args);
+    for args in [["unknown-secret-marker"], ["--bad=secret-marker"]] {
+        let result = invoke(RS, &args);
         assert_eq!(result.status.code(), Some(64));
         assert!(result.stdout.is_empty());
         let text = String::from_utf8(result.stderr).unwrap();

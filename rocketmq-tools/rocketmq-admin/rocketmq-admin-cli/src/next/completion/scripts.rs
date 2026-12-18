@@ -35,6 +35,7 @@ const BASH: &str = r#"_rocketmq_rs_online() {
     local verb="${COMP_WORDS[1]}" word="${COMP_WORDS[COMP_CWORD]}" prev=$((COMP_CWORD - 1))
     local i flag value lead= scope= candidate escaped
     local -a target=()
+    if [[ $verb == watch && ${COMP_WORDS[2]-} == lag ]]; then return 1; fi
     # Bash normally splits both prod:group/x and host:port at ':'.
     if [[ ${COMP_WORDS[prev]} == : && $prev -ge 3 ]]; then
         lead="${COMP_WORDS[prev-1]}:"
@@ -47,11 +48,13 @@ const BASH: &str = r#"_rocketmq_rs_online() {
     case "${COMP_WORDS[prev]}" in
         --on) word="${word:-group/}" ;;
         -n|--namesrvAddr|--context|--context-file|--cluster|--where|--output|--max-calls|--topic|--fail-on) return 1 ;;
+        --until|--hold|--timeout|--interval) return 1 ;;
     esac
     case "$verb:${COMP_WORDS[prev]}:${word#*:}" in
         get:--on:group/*|ls:--on:group/*) ;;
         *:--on:*) return 1 ;;
         get:*:topic/*|get:*:group/*|get:*:broker/*|refs:*:topic/*|refs:*:group/*|why:*:group/*) ;;
+        wait:*:topic/*|wait:*:group/*|wait:*:broker/*|watch:*:topic/*|watch:*:group/*|watch:*:broker/*) ;;
         *) return 1 ;;
     esac
     # No filename fallback on a missing target or a timed-out lookup.
@@ -130,8 +133,10 @@ pub(super) fn powershell(script: String, tree: &Command) -> String {
 const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     $commandElements = $tokens
     $verb = if ($tokens.Count -gt 1) { $tokens[1].Extent.Text } else { '' }
+    # Preserve the forwarded lag subcommand. Other watch positionals are addresses.
+    if ($verb -ceq 'watch' -and $tokens.Count -gt 2 -and $tokens[2].Extent.Text -ceq 'lag') { $verb = 'watch lag' }
     # The static generator treats positional values as nested verbs.
-    if ($verb -cin 'ls','get','refs','why','catalog','completion') { $commandElements = $tokens[0,1] }
+    if ($verb -cin 'ls','get','refs','why','wait','watch','catalog','completion') { $commandElements = $tokens[0,1] }
     $previous = ''
     foreach ($token in $tokens) {
         if ($token.Extent.EndOffset -gt ($cursorPosition - $wordToComplete.Length)) { break }
@@ -149,13 +154,14 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     }
     if ($previous -ceq '--on' -and !$wordToComplete) { $wordToComplete = 'group/' }
     if ($wordToComplete -cmatch '^(?:[A-Za-z0-9_.-]+:)?(topic|group|broker)/' -and
-        $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output','--max-calls','--topic','--fail-on') {
+        $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output','--max-calls','--topic','--fail-on' -and
+        $previous -cnotin '--until','--hold','--timeout','--interval') {
         $kind = $Matches[1]
         if ($previous -ceq '--on') {
             if ($verb -cnotin 'ls','get' -or $kind -cne 'group') { return }
         } elseif ($verb -ceq 'why') {
             if ($kind -cne 'group') { return }
-        } elseif ($verb -cne 'get' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
+        } elseif ($verb -cnotin 'get','wait','watch' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
         # PowerShell 7.7+ accepts a single empty string to suppress filename fallback.
         # Older versions throw on both null and empty strings, so emit no objects there.
         $noMatches = @(if ($PSVersionTable.PSVersion -ge [version]'7.7') { '' })

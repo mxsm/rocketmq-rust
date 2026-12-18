@@ -310,6 +310,43 @@ using `next[0].argv`. A complete diagnosis exits 0 even when it finds a cause.
 `--allow-unknown` preserves missing evidence and changes a partial exit to 0.
 With `--fail-on cause`, a cause takes precedence and returns 1 in both cases.
 
+### Wait for recovery or watch a live object
+
+Use `wait` to check that lag stays below a threshold. Use `watch` to see
+the same group's lag on each round.
+
+```bash
+rocketmq-rs wait east-test:group/order-service --until "lag < 100" --hold 2m --timeout 15m
+rocketmq-rs watch east-test:group/order-service --interval 10s
+```
+
+Both commands reuse one read-only session. Each round runs one query with
+its own `--max-calls` budget. Starts are at least 10 seconds apart by default.
+Set `--interval` to 2 seconds or more. Use whole seconds, minutes or hours
+(`2s`, `2m`, `1h`). A lost connection makes the sample unknown and the next
+round retries.
+
+`wait` evaluates a strict SQL92 condition. Use the columns from
+`ls groups --columns` for a group or scalar fields from `get` for other
+addresses, including `group/order-service/config`. All rows for the object
+must match. A false or unknown result resets the timer. Without `--hold`,
+the first match succeeds. Otherwise, matching samples must span the hold
+period before the required `--timeout`.
+
+| Wait result | Exit code |
+| --- | --- |
+| The condition held long enough | 0 |
+| The deadline passed with a false result or a hold still in progress | 75 |
+| The last sample was unknown at the deadline, or none completed | 70 |
+| You pressed Ctrl+C | 130 |
+
+For scripts, `wait --output json` returns one result with `data.condition`
+(`true`, `false` or `unknown` as a string) and `data.heldMs`. A running
+`watch` refreshes the terminal. In a pipe or with `--output json`, it writes
+one `rocketmq.admin/v1` JSON object per line (NDJSON). Check `data.sample`,
+`data.rows` and `unknown` on each line. Ctrl+C stops the stream with 130.
+The separate `watch lag` task still uses a fixed number of rounds.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its
@@ -359,7 +396,8 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
-accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `catalog`,
+accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
+`catalog`,
 `completion`, `--show-target`, help and version information. Writes, older
 tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other

@@ -15,7 +15,7 @@
 //! Resolve Topic and Queue details from the selected masters. A Topic's
 //! hosts are determined by their own complete configuration tables.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rocketmq_admin_core::core::queue::QueueRef;
 use rocketmq_admin_core::core::topic::GetTopicRouteRequest;
@@ -29,7 +29,13 @@ fn stats_request(scope: &Scope, topic: &str) -> Result<QueryTopicStatsRequest, E
         .map_err(|_| Error::Usage("Invalid topic selector."))
 }
 
-pub(super) async fn get(reads: &mut dyn Reads, scope: &mut Scope, topic: &str) -> Result<Report, Error> {
+pub(super) async fn get(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    topic: &str,
+    fields: Option<&BTreeSet<String>>,
+) -> Result<Report, Error> {
+    let with_messages = fields.is_none_or(|fields| fields.contains("messages"));
     let request = stats_request(scope, topic)?;
     scope.charge(scope.masters.len())?;
     let configs = reads
@@ -55,8 +61,12 @@ pub(super) async fn get(reads: &mut dyn Reads, scope: &mut Scope, topic: &str) -
         return Err(Error::Missing("Topic not found."));
     }
     if !targets.is_empty() {
-        scope.charge(targets.len())?;
-        let stats = reads.query_topic_stats_pinned(&request, &targets).await.ok();
+        let stats = if with_messages {
+            scope.charge(targets.len())?;
+            reads.query_topic_stats_pinned(&request, &targets).await.ok()
+        } else {
+            None
+        };
         scope.truncated |= stats.as_ref().is_some_and(|s| s.data.truncated);
         let samples = stats.as_ref().filter(|s| !s.data.truncated && s.data.topic == topic);
         for name in targets.keys() {
@@ -74,8 +84,15 @@ pub(super) async fn get(reads: &mut dyn Reads, scope: &mut Scope, topic: &str) -
                 (!config.message_type.is_empty()).then_some(config.message_type.as_str()),
             );
             row.set("order", config.order);
-            row.set("messages", messages);
+            if with_messages {
+                row.set("messages", messages);
+            }
             rows.push(row);
+        }
+    }
+    if let Some(fields) = fields {
+        for row in &mut rows {
+            row.retain_fields(|field| fields.contains(field));
         }
     }
     report.merge(rows);

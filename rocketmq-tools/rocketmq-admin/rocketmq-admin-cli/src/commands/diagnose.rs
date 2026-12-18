@@ -119,7 +119,7 @@ impl LagTask {
     }
 }
 
-pub(super) async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: Instant) -> Stop {
+pub(crate) async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: Instant) -> Stop {
     diagnostics::wait_for_stop(cancel, deadline, output_closed).await
 }
 

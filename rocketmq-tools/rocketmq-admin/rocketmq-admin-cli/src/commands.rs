@@ -21,6 +21,7 @@ mod consumer;
 mod context;
 mod controller;
 mod diagnose;
+pub(crate) use diagnose::wait_for_stop;
 mod plan;
 pub use plan::{PlanCommands, PlanOffsetArgs};
 mod inspect;

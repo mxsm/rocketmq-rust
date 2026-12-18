@@ -122,6 +122,22 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// A bound group needs no NameServer inventory. A watch (or a predicate
+    /// without columns) still observes the group once, using its current lag.
+    pub(super) fn for_group_observation(condition: Option<&str>, max_calls: usize) -> Result<Self, PlanError> {
+        let mut plan = Self::compile(Kind::Groups, condition, max_calls)?;
+        plan.reads.remove(&Read::GroupInventory);
+        if condition.is_none() || plan.reads.is_empty() {
+            plan.reads = BTreeSet::from([Read::GroupLag]);
+        }
+        // A connection query alone cannot distinguish a missing group from
+        // an idle one. Check membership before interpreting an empty reply.
+        if plan.needs(Read::GroupConnections) {
+            plan.reads.insert(Read::GroupConfig);
+        }
+        Ok(plan)
+    }
+
     pub(super) fn references(&self, name: &str) -> bool {
         self.condition
             .as_ref()

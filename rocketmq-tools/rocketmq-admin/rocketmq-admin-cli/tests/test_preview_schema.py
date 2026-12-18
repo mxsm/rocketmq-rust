@@ -59,6 +59,8 @@ class PreviewSchemaTests(unittest.TestCase):
             (["get", "--allow-unknown"], "get", 64),
             (["refs", "broker/broker-a"], "refs", 64),
             (["why", "group/Orders", "--fail-on", "invalid"], "why", 64),
+            (["wait", "group/Orders", "--timeout", "1m"], "wait", 64),
+            (["watch", "group/Orders", "--interval", "1s"], "watch", 64),
             (["--show-target", "--invalid-option"], "show-target", 64),
             (["find", "lag"], "preview", 77),
         ):
@@ -150,6 +152,56 @@ class PreviewSchemaTests(unittest.TestCase):
                        {"ruledOut": [comparison | {"actual": True}]}, {"ruledOut": [flag | {"threshold": 0}]}):
             with self.subTest(change=change):
                 self.assertFalse(VALIDATOR.is_valid(partial | {"data": data | change}))
+
+    def test_watch_has_independent_observations_without_a_legacy_round_limit(self):
+        data = {"sample": 101, "elapsedMs": 1_000_000, "rows": self.result["data"]["rows"]}
+        partial = self.result | {"operation": "watch", "data": data, "next": []}
+        VALIDATOR.validate(partial)
+        VALIDATOR.validate(partial | {"scope": {}, "data": data | {"rows": []}})
+        row = {"address": "group/Orders", "fields": {"lag": 5}, "different": False}
+        complete = partial | {"status": "complete", "exitCode": 0, "unknown": [], "data": data | {"rows": [row]}}
+        VALIDATOR.validate(complete)
+        for change in ({"unknown": []}, {"exitCode": 0}, {"next": self.result["next"]},
+                       {"event": "summary", "seq": 2, "round": 1}, {"status": "cancelled", "exitCode": 130}):
+            with self.subTest(change=change):
+                self.assertFalse(VALIDATOR.is_valid(partial | change))
+        for change in ({"sample": 0}, {"elapsedMs": -1}, {"condition": "unknown"}, {"heldMs": 0},
+                       {"rows": [{"address": "group/Orders"}]}, {"matched": 0}):
+            with self.subTest(change=change):
+                self.assertFalse(VALIDATOR.is_valid(partial | {"data": data | change}))
+        self.assertFalse(VALIDATOR.is_valid(complete | {"scope": {}}))
+        self.assertFalse(VALIDATOR.is_valid(complete | {"data": data}))
+
+    def test_wait_condition_agrees_with_terminal_status(self):
+        data = {"sample": 3, "elapsedMs": 20_000, "condition": "unknown", "heldMs": 0, "rows": []}
+        unknown = self.result | {"operation": "wait", "next": [], "data": data}
+        VALIDATOR.validate(unknown | {"scope": {}, "data": data | {"sample": 0}})
+        for status, code, allowed in (("complete", 0, ("true",)), ("timeout", 75, ("true", "false")),
+                                      ("partial", 70, ("unknown",)), ("cancelled", 130, ("true", "false", "unknown"))):
+            for condition in ("true", "false", "unknown"):
+                with self.subTest(status=status, condition=condition):
+                    result = unknown | {
+                        "status": status, "exitCode": code,
+                        "unknown": unknown["unknown"] if status in ("partial", "cancelled") else [],
+                        "data": data | {"condition": condition, "heldMs": 10_000 if condition == "true" else 0},
+                    }
+                    self.assertEqual(VALIDATOR.is_valid(result), condition in allowed)
+                    if condition != "unknown":
+                        self.assertFalse(VALIDATOR.is_valid(result | {"data": result["data"] | {"sample": 0}}))
+                    if condition != "true":
+                        self.assertFalse(VALIDATOR.is_valid(result | {"data": result["data"] | {"heldMs": 1}}))
+                    if status in ("complete", "timeout"):
+                        self.assertFalse(VALIDATOR.is_valid(result | {"scope": {}}))
+        VALIDATOR.validate(unknown | {"status": "cancelled", "exitCode": 130, "scope": {}, "unknown": []})
+        for change in ({"exitCode": 0}, {"unknown": []}, {"operation": "ls"}, {"operation": "watch"}):
+            with self.subTest(change=change):
+                self.assertFalse(VALIDATOR.is_valid(unknown | change))
+        for key in data:
+            missing = data.copy()
+            del missing[key]
+            self.assertFalse(VALIDATOR.is_valid(unknown | {"data": missing}))
+        for change in ({"sample": -1}, {"elapsedMs": 1.5}, {"heldMs": -1}, {"condition": False}, {"extra": 1}):
+            self.assertFalse(VALIDATOR.is_valid(unknown | {"data": data | change}))
 
     def test_read_suggestions_must_be_structured(self):
         action = self.result["next"][0]

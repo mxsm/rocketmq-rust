@@ -77,7 +77,8 @@ fn read_command(arguments: &[OsString]) -> bool {
         return true;
     }
     match first.to_str() {
-        Some("ls" | "get" | "refs" | "why" | "--show-target") => true,
+        Some("ls" | "get" | "refs" | "why" | "wait" | "--show-target") => true,
+        Some("watch") => !forwarded_task("watch", arguments.get(1).and_then(|arg| arg.to_str())),
         Some("catalog" | "completion" | "__complete" | "--generate-completion") => true,
         Some("-h" | "--help" | "help") => arguments.len() == 1,
         Some(arg) => arg.starts_with("--generate-completion="),
@@ -348,6 +349,7 @@ mod tests {
             (r"C:\tools\MQADMIN-RS.EXE", "find"),
             ("rocketmq-rs", "mqadmin-rs"),
             ("rocketmq-rs", "diagnose"),
+            ("rocketmq-rs", "watch"),
             ("rocketmq-rs", "future-verb"),
         ] {
             let original = vec![OsString::from(program), command.into(), "lag".into()];
@@ -363,6 +365,8 @@ mod tests {
             "get",
             "refs",
             "why",
+            "wait",
+            "watch",
             "--show-target",
             "catalog",
             "completion",
@@ -376,6 +380,20 @@ mod tests {
                 Ok(Entry::Preview)
             ));
         }
+    }
+
+    #[test]
+    fn only_watch_lag_selects_the_legacy_task() {
+        for address in ["group/lag", "prod:group/lag", "--help", "--context"] {
+            for ceiling in [None, Some(OsStr::new("read"))] {
+                let mut args = vec![OsString::from("rocketmq-rs"), "watch".into(), address.into()];
+                assert!(matches!(Entry::select(&mut args, ceiling), Ok(Entry::Preview)));
+                assert_eq!(args, ["rocketmq-rs", "watch", address]);
+            }
+        }
+        let mut args = vec![OsString::from("rocketmq-rs"), "watch".into(), "lag".into()];
+        assert!(matches!(Entry::select(&mut args, None), Ok(Entry::Admin)));
+        assert_eq!(args, ["rocketmq-admin-cli", "watch", "lag"]);
     }
 
     #[test]

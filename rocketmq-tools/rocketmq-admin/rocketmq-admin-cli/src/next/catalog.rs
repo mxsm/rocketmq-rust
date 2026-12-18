@@ -26,6 +26,7 @@ use super::columns::{Kind, Read, UNITS, calls};
 use super::filter::DEFAULT_MAX_CALLS;
 use super::query::command_tree;
 use crate::commands::task::{Status, StatusExt};
+use crate::entry::forwarded_task;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,11 +84,12 @@ fn verbs(command: &Command, inherited: Option<&'static str>) -> Vec<Verb> {
         .map(|child| {
             // Compatibility commands keep their own dispatch and permission
             // checks. Never advertise a forwarded command as a safe read.
-            let effect = inherited.unwrap_or_else(|| match child.get_name() {
-                "ls" | "get" | "refs" | "why" => "read",
-                "catalog" | "completion" => "local",
+            let effect = match (inherited, child.get_name()) {
+                (None, "ls" | "get" | "refs" | "why" | "wait" | "watch") => "read",
+                (None, "catalog" | "completion") => "local",
+                (Some(effect), name) if !forwarded_task(command.get_name(), Some(name)) => effect,
                 _ => "compatibility",
-            });
+            };
             Verb {
                 name: child.get_name().to_owned(),
                 effect,

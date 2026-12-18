@@ -64,6 +64,9 @@ tabled = { version = "0.22.0", features = ["derive"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["event", "fs", "process"] }
 
