@@ -186,7 +186,9 @@ async fn add_growth(
         return Ok(());
     }
     scope.charge(selected.len())?;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    if scope.source == reads::Source::Live {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     let second = match read_progress(reads, &scope.cluster, &selected, group).await {
         Ok(sample) => {
             scope.truncated |= sample.data.truncated;

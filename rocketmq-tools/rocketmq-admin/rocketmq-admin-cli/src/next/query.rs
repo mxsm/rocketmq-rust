@@ -489,6 +489,7 @@ pub(super) async fn resolve_scope(
         masters,
         remaining: budget - discovery,
         now_millis: chrono::Utc::now().timestamp_millis(),
+        source: crate::next::reads::Source::Live,
         truncated: false,
     };
     let identity = Identity {

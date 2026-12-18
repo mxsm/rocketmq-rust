@@ -66,11 +66,19 @@ read_capabilities!(
     BrokerLagQueryAdmin,
 );
 
+/// Replay already has both progress samples. Only live queries wait for fresh evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Source {
+    Live,
+    Recording,
+}
+
 /// A single invocation owns one budget. Endpoints never enter a report.
 pub(super) struct Scope {
     pub(super) cluster: String,
     pub(super) masters: BTreeMap<String, String>,
     pub(super) remaining: usize,
+    pub(super) source: Source,
     pub(super) now_millis: i64,
     pub(super) truncated: bool,
 }
@@ -95,6 +103,7 @@ pub(super) enum Error {
     Usage(&'static str),
     Unavailable(&'static str),
     Missing(&'static str),
+    NotRecorded(Vec<&'static str>),
     Budget,
     Plan(PlanError),
     Target(super::target::Failure),
@@ -104,7 +113,7 @@ impl Error {
     pub(super) fn code(&self) -> i32 {
         match self {
             Self::Missing(_) => CliExitCode::NOT_FOUND,
-            Self::Unavailable(_) => CliExitCode::SOFTWARE,
+            Self::Unavailable(_) | Self::NotRecorded(_) => CliExitCode::SOFTWARE,
             Self::Usage(_) | Self::Budget | Self::Plan(_) | Self::Target(_) => CliExitCode::USAGE,
         }
         .as_i32()
@@ -121,6 +130,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(reason) | Self::Missing(reason) | Self::Unavailable(reason) => f.write_str(reason),
+            Self::NotRecorded(methods) => write!(f, "not recorded: {}", methods.join(", ")),
             Self::Budget => {
                 f.write_str("The next read would exceed the call budget. Narrow the query or raise --max-calls.")
             }

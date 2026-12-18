@@ -34,7 +34,7 @@ use crate::next::reads::{Error, Reads};
 
 type Masters = BTreeMap<String, String>;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "verb", content = "kind", rename_all = "lowercase")]
 pub(in crate::next) enum Verb {
     Get,
@@ -58,6 +58,9 @@ pub(in crate::next) struct Call {
     req: Value,
     #[serde(flatten)]
     result: Outcome,
+    // A closed admin session and a promoted client error share one code.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    promoted: bool,
     ms: u64,
     #[serde(flatten)]
     verb: Verb,
@@ -120,6 +123,9 @@ impl<'r, R: Reads + ?Sized> Recording<'r, R> {
     ) {
         let ms = u64::try_from(started.at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Ok(calls) = &mut self.calls else { return };
+        let promoted = result.as_ref().is_err_and(|err| {
+            err.code() == rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED.code() && !err.is_session_closed()
+        });
         let response = match result {
             Ok(value) => encode(value).map(Outcome::Ok),
             // Never serialize the error, private detail or upstream message.
@@ -131,6 +137,7 @@ impl<'r, R: Reads + ?Sized> Recording<'r, R> {
                 q: method,
                 req,
                 result,
+                promoted,
                 ms,
                 target: self.target,
                 verb: self.verb,
@@ -141,7 +148,7 @@ impl<'r, R: Reads + ?Sized> Recording<'r, R> {
     }
 }
 
-fn arguments<const N: usize>(fields: [(&str, serde_json::Result<Value>); N]) -> serde_json::Result<Value> {
+pub(super) fn arguments<const N: usize>(fields: [(&str, serde_json::Result<Value>); N]) -> serde_json::Result<Value> {
     fields
         .into_iter()
         .map(|(name, value)| Ok((name.to_owned(), value?)))
@@ -199,7 +206,7 @@ macro_rules! forward {
 
 read_methods!(forward);
 
-fn lag_arguments(request: &broker_lag::QueryBrokerLagRequest) -> serde_json::Result<Value> {
+pub(super) fn lag_arguments(request: &broker_lag::QueryBrokerLagRequest) -> serde_json::Result<Value> {
     arguments([
         ("brokers", to_value(request.brokers())),
         ("groups", to_value(request.groups())),

@@ -27,7 +27,7 @@ use tokio::time::Instant;
 
 use crate::next::columns::Read;
 use crate::next::filter::Plan;
-use crate::next::reads::{Error, Reads, Scope};
+use crate::next::reads::{Error, Reads, Scope, Source};
 use crate::next::render::{Record, Report};
 
 pub(super) async fn inventory(reads: &mut dyn Reads, scope: &mut Scope) -> Result<Vec<String>, Error> {
@@ -106,6 +106,11 @@ pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, plan
 
     // One shared interval. Each Topic's rate uses its own measured duration.
     if !resample.is_empty() {
+        // v1 never captures a timed pair of Topic statistics. A single
+        // get/why result would otherwise be reused as a fabricated zero rate.
+        if scope.source == Source::Recording {
+            return Err(Error::NotRecorded(vec!["query_topic_stats_pinned"]));
+        }
         tokio::time::sleep(Duration::from_secs(1)).await;
         for (topic, mut rows, first) in resample {
             let rate = sample(reads, scope, &topic)

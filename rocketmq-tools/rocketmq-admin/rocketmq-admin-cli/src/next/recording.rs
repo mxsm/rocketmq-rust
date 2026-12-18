@@ -17,6 +17,9 @@
 pub(super) mod file;
 mod methods;
 mod privacy;
+// The offline command selector is wired separately from the read implementation.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) mod replay;
 mod session;
 #[cfg(test)]
 mod tests;
