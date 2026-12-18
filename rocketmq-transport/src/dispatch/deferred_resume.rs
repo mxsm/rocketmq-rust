@@ -175,13 +175,13 @@ where
         let result = converge_resume_result(finish_claimed_stop(claimed, stop, None));
         drop(handler);
         observe_unsubmitted(observer.take(), &result);
-        return submit_outcome(result);
+        return submission_status_from_resume_result(result);
     }
     let Some(context) = claimed.resume_context() else {
         let result = converge_resume_result(finish_claimed_stop(claimed, ResumeStop::ProcessorUnavailable, None));
         drop(handler);
         observe_unsubmitted(observer.take(), &result);
-        return submit_outcome(result);
+        return submission_status_from_resume_result(result);
     };
     let execution_bytes =
         match execution_retained_bytes::<R, F, Fut>(claimed.retained_bytes(), handler_retained.dynamic_bytes()) {
@@ -193,7 +193,7 @@ where
                     TransportContractViolation::DeferredRetainedSizeOverflow.into(),
                 ));
                 observe_unsubmitted(observer.take(), &result);
-                return submit_outcome(result);
+                return submission_status_from_resume_result(result);
             }
         };
     let parts = claimed.into_execution_parts();
@@ -224,19 +224,19 @@ where
             if let Some(job) = cell.take() {
                 job.finish_admission_rejected(error);
             }
-            submit_outcome(completion.take_finished())
+            submission_status_from_resume_result(completion.take_finished())
         }
         DeferredResumeSubmissionResult::ExecutorClosing { cell } => {
             if let Some(job) = cell.take() {
                 job.finish_executor_closed();
             }
-            submit_outcome(completion.take_finished())
+            submission_status_from_resume_result(completion.take_finished())
         }
         DeferredResumeSubmissionResult::OperationalFailure { source, cell } => {
             if let Some(job) = cell.take() {
                 job.finish_executor_failure(source);
             }
-            submit_outcome(completion.take_finished())
+            submission_status_from_resume_result(completion.take_finished())
         }
     }
 }
@@ -258,7 +258,9 @@ fn converge_resume_result(result: ResumeResult) -> PublicResumeResult {
     }
 }
 
-fn submit_outcome(result: PublicResumeResult) -> Result<DeferredResumeSubmissionStatus, crate::error::TransportError> {
+fn submission_status_from_resume_result(
+    result: PublicResumeResult,
+) -> Result<DeferredResumeSubmissionStatus, crate::error::TransportError> {
     match result {
         Ok(DeferredResumeResult::Completed(_)) => Ok(DeferredResumeSubmissionStatus::Submitted),
         Ok(DeferredResumeResult::Cancelled) => Ok(DeferredResumeSubmissionStatus::Cancelled),
