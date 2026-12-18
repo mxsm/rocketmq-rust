@@ -35,6 +35,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs get <ADDRESS> [--on group/NAME] [--output json]
        rocketmq-rs refs <ADDRESS> [--output json]
        rocketmq-rs why group/NAME [--topic TOPIC] [--all] [--fail-on cause] [--output json]
+       rocketmq-rs diff <ADDRESS> --from SOURCE [--to SOURCE | --at RECORDING[@TIME]] [--output json]
        rocketmq-rs wait <ADDRESS> --until SQL92 [--hold DURATION] --timeout DURATION
                         [--interval DURATION] [--output json]
        rocketmq-rs watch <ADDRESS> [--interval DURATION] [--output json]
@@ -46,6 +47,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   get                     Read one object by address
   refs                    Show the clients and topics of a group or the groups using a topic
   why                     Explain consumer lag and suggest one next step
+  diff                    Compare object values across observations or environments
   wait                    Wait for a condition to stay true
   watch                   Refresh an object in a terminal or stream NDJSON to a pipe
   record                  Save read observations in a private, rotating directory
@@ -58,12 +60,15 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   context, doctor         Check a named environment
 
 Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
+For diff, SOURCE can be live, context:NAME, NAME: or RECORDING[@TIME]. The right side
+defaults to live. Use --at to select a recording for the right side.
 Use --show-target to inspect selection without querying the object.
 An address prefix selects a context. Otherwise use --context or -n,
 then ROCKETMQ_ADMIN_CONTEXT, then NAMESRV_ADDR. Ad-hoc targets are read-only.
 
 Partial results exit 70. Use --allow-unknown with ls, get, refs or why to keep the evidence and exit 0.
 With --fail-on cause, why exits 1 on a confirmed cause even if some evidence is missing.
+diff exits 0 for equal values, 1 for differences and 70 when it cannot compare both sides.
 wait and watch poll every 10s by default (minimum 2s). At timeout, wait exits 70 for an
 unknown result or 75 if the condition did not hold long enough. Ctrl+C exits 130.
 ROCKETMQ_ADMIN_CEILING=read blocks compatibility commands and cluster writes before connecting.
@@ -86,7 +91,7 @@ Use 'rocketmq-rs ls --help' for queries and offline plans.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
     match args.first().and_then(|arg| arg.to_str()) {
-        Some("ls" | "get" | "refs" | "why" | "wait" | "watch" | "record" | "catalog" | "completion") => {
+        Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "watch" | "record" | "catalog" | "completion") => {
             return crate::next::query(args, super::admin_cli_runtime_config());
         }
         Some("--show-target") => return crate::next::show_target(args, super::admin_cli_runtime_config()),

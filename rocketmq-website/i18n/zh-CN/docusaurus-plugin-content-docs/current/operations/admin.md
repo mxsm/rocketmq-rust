@@ -384,6 +384,31 @@ rocketmq-rs refs group/order-service --at flight.rmqrec --output json
 `--context-file` 或 `--cluster`。地址中的环境前缀必须与录制环境一致。
 写命令拒绝 `--at`，旧版快照文件仍由 `snapshot` 读取。
 
+### 比较两次观测结果
+
+`diff` 使用与 `get` 相同的对象地址。下面依次比较录制与 `prod` 环境的现状、
+同一录制中的两个时刻，以及两个已登记环境中的消费组配置。
+
+```bash
+rocketmq-rs diff prod:group/order-service --from flight.rmqrec@10:30
+rocketmq-rs diff group/order-service --from flight.rmqrec@10:30 --to flight.rmqrec@10:42
+rocketmq-rs diff group/order-service/config --from context:east-test --to prod: --output json
+```
+
+用必填的 `--from` 指定左侧，用 `--to` 指定右侧。两侧都可使用 `live`、已登记环境
+（`context:NAME` 或 `NAME:`）或录制路径。录制路径后可加 `@TIME` 指定时刻。
+右侧默认使用地址前缀或目标选项选中的线上环境。右侧使用录制时，
+`--to` 和 `--at` 二选一。两侧都使用录制时无需联网。可用 `--max-calls` 限制调用预算。
+
+配置按 Broker 逐字段比较，积压量等数值显示变化前后的值，客户端和订阅按集合列出新增和移除项。
+只需对比消费组配置时，在组地址后加上 `/config`。
+
+比较同一份录制中的两个时刻，或将录制与同一集群的现状比较时，`diff` 可以把变化时间
+缩小到相邻两次观测之间。缺少中间证据时，变化时间保持未知。
+
+相同退出 0，有差异退出 1。任一侧存在未知值时，`diff` 会提示 `cannot compare`
+并退出 70，即使其他字段已有明确差异。该命令不接受 `--allow-unknown`。
+
 ### 在脚本中读取 JSON 结果
 
 使用 `catalog` 可离线查看当前版本支持的命令。结果的 `data` 对象列出动词及其操作类型、
@@ -430,7 +455,7 @@ rocketmq-rs --show-target --context east-test --output json
 
 在 PowerShell 中使用 `$env:ROCKETMQ_ADMIN_CEILING = 'read'`。此时只允许通过
 `rocketmq-rs` 运行 `ls`、`get`、`refs`、`why`、`wait`、`watch <地址>`、
-`record`、`catalog`、`completion`、`--show-target`
+`record`、`diff`、`catalog`、`completion`、`--show-target`
 及查看帮助和版本。写操作、原有任务以及 `mqadmin-rs`、`rocketmq-admin-cli` 等兼容入口
 都会在建立会话前以 77 退出。变量值只能为 `read`，其他值（包括空字符串）都会返回 64。
 未设置该变量时，已有命令保留原有输出和退出码。

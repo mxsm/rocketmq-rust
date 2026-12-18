@@ -111,6 +111,46 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
 }
 
 #[test]
+fn diff_is_a_read_with_a_required_left_source_and_distinct_exit_codes() {
+    let data = catalog();
+    let diff = named(&data["verbs"], "diff");
+    assert_eq!(diff["effect"], "read");
+    assert_eq!(named(&diff["arguments"], "address")["required"], true);
+    let help = offline(&["diff", "--help"]);
+    for flag in [
+        "--from",
+        "--to",
+        "--at",
+        "--output",
+        "--max-calls",
+        "--context",
+        "-n",
+        "--cluster",
+    ] {
+        assert!(has_flag(diff, flag), "{flag}");
+        assert!(help.contains(flag), "{flag}");
+    }
+    for flag in ["--allow-unknown", "--apply"] {
+        assert!(!has_flag(diff, flag), "{flag}");
+    }
+    for flag in ["--from", "--to", "--at"] {
+        let argument = diff["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|arg| arg["flags"].as_array().unwrap().iter().any(|value| value == flag))
+            .unwrap();
+        assert_eq!(argument["required"], flag == "--from", "{flag}");
+        assert_eq!(argument["takesValue"], true, "{flag}");
+    }
+    assert!(data["exitCodes"]["1"].as_str().unwrap().contains("differences"));
+    assert!(data["exitCodes"]["70"].as_str().unwrap().contains("cannot compare"));
+    let overview = offline(&["--help"]);
+    assert!(overview.contains("rocketmq-rs diff <ADDRESS> --from SOURCE"));
+    assert!(overview.contains("context:NAME"));
+}
+
+#[test]
 fn recording_is_a_read_with_a_required_private_destination() {
     let data = catalog();
     let record = named(&data["verbs"], "record");

@@ -427,6 +427,38 @@ It rejects `-n`, `--context`, `--context-file` and `--cluster`. An address prefi
 must match the recorded context. Write commands reject `--at`. Use
 `snapshot` for legacy snapshot files.
 
+### Compare two observations
+
+Use the same object address as for `get`. The examples compare a recording
+with the live `prod` context, two points in one recording, and group
+configuration across two registered contexts.
+
+```bash
+rocketmq-rs diff prod:group/order-service --from flight.rmqrec@10:30
+rocketmq-rs diff group/order-service --from flight.rmqrec@10:30 --to flight.rmqrec@10:42
+rocketmq-rs diff group/order-service/config --from context:east-test --to prod: --output json
+```
+
+Specify the left side with `--from` (required) and the right with `--to`.
+Each accepts `live`, a named context (`context:NAME` or `NAME:`) or a recording
+path with an optional `@TIME`.
+The right side defaults to the live target selected by the address prefix
+or target options. For a recorded right side, use either `--to` or `--at`.
+Two recorded sides need no network. Use `--max-calls` to limit the read budget.
+
+The comparison shows configuration changes field by field on each Broker,
+before and after values for numbers such as lag, and additions or removals
+for clients and subscriptions. Use the `/config` facet on a group to focus
+on configuration alone.
+
+When comparing two points in one recording or a recording with the same
+live cluster, `diff` can narrow a change to the interval between adjacent
+observations. A gap in the evidence leaves the timing unknown.
+
+Exit 0 means the observations match. Exit 1 means they differ. If either
+side has an unknown value, `diff` reports `cannot compare` and exits 70 even
+when other fields differ. It does not accept `--allow-unknown`.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its
@@ -477,9 +509,8 @@ rocketmq-rs --show-target --context east-test --output json
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
 accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
-`record`, `catalog`,
-`completion`, `--show-target`, help and version information. Writes, older
-tasks and compatibility entry points such as `mqadmin-rs` and
+`record`, `diff`, `catalog`, `completion`, `--show-target`, help and version information.
+Writes, older tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other
 than `read`, including an empty string, returns 64. With the variable unset,
 existing commands keep their output and exit codes.

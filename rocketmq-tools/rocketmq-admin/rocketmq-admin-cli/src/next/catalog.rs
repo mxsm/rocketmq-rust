@@ -85,7 +85,7 @@ fn verbs(command: &Command, inherited: Option<&'static str>) -> Vec<Verb> {
             // Compatibility commands keep their own dispatch and permission
             // checks. Never advertise a forwarded command as a safe read.
             let effect = match (inherited, child.get_name()) {
-                (None, "ls" | "get" | "refs" | "why" | "wait" | "watch" | "record") => "read",
+                (None, "ls" | "get" | "refs" | "why" | "diff" | "wait" | "watch" | "record") => "read",
                 (None, "catalog" | "completion") => "local",
                 (Some(effect), name) if !forwarded_task(command.get_name(), Some(name)) => effect,
                 _ => "compatibility",
@@ -139,10 +139,16 @@ pub(super) fn columns(kind: Kind) -> Value {
 fn exit_codes() -> BTreeMap<i32, &'static str> {
     BTreeMap::from([
         (Status::Complete.exit(), "success"),
-        (1, "confirmed cause with why --fail-on cause"),
+        (
+            1,
+            "differences found by diff or confirmed cause with why --fail-on cause",
+        ),
         (Status::Invalid.exit(), "invalid arguments or budget"),
         (Status::NotFound.exit(), "not found"),
-        (Status::Failed.exit(), "software failure or unknown result"),
+        (
+            Status::Failed.exit(),
+            "software failure or unknown result, including when diff cannot compare",
+        ),
         (Status::Timeout.exit(), "timeout"),
         (Status::Denied.exit(), "denied"),
         (Status::Cancelled.exit(), "cancelled"),

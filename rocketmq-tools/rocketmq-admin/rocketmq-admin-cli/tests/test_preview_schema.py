@@ -62,6 +62,7 @@ class PreviewSchemaTests(unittest.TestCase):
             (["ls", "groups", "--at", "sample.rmqrec", "--columns"], "ls", 64),
             (["why", "group/Orders", "--at", "absent.rmqrec"], "why", 70),
             (["why", "group/Orders", "--fail-on", "invalid"], "why", 64),
+            (["diff", "group/Orders"], "diff", 64),
             (["wait", "group/Orders", "--timeout", "1m"], "wait", 64),
             (["watch", "group/Orders", "--interval", "1s"], "watch", 64),
             (["--show-target", "--invalid-option"], "show-target", 64),
@@ -116,6 +117,71 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(result | {"unknown": self.result["unknown"]}))
         row["fields"]["topics"] = [1]
         self.assertFalse(VALIDATOR.is_valid(result))
+
+    def diff(self, *rows):
+        source = self.result["scope"] | {"recordedAt": "2026-12-14T02:42:00.123Z"}
+        target = {"context": None, "cluster": "Main", "registered": False}
+        return self.result | {
+            "operation": "diff", "scope": {"from": source, "to": target}, "next": [],
+            "data": {"address": "group/Orders", "rows": list(rows)},
+        }
+
+    def test_diff_exit_status_follows_rows_even_with_confirmed_nulls(self):
+        same = {"field": "owner", "before": None, "after": None, "status": "same"}
+        changed = {"field": "lag", "broker": "broker-a", "before": 3, "after": 5, "status": "changed"}
+        unknown = {"field": "online", "before": True, "after": None, "status": "unknown"}
+        for rows, expected in (
+            ([same], ("complete", 0)),
+            ([changed], ("complete", 1)),
+            ([same, changed], ("complete", 1)),
+            ([unknown], ("partial", 70)),
+            ([changed, unknown, same], ("partial", 70)),
+        ):
+            for status in ("complete", "partial"):
+                for code in (0, 1, 70):
+                    with self.subTest(rows=rows, status=status, code=code):
+                        result = self.diff(*rows) | {
+                            "status": status, "exitCode": code,
+                            "unknown": self.result["unknown"] if status == "partial" else [],
+                        }
+                        self.assertEqual(VALIDATOR.is_valid(result), (status, code) == expected)
+
+    def test_diff_requires_two_scopes_and_typed_changes(self):
+        interval = {"from": "2026-12-14T10:42:00+08:00", "to": "2026-12-14T02:42:10.123Z"}
+        row = {
+            "field": "subscriptions", "before": ["Old"], "after": ["New"], "status": "changed",
+            "added": ["New"], "removed": ["Old"], "between": interval,
+        }
+        result = self.diff(row) | {"status": "complete", "exitCode": 1, "unknown": []}
+        VALIDATOR.validate(result)
+        scope = result["scope"]
+        data = result["data"]
+        for change in (
+            {"operation": "get"}, {"next": self.result["next"]}, {"unknown": self.result["unknown"]},
+            {"scope": {"from": scope["from"]}}, {"scope": scope | {"from": {}}},
+            {"scope": scope | {"to": scope["to"] | {"registered": True}}}, {"scope": scope | {"other": {}}},
+            {"data": data | {"address": ""}}, {"data": data | {"rows": []}}, {"data": data | {"matched": 1}},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(VALIDATOR.is_valid(result | change))
+        for change in (
+            {"field": ""}, {"broker": ""}, {"before": {}}, {"after": [1]}, {"extra": True}, {"status": "drift"},
+            {"added": [None]}, {"removed": "Old"}, {"between": {"from": interval["from"]}},
+            {"between": interval | {"to": "10:42"}}, {"between": interval | {"extra": None}},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(VALIDATOR.is_valid(result | {"data": data | {"rows": [row | change]}}))
+        for key in ("field", "before", "after", "status"):
+            missing = row.copy()
+            del missing[key]
+            self.assertFalse(VALIDATOR.is_valid(result | {"data": data | {"rows": [missing]}}))
+        for status in ("same", "unknown"):
+            other = {"field": "owner", "before": None, "after": None, "status": status}
+            for key in ("added", "removed", "between"):
+                invalid = self.diff(row, other | {key: row[key]})
+                if status == "same":
+                    invalid.update(status="complete", exitCode=1, unknown=[])
+                self.assertFalse(VALIDATOR.is_valid(invalid))
 
     def test_why_separates_causes_from_partial_evidence(self):
         symptom = {"rule": "consume_delay", "reason": "Queues are idle.", "evidence": ["consumer_lag"]}
@@ -258,6 +324,8 @@ class PreviewSchemaTests(unittest.TestCase):
                 "scope": {}, "data": None, "unknown": [], "next": [], "failures": [failure],
             }
             VALIDATOR.validate(result)
+            if status in ("invalid", "failed"):
+                VALIDATOR.validate(result | {"operation": "diff"})
             for change in ({"exitCode": 0}, {"failures": []}, {"error": ""}, {"data": {}}):
                 self.assertFalse(VALIDATOR.is_valid(result | change))
 

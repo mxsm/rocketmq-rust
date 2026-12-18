@@ -145,6 +145,43 @@ impl Archive {
         })
     }
 
+    pub(in crate::next) fn target(&self, address: &Address) -> Result<Option<usize>, Error> {
+        // A second view of a recorded object can reuse a captured method. Never
+        // infer missing reads from the target name alone.
+        let mut fallback = None;
+        for (index, text) in self.header.targets.iter().enumerate() {
+            let recorded = text
+                .parse::<Address>()
+                .map_err(|_| Error::Unavailable("Invalid recording target."))?;
+            if recorded.object() == address.object() {
+                if recorded.facet() == address.facet() {
+                    return Ok(Some(index));
+                }
+                fallback.get_or_insert(index);
+            }
+        }
+        Ok(fallback)
+    }
+
+    /// Indices of whole rounds strictly between the selected observations.
+    /// The endpoints may have been cut off partway through a round.
+    pub(in crate::next) fn between(&self, start: i64, end: i64) -> std::ops::Range<usize> {
+        let first = self.frames.partition_point(|f| f.start <= start);
+        let last = self.frames.partition_point(|f| f.start < end);
+        first..last
+    }
+
+    pub(in crate::next) fn round_start(&self, index: usize) -> Result<i64, Error> {
+        self.frames.get(index).map(|frame| frame.start).ok_or(INVALID)
+    }
+
+    pub(in crate::next) fn round(&mut self, index: usize) -> Result<RecordedReads, Error> {
+        let last = self.frames.get(index).ok_or(INVALID)?.last;
+        let mut reads = RecordedReads::new(self.header.clone(), last);
+        reads.include(self.sample(index)?)?;
+        Ok(reads)
+    }
+
     fn sample(&mut self, index: usize) -> Result<Sample, Error> {
         let frame = self.frames.get(index).ok_or(INVALID)?;
         let file = self.files.get_mut(frame.file).ok_or(INVALID)?;

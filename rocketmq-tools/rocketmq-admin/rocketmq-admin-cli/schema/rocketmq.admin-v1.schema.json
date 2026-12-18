@@ -57,6 +57,7 @@
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
     { "properties": { "operation": { "$ref": "#/$defs/previewOperation" }, "status": { "const": "partial" }, "exitCode": { "const": 0 } } },
+    { "properties": { "operation": { "const": "diff" }, "status": { "const": "complete" }, "exitCode": { "const": 1 } } },
     {
       "properties": {
         "operation": { "const": "why" }, "status": { "enum": ["complete", "partial"] }, "exitCode": { "const": 1 },
@@ -189,8 +190,12 @@
         "topic": { "$ref": "#/$defs/name" }
       }
     },
-    "previewOperation": { "enum": ["ls", "get", "refs", "why", "wait", "watch", "catalog", "show-target", "preview"] },
+    "previewOperation": { "enum": ["ls", "get", "refs", "why", "diff", "wait", "watch", "catalog", "show-target", "preview"] },
     "previewText": { "type": "string", "minLength": 1 },
+    "previewTimestamp": {
+      "type": "string", "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
     "previewScope": {
       "$ref": "#/$defs/previewQueryScope",
       "properties": { "recordedAt": false }
@@ -202,10 +207,7 @@
       "properties": {
         "context": { "type": ["string", "null"], "minLength": 1 },
         "cluster": { "$ref": "#/$defs/previewText" },
-        "recordedAt": {
-          "type": "string", "format": "date-time",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
-        },
+        "recordedAt": { "$ref": "#/$defs/previewTimestamp" },
         "registered": { "type": "boolean" }
       },
       "if": { "properties": { "registered": { "const": true } } },
@@ -235,6 +237,7 @@
         "why": { "$ref": "#/$defs/previewText" }
       }
     },
+    "previewCell": { "type": ["string", "number", "boolean", "null", "array"], "items": { "type": "string" } },
     "previewRowList": {
       "type": "array",
       "items": {
@@ -248,7 +251,7 @@
           "unknown": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
           "fields": {
             "type": "object",
-            "additionalProperties": { "type": ["string", "number", "boolean", "null", "array"], "items": { "type": "string" } }
+            "additionalProperties": { "$ref": "#/$defs/previewCell" }
           }
         }
       }
@@ -261,6 +264,67 @@
         "matched": { "type": "integer", "minimum": 0 },
         "unmatched": { "type": "integer", "minimum": 0 },
         "rows": { "$ref": "#/$defs/previewRowList" }
+      }
+    },
+    "previewDiffRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "before", "after", "status"],
+      "properties": {
+        "field": { "$ref": "#/$defs/previewText" },
+        "broker": { "$ref": "#/$defs/previewText" },
+        "before": { "$ref": "#/$defs/previewCell" },
+        "after": { "$ref": "#/$defs/previewCell" },
+        "status": { "enum": ["same", "changed", "unknown"] },
+        "added": { "type": "array", "items": { "type": "string" } },
+        "removed": { "type": "array", "items": { "type": "string" } },
+        "between": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "to"],
+          "properties": {
+            "from": { "$ref": "#/$defs/previewTimestamp" },
+            "to": { "$ref": "#/$defs/previewTimestamp" }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "enum": ["same", "unknown"] } } },
+      "then": { "properties": { "added": false, "removed": false, "between": false } }
+    },
+    "previewDiff": {
+      "properties": {
+        "operation": { "const": "diff" },
+        "next": { "maxItems": 0 },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "to"],
+          "properties": {
+            "from": { "$ref": "#/$defs/previewQueryScope" },
+            "to": { "$ref": "#/$defs/previewQueryScope" }
+          }
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["address", "rows"],
+          "properties": {
+            "address": { "$ref": "#/$defs/previewText" },
+            "rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/previewDiffRow" } }
+          }
+        }
+      },
+      "if": { "properties": { "data": { "properties": {
+        "rows": { "contains": { "properties": { "status": { "const": "unknown" } } } }
+      } } } },
+      "then": { "properties": { "status": { "const": "partial" }, "exitCode": { "const": 70 } } },
+      "else": {
+        "properties": { "status": { "const": "complete" } },
+        "if": { "properties": { "data": { "properties": {
+          "rows": { "contains": { "properties": { "status": { "const": "changed" } } } }
+        } } } },
+        "then": { "properties": { "exitCode": { "const": 1 } } },
+        "else": { "properties": { "exitCode": { "const": 0 } } }
       }
     },
     "previewPoll": {
@@ -478,6 +542,7 @@
         },
         "oneOf": [
           { "$ref": "#/$defs/previewPoll" },
+          { "$ref": "#/$defs/previewDiff" },
           {
             "properties": {
               "operation": { "enum": ["ls", "get", "refs"] },

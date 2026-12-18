@@ -83,6 +83,23 @@ pub(super) async fn select(
     }
 }
 
+// Diff needs each broker's typed values before equal rows are collapsed for display.
+pub(super) async fn topic_rows(reads: &mut dyn Reads, scope: &mut Scope, name: &str) -> Result<Vec<Record>, Error> {
+    let (_, mut rows) = topic::observe(reads, scope, name, None).await?;
+    let mut missing: BTreeSet<_> = scope.masters.keys().map(String::as_str).collect();
+    for row in &rows {
+        if let Some(broker) = row.broker_name() {
+            missing.remove(broker);
+        }
+    }
+    for broker in missing {
+        let mut absent = Record::new(format!("topic/{name}")).broker(broker);
+        absent.set("configured", false);
+        rows.push(absent);
+    }
+    Ok(rows)
+}
+
 async fn group(
     reads: &mut dyn Reads,
     scope: &mut Scope,
@@ -141,7 +158,7 @@ async fn group(
     Ok(report)
 }
 
-fn group_config(row: &mut Record, state: &GroupConfigSummary) {
+pub(super) fn group_config(row: &mut Record, state: &GroupConfigSummary) {
     row.set("consume_enabled", state.consume_enabled);
     row.set("consume_from_min", state.consume_from_min_enable);
     row.set("broadcast", state.consume_broadcast_enable);

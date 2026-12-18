@@ -45,7 +45,7 @@ enum Refusal {
 impl Refusal {
     fn render(self, args: &[OsString]) -> i32 {
         let (code, reason) = match self {
-            Self::InvalidReplay => (CliExitCode::USAGE, "Use --at only with get, ls, refs or why."),
+            Self::InvalidReplay => (CliExitCode::USAGE, "Use --at only with get, ls, refs, why or diff."),
             Self::InvalidCeiling => (CliExitCode::USAGE, "ROCKETMQ_ADMIN_CEILING must be read when set."),
             Self::Denied => (
                 CliExitCode::PERMISSION,
@@ -79,7 +79,7 @@ fn read_command(arguments: &[OsString]) -> bool {
         return true;
     }
     match first.to_str() {
-        Some("ls" | "get" | "refs" | "why" | "wait" | "record" | "--show-target") => true,
+        Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "record" | "--show-target") => true,
         Some("watch") => !forwarded_task("watch", arguments.get(1).and_then(|arg| arg.to_str())),
         Some("catalog" | "completion" | "__complete" | "--generate-completion") => true,
         Some("-h" | "--help" | "help") => arguments.len() == 1,
@@ -105,7 +105,7 @@ impl Entry {
             if is_preview(args)
                 && !matches!(
                     args.get(1).and_then(|v| v.to_str()),
-                    Some("get" | "ls" | "refs" | "why")
+                    Some("get" | "ls" | "refs" | "why" | "diff")
                 )
                 && args
                     .iter()
@@ -381,6 +381,7 @@ mod tests {
             "get",
             "refs",
             "why",
+            "diff",
             "wait",
             "watch",
             "record",
@@ -396,6 +397,23 @@ mod tests {
                 Entry::select(&mut args, Some(OsStr::new("read"))),
                 Ok(Entry::Preview)
             ));
+        }
+    }
+
+    #[test]
+    fn diff_accepts_a_right_recording_without_admin_rewriting() {
+        for ceiling in [None, Some(OsStr::new("read"))] {
+            let original = [
+                "rocketmq-rs",
+                "diff",
+                "group/orders",
+                "--from",
+                "flight.rmqrec@-10m",
+                "--at=flight.rmqrec",
+            ];
+            let mut args = original.into_iter().map(OsString::from).collect();
+            assert!(matches!(Entry::select(&mut args, ceiling), Ok(Entry::Preview)));
+            assert_eq!(args, original);
         }
     }
 

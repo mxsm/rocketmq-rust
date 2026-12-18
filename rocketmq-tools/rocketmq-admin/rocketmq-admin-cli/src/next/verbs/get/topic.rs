@@ -35,6 +35,18 @@ pub(super) async fn get(
     topic: &str,
     fields: Option<&BTreeSet<String>>,
 ) -> Result<Report, Error> {
+    let (mut report, rows) = observe(reads, scope, topic, fields).await?;
+    report.merge(rows);
+    report.next(vec!["refs".into(), format!("topic/{topic}")]);
+    Ok(report)
+}
+
+pub(super) async fn observe(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    topic: &str,
+    fields: Option<&BTreeSet<String>>,
+) -> Result<(Report, Vec<Record>), Error> {
     let with_messages = fields.is_none_or(|fields| fields.contains("messages"));
     let request = stats_request(scope, topic)?;
     scope.charge(scope.masters.len())?;
@@ -95,9 +107,7 @@ pub(super) async fn get(
             row.retain_fields(|field| fields.contains(field));
         }
     }
-    report.merge(rows);
-    report.next(vec!["refs".into(), format!("topic/{topic}")]);
-    Ok(report)
+    Ok((report, rows))
 }
 
 // Distinguish an empty or missing sample from an observed zero-length queue.

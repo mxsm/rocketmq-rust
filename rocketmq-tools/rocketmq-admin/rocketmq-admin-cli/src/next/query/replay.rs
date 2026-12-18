@@ -21,7 +21,6 @@ use rocketmq_runtime::RuntimeConfig;
 use super::{Address, Error, Identity, Options, Verb, observe, render};
 use crate::next::columns::{Kind, Read};
 use crate::next::recording::Verb as RecordedVerb;
-use crate::next::recording::file::Header;
 use crate::next::recording::file::archive::Archive;
 use crate::next::recording::replay::RecordedReads;
 use crate::next::recording::time::At;
@@ -30,33 +29,6 @@ use crate::rocketmq_cli::with_local_runtime;
 
 const RUNTIME: Error = Error::Unavailable("The offline recording runtime is unavailable.");
 const CLOCK: Error = Error::Unavailable("Invalid recording time.");
-
-fn target(header: &Header, selector: Option<&Address>) -> Result<Option<usize>, Error> {
-    let Some(address) = selector else { return Ok(None) };
-    if address
-        .environment()
-        .is_some_and(|name| Some(name) != header.environment.as_deref())
-    {
-        return Err(Error::Usage(
-            "The address prefix does not match the recorded environment.",
-        ));
-    }
-    // A second view of a recorded object can reuse a captured method. Never
-    // infer missing reads from the target name alone.
-    let mut fallback = None;
-    for (index, text) in header.targets.iter().enumerate() {
-        let recorded = text
-            .parse::<Address>()
-            .map_err(|_| Error::Unavailable("Invalid recording target."))?;
-        if recorded.object() == address.object() {
-            if recorded.facet() == address.facet() {
-                return Ok(Some(index));
-            }
-            fallback.get_or_insert(index);
-        }
-    }
-    Ok(fallback)
-}
 
 fn select(
     verb: &mut Verb<'_>,
@@ -92,16 +64,29 @@ pub(super) fn run(
     let At { path, time } = At::parse(input)?;
     let file = path.clone();
     let (identity, mut report, observed, cutoff) = with_local_runtime(runtime, |service| async move {
-        let (header, cutoff, mut reads) = service
+        let selected = selector.cloned();
+        let (header, index, cutoff, mut reads) = service
             .storage_io()
             .spawn_io("admin-record-replay", move || {
                 let mut archive = Archive::open(&file)?;
                 let (cutoff, reads) = archive.at(&time)?;
-                Ok::<_, Error>((archive.header, cutoff, reads))
+                let index = selected
+                    .as_ref()
+                    .map(|address| archive.target(address))
+                    .transpose()?
+                    .flatten();
+                Ok::<_, Error>((archive.header, index, cutoff, reads))
             })
             .await
             .map_err(|_| RUNTIME)??;
-        let index = target(&header, selector)?;
+        if selector
+            .and_then(Address::environment)
+            .is_some_and(|name| Some(name) != header.environment.as_deref())
+        {
+            return Err(Error::Usage(
+                "The address prefix does not match the recorded environment.",
+            ));
+        }
         select(&mut verb, &mut reads, index, header.masters.len(), options.max_calls)?;
         let mut scope = reads.scope(options.max_calls)?;
         let result = observe(&verb, &mut reads, &mut scope).await;
