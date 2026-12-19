@@ -112,10 +112,10 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// The minimum offset (index) in the queue
     fn get_min_offset_in_queue(&self) -> i64;
 
-    /// Get the maximum offset (index) in the queue
+    /// Returns the exclusive upper bound of the queue's logical offsets.
     ///
-    /// # Returns
-    /// The maximum offset (index) in the queue
+    /// For a nonempty queue, the last logical message offset is one less
+    /// than this value.
     fn get_max_offset_in_queue(&self) -> i64;
 
     /// Get the total message count in the queue
