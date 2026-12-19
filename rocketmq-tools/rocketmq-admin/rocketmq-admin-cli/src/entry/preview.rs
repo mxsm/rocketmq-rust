@@ -37,12 +37,14 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs why group/NAME [--topic TOPIC] [--all] [--fail-on cause] [--output json]
        rocketmq-rs why broker/NAME [--all] [--fail-on cause] [--at RECORDING[@TIME]] [--output json]
        rocketmq-rs why cluster/NAME [--all] [--fail-on cause] [--at RECORDING[@TIME]] [--output json]
+       rocketmq-rs why msg/ID --group NAME [--all] [--fail-on cause] [--at RECORDING[@TIME]] [--output json]
+       rocketmq-rs why msg/TOPIC@BROKER:QUEUE#OFFSET --group NAME [OPTIONS]
        rocketmq-rs diff <ADDRESS> --from SOURCE [--to SOURCE | --at RECORDING[@TIME]] [--output json]
        rocketmq-rs wait <ADDRESS> --until SQL92 [--hold DURATION] --timeout DURATION
                         [--interval DURATION] [--output json]
        rocketmq-rs watch <ADDRESS> [--interval DURATION] [--output json]
        rocketmq-rs record <ADDRESS>... -o DIR [--every DURATION] [--keep DURATION]
-                          [--max-size SIZE] [--once]
+                          [--max-size SIZE] [--once] [--group NAME]
        rocketmq-rs record pack <DIR> -o <FILE> [--from TIME] [--to TIME] [--redact]
        rocketmq-rs tail topic/NAME [--broker NAME] [--queue ID] [--limit 1..32]
                         [--offset OFFSET] [--from TIME] [--to TIME]
@@ -53,7 +55,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   refs                    Show the clients and topics of a group or the groups using a topic
-  why                     Explain consumer lag, broker health or cluster health
+  why                     Explain consumer lag, broker or cluster health, or message delivery
   diff                    Compare object values across observations or environments
   wait                    Wait for a condition to stay true
   watch                   Refresh an object in a terminal or stream NDJSON to a pipe
@@ -73,6 +75,10 @@ For why broker/NAME, use a logical name without an ID or facet to check all brok
 For why cluster/NAME, use the exact cluster name without a facet. If supplied,
 --cluster must match that name. Capture a sample with 'rocketmq-rs record cluster/prod-a -o flight.rmqrec --once'.
 The --topic filter applies only to why group/NAME.
+For why msg/ID, use a physical message ID or a queue position without a facet.
+Pass the consumer group name directly, as in --group orders. To capture delivery
+evidence, use 'rocketmq-rs record msg/ID --group NAME -o DIR'. The group applies
+to all message targets, even when recording other groups alongside them.
 For diff, SOURCE can be live, context:NAME, NAME: or RECORDING[@TIME]. The right side
 defaults to live. Use --at to select a recording for the right side.
 For tail, use either --offset or a time range with --from, --to or both.
@@ -96,6 +102,7 @@ const ADDRESS_EXAMPLES: &str = "
   topic/OrderCreated                Topic (quote names containing '|')
   queue/OrderCreated@broker-b:4     Queue 4 on broker-b
   msg/OrderCreated@broker-b:4#3201  Message at queue offset 3201
+  prod:msg/7F00000100002A9F000000000000002A  Physical message ID in prod
   msg/7F00ABCD/trace                Trace by message ID
   prod:broker/broker-a              Logical broker in prod
   prod:cluster/prod-a               Cluster prod-a in the prod context

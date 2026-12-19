@@ -33,6 +33,7 @@ fn header() -> Header {
         environment: None,
         interval_ms: 10_000,
         targets: vec!["group/orders".into(), "group/stock".into()],
+        message_group: None,
         masters: [("a".into(), "127.0.0.1:10911".into())].into(),
     }
 }
@@ -75,14 +76,57 @@ async fn a_changed_replica_cannot_publish_an_inventory_over_old_health_measureme
         .include(frame(AT - 1, vec![inventory(AT - 1, "127.0.0.1:10913")]))
         .unwrap();
     let mut scope = reads.scope(100).unwrap();
-    round::capture(&mut reads, &mut scope, &targets).await.unwrap();
+    round::capture(&mut reads, &mut scope, &targets, None).await.unwrap();
     reads
         .include(frame(AT, vec![inventory(AT, "127.0.0.1:10914")]))
         .unwrap();
     assert!(matches!(
-        round::capture(&mut reads, &mut scope, &targets).await,
+        round::capture(&mut reads, &mut scope, &targets, None).await,
         Err(Error::InventoryChanged)
     ));
+}
+
+#[test]
+fn delivery_needs_the_recorded_group_and_never_borrows_another_observation() {
+    let mut id = header();
+    id.targets = vec!["msg/Orders@a:0#41".into(), "msg/Orders@a:0#42".into()];
+    let call = |t, target, verb, q| {
+        json!({
+            "target":target,"verb":verb,"q":q,"req":{},"ok":{},"t":t,"ms":1
+        })
+    };
+    let mut legacy = RecordedReads::new(id.clone(), AT);
+    legacy.include(frame(AT, vec![call(AT, 0, "get", "metadata")])).unwrap();
+    assert_eq!(legacy.select_delivery(Some(0), "orders").unwrap_err().code(), 70);
+
+    id.message_group = Some("orders".into());
+    let mut reads = RecordedReads::new(id, AT);
+    reads
+        .include(frame(AT - 1, vec![call(AT - 1, 0, "why", "progress")]))
+        .unwrap();
+    // Even equal timestamps cannot make these two frames one observation.
+    reads.include(frame(AT, vec![call(AT, 0, "why", "offset")])).unwrap();
+    reads
+        .include(frame(
+            AT,
+            vec![
+                call(AT, 0, "get", "progress"),
+                call(AT, 1, "why", "progress"),
+                call(AT, 0, "why", "metadata"),
+            ],
+        ))
+        .unwrap();
+    for (target, group) in [(None, "orders"), (Some(0), "other"), (Some(2), "orders")] {
+        assert_eq!(reads.select_delivery(target, group).unwrap_err().code(), 70);
+    }
+    reads.select_delivery(Some(0), "orders").unwrap();
+    assert_eq!(reads.scope(10).unwrap().now_millis, AT);
+    assert!(reads.lookup("metadata", &json!({})).is_some());
+    assert!(reads.lookup("progress", &json!({})).is_none());
+    assert!(reads.lookup("offset", &json!({})).is_none());
+    reads.select_delivery(Some(1), "orders").unwrap();
+    assert!(reads.lookup("progress", &json!({})).is_some());
+    assert!(reads.lookup("metadata", &json!({})).is_none());
 }
 
 #[tokio::test]

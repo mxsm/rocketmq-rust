@@ -45,6 +45,10 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
         "rocketmq-rs why group/NAME",
         "rocketmq-rs why broker/NAME",
         "rocketmq-rs why cluster/NAME",
+        "rocketmq-rs why msg/ID --group NAME",
+        "rocketmq-rs why msg/TOPIC@BROKER:QUEUE#OFFSET --group NAME",
+        "rocketmq-rs record msg/ID --group NAME",
+        "prod:msg/7F00000100002A9F000000000000002A",
         "prod:cluster/prod-a",
         "rocketmq-rs record cluster/prod-a",
         "--cluster must match",
@@ -66,12 +70,13 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
     ] {
         assert!(help.contains(example), "missing {example}");
     }
-    for target in ["broker/NAME", "cluster/NAME"] {
+    for target in ["broker/NAME", "cluster/NAME", "msg/ID"] {
         let usage = help
             .lines()
             .find(|line| line.contains(&format!("why {target}")))
             .unwrap();
         assert!(!usage.contains("--topic"));
+        assert_eq!(usage.contains("--group"), target == "msg/ID");
         for flag in ["--all", "--fail-on cause", "--at"] {
             assert!(usage.contains(flag), "{target} missing {flag}");
         }

@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Read-only consumer group diagnosis. A single invocation shares the
-//! group-wide evidence, then samples each selected Topic independently.
+//! Read-only consumer group and message delivery diagnoses share pinned
+//! group, route, lag and activity reads.
 
 mod coverage;
+pub(super) mod delivery;
 pub(super) use coverage::reason as gap_reason;
 mod group;
 mod lag;
@@ -30,7 +31,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rocketmq_admin_core::core::broker::validate_pinned_masters;
-use rocketmq_admin_core::core::consumer::QueryConsumerLagRequest;
 use rocketmq_admin_core::core::consumer_observation::{MAX_CONSUMER_PROGRESS_ROWS, QueryConsumerProgressRequest};
 use rocketmq_admin_core::core::diagnosis::{
     BrokerCoverage, ConsumerGroupState, ConsumerLagEvidence, EvidenceCoverage, EvidenceGap, EvidenceSource, GapReason,
@@ -188,8 +188,17 @@ pub(super) async fn collect(
     topic: Option<&str>,
 ) -> Result<Diagnosis, Error> {
     validate(scope, group, topic)?;
-    let mut coverage = EvidenceCoverage::new();
-    let state = group::observe(reads, scope, group, &mut coverage).await?;
+    let observed = group::observe(reads, scope, group).await?;
+    // A missing group ends a group diagnosis. Delivery still needs any
+    // independent findings about the message and its Topic.
+    let connections = observed
+        .connections
+        .ok_or(Error::Missing("Consumer group not found."))?;
+    let state = observed.state.result;
+    let mut coverage = EvidenceCoverage::from([
+        (EvidenceSource::ConsumerGroup, observed.state.coverage),
+        (EvidenceSource::ConsumerConnections, connections),
+    ]);
     let selection = select(reads, scope, group, topic).await?;
     scope.charge(scope.masters.len())?;
     let configs = coverage::batch(
@@ -317,14 +326,7 @@ async fn diagnose(
     topic: &str,
     shared: &Shared,
 ) -> Result<TopicDiagnosis, Error> {
-    let request = QueryConsumerLagRequest::try_new(topic, group, false)
-        .map_err(|_| Error::Usage("Invalid consumer group or topic."))?;
-    scope.charge(scope.masters.len())?;
-    let parts = coverage::batch(
-        &scope.masters,
-        EvidenceSource::ConsumerLag,
-        reads.query_consumer_lag_pinned(&request, &scope.masters).await,
-    );
+    let parts = lag::read(reads, scope, group, topic).await?;
     let sample = parts.result.and_then(|parts| {
         lag::summarize(scope, group, topic, parts).ok_or(EvidenceGap {
             source: EvidenceSource::ConsumerLag,

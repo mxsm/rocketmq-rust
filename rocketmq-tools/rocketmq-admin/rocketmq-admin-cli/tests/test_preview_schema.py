@@ -269,6 +269,24 @@ class PreviewSchemaTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(VALIDATOR.is_valid(partial | {"data": data | change}))
 
+    def test_message_delivery_names_only_logical_positions(self):
+        location = {"topic": "Orders", "queueId": 0, "offset": 33}
+        data = {
+            "group": "buyers", "message": location, "ruledOut": [], "ruledOutTotal": 0,
+            "causes": [{
+                "topic": None, "rule": "message_waiting", "reason": "The group has not passed this position.",
+                "evidence": ["message_metadata", "consumer_lag"], "explains": [],
+            }],
+        }
+        report = self.result | {"operation": "why", "data": data}
+        VALIDATOR.validate(report)
+        VALIDATOR.validate(report | {"data": data | {"message": None}})
+        for item in (location | {"messageId": "opaque"}, location | {"body": "private"},
+                     location | {"queueId": -1}, location | {"offset": -1}, {}, "physical-id"):
+            self.assertFalse(VALIDATOR.is_valid(report | {"data": data | {"message": item}}))
+        for change in ({"group": ""}, {"cluster": "west"}, {"broker": "b"}, {"messageId": "opaque"}):
+            self.assertFalse(VALIDATOR.is_valid(report | {"data": data | change}))
+
     def test_watch_has_independent_observations_without_a_legacy_round_limit(self):
         data = {"sample": 101, "elapsedMs": 1_000_000, "rows": self.result["data"]["rows"]}
         partial = self.result | {"operation": "watch", "data": data, "next": []}

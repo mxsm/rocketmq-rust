@@ -109,13 +109,16 @@ enum Action {
     Wait(wait::Wait),
     /// Refresh an object in the terminal or stream NDJSON in a pipe.
     Watch(wait::Polling),
-    /// Explain consumer lag, Broker or cluster health, missing evidence and one next read.
+    /// Explain consumer lag, message delivery, Broker health or cluster health.
     Why {
-        #[arg(value_name = "group/NAME|broker/NAME|cluster/NAME")]
+        #[arg(value_name = "group/NAME|broker/NAME|cluster/NAME|msg/ID")]
         address: Address,
         /// For a group, diagnose one topic. By default, check the three with the most lag.
         #[arg(long)]
         topic: Option<String>,
+        /// For a message, the consumer group whose delivery to diagnose.
+        #[arg(long, value_name = "NAME", conflicts_with = "topic")]
+        group: Option<String>,
         /// Show every ruled-out rule (default: two).
         #[arg(long)]
         all: bool,
@@ -338,6 +341,7 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
         Action::Why {
             address,
             topic,
+            group,
             all,
             fail_on,
             options,
@@ -347,6 +351,7 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
                 Verb::Why(why::Request::new(
                     address,
                     topic.as_deref(),
+                    group.as_deref(),
                     *all,
                     matches!(fail_on, Some(FailOn::Cause)),
                 )?),

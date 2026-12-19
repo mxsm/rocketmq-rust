@@ -176,6 +176,8 @@ mod tests {
             "broker/a:1",
             "cluster/",
             "east:cluster/prod-a",
+            "msg/",
+            "east:msg/Orders@broker-a:0#1",
             "client/a",
             "bad env:group/a",
         ] {

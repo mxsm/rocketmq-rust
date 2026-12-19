@@ -14,7 +14,7 @@
 
 //! Direct lookups use the same logical names and source evidence as `ls`.
 
-mod message;
+pub(in crate::next) mod message;
 mod topic;
 
 use std::collections::BTreeSet;

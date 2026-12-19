@@ -65,6 +65,7 @@ struct Line {
 }
 
 struct Entry {
+    frame: usize,
     position: usize,
     observed: i64,
     start: i64,
@@ -99,7 +100,10 @@ pub(in crate::next) struct RecordedReads {
     observed: Option<i64>,
     index: HashMap<String, HashMap<Value, Vec<Entry>>>,
     selected: Option<(Option<usize>, Verb)>,
-    selected_at: Option<i64>,
+    // The v1 clock can repeat. Use input order to distinguish tied samples.
+    frames: usize,
+    selected_round: Option<(i64, usize)>,
+    exact_delivery: bool,
     progress: Progress,
     missing: BTreeSet<&'static str>,
     invalid: bool,
@@ -115,7 +119,9 @@ impl RecordedReads {
             observed: None,
             index: HashMap::new(),
             selected: None,
-            selected_at: None,
+            frames: 0,
+            selected_round: None,
+            exact_delivery: false,
             progress: Progress::Latest,
             missing: BTreeSet::new(),
             invalid: false,
@@ -128,6 +134,7 @@ impl RecordedReads {
         if sample.t > self.at {
             return Ok(());
         }
+        self.frames = self.frames.checked_add(1).ok_or(INVALID)?;
         let max_age = self.header.interval_ms.saturating_mul(2);
         for (position, row) in sample.calls.into_iter().enumerate() {
             let t = row["t"].as_i64().ok_or(INVALID)?;
@@ -145,6 +152,7 @@ impl RecordedReads {
             };
             self.observed = Some(self.observed.map_or(sample.t, |time| time.max(sample.t)));
             let entry = Entry {
+                frame: self.frames,
                 position,
                 observed: sample.t,
                 start: line.t,
@@ -154,7 +162,7 @@ impl RecordedReads {
                 reply,
             };
             if entry.matches(self.selected) {
-                self.selected_at = self.selected_at.max(Some(sample.t));
+                self.selected_round = self.selected_round.max(Some((sample.t, self.frames)));
             }
             self.index
                 .entry(line.q)
@@ -168,16 +176,31 @@ impl RecordedReads {
 
     pub(in crate::next) fn select(&mut self, target: Option<usize>, verb: Verb) {
         self.selected = Some((target, verb));
+        self.exact_delivery = false;
         // A newer round can have begun its get without reaching why yet.
         // Keep diagnosis and time-based filters on their own observation clock.
-        self.selected_at = self
+        self.selected_round = self
             .index
             .values()
             .flat_map(|queries| queries.values().flatten())
             .filter(|entry| entry.matches(self.selected))
-            .map(|entry| entry.observed)
+            .map(|entry| (entry.observed, entry.frame))
             .max();
         self.progress = Progress::Latest;
+    }
+
+    /// The message and group form one observation. Never combine an earlier
+    /// diagnosis, another target's group reads, or a metadata-only get.
+    pub(in crate::next) fn select_delivery(&mut self, index: Option<usize>, group: &str) -> Result<(), Error> {
+        if index.is_none() || self.header.message_group.as_deref() != Some(group) {
+            return Err(Error::NotRecorded(vec!["message delivery for the selected group"]));
+        }
+        self.select(index, Verb::Why);
+        self.exact_delivery = true;
+        if self.selected_round.is_none() {
+            return Err(Error::NotRecorded(vec!["message delivery"]));
+        }
+        Ok(())
     }
 
     pub(in crate::next) fn select_growth(&mut self, target: Option<usize>) {
@@ -190,7 +213,8 @@ impl RecordedReads {
             cluster: self.header.cluster.clone(),
             masters: self.header.masters.clone(),
             now_millis: self
-                .selected_at
+                .selected_round
+                .map(|(time, _)| time)
                 .or(self.observed)
                 .ok_or(Error::Unavailable("not recorded: no sample at the requested time"))?,
             health: if self.header.environment.is_some() {
@@ -226,9 +250,16 @@ impl RecordedReads {
 
     fn lookup(&mut self, name: &'static str, request: &Value) -> Option<&Entry> {
         let entries = self.index.get(name)?.get(request)?;
+        if self.exact_delivery {
+            let (_, frame) = self.selected_round?;
+            return entries
+                .iter()
+                .filter(|entry| entry.frame == frame && entry.matches(self.selected))
+                .max_by_key(|entry| entry.start);
+        }
         let latest = entries
             .iter()
-            .filter(|e| self.selected_at.is_none_or(|time| e.observed <= time))
+            .filter(|e| self.selected_round.is_none_or(|(time, _)| e.observed <= time))
             .max_by_key(|e| (e.start, e.observed))?;
         let round = latest.observed;
         // A capture can issue the same request for several verbs and targets
@@ -270,7 +301,7 @@ impl RecordedReads {
         decode: impl FnOnce(Value) -> serde_json::Result<T>,
     ) -> AdminResult<T> {
         let request = key.map_err(|_| self.invalid_read())?;
-        let selected = self.selected_at.or(self.observed);
+        let selected = self.selected_round.map(|(time, _)| time).or(self.observed);
         let Some(entry) = self.lookup(name, &request) else {
             self.missing.insert(name);
             return Err(AdminError::operation_failed("replay", "not recorded"));

@@ -1626,7 +1626,7 @@ impl MessageMetadataQueryAdmin for ReadAdminSession {
                 .inspect_physical_id_at(endpoint, &request.message_id)
                 .await
                 .map(crate::message_index::metadata)
-                .map_err(|source| promote_to_admin_error("query_message_metadata_pinned", source))
+                .map_err(|source| pinned::metadata_error("query_message_metadata_pinned", source))
         })
     }
 
@@ -1646,7 +1646,7 @@ impl MessageMetadataQueryAdmin for ReadAdminSession {
                 .inner
                 .inspect_queue_position_at(endpoint, &queue.topic, queue.queue_id, offset)
                 .await
-                .map_err(|source| promote_to_admin_error("query_queue_message_metadata", source))?;
+                .map_err(|source| pinned::metadata_error("query_queue_message_metadata", source))?;
             Ok(metadata.map(crate::message_index::metadata))
         })
     }

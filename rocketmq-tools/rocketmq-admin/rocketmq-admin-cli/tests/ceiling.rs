@@ -200,6 +200,34 @@ fn why_rejects_unsupported_targets_and_options_before_discovery() {
         &["why", "group/orders", "--topic", "topic/secret-marker"],
         &["why", "group/secret-marker", "--apply"],
         &["why", "group/orders", "--fail-on", "secret-marker"],
+        &["why", "group/orders", "--group", "secret-marker"],
+        &["why", "broker/broker-a", "--group", "secret-marker"],
+        &["why", "cluster/prod-a", "--group", "secret-marker"],
+        &["why", "msg/7F00000100002A9F000000000000002A"],
+        &[
+            "why",
+            "msg/7F00000100002A9F000000000000002A/trace",
+            "--group",
+            "secret-marker",
+        ],
+        &["why", "msg/Orders@broker-a:0#1", "--group", "group/secret-marker"],
+        &[
+            "why",
+            "msg/Orders@broker-a:0#1",
+            "--group",
+            "secret-marker",
+            "--topic",
+            "Orders",
+        ],
+        &[
+            "record",
+            "group/orders",
+            "--group",
+            "secret-marker",
+            "-o",
+            "absent.rmqrec",
+            "--once",
+        ],
     ] {
         let output = run(RS, "read", args, 64);
         assert!(output.stdout.is_empty() && !output.stderr.is_empty());

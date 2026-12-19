@@ -46,6 +46,9 @@ pub(in crate::next) struct Record {
     /// One or more objects sharing a single context, including cluster/NAME for health checks.
     #[arg(value_name = "ADDRESS", required = true, num_args = 1..)]
     targets: Vec<Address>,
+    /// Also diagnose each message target for this consumer group.
+    #[arg(long, value_name = "NAME")]
+    group: Option<String>,
     /// Private directory for UTC-named recording segments.
     #[arg(short = 'o', long, value_name = "DIR", required = true)]
     directory: Option<PathBuf>,
@@ -142,7 +145,7 @@ impl Record {
         if let Some(Command::Pack(pack)) = &self.command {
             return pack.run(runtime);
         }
-        let selector = validate(&self.targets)?;
+        let selector = validate(&self.targets, self.group.as_deref())?;
         for address in &self.targets {
             self.target.bind_cluster(address).map_err(Error::Target)?;
         }
@@ -185,6 +188,7 @@ impl Record {
             cluster: identity.cluster,
             interval_ms: self.every.as_millis() as u64,
             targets: self.targets.iter().map(ToString::to_string).collect(),
+            message_group: self.group.clone(),
             masters: scope.masters.clone(),
         };
         let directory = self
@@ -238,7 +242,7 @@ impl Record {
 
     async fn read(&self, session: &mut ReadAdminSession, scope: &mut Scope) -> Result<Observation, Error> {
         scope.now_millis = chrono::Utc::now().timestamp_millis();
-        let calls = capture(session, scope, &self.targets).await?;
+        let calls = capture(session, scope, &self.targets, self.group.as_deref()).await?;
         Ok(Observation {
             t: scope.now_millis,
             rpc_calls: self.max_calls - scope.remaining,

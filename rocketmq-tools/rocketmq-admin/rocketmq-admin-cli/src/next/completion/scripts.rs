@@ -31,16 +31,27 @@ const BASH: &str = r#"_rocketmq__rs() {
     COMPREPLY=()
     _rocketmq_rs_online && return 0
     _rocketmq_rs_static "$@"
-    # Clap shares one set of flags for all diagnosis targets.
-    if [[ ${COMP_WORDS[1]-} == why ]]; then
-        local i index
+    # Only positional message targets enable --group. A recording path
+    # can itself look like an object address.
+    if [[ ${COMP_WORDS[1]-} == why || ${COMP_WORDS[1]-} == record ]]; then
+        local i index message= hide_topic=
         for ((i=2; i<${#COMP_WORDS[@]}; i++)); do
-            case "${COMP_WORDS[i-1]}" in --at|--context-file|=) continue ;; esac
-            if [[ ${COMP_WORDS[i]} =~ ^[\'\"]?([a-zA-Z0-9_.-]+:)?(broker|cluster)/ ]]; then
-                for index in "${!COMPREPLY[@]}"; do
-                    if [[ ${COMPREPLY[index]} == --topic ]]; then unset 'COMPREPLY[index]'; fi
-                done
-                break
+            case "${COMP_WORDS[i]}" in
+                --at|--context-file|-o|--directory|--group|--topic)
+                    i=$((i+1))
+                    if [[ ${COMP_WORDS[i]-} == = ]]; then i=$((i+1)); fi
+                    while [[ ${COMP_WORDS[i+1]-} == : ]]; do i=$((i+2)); done
+                    continue ;;
+            esac
+            if [[ ${COMP_WORDS[i]} =~ ^[\'\"]?([a-zA-Z0-9_.-]+:)?(broker|cluster|msg)/ ]]; then
+                hide_topic=1
+                if [[ ${BASH_REMATCH[2]} == msg && ${COMP_WORDS[i]#*msg/} != */* ]]; then message=1; fi
+            fi
+        done
+        for index in "${!COMPREPLY[@]}"; do
+            if [[ ( ${COMPREPLY[index]} == --topic && -n $hide_topic ) ||
+                  ( ${COMPREPLY[index]} == --group && -z $message ) ]]; then
+                unset 'COMPREPLY[index]'
             fi
         done
     fi
@@ -63,24 +74,28 @@ _rocketmq_rs_online() {
         prev=$((prev - 1))
     fi
     if [[ $verb == record && $word == -* ]]; then return 1; fi
+    if [[ ${COMP_WORDS[prev]} =~ ^[\'\"]?--group[\'\"]?$ || $word =~ ^[\'\"]?--group= ]]; then return 1; fi
     case "${COMP_WORDS[prev]}" in
         --on) word="${word:-group/}" ;;
         -n|--namesrvAddr|--context|--context-file|--cluster|--where|--output|--max-calls|--topic|--fail-on) return 1 ;;
         --at|--until|--hold|--timeout|--interval) return 1 ;;
         -o|--directory|--every|--keep|--max-size) return 1 ;;
     esac
-    # Only the address prefix is static. Cluster names are never looked up.
-    if [[ ( $verb == why || $verb == record ) && $word =~ ^([a-zA-Z0-9_.-]+:)?(cl[a-z]*)$ &&
-            cluster == "${BASH_REMATCH[2]}"* ]]; then
-        candidate="${BASH_REMATCH[1]}cluster/"
-        COMPREPLY+=("${candidate#"$lead"}")
-        compopt -o nospace 2>/dev/null || :
-        return 0
+    # Only offer the static prefix. Never look up cluster names or message IDs.
+    if [[ ( $verb == why || $verb == record ) && $word =~ ^([a-zA-Z0-9_.-]+:)?(cl[a-z]*|m[a-z]*)$ ]]; then
+        for prefix in cluster/ msg/; do
+            [[ $prefix == "${BASH_REMATCH[2]}"* ]] || continue
+            candidate="${BASH_REMATCH[1]}$prefix"
+            COMPREPLY+=("${candidate#"$lead"}")
+            compopt -o nospace 2>/dev/null || :
+            return 0
+        done
     fi
     # An offline query must never consult live inventory. Check the full
     # line because the cursor can be before the recording selector.
     for flag in "${COMP_WORDS[@]:2}"; do
         if [[ $flag =~ ^[\'\"]?--at([\'\"]?$|=) ]]; then return 1; fi
+        if [[ $verb == why && $flag =~ ^[\'\"]?--group([\'\"]?$|=) ]]; then return 1; fi
     done
     case "$verb:${COMP_WORDS[prev]}:${word#*:}" in
         get:--on:group/*|ls:--on:group/*) ;;
@@ -102,7 +117,7 @@ _rocketmq_rs_online() {
             # Collect the shared context from positional addresses only.
             # A directory can look like a second, prefixed address.
             case "$flag" in
-                -o|--directory|--every|--keep|--max-size|--max-calls)
+                -o|--directory|--every|--keep|--max-size|--max-calls|--group)
                     i=$((i+1))
                     if [[ ${COMP_WORDS[i]-} == = ]]; then i=$((i+1)); fi
                     while [[ ${COMP_WORDS[i+1]-} == : ]]; do i=$((i+2)); done
@@ -199,7 +214,7 @@ pub(super) fn powershell(script: String, tree: &Command) -> String {
         .replacen("    $commandElements = $commandAst.CommandElements", &hook, 1)
         .replacen(
             "    $completions.Where{",
-            "    $completions.Where{ (!$hideTopic -or $_.CompletionText -cne '--topic') -and",
+            "    $completions.Where{ $_.CompletionText -cnotin $hiddenFlags -and",
             1,
         )
 }
@@ -217,23 +232,26 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         $verb = 'record pack'
         $commandElements = $tokens[0,1,2]
     }
-    $hideTopic = $false
-    if ($verb -ceq 'why') {
+    $hiddenFlags = @()
+    if ($verb -cin 'why','record') {
+        $message = $false
         for ($i = 2; $i -lt $tokens.Count; $i++) {
-            if ($tokens[$i-1].Extent.Text -cin '--at','--context-file') { continue }
-            if ($tokens[$i] -is [StringConstantExpressionAst] -and $tokens[$i].Value -cmatch '^(?:[A-Za-z0-9_.-]+:)?(?:broker|cluster)/') {
-                $hideTopic = $true
-                break
+            if ($tokens[$i-1].Extent.Text -cin '--at','--context-file','-o','--directory','--group','--topic') { continue }
+            if ($tokens[$i] -is [StringConstantExpressionAst] -and $tokens[$i].Value -cmatch '^(?:[A-Za-z0-9_.-]+:)?(broker|cluster|msg)/([^/]*)$') {
+                $hiddenFlags += '--topic'
+                if ($Matches[1] -ceq 'msg') { $message = $true }
             }
         }
+        if (!$message) { $hiddenFlags += '--group' }
     }
     $previous = ''
     foreach ($token in $tokens) {
-        # PowerShell may offer only the suffix after a colon in -oeast:group/x.
-        if ($verb -ceq 'record' -and $token.Extent.StartOffset -lt $cursorPosition -and
-            $token.Extent.EndOffset -ge $cursorPosition -and $token.Extent.Text -cmatch '^-o.+') { return }
+        # PowerShell may offer only the suffix after a colon in an option value.
+        if ($token.Extent.StartOffset -lt $cursorPosition -and $token.Extent.EndOffset -ge $cursorPosition -and
+            (($verb -ceq 'record' -and $token.Extent.Text -cmatch '^-o.+') -or
+             ($verb -cin 'why','record' -and $token.Extent.Text -cmatch '^--group='))) { return }
         if ($token.Extent.EndOffset -gt ($cursorPosition - $wordToComplete.Length)) { break }
-        $previous = $token.Extent.Text
+        $previous = if ($token -is [StringConstantExpressionAst]) { $token.Value } else { $token.Extent.Text }
     }
     if (!$wordToComplete.StartsWith('-')) {
         $choices = switch -CaseSensitive ("$verb;$previous") {
@@ -247,12 +265,14 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     }
     if ($previous -ceq '--on' -and !$wordToComplete) { $wordToComplete = 'group/' }
     $addressPosition = $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output','--max-calls','--topic','--fail-on' -and
-        $previous -cnotin '--at','--until','--hold','--timeout','--interval','-o','--directory','--every','--keep','--max-size'
-    if ($addressPosition -and $verb -cin 'why','record' -and $wordToComplete -cmatch '^([A-Za-z0-9_.-]+:)?(cl[a-z]*)$' -and
-        'cluster'.StartsWith($Matches[2], [StringComparison]::Ordinal)) {
-        $name = [string]$Matches[1] + 'cluster/'
-        [CompletionResult]::new($name, $name, 'ParameterValue', $name)
-        return
+        $previous -cnotin '--group','--at','--until','--hold','--timeout','--interval','-o','--directory','--every','--keep','--max-size'
+    if ($addressPosition -and $verb -cin 'why','record' -and $wordToComplete -cmatch '^([A-Za-z0-9_.-]+:)?(cl[a-z]*|m[a-z]*)$') {
+        foreach ($prefix in 'cluster/','msg/') {
+            if (!$prefix.StartsWith($Matches[2], [StringComparison]::Ordinal)) { continue }
+            $name = [string]$Matches[1] + $prefix
+            [CompletionResult]::new($name, $name, 'ParameterValue', $name)
+            return
+        }
     }
     if ($addressPosition -and $wordToComplete -cmatch '^(?:[A-Za-z0-9_.-]+:)?(topic|group|broker)/') {
         $kind = $Matches[1]
@@ -267,11 +287,10 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         # Keep the static choices above, but never query a live inventory
         # for a recording path or an address anywhere on a replay line.
         foreach ($token in $tokens) {
-            if ($token.Extent.Text -cmatch '^--at(?:=|$)' -or
-                ($token -is [StringConstantExpressionAst] -and $token.Value -cmatch '^--at(?:=|$)')) { return $noMatches }
-            if ($verb -ceq 'why' -and $kind -ceq 'broker' -and
-                ($token.Extent.Text -cmatch '^--topic(?:=|$)' -or
-                 ($token -is [StringConstantExpressionAst] -and $token.Value -cmatch '^--topic(?:=|$)'))) { return $noMatches }
+            $option = if ($token -is [StringConstantExpressionAst]) { $token.Value } else { $token.Extent.Text }
+            if ($option -cmatch '^--at(?:=|$)') { return $noMatches }
+            if ($verb -ceq 'why' -and $option -cmatch '^--group(?:=|$)') { return $noMatches }
+            if ($verb -ceq 'why' -and $kind -ceq 'broker' -and $option -cmatch '^--topic(?:=|$)') { return $noMatches }
         }
         $target = @()
         $scope = ''
@@ -279,7 +298,7 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         for ($i = 2; $i -lt $tokens.Count; $i++) {
             $flag = $tokens[$i].Extent.Text
             if ($verb -ceq 'record') {
-                if ($flag -cin '-o','--directory','--every','--keep','--max-size','--max-calls') { $i++; continue }
+                if ($flag -cin '-o','--directory','--every','--keep','--max-size','--max-calls','--group') { $i++; continue }
                 if ($tokens[$i] -is [StringConstantExpressionAst] -and
                     $tokens[$i].Value -cmatch '^([A-Za-z0-9][A-Za-z0-9_.-]*:)(topic|group|broker|queue|client|msg|cluster)/') {
                     if ($scope -and $scope -cne $Matches[1]) { return $noMatches }

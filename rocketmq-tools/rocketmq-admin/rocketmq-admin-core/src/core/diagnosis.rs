@@ -17,6 +17,7 @@
 
 pub mod broker;
 pub mod cluster;
+pub mod delivery;
 pub mod health;
 mod lag;
 mod observations;

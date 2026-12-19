@@ -17,18 +17,37 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rocketmq_admin_core::core::consumer::QueryConsumerLagResult;
+use rocketmq_admin_core::core::consumer::{QueryConsumerLagRequest, QueryConsumerLagResult};
 use rocketmq_admin_core::core::diagnosis::{
-    ConsumeDelay, ConsumerLagSummary, QueueLag, QueueLagBreakdown, Thresholds, elapsed_millis,
+    ConsumeDelay, ConsumerLagSummary, EvidenceSource, QueueLag, QueueLagBreakdown, Thresholds, elapsed_millis,
 };
 
-use super::{Scope, timestamp};
+use super::coverage::{self, Observation};
+use super::{Error, Reads, Scope, timestamp};
+
+pub(super) type Parts = BTreeMap<String, QueryConsumerLagResult>;
+
+pub(super) async fn read(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    group: &str,
+    topic: &str,
+) -> Result<Observation<Parts>, Error> {
+    let request = QueryConsumerLagRequest::try_new(topic, group, false)
+        .map_err(|_| Error::Usage("Invalid consumer group or topic."))?;
+    scope.charge(scope.masters.len())?;
+    Ok(coverage::batch(
+        &scope.masters,
+        EvidenceSource::ConsumerLag,
+        reads.query_consumer_lag_pinned(&request, &scope.masters).await,
+    ))
+}
 
 pub(super) fn summarize(
     scope: &Scope,
     group: &str,
     topic: &str,
-    parts: BTreeMap<String, QueryConsumerLagResult>,
+    parts: Parts,
 ) -> Option<(ConsumerLagSummary, BTreeSet<String>)> {
     let mut total_lag = 0_i64;
     let mut inflight_total = 0_i64;
@@ -43,10 +62,26 @@ pub(super) fn summarize(
             .filter(|_| part.consume_tps >= 0.0)
             .map(|value| value + part.consume_tps)
             .filter(|value| value.is_finite());
+        // Live adapters validate the wire tables. Replay must also reject
+        // conflicting offsets and totals before they can prove delivery.
+        let mut seen = BTreeSet::new();
+        let mut lag = 0_i64;
+        let mut inflight = 0_i64;
         for row in part.rows {
-            if row.topic != topic || row.broker_name != name {
+            if row.topic != topic
+                || row.broker_name != name
+                || row.queue_id < 0
+                || !seen.insert(row.queue_id)
+                || row.consumer_offset < 0
+                || row.lag < 0
+                || row.broker_offset.checked_sub(row.consumer_offset)? != row.lag
+                || row.inflight < 0
+                || row.last_timestamp < 0
+            {
                 return None;
             }
+            lag = lag.checked_add(row.lag)?;
+            inflight = inflight.checked_add(row.inflight)?;
             let last_observed_at = timestamp(row.last_timestamp);
             let consumed = last_observed_at.as_ref().map(|_| row.last_timestamp);
             if row.lag > 0
@@ -67,6 +102,9 @@ pub(super) fn summarize(
                 inflight: row.inflight,
                 last_observed_at,
             });
+        }
+        if (lag, inflight) != (part.total_lag, part.inflight_total) {
+            return None;
         }
     }
 

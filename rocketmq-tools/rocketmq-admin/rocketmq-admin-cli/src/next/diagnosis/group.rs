@@ -21,17 +21,20 @@ use rocketmq_admin_core::core::consumer_observation::{
     ConsumerConnectionSummary, ConsumerGroupConfigState, ConsumerGroupDetailsBrokerRow,
     QueryConsumerGroupDetailsRequest, QueryConsumerGroupDetailsResult,
 };
-use rocketmq_admin_core::core::diagnosis::{ConsumerGroupState, EvidenceCoverage, EvidenceGap, EvidenceSource};
+use rocketmq_admin_core::core::diagnosis::{
+    BrokerCoverage, ConsumerGroupState, EvidenceGap, EvidenceSource, GapReason, MissingTarget,
+};
 
 use super::coverage::{self, Observation};
 use super::{Error, Reads, Scope, timestamp};
 
-pub(super) async fn observe(
-    reads: &mut dyn Reads,
-    scope: &mut Scope,
-    group: &str,
-    coverage: &mut EvidenceCoverage,
-) -> Result<Result<ConsumerGroupState, EvidenceGap>, Error> {
+pub(super) struct GroupRead {
+    pub(super) state: Observation<ConsumerGroupState>,
+    /// No connection lookup is needed when every returned table omits the group.
+    pub(super) connections: Option<BrokerCoverage>,
+}
+
+pub(super) async fn observe(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<GroupRead, Error> {
     let request = QueryConsumerGroupDetailsRequest::try_new(&scope.cluster, group)
         .map_err(|_| Error::Usage("Invalid consumer group or cluster."))?;
     scope.charge(scope.masters.len())?;
@@ -49,7 +52,21 @@ pub(super) async fn observe(
         .map(|(name, endpoint)| (name.clone(), endpoint.clone()))
         .collect::<BTreeMap<_, _>>();
     if pins.is_empty() {
-        return Err(Error::Missing("Consumer group not found."));
+        let reason = if tables.coverage.is_complete() {
+            GapReason::ObjectMissing(Some(MissingTarget::ConsumerGroup))
+        } else {
+            GapReason::Unreachable
+        };
+        return Ok(GroupRead {
+            state: Observation {
+                result: Err(EvidenceGap {
+                    source: EvidenceSource::ConsumerGroup,
+                    reason,
+                }),
+                coverage: tables.coverage,
+            },
+            connections: None,
+        });
     }
     scope.charge(pins.len())?;
     let connections = coverage::batch(
@@ -57,10 +74,13 @@ pub(super) async fn observe(
         EvidenceSource::ConsumerConnections,
         reads.query_group_connections_pinned(&request, &pins).await,
     );
-    let state = details(scope, group, &tables, &connections);
-    coverage.insert(EvidenceSource::ConsumerGroup, tables.coverage);
-    coverage.insert(EvidenceSource::ConsumerConnections, connections.coverage);
-    Ok(state)
+    Ok(GroupRead {
+        state: Observation {
+            result: details(scope, group, &tables, &connections),
+            coverage: tables.coverage,
+        },
+        connections: Some(connections.coverage),
+    })
 }
 
 fn details(
