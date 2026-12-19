@@ -16,6 +16,7 @@ use rocketmq_error::Result;
 use std::convert::TryInto;
 
 use super::invalid_filter;
+use super::invalid_filter_position;
 use crate::utils::bits_array::BitsArray;
 use crate::utils::bloom_filter_data::BloomFilterData;
 
@@ -203,6 +204,13 @@ impl BloomFilter {
         self.check_bytes(bits)?;
         for &pos in filter_data.bit_pos() {
             let bit_pos = pos as usize;
+            if bit_pos >= bits.len() * 8 {
+                return Err(invalid_filter_position(
+                    "bit_position_out_of_bounds",
+                    bit_pos,
+                    bits.len() * 8,
+                ));
+            }
             let byte_index = bit_pos / 8;
             let bit_mask = 1u8 << (bit_pos % 8);
             if bits[byte_index] & bit_mask == 0 {
@@ -477,6 +485,21 @@ mod tests {
             filter.is_hit_bytes(&filter_data, bits.bytes()).unwrap()
         );
         assert!(!filter.is_hit_bytes(&filter.generate("key2"), bits.bytes()).unwrap());
+    }
+
+    #[test]
+    fn test_is_hit_bytes_rejects_out_of_range_positions() {
+        let filter = BloomFilter::create_by_fn(10, 100).unwrap();
+        let bits = BitsArray::create(filter.m() as usize);
+        let k = filter.k() as usize;
+
+        for bad in [filter.m(), -1] {
+            let mut positions = vec![0; k];
+            positions[0] = bad;
+            let filter_data = BloomFilterData::new(positions, filter.m() as u32);
+            assert!(filter.is_hit_bytes(&filter_data, bits.bytes()).is_err());
+            assert!(filter.is_hit(&filter_data, &bits).is_err());
+        }
     }
 
     #[test]
