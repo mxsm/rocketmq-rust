@@ -1935,9 +1935,10 @@ impl MappedFileQueue {
         self.iter()
     }
 
-    /// Destroy all mapped files and cleanup resources
+    /// Begins permanent queue retirement and attempts to remove the mapped files
+    /// and storage directories. Cleanup may still be incomplete when this returns.
+    /// Use [`Self::destroy_with_outcome`] to check whether cleanup finished.
     ///
-    /// This method destroys all mapped files and removes the storage directory.
     /// It should only be called during shutdown or cleanup operations.
     #[inline]
     pub fn destroy(&mut self) {
