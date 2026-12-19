@@ -1696,9 +1696,11 @@ impl MappedFileQueue {
         mapped_file_queue_available_memory_size(files.as_ref(), self.storage.mapped_file_size())
     }
 
-    /// Get how much data has fallen behind
+    /// Returns the number of bytes written beyond the flushed offset.
     ///
-    /// Returns the difference between max wrote position and flushed position
+    /// An empty queue or a flushed offset of zero gives `0`. Otherwise, the
+    /// result is the last file's starting offset plus its written position
+    /// minus the flushed offset.
     #[inline]
     pub fn how_much_fall_behind(&self) -> i64 {
         let last = self.get_last_mapped_file();
