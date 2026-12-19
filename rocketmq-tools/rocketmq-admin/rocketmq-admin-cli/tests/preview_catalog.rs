@@ -117,11 +117,11 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
 }
 
 #[test]
-fn set_advertises_only_registered_read_only_previews() {
+fn set_advertises_conditional_execution_and_requires_a_registered_context() {
     let data = catalog();
     let set = named(&data["verbs"], "set");
     let help = offline(&["set", "--help"]);
-    assert_eq!(set["effect"], "read");
+    assert_eq!(set["effect"], "write");
     for positional in ["address", "fields"] {
         assert_eq!(named(&set["arguments"], positional)["required"], true);
     }
@@ -131,20 +131,15 @@ fn set_advertises_only_registered_read_only_previews() {
         "--cluster",
         "--topic",
         "--broker",
+        "--apply",
+        "--expect",
+        "--note",
         "--max-calls",
         "--output",
     ] {
         assert!(has_flag(set, flag) && help.contains(flag), "{flag}");
     }
-    for flag in [
-        "-n",
-        "--namesrvAddr",
-        "--apply",
-        "--expect",
-        "--note",
-        "--at",
-        "--allow-unknown",
-    ] {
+    for flag in ["-n", "--namesrvAddr", "--at", "--allow-unknown"] {
         assert!(!has_flag(set, flag), "{flag}");
         assert!(!help.split_whitespace().any(|word| word == flag), "{flag}");
     }

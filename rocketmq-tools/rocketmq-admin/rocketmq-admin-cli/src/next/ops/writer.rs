@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Shared write-ahead boundary for future mutation commands. The only
+//! Shared write-ahead boundary for mutation commands. The only
 //! executable code supplied by the caller runs after durable publication.
 
 use std::future::Future;
@@ -104,18 +104,31 @@ pub(super) fn begin(storage: &Storage, intent: &mut Intent, mut random: impl FnM
     Err(Error::Conflict)
 }
 
+/// Preserve the operation ID and observed outcomes even if receipt
+/// publication fails after a successful write.
+#[derive(Debug, Eq, PartialEq)]
+pub(in crate::next) struct Recorded<T> {
+    pub(in crate::next) id: String,
+    pub(in crate::next) prefix: String,
+    pub(in crate::next) output: T,
+    pub(in crate::next) saved: bool,
+}
+
 impl Annotation {
+    pub(in crate::next) fn has_note(&self) -> bool {
+        self.note.is_some()
+    }
+
     /// The caller returns one result for every selected Broker, including
     /// errors and skipped Brokers. No untrusted diagnostic is serializable.
     /// Cancellation after publication leaves a recoverable intent on disk.
-    #[cfg_attr(not(test), expect(dead_code, reason = "operation writer precedes set"))]
     pub(in crate::next) async fn record<F, T>(
         &self,
         lane: &BlockingExecutor,
         contexts_file: &Path,
         plan: &Plan,
         effect: impl FnOnce(String) -> F,
-    ) -> Result<(String, T), Error>
+    ) -> Result<Recorded<T>, Error>
     where
         F: Future<Output = (Results, T)>,
     {
@@ -147,13 +160,30 @@ impl Annotation {
             finished: Utc::now(),
             brokers,
         };
-        lane.spawn_io("admin-op-result", move || {
-            let bytes = serde_json::to_vec(&receipt).map_err(|_| Error::Corrupt)?;
-            storage.publish(&receipt.id, Kind::Result, &bytes)
+        let publication = lane
+            .spawn_io("admin-op-result", move || {
+                let bytes = serde_json::to_vec(&receipt).map_err(|_| Error::Corrupt)?;
+                storage.publish(&receipt.id, Kind::Result, &bytes)?;
+                // Other writers can publish while this command is in flight.
+                // Abbreviate only the display label, after publishing.
+                let short = storage.ids().ok().and_then(|ids| {
+                    let index = ids.binary_search(&receipt.id).ok()?;
+                    Some(prefix(&ids, index).to_owned())
+                });
+                Ok::<_, Error>(short)
+            })
+            .await;
+        let saved = matches!(publication, Ok(Ok(_)));
+        let prefix = publication
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .unwrap_or_else(|| id.clone());
+        Ok(Recorded {
+            id,
+            prefix,
+            output,
+            saved,
         })
-        .await
-        .map_err(|_| Error::Incomplete)?
-        .map_err(|_| Error::Incomplete)?;
-        Ok((id, output))
     }
 }

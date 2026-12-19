@@ -22,7 +22,7 @@ use rocketmq_admin_core::core::config_state::{
     ConditionalObject, ConditionalState, ConfigStateQueryAdmin, MAX_CONFIG_STATE_BROKERS,
 };
 use rocketmq_admin_core::named_context::NamedContext;
-use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorStatus};
+use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorStatus, ReadAdminSession};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -36,6 +36,7 @@ use fields::field;
 
 mod fields;
 mod output;
+pub(super) mod patch;
 mod recorded;
 pub(super) use recorded::RecordedPlan;
 #[cfg(test)]
@@ -45,7 +46,7 @@ pub(super) mod wire;
 
 pub(super) struct Request {
     address: Address,
-    object: ConditionalObject,
+    pub(super) object: ConditionalObject,
     brokers: BTreeSet<String>,
     targets: BTreeMap<String, Value>,
     unsupported_fields: bool,
@@ -134,6 +135,9 @@ impl Request {
         if masters.is_empty() || (!self.brokers.is_empty() && self.brokers.len() != masters.len()) {
             return Err(Error::Usage("A requested Broker is missing from this context."));
         }
+        if masters.len() > MAX_CONFIG_STATE_BROKERS {
+            return Err(Error::Usage("Narrow the scope to at most 64 Brokers with --broker."));
+        }
         // One identity check plus the worst-case read count. A rejected
         // capability probe never leads to an individual group lookup.
         let per_master = match self.object {
@@ -144,6 +148,37 @@ impl Request {
             return Err(Error::Budget);
         }
         Ok(masters)
+    }
+
+    /// Reserve the whole command before connecting. The two observations
+    /// each check the inventory and read at most two values per master.
+    /// Each sealed review and commit checks the scope, then reads state.
+    /// Include conflict refresh, CAS, verification and the pinned read-back.
+    pub(super) fn reserve_apply(&self, context: &NamedContext, limit: usize) -> Result<(), Error> {
+        let count = self.scope(context, usize::MAX)?.len();
+        // Three pinned observations, two inventory checks inside Core,
+        // one before read-back and one possible write. In addition to its
+        // preflight and recheck, Core may refresh after a CAS conflict.
+        let (observation, core_reads) = match self.object {
+            ConditionalObject::Broker => (1, 3),
+            ConditionalObject::Group(_) => (2, 3),
+            // Two state reads and up to three checks of the order map.
+            ConditionalObject::Topic(_) => (2, 5),
+            // A mode preflight, recheck and conflict refresh each read
+            // the Topic, the subscription group and the mode.
+            ConditionalObject::RequestMode { .. } => (2, 9),
+        };
+        let per_master = 3 * observation + 3 + 1 + core_reads;
+        let required = 2 + per_master * count;
+        if required > limit {
+            return Err(super::filter::PlanError::Budget {
+                required,
+                limit,
+                symbolic: false,
+            }
+            .into());
+        }
+        Ok(())
     }
 
     fn legacy_command(&self) -> &'static str {
@@ -163,7 +198,7 @@ impl Request {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Undo {
+pub(super) enum Undo {
     Reversible,
     Conditional,
     Unavailable,
@@ -207,7 +242,7 @@ pub(super) struct Review {
     pub(super) mode_topic: Option<String>,
     pub(super) brokers: BTreeMap<String, BrokerChange>,
     unsupported_fields: bool,
-    undo: Undo,
+    pub(super) undo: Undo,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -242,10 +277,15 @@ impl Digest {
 
     /// The operator's prefix selects a reviewed digest. Only the complete
     /// digest can be compared with a freshly observed plan.
-    fn check_prefix(&self, expected: &str) -> Result<(), Error> {
+    pub(super) fn validate_prefix(expected: &str) -> Result<(), Error> {
         if !(6..=64).contains(&expected.len()) || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(Error::Usage("Use 6 to 64 hexadecimal characters for --expect."));
         }
+        Ok(())
+    }
+
+    pub(super) fn check_prefix(&self, expected: &str) -> Result<(), Error> {
+        Self::validate_prefix(expected)?;
         if !self.full().starts_with(&expected.to_ascii_lowercase()) {
             return Err(Error::Usage("The digest does not match the reviewed plan."));
         }
@@ -255,7 +295,10 @@ impl Digest {
 
 #[derive(Debug)]
 pub(super) struct Plan {
-    review: Review,
+    pub(super) review: Review,
+    // Ephemeral, typed bases for per-master replacements. Kept out of the
+    // normalized review, digest and operation files.
+    bases: BTreeMap<String, ConditionalState>,
     digest: Digest,
     // Opaque table counters are observations for the local operation log.
     // They cannot authorize a subsequent conditional write.
@@ -277,7 +320,27 @@ impl Plan {
         };
         let masters = request.scope(context, budget)?;
         let mut session = open_session(client, target).await?;
-        let result = if matches!(
+        let result = Self::observe(&mut session, context, request, masters).await;
+        Box::pin(session.shutdown()).await;
+        result
+    }
+
+    pub(super) async fn refresh(
+        session: &mut ReadAdminSession,
+        context: &NamedContext,
+        request: &Request,
+        budget: usize,
+    ) -> Result<Self, Error> {
+        Self::observe(session, context, request, request.scope(context, budget)?).await
+    }
+
+    async fn observe(
+        session: &mut ReadAdminSession,
+        context: &NamedContext,
+        request: &Request,
+        masters: BTreeMap<&str, &str>,
+    ) -> Result<Self, Error> {
+        if matches!(
             session.check_context_identity(context.request()).await,
             Ok(DoctorStatus::Passed)
         ) {
@@ -316,9 +379,7 @@ impl Plan {
             })
         } else {
             Err(Error::InventoryChanged)
-        };
-        Box::pin(session.shutdown()).await;
-        result
+        }
     }
 
     fn from_reads(
@@ -331,6 +392,7 @@ impl Plan {
             return Err(Error::InventoryChanged);
         }
         let mut versions = BTreeMap::new();
+        let mut bases = BTreeMap::new();
         let mut brokers = BTreeMap::new();
         let mut undo = Undo::Reversible;
         let mut suggest_legacy = request.unsupported_fields;
@@ -390,6 +452,9 @@ impl Plan {
                 }
             }
             suggest_legacy |= matches!(blocked, Some(Block::UnsupportedBroker | Block::UnsupportedTopicType));
+            if let Ok(state) = state {
+                bases.insert(name.clone(), state);
+            }
             brokers.insert(name, BrokerChange { fields, blocked });
         }
         if request.unsupported_fields || brokers.values().any(|b| b.blocked.is_some()) {
@@ -421,6 +486,7 @@ impl Plan {
         Ok(Self {
             digest: Digest::of(&review)?,
             review,
+            bases,
             versions,
             group_attribute_keys: BTreeMap::new(),
             pins: None,
@@ -441,7 +507,25 @@ impl Plan {
         !self.review.unsupported_fields && self.review.brokers.values().all(|row| row.blocked.is_none())
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "full digest verification precedes set"))]
+    /// Preserve deterministic first-Broker order and compare complete typed
+    /// bases, so different unselected fields never share a replacement.
+    pub(super) fn groups(&self) -> Result<Vec<(patch::Patch, Vec<&str>)>, Error> {
+        let mut groups: Vec<(patch::Patch, Vec<&str>)> = Vec::new();
+        for (name, row) in &self.review.brokers {
+            let patch = self
+                .bases
+                .get(name)
+                .and_then(|state| patch::Patch::new(state, row))
+                .ok_or(Error::Usage("The plan is blocked or changed. Review it again."))?;
+            if let Some((_, group)) = groups.iter_mut().find(|(candidate, _)| *candidate == patch) {
+                group.push(name);
+            } else {
+                groups.push((patch, vec![name]));
+            }
+        }
+        Ok(groups)
+    }
+
     pub(super) fn verify(&self, reviewed: &Digest, expected: &str) -> Result<(), Error> {
         reviewed.check_prefix(expected)?;
         if !self.is_executable() || self.digest() != reviewed {

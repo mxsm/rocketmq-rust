@@ -111,6 +111,7 @@ impl Scope {
 #[derive(Debug)]
 pub(super) enum Error {
     Usage(&'static str),
+    LegacyCommand(&'static str),
     Unavailable(&'static str),
     Missing(&'static str),
     NotRecorded(Vec<&'static str>),
@@ -125,7 +126,9 @@ impl Error {
         match self {
             Self::Missing(_) => CliExitCode::NOT_FOUND,
             Self::Unavailable(_) | Self::NotRecorded(_) | Self::InventoryChanged => CliExitCode::SOFTWARE,
-            Self::Usage(_) | Self::Budget | Self::Plan(_) | Self::Target(_) => CliExitCode::USAGE,
+            Self::Usage(_) | Self::LegacyCommand(_) | Self::Budget | Self::Plan(_) | Self::Target(_) => {
+                CliExitCode::USAGE
+            }
         }
         .as_i32()
     }
@@ -141,6 +144,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(reason) | Self::Missing(reason) | Self::Unavailable(reason) => f.write_str(reason),
+            Self::LegacyCommand(command) => write!(f, "Blocked. Review 'rocketmq-rs mqadmin-rs help {command}'."),
             Self::InventoryChanged => f.write_str("The Broker inventory does not match the pinned target."),
             Self::NotRecorded(methods) => write!(f, "not recorded: {}", methods.join(", ")),
             Self::Budget => {

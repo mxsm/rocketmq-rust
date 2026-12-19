@@ -97,7 +97,7 @@ enum Action {
     },
     /// List objects or inspect the plan offline.
     Ls(ListPlan),
-    /// Preview field changes using a registered context. Execution is disabled.
+    /// Preview field changes. Use --apply to confirm and verify conditional writes.
     Set(set::Set),
     /// Manage local operation records.
     #[command(subcommand)]
@@ -267,12 +267,12 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         .unwrap_or("preview");
     // Clap can finish successfully on --help before seeing a later flag.
     // An execution request must never look like a successful preview.
-    if operation == "set" && requests_apply(args) {
+    if operation == "set" && requests_apply(args) && args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return render::failure(
             operation,
             Format::requested(args),
             CliExitCode::USAGE.as_i32(),
-            "Execution is disabled. Remove --apply to preview the change.",
+            "Remove --apply when requesting help.",
         );
     }
     let mut command =
@@ -445,20 +445,19 @@ async fn execute(
     result
 }
 
+pub(super) fn context_error(reason: ContextOpenError) -> Error {
+    match reason {
+        ContextOpenError::TlsUnavailable => Error::Usage("The selected context requires verified TLS."),
+        ContextOpenError::MissingCredential => {
+            Error::Usage("A credential referenced by the selected context is missing or invalid.")
+        }
+        ContextOpenError::SessionFailed => Error::Unavailable("Could not start a read-only session."),
+    }
+}
+
 pub(super) async fn open_session(client: Arc<ClientRuntime>, target: &Target) -> Result<ReadAdminSession, Error> {
     Ok(match target {
-        Target::Registered(context) => {
-            Box::pin(context.open(client))
-                .await
-                .map_err(|reason| match reason {
-                    ContextOpenError::TlsUnavailable => Error::Usage("The selected context requires verified TLS."),
-                    ContextOpenError::MissingCredential => {
-                        Error::Usage("A credential referenced by the selected context is missing or invalid.")
-                    }
-                    ContextOpenError::SessionFailed => Error::Unavailable("Could not start a read-only session."),
-                })?
-                .0
-        }
+        Target::Registered(context) => Box::pin(context.open(client)).await.map_err(context_error)?.0,
         Target::AdHoc(address) => Box::pin(
             ReadAdminBuilder::new(client)
                 .namesrv_addr(address.clone())

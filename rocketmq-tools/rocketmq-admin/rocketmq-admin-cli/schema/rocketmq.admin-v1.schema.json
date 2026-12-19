@@ -328,6 +328,15 @@
         ] }
       }
     },
+    "setRuntimeScope": {
+      "if": { "properties": { "object": { "pattern": "^broker/" } } },
+      "then": {
+        "$comment": "Older preview-only v1 plans always have applyAvailable=false and omit runtimeOnly.",
+        "if": { "properties": { "applyAvailable": { "const": true } } },
+        "then": { "required": ["runtimeOnly"] }
+      },
+      "else": { "properties": { "runtimeOnly": false } }
+    },
     "previewSet": {
       "properties": {
         "operation": { "const": "set" },
@@ -336,6 +345,7 @@
         "data": {
           "type": "object",
           "additionalProperties": false,
+          "$ref": "#/$defs/setRuntimeScope",
           "required": ["object", "topic", "digest", "brokers", "blocked", "unsupportedFields", "undo", "legacyCommand", "applyAvailable"],
           "properties": {
             "object": { "type": "string", "pattern": "^((topic|group)/[^/]+|broker/[^/]+/config)$" },
@@ -352,7 +362,8 @@
             "legacyCommand": { "enum": [
               null, "updateTopic", "updateTopicPerm", "updateStaticTopic", "updateSubGroup", "updateBrokerConfig", "setConsumeMode"
             ] },
-            "applyAvailable": { "const": false }
+            "runtimeOnly": { "const": true },
+            "applyAvailable": { "type": "boolean" }
           },
           "if": { "properties": { "blocked": { "const": false } } },
           "then": {
@@ -363,7 +374,7 @@
               } } }
             }
           },
-          "else": { "properties": { "undo": { "const": "unavailable" } } }
+          "else": { "properties": { "undo": { "const": "unavailable" }, "applyAvailable": { "const": false } } }
         }
       },
       "if": { "properties": { "data": { "properties": {
@@ -373,6 +384,101 @@
       } } } },
       "then": { "properties": { "status": { "const": "complete" }, "exitCode": { "const": 0 } } },
       "else": { "properties": { "status": { "const": "partial" }, "exitCode": { "const": 70 } } }
+    },
+    "setNames": {
+      "type": "array", "uniqueItems": true, "maxItems": 64, "items": { "$ref": "#/$defs/previewText" }
+    },
+    "setExecution": {
+      "properties": {
+        "operation": { "const": "set" },
+        "scope": { "$ref": "#/$defs/previewScope", "properties": { "registered": { "const": true } } },
+        "next": { "maxItems": 0 },
+        "data": {
+          "type": "object",
+          "required": ["object", "digest"],
+          "properties": {
+            "object": { "$ref": "#/$defs/previewSet/properties/data/properties/object" },
+            "digest": { "$ref": "#/$defs/previewSet/properties/data/properties/digest" }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "const": "cancelled" } } },
+      "then": { "properties": { "data": { "maxProperties": 2 }, "unknown": { "maxItems": 0 }, "exitCode": { "const": 130 } } },
+      "else": {
+        "properties": {
+          "status": { "enum": ["complete", "partial"] },
+          "data": {
+            "additionalProperties": false,
+            "$ref": "#/$defs/setRuntimeScope",
+            "required": [
+              "operationId", "topic", "brokers", "changed", "unchanged", "uncertain", "stopped",
+              "receiptSaved", "shutdownClean", "undo", "undoCommand"
+            ],
+            "properties": {
+              "object": true, "digest": true,
+              "operationId": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+              "topic": { "$ref": "#/$defs/previewSet/properties/data/properties/topic" },
+              "brokers": {
+                "type": "object", "minProperties": 1, "maxProperties": 64,
+                "propertyNames": { "$ref": "#/$defs/previewText" },
+                "additionalProperties": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["outcome", "version"],
+                  "properties": {
+                    "outcome": { "enum": ["verified", "unchanged", "failed", "unknown", "not_attempted"] },
+                    "version": { "type": ["integer", "null"], "minimum": 0 }
+                  }
+                }
+              },
+              "changed": { "$ref": "#/$defs/setNames" },
+              "unchanged": { "$ref": "#/$defs/setNames" },
+              "uncertain": { "$ref": "#/$defs/setNames" },
+              "stopped": { "type": ["string", "null"], "minLength": 1 },
+              "runtimeOnly": { "const": true },
+              "receiptSaved": { "type": "boolean" },
+              "shutdownClean": { "type": "boolean" },
+              "undo": { "$ref": "#/$defs/previewSet/properties/data/properties/undo" },
+              "undoCommand": { "type": ["string", "null"], "pattern": "^rocketmq-rs undo op/[0-9a-f]{1,8}$" }
+            },
+            "if": { "anyOf": [
+              { "properties": { "undo": { "const": "unavailable" } } },
+              { "properties": { "receiptSaved": { "const": false } } },
+              { "properties": { "changed": { "maxItems": 0 } } }
+            ] },
+            "then": { "properties": { "undoCommand": { "const": null } } }
+          }
+        },
+        "if": { "properties": { "status": { "const": "complete" } } },
+        "then": {
+          "properties": {
+            "exitCode": { "const": 0 },
+            "data": { "properties": {
+              "uncertain": { "maxItems": 0 }, "stopped": { "const": null },
+              "receiptSaved": { "const": true }, "shutdownClean": { "const": true },
+              "brokers": { "additionalProperties": { "properties": { "outcome": { "enum": ["verified", "unchanged"] } } } }
+            } }
+          }
+        },
+        "else": {
+          "properties": {
+            "exitCode": { "const": 70 },
+            "data": { "anyOf": [
+              { "properties": { "stopped": { "type": "string" } } },
+              { "properties": { "receiptSaved": { "const": false } } },
+              { "properties": { "shutdownClean": { "const": false } } }
+            ] }
+          },
+          "if": { "properties": { "data": { "properties": { "brokers": {
+            "additionalProperties": { "properties": { "outcome": { "not": { "const": "unknown" } } } }
+          } } } } },
+          "then": { "properties": {
+            "unknown": { "maxItems": 0 }, "data": { "properties": { "uncertain": { "maxItems": 0 } } }
+          } },
+          "else": { "properties": {
+            "unknown": { "minItems": 1 }, "data": { "properties": { "uncertain": { "minItems": 1 } } }
+          } }
+        }
+      }
     },
     "previewDiff": {
       "properties": {
@@ -606,7 +712,7 @@
         "required": ["name", "effect", "arguments", "subcommands"],
         "properties": {
           "name": { "$ref": "#/$defs/previewText" },
-          "effect": { "enum": ["read", "local", "compatibility"] },
+          "effect": { "enum": ["read", "write", "local", "compatibility"] },
           "arguments": { "$ref": "#/$defs/previewArguments" },
           "subcommands": { "$ref": "#/$defs/previewVerbs" }
         }
@@ -643,7 +749,10 @@
       "if": { "properties": { "status": { "enum": ["complete", "local", "partial", "timeout", "cancelled"] } } },
       "then": {
         "properties": { "error": false, "failures": { "maxItems": 0 } },
-        "if": { "properties": { "status": { "const": "partial" } } },
+        "if": {
+          "properties": { "status": { "const": "partial" } },
+          "not": { "properties": { "operation": { "const": "set" }, "data": { "required": ["operationId"] } } }
+        },
         "then": { "properties": { "unknown": { "minItems": 1 } } },
         "else": {
           "if": { "properties": { "status": { "enum": ["complete", "local", "timeout"] } } },
@@ -658,6 +767,7 @@
           { "$ref": "#/$defs/previewPoll" },
           { "$ref": "#/$defs/previewDiff" },
           { "$ref": "#/$defs/previewSet" },
+          { "$ref": "#/$defs/setExecution" },
           {
             "properties": {
               "operation": { "const": "tail" },
