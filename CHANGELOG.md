@@ -147,6 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(store):** Deserialize `maxHaTransferByteInSecond` with its production default of 100 MiB per second instead of the topic queue lock count, so a configuration that omits the field no longer throttles HA transfers to 32 bytes per second.
 - **fix(filter):** `BloomFilter::is_hit_bytes` returns an error instead of panicking when a bit position is negative or at least the filter's bit count ([#15167](https://github.com/mxsm/rocketmq-rust/pull/15167)).
 - **fix(model):** Keep escaped `=` and `:` in property keys so distinct configuration entries no longer overwrite each other ([#15171](https://github.com/mxsm/rocketmq-rust/issues/15171)).
 - **fix(client):** The admin client now reads the broker member group returned after a successful Controller election ([#15079](https://github.com/mxsm/rocketmq-rust/issues/15079)).
