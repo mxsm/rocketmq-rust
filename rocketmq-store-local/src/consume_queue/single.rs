@@ -22,7 +22,13 @@ use crate::consume_queue::record::CQ_STORE_UNIT_SIZE;
 pub enum ConsumeQueueTimeBoundary {
     /// Return the first queue offset whose timestamp is not less than the target.
     Lower,
-    /// Return the last queue offset whose timestamp is not greater than the target.
+    /// For a single queue, select the last offset at or before the target time,
+    /// or zero if there is no such record.
+    ///
+    /// For a batch queue, find the first file with a timestamp at or after the
+    /// target. Return the last qualifying batch's base offset in that file.
+    /// If none qualifies, return the last base offset seen, or `-1` if no
+    /// record was read.
     Upper,
 }
 
