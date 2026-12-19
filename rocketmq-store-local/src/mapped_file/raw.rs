@@ -102,8 +102,9 @@ impl MappedFileRawCore {
 
     /// Returns a source slice for a copied read without checking readable progress.
     ///
-    /// The provider is invoked only after the configured file-range check succeeds. A provider
-    /// that returns a slice shorter than the configured file size is rejected without panicking.
+    /// The provider runs only if the requested range fits the configured file size. Its slice can
+    /// be shorter than the file as long as it contains the whole range. If either range check
+    /// fails, the method returns `None`.
     #[inline]
     pub fn copied_read_slice<'a, F>(&self, mapped: F, pos: usize, size: usize) -> Option<&'a [u8]>
     where
