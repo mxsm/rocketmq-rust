@@ -80,6 +80,7 @@ use crate::core::config_state::ConsumerGroupConfigStateRequest;
 use crate::core::config_state::ConsumerGroupConfigStateResult;
 use crate::core::config_state::TopicConfigStateRequest;
 use crate::core::config_state::TopicConfigStateResult;
+use crate::core::config_state::{ConditionalObject, ConditionalState};
 use crate::core::consumer;
 use crate::core::consumer::ConsumerQueryAdmin;
 use crate::core::consumer_observation::ConsumerObservationQueryAdmin;
@@ -150,6 +151,9 @@ pub(crate) mod pinned;
 
 #[path = "read/bulk.rs"]
 mod bulk;
+
+#[path = "read/conditional.rs"]
+mod conditional;
 
 #[path = "read/doctor.rs"]
 mod doctor;
@@ -1653,6 +1657,17 @@ impl MessageMetadataQueryAdmin for ReadAdminSession {
 }
 
 impl ConfigStateQueryAdmin for ReadAdminSession {
+    fn query_conditional_state_at<'a>(
+        &'a mut self,
+        endpoint: &'a str,
+        object: &'a ConditionalObject,
+    ) -> AdminFuture<'a, ConditionalState> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            conditional::read(&self.inner, endpoint, object).await
+        })
+    }
+
     fn query_topic_config_state<'a>(
         &'a mut self,
         request: &'a TopicConfigStateRequest,

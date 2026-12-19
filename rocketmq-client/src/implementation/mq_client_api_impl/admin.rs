@@ -30,6 +30,8 @@ mod acl_workspace;
 #[cfg(feature = "admin-full")]
 mod compatibility;
 #[cfg(feature = "admin-read")]
+mod conditional_read;
+#[cfg(feature = "admin-read")]
 mod controller_rollout;
 mod metadata;
 #[cfg(feature = "admin-mutation")]

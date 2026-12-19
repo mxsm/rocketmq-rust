@@ -12,22 +12,101 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Logical, address-free configuration state queries.
+//! Logical configuration state queries and pinned read-only observations.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::core::consumer::GroupConfigTables;
+use crate::core::consumer::{is_protected_consumer_group, GroupConfigTables};
 use crate::core::error::required;
 use crate::core::query::AdminQueryResult;
+use crate::core::supervised_mutation::{
+    BrokerMutationConfigState, RequestModeValue, SubscriptionGroupReplacement, TopicReplacement,
+};
 use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
 /// Maximum logical Broker targets accepted by one configuration state query.
 pub const MAX_CONFIG_STATE_BROKERS: usize = 64;
+
+/// Object inspected on one selected master. The endpoint comes from the caller's
+/// validated inventory and is never part of the object identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConditionalObject {
+    Topic(String),
+    Group(String),
+    Broker,
+    RequestMode { topic: String, group: String },
+}
+
+impl ConditionalObject {
+    /// Validate business object names before discovery or any Broker reads.
+    ///
+    /// # Errors
+    /// Returns an invalid argument for reserved or malformed topic and group names.
+    pub fn validate(&self) -> AdminResult<()> {
+        let check_topic = |topic: &str| {
+            if TopicValidator::validate_topic(topic).valid() && !TopicValidator::is_system_topic(topic) {
+                Ok(())
+            } else {
+                Err(AdminError::invalid_argument(
+                    "topic",
+                    "expected a non-system Topic name",
+                ))
+            }
+        };
+        let check_group = |group: &str| {
+            if validate_subscription_group_name(group).is_ok() && !is_protected_consumer_group(group) {
+                Ok(())
+            } else {
+                Err(AdminError::invalid_argument(
+                    "group",
+                    "expected a non-system consumer group",
+                ))
+            }
+        };
+        match self {
+            Self::Topic(topic) => check_topic(topic),
+            Self::Group(group) => check_group(group),
+            Self::Broker => Ok(()),
+            Self::RequestMode { topic, group } => {
+                check_topic(topic)?;
+                check_group(group)
+            }
+        }
+    }
+}
+
+/// Allowlisted state observed on one master. Versions are opaque observations,
+/// never authorization to execute a change. Arbitrary attributes stay local to
+/// the adapter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConditionalState {
+    /// The Broker explicitly rejected a required read as unsupported.
+    Unsupported,
+    /// The current topic type cannot be represented by a conditional replacement.
+    UnsupportedTopicType,
+    /// Static queue mappings require the separate static-topic workflow.
+    StaticTopic,
+    /// The Broker explicitly reported that this topic or group does not exist.
+    Absent,
+    Topic {
+        version: u64,
+        config: TopicReplacement,
+    },
+    Group {
+        version: u64,
+        config: SubscriptionGroupReplacement,
+    },
+    Broker(BrokerMutationConfigState),
+    /// An unconfigured request mode is distinct from an explicit PULL mode.
+    RequestMode(Option<RequestModeValue>),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicConfigStateRequest {
@@ -120,6 +199,26 @@ pub struct ConsumerGroupConfigStateResult {
 /// Read-only logical configuration state queries. Version values are opaque
 /// CAS observations and do not confer mutation capability.
 pub trait ConfigStateQueryAdmin: Send {
+    /// Query one master from a validated inventory without route rediscovery.
+    /// A read-only capability check precedes single-topic and single-group reads.
+    ///
+    /// # Errors
+    /// Returns an error for invalid input, unavailable or inconsistent evidence,
+    /// or an adapter lacking this query. Only explicit protocol responses establish
+    /// unsupported operations or absence.
+    fn query_conditional_state_at<'a>(
+        &'a mut self,
+        _endpoint: &'a str,
+        _object: &'a ConditionalObject,
+    ) -> AdminFuture<'a, ConditionalState> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_conditional_state_at",
+                "conditional state is unavailable on this adapter",
+            ))
+        })
+    }
+
     fn query_topic_config_state<'a>(
         &'a mut self,
         request: &'a TopicConfigStateRequest,
@@ -186,6 +285,30 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_objects_reject_reserved_or_invalid_names_before_reading() {
+        for object in [
+            ConditionalObject::Topic("rmq_sys_reserved".into()),
+            ConditionalObject::Group("%SYS%reserved".into()),
+            ConditionalObject::RequestMode {
+                topic: "bad/topic".into(),
+                group: "billing".into(),
+            },
+            ConditionalObject::RequestMode {
+                topic: "orders".into(),
+                group: "invalid group".into(),
+            },
+        ] {
+            assert!(object.validate().is_err());
+        }
+        ConditionalObject::RequestMode {
+            topic: "orders".into(),
+            group: "billing".into(),
+        }
+        .validate()
+        .unwrap();
+    }
 
     #[test]
     fn requests_normalize_sort_deduplicate_and_bound_broker_names() {

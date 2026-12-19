@@ -249,7 +249,7 @@ pub(super) async fn subscribers(
     Ok(result)
 }
 
-fn response_code(error: &ClientError) -> Option<i32> {
+pub(super) fn response_code(error: &ClientError) -> Option<i32> {
     error.broker_response_code().or_else(|| {
         error
             .source_ref::<MQClientException>()

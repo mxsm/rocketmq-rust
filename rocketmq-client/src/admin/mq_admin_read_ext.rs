@@ -47,6 +47,8 @@ use rocketmq_protocol::protocol::subscription::subscription_group_config::Subscr
 
 use super::default_mq_admin_ext::DefaultMQAdminExt;
 
+mod conditional;
+
 impl DefaultMQAdminExt {
     /// Read one complete topic table from a pinned Broker using request 21.
     ///

@@ -558,6 +558,40 @@ rocketmq-rs diff group/order-service/config --from context:east-test --to prod: 
 相同退出 0，有差异退出 1。任一侧存在未知值时，`diff` 会提示 `cannot compare`
 并退出 70，即使其他字段已有明确差异。该命令不接受 `--allow-unknown`。
 
+### 核对变更计划
+
+计划逐台列出主 Broker 上哪些字段会变。下面两台 Broker 的权限不同，目标都是只读。
+核对时要看每台的现值、目标值和撤销条件。
+
+```text
+PLAN  53d610  nothing has been written
+  Context  prod  cluster East
+  Object   topic/Orders
+  Scope    2 Broker(s)
+  broker-a
+    order  false -> true
+    perm  6 -> 4
+  broker-b
+    order  false -> true
+    perm  2 -> 4
+  Undo     available after checking the changed fields
+```
+
+这是只读计划模块的输出示例。当前预览版尚未开放 `set` 和 `--apply`。
+生成计划必须使用登记过的环境，不能用临时的 `-n` 地址选择变更目标。
+
+`PLAN` 后的六位十六进制字符是 SHA-256 摘要的开头。摘要涵盖环境、集群、对象、
+受影响的 Broker、所选字段的现值和目标值、阻止执行的原因及撤销条件。
+计算前会对键排序，调整字段顺序或修改无关的消费组不会影响摘要。
+表版本号单独保留，供条件检查使用。核对时，`--expect` 至少需要六位十六进制字符，
+已审阅的计划与重新计算的计划要比较**完整摘要**。
+
+每台主 Broker 都必须支持所需查询。只要一台 Java 或旧版 Rust Broker 明确回答不支持，
+整个计划就会标为 `BLOCKED`。超出条件写范围的字段或 Topic 类型也会阻止执行。
+计划会提示如何查询对应的旧命令，例如 `rocketmq-rs mqadmin-rs help updateTopic`。
+使用前应另行核对旧命令的影响，工具不会自动切换到旧命令。配置不存在、权限不足或
+无法读到完整状态时，也不能执行。
+
 ### 在脚本中读取 JSON 结果
 
 使用 `catalog` 可离线查看当前版本支持的命令。结果的 `data` 对象列出动词及其操作类型、
