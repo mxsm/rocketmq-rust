@@ -88,7 +88,7 @@ fn read_command(arguments: &[OsString]) -> bool {
         Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "record" | "tail" | "--show-target") => true,
         // Only the preview is a read. Refuse execution requests before
         // parsing, even when supplied after a positional argument.
-        Some("set" | "new" | "rm") => !requests_apply(arguments),
+        Some("set" | "new" | "rm" | "undo") => !requests_apply(arguments),
         Some("run") => {
             !requests_apply(arguments)
                 && matches!(

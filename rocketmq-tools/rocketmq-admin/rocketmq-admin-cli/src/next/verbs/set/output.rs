@@ -27,6 +27,10 @@ use crate::next::plan::Undo;
 use crate::next::render::{self, Format, Identity, Report};
 use crate::next::target::write_result;
 
+fn verb(plan: &Plan) -> &'static str {
+    plan.review.action.as_ref().map_or("set", |action| action.label())
+}
+
 fn identity(plan: &Plan) -> Identity {
     Identity {
         context: Some(plan.review.environment.clone()),
@@ -35,11 +39,11 @@ fn identity(plan: &Plan) -> Identity {
     }
 }
 
-pub(super) fn cancelled(format: Format, plan: &Plan) -> Result<i32, Error> {
+pub(in crate::next::verbs) fn cancelled(format: Format, plan: &Plan) -> Result<i32, Error> {
     let text = match format {
         Format::Table => "Cancelled. Nothing has been written.\n".to_owned(),
         Format::Json => render::poll(
-            "set",
+            verb(plan),
             "cancelled",
             130,
             Some(&identity(plan)),
@@ -82,7 +86,7 @@ impl<'a> Applied<'a> {
                 Outcome::Unchanged | Outcome::Failed | Outcome::NotAttempted => unchanged.push(name.as_str()),
             }
         }
-        let undo = plan.review.undo;
+        let undo = plan.review.undo_after(&record.output.brokers);
         let undo_command = (record.saved && !changed.is_empty() && undo != Undo::Unavailable)
             .then(|| format!("rocketmq-rs undo op/{}", record.id));
         Self {
@@ -105,9 +109,16 @@ impl<'a> Applied<'a> {
 
     fn table(&self, plan: &Plan, prefix: &str, custom: bool) -> String {
         let mut text = format!(
-            "SET  {}  op/{prefix}\n  Context  {}  cluster {}\n  Object   {}\n",
-            self.digest, plan.review.environment, plan.review.cluster, self.object
+            "{}  {}  op/{prefix}\n  Context  {}  cluster {}\n  Object   {}\n",
+            verb(plan).to_ascii_uppercase(),
+            self.digest,
+            plan.review.environment,
+            plan.review.cluster,
+            self.object
         );
+        if let Some(notice) = plan.review.action_notice() {
+            let _ = writeln!(text, "  {notice}");
+        }
         if let Some(topic) = self.topic {
             let _ = writeln!(text, "  Topic    {topic}");
         }
@@ -140,7 +151,7 @@ impl<'a> Applied<'a> {
         }
         let _ = writeln!(text, "Inspect  rocketmq-rs get op/{}", self.operation_id);
         if let Some(command) = &self.undo_command {
-            let _ = writeln!(text, "Undo preview (when available)  {command}");
+            let _ = writeln!(text, "Undo preview  {command}");
         }
         if custom {
             text.push_str("Use the same --context-file with these commands.\n");
@@ -149,7 +160,13 @@ impl<'a> Applied<'a> {
     }
 }
 
-pub(super) fn render(format: Format, plan: &Plan, record: Recorded<Execution>, clean: bool, custom: bool) -> i32 {
+pub(in crate::next::verbs) fn render(
+    format: Format,
+    plan: &Plan,
+    record: Recorded<Execution>,
+    clean: bool,
+    custom: bool,
+) -> i32 {
     let data = Applied::new(plan, &record, clean);
     let complete = data.stopped.is_none() && data.receipt_saved && clean;
     let code = if complete { 0 } else { 70 };
@@ -164,9 +181,9 @@ pub(super) fn render(format: Format, plan: &Plan, record: Recorded<Execution>, c
                 );
             }
             let status = if complete { "complete" } else { "partial" };
-            match render::poll("set", status, code, Some(&identity(plan)), &report, data) {
+            match render::poll(verb(plan), status, code, Some(&identity(plan)), &report, data) {
                 Ok(text) => write_result(&text, code),
-                Err(error) => render::failure("set", format, error.code(), error),
+                Err(error) => render::failure(verb(plan), format, error.code(), error),
             }
         }
     }

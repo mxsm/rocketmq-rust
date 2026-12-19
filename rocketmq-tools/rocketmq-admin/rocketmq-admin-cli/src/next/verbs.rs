@@ -30,6 +30,7 @@ pub(super) mod run;
 pub(super) mod set;
 pub(super) mod tail;
 mod topics;
+pub(super) mod undo;
 pub(super) mod wait;
 pub(super) mod watch;
 pub(super) mod why;

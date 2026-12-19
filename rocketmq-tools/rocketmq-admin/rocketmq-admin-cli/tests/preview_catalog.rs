@@ -117,6 +117,31 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
 }
 
 #[test]
+fn undo_uses_the_recorded_scope_and_offers_only_guarded_changes() {
+    let data = catalog();
+    let undo = named(&data["verbs"], "undo");
+    let help = offline(&["undo", "--help"]);
+    assert_eq!(undo["effect"], "write");
+    assert_eq!(named(&undo["arguments"], "address")["required"], true);
+    for flag in [
+        "--context",
+        "--cluster",
+        "--context-file",
+        "--step",
+        "--apply",
+        "--expect",
+        "--note",
+        "--max-calls",
+        "--output",
+    ] {
+        assert!(has_flag(undo, flag) && help.contains(flag), "{flag}");
+    }
+    for flag in ["-n", "--broker", "--at", "--allow-unknown", "--force"] {
+        assert!(!has_flag(undo, flag), "{flag}");
+    }
+}
+
+#[test]
 fn set_advertises_conditional_execution_and_requires_a_registered_context() {
     let data = catalog();
     let set = named(&data["verbs"], "set");

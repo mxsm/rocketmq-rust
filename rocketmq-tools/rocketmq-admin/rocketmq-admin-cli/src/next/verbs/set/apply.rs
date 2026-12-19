@@ -19,11 +19,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rocketmq_admin_core::core::config_state::{ConditionalState, ConfigStateQueryAdmin};
+use rocketmq_admin_core::core::security::AdminCredentials;
 use rocketmq_admin_core::core::topic::TopicUpdateOutcome;
 use rocketmq_admin_core::named_context::NamedContext;
 use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorStatus, ReadAdminSession};
 
 use super::{Digest, Error, Plan, Request, Set};
+use crate::next::ops::writer::Annotation;
 use crate::next::ops::{BrokerResult, Outcome, Results, writer::Recorded};
 use crate::next::plan::patch::Patch;
 use crate::next::query::context_error;
@@ -37,6 +39,7 @@ enum Stop {
     Preflight,
     Changed,
     OrderMap,
+    Drain,
     Conflict,
     Rejected,
     Unverified,
@@ -48,6 +51,9 @@ impl Stop {
             Self::Preflight => "Cannot verify the pinned master and its current configuration.",
             Self::Changed => "The configuration changed during preflight. Review a fresh plan.",
             Self::OrderMap => "The change requires a separate NameServer order configuration update.",
+            Self::Drain => {
+                "Cannot confirm that the retiring queues are still drained. Check traffic and preview again."
+            }
             Self::Conflict => "Conditional write refused because the state changed.",
             Self::Rejected => "The Broker change was rejected or not sent.",
             Self::Unverified => "Write, persistence or read-back could not be verified.",
@@ -55,7 +61,7 @@ impl Stop {
     }
 }
 
-pub(super) struct Execution {
+pub(in crate::next::verbs) struct Execution {
     pub(super) brokers: Results,
     pub(super) stopped: Option<&'static str>,
 }
@@ -74,17 +80,49 @@ pub(super) async fn run(
         let plan = Plan::refresh(&mut reader, context, request, options.max_calls).await?;
         plan.require_executable()?;
         plan.verify(approved, expected)?;
+        Write {
+            client,
+            context,
+            request,
+            credentials,
+            file,
+            annotation: &options.annotation,
+        }
+        .execute(&mut reader, &plan, async |_, _| true)
+        .await
+    }
+    .await;
+    Box::pin(reader.shutdown()).await;
+    result
+}
+
+/// Shared conditional execution for set and undo. The extra read guard runs
+/// after preflight and just before each seal is consumed.
+pub(in crate::next::verbs) struct Write<'a> {
+    pub(in crate::next::verbs) client: Arc<ClientRuntime>,
+    pub(in crate::next::verbs) context: &'a NamedContext,
+    pub(in crate::next::verbs) request: &'a Request,
+    pub(in crate::next::verbs) credentials: Option<AdminCredentials>,
+    pub(in crate::next::verbs) file: &'a Path,
+    pub(in crate::next::verbs) annotation: &'a Annotation,
+}
+
+impl Write<'_> {
+    pub(in crate::next::verbs) async fn execute(
+        self,
+        reader: &mut ReadAdminSession,
+        plan: &Plan,
+        mut guard: impl AsyncFnMut(&mut ReadAdminSession, &str) -> bool,
+    ) -> Result<Recorded<Execution>, Error> {
         let groups = plan.groups()?;
-        let lane = client.service_context().storage_io();
-        let reader = &mut reader;
-        let client = client.clone();
-        options
-            .annotation
-            .record(lane, file, &plan, |_| async move {
-                let sessions = Sessions::new(client, context, &request.object, credentials);
+        let lane = self.client.service_context().storage_io();
+        let client = self.client.clone();
+        self.annotation
+            .record(lane, self.file, plan, |_| async move {
+                let sessions = Sessions::new(client, self.context, &self.request.object, self.credentials);
                 let mut result = Execution::pending(&groups);
                 for (patch, names) in groups {
-                    if let Err(reason) = result.group(&sessions, reader, &patch, names).await {
+                    if let Err(reason) = result.group(&sessions, reader, &patch, names, &mut guard).await {
                         result.stopped = Some(reason.reason());
                         break;
                     }
@@ -94,9 +132,6 @@ pub(super) async fn run(
             .await
             .map_err(Error::from)
     }
-    .await;
-    Box::pin(reader.shutdown()).await;
-    result
 }
 
 impl Execution {
@@ -126,6 +161,7 @@ impl Execution {
         reader: &mut ReadAdminSession,
         patch: &Patch,
         names: Vec<&str>,
+        guard: &mut impl AsyncFnMut(&mut ReadAdminSession, &str) -> bool,
     ) -> Result<(), Stop> {
         let mut prepared = Vec::with_capacity(names.len());
         let mut status = Ok(());
@@ -148,6 +184,11 @@ impl Execution {
         for (name, seal) in prepared {
             if status.is_err() {
                 seal.close().await;
+                continue;
+            }
+            if !guard(reader, name).await {
+                seal.close().await;
+                status = Err(Stop::Drain);
                 continue;
             }
             let outcome = seal.commit(name).await;

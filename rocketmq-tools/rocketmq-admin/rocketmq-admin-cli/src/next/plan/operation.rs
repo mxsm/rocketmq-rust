@@ -28,6 +28,7 @@ use rocketmq_admin_core::core::config_state::ConditionalReview;
     deny_unknown_fields
 )]
 pub(in crate::next) enum Action {
+    Undo { source: String, step: Option<u8> },
     New { like: Option<String> },
     Rm { even_if_in_use: bool },
     Run { operation: OneOff },
@@ -73,6 +74,7 @@ pub(in crate::next) enum OneOff {
 impl Action {
     pub(in crate::next) fn label(&self) -> &'static str {
         match self {
+            Self::Undo { .. } => "undo",
             Self::New { .. } => "new",
             Self::Rm { .. } => "rm",
             Self::Run { operation } => match operation {

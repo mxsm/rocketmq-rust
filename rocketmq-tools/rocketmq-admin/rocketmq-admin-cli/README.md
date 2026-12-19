@@ -638,9 +638,59 @@ and check the live values before retrying. Use `rocketmq-rs ls ops` or
 `rocketmq-rs get op/7e91`, replacing `7e91` with `data.operationId` or a
 unique prefix. Repeat `--context-file PATH` if you used a custom file.
 
-The `undo` command is not yet available. Drain the added queues before
-restoring the original queue count. Conditional writes cannot remove a
-newly created consume mode override.
+### Undo a verified change
+
+Use the operation ID or a unique prefix from `ls ops`. Run the preview on the
+machine that recorded the change, with the same `--context-file PATH` if you
+specified one. The CLI checks the recorded context, cluster and pinned
+Brokers. Optional `--context` and `--cluster` must match that record.
+
+```bash
+rocketmq-rs undo op/7e91 --output json
+```
+
+If the change partly succeeded, `undo` targets only Brokers with verified
+writes. Check `data.excluded` for the rest. A missing receipt prevents undo.
+Inspect the live values with `rocketmq-rs get op/7e91` in that case.
+`data.comparisons` shows the three-way check for each field that actually
+changed on each Broker.
+
+| Current value | Decision |
+| --- | --- |
+| Matches the value the operation wrote | Restore that Broker's previous value. |
+| Matches the previous value | Skip this field. |
+| Matches neither | Stop the entire plan and show the previous, written and current values. |
+
+Other fields retain their current values. An edit to another group can change
+the table version without blocking undo. If `data.applyAvailable` is true,
+save the undo preview's `data.digest` as `UNDO_DIGEST` before applying.
+
+```bash
+rocketmq-rs undo op/7e91 --apply --expect "$UNDO_DIGEST" --note "CHG-42" --output json
+```
+
+Scripts require `--expect`. At a terminal, type the exact object name, such as
+`order-service`. Like `set`, each undo uses conditional writes and per-Broker
+read-back. Use the new operation ID to reverse the undo. You cannot undo
+`new`, `rm`, `run` or the creation of a consume mode override.
+
+#### Drain added queues before shrinking
+
+For example, if an expansion from 8 to 16 queues left unread messages in
+queues 8–15, preview the staged plan with `rocketmq-rs undo op/8c20`.
+Pause producers throughout the change. A producer using a cached route or an
+explicit queue ID can still send to a retiring queue after step 1.
+
+1. Preview `rocketmq-rs undo op/8c20 --step 1` to reduce the write queue count to 8.
+   Apply that step to advertise the smaller write queue count.
+2. Keep consumers running. Repeat `rocketmq-rs undo op/8c20 --output json`
+   and check `data.queues` until every group has drained queues 8–15.
+3. Preview `rocketmq-rs undo op/8c20 --step 3` and apply it separately to
+   restore the read queue count. The CLI checks again and refuses to shrink
+   if any messages remain unread or the drain status is unknown.
+
+For each write, repeat the corresponding `--step` command with `--apply`.
+In scripts, pass that step's own reviewed digest with `--expect`.
 
 ### Create a Topic or consumer group
 
@@ -780,8 +830,8 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
-accepts commands in this mode. It allows `set`, `new`, `rm` and remote `run`
-previews. You can also use `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
+accepts commands in this mode. It allows previews of `set`, `undo`, `new`, `rm` and
+remote `run`. You can also use `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
 `record`, `record pack`, `diff`, `tail`, `catalog`, `completion`, `--show-target`,
 help and version information. Writes (including `run clean-ops`), older
 tasks and compatibility entry points such as `mqadmin-rs` and

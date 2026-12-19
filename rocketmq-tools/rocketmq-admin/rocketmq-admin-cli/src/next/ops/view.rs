@@ -136,7 +136,7 @@ impl Entry {
         if let Some(action) = &review.action {
             summary = format!("{} {}", action.label(), summary.trim_start());
             row.set("action", action.label());
-            row.set("undo", "unavailable");
+            row.set("undo", review.undo.label());
         }
         row.set("change", summary);
         row.set("result", self.status());
@@ -209,6 +209,25 @@ pub(in crate::next) fn list(
             write_result(&text, 0)
         }
     })
+}
+
+/// Read the exact durable pair together. A lone intent or a later read of
+/// the desired value cannot prove this operator performed the change.
+pub(in crate::next) fn for_undo(
+    runtime: RuntimeConfig,
+    file: PathBuf,
+    input: String,
+) -> Result<(String, RecordedPlan, Results), QueryError> {
+    let entry = local(runtime, move || {
+        let storage = Storage::open(&file, Access::Inspect)?;
+        let ids = storage.ids()?;
+        let index = resolve(&ids, &input)?;
+        Entry::read(&storage, &ids[index])
+    })?;
+    let receipt = entry.result.ok_or(QueryError::Unavailable(
+        "No verified receipt. Inspect the interrupted operation with get op/ID.",
+    ))?;
+    Ok((entry.intent.id, entry.intent.plan, receipt.brokers))
 }
 
 pub(in crate::next) fn get(runtime: RuntimeConfig, options: &Options, input: &str) -> Result<i32, QueryError> {
@@ -284,7 +303,7 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
     );
     let notice = review.action_notice();
     if let Some(action) = &review.action {
-        let _ = writeln!(text, "  Action  {}  Undo unavailable", action.label());
+        let _ = writeln!(text, "  Action  {}  Undo {}", action.label(), review.undo.label());
     }
     if let Some(text_notice) = &notice {
         let _ = writeln!(text, "  {text_notice}");
@@ -314,7 +333,8 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
     for (broker, before) in &review.brokers {
         let result = entry.result.as_ref().and_then(|r| r.brokers.get(broker));
         let now = observed.and_then(|p| p.observed(broker));
-        let absent = observed.is_some_and(|p| p.absent(broker)) && review.action.is_some();
+        let absent = observed.is_some_and(|p| p.absent(broker))
+            && matches!(review.action, Some(Action::New { .. } | Action::Rm { .. }));
         let after_version = result.and_then(|r| r.version).or_else(|| now.and_then(|(_, v)| v));
         let state = if let Some(result) = result {
             if result.outcome == Outcome::Unknown {
@@ -344,7 +364,7 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
             let mut row = Record::new(address).broker(broker);
             if let Some(action) = &review.action {
                 row.set("action", action.label());
-                row.set("undo", "unavailable");
+                row.set("undo", review.undo.label());
             }
             if let Some(text_notice) = &notice {
                 row.set("notice", text_notice.as_str());
