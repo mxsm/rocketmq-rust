@@ -94,7 +94,7 @@ rocketmq-rs mqadmin-rs help consumerProgress
 `diagnose`、`watch lag`、`inspect`、`plan`、`snapshot`、`find`、`explain`、
 `context` 和 `doctor` 保持原有输出和退出码。使用命令域或 Java 扁平命令时，请加
 `mqadmin-rs` 前缀。例如，`rocketmq-rs consumerProgress` 会在连接集群前以 64 退出。
-错误信息给出兼容写法，有对应新语法时也用占位符展示规划中的写法。程序不会自动执行建议。
+错误信息给出兼容写法，有对应新语法时也用占位符展示建议写法。程序不会自动执行建议。
 
 Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`。将归档解压到空目录，
 在该目录执行 `./install.sh "$HOME/.local/bin"`。安装脚本保留已有文件。
@@ -479,6 +479,87 @@ CLI 保留各 Broker 上未选字段的原值，逐台回读验证，最后把�
 
 当前版本尚未提供 `undo` 命令。恢复原队列数前，必须先消费完新增队列中的消息。
 新建的消费模式设置无法通过条件写入删除。
+
+### 创建 Topic 或消费组
+
+`new`、`rm` 和远程 `run` 命令需要已注册的环境，默认只做预览。要将 `prod` 中
+`Orders` 的基本配置复制到 `east-test`，先注册这两个环境。
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders --output json
+```
+
+核对 `data.brokers`，确认 `data.applyAvailable` 为 true，将本次预览的
+`data.digest` 保存为 `REVIEWED_DIGEST`。以下命令会创建 Topic。
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders \
+  --apply --expect "$REVIEWED_DIGEST" --output json
+```
+
+脚本必须通过 `--expect` 传入已核对的摘要。终端交互时，即使指定 `--expect`，
+仍须准确输入对象名（本例为 `OrdersCopy`）。`new` 和 `rm` 默认选择所有已注册的主
+Broker，可重复指定 `--broker NAME` 缩小范围。`new` 要求目标在每个选中的
+Broker 上都不存在，按此条件创建后逐个回读验证。
+
+- 新 Topic 默认有 8 个读队列和 8 个写队列，`perm=6`、`order=false`、
+  `message-type=normal`。新消费组默认最多重试 16 次。
+- `--like` 从同类对象复制 `set` 表中的基本字段，按 Broker 逻辑名称匹配。
+  找不到同名 Broker 时，所有可用来源的基本配置必须一致。可用 `FIELD=VALUE`
+  覆盖默认值或复制的值。附加属性、消费组重试策略、消息和位点不会复制。
+  使用 `order=true` 时，执行前会检查所有有序 Topic 的 NameServer 配置。若需修改配置，整批会在首次写入前停止。
+
+批量创建时，用 `rocketmq-rs new -f objects.yaml --output json` 预览。YAML 或 JSON
+列表最多 1 MiB，须包含同一环境下 1 至 64 个不重复的目标。
+
+```yaml
+- address: east-test:topic/OrdersCopy
+  like: prod:topic/Orders
+- address: east-test:group/orders-copy
+  fields: {retry-max-times: 8}
+```
+
+核对 `data.items` 后使用整批的摘要。每个开始执行的对象单独记录意图和结果，
+首个失败会中止后续操作。
+
+### 删除前检查使用情况
+
+```bash
+rocketmq-rs rm east-test:topic/OrdersCopy --output json
+```
+
+在 `data.usage` 中查看实时引用关系。有消费者在线、Topic 在最近 10 分钟内有写入，
+或检查结果不完整时，默认禁止删除。Broker 无法确定生产者写入哪个 Topic，
+单独出现 `Producers unknown` 不会阻止删除。如果确实要承担风险，需加上
+`--even-if-in-use` 重新预览，使用新摘要执行时也要保留该选项。
+
+**请先停止相关流量。** CLI 在确认后复查使用情况，删除前逐个核对 Broker 配置，
+删除后回读确认对象已不存在。Broker 不支持原子条件删除。删除 Topic 会移除消息和
+位点，删除消费组会移除该组位点。NameServer 可能仍保留路由。本机计划只可用于重建基本配置。
+
+### 执行一次性操作
+
+用 `rocketmq-rs run send-check east-test:topic/OrdersCopy` 预览。
+实际执行会发送真实消息，请核对目标范围。
+
+| `rocketmq-rs run` 后的参数 | 执行效果 |
+| --- | --- |
+| `clean-cq broker/NAME [--topic TOPIC]` | 清理整个 Broker 上所有符合条件的队列。`--topic` 只校验路由。 |
+| `clean-topics broker/NAME` 或 `clean-log broker/NAME` | 清理闲置 Topic 数据或请求清理过期 CommitLog。 |
+| `reset-flush-offset broker/NAME:ID --offset N` | 在副本（ID > 0）上设置主节点刷盘位点。消费位点保持不变。 |
+| `switch-timer broker/NAME --role F` | 切换到文件时间轮（`F`）或 RocksDB 时间线（`R`）引擎。 |
+| `lite-dispatch broker/NAME --topic TOPIC --group GROUP` | 为组内所有客户端触发 Lite 分发，可加 `--client-id ID` 限定单个客户端。`--topic` 仅用于选择路由。 |
+| `send topic/NAME --body TEXT` | 发送一条消息。可选 `--keys KEYS`、`--tags TAGS`，也可成对指定 `--broker NAME --queue N`。 |
+| `deliver topic/NAME --message-id ID --group GROUP --client-id CID` | 使用物理消息 ID。CLI 会先核对消息所属的 Topic 和 Broker，再请求直投。客户端可能重复处理消息。 |
+| `send-check topic/NAME`、`send-check broker/NAME` 或 `send-check cluster/NAME` | 默认 `--count 2 --size 128`（字节）。Topic 至少发两条，集群按每个主 Broker 计数，单个 Broker 额外发送一条预热消息。 |
+
+`run elect broker/NAME` 和 `run clean-metadata controller/NAME` 仅通过
+`data.legacyCommand` 预览兼容命令。用户、ACL、Controller 配置、NameServer 配置和键值的变更、
+`set topic/NAME/order` 以及删除冷数据限流配置也仅支持预览。
+`run clean-ops` 会立即清理过期的本机记录。
+
+上述操作均不自动重试、回滚或撤销。结果未知时，先用 `rocketmq-rs get op/ID`
+查看记录并核查目标，再决定是否重试。
 
 ## 用 mqadmin-rs 执行 Java 风格的命令
 

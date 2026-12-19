@@ -48,18 +48,7 @@ impl<'a> Sessions<'a> {
         object: &'a ConditionalObject,
         credentials: Option<AdminCredentials>,
     ) -> Self {
-        let builder = MutationAdminBuilder::new(client)
-            .namesrv_addr(context.request().nameserver())
-            .vip_channel_enabled(false)
-            .timeout_millis(2_000);
-        let mut builder = if context.requires_tls() {
-            builder.require_verified_tls()
-        } else {
-            builder.use_tls(false)
-        };
-        if let Some(credentials) = credentials {
-            builder = builder.credentials(credentials);
-        }
+        let builder = crate::next::verbs::change::builder(client, context, credentials);
         Self {
             context,
             object,

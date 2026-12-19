@@ -144,7 +144,7 @@ impl Entry {
         if intent.id != id
             || intent.version != 1
             || intent.note.as_ref().is_some_and(|s| !writer::safe_note(s))
-            || intent.plan.request().is_none()
+            || !intent.plan.valid()
         {
             return Err(Error::Corrupt);
         }

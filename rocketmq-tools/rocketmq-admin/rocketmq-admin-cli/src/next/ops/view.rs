@@ -28,6 +28,7 @@ use super::*;
 use crate::next::Address;
 use crate::next::address::Object;
 use crate::next::filter;
+use crate::next::plan::operation::Action;
 use crate::next::plan::{Plan, Value};
 use crate::next::query::Options;
 use crate::next::render::{self, Cell, Format, Identity, Record, Report};
@@ -92,7 +93,8 @@ impl Run {
 fn selector(address: &Address) -> Result<String, QueryError> {
     if address.facet().is_none_or(|facet| facet == "config") {
         match address.object() {
-            Object::Topic(_) | Object::Group(_) => return Ok(address.object().to_string()),
+            Object::Topic(_) | Object::Group(_) | Object::Cluster(_) => return Ok(address.object().to_string()),
+            Object::Broker { id: Some(id), .. } if *id != 0 => return Ok(address.object().to_string()),
             Object::Broker {
                 name,
                 id: None | Some(0),
@@ -100,7 +102,7 @@ fn selector(address: &Address) -> Result<String, QueryError> {
             _ => {}
         }
     }
-    Err(QueryError::Usage("Scope ls ops to a Topic, group or primary Broker."))
+    Err(QueryError::Usage("Scope ls ops to a Topic, group, cluster or Broker."))
 }
 
 impl Entry {
@@ -131,6 +133,11 @@ impl Entry {
         if let Some(topic) = &review.mode_topic {
             let _ = write!(summary, " for topic/{topic}");
         }
+        if let Some(action) = &review.action {
+            summary = format!("{} {}", action.label(), summary.trim_start());
+            row.set("action", action.label());
+            row.set("undo", "unavailable");
+        }
         row.set("change", summary);
         row.set("result", self.status());
         row.set("note", self.intent.note.as_deref().unwrap_or_default());
@@ -155,7 +162,11 @@ pub(in crate::next) fn list(
             let entry = Entry::read(&storage, id)?;
             let review = &entry.intent.plan.review;
             if environment.as_ref().is_none_or(|name| name == &review.environment)
-                && object.as_ref().is_none_or(|key| key == &review.object)
+                && object.as_ref().is_none_or(|key| {
+                    key == &review.object
+                        || (key.strip_suffix("/config") == Some(&review.object)
+                            && matches!(review.action, Some(Action::Run { .. })))
+                })
             {
                 rows.push((entry.intent.started, entry.summary(prefix(&ids, index))));
             }
@@ -208,7 +219,7 @@ pub(in crate::next) fn get(runtime: RuntimeConfig, options: &Options, input: &st
         let ids = storage.ids()?;
         let index = resolve(&ids, &input)?;
         let entry = Entry::read(&storage, &ids[index])?;
-        let target = if entry.result.is_none() {
+        let target = if entry.result.is_none() && !matches!(entry.intent.plan.review.action, Some(Action::Run { .. })) {
             let saved = &entry.intent.plan;
             NamedContext::load(&saved.review.environment, Some(&file))
                 .ok()
@@ -249,7 +260,7 @@ pub(in crate::next) fn get(runtime: RuntimeConfig, options: &Options, input: &st
 
 fn cell(value: Option<Value>) -> Cell {
     match value {
-        None => Cell::Null,
+        None | Some(Value::Absent) => Cell::Null,
         Some(Value::Toggle(b)) => b.into(),
         Some(Value::Number(n)) => n.into(),
         Some(Value::Negative(n)) => n.into(),
@@ -271,6 +282,13 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
         review.object,
         review.cluster
     );
+    let notice = review.action_notice();
+    if let Some(action) = &review.action {
+        let _ = writeln!(text, "  Action  {}  Undo unavailable", action.label());
+    }
+    if let Some(text_notice) = &notice {
+        let _ = writeln!(text, "  {text_notice}");
+    }
     if let Some(topic) = &review.mode_topic {
         let _ = writeln!(text, "  Mode topic  {topic}");
     }
@@ -283,7 +301,9 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
     if let Some(receipt) = &entry.result {
         let _ = writeln!(text, "  Finished  {}", receipt.finished.to_rfc3339());
     } else {
-        let reason = if observed.is_some() {
+        let reason = if matches!(review.action, Some(Action::Run { .. })) {
+            "A one-off action cannot be reconstructed from the current configuration. Do not retry blindly."
+        } else if observed.is_some() {
             "Current values cannot establish who changed a Broker."
         } else {
             "Cannot verify the original context and cluster. Check the registration, credentials and connectivity."
@@ -294,12 +314,21 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
     for (broker, before) in &review.brokers {
         let result = entry.result.as_ref().and_then(|r| r.brokers.get(broker));
         let now = observed.and_then(|p| p.observed(broker));
+        let absent = observed.is_some_and(|p| p.absent(broker)) && review.action.is_some();
         let after_version = result.and_then(|r| r.version).or_else(|| now.and_then(|(_, v)| v));
         let state = if let Some(result) = result {
             if result.outcome == Outcome::Unknown {
                 report.unresolved(broker, "The recorded outcome is unknown.".into());
             }
             result.outcome.label()
+        } else if absent {
+            if matches!(review.action, Some(Action::Rm { .. })) {
+                "changed"
+            } else {
+                "unchanged"
+            }
+        } else if before.fields.is_empty() {
+            "unknown"
         } else {
             compare(before, now.map(|(row, _)| row))
         };
@@ -311,8 +340,15 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
             }
         }
         text.push('\n');
-        for (key, change) in &before.fields {
+        let make_row = || {
             let mut row = Record::new(address).broker(broker);
+            if let Some(action) = &review.action {
+                row.set("action", action.label());
+                row.set("undo", "unavailable");
+            }
+            if let Some(text_notice) = &notice {
+                row.set("notice", text_notice.as_str());
+            }
             row.set("object", review.object.as_str());
             row.set("started", intent.started.to_rfc3339());
             row.set("digest", plan.digest());
@@ -322,6 +358,16 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
             row.set("note", intent.note.as_deref().unwrap_or_default());
             row.set("result", entry.status());
             row.set("state", state);
+            if let Some(receipt) = &entry.result {
+                row.set("finished", receipt.finished.to_rfc3339());
+            }
+            row
+        };
+        if before.fields.is_empty() {
+            report.push(make_row());
+        }
+        for (key, change) in &before.fields {
+            let mut row = make_row();
             row.set("field", key.as_str());
             row.set("before", cell(change.current));
             row.set("target", cell(Some(change.target)));
@@ -338,12 +384,10 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
                 row.set("version_observed", version);
             }
             let _ = write!(text, "    {key}  {} -> {}", cell(change.current), change.target);
-            if let Some(receipt) = &entry.result {
-                row.set("finished", receipt.finished.to_rfc3339());
-            } else {
+            if entry.result.is_none() {
                 let live = now
                     .and_then(|(row, _)| row.fields.get(key))
-                    .map_or(Cell::Unknown, |f| cell(f.current));
+                    .map_or(if absent { Cell::Null } else { Cell::Unknown }, |f| cell(f.current));
                 let _ = write!(text, "  now {live}");
                 row.set("now", live);
             }

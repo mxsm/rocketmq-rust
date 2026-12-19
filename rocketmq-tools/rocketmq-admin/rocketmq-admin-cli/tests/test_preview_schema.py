@@ -37,6 +37,23 @@ def example(name):
     return json.loads((EXAMPLES / name).read_text(encoding="utf-8"))
 
 
+def preview_item(address, action, fields):
+    return {
+        "object": address, "action": action, "digest": "cab501", "undo": "unavailable",
+        "brokers": {"a": {"fields": fields, "blocked": None}}, "usage": None,
+        "notice": "Review this operation.", "reason": None, "legacyCommand": None,
+        "blocked": False, "applyAvailable": True,
+    }
+
+
+def receipt(item):
+    return {key: item[key] for key in ("object", "action", "digest", "undo")} | {
+        "operationId": "aabbccdd", "brokers": {"a": {"outcome": "verified", "version": None}},
+        "changed": ["a"], "unchanged": [], "uncertain": [], "stopped": None,
+        "receiptSaved": True, "shutdownClean": True,
+    }
+
+
 class PreviewSchemaTests(unittest.TestCase):
     def setUp(self):
         self.result = example("preview-ls-partial.json")
@@ -59,6 +76,10 @@ class PreviewSchemaTests(unittest.TestCase):
             (["ls", "ops", "--explain"], "ls", 0),
             (["get", "op/abc", "-n", "127.0.0.1:1"], "get", 64),
             (["run", "clean-ops"], "preview", 77),
+            (["new", "group/readers"], "new", 64),
+            (["rm", "topic/Orders"], "rm", 64),
+            (["run", "deliver"], "run", 64),
+            (["run", "clean-log", "broker/a", "--apply"], "preview", 77),
             (["set", "topic/Orders", "perm=4", "--apply"], "preview", 77),
             (["set", "topic/Orders", "perm=4", "-n", "127.0.0.1:1"], "set", 64),
             (["set", "topic/Orders", "perm=9"], "set", 64),
@@ -225,6 +246,127 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(partial | {"data": lost | {"uncertain": []}}))
         self.assertFalse(VALIDATOR.is_valid(partial | {"data": refused | {"uncertain": ["b"]}}))
         VALIDATOR.validate(partial | {"data": lost, "unknown": [{"subject": "broker/b", "reason": "No reply."}]})
+
+    def test_legacy_guidance_is_blocked_and_discloses_only_the_object_kind(self):
+        for verb, kind, command in (
+            ("new", "user", "copyUser"), ("rm", "acl", "deleteAcl"), ("set", "ns", "updateKvConfig"),
+            ("set", "topic", "updateOrderConf"), ("set", "broker", "wipeWritePerm"),
+            ("run", "controller", "cleanBrokerMetadata"),
+        ):
+            with self.subTest(verb=verb, command=command):
+                data = {
+                    "object": kind, "digest": "cab501", "undo": "unavailable",
+                    "blocked": True, "applyAvailable": False, "legacyCommand": command,
+                }
+                result = example("preview-set.json") | {"operation": verb, "data": data}
+                VALIDATOR.validate(result)
+                for extra in ({"object": "user/name"}, {"applyAvailable": True}, {"blocked": False},
+                              {"brokers": {}}, {"legacyCommand": "updateTopic"}, {"properties": {}}):
+                    self.assertFalse(VALIDATOR.is_valid(result | {"data": data | extra}))
+
+    def test_new_and_rm_show_the_absent_side_and_typed_usage(self):
+        envelope = example("preview-set.json") | {"operation": "new"}
+        create = preview_item("topic/Orders", {"kind": "new", "like": "dev:topic/Source"},
+                              {"perm": {"current": None, "target": 6}})
+        VALIDATOR.validate(envelope | {"data": create})
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": create | {"object": "group/Orders"}}))
+        for bad in ({"scope": {}}, {"operation": "rm"}, {"operation": "set"}):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": create} | bad))
+        removal = preview_item("topic/Orders", {"kind": "rm", "evenIfInUse": False},
+                               {"perm": {"current": 6, "target": None}})
+        usage = {
+            "groups": {"readers": {"online": True, "clients": 2, "lastCommit": 1710000000000}},
+            "producers": "unknown", "lastWrite": None, "recentWrite": False, "unknown": False,
+        }
+        removal.update(usage=usage, blocked=True, applyAvailable=False, reason="In use.")
+        rm = envelope | {"operation": "rm"}
+        VALIDATOR.validate(rm | {"data": removal})
+        override = removal | {"action": {"kind": "rm", "evenIfInUse": True}, "blocked": False,
+                              "reason": None, "applyAvailable": True}
+        VALIDATOR.validate(rm | {"data": override})
+        VALIDATOR.validate(rm | {"data": receipt(override)})
+        for bad in ({"brokers": create["brokers"]}, {"usage": None}, {"applyAvailable": True},
+                    {"usage": usage | {"producers": []}}, {"usage": usage | {"groups": {"g": {"clientId": "raw"}}}}):
+            self.assertFalse(VALIDATOR.is_valid(rm | {"data": removal | bad}))
+        unsupported = removal | {
+            "reason": None, "usage": None, "legacyCommand": "deleteTopic",
+            "brokers": {"a": {"blocked": "unsupported_broker", "fields": {}}},
+        }
+        VALIDATOR.validate(rm | {"data": unsupported})
+        self.assertFalse(VALIDATOR.is_valid(rm | {"data": unsupported | {"blocked": False}}))
+        self.assertFalse(VALIDATOR.is_valid(rm | {"data": unsupported | {"brokers": removal["brokers"]}}))
+
+    def test_run_has_closed_metadata_for_each_one_off_operation(self):
+        envelope = example("preview-set.json") | {"operation": "run"}
+        private = {"send": "body", "deliver": "messageId", "lite-dispatch": "clientId"}
+        for target, operation in (
+            ("broker/a", {"name": "clean-cq", "topic": None}), ("broker/a", {"name": "clean-log"}),
+            ("broker/a:0", {"name": "clean-topics"}), ("broker/a:1", {"name": "reset-flush-offset", "offset": 0}),
+            ("broker/a", {"name": "switch-timer", "role": "F"}),
+            ("broker/a", {"name": "lite-dispatch", "group": "readers", "topic": "Orders", "allClients": False}),
+            ("topic/Orders", {"name": "deliver", "group": "readers"}),
+            ("cluster/East", {"name": "send-check", "size": 16, "count": 1}),
+            ("topic/Orders", {"name": "send", "bytes": 4, "queue": None}),
+        ):
+            with self.subTest(operation=operation):
+                action = {"kind": "run", "operation": operation}
+                item = preview_item(target, action, {})
+                for data in (item, receipt(item)):
+                    VALIDATOR.validate(envelope | {"data": data})
+                    leaked = action | {"operation": operation | {private.get(operation["name"], "properties"): "raw"}}
+                    self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | {"action": leaked}}))
+        send = preview_item("broker/a", {"kind": "run", "operation": {"name": "send", "bytes": 1, "queue": 0}}, {})
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": send}))
+
+    def test_change_execution_only_reports_unknown_for_unconfirmed_brokers(self):
+        envelope = example("preview-set.json") | {"operation": "run"}
+        cancelled = envelope | {"status": "cancelled", "exitCode": 130, "data": {"digest": "cab501"}}
+        for verb in ("new", "rm", "run"):
+            VALIDATOR.validate(cancelled | {"operation": verb})
+        self.assertFalse(VALIDATOR.is_valid(cancelled | {"data": {"digest": "cab501", "request": {}}}))
+        action = {"kind": "run", "operation": {"name": "send", "bytes": 3, "queue": None}}
+        result = receipt(preview_item("topic/Orders", action, {}))
+        brokers = result["brokers"] | {"b": {"outcome": "unchanged", "version": None}}
+        VALIDATOR.validate(envelope | {"data": result | {"brokers": brokers, "unchanged": ["b"]}})
+        partial = envelope | {"status": "partial", "exitCode": 70}
+        unknown = [{"subject": "topic/Orders/broker/b", "reason": "Could not verify the operation."}]
+        failures = [{"receiptSaved": False}, {"shutdownClean": False}]
+        for outcome in ("failed", "not_attempted"):
+            failed = brokers | {"b": {"outcome": outcome, "version": None}}
+            failures.append({"stopped": "Stopped.", "unchanged": ["b"], "brokers": failed})
+        for patch in failures:
+            data = result | patch
+            VALIDATOR.validate(partial | {"data": data})
+            for bad in (envelope, partial | {"exitCode": 0}, partial | {"unknown": unknown}):
+                self.assertFalse(VALIDATOR.is_valid(bad | {"data": data}))
+        lost = result | {"uncertain": ["b"], "brokers": brokers | {"b": {"outcome": "unknown", "version": None}}}
+        VALIDATOR.validate(partial | {"data": lost, "unknown": unknown})
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": lost}))
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": result}))
+
+    def test_new_file_keeps_overall_digest_attempted_items_and_skipped_objects(self):
+        envelope = example("preview-set.json") | {"operation": "new"}
+        action = {"kind": "new", "like": None}
+        topic = preview_item("topic/Orders", action, {"perm": {"current": None, "target": 6}})
+        group = preview_item("group/readers", action, {"consume-enable": {"current": None, "target": True}})
+        batch = {"digest": "aa44ff", "undo": "unavailable"}
+        plan = batch | {"items": [topic, group], "blocked": False, "applyAvailable": True}
+        VALIDATOR.validate(envelope | {"data": plan})
+        for bad in ({"items": [topic]}, {"items": [topic] * 65}, {"blocked": True},
+                    {"items": [topic, group | {"request": {}}]}, {"items": [topic, group | {"action": {"kind": "rm"}}]}):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": plan | bad}))
+        results = batch | {"items": [receipt(topic), receipt(group) | {"operationId": "bbbbaaaa"}], "skipped": []}
+        VALIDATOR.validate(envelope | {"data": results})
+        skipped = batch | {"items": [receipt(topic)], "skipped": ["group/readers"]}
+        partial = envelope | {"status": "partial", "exitCode": 70, "data": skipped}
+        VALIDATOR.validate(partial)
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": skipped}))
+        self.assertFalse(VALIDATOR.is_valid(partial | {"operation": "rm"}))
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": results}))
+        unknown = [{"subject": "group/readers/broker/a", "reason": "Not confirmed."}]
+        results["items"][1].update(changed=[], uncertain=["a"], brokers={"a": {"outcome": "unknown", "version": None}})
+        VALIDATOR.validate(partial | {"data": results, "unknown": unknown})
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": results}))
 
     def test_tail_is_complete_live_and_bounded(self):
         data = self.result["data"] | {"rows": [{"address": "msg/Orders@master:0#1", "different": False, "fields": {"offset": 1}}]}

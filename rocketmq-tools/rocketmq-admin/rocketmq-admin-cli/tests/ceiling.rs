@@ -59,8 +59,20 @@ fn read_refuses_legacy_tasks_aliases_and_writes_before_dispatch() {
         (RS, &["find", "lag"]),
         (RS, &["set", "group/secret-marker", "--apply", "--allow-unknown"]),
         (RS, &["set", "topic/secret-marker", "perm=4", "--apply=true"]),
-        (RS, &["rm", "topic/secret-marker"]),
-        (RS, &["run", "deliver"]),
+        (RS, &["rm", "topic/secret-marker", "--apply"]),
+        (RS, &["new", "group/secret-marker", "--apply=true"]),
+        (RS, &["run", "deliver", "--apply"]),
+        (
+            RS,
+            &[
+                "run",
+                "send",
+                "topic/secret-marker",
+                "--body",
+                "secret-marker",
+                "--apply",
+            ],
+        ),
         (RS, &["run", "clean-ops", "--context-file", "secret-marker"]),
         (RS, &["--verbose", "mqadmin-rs", "topicList"]),
     ] {
@@ -128,6 +140,9 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
         &["ls", "groups", "--explain", "--where", "lag > 10000"],
         &["get", "--help"],
         &["set", "--help"],
+        &["new", "--help"],
+        &["rm", "--help"],
+        &["run", "send", "--help"],
         &["refs", "--help"],
         &["why", "--help"],
         &["wait", "--help"],
@@ -150,6 +165,9 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
 fn set_requires_a_registered_context_and_rejects_unknown_evidence_overrides() {
     for args in [
         &["set", "topic/secret-marker", "perm=4"][..],
+        &["new", "group/secret-marker"],
+        &["rm", "topic/secret-marker"],
+        &["run", "deliver"],
         &["set", "topic/secret-marker", "perm=4", "-n", "127.0.0.1:9876"],
         &["set", "topic/secret-marker", "perm=4", "--allow-unknown"],
     ] {

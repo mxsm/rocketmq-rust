@@ -18,6 +18,7 @@
 
 use rocketmq_admin_core::core::config_state::ConditionalReview;
 
+use super::operation::Action;
 use super::*;
 
 /// Bind the log to the original registration without storing its endpoints.
@@ -69,8 +70,7 @@ impl RecordedPlan {
             group_attribute_keys: plan.group_attribute_keys.clone(),
             pins: plan.pins.clone()?,
         };
-        saved.request()?;
-        Some(saved)
+        saved.valid().then_some(saved)
     }
 
     pub(in crate::next) fn matches(&self, context: &NamedContext) -> bool {
@@ -85,13 +85,36 @@ impl RecordedPlan {
 
     // Validate file contents before displaying anything or resolving a context.
     // The digest checks consistency, not authorship of this local file.
-    pub(in crate::next) fn request(&self) -> Option<Request> {
+    pub(in crate::next) fn valid(&self) -> bool {
+        if let Some(Action::Run { operation }) = &self.review.action {
+            return self.address().is_some_and(|address| {
+                self.versions.is_empty()
+                    && self.group_attribute_keys.is_empty()
+                    && self.review.brokers.values().all(|row| row.fields.is_empty())
+                    && operation.valid_for(&address, &self.review)
+            });
+        }
+        self.request().is_some()
+    }
+
+    fn address(&self) -> Option<Address> {
         let review = &self.review;
         let qualified = format!("{}:{}", review.environment, review.object)
             .parse::<Address>()
             .ok()?;
         if qualified.environment() != Some(review.environment.as_str())
             || !identifier(&review.cluster)
+            || review
+                .brokers
+                .iter()
+                .any(|(name, row)| !identifier(name) || row.blocked.is_some())
+            || review
+                .binding
+                .as_ref()
+                .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+            || review.binding.is_some() != matches!(review.action, Some(Action::Run { .. } | Action::Rm { .. }))
+            || (review.action.is_some()
+                && (review.undo != Undo::Unavailable || review.mode_topic.is_some() || qualified.has_facet()))
             || review.unsupported_fields
             || !(1..=MAX_CONFIG_STATE_BROKERS).contains(&review.brokers.len())
             || self.pins.len() != 64
@@ -100,17 +123,59 @@ impl RecordedPlan {
         {
             return None;
         }
+        Some(qualified)
+    }
+
+    pub(in crate::next) fn request(&self) -> Option<Request> {
+        let review = &self.review;
+        let qualified = self.address()?;
+        let create = matches!(review.action, Some(Action::New { .. }));
+        let remove = matches!(review.action, Some(Action::Rm { .. }));
+        if let Some(action) = &review.action {
+            let target = operation::object(&qualified).ok()?;
+            if let Action::New { like: Some(source) } = action {
+                let origin = source.parse::<Address>().ok()?;
+                if origin.environment().is_none()
+                    || std::mem::discriminant(&operation::object(&origin).ok()?) != std::mem::discriminant(&target)
+                {
+                    return None;
+                }
+            }
+            if (!create && !remove) || (create && !self.group_attribute_keys.is_empty()) {
+                return None;
+            }
+            for row in review.brokers.values() {
+                if row.fields.len() != operation::keys(&target).len() {
+                    return None;
+                }
+                for &key in operation::keys(&target) {
+                    let change = row.fields.get(key)?;
+                    if create {
+                        if change.current.is_some()
+                            || field(&target, key)?.parse(&change.target.to_string()).ok()?? != change.target
+                        {
+                            return None;
+                        }
+                    } else if change.current.is_none() || change.target != Value::Absent {
+                        return None;
+                    }
+                }
+            }
+        }
         // A new request-mode override can have an implicit zero share count
         // on just one master. Read the union, then compare each master's own fields.
         let mut union = BTreeMap::new();
-        for (name, row) in &review.brokers {
-            if !identifier(name) || row.blocked.is_some() || row.fields.is_empty() {
+        for row in review.brokers.values() {
+            if row.fields.is_empty() {
                 return None;
             }
             for (key, change) in &row.fields {
+                // A recovery read only uses the field names. Creates can copy
+                // different configurations, deletions can have different bases.
+                let value = if remove { change.current? } else { change.target };
                 if union
-                    .insert(key.as_str(), change.target)
-                    .is_some_and(|v| v != change.target)
+                    .insert(key.as_str(), value)
+                    .is_some_and(|v| review.action.is_none() && v != value)
                 {
                     return None;
                 }
@@ -122,8 +187,8 @@ impl RecordedPlan {
         let request = Request::new(&qualified, review.mode_topic.as_deref(), &names, &targets).ok()?;
         let mode = matches!(request.object, ConditionalObject::RequestMode { .. });
         if request.unsupported_fields
-            || (mode && !self.versions.is_empty())
-            || (!mode && !self.versions.keys().eq(review.brokers.keys()))
+            || ((mode || create) && !self.versions.is_empty())
+            || (!mode && !create && !self.versions.keys().eq(review.brokers.keys()))
             || (!matches!(request.object, ConditionalObject::Group(_)) && !self.group_attribute_keys.is_empty())
         {
             return None;
@@ -141,14 +206,14 @@ impl RecordedPlan {
         }
         for row in review.brokers.values() {
             for (key, change) in &row.fields {
-                if request.targets.get(key) != Some(&change.target) {
+                if review.action.is_none() && request.targets.get(key) != Some(&change.target) {
                     return None;
                 }
                 if let Some(current) = change.current {
                     if field(&request.object, key)?.parse(&current.to_string()).ok()?? != current {
                         return None;
                     }
-                } else if !mode {
+                } else if !mode && !create {
                     return None;
                 }
             }

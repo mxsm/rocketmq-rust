@@ -302,6 +302,46 @@ fn tail_exposes_a_bounded_live_read_on_topics_and_queues() {
 }
 
 #[test]
+fn remote_actions_expose_review_flags_and_distinguish_local_and_preview_only_commands() {
+    let data = catalog();
+    let verbs = &data["verbs"];
+    let run = &named(verbs, "run")["subcommands"];
+    for command in [named(verbs, "new"), named(verbs, "rm"), named(run, "send")] {
+        assert_eq!(command["effect"], "write");
+        for flag in [
+            "--apply",
+            "--expect",
+            "--note",
+            "--context",
+            "--context-file",
+            "--max-calls",
+        ] {
+            assert!(has_flag(command, flag), "{flag}");
+        }
+        assert!(!has_flag(command, "-n"));
+    }
+    assert!(has_flag(named(verbs, "new"), "--like"));
+    assert!(has_flag(named(verbs, "rm"), "--even-if-in-use"));
+    assert_eq!(named(run, "clean-ops")["effect"], "local");
+    for name in ["clean-metadata", "elect"] {
+        assert_eq!(named(run, name)["effect"], "read");
+    }
+    for name in [
+        "clean-cq",
+        "clean-topics",
+        "clean-log",
+        "reset-flush-offset",
+        "switch-timer",
+        "lite-dispatch",
+        "send",
+        "deliver",
+        "send-check",
+    ] {
+        assert_eq!(named(run, name)["effect"], "write");
+    }
+}
+
+#[test]
 fn polling_verbs_and_the_forwarded_watch_task_have_separate_contracts() {
     let data = catalog();
     let verbs = &data["verbs"];

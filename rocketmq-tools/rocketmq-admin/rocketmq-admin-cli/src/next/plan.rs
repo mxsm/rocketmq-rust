@@ -35,6 +35,7 @@ pub(super) use fields::Value;
 use fields::field;
 
 mod fields;
+pub(super) mod operation;
 mod output;
 pub(super) mod patch;
 mod recorded;
@@ -240,6 +241,11 @@ pub(super) struct Review {
     pub(super) cluster: String,
     pub(super) object: String,
     pub(super) mode_topic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) action: Option<operation::Action>,
+    // Bind confirmations to non-displayable arguments without saving any of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<String>,
     pub(super) brokers: BTreeMap<String, BrokerChange>,
     unsupported_fields: bool,
     pub(super) undo: Undo,
@@ -259,7 +265,7 @@ pub(super) fn hex_digest(bytes: &[u8]) -> String {
 }
 
 impl Digest {
-    fn of(review: &Review) -> Result<Self, Error> {
+    pub(super) fn of(review: &impl Serialize) -> Result<Self, Error> {
         let invalid = |_| Error::Unavailable("Could not normalize the plan.");
         let mut canonical = serde_json::to_value(review).map_err(invalid)?;
         canonical.sort_all_objects();
@@ -475,6 +481,8 @@ impl Plan {
                 Object::Broker { name, .. } => format!("broker/{name}/config"),
                 other => other.to_string(),
             },
+            action: None,
+            binding: None,
             mode_topic: match &request.object {
                 ConditionalObject::RequestMode { topic, .. } => Some(topic.clone()),
                 _ => None,

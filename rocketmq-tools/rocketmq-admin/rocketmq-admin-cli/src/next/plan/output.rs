@@ -41,12 +41,83 @@ struct Preview<'a> {
 }
 
 impl Review {
+    pub(in crate::next) fn action_notice(&self) -> Option<String> {
+        use super::operation::{Action, OneOff};
+        let action = self.action.as_ref()?;
+        let object = &self.object;
+        let mut text = match action {
+            Action::New { like: Some(source) } => format!("Copy basic fields from {source}. Create only where absent."),
+            Action::New { like: None } => "Create only where absent.".into(),
+            Action::Rm { even_if_in_use } => {
+                let warning = if *even_if_in_use {
+                    " In-use override requested."
+                } else {
+                    ""
+                };
+                if object.starts_with("topic/") {
+                    format!(
+                        "Delete Topic data and offsets on the selected Brokers. NameServer routes may remain.{warning}"
+                    )
+                } else {
+                    format!("Delete the subscription group and its offsets.{warning}")
+                }
+            }
+            Action::Run { operation } => match operation {
+                OneOff::CleanCq { topic } => format!(
+                    "Clean expired consume queues on the entire Broker.{}",
+                    topic
+                        .as_deref()
+                        .map(|t| format!(" Topic {t} only checks the route."))
+                        .unwrap_or_default()
+                ),
+                OneOff::CleanTopics => "Clean unused Topic data on the selected Broker.".into(),
+                OneOff::CleanLog => "Request removal of expired CommitLog files.".into(),
+                OneOff::SwitchTimer { role } => format!("Switch the timer engine to role {role}."),
+                OneOff::ResetFlushOffset { offset } => format!("Set the replica master flush offset to {offset}."),
+                OneOff::Send { bytes, queue } => format!(
+                    "Send one {bytes}-byte message. {}",
+                    queue.map_or("Use a routed queue.".into(), |q| format!("Use queue {q}."))
+                ),
+                OneOff::LiteDispatch {
+                    topic,
+                    group,
+                    all_clients,
+                } => {
+                    let scope = if *all_clients { "all clients" } else { "one client" };
+                    format!("Trigger Lite dispatch for {scope} in group/{group}. topic/{topic} only selects the route.")
+                }
+                OneOff::Deliver { group } => {
+                    format!("Deliver one message directly to the chosen client in group/{group}.")
+                }
+                OneOff::SendCheck { count, size } => {
+                    let scope = if object.starts_with("broker/") {
+                        " plus one warm-up send"
+                    } else if object.starts_with("cluster/") {
+                        " per Broker"
+                    } else {
+                        ""
+                    };
+                    format!("Send {count} test messages{scope}. Requested size {size} bytes.")
+                }
+            },
+        };
+        if matches!(action, Action::New { .. })
+            && self.brokers.values().any(|row| {
+                row.fields
+                    .get("order")
+                    .is_some_and(|field| field.target == super::Value::Toggle(true))
+            })
+        {
+            text.push_str(" Applying requires matching NameServer order entries. Check updateOrderConf first.");
+        }
+        Some(text)
+    }
+
     // Broker configuration CAS advances the running policy generation.
     // It explicitly returns persisted=false. A receipt records the read-back
     // at that time and cannot prove what the next process will load.
     pub(in crate::next) fn runtime_notice(&self) -> Option<&'static str> {
-        self.object
-            .starts_with("broker/")
+        (self.action.is_none() && self.object.starts_with("broker/"))
             .then_some("Runtime only. Restarting the Broker reloads its startup configuration.")
     }
 }
@@ -140,6 +211,9 @@ impl fmt::Display for Plan {
         let review = &self.review;
         writeln!(f, "PLAN  {}  nothing has been written", self.digest().short())?;
         writeln!(f, "  Context  {}  cluster {}", review.environment, review.cluster)?;
+        if let Some(action) = &review.action {
+            writeln!(f, "  Action   {}", action.label())?;
+        }
         write!(f, "  Object   {}", review.object)?;
         if let Some(topic) = &review.mode_topic {
             write!(f, "  topic/{topic}")?;
@@ -152,6 +226,7 @@ impl fmt::Display for Plan {
             writeln!(f, "  {broker}")?;
             for (name, change) in &row.fields {
                 let absent = match row.blocked {
+                    None if review.action.is_some() => "absent",
                     None | Some(Block::MissingMode) => "unset",
                     Some(_) => "unknown",
                 };
