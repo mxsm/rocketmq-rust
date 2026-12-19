@@ -231,12 +231,14 @@ impl SubscriptionGroupConfig {
             .filter(|value| !value.is_empty())
     }
 
+    /// Returns the configured Lite quota clamped to the range of the proxy's 32-bit field.
     #[inline]
     pub fn lite_sub_client_quota(&self) -> i32 {
         self.attributes
             .get(&CheetahString::from_static_str(LITE_SUB_CLIENT_QUOTA_ATTRIBUTE_NAME))
             .and_then(|value| value.parse::<i64>().ok())
-            .unwrap_or(2000) as i32
+            .unwrap_or(2000)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
     }
 
     #[inline]
@@ -560,6 +562,24 @@ mod subscription_group_config_tests {
             ),
             (2000, -1, 100)
         );
+    }
+
+    #[test]
+    fn large_lite_subscription_quotas_do_not_wrap() {
+        let mut config = SubscriptionGroupConfig::default();
+        for (value, expected) in [
+            ("-1", -1),
+            ("2147483647", i32::MAX),
+            ("2147483648", i32::MAX),
+            ("4294967297", i32::MAX),
+            ("9223372036854775807", i32::MAX),
+        ] {
+            config.set_attributes(HashMap::from([(
+                LITE_SUB_CLIENT_QUOTA_ATTRIBUTE_NAME.into(),
+                value.into(),
+            )]));
+            assert_eq!(config.lite_sub_client_quota(), expected);
+        }
     }
 
     #[test]
