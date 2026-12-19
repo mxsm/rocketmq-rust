@@ -45,6 +45,9 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs set group/NAME offset=TIME --topic NAME [--review PATH] [--apply]
        rocketmq-rs set <ADDRESS> <FIELD=VALUE>... [--broker NAME]... [--topic NAME]
                        [--apply [--expect DIGEST] [--note TEXT]] [--output json]
+       rocketmq-rs set <ADDRESS> <FIELD=VALUE>... --rehearse [--broker NAME] [--output json]
+       rocketmq-rs lab --from prod:topic/Orders,prod:group/orders [--broker NAME]
+                       [--context NAME] [--context-file FILE] [--cluster NAME] [--max-calls N] [--output json]
        rocketmq-rs get <ADDRESS> [--on group/NAME] [--output json]
        rocketmq-rs refs <ADDRESS> [--output json]
        rocketmq-rs why group/NAME [--topic TOPIC] [--all] [--fail-on cause] [--output json]
@@ -68,6 +71,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   set                     Preview changes or apply them with preflight checks and read-back
+  lab                     Copy selected configuration into a temporary local cluster
   undo                    Compare recorded fields with each Broker before restoring them
   new                     Create only where absent on every selected Broker
   rm                      Check references and recent writes before deleting
@@ -92,9 +96,11 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
 Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
 Omit --at for operation records. get op/ID checks the cluster only for a missing result.
 undo op/ID checks the original registered cluster before any change.
-The read ceiling blocks run clean-ops and all --apply requests.
+The read ceiling blocks lab, set --rehearse, run clean-ops and all --apply requests.
 Remote new, rm and run commands default to previews and require a registered context.
 For set, select a registered context, for example 'rocketmq-rs set prod:topic/Orders perm=4'.
+To try the change in a temporary local lab, use 'rocketmq-rs set prod:topic/Orders perm=4 --rehearse'.
+While lab is running, use 'rocketmq-rs ls topics --on lab:' in another terminal.
 Offsets and their undo require --apply in a terminal. Type the group and the plan digest.
 For other fields, confirm by name or supply --apply --expect DIGEST in a script.
 For why broker/NAME, use a logical name without an ID or facet to check all broker IDs.
@@ -143,7 +149,7 @@ pub(super) fn run(args: &[OsString]) -> i32 {
     match args.first().and_then(|arg| arg.to_str()) {
         Some(
             "ls" | "get" | "set" | "undo" | "new" | "rm" | "refs" | "why" | "diff" | "wait" | "watch" | "record"
-            | "tail" | "catalog" | "completion" | "run",
+            | "tail" | "catalog" | "completion" | "run" | "lab",
         ) => {
             return crate::next::query(args, super::admin_cli_runtime_config());
         }

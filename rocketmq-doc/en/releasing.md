@@ -57,11 +57,11 @@ uploaded.
    in the workflow artifacts. Resolve build or CRITICAL vulnerability failures.
 5. Run the same workflow with `dry_run` disabled to publish.
 
-The root workspace has 31 members. The crates job uses the repository toolchain
+The root workspace has 32 members. The crates job uses the repository toolchain
 and selects 30 packages for crates.io, comprising the 29 `registry-publish` entries
 in `scripts/core-release-scope.json` and the additional `rocketmq-dashboard-common`
-package. The remaining workspace member, `rocketmq-dashboard-storage`, sets
-`publish = false`. Standalone Dashboard, MCP, and SRE products have separate
+package. Both `rocketmq-dashboard-storage` and the separate `rocketmq-lab`
+worker set `publish = false`. Standalone Dashboard, MCP, and SRE products have separate
 container images.
 Cargo verifies package archives and publishes missing crates in dependency
 order with `--locked`; archive verification is never disabled.

@@ -80,7 +80,7 @@ fn restore_rows(
 
 impl Command<'_> {
     pub(super) async fn observe(&self, reader: &mut ReadAdminSession, limit: usize) -> Result<Preview, Error> {
-        let pins = self.context.request();
+        let pins = self.context().request();
         let issued = Utc::now().timestamp_millis();
         match &self.intent {
             Intent::Rewind { plan, review } => {
@@ -102,7 +102,7 @@ impl Command<'_> {
                     Some(file) => plan
                         .verify_review(
                             &live,
-                            self.context.name(),
+                            self.context().name(),
                             file.bytes.as_bytes(),
                             Utc::now().timestamp_millis(),
                         )
@@ -164,7 +164,7 @@ impl Command<'_> {
                 // The conditional table probes already require an existing
                 // group on every Broker. Check all clients, even on a Broker
                 // with no successful writes in the original operation.
-                let mut scope = change::pinned_scope(&self.context, masters);
+                let mut scope = change::pinned_scope(self.context(), masters);
                 let active = clients::connections(reader, &mut scope, &self.group).await?;
                 if active.partial || scope.truncated {
                     return Err(Error::Unavailable(
@@ -215,7 +215,7 @@ impl Command<'_> {
             .rows
             .sort_by(|a, b| (&a.broker_name, a.queue_id).cmp(&(&b.broker_name, b.queue_id)));
         Ok(Check {
-            record: RecordedPlan::offsets(&self.context, action)?,
+            record: RecordedPlan::offsets(self.context(), action)?,
             masters,
             issued,
             expires,

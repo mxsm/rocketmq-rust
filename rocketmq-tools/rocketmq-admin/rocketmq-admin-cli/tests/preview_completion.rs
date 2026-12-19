@@ -69,6 +69,8 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
             "--at",
             "groups",
             "catalog",
+            "lab",
+            "--rehearse",
             "refs",
             "why",
             "diff",
@@ -257,6 +259,24 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=4
         _rocketmq__rs rocketmq-rs --bro perm=4
         [[ ${COMPREPLY[*]} == --broker ]] || exit 1
+        COMP_WORDS=(rocketmq-rs set topic/Orders perm=4 --reh)
+        _rocketmq__rs rocketmq-rs --reh perm=4
+        [[ ${COMPREPLY[*]} == --rehearse ]] || exit 1
+        COMP_WORDS=(rocketmq-rs set topic/Orders perm=4 --rehearse --app)
+        COMP_CWORD=5
+        _rocketmq__rs rocketmq-rs --app --rehearse
+        [[ ${COMPREPLY[*]} != *--apply* ]] || exit 1
+        COMP_WORDS=(rocketmq-rs ls topics --on la)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs la --on
+        [[ ${COMPREPLY[*]} == lab: ]] || exit 1
+        COMP_WORDS=(rocketmq-rs lab --from prod:topic/Orders --bro)
+        _rocketmq__rs rocketmq-rs --bro prod:topic/Orders
+        [[ ${COMPREPLY[*]} == --broker ]] || exit 1
+        COMP_WORDS=(rocketmq-rs lab --fro)
+        COMP_CWORD=2
+        _rocketmq__rs rocketmq-rs --fro lab
+        [[ ${COMPREPLY[*]} == --from ]] || exit 1
         COMP_WORDS=(rocketmq-rs ls gro)
         COMP_CWORD=2
         _rocketmq__rs rocketmq-rs gro ls
@@ -480,6 +500,22 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         $line = 'rocketmq-rs set topic/Orders perm=4 --bro'
         if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne '--broker') {
             throw 'Missing the Broker selector for set'
+        }
+        $line = 'rocketmq-rs set topic/Orders perm=4 --reh'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cnotcontains '--rehearse') {
+            throw 'Missing set rehearsal'
+        }
+        $line = 'rocketmq-rs set topic/Orders perm=4 --rehearse --app'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -ccontains '--apply') {
+            throw 'Unexpected live write flag in a rehearsal'
+        }
+        $line = 'rocketmq-rs ls topics --on la'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cnotcontains 'lab:') {
+            throw 'Missing local lab context'
+        }
+        $line = 'rocketmq-rs lab --from prod:topic/Orders --bro'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cnotcontains '--broker') {
+            throw 'Missing the source Broker selector for lab'
         }
         foreach ($line in 'rocketmq-rs ls gro','rocketmq-rs ls groups --output j',
                 "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",

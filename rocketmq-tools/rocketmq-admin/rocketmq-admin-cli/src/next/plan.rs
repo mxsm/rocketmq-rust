@@ -124,6 +124,13 @@ impl Request {
         })
     }
 
+    pub(super) fn require_supported(&self) -> Result<(), Error> {
+        if self.unsupported_fields {
+            return Err(Error::Usage("A rehearsal requires supported set fields."));
+        }
+        Ok(())
+    }
+
     fn scope<'a>(&self, context: &'a NamedContext, budget: usize) -> Result<BTreeMap<&'a str, &'a str>, Error> {
         if self.address.environment().is_some_and(|env| env != context.name()) {
             return Err(Error::Usage("The plan address and registered context must agree."));

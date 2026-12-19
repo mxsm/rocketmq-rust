@@ -34,7 +34,7 @@ use super::{Digest, Error, Object, Set, confirm, ops, with_change_client, with_p
 use crate::next::ops::{Outcome, writer::Recorded};
 use crate::next::plan::{LogLevelAction, RecordedPlan};
 use crate::next::query::context_error;
-use crate::next::verbs::{change, wait};
+use crate::next::verbs::{change, lab, wait};
 
 const SIGNING: &str = "Provide an AccessKey and its secret through the registered context's credential references.";
 const CHANGED: &str = "The Broker or its log filter changed. Preview the log level again.";
@@ -149,12 +149,31 @@ fn problem(error: LogLevelError) -> Error {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Live(&'a NamedContext),
+    Local(&'a lab::Session),
+}
+
+impl<'a> Target<'a> {
+    fn context(self) -> &'a NamedContext {
+        match self {
+            Self::Live(context) => context,
+            Self::Local(session) => session.context(),
+        }
+    }
+}
+
 impl Change<'_> {
-    async fn observe(&self, client: Arc<ClientRuntime>, context: &NamedContext) -> Result<Review, Error> {
-        let (mut reader, credentials) = Box::pin(context.open(client)).await.map_err(|e| match e {
-            ContextOpenError::MissingCredential => Error::Permission(SIGNING),
-            _ => context_error(e),
-        })?;
+    async fn observe(&self, client: Arc<ClientRuntime>, target: Target<'_>) -> Result<Review, Error> {
+        let context = target.context();
+        let (mut reader, credentials) = match target {
+            Target::Live(context) => Box::pin(context.open(client)).await.map_err(|e| match e {
+                ContextOpenError::MissingCredential => Error::Permission(SIGNING),
+                _ => context_error(e),
+            })?,
+            Target::Local(session) => Box::pin(session.signed_reader(client)).await?,
+        };
         let read = Box::pin(reader.review_log_level(context.request(), self.broker, &self.requested)).await;
         Box::pin(reader.shutdown()).await;
         let state = read.map_err(|error| match error {
@@ -180,12 +199,13 @@ impl Change<'_> {
     async fn apply(
         &self,
         client: Arc<ClientRuntime>,
-        context: &NamedContext,
+        target: Target<'_>,
         options: &Set,
         path: &Path,
         approved: &Review,
     ) -> Result<Recorded<Execution>, Error> {
-        let fresh = self.observe(client.clone(), context).await?;
+        let context = target.context();
+        let fresh = self.observe(client.clone(), target).await?;
         fresh.require_allowed()?;
         if fresh.plan.digest() != approved.plan.digest() || fresh.credentials != approved.credentials {
             return Err(Error::Usage(CHANGED));
@@ -244,6 +264,63 @@ impl From<Result<u64, LogLevelError>> for Execution {
     }
 }
 
+pub(super) fn rehearse(
+    options: &Set,
+    runtime: RuntimeConfig,
+    source: &NamedContext,
+    broker: String,
+) -> Result<i32, Error> {
+    let requested = parse(options)?.requested;
+    if options.max_calls < 11 {
+        return Err(Error::Budget);
+    }
+    // A lab gets its own signed account and clean baseline. No source ACL
+    // material or active production override enters the local process.
+    let session = lab::Session::start(runtime.clone(), source, broker, &[], options.max_calls, true)?;
+    let target = Target::Local(&session);
+    let change = Change {
+        broker: lab::BROKER,
+        requested,
+    };
+    let read = || {
+        with_preview_client(runtime.clone(), |client| change.observe(client, target))
+            .map_err(|_| Error::Unavailable("Could not inspect the local logger."))?
+    };
+    let review = read()?;
+    review.require_allowed()?;
+    let (record, clean) = with_change_client(runtime.clone(), |client| {
+        change.apply(client, target, options, session.file(), &review)
+    })
+    .map_err(|_| Error::Unavailable("Could not run the local log-level change."))?;
+    let record = record?;
+    if let Some(error) = record.output.error {
+        return Err(error);
+    }
+    let after = read()?;
+    if !clean
+        || !record.saved
+        || record.output.outcome != Outcome::Verified
+        || !after.state.active
+        || after.state.current != Some(change.requested.level())
+        || record
+            .output
+            .expiry
+            .is_none_or(|end| end <= chrono::Utc::now().timestamp_millis() as u64)
+    {
+        return Err(Error::Unavailable("The temporary local log filter did not verify."));
+    }
+    session.report(
+        options.output,
+        &options.address.object().to_string(),
+        None,
+        serde_json::json!({
+            "before":{"log-level":review.state.current.map(|v|v.as_filter_value())},
+            "after":{"log-level":after.state.current.map(|v|v.as_filter_value())},
+            "logger":change.requested.logger(),"ttlSeconds":change.requested.ttl_seconds()
+        }),
+    )
+}
+
 pub(super) fn run(options: &Set, runtime: RuntimeConfig) -> Result<i32, Error> {
     let change = parse(options)?;
     let interactive = options.validate_confirmation()?;
@@ -264,7 +341,7 @@ pub(super) fn run(options: &Set, runtime: RuntimeConfig) -> Result<i32, Error> {
     if context.request().master_address(change.broker).is_none() {
         return Err(Error::InventoryChanged);
     }
-    let review = with_preview_client(runtime.clone(), |client| change.observe(client, &context))
+    let review = with_preview_client(runtime.clone(), |client| change.observe(client, Target::Live(&context)))
         .map_err(|_| Error::Unavailable("The read runtime could not start or shut down cleanly."))??;
     let preview = output::Preview::new(&change, &review, &context);
     if !options.apply {
@@ -277,13 +354,13 @@ pub(super) fn run(options: &Set, runtime: RuntimeConfig) -> Result<i32, Error> {
     if interactive && !confirm(&preview, change.broker) {
         return preview.cancelled(options.output);
     }
-    let path = ops::context_path(options.context_file.as_deref())?;
+    let path = ops::write_path(&context, options.context_file.as_deref())?;
     let current = registered()?;
     if !review.plan.matches(&current) {
         return Err(Error::Usage(CHANGED));
     }
     let (record, clean) = with_change_client(runtime, |client| {
-        change.apply(client, &current, options, &path, &review)
+        change.apply(client, Target::Live(&current), options, &path, &review)
     })
     .map_err(|_| Error::Unavailable("The change runtime could not start."))?;
     preview.applied(options.output, record?, clean)

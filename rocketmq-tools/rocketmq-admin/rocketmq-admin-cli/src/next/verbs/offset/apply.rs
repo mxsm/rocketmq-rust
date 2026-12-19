@@ -99,6 +99,7 @@ impl Command<'_> {
         reader: &mut ReadAdminSession,
         file: &Path,
         preview: Preview,
+        fixture: Option<rehearsal::Seed<'_>>,
     ) -> Result<Outcome, Error> {
         let check = preview.check.as_ref().map_err(|s| Error::Unavailable(s))?;
         let action = check.action()?;
@@ -112,9 +113,9 @@ impl Command<'_> {
         };
         let prepare = 2 + action.rows.len() + stats;
         let changed = action.rows.iter().filter(|row| row.changed).count();
-        let remaining = self
-            .options
-            .limit
+        let remaining = fixture
+            .as_ref()
+            .map_or(self.options.limit, |seed| seed.remaining())
             .checked_sub(check.calls + prepare + 3 * changed)
             .filter(|n| *n >= check.calls)
             .ok_or(Error::Budget)?;
@@ -125,14 +126,20 @@ impl Command<'_> {
             let plan = self.rebuild(&mut session, check).await?;
             let digest = check.short().to_owned();
             let cancel = interrupt().shared();
-            let display = self.table(&preview)?;
-            let approved = tokio::select! {
-                biased;
-                _ = cancel.clone() => false,
-                result = prompt::confirm(&client,check,display) => result?,
-            };
-            if !approved {
-                return Ok(Outcome::Cancelled(digest));
+            match (self.target, fixture) {
+                (Target::Registered(_), None) => {
+                    let display = self.table(&preview)?;
+                    let approved = tokio::select! {
+                        biased;
+                        _ = cancel.clone() => false,
+                        result = prompt::confirm(&client,check,display) => result?,
+                    };
+                    if !approved {
+                        return Ok(Outcome::Cancelled(digest));
+                    }
+                }
+                (Target::Lab(lab), Some(seed)) => seed.verify(lab, file, action)?,
+                _ => return Err(DRIFT),
             }
             if check.expired() {
                 return Err(DRIFT);
@@ -185,7 +192,7 @@ impl Command<'_> {
     }
 
     async fn still_private(&self, client: &ClientRuntime, file: &Path, check: &Check) -> Result<bool, Error> {
-        let name = self.context.name().to_owned();
+        let name = self.context().name().to_owned();
         let path = file.to_path_buf();
         let review = match &self.intent {
             Intent::Rewind { review: Some(r), .. } => Some((r.path.clone(), r.bytes.clone())),
@@ -209,7 +216,7 @@ impl Command<'_> {
 
     async fn rebuild(&self, session: &mut MutationAdminSession, check: &Check) -> Result<OffsetResetPlan, Error> {
         let action = check.action()?;
-        let pins = self.context.request();
+        let pins = self.context().request();
         let counts = check
             .masters
             .iter()
@@ -219,7 +226,7 @@ impl Command<'_> {
             Intent::Rewind { plan, .. } => session.preview_offset_reset_pinned(plan.request(), pins, &counts).await,
             Intent::Restore { .. } => {
                 let request = OffsetRestoreRequest {
-                    cluster: self.context.request().cluster().to_owned(),
+                    cluster: self.context().request().cluster().to_owned(),
                     topic: self.topic.clone(),
                     consumer_group: self.group.clone(),
                     targets: action
@@ -241,7 +248,7 @@ impl Command<'_> {
             return Err(DRIFT);
         }
         for name in check.record.review.brokers.keys() {
-            let address = self.context.request().master_address(name).ok_or(DRIFT)?;
+            let address = self.context().request().master_address(name).ok_or(DRIFT)?;
             let master = check.masters.get(name).ok_or(DRIFT)?;
             if !plan.bind_master(name, address, master.queues, &master.fingerprint) {
                 return Err(DRIFT);

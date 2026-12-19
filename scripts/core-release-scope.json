@@ -63,6 +63,11 @@
       "classification": "registry-publish"
     },
     {
+      "name": "rocketmq-lab",
+      "path": "rocketmq-lab",
+      "classification": "binary-only"
+    },
+    {
       "name": "rocketmq-macros",
       "path": "rocketmq-macros",
       "classification": "registry-publish"

@@ -574,8 +574,8 @@ when other fields differ. It does not accept `--allow-unknown`.
 Use `rocketmq-rs set` to preview one or more `field=value` pairs. It opens
 a read-only session and works under `ROCKETMQ_ADMIN_CEILING=read`.
 The preview skips confirmation, leaves the cluster unchanged and creates
-no operation record. Only `--apply` can write, so `catalog` lists the
-effect of `set` as `write`.
+no operation record. Only `--apply` can change the source cluster, so
+`catalog` lists the effect of `set` as `write`.
 
 ```bash
 rocketmq-rs set prod:topic/OrderCreated perm=4
@@ -590,9 +590,10 @@ private context file. `--cluster NAME` must match the registered cluster.
 Neither `-n` nor `NAMESRV_ADDR` can select a target for `set`. The
 command reads live state only and rejects `--at`.
 
-For Topic, group and consume mode settings, `set` defaults to all
-registered primary Brokers. To narrow the scope, repeat `--broker NAME`
-for up to 64 distinct names. A Broker address selects only that primary.
+For Topic, group and consume mode settings, live previews and changes
+default to all registered primary Brokers. To narrow the scope, repeat
+`--broker NAME` for up to 64 distinct names. A Broker address selects only
+that primary.
 To preview N Brokers, allow `1 + 2N` calls for identity and state checks,
 or `1 + N` for Broker settings. The default `--max-calls` is 200.
 
@@ -621,6 +622,75 @@ older Rust Broker can block the entire plan.
 ceiling unset. A denied or inconclusive Broker read returns `partial` and
 exits 70. `set` rejects `--allow-unknown`. Invalid arguments or an attempt
 to apply an unsupported change return 64.
+
+### Rehearse a change on a local Broker
+
+Use `set --rehearse` to try one change, or `lab` to keep a local cluster
+running for inspection. Both read a registered source context and write
+only to a disposable local cluster. `ROCKETMQ_ADMIN_CEILING=read` blocks both
+commands because they write locally.
+
+The separate `rocketmq-lab` package runs a real NameServer and Broker in one
+process on loopback. Build both packages from the workspace root and keep
+the trusted `rocketmq-lab` executable beside `rocketmq-rs`.
+
+```bash
+cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins
+```
+
+Use the newly built binaries for these examples. Replace `prod` with your
+registered context. For Topics and groups, the CLI reads one pinned primary,
+the first in Broker name order by default. Use `--broker broker-b` to
+select a specific source, including for an offset rehearsal.
+
+#### Try a single change
+
+```bash
+rocketmq-rs set prod:topic/Orders read-queues=8 --rehearse --broker broker-b --output json
+```
+
+The CLI creates a fresh lab, changes the local Topic, reads it back and
+closes the lab. On success, `status` is `complete` and `data.rehearsed` is
+`true`. Check `data.sourceBroker`, `data.before` and `data.after`.
+The CLI rejects `--apply`, `--expect`, `--note` and `--review` with
+`--rehearse`. To change the source, start a separate live preview and
+review the current values on each target.
+
+#### Keep a lab open
+
+```bash
+rocketmq-rs lab --from prod:topic/Orders,prod:group/orders --broker broker-b
+```
+
+Wait for `READY`. While the command runs, open another terminal. With a single
+lab running, list Topics with `rocketmq-rs ls topics --on lab:`. For concurrent
+labs, set `LAB_CONTEXT` to the private context file path printed by the lab
+you want. With `--output json`, read `data.contextFile` and `data.sourceBroker`.
+
+```bash
+rocketmq-rs get lab:topic/Orders --context-file "$LAB_CONTEXT"
+rocketmq-rs get lab:group/orders --context-file "$LAB_CONTEXT"
+```
+
+Press Ctrl+C in the first terminal to stop the lab and remove its files.
+
+#### What a rehearsal checks
+
+- A lab copies supported Topic and consumer group settings. It never
+  imports source messages, consumer offsets or credentials.
+- The worker can update the local NameServer order map for ordered Topics.
+  For a live change, the source NameServer entries must already match.
+- Broker configuration rehearsals cover the six fields listed above.
+  For consume mode, select a group and supply its Topic with `--topic`.
+- Offset rehearsals require equal read and write queue counts from 1 to 16.
+  Each local queue uses synthetic messages and a starting consumer offset
+  of 1. Choose a past time. For a 16-queue Topic, use `--max-calls 400`
+  to allow for queue setup, checks and readback. These results cannot
+  predict production offsets or replay counts.
+- Temporary log levels use signed requests from a fresh local account.
+  The lab Broker restores the filter when the TTL expires.
+- Treat results for a Java source as advisory. A single local Rust Broker
+  cannot reproduce production performance, rebalancing, failover or disk behavior.
 
 ### Apply a reviewed change
 
@@ -798,7 +868,7 @@ rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
 Set `offset` separately with `--topic` and an RFC 3339 time with a known zone
 and at most three fractional digits. The registered context must pin the
 full readable route. For large plans, raise `--max-calls` to cover all checks.
-You cannot select individual Brokers with `--broker`.
+Live offset previews and changes do not accept `--broker`.
 Check `data.consequences` for each queue. The read-only `data.preview` matches
 `rocketmq-admin-cli plan offset`. It never advances a committed offset.
 A missing commit, pending reset, expired target or missing evidence from

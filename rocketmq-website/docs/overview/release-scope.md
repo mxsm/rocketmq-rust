@@ -10,10 +10,10 @@ RocketMQ-Rust contains more products than one core release. Use the root Cargo m
 
 | Set | Current source definition | What membership means |
 | --- | --- | --- |
-| Root Cargo workspace | `Cargo.toml`, 31 members | Cargo can select these packages from the repository root. |
-| Core release package set | `scripts/core-release-scope.json`, 29 packages | Packages classified for the core release process. This does not prove registry publication. |
+| Root Cargo workspace | `Cargo.toml`, 32 members | Cargo can select these packages from the repository root. |
+| Core release package set | `scripts/core-release-scope.json`, 30 packages | Packages classified for the core release process. This does not prove registry publication. |
 | Core services | NameServer, Broker, Controller, Proxy | Service products named by the core release scope. They still have different build features, configuration and launch commands. |
-| Dashboard libraries | Two root workspace members outside the core package list | The release workflow adds `rocketmq-dashboard-common` to the 29 core packages, selecting 30 for crates.io. The native Dashboard persistence library, `rocketmq-dashboard-storage`, sets `publish = false`. |
+| Dashboard libraries | Two root workspace members outside the core package list | The release workflow adds `rocketmq-dashboard-common` to the 29 core packages selected for registry publication, selecting 30 for crates.io. The native Dashboard persistence library, `rocketmq-dashboard-storage`, sets `publish = false`. |
 | Independent Cargo products | Examples, GPUI, Tauri backend, Web backend, MCP, MCP Control, SRE and specialized fixtures/fuzzing | Use each local manifest and guide; a root build does not cover them. |
 | Node projects | Website, Dashboard frontends, SRE UI and TypeScript SDK | Each has its own package manifest and commands. |
 
@@ -24,11 +24,11 @@ The scope lists repository exclusions for Dashboard, MCP and SRE. MCP Control is
 | Classification | Meaning in the release model | Current examples |
 | --- | --- | --- |
 | `registry-publish` | Selected for registry package planning | Client, model, protocol, transport, runtime, security, storage, service libraries, Admin Core, and the Admin CLI, Admin TUI and store inspection tools |
-| `binary-only` | Distributed as a binary product rather than a registry library in this classification | No current core entry uses it |
+| `binary-only` | Executable outside the registry package list | `rocketmq-lab`, the optional worker for `rocketmq-rs` |
 | `internal-only` | Allowed schema classification for internal packages | No current core entry uses it |
 | `non-publish` | Allowed schema classification for packages outside publication | No current core entry uses it |
 
-All 29 entries in the current core list are `registry-publish`. A service package may include a library and a binary; its classification does not remove its executable. Conversely, a package version in Cargo.toml does not tell you whether a downloadable archive or registry version exists.
+The core list includes 29 `registry-publish` entries and one `binary-only` entry. A service package may include a library and a binary; its classification does not remove its executable. Conversely, a package version in Cargo.toml does not tell you whether a downloadable archive or registry version exists.
 
 ## Distribution identity
 

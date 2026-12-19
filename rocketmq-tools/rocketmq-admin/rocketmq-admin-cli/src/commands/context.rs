@@ -55,7 +55,12 @@ pub(crate) struct Selected {
 }
 
 pub(crate) fn load_named_context(name: &str, file: Option<&Path>) -> Result<NamedContext, &'static str> {
-    NamedContext::load(name, file).map_err(|error| error.message())
+    let local = if file.is_none() && name == "lab" {
+        crate::next::active_lab_file()?
+    } else {
+        None
+    };
+    NamedContext::load(name, file.or(local.as_deref())).map_err(|error| error.message())
 }
 
 impl ContextSelection {
