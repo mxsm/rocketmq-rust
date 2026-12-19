@@ -392,7 +392,7 @@ rocketmq-rs diff group/order-service/config --from context:east-test --to prod: 
 
 `rocketmq-rs set` 通过只读会话预览一个或多个 `字段=值`，设置
 `ROCKETMQ_ADMIN_CEILING=read` 后也能运行。预览无需确认，不会写入 Broker 或生成操作记录。
-即使未设置该环境变量，命令也会在连接前拒绝 `--apply`、`--expect` 和 `--note`。
+只有加上 `--apply` 才会尝试写入，因此 `catalog` 将 `set` 的操作类型标为 `write`。
 
 ```bash
 rocketmq-rs set prod:topic/OrderCreated perm=4
@@ -405,9 +405,9 @@ rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic 
 可用 `--context-file PATH` 指定另一份私有配置文件。若指定 `--cluster NAME`，
 集群名必须与登记值一致。不能用 `-n`、`NAMESRV_ADDR` 或录制文件（`--at`）选择目标。
 
-预览 Topic、消费组或消费模式时，默认检查该环境登记的所有主 Broker。
+对 Topic、消费组或消费模式执行 `set` 时，默认选择该环境登记的所有主 Broker。
 可重复使用 `--broker NAME` 缩小范围，最多指定 64 个不同的主 Broker 名。
-使用 Broker 地址时只检查指定的主节点。选中 N 台 Broker 时，身份核对和状态查询需要预留
+Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和状态查询需要预留
 `1 + 2N` 次调用，预览 Broker 配置只需预留 `1 + N` 次。`--max-calls` 默认为 200。
 
 | 目标 | 字段 |
@@ -419,15 +419,66 @@ rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic 
 
 开关填 `true` 或 `false`，权限取 2 到 7，Topic 队列数取 1 到 128。
 消息类型支持 `normal`、`fifo`、`delay`、`transaction` 和 `unspecified`。
-消费模式与普通消费组配置分开预览。首次为某个组和 Topic 指定消费模式时，
-必须提供 `mode`，省略 `pop-share-queue-num` 时按 0 预览。当前不支持预览位点或 Broker 日志级别变更。
+消费模式与普通消费组配置分开设置。首次为某个组和 Topic 指定消费模式时，
+必须提供 `mode`，省略 `pop-share-queue-num` 时默认为 0。修改已有设置时，省略该字段会保留原值。
+当前不支持通过 `set` 修改位点或 Broker 日志级别。
 
 默认的 `--output table` 逐台列出 Broker 的现值和目标值，并显示计划摘要的前六位十六进制字符。
 使用 `--output json` 时，检查 `data.blocked` 和 `data.brokers` 下各台 Broker 的状态。
 结果完整时，即使计划标为 `BLOCKED`，预览也会退出 0。
 字段不受支持或任一 Java、旧版 Rust Broker 明确回复不支持，都会阻止整个计划。
-`data.applyAvailable` 始终为 `false`。无法确定某台 Broker 的状态时返回 `partial`，
-退出 70。`set` 不接受 `--allow-unknown`。参数无效时退出 64。只读限制下使用 `--apply` 会退出 77。
+只有计划未被阻止且本机未设置只读限制时，`data.applyAvailable` 才为 `true`。
+若某台 Broker 拒绝访问或无法确定其状态，预览返回 `partial`，退出 70。
+`set` 不接受 `--allow-unknown`。参数无效或尝试执行不支持的变更时退出 64。
+
+### 执行已核对的变更
+
+假设只想把 `broker-a` 上消费组 `order-service` 的最大重试次数改为 8。先预览这项变更。
+
+```bash
+rocketmq-rs set prod:group/order-service retry-max-times=8 --broker broker-a --output json
+```
+
+核对现值、目标值和 Broker 范围，将预览中的 `data.digest` 存入 Shell 变量
+`REVIEWED_DIGEST`。下面的命令会实际修改该消费组。
+
+```bash
+rocketmq-rs set prod:group/order-service retry-max-times=8 --broker broker-a \
+  --apply --expect "$REVIEWED_DIGEST" --note "CHG-42" --output json
+```
+
+- 标准输入连接终端时，标准错误也要连接终端。即使带了 `--expect`，也要输入
+  对象名（这里填 `order-service`）。直接回车或名称不符会取消变更，退出 130。
+- 标准输入未连接终端时，必须用 `--expect` 提供计划摘要开头的 6 到 64 位十六进制字符。
+  缺少摘要或摘要不符时退出 64，不记录意图，也不写入 Broker。
+- `--note` 适合填写不含敏感信息的简短工单号。`--note` 和 `--expect` 都必须与
+  `--apply` 一起使用。只读限制下使用 `--apply` 会退出 77。
+
+执行前，CLI 根据实时查询结果重新计算计划。所选字段发生变化会使原摘要失效。
+修改其他消费组可能改变表版本号，但不会影响摘要。
+确认后，CLI 先将意图写入本机私有操作记录，再创建写会话。
+它按现有配置对 Broker 分组，逐组核对登记的主节点和现值。
+CLI 保留各 Broker 上未选字段的原值，逐台回读验证，最后把结果写入本机记录。
+当 Topic 原来没有显式指定消息类型时，Broker 可能将默认值写为 `NORMAL`，实际类型不变。
+
+**Broker 的六项设置只在运行时生效。** 预览和执行结果会显示 `data.runtimeOnly: true`。
+回读验证的是当前进程的配置。重启时 Broker 会重新加载启动配置。
+
+`--max-calls` 需覆盖从查询到回读验证的全部调用。预算不足时可用 `--broker` 缩小范围。
+如果 Broker 不支持条件写入，CLI 不会自动改用旧命令。
+如果变更需要改写 NameServer 中的顺序消息配置表，CLI 会停止执行。
+
+退出 0 表示所有目标均已验证或原本就符合要求。执行中遇到失败时，命令停止并退出 70，
+不自动回滚已完成的变更。重试前先查看 `data.changed`（已改）、
+`data.unchanged`（未改）、`data.uncertain`（不确定）和 `data.brokers` 中的逐台结果。
+“未改”指本次命令未修改该 Broker，包括原值相同、请求被拒或跳过的情况。
+如果 `data.receiptSaved` 为 `false`，请保留完整的操作编号，重试前先核对现值。
+用 `rocketmq-rs ls ops` 查看记录，或用 `rocketmq-rs get op/7e91` 查看详情，
+把 `7e91` 换成 `data.operationId` 或其唯一前缀。若执行时指定了 `--context-file PATH`，
+查询记录时也要指定同一文件。
+
+当前版本尚未提供 `undo` 命令。恢复原队列数前，必须先消费完新增队列中的消息。
+新建的消费模式设置无法通过条件写入删除。
 
 ## 用 mqadmin-rs 执行 Java 风格的命令
 

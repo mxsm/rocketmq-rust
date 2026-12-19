@@ -20,7 +20,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::{Block, BrokerChange, Plan, Undo};
+use super::{Block, BrokerChange, Error, Plan, Review, Undo};
 use crate::next::render::{self, Format, Identity, Report};
 use crate::next::target::write_result;
 
@@ -36,6 +36,19 @@ struct Preview<'a> {
     undo: Undo,
     legacy_command: Option<&'static str>,
     apply_available: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    runtime_only: bool,
+}
+
+impl Review {
+    // Broker configuration CAS advances the running policy generation.
+    // It explicitly returns persisted=false. A receipt records the read-back
+    // at that time and cannot prove what the next process will load.
+    pub(in crate::next) fn runtime_notice(&self) -> Option<&'static str> {
+        self.object
+            .starts_with("broker/")
+            .then_some("Runtime only. Restarting the Broker reloads its startup configuration.")
+    }
 }
 
 impl Block {
@@ -67,6 +80,26 @@ impl Block {
 }
 
 impl Plan {
+    pub(in crate::next) fn require_executable(&self) -> Result<(), Error> {
+        if self.is_executable() {
+            Ok(())
+        } else if self
+            .review
+            .brokers
+            .values()
+            .any(|row| row.blocked.is_some_and(Block::is_unknown))
+        {
+            Err(Error::Unavailable(
+                "Cannot verify all Brokers. Preview again without --apply.",
+            ))
+        } else {
+            Err(self.legacy.map_or(
+                Error::Usage("The plan is blocked. Preview again without --apply."),
+                Error::LegacyCommand,
+            ))
+        }
+    }
+
     pub(in crate::next) fn render(&self, format: Format) -> i32 {
         let review = &self.review;
         let mut report = Report::default();
@@ -93,7 +126,8 @@ impl Plan {
                     unsupported_fields: review.unsupported_fields,
                     undo: review.undo,
                     legacy_command: self.legacy,
-                    apply_available: false,
+                    runtime_only: review.runtime_notice().is_some(),
+                    apply_available: self.is_executable() && std::env::var_os("ROCKETMQ_ADMIN_CEILING").is_none(),
                 };
                 render::comparison("set", scope, data, report, code)
             }
@@ -111,6 +145,9 @@ impl fmt::Display for Plan {
             write!(f, "  topic/{topic}")?;
         }
         writeln!(f, "\n  Scope    {} Broker(s)", review.brokers.len())?;
+        if let Some(notice) = review.runtime_notice() {
+            writeln!(f, "  {notice}")?;
+        }
         for (broker, row) in &review.brokers {
             writeln!(f, "  {broker}")?;
             for (name, change) in &row.fields {

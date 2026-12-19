@@ -132,6 +132,19 @@ where
     Ok(run.value)
 }
 
+/// A confirmed mutation can have durable effects before teardown fails.
+/// Keep the evidence and let the caller report a nonzero exit alongside it.
+pub(crate) fn with_change_client<F, T>(
+    config: RuntimeConfig,
+    execute: impl FnOnce(Arc<ClientRuntime>) -> F,
+) -> CanonicalResult<(T, bool)>
+where
+    F: Future<Output = T>,
+{
+    let run = with_client(config, None, execute)?;
+    Ok((run.value, run.shutdown.unwrap_or(false)))
+}
+
 fn with_client<F, T>(
     config: RuntimeConfig,
     default_namesrv_addr: Option<String>,

@@ -155,6 +155,18 @@ fn budget_context_and_pins_are_checked_before_connecting() {
     assert_eq!(scope("topic/Orders", &["broker-b".into()], 3).unwrap()["broker-b"], b);
     assert!(scope("topic/Orders", &["broker-c".into()], 20).is_err());
     assert!(scope("other:topic/Orders", &[], 20).is_err());
+
+    for (object, topic, field, needed) in [
+        ("broker/broker-a/config", None, ("default-topic-queues", "2"), 12),
+        ("group/orders", None, ("retry-max-times", "8"), 15),
+        ("topic/Orders", None, ("perm", "4"), 17),
+        ("group/orders", Some("Orders"), ("mode", "pop"), 21),
+    ] {
+        let request = Request::new(&object.parse().unwrap(), topic, &["broker-a".into()], &[field]).unwrap();
+        let error = request.reserve_apply(&context, needed - 1).unwrap_err().to_string();
+        assert!(error.contains(&format!("--max-calls to {needed}")), "{error}");
+        request.reserve_apply(&context, needed).unwrap();
+    }
 }
 
 fn exercise(

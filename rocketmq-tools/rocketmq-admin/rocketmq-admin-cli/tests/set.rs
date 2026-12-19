@@ -34,6 +34,9 @@ use tokio::process::Command;
 #[expect(dead_code, reason = "the shared command builder targets the other binary")]
 mod loopback;
 
+#[path = "set/apply.rs"]
+mod apply;
+
 struct Context(PathBuf);
 
 impl Drop for Context {
@@ -195,7 +198,7 @@ async fn preview(args: &[&str], rejected_b: Option<ResponseCode>, code: i32, exp
 }
 
 #[test]
-fn invalid_assignments_and_execution_flags_never_connect_even_without_a_ceiling() {
+fn invalid_assignments_and_incomplete_execution_requests_never_connect() {
     let listeners: [_; 3] = std::array::from_fn(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
     let pins = listeners
         .each_ref()
@@ -204,6 +207,33 @@ fn invalid_assignments_and_execution_flags_never_connect_even_without_a_ceiling(
     for args in [
         &["prod:topic/Orders", "perm=4", "--apply"][..],
         &["prod:topic/Orders", "perm=4", "--apply=marker"],
+        &["prod:topic/Orders", "perm=4", "--apply", "--expect", "12345"],
+        &["prod:topic/Orders", "perm=4", "--apply", "--expect", "zzzzzz"],
+        &[
+            "prod:topic/Orders",
+            "perm=4",
+            "--apply",
+            "--expect",
+            "abcdef",
+            "--max-calls=5",
+        ],
+        &[
+            "prod:topic/Orders",
+            "perm=4",
+            "--apply",
+            "--expect",
+            "abcdef",
+            "--note",
+            "password marker",
+        ],
+        &[
+            "prod:topic/Orders",
+            "perm=4",
+            "--apply",
+            "--expect",
+            "abcdef",
+            "--allow-unknown",
+        ],
         &["prod:topic/Orders", "perm=4", "--help", "--apply"],
         &["prod:topic/Orders", "perm=4", "--", "--apply=marker"],
         &["prod:topic/Orders", "perm=4", "--expect", "abcdef"],
@@ -242,9 +272,15 @@ fn invalid_assignments_and_execution_flags_never_connect_even_without_a_ceiling(
         assert!(!String::from_utf8_lossy(&out.stdout).contains("marker"));
         let response: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(response["status"], "invalid");
-        if args.contains(&"--apply") {
-            assert_eq!(response["operation"], "set");
-            assert!(response["error"].as_str().unwrap().contains("Execution is disabled"));
+        // The global replay guard handles --at before command parsing.
+        let operation = if args.contains(&"--at") { "preview" } else { "set" };
+        assert_eq!(response["operation"], operation, "{args:?}");
+        let error = response["error"].as_str().unwrap();
+        if args.last() == Some(&"--apply") && !args.contains(&"--help") {
+            assert!(error.contains("--expect"));
+        }
+        if args.contains(&"--max-calls=5") {
+            assert!(error.contains("--max-calls"));
         }
     }
     assert!(!context.0.join("ops").exists());
@@ -399,6 +435,7 @@ async fn narrow_previews_use_only_the_selected_master_and_the_right_kind_of_read
         &[("ns", 106), ("b", 339)],
     )
     .await;
+    assert_eq!(broker["data"]["runtimeOnly"], true);
     assert_eq!(
         broker["data"]["brokers"]["broker-b"]["fields"],
         json!({"trace-topic-enable":{"current":false,"target":true}})

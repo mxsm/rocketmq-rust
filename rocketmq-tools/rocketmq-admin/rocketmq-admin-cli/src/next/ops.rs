@@ -61,7 +61,7 @@ impl From<Error> for QueryError {
     }
 }
 
-fn context_path(file: Option<&Path>) -> Result<PathBuf, QueryError> {
+pub(super) fn context_path(file: Option<&Path>) -> Result<PathBuf, QueryError> {
     let path = if let Some(file) = file {
         file.to_owned()
     } else {
@@ -96,7 +96,7 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Verified => "verified",
             Self::Unchanged => "unchanged",
@@ -116,7 +116,7 @@ pub(super) struct BrokerResult {
     pub(super) version: Option<u64>,
 }
 
-type Results = BTreeMap<String, BrokerResult>;
+pub(super) type Results = BTreeMap<String, BrokerResult>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,6 +175,13 @@ impl Entry {
         let mut rows = receipt.brokers.values().map(|row| row.outcome);
         match rows.next() {
             Some(first) if rows.all(|state| state == first) => first.label(),
+            _ if receipt
+                .brokers
+                .values()
+                .all(|row| matches!(row.outcome, Outcome::Verified | Outcome::Unchanged)) =>
+            {
+                "verified"
+            }
             _ => "partial",
         }
     }

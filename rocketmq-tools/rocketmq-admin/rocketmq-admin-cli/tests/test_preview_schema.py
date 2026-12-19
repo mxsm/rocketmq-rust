@@ -154,8 +154,15 @@ class PreviewSchemaTests(unittest.TestCase):
         plan = example("preview-set.json")
         data = plan["data"]
         broker = data["brokers"]["broker-a"]
+        VALIDATOR.validate(plan | {"data": data | {"applyAvailable": True}})
+        old_broker = data | {"object": "broker/broker-a/config", "applyAvailable": False}
+        VALIDATOR.validate(plan | {"data": old_broker})
+        enabled = old_broker | {"applyAvailable": True}
+        self.assertFalse(VALIDATOR.is_valid(plan | {"data": enabled}))
+        VALIDATOR.validate(plan | {"data": enabled | {"runtimeOnly": True}})
+        self.assertFalse(VALIDATOR.is_valid(plan | {"data": data | {"runtimeOnly": True}}))
         for bad in (
-            {"applyAvailable": True}, {"digest": "123"}, {"pins": "private"},
+            {"applyAvailable": "yes"}, {"digest": "123"}, {"pins": "private"},
             {"brokers": {}}, {"brokers": {str(i): broker for i in range(65)}},
             {"brokers": {"broker-a": broker | {"version": 7}}},
             {"brokers": {"broker-a": broker | {"blocked": "unsupported_broker"}}},
@@ -176,8 +183,48 @@ class PreviewSchemaTests(unittest.TestCase):
         }
         VALIDATOR.validate(partial)
         self.assertFalse(VALIDATOR.is_valid(plan | {"data": blocked}))
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": blocked | {"applyAvailable": True}}))
         for bad in ({"unknown": []}, {"exitCode": 0}, {"data": data}):
             self.assertFalse(VALIDATOR.is_valid(partial | bad))
+
+    def test_set_execution_reports_only_closed_outcomes_and_never_hides_a_failure(self):
+        envelope = example("preview-set.json")
+        selection = {"object": "group/orders", "digest": "cab501"}
+        cancelled = envelope | {"status": "cancelled", "exitCode": 130, "data": selection}
+        VALIDATOR.validate(cancelled)
+        verified = {"outcome": "verified", "version": 12}
+        data = selection | {
+            "operationId": "aabbccdd", "topic": None, "brokers": {"a": verified},
+            "changed": ["a"], "unchanged": [], "uncertain": [], "stopped": None,
+            "receiptSaved": True, "shutdownClean": True, "undo": "reversible",
+            "undoCommand": "rocketmq-rs undo op/a",
+        }
+        VALIDATOR.validate(envelope | {"data": data})
+        broker = data | {"object": "broker/a/config"}
+        VALIDATOR.validate(envelope | {"data": broker | {"runtimeOnly": True}})
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": broker}))
+        for patch in [
+            {"runtimeOnly": True}, {"operationId": "abc"}, {"brokers": {}}, {"brokers": {"a": verified | {"detail": "raw"}}},
+            {"brokers": {"a": verified | {"outcome": "unknown"}}}, {"uncertain": ["b"]},
+            {"receiptSaved": False}, {"shutdownClean": False}, {"undo": "unavailable"},
+            {"undoCommand": "rocketmq-rs undo op/a --apply"}, {"note": "secret"},
+        ]:
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | patch}))
+        partial = envelope | {"status": "partial", "exitCode": 70}
+        refused = data | {
+            "brokers": {"a": verified, "b": {"outcome": "failed", "version": None}},
+            "unchanged": ["b"], "stopped": "Version changed.",
+        }
+        VALIDATOR.validate(partial | {"data": refused})
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": data}))
+        lost = refused | {
+            "brokers": {"a": verified, "b": {"outcome": "unknown", "version": None}},
+            "unchanged": [], "uncertain": ["b"],
+        }
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": lost}))
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": lost | {"uncertain": []}}))
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": refused | {"uncertain": ["b"]}}))
+        VALIDATOR.validate(partial | {"data": lost, "unknown": [{"subject": "broker/b", "reason": "No reply."}]})
 
     def test_tail_is_complete_live_and_bounded(self):
         data = self.result["data"] | {"rows": [{"address": "msg/Orders@master:0#1", "different": False, "fields": {"offset": 1}}]}

@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Read-only change previews. No command option opens a write session or
-//! creates an operation log. Build the typed request before resolving a target.
+//! Default to a read-only plan. Confirm at the process boundary, outside
+//! the runtime, before opening any mutation capability or recording intent.
+
+mod apply;
+mod output;
+
+use std::io::{self, BufRead, IsTerminal, Write};
 
 use std::path::PathBuf;
 
@@ -21,12 +26,14 @@ use clap::Args;
 use rocketmq_runtime::RuntimeConfig;
 
 use crate::next::Address;
+use crate::next::address::Object;
 use crate::next::filter::DEFAULT_MAX_CALLS;
-use crate::next::plan::{Plan, Request};
+use crate::next::ops::{self, writer::Annotation};
+use crate::next::plan::{Digest, Plan, Request};
 use crate::next::reads::Error;
 use crate::next::render::Format;
-use crate::next::target::TargetOptions;
-use crate::rocketmq_cli::with_preview_client;
+use crate::next::target::{Target, TargetOptions};
+use crate::rocketmq_cli::{with_change_client, with_preview_client};
 
 const FIELDS: &str = "\
 Fields
@@ -46,7 +53,13 @@ Examples
   rocketmq-rs set prod:group/orders retry-max-times=8 --broker broker-a
   rocketmq-rs set prod:group/orders mode=pop --topic Orders
 
-Only the requested fields are compared. BLOCKED means the plan cannot be executed.
+  rocketmq-rs set prod:topic/Orders perm=4 --apply --expect <DIGEST>
+
+Without --apply, only preview. BLOCKED means the plan cannot be executed.
+Confirm with the exact object name in a terminal, even with --expect.
+Scripts require --apply --expect with the digest from a reviewed preview.
+Broker settings apply only to the running process. Restart reloads the startup configuration.
+Stops at the first failure. No automatic rollback.
 A failed read leaves the other Brokers visible and exits 70.";
 
 #[derive(Args)]
@@ -54,7 +67,7 @@ A failed read leaves the other Brokers visible and exits 70.";
 pub(in crate::next) struct Set {
     /// Topic, consumer group or primary Broker address.
     address: Address,
-    /// Preview one or more field assignments.
+    /// One or more field assignments.
     #[arg(required = true, value_name = "FIELD=VALUE")]
     fields: Vec<String>,
     /// Topic for a consumer group's request mode.
@@ -72,7 +85,15 @@ pub(in crate::next) struct Set {
     /// Require the registered context to name this cluster.
     #[arg(long, value_name = "NAME")]
     cluster: Option<String>,
-    /// Budget for the identity check and the per-Broker reads.
+    /// Confirm a freshly reviewed plan and verify each conditional write.
+    #[arg(long)]
+    apply: bool,
+    /// Require a matching preview digest (6 to 64 hexadecimal digits).
+    #[arg(long, requires = "apply", value_name = "DIGEST")]
+    expect: Option<String>,
+    #[command(flatten)]
+    annotation: Annotation,
+    /// Call budget, including preflight and read-back when applying.
     #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_CALLS)]
     max_calls: usize,
     #[arg(long, value_enum, default_value = "table")]
@@ -99,8 +120,34 @@ impl Set {
         Request::new(&self.address, self.topic.as_deref(), &self.brokers, &fields)
     }
 
+    fn confirmation_name(&self) -> Result<&str, Error> {
+        match self.address.object() {
+            Object::Topic(name) | Object::Group(name) | Object::Broker { name, .. } => Ok(name),
+            _ => Err(Error::Usage("Expected a Topic, consumer group or primary Broker.")),
+        }
+    }
+
     pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
         let request = self.request()?;
+        let interactive = io::stdin().is_terminal();
+        if self.apply {
+            if interactive && !io::stderr().is_terminal() {
+                return Err(Error::Usage(
+                    "An interactive confirmation requires a terminal on stderr.",
+                ));
+            }
+            match self.expect.as_deref() {
+                Some(prefix) => Digest::validate_prefix(prefix)?,
+                None if !interactive => {
+                    return Err(Error::Usage(
+                        "Scripts must supply --apply --expect DIGEST from a preview.",
+                    ));
+                }
+                None => {}
+            }
+        } else if self.annotation.has_note() {
+            return Err(Error::Usage("Use --note only with --apply."));
+        }
         let target = TargetOptions::for_plan(
             &self.address,
             self.context.clone(),
@@ -108,10 +155,84 @@ impl Set {
             self.cluster.clone(),
         )
         .map_err(Error::Target)?;
-        let plan = with_preview_client(runtime, |client| {
+        let Target::Registered(context) = &target else {
+            return Err(Error::Usage("Applying changes requires a registered context."));
+        };
+        if self.apply {
+            request.reserve_apply(context, self.max_calls)?;
+        }
+        let plan = with_preview_client(runtime.clone(), |client| {
             Plan::preview(client, &target, &request, self.max_calls)
         })
         .map_err(|_| Error::Unavailable("The read runtime could not start or shut down cleanly."))??;
-        Ok(plan.render(self.output))
+        if !self.apply {
+            return Ok(plan.render(self.output));
+        }
+        plan.require_executable()?;
+        let expected = self.expect.as_deref().unwrap_or_else(|| plan.digest().short());
+        plan.digest().check_prefix(expected)?;
+        if interactive && !confirm(&plan, self.confirmation_name()?) {
+            return output::cancelled(self.output, &plan);
+        }
+        let path = ops::context_path(self.context_file.as_deref())?;
+        let (result, clean) = with_change_client(runtime, |client| {
+            apply::run(client, context, &request, self, &path, plan.digest(), expected)
+        })
+        .map_err(|_| Error::Unavailable("The change runtime could not start."))?;
+        Ok(output::render(
+            self.output,
+            &plan,
+            result?,
+            clean,
+            self.context_file.is_some(),
+        ))
+    }
+}
+
+fn confirm(plan: &Plan, name: &str) -> bool {
+    let mut prompt = io::stderr().lock();
+    if write!(prompt, "{plan}Type {name} to apply: ")
+        .and_then(|_| prompt.flush())
+        .is_err()
+    {
+        return false;
+    }
+    matches_name(io::stdin().lock(), name)
+}
+
+fn matches_name(input: impl BufRead, name: &str) -> bool {
+    let mut line = Vec::new();
+    let mut bounded = input.take(name.len() as u64 + 3);
+    if bounded.read_until(b'\n', &mut line).is_err() {
+        return false;
+    }
+    let Some(typed) = line.strip_suffix(b"\n") else {
+        return false;
+    };
+    typed.strip_suffix(b"\r").unwrap_or(typed) == name.as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_requires_a_complete_exact_name() {
+        for line in ["Orders\n", "Orders\r\n"] {
+            assert!(matches_name(line.as_bytes(), "Orders"));
+        }
+        for line in [
+            "",
+            "Orders",
+            "\n",
+            "orders\n",
+            "y\n",
+            " Orders\n",
+            "Orders \n",
+            "OrdersToo\n",
+            "Orders\r\r\n",
+        ] {
+            assert!(!matches_name(line.as_bytes(), "Orders"));
+        }
     }
 }

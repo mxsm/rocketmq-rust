@@ -152,7 +152,7 @@ fn receipts_are_bound_to_the_exact_safe_intent_including_partial_outcomes() {
         .annotation;
     let pending_file = log.file();
     let file = log.file();
-    let (id, value) = with_local_runtime(runtime(), |service| async move {
+    let recorded = with_local_runtime(runtime(), |service| async move {
         let lane = service.storage_io();
         annotation
             .record(lane, &file, &plan, |id| async move {
@@ -171,7 +171,10 @@ fn receipts_are_bound_to_the_exact_safe_intent_including_partial_outcomes() {
     })
     .unwrap()
     .unwrap();
-    assert_eq!(value, "never-persist-this-response");
+    assert!(recorded.saved);
+    let id = recorded.id;
+    assert!(id.starts_with(&recorded.prefix));
+    assert_eq!(recorded.output, "never-persist-this-response");
     let storage = log.storage();
     let entry = Entry::read(&storage, &id).unwrap();
     assert_eq!(id.len(), 8);
@@ -231,6 +234,36 @@ fn interrupted_operation_is_compared_per_broker_without_inventing_a_result() {
     let (_, text) = view::detail(&entry, "op/9", None);
     assert_eq!(text.matches("now UNKNOWN").count(), 2);
     assert!(storage.read(&id, Kind::Result).unwrap().is_none());
+}
+
+#[test]
+fn a_failed_receipt_keeps_the_full_operation_id_and_observed_outcomes() {
+    let log = Log::new();
+    let plan = operation_plan(true, true);
+    let file = log.file();
+    let ops = log.0.join("ops");
+    let result = with_local_runtime(runtime(), |service| async move {
+        let lane = service.storage_io();
+        Annotation::default()
+            .record(lane, &file, &plan, |id| async move {
+                let observed = id.clone();
+                // Simulate an independent publication racing the receipt.
+                lane.spawn_io("test-colliding-receipt", move || {
+                    fs::create_dir(ops.join(format!("{id}.result.json"))).unwrap();
+                })
+                .await
+                .unwrap();
+                (results(), observed)
+            })
+            .await
+    })
+    .unwrap()
+    .unwrap();
+    assert!(!result.saved);
+    assert_eq!(result.output, result.id);
+    assert_eq!(result.prefix, result.id);
+    let storage = log.storage();
+    assert!(storage.read(&result.id, Kind::Plan).unwrap().is_some());
 }
 
 #[test]

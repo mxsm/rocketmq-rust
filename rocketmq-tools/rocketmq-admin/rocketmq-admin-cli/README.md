@@ -535,8 +535,8 @@ when other fields differ. It does not accept `--allow-unknown`.
 Use `rocketmq-rs set` to preview one or more `field=value` pairs. It opens
 a read-only session and works under `ROCKETMQ_ADMIN_CEILING=read`.
 The preview skips confirmation, leaves the cluster unchanged and creates
-no operation record. It rejects `--apply`, `--expect` and `--note` before
-connecting, even with the ceiling unset.
+no operation record. Only `--apply` can write, so `catalog` lists the
+effect of `set` as `write`.
 
 ```bash
 rocketmq-rs set prod:topic/OrderCreated perm=4
@@ -549,12 +549,12 @@ Select a registered context with an address prefix, `--context NAME` or
 `ROCKETMQ_ADMIN_CONTEXT`. Use `--context-file PATH` for another
 private context file. `--cluster NAME` must match the registered cluster.
 Neither `-n` nor `NAMESRV_ADDR` can select a target for `set`. The
-preview reads live state only and rejects `--at`.
+command reads live state only and rejects `--at`.
 
-By default, previews for Topics, groups and consume modes check all
+For Topics, groups and consume modes, `set` defaults to all
 registered primary Brokers. To narrow the scope, repeat `--broker NAME`
 for up to 64 distinct names. A Broker address selects only that primary.
-For N selected Brokers, allow `1 + 2N` calls for identity and state checks,
+To preview N Brokers, allow `1 + 2N` calls for identity and state checks,
 or `1 + N` for Broker settings. The default `--max-calls` is 200.
 
 | Target | Fields |
@@ -566,19 +566,81 @@ or `1 + N` for Broker settings. The default `--max-calls` is 200.
 
 Use `true` or `false` for switches, 2–7 for permissions and 1–128 for
 Topic queue counts. The supported message types are `normal`, `fifo`,
-`delay`, `transaction` and `unspecified`. Preview the consume mode separately
+`delay`, `transaction` and `unspecified`. Set the consume mode separately
 from group settings. A new override needs `mode` and defaults the share
-count to 0. Offset changes and Broker log levels are outside this preview.
+count to 0. Omit the count on an existing override to keep its value.
+`set` does not change offsets or Broker log levels.
 
 The default `--output table` shows each Broker's current and requested
 values and the first six hexadecimal digits of the plan digest.
 With `--output json`, check `data.blocked` and the reasons under
 `data.brokers`. A complete preview exits 0 even when the plan is `BLOCKED`.
 An unsupported field or an explicit unsupported reply from a Java or
-older Rust Broker can block the entire plan. `data.applyAvailable` is
-always `false`. An inconclusive read returns `partial` and exits 70.
-`set` does not accept `--allow-unknown`. Invalid arguments return 64.
-Under the read ceiling, `--apply` is denied with exit 77.
+older Rust Broker can block the entire plan.
+`data.applyAvailable` is `true` only for an unblocked plan with the read
+ceiling unset. A denied or inconclusive Broker read returns `partial` and
+exits 70. `set` rejects `--allow-unknown`. Invalid arguments or an attempt
+to apply an unsupported change return 64.
+
+### Apply a reviewed change
+
+To change the retry limit for `order-service` to 8 on `broker-a` only,
+start with a preview.
+
+```bash
+rocketmq-rs set prod:group/order-service retry-max-times=8 --broker broker-a --output json
+```
+
+Check the current value, requested value and Broker selection. Save
+`data.digest` from the preview in the shell variable `REVIEWED_DIGEST`.
+The next command applies the change.
+
+```bash
+rocketmq-rs set prod:group/order-service retry-max-times=8 --broker broker-a \
+  --apply --expect "$REVIEWED_DIGEST" --note "CHG-42" --output json
+```
+
+- If stdin is a terminal, stderr must also be a terminal. Type the exact
+  object name (`order-service` here), even with `--expect`. An empty or
+  incorrect answer cancels the change and exits 130.
+- If stdin is not a terminal, supply `--expect` with 6–64 hexadecimal digits
+  from the start of the reviewed digest. A missing or stale digest exits 64
+  before the CLI records an intent or writes to a Broker.
+- Use `--note` for a short, non-sensitive ticket reference. Both `--note` and
+  `--expect` require `--apply`. The read ceiling rejects `--apply` with exit 77.
+
+The CLI recomputes the plan from live reads. Changing a selected field
+invalidates the digest. Changing another group can advance the table
+version without invalidating it.
+After confirmation, the CLI saves the intent in the private operation log
+before opening a write session. It groups Brokers by current configuration
+and rechecks the pinned masters and current values for each group. Each
+conditional write preserves the other fields on that Broker. The CLI reads
+back the result from each Broker and saves the outcomes in the local log.
+For a Topic with no explicit message type, the Broker can store the default
+`NORMAL` explicitly. The effective type stays the same.
+
+**The six Broker settings affect only the running process.** Preview and
+execution reports include `data.runtimeOnly: true`. Read-back verifies the
+live configuration. A restart reloads the Broker's startup configuration.
+
+`--max-calls` must cover all checks through verification. Narrow the scope
+with `--broker` if needed. The CLI never falls back to a legacy write. It
+stops if the change would require rewriting the NameServer order map.
+
+Exit 0 means all targets were verified or already matched. If execution
+fails, the CLI stops and exits 70 without rolling back earlier changes.
+Check `data.changed`, `data.unchanged`, `data.uncertain` and the per-Broker
+results under `data.brokers` before retrying. An unchanged Broker received
+no change from this command. It already matched, rejected the change or
+was skipped. If `data.receiptSaved` is false, keep the full operation ID
+and check the live values before retrying. Use `rocketmq-rs ls ops` or
+`rocketmq-rs get op/7e91`, replacing `7e91` with `data.operationId` or a
+unique prefix. Repeat `--context-file PATH` if you used a custom file.
+
+The `undo` command is not yet available. Drain the added queues before
+restoring the original queue count. Conditional writes cannot remove a
+newly created consume mode override.
 
 ### Read JSON results in scripts
 

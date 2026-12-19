@@ -274,6 +274,9 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
     if let Some(topic) = &review.mode_topic {
         let _ = writeln!(text, "  Mode topic  {topic}");
     }
+    if let Some(notice) = review.runtime_notice() {
+        let _ = writeln!(text, "  {notice}");
+    }
     if let Some(note) = &intent.note {
         let _ = writeln!(text, "  Note  {note}");
     }
@@ -313,6 +316,9 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
             row.set("object", review.object.as_str());
             row.set("started", intent.started.to_rfc3339());
             row.set("digest", plan.digest());
+            if review.runtime_notice().is_some() {
+                row.set("runtime_only", true);
+            }
             row.set("note", intent.note.as_deref().unwrap_or_default());
             row.set("result", entry.status());
             row.set("state", state);
