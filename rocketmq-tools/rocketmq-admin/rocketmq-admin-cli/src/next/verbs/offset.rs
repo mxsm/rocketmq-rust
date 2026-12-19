@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Consumer offset resets require a fresh read-only review and an exact
-//! terminal response. Only the sealed, freshly rebuilt plan can be sent.
+//! Consumer offset resets require a fresh read-only review. Only a private
+//! lab session can substitute synthetic evidence for terminal confirmation.
+//! Both paths send only the sealed, freshly rebuilt plan.
 mod apply;
 mod output;
 mod prompt;
+mod rehearsal;
 mod review;
 
 use std::collections::BTreeMap;
@@ -79,9 +81,15 @@ enum Intent {
     },
 }
 
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Registered(&'a NamedContext),
+    Lab(&'a super::lab::Session),
+}
+
 struct Command<'a> {
     options: Options<'a>,
-    context: NamedContext,
+    target: Target<'a>,
     group: String,
     topic: String,
     intent: Intent,
@@ -112,6 +120,37 @@ enum Outcome {
     Executed(String, Recorded<apply::Execution>),
 }
 
+fn rewind(context: &NamedContext, group: &str, topic: &str, instant: &str) -> Result<OffsetPlan, Error> {
+    OffsetPlan::try_new(context.request().cluster(), group, topic, instant)
+        .map_err(|_| Error::Usage("Use a business group, Topic and RFC 3339 timestamp with a known time zone and at most millisecond precision."))
+}
+
+pub(super) fn validate_rehearsal(context: &NamedContext, group: &str, topic: &str, instant: &str) -> Result<(), Error> {
+    rehearsal::plan(context, group, topic, instant).map(drop)
+}
+
+pub(super) fn rehearse(
+    runtime: RuntimeConfig,
+    lab: &super::lab::Session,
+    options: Options<'_>,
+    group: &str,
+    topic: &str,
+    instant: &str,
+) -> Result<serde_json::Value, Error> {
+    let plan = rehearsal::plan(lab.context(), group, topic, instant)?;
+    rehearsal::validate(lab, &options)?;
+    let command = Command {
+        options,
+        target: Target::Lab(lab),
+        group: group.into(),
+        topic: topic.into(),
+        intent: Intent::Rewind { plan, review: None },
+    };
+    let (outcome, clean) = with_change_client(runtime, |client| command.session(client, Some(lab.file().to_owned())))
+        .map_err(|_| Error::Unavailable("Could not start the lab offset session."))?;
+    rehearsal::result(outcome?, clean)
+}
+
 impl<'a> Options<'a> {
     pub(super) fn validate(&self) -> Result<(), Error> {
         if self.expect || self.apply && !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
@@ -137,12 +176,11 @@ impl<'a> Options<'a> {
         instant: &str,
         file: Option<&Path>,
     ) -> Result<i32, Error> {
-        let plan = OffsetPlan::try_new(context.request().cluster(), group, topic, instant)
-            .map_err(|_| Error::Usage("Use a business group, Topic and RFC 3339 timestamp with a known time zone and at most millisecond precision."))?;
+        let plan = rewind(&context, group, topic, instant)?;
         let review = file.map(ReviewFile::open).transpose()?;
         Command {
             options: self,
-            context,
+            target: Target::Registered(&context),
             group: group.into(),
             topic: topic.into(),
             intent: Intent::Rewind { plan, review },
@@ -172,7 +210,7 @@ impl<'a> Options<'a> {
         }
         Command {
             options: self,
-            context,
+            target: Target::Registered(&context),
             group: action.group.clone(),
             topic: action.topic.clone(),
             intent: Intent::Restore {
@@ -186,6 +224,13 @@ impl<'a> Options<'a> {
 }
 
 impl Command<'_> {
+    fn context(&self) -> &NamedContext {
+        match self.target {
+            Target::Registered(context) => context,
+            Target::Lab(lab) => lab.context(),
+        }
+    }
+
     fn source(&self) -> Option<&str> {
         match &self.intent {
             Intent::Rewind { .. } => None,
@@ -196,7 +241,7 @@ impl Command<'_> {
     fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
         let failed = |_| Error::Unavailable("The offset session did not complete cleanly.");
         let (outcome, clean) = if self.options.apply {
-            let file = ops::context_path(self.options.file)?;
+            let file = ops::write_path(self.context(), self.options.file)?;
             with_change_client(runtime, |client| self.session(client, Some(file))).map_err(failed)?
         } else {
             (
@@ -208,11 +253,19 @@ impl Command<'_> {
     }
 
     async fn session(&self, client: Arc<ClientRuntime>, file: Option<PathBuf>) -> Result<Outcome, Error> {
-        let (mut reader, credentials) = Box::pin(self.context.open(client.clone()))
+        let (mut reader, credentials) = Box::pin(self.context().open(client.clone()))
             .await
             .map_err(context_error)?;
         let result = async {
-            let preview = self.observe(&mut reader, self.options.limit).await?;
+            let fixture = match self.target {
+                Target::Registered(_) => None,
+                Target::Lab(lab) => {
+                    let seed = rehearsal::seed(lab, &mut reader, &self.group, &self.topic, self.options.limit);
+                    Some(Box::pin(seed).await?)
+                }
+            };
+            let limit = fixture.as_ref().map_or(self.options.limit, |seed| seed.remaining());
+            let preview = self.observe(&mut reader, limit).await?;
             if let (Some(file), Ok(check)) = (file, &preview.check) {
                 if check.action()?.rows.iter().all(|row| !row.changed) {
                     return Ok(Outcome::Unchanged(
@@ -220,8 +273,8 @@ impl Command<'_> {
                         apply::Execution::pending(&check.action()?.rows),
                     ));
                 }
-                let builder = change::builder(client.clone(), &self.context, credentials);
-                return Box::pin(self.apply(client, builder, &mut reader, &file, preview)).await;
+                let builder = change::builder(client.clone(), self.context(), credentials);
+                return Box::pin(self.apply(client, builder, &mut reader, &file, preview, fixture)).await;
             }
             Ok(Outcome::Preview(Box::new(preview)))
         }

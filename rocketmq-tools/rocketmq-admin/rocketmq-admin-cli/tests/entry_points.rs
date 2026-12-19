@@ -87,6 +87,30 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
 }
 
 #[test]
+fn lab_and_rehearsal_argument_failures_keep_their_operation_and_redact_input() {
+    for args in [
+        &["lab", "--context", "secret-marker"][..],
+        &["lab", "--from", "prod:topic/secret-marker", "--apply"],
+        &["set", "prod:topic/secret-marker", "perm=4", "--help", "--rehearse"],
+        &["set", "prod:topic/secret-marker", "perm=4", "--rehearse", "--apply"],
+    ] {
+        let output = command(RS)
+            .args(args)
+            .args(["--output", "json"])
+            .env_remove("ROCKETMQ_ADMIN_CEILING")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(64), "{args:?}");
+        assert!(output.stderr.is_empty());
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["operation"], args[0]);
+        assert_eq!(result["status"], "invalid");
+        assert!(result["error"].as_str().unwrap().contains("rebalancing"));
+        assert!(!result.to_string().contains("secret-marker"));
+    }
+}
+
+#[test]
 fn polling_help_distinguishes_a_final_result_from_a_stream() {
     for (verb, example) in [("wait", "lag < 100"), ("watch", "NDJSON")] {
         let output = invoke(RS, &[verb, "--help"]);

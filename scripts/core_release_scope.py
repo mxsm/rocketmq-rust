@@ -26,7 +26,7 @@ from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE_PATH = ROOT / "scripts" / "core-release-scope.json"
-EXPECTED_CORE_PACKAGE_COUNT = 29
+EXPECTED_CORE_PACKAGE_COUNT = 30
 CLASSIFICATIONS = frozenset(
     {"registry-publish", "internal-only", "binary-only", "non-publish"}
 )

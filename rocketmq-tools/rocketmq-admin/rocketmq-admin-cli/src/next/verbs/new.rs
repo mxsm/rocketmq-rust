@@ -15,7 +15,7 @@
 //! Conditional creation. The source never supplies credentials, versions,
 //! attributes, endpoints or an update capability to the destination.
 
-mod create;
+pub(super) mod create;
 mod file;
 
 use std::collections::BTreeMap;

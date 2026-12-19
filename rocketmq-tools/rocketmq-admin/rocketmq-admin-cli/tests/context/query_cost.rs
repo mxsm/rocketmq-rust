@@ -116,6 +116,28 @@ fn offline_group_lag_bound_matches_inventory_and_broker_rpcs() {
 }
 
 #[test]
+fn topic_inventory_accepts_a_lab_prefix_and_rejects_conflicting_targets() {
+    let fixture = Fixture::new(&super::example().replace("contexts.east-test", "contexts.lab"));
+    let run = |args: &[&str], status| {
+        let output = Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"))
+            .args(["ls", "topics", "--context-file"])
+            .arg(&fixture.file)
+            .args(args)
+            .env("ROCKETMQ_ADMIN_CONTEXT", "broken-remote")
+            .env("ROCKETMQ_ADMIN_CEILING", "read")
+            .output()
+            .unwrap();
+        verify(output, status)
+    };
+    let plan = run(&["--on", "lab:", "--explain"], 0);
+    assert_eq!(plan, run(&["--context", "lab", "--explain"], 0));
+    run(&["--on", "lab:", "--explain", "--broker-count", "1"], 64);
+    run(&["--on", "lab:", "--context", "other"], 64);
+    run(&["--on", "lab:", "-n", "127.0.0.1:9876"], 64);
+    run(&["--on", "lab:", "--cluster", "OtherCluster"], 64);
+}
+
+#[test]
 fn an_explicit_prefix_pins_the_broker_count_and_rejects_underestimates_offline() {
     let fixture = Fixture::new(&super::example());
     let run = |args: &[&str], status| {

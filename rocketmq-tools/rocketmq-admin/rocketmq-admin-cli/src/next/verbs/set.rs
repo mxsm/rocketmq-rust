@@ -18,6 +18,7 @@
 pub(super) mod apply;
 mod log_level;
 pub(super) mod output;
+mod rehearsal;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
@@ -57,9 +58,10 @@ Examples
   rocketmq-rs set prod:group/orders mode=pop --topic Orders
   rocketmq-rs set prod:group/orders offset=2026-12-12T10:00:00Z --topic Orders
 
+  rocketmq-rs set prod:topic/Orders perm=4 --rehearse --broker broker-a
   rocketmq-rs set prod:topic/Orders perm=4 --apply --expect <DIGEST>
 
-Without --apply, only preview. BLOCKED means the plan cannot be executed.
+Default to a preview. --rehearse applies only inside a disposable local lab. BLOCKED means the plan cannot be executed.
 For offsets, stop consumers and confirm GROUP DIGEST in a terminal. No --expect.
 For other fields, confirm the exact name in a terminal. Scripts require --apply --expect.
 Log levels require authentication, authorization, a signed context and Broker log reload.
@@ -102,6 +104,9 @@ pub(in crate::next) struct Set {
     /// Require the registered context to name this cluster.
     #[arg(long, value_name = "NAME")]
     cluster: Option<String>,
+    /// Apply in a local lab using one Broker's metadata. No source writes.
+    #[arg(long, conflicts_with_all = ["apply","expect","review","note"])]
+    pub(in crate::next) rehearse: bool,
     /// Confirm a freshly reviewed plan and verify each write.
     #[arg(long)]
     apply: bool,
@@ -119,6 +124,10 @@ pub(in crate::next) struct Set {
 
 impl Set {
     fn request(&self) -> Result<Request, Error> {
+        self.request_for(&self.address, &self.brokers)
+    }
+
+    fn request_for(&self, address: &Address, brokers: &[String]) -> Result<Request, Error> {
         let mut fields = Vec::with_capacity(self.fields.len());
         for assignment in &self.fields {
             let (key, value) = assignment
@@ -134,7 +143,7 @@ impl Set {
             }
             fields.push((key, value));
         }
-        Request::new(&self.address, self.topic.as_deref(), &self.brokers, &fields)
+        Request::new(address, self.topic.as_deref(), brokers, &fields)
     }
 
     fn confirmation_name(&self) -> Result<&str, Error> {
@@ -168,6 +177,9 @@ impl Set {
     }
 
     pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
+        if self.rehearse {
+            return Ok(rehearsal::run(self, runtime).unwrap_or_else(|e| super::lab::failure(self.output, "set", e)));
+        }
         if self.logger.is_some() || self.duration.is_some() || self.fields.iter().any(|s| s.starts_with("log-level=")) {
             return log_level::run(self, runtime);
         }
@@ -255,7 +267,7 @@ impl Set {
         if interactive && !confirm(&plan, self.confirmation_name()?) {
             return output::cancelled(self.output, &plan);
         }
-        let path = ops::context_path(self.context_file.as_deref())?;
+        let path = ops::write_path(context, self.context_file.as_deref())?;
         let (result, clean) = with_change_client(runtime, |client| {
             apply::run(client, context, &request, self, &path, plan.digest(), expected)
         })

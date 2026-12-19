@@ -71,10 +71,12 @@ fn is_preview(args: &[OsString]) -> bool {
         .is_some_and(|program| flat::invoked_as(program, "rocketmq-rs"))
 }
 
-pub(crate) fn requests_apply(arguments: &[OsString]) -> bool {
-    arguments
-        .iter()
-        .any(|arg| arg == "--apply" || arg.as_encoded_bytes().starts_with(b"--apply="))
+pub(crate) fn requests_flag(arguments: &[OsString], flag: &str) -> bool {
+    arguments.iter().any(|arg| {
+        arg.as_encoded_bytes()
+            .strip_prefix(flag.as_bytes())
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(b"="))
+    })
 }
 
 fn read_command(arguments: &[OsString]) -> bool {
@@ -86,11 +88,14 @@ fn read_command(arguments: &[OsString]) -> bool {
     }
     match first.to_str() {
         Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "record" | "tail" | "--show-target") => true,
-        // Only the preview is a read. Refuse execution requests before
-        // parsing, even when supplied after a positional argument.
-        Some("set" | "new" | "rm" | "undo") => !requests_apply(arguments),
+        // Both lab forms start services and seed a local Broker. Keep only
+        // the exact help request and ordinary set previews under the ceiling.
+        Some("lab") => arguments.len() == 2 && (arguments[1] == "--help" || arguments[1] == "-h"),
+        // Refuse execution requests before parsing, in any argument position.
+        Some("set") => !requests_flag(arguments, "--apply") && !requests_flag(arguments, "--rehearse"),
+        Some("new" | "rm" | "undo") => !requests_flag(arguments, "--apply"),
         Some("run") => {
-            !requests_apply(arguments)
+            !requests_flag(arguments, "--apply")
                 && matches!(
                     arguments.get(1).and_then(|arg| arg.to_str()),
                     Some(

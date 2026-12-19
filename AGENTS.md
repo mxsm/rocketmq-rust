@@ -18,6 +18,7 @@ The root `Cargo.toml` defines workspace members. Root Cargo checks do not cover 
 | `rocketmq-dashboard/rocketmq-dashboard-common/` | Root workspace member (this guide) |
 | `rocketmq-dashboard/rocketmq-dashboard-storage/` | [Native Dashboard storage](rocketmq-dashboard/rocketmq-dashboard-storage/AGENTS.md) (root workspace member) |
 | `fuzz/` | [Fuzz targets](fuzz/AGENTS.md) |
+| `rocketmq-lab/` | [Disposable local lab worker](rocketmq-lab/AGENTS.md) (root workspace member) |
 | `rocketmq-example/` | [Standalone examples](rocketmq-example/AGENTS.md) |
 | `rocketmq-macros/tests/fixtures/renamed-consumer/` | [Renamed dependency fixture](rocketmq-macros/tests/fixtures/renamed-consumer/AGENTS.md) |
 | `rocketmq-ai/rocketmq-mcp/` | [Feature-composed MCP entrypoint](rocketmq-ai/rocketmq-mcp/AGENTS.md) |

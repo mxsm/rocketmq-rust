@@ -31,6 +31,21 @@ const BASH: &str = r#"_rocketmq__rs() {
     COMPREPLY=()
     _rocketmq_rs_online && return 0
     _rocketmq_rs_static "$@"
+    if [[ ${COMP_WORDS[1]-} == set ]]; then
+        local flag index hide_live= hide_rehearsal=
+        for flag in "${COMP_WORDS[@]:2}"; do
+            case "$flag" in
+                --rehearse) hide_live=1 ;;
+                --apply|--expect|--expect=*|--review|--review=*|--note|--note=*) hide_rehearsal=1 ;;
+            esac
+        done
+        for index in "${!COMPREPLY[@]}"; do
+            case "${COMPREPLY[index]}" in
+                --apply|--expect|--review|--note) if [[ -n $hide_live ]]; then unset 'COMPREPLY[index]'; fi ;;
+                --rehearse) if [[ -n $hide_rehearsal ]]; then unset 'COMPREPLY[index]'; fi ;;
+            esac
+        done
+    fi
     # Only positional message targets enable --group. A recording path
     # can itself look like an object address.
     if [[ ${COMP_WORDS[1]-} == why || ${COMP_WORDS[1]-} == record ]]; then
@@ -75,6 +90,12 @@ _rocketmq_rs_online() {
     fi
     if [[ $verb == record && $word == -* ]]; then return 1; fi
     if [[ ${COMP_WORDS[prev]} =~ ^[\'\"]?--group[\'\"]?$ || $word =~ ^[\'\"]?--group= ]]; then return 1; fi
+    # A topic list takes an environment here. Do not fetch groups from
+    # the ambient cluster while the user is choosing a context.
+    if [[ $verb == ls && ${COMP_WORDS[2]-} == topics && ${COMP_WORDS[prev]} == --on ]]; then
+        if [[ -z $lead && lab: == "$word"* ]]; then COMPREPLY+=(lab:); fi
+        return 0
+    fi
     case "${COMP_WORDS[prev]}" in
         --on) word="${word:-group/}" ;;
         -n|--namesrvAddr|--context|--context-file|--cluster|--where|--output|--max-calls|--topic|--fail-on) return 1 ;;
@@ -225,7 +246,7 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     # Preserve the forwarded lag subcommand. Other watch positionals are addresses.
     if ($verb -ceq 'watch' -and $tokens.Count -gt 2 -and $tokens[2].Extent.Text -ceq 'lag') { $verb = 'watch lag' }
     # The static generator treats positional values as nested verbs.
-    if ($verb -cin 'ls','get','set','undo','refs','why','diff','wait','watch','record','tail','catalog','completion') { $commandElements = $tokens[0,1] }
+    if ($verb -cin 'ls','get','set','lab','undo','refs','why','diff','wait','watch','record','tail','catalog','completion') { $commandElements = $tokens[0,1] }
     # Preserve pack for static flags and keep private recording paths offline.
     if ($verb -ceq 'record' -and $tokens.Count -gt 2 -and
         $tokens[2] -is [StringConstantExpressionAst] -and $tokens[2].Value -ceq 'pack') {
@@ -233,6 +254,12 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         $commandElements = $tokens[0,1,2]
     }
     $hiddenFlags = @()
+    if ($verb -ceq 'set') {
+        foreach ($token in $tokens) {
+            if ($token.Extent.Text -ceq '--rehearse') { $hiddenFlags += '--apply','--expect','--review','--note' }
+            if ($token.Extent.Text -cmatch '^--(apply|expect|review|note)(=|$)') { $hiddenFlags += '--rehearse' }
+        }
+    }
     if ($verb -cin 'why','record') {
         $message = $false
         for ($i = 2; $i -lt $tokens.Count; $i++) {
@@ -262,6 +289,12 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
                 [CompletionResult]::new($value, $value, 'ParameterValue', $value)
             }
         }
+    }
+    if ($previous -ceq '--on' -and $verb -ceq 'ls' -and $tokens[2].Extent.Text -ceq 'topics') {
+        if ('lab:'.StartsWith($wordToComplete, [StringComparison]::Ordinal)) {
+            [CompletionResult]::new('lab:', 'lab:', 'ParameterValue', 'Temporary local lab')
+        }
+        return
     }
     if ($previous -ceq '--on' -and !$wordToComplete) { $wordToComplete = 'group/' }
     $addressPosition = $previous -cnotin '-n','--namesrvAddr','--context','--context-file','--cluster','--where','--output','--max-calls','--topic','--fail-on' -and

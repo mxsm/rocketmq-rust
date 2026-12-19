@@ -80,6 +80,8 @@ class PreviewSchemaTests(unittest.TestCase):
             (["rm", "topic/Orders"], "rm", 64),
             (["run", "deliver"], "run", 64),
             (["run", "clean-log", "broker/a", "--apply"], "preview", 77),
+            (["lab", "--from", "prod:topic/Orders"], "preview", 77),
+            (["set", "prod:topic/Orders", "perm=4", "--rehearse"], "preview", 77),
             (["set", "topic/Orders", "perm=4", "--apply"], "preview", 77),
             (["set", "broker/a", "log-level=debug", "--logger", "rocketmq_broker::auth", "--for", "1m"], "set", 64),
             (["set", "broker/a", "log-level=info", "--apply"], "preview", 77),
@@ -176,6 +178,42 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(result | {"unknown": self.result["unknown"]}))
         row["fields"]["topics"] = [1]
         self.assertFalse(VALIDATOR.is_valid(result))
+
+    def test_lab_and_rehearsal_keep_the_source_scope_and_exclude_live_write_receipts(self):
+        envelope = example("preview-set.json")
+        common = {"sourceBroker": "broker-a", "limits": "Isolated configuration only.", "advisory": False}
+        ready = common | {
+            "context": "lab", "contextFile": "contexts.toml", "ready": True,
+            "objects": ["topic/Orders", "group/orders"],
+        }
+        lab = envelope | {"operation": "lab", "data": ready}
+        VALIDATOR.validate(lab)
+        for patch in ({"ready": False}, {"context": "prod"}, {"objects": []}, {"objects": ["prod:topic/Orders"]}):
+            self.assertFalse(VALIDATOR.is_valid(lab | {"data": ready | patch}))
+        change = common | {"rehearsed": True, "object": "topic/Orders", "before": {"perm": 6}, "after": {"perm": 4}}
+        for patch in (
+            {},
+            {"object": "group/orders", "topic": "Orders", "before": None,
+             "after": {"mode": "pop", "pop-share-queue-num": 1}},
+            {"object": "group/orders", "topic": "Orders", "synthetic": True,
+             "before": {"0": "12"}, "after": {"0": "1"}},
+            {"object": "broker/broker-a", "logger": "rocketmq_broker::processor", "ttlSeconds": 60,
+             "before": {"log-level": "info"}, "after": {"log-level": "debug"}},
+            {"object": "broker/broker-a/config", "before": {"broker-permission": 6},
+             "after": {"broker-permission": 4}, "advisory": True},
+        ):
+            VALIDATOR.validate(envelope | {"data": change | patch})
+        for patch in ({"rehearsed": False}, {"before": None}, {"before": {"secret": "value"}}, {"after": {"16": "1"}},
+                      {"after": {"0": 4}}, {"after": {"log-level": "trace"}}, {"after": None}):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": change | patch}))
+        for result, wrong_verb, field_name in ((lab, "set", "contextFile"), (envelope | {"data": change}, "lab", "before")):
+            self.assertFalse(VALIDATOR.is_valid(result | {"scope": {}}))
+            self.assertFalse(VALIDATOR.is_valid(result | {"operation": wrong_verb}))
+            for field in (*common, field_name):
+                data = {k: v for k, v in result["data"].items() if k != field}
+                self.assertFalse(VALIDATOR.is_valid(result | {"data": data}))
+            for extra in ({"operationId": "aabbccdd"}, {"applyAvailable": True}, {"limits": ""}):
+                self.assertFalse(VALIDATOR.is_valid(result | {"data": result["data"] | extra}))
 
     def test_set_is_a_registered_preview_with_only_reviewable_fields(self):
         plan = example("preview-set.json")
@@ -941,6 +979,7 @@ class PreviewSchemaTests(unittest.TestCase):
                 "scope": {}, "data": None, "unknown": [], "next": [], "failures": [failure],
             }
             VALIDATOR.validate(result)
+            VALIDATOR.validate(result | {"operation": "lab"})
             if status in ("invalid", "failed"):
                 VALIDATOR.validate(result | {"operation": "diff"})
             for change in ({"exitCode": 0}, {"failures": []}, {"error": ""}, {"data": {}}):

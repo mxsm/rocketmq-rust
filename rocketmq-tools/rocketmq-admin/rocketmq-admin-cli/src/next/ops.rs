@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rocketmq_admin_core::core::supervised_mutation::OffsetResetTargetReport;
+use rocketmq_admin_core::named_context::NamedContext;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -63,6 +64,28 @@ impl From<Error> for QueryError {
             }
         }
     }
+}
+
+/// Store receipts beside the context that authorized the change. An implicit
+/// lab may have disappeared or become ambiguous while waiting for confirmation.
+pub(super) fn write_path(context: &NamedContext, file: Option<&Path>) -> Result<PathBuf, QueryError> {
+    if file.is_some() || context.name() != "lab" {
+        return context_path(file);
+    }
+    let active = super::active_lab_file().map_err(QueryError::Usage)?;
+    let current = NamedContext::load("lab", active.as_deref()).map_err(|_| QueryError::InventoryChanged)?;
+    let expected = context.request();
+    let actual = current.request();
+    if expected.nameserver() != actual.nameserver()
+        || expected.cluster() != actual.cluster()
+        || expected.masters().len() != actual.masters().len()
+        || expected
+            .masters()
+            .any(|name| expected.master_address(name) != actual.master_address(name))
+    {
+        return Err(QueryError::InventoryChanged);
+    }
+    context_path(active.as_deref())
 }
 
 pub(super) fn context_path(file: Option<&Path>) -> Result<PathBuf, QueryError> {
