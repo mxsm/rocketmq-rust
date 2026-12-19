@@ -32,7 +32,7 @@ mod tests;
 mod view;
 pub(super) mod writer;
 
-pub(super) use view::{Run, get, list};
+pub(super) use view::{Run, for_undo, get, list};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Error {

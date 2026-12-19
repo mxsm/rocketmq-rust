@@ -15,8 +15,8 @@
 //! Default to a read-only plan. Confirm at the process boundary, outside
 //! the runtime, before opening any mutation capability or recording intent.
 
-mod apply;
-mod output;
+pub(super) mod apply;
+pub(super) mod output;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 

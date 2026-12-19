@@ -19,9 +19,13 @@ use std::process::Stdio;
 
 use super::*;
 
+#[path = "undo.rs"]
+mod undo;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
+    RestoreAfterRead,
     ChangeDuringPreflight,
     Conflict,
     BadReadback,
@@ -31,6 +35,7 @@ enum Fault {
 
 struct Peer {
     retries: i32,
+    expected_retries: i32,
     queues: i32,
     version: u64,
     fault: Fault,
@@ -42,6 +47,7 @@ impl Peer {
     fn new(retries: i32, queues: i32, version: u64) -> Self {
         Self {
             retries,
+            expected_retries: 8,
             queues,
             version,
             fault: Fault::None,
@@ -68,6 +74,11 @@ impl Peer {
                 config["attributes"] = json!({"key-marker": "value-marker"});
                 let mut response = ok(config);
                 response.add_ext_field("subscriptionGroupVersion", self.version.to_string());
+                if self.fault == Fault::RestoreAfterRead {
+                    self.retries = self.expected_retries;
+                    self.version += 1;
+                    self.fault = Fault::None;
+                }
                 response
             }
             337 => {
@@ -76,13 +87,18 @@ impl Peer {
                 let plan = fs::read_dir(log)
                     .unwrap()
                     .map(|entry| entry.unwrap().path())
-                    .find(|path| path.to_str().unwrap().ends_with(".plan.json"))
+                    .find(|path| {
+                        let Some(id) = path.file_name().unwrap().to_str().unwrap().strip_suffix(".plan.json") else {
+                            return false;
+                        };
+                        !log.join(format!("{id}.result.json")).exists()
+                    })
                     .expect("a published intent must precede CAS");
                 let intent: Value = serde_json::from_slice(&fs::read(plan).unwrap()).unwrap();
                 assert_eq!(intent["note"], "CHG-43");
                 let body: Value = serde_json::from_slice(request.get_body().unwrap()).unwrap();
                 assert_eq!(body["expectedState"], json!({"kind":"present", "version":self.version}));
-                assert_eq!(body["replacement"]["retryMaxTimes"], 8);
+                assert_eq!(body["replacement"]["retryMaxTimes"], self.expected_retries);
                 assert_eq!(body["replacement"]["retryQueueNums"], self.queues);
                 assert!(body["replacement"].get("attributes").is_none());
 
@@ -94,7 +110,7 @@ impl Peer {
                         .set_code(ResponseCode::InvalidParameter);
                 }
                 if self.fault != Fault::BadReadback {
-                    self.retries = 8;
+                    self.retries = self.expected_retries;
                 }
                 let persistence = if self.fault == Fault::Unconfirmed {
                     "unconfirmed"
@@ -135,16 +151,15 @@ impl Cluster {
     }
 
     async fn run(&self, digest: Option<&str>, code: i32) -> Value {
+        self.command(&["set", "prod:group/orders", "retry-max-times=8"], digest, code)
+            .await
+    }
+
+    async fn command(&self, args: &[&str], digest: Option<&str>, code: i32) -> Value {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"));
         cmd.kill_on_drop(true)
-            .args([
-                "set",
-                "prod:group/orders",
-                "retry-max-times=8",
-                "--output",
-                "json",
-                "--context-file",
-            ])
+            .args(args)
+            .args(["--output", "json", "--context-file"])
             .arg(self.context.0.join("contexts.toml"))
             .stdin(Stdio::null())
             .env("HOME", &self.context.0)
@@ -179,6 +194,7 @@ impl Cluster {
         assert_eq!(out.status.code(), Some(code), "{out:?}");
         let output = String::from_utf8(out.stdout).unwrap();
         let result: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(result["operation"], args[0]);
         assert_eq!(result["exitCode"], code);
         for text in [&output, &String::from_utf8(out.stderr).unwrap()] {
             assert!(!text.contains("value-marker") && !text.contains("sensitive-remote-detail"));

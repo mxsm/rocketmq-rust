@@ -344,6 +344,18 @@ fn recorded_modes_recover_each_brokers_explicit_and_implicit_fields() {
     assert_eq!(recovery.targets["pop-share-queue-num"], Value::Number(0));
     assert_eq!(decoded.review.brokers["broker-a"].fields.len(), 1);
     assert_eq!(decoded.review.brokers["broker-b"].fields.len(), 2);
+
+    use crate::next::ops::{BrokerResult, Outcome};
+    let result = |outcome| BrokerResult { outcome, version: None };
+    let mut rows = BTreeMap::from([
+        ("broker-a".to_owned(), result(Outcome::Verified)),
+        ("broker-b".to_owned(), result(Outcome::Verified)),
+    ]);
+    assert_eq!(decoded.review.undo_after(&rows), Undo::Unavailable);
+    rows.insert("broker-b".to_owned(), result(Outcome::Failed));
+    assert_eq!(decoded.review.undo_after(&rows), Undo::Reversible);
+    let initial = restore::Baseline::new("27182818".into(), decoded, rows).unwrap();
+    assert_eq!(initial.request.brokers, BTreeSet::from(["broker-a".into()]));
     let share = Request::new(&address, Some("Orders"), &[], &[("pop-share-queue-num", "2")]).unwrap();
     let removed = one(&share, ConditionalState::RequestMode(None));
     assert!(!removed.is_executable());
@@ -367,4 +379,85 @@ fn recorded_targets_must_still_be_allowlisted_even_with_a_consistent_digest() {
     fields.insert("password".to_owned(), change);
     plan.digest = Digest::of(&plan.review).unwrap();
     assert!(RecordedPlan::capture(&plan).is_none());
+}
+
+fn expansion() -> restore::Baseline {
+    use crate::next::ops::{BrokerResult, Outcome};
+
+    let request = request(
+        "topic/Orders",
+        &[("read-queues", "8"), ("write-queues", "8"), ("perm", "4")],
+    );
+    let mut plan = one(&request, topic(6, 1));
+    plan.pins = Some("d".repeat(64));
+    restore::Baseline::new(
+        "c001beef".into(),
+        RecordedPlan::capture(&plan).unwrap(),
+        BTreeMap::from([(
+            "broker-a".into(),
+            BrokerResult {
+                outcome: Outcome::Verified,
+                version: Some(2),
+            },
+        )]),
+    )
+    .unwrap()
+}
+
+fn expanded(writes: u32) -> ConditionalState {
+    let mut state = topic(4, 97);
+    let ConditionalState::Topic { config, .. } = &mut state else {
+        unreachable!()
+    };
+    config.read_queue_nums = 8;
+    config.write_queue_nums = writes;
+    state
+}
+
+#[test]
+fn staged_shrink_separates_write_count_from_read_count_and_unrelated_fields() {
+    let source = expansion();
+    let first = one(&source.request, expanded(8)).inverse(&source, Some(1)).unwrap();
+    assert_eq!(first.ranges["broker-a"], 4..8);
+    assert!(!first.writes_stopped);
+    let fields = &first.plan.review.brokers["broker-a"].fields;
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields["write-queues"].target, Value::Number(4));
+
+    let mut last = one(&source.request, expanded(4)).inverse(&source, Some(3)).unwrap();
+    assert!(last.writes_stopped && last.need_step_three);
+    let fields = &last.plan.review.brokers["broker-a"].fields;
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields["read-queues"].target, Value::Number(4));
+    assert_eq!(fields["perm"].target, Value::Number(6));
+    assert_ne!(first.plan.digest(), last.plan.digest());
+
+    let approved = last.plan.digest().clone();
+    last.block("Unread", &1).unwrap();
+    assert_ne!(last.plan.digest(), &approved);
+    assert!(!last.plan.is_executable());
+    assert!(last.plan.verify(&approved, approved.short()).is_err());
+}
+
+#[test]
+fn inverse_respects_a_third_write_limit_and_binds_the_source_id() {
+    let mut source = expansion();
+    let mut state = expanded(8);
+    let ConditionalState::Topic { config, .. } = &mut state else {
+        unreachable!()
+    };
+    config.write_queue_nums = 7;
+    let inverse = one(&source.request, state).inverse(&source, Some(1)).unwrap();
+    assert!(inverse.plan.review.brokers.is_empty());
+    assert_eq!(
+        inverse.comparisons["broker-a"]["write-queues"].decision,
+        restore::Decision::Conflict
+    );
+    assert!(!inverse.stop_writes);
+    source.id = "deca0001".into();
+    let recovery = one(&source.request, expanded(8)).inverse(&source, None).unwrap();
+    let mut fresh = expansion();
+    fresh.id = "deca0002".into();
+    let same = one(&fresh.request, expanded(8)).inverse(&fresh, None).unwrap();
+    assert_ne!(recovery.plan.digest(), same.plan.digest());
 }

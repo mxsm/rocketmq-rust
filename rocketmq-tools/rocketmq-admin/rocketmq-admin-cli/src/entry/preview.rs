@@ -34,6 +34,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs ls <KIND> [--on ADDRESS] [--where SQL92] [--output json]
        rocketmq-rs ls ops [--on ADDRESS] [--context-file PATH]
        rocketmq-rs get op/ID [--context-file PATH]
+       rocketmq-rs undo op/ID [--step 1|3] [--apply --expect DIGEST] [--context-file PATH]
        rocketmq-rs new <ADDRESS> [FIELD=VALUE]... [--like ADDRESS] [--apply --expect DIGEST]
        rocketmq-rs new -f PATH [--context NAME] [--apply --expect DIGEST]
        rocketmq-rs rm <ADDRESS> [--even-if-in-use] [--apply --expect DIGEST]
@@ -64,6 +65,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   set                     Preview changes or apply them with conditional writes and read-back
+  undo                    Compare recorded fields with each Broker before restoring them
   new                     Create only where absent on every selected Broker
   rm                      Check references and recent writes before deleting
   run                     Preview or perform an irreversible one-off operation
@@ -85,7 +87,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   context, doctor         Check a named environment
 
 Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
-For local operations omit --at. Only get op/ID with a missing result checks the registered cluster.
+Omit --at for operation records. get op/ID checks the cluster only for a missing result.
+undo op/ID checks the original registered cluster before any change.
 The read ceiling blocks run clean-ops and all --apply requests.
 Remote new, rm and run commands default to previews and require a registered context.
 For set, select a registered context, for example 'rocketmq-rs set prod:topic/Orders perm=4'.
@@ -135,8 +138,8 @@ Use 'rocketmq-rs ls --help' for queries and offline plans.";
 pub(super) fn run(args: &[OsString]) -> i32 {
     match args.first().and_then(|arg| arg.to_str()) {
         Some(
-            "ls" | "get" | "set" | "new" | "rm" | "refs" | "why" | "diff" | "wait" | "watch" | "record" | "tail"
-            | "catalog" | "completion" | "run",
+            "ls" | "get" | "set" | "undo" | "new" | "rm" | "refs" | "why" | "diff" | "wait" | "watch" | "record"
+            | "tail" | "catalog" | "completion" | "run",
         ) => {
             return crate::next::query(args, super::admin_cli_runtime_config());
         }

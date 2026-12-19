@@ -477,8 +477,53 @@ CLI 保留各 Broker 上未选字段的原值，逐台回读验证，最后把�
 把 `7e91` 换成 `data.operationId` 或其唯一前缀。若执行时指定了 `--context-file PATH`，
 查询记录时也要指定同一文件。
 
-当前版本尚未提供 `undo` 命令。恢复原队列数前，必须先消费完新增队列中的消息。
-新建的消费模式设置无法通过条件写入删除。
+### 撤销已验证的变更
+
+在执行原变更的机器上，从 `ls ops` 找到操作编号或其唯一前缀。若原来指定过
+`--context-file PATH`，请继续使用同一文件。CLI 会核对记录中的环境、集群和固定的
+Broker。可选的 `--context` 和 `--cluster` 必须与记录一致。
+
+```bash
+rocketmq-rs undo op/7e91 --output json
+```
+
+原变更部分成功时，`undo` 只处理已验证写入成功的 Broker。可在 `data.excluded` 中
+查看排除的 Broker。缺少结果文件时无法撤销，请用 `rocketmq-rs get op/7e91` 查看现值。
+`data.comparisons` 按 Broker 列出实际改过的字段及三方比较结果。
+
+| 现值 | 处理方式 |
+| --- | --- |
+| 等于改后值 | 恢复该 Broker 上的改前值。 |
+| 等于改前值 | 跳过该字段。 |
+| 两者都不相等 | 停止整个计划，列出改前值、改后值和现值。 |
+
+其余字段保留现值。修改其他消费组导致表版本号变化，不会阻止撤销。
+确认 `data.applyAvailable` 为 `true`，将本次撤销预览的 `data.digest` 保存为
+`UNDO_DIGEST` 后再执行。
+
+```bash
+rocketmq-rs undo op/7e91 --apply --expect "$UNDO_DIGEST" --note "CHG-42" --output json
+```
+
+脚本必须提供 `--expect`。在终端中需准确输入对象名，例如 `order-service`。
+撤销与 `set` 一样使用条件写入并逐台回读验证。用新的操作编号可以撤销这次还原。
+`new`、`rm`、`run` 和首次指定消费模式的操作均无法撤销。
+
+#### 缩减队列前先消费完新增队列中的消息
+
+例如，队列数从 8 增至 16 后，8 至 15 号队列里仍有未消费的消息。
+用 `rocketmq-rs undo op/8c20` 预览分步计划。检查消费进度时无法锁定写入，
+请在整个变更期间暂停生产者。第一步执行后，使用旧路由或显式指定队列 ID 的生产者仍可能向待缩减的队列写入消息。
+
+1. 用 `rocketmq-rs undo op/8c20 --step 1` 预览将写队列数减至 8 的计划。
+   执行这一步，让路由公布较小的写队列数。
+2. 保持消费者运行，重复执行 `rocketmq-rs undo op/8c20 --output json`，
+   查看 `data.queues`，直到所有消费组都读完 8 至 15 号队列中的消息。
+3. 用 `rocketmq-rs undo op/8c20 --step 3` 预览恢复读队列数的计划，再单独执行。
+   CLI 会再次检查。若仍有未消费的消息或无法确定消费进度，CLI 会拒绝缩减读队列。
+
+每次写入都要在对应的 `--step` 命令上加 `--apply`。脚本还需用 `--expect`
+传入该步骤单独核对过的计划摘要。
 
 ### 创建 Topic 或消费组
 

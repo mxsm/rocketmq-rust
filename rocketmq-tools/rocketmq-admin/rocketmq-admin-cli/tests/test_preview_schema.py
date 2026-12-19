@@ -83,6 +83,8 @@ class PreviewSchemaTests(unittest.TestCase):
             (["set", "topic/Orders", "perm=4", "--apply"], "preview", 77),
             (["set", "topic/Orders", "perm=4", "-n", "127.0.0.1:1"], "set", 64),
             (["set", "topic/Orders", "perm=9"], "set", 64),
+            (["undo", "op/abc", "-n", "127.0.0.1:1"], "undo", 64),
+            (["undo", "op/abc", "--apply"], "preview", 77),
             (["ls", "groups", "--columns"], "ls", 0),
             (["ls", "groups", "--explain", "--where", "lag > 10000"], "ls", 0),
             (["get", "--allow-unknown"], "get", 64),
@@ -208,11 +210,74 @@ class PreviewSchemaTests(unittest.TestCase):
         for bad in ({"unknown": []}, {"exitCode": 0}, {"data": data}):
             self.assertFalse(VALIDATOR.is_valid(partial | bad))
 
+    def test_undo_checks_each_field_and_keeps_unconfirmed_brokers_out_of_the_plan(self):
+        envelope = example("preview-set.json") | {"operation": "undo"}
+        compare = {"before": 6, "after": 4, "current": 4, "decision": "restore"}
+        row = {"fields": {"perm": {"current": 4, "target": 6}}, "blocked": None}
+        data = {
+            "object": "topic/Orders", "topic": None, "digest": "cab501", "source": "ab12cd34",
+            "brokers": {"a": row}, "comparisons": {"a": {"perm": compare}},
+            "excluded": {"b": "failed", "c": "not_attempted", "d": "unchanged", "e": "unknown"},
+            "queues": {}, "step": None, "reason": None, "legacyCommand": None,
+            "undo": "reversible", "blocked": False, "applyAvailable": True,
+        }
+        VALIDATOR.validate(envelope | {"data": data})
+        for bad in ({"scope": {}}, {"operation": "set"}, {"operation": "run"}):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data} | bad))
+        for patch in (
+            {"source": "ab1"}, {"source": "ab12cd3x"}, {"excluded": {"a": "verified"}},
+            {"comparisons": {"a": {"password": compare}}}, {"brokers": {}}, {"blocked": True},
+            {"comparisons": {"a": {"perm": compare | {"note": "private"}}}},
+            {"comparisons": {"a": {"perm": compare | {"current": None}}}},
+            {"comparisons": {"a": {"perm": compare | {"decision": "conflict"}}}},
+        ):
+            with self.subTest(patch=patch):
+                self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | patch}))
+        for current, decision in ((6, "skip"), (2, "conflict"), (None, "unknown")):
+            result = envelope | {"data": data | {
+                "brokers": {}, "comparisons": {"a": {"perm": compare | {"current": current, "decision": decision}}},
+                "applyAvailable": False, "blocked": decision != "skip", "reason": "No changes to apply.",
+            }}
+            if decision == "unknown":
+                self.assertFalse(VALIDATOR.is_valid(result))
+                result.update(status="partial", exitCode=70, unknown=[{"subject": "broker/a", "reason": "No reply."}])
+            VALIDATOR.validate(result)
+
+    def test_undo_queue_shrink_requires_drain_evidence_before_restoring_reads(self):
+        envelope = example("preview-set.json") | {"operation": "undo"}
+        change = {"current": 16, "target": 8}
+        compare = {"before": 8, "after": 16, "current": 16, "decision": "restore"}
+        queues = {"start": 8, "end": 16, "unread": 12}
+        data = {
+            "object": "topic/Orders", "topic": None, "digest": "cab501", "source": "ab12cd34",
+            "brokers": {"a": {"fields": {"write-queues": change}, "blocked": None}},
+            "comparisons": {"a": {"write-queues": compare, "read-queues": compare}},
+            "excluded": {}, "queues": {"a": queues}, "step": 1, "reason": None, "legacyCommand": None,
+            "undo": "conditional", "blocked": False, "applyAvailable": True,
+        }
+        VALIDATOR.validate(envelope | {"data": data})
+        final = data | {"step": 3, "brokers": {"a": {"fields": {"read-queues": change}, "blocked": None}}}
+        for bad in (
+            data | {"step": 2}, data | {"queues": {}}, final | {"queues": {}}, final | {"step": 1},
+            final, final | {"step": None}, final | {"queues": {"a": queues | {"unread": None}}},
+        ):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": bad}))
+        VALIDATOR.validate(envelope | {"data": final | {"queues": {"a": queues | {"unread": 0}}}})
+        VALIDATOR.validate(envelope | {"data": final | {"blocked": True, "applyAvailable": False, "reason": "Wait."}})
+        for bad in ({"unread": -1}, {"unread": 2**64}, {"start": -1}, {"end": 2**32}, {"endpoint": "raw"}):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | {"queues": {"a": queues | bad}}}))
+        missing = data | {"queues": {"a": queues | {"unread": None}}, "blocked": True, "applyAvailable": False}
+        partial = envelope | {"status": "partial", "exitCode": 70, "unknown": [{"subject": "broker/a", "reason": "Gap."}]}
+        VALIDATOR.validate(partial | {"data": missing})
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": missing}))
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": missing | {"blocked": False, "applyAvailable": True}}))
+
     def test_set_execution_reports_only_closed_outcomes_and_never_hides_a_failure(self):
         envelope = example("preview-set.json")
         selection = {"object": "group/orders", "digest": "cab501"}
         cancelled = envelope | {"status": "cancelled", "exitCode": 130, "data": selection}
         VALIDATOR.validate(cancelled)
+        VALIDATOR.validate(cancelled | {"operation": "undo"})
         verified = {"outcome": "verified", "version": 12}
         data = selection | {
             "operationId": "aabbccdd", "topic": None, "brokers": {"a": verified},
@@ -221,6 +286,7 @@ class PreviewSchemaTests(unittest.TestCase):
             "undoCommand": "rocketmq-rs undo op/a",
         }
         VALIDATOR.validate(envelope | {"data": data})
+        VALIDATOR.validate(envelope | {"operation": "undo", "data": data})
         broker = data | {"object": "broker/a/config"}
         VALIDATOR.validate(envelope | {"data": broker | {"runtimeOnly": True}})
         self.assertFalse(VALIDATOR.is_valid(envelope | {"data": broker}))
@@ -237,6 +303,7 @@ class PreviewSchemaTests(unittest.TestCase):
             "unchanged": ["b"], "stopped": "Version changed.",
         }
         VALIDATOR.validate(partial | {"data": refused})
+        VALIDATOR.validate(partial | {"operation": "undo", "data": refused})
         self.assertFalse(VALIDATOR.is_valid(partial | {"data": data}))
         lost = refused | {
             "brokers": {"a": verified, "b": {"outcome": "unknown", "version": None}},

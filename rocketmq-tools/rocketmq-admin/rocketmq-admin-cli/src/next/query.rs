@@ -34,7 +34,7 @@ use super::list_plan::ListPlan;
 use super::reads::{Error, HealthInventory, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
-use super::verbs::{diff, get, ls, new, record, refs, rm, run, set, tail, wait, why};
+use super::verbs::{diff, get, ls, new, record, refs, rm, run, set, tail, undo, wait, why};
 use super::{Address, catalog, completion, ops};
 use crate::entry::{forwarded_task, requests_apply};
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
@@ -99,6 +99,8 @@ enum Action {
     Ls(ListPlan),
     /// Preview field changes. Use --apply to confirm and verify conditional writes.
     Set(set::Set),
+    /// Compare recorded fields and restore verified changes on their original Brokers.
+    Undo(undo::Undo),
     /// Create missing Topics or groups, optionally from a template or a file.
     New(new::New),
     /// Check references and preview a removal before confirming it.
@@ -267,6 +269,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
                 *verb,
                 "ls" | "get"
                     | "set"
+                    | "undo"
                     | "new"
                     | "rm"
                     | "refs"
@@ -282,7 +285,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         .unwrap_or("preview");
     // Clap can finish successfully on --help before seeing a later flag.
     // An execution request must never look like a successful preview.
-    if matches!(operation, "set" | "new" | "rm" | "run")
+    if matches!(operation, "set" | "undo" | "new" | "rm" | "run")
         && requests_apply(args)
         && args.iter().any(|arg| arg == "--help" || arg == "-h")
     {
@@ -311,6 +314,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         };
     let format = match &command.action {
         Action::Set(opts) => opts.output,
+        Action::Undo(opts) => opts.output(),
         Action::New(opts) => opts.output(),
         Action::Rm(opts) => opts.output(),
         Action::Diff(opts) => opts.output,
@@ -345,6 +349,7 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
             }));
         }
         Action::Set(opts) => return opts.run(runtime),
+        Action::Undo(opts) => return opts.run(runtime),
         Action::New(opts) => return opts.run(runtime),
         Action::Rm(opts) => return opts.run(runtime),
         Action::Diff(opts) => return opts.run(runtime),

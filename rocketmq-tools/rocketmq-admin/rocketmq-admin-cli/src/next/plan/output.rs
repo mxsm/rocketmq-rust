@@ -20,6 +20,7 @@ use std::fmt;
 
 use serde::Serialize;
 
+use super::operation::Action;
 use super::{Block, BrokerChange, Error, Plan, Review, Undo};
 use crate::next::render::{self, Format, Identity, Report};
 use crate::next::target::write_result;
@@ -40,12 +41,26 @@ struct Preview<'a> {
     runtime_only: bool,
 }
 
+impl Undo {
+    pub(in crate::next) fn label(self) -> &'static str {
+        match self {
+            Self::Reversible => "reversible",
+            Self::Conditional => "conditional",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 impl Review {
     pub(in crate::next) fn action_notice(&self) -> Option<String> {
-        use super::operation::{Action, OneOff};
+        use super::operation::OneOff;
         let action = self.action.as_ref()?;
         let object = &self.object;
         let mut text = match action {
+            Action::Undo { source, step } => match step {
+                Some(n) => format!("Restore fields from op/{source}, step {n}."),
+                None => format!("Restore fields from op/{source}."),
+            },
             Action::New { like: Some(source) } => format!("Copy basic fields from {source}. Create only where absent."),
             Action::New { like: None } => "Create only where absent.".into(),
             Action::Rm { even_if_in_use } => {
@@ -117,7 +132,7 @@ impl Review {
     // It explicitly returns persisted=false. A receipt records the read-back
     // at that time and cannot prove what the next process will load.
     pub(in crate::next) fn runtime_notice(&self) -> Option<&'static str> {
-        (self.action.is_none() && self.object.starts_with("broker/"))
+        (matches!(self.action, None | Some(Action::Undo { .. })) && self.object.starts_with("broker/"))
             .then_some("Runtime only. Restarting the Broker reloads its startup configuration.")
     }
 }

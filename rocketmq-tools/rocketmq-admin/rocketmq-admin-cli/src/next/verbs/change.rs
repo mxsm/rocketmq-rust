@@ -64,12 +64,12 @@ pub(super) struct Options {
     pub(super) apply: bool,
     /// Digest from a prior preview. Required in scripts (6 to 64 hex digits).
     #[arg(long, requires = "apply", value_name = "DIGEST")]
-    expect: Option<String>,
+    pub(super) expect: Option<String>,
     #[command(flatten)]
-    annotation: Annotation,
+    pub(super) annotation: Annotation,
     /// Maximum call budget across all targets and checks.
     #[arg(long, value_name="N",default_value_t=DEFAULT_MAX_CALLS)]
-    max_calls: usize,
+    pub(super) max_calls: usize,
     #[arg(long, value_enum, default_value = "table")]
     pub(in crate::next) output: Format,
 }
@@ -122,6 +122,22 @@ pub(super) fn unsupported(states: &States) -> bool {
     })
 }
 
+pub(super) fn pinned_scope(context: &NamedContext, remaining: usize) -> Scope {
+    let request = context.request();
+    Scope {
+        cluster: request.cluster().into(),
+        masters: request
+            .masters()
+            .filter_map(|n| request.master_address(n).map(|a| (n.into(), a.into())))
+            .collect(),
+        health: HealthInventory::Registered,
+        source: Source::Live,
+        remaining,
+        truncated: false,
+        now_millis: chrono::Utc::now().timestamp_millis(),
+    }
+}
+
 pub(super) struct Inspection<'a> {
     pub(super) client: Arc<ClientRuntime>,
     pub(super) context: &'a NamedContext,
@@ -145,18 +161,7 @@ impl<'a> Inspection<'a> {
             client,
             context,
             reader,
-            scope: Scope {
-                cluster: request.cluster().into(),
-                masters: request
-                    .masters()
-                    .filter_map(|n| request.master_address(n).map(|a| (n.into(), a.into())))
-                    .collect(),
-                health: HealthInventory::Registered,
-                source: Source::Live,
-                remaining,
-                truncated: false,
-                now_millis: chrono::Utc::now().timestamp_millis(),
-            },
+            scope: pinned_scope(context, remaining),
         })
     }
 

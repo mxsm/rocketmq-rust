@@ -113,8 +113,10 @@ impl RecordedPlan {
                 .as_ref()
                 .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
             || review.binding.is_some() != matches!(review.action, Some(Action::Run { .. } | Action::Rm { .. }))
-            || (review.action.is_some()
-                && (review.undo != Undo::Unavailable || review.mode_topic.is_some() || qualified.has_facet()))
+            || (matches!(
+                review.action,
+                Some(Action::Run { .. } | Action::New { .. } | Action::Rm { .. })
+            ) && (review.undo != Undo::Unavailable || review.mode_topic.is_some() || qualified.has_facet()))
             || review.unsupported_fields
             || !(1..=MAX_CONFIG_STATE_BROKERS).contains(&review.brokers.len())
             || self.pins.len() != 64
@@ -131,7 +133,16 @@ impl RecordedPlan {
         let qualified = self.address()?;
         let create = matches!(review.action, Some(Action::New { .. }));
         let remove = matches!(review.action, Some(Action::Rm { .. }));
-        if let Some(action) = &review.action {
+        let inverse = matches!(review.action, Some(Action::Undo { .. }));
+        if let Some(Action::Undo { source, step }) = &review.action {
+            if source.len() != 8
+                || !source.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || review.undo == Undo::Unavailable
+                || (step.is_some() && (!matches!(qualified.object(), Object::Topic(_)) || !matches!(step, Some(1 | 3))))
+            {
+                return None;
+            }
+        } else if let Some(action) = &review.action {
             let target = operation::object(&qualified).ok()?;
             if let Action::New { like: Some(source) } = action {
                 let origin = source.parse::<Address>().ok()?;
@@ -207,6 +218,13 @@ impl RecordedPlan {
         for row in review.brokers.values() {
             for (key, change) in &row.fields {
                 if review.action.is_none() && request.targets.get(key) != Some(&change.target) {
+                    return None;
+                }
+                if inverse
+                    && (change.current.is_none()
+                        || change.current == Some(change.target)
+                        || field(&request.object, key)?.parse(&change.target.to_string()).ok()?? != change.target)
+                {
                     return None;
                 }
                 if let Some(current) = change.current {

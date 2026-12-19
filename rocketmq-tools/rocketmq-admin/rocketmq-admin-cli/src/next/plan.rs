@@ -39,6 +39,7 @@ pub(super) mod operation;
 mod output;
 pub(super) mod patch;
 mod recorded;
+pub(super) mod restore;
 pub(super) use recorded::RecordedPlan;
 #[cfg(test)]
 mod tests;
@@ -155,7 +156,7 @@ impl Request {
     /// each check the inventory and read at most two values per master.
     /// Each sealed review and commit checks the scope, then reads state.
     /// Include conflict refresh, CAS, verification and the pinned read-back.
-    pub(super) fn reserve_apply(&self, context: &NamedContext, limit: usize) -> Result<(), Error> {
+    pub(super) fn reserve_apply(&self, context: &NamedContext, limit: usize) -> Result<usize, Error> {
         let count = self.scope(context, usize::MAX)?.len();
         // Three pinned observations, two inventory checks inside Core,
         // one before read-back and one possible write. In addition to its
@@ -179,7 +180,7 @@ impl Request {
             }
             .into());
         }
-        Ok(())
+        Ok(limit - required)
     }
 
     fn legacy_command(&self) -> &'static str {
@@ -512,7 +513,11 @@ impl Plan {
     }
 
     pub(super) fn is_executable(&self) -> bool {
-        !self.review.unsupported_fields && self.review.brokers.values().all(|row| row.blocked.is_none())
+        let blocked_undo =
+            matches!(self.review.action, Some(operation::Action::Undo { .. })) && self.review.undo == Undo::Unavailable;
+        !self.review.unsupported_fields
+            && !blocked_undo
+            && self.review.brokers.values().all(|row| row.blocked.is_none())
     }
 
     /// Preserve deterministic first-Broker order and compare complete typed
