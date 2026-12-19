@@ -59,6 +59,9 @@ class PreviewSchemaTests(unittest.TestCase):
             (["ls", "ops", "--explain"], "ls", 0),
             (["get", "op/abc", "-n", "127.0.0.1:1"], "get", 64),
             (["run", "clean-ops"], "preview", 77),
+            (["set", "topic/Orders", "perm=4", "--apply"], "preview", 77),
+            (["set", "topic/Orders", "perm=4", "-n", "127.0.0.1:1"], "set", 64),
+            (["set", "topic/Orders", "perm=9"], "set", 64),
             (["ls", "groups", "--columns"], "ls", 0),
             (["ls", "groups", "--explain", "--where", "lag > 10000"], "ls", 0),
             (["get", "--allow-unknown"], "get", 64),
@@ -146,6 +149,35 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(result | {"unknown": self.result["unknown"]}))
         row["fields"]["topics"] = [1]
         self.assertFalse(VALIDATOR.is_valid(result))
+
+    def test_set_is_a_registered_preview_with_only_reviewable_fields(self):
+        plan = example("preview-set.json")
+        data = plan["data"]
+        broker = data["brokers"]["broker-a"]
+        for bad in (
+            {"applyAvailable": True}, {"digest": "123"}, {"pins": "private"},
+            {"brokers": {}}, {"brokers": {str(i): broker for i in range(65)}},
+            {"brokers": {"broker-a": broker | {"version": 7}}},
+            {"brokers": {"broker-a": broker | {"blocked": "unsupported_broker"}}},
+            {"brokers": {"broker-a": broker | {"fields": {"password": {"current": None, "target": True}}}}},
+            {"brokers": {"broker-a": broker | {"fields": {"order": {"current": True, "target": None}}}}},
+        ):
+            self.assertFalse(VALIDATOR.is_valid(plan | {"data": data | bad}))
+        self.assertFalse(VALIDATOR.is_valid(plan | {"scope": {"registered": False, "context": None, "cluster": "East"}}))
+        blocked = data | {
+            "blocked": True, "undo": "unavailable",
+            "brokers": {"broker-a": broker, "broker-b": {
+                "blocked": "denied", "fields": {"perm": {"current": None, "target": 4}},
+            }},
+        }
+        partial = plan | {
+            "status": "partial", "exitCode": 70, "data": blocked,
+            "unknown": [{"subject": "broker/broker-b", "reason": "Access denied"}],
+        }
+        VALIDATOR.validate(partial)
+        self.assertFalse(VALIDATOR.is_valid(plan | {"data": blocked}))
+        for bad in ({"unknown": []}, {"exitCode": 0}, {"data": data}):
+            self.assertFalse(VALIDATOR.is_valid(partial | bad))
 
     def test_tail_is_complete_live_and_bounded(self):
         data = self.result["data"] | {"rows": [{"address": "msg/Orders@master:0#1", "different": False, "fields": {"offset": 1}}]}

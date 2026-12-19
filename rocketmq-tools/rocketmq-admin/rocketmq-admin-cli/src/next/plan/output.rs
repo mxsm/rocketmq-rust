@@ -1,0 +1,152 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Only project the review surface. Never serialize the Plan, a receipt,
+//! configuration versions, pins, group attributes or a raw remote error.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Serialize;
+
+use super::{Block, BrokerChange, Plan, Undo};
+use crate::next::render::{self, Format, Identity, Report};
+use crate::next::target::write_result;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Preview<'a> {
+    object: &'a str,
+    topic: Option<&'a str>,
+    digest: &'a str,
+    brokers: &'a BTreeMap<String, BrokerChange>,
+    blocked: bool,
+    unsupported_fields: bool,
+    undo: Undo,
+    legacy_command: Option<&'static str>,
+    apply_available: bool,
+}
+
+impl Block {
+    fn reason(self) -> &'static str {
+        match self {
+            Block::UnsupportedBroker => "conditional state unsupported (Java or older Rust Broker)",
+            Block::UnsupportedTopicType => "the Topic type does not support conditional changes",
+            Block::StaticTopic => "static Topic mappings require a separate review",
+            Block::MissingObject => "the object does not exist",
+            Block::MissingMode => "set a mode before assigning a share count",
+            Block::Denied => "access to conditional state was denied",
+            Block::Timeout => "the conditional state read timed out",
+            Block::Unavailable => "could not verify the current state",
+        }
+    }
+
+    // A definitive refusal to support this object is an observed outcome.
+    // An unreadable Broker leaves the evidence incomplete for the whole plan.
+    fn is_unknown(self) -> bool {
+        match self {
+            Self::Denied | Self::Timeout | Self::Unavailable => true,
+            Self::UnsupportedBroker
+            | Self::UnsupportedTopicType
+            | Self::StaticTopic
+            | Self::MissingObject
+            | Self::MissingMode => false,
+        }
+    }
+}
+
+impl Plan {
+    pub(in crate::next) fn render(&self, format: Format) -> i32 {
+        let review = &self.review;
+        let mut report = Report::default();
+        for (name, broker) in &review.brokers {
+            if let Some(reason) = broker.blocked.filter(|reason| reason.is_unknown()) {
+                report.unresolved(&format!("broker/{name}"), reason.reason().to_owned());
+            }
+        }
+        let code = report.exit_code(false);
+        match format {
+            Format::Table => write_result(&self.to_string(), code),
+            Format::Json => {
+                let scope = Identity {
+                    context: Some(review.environment.clone()),
+                    cluster: review.cluster.clone(),
+                    registered: true,
+                };
+                let data = Preview {
+                    object: &review.object,
+                    topic: review.mode_topic.as_deref(),
+                    digest: self.digest().short(),
+                    brokers: &review.brokers,
+                    blocked: !self.is_executable(),
+                    unsupported_fields: review.unsupported_fields,
+                    undo: review.undo,
+                    legacy_command: self.legacy,
+                    apply_available: false,
+                };
+                render::comparison("set", scope, data, report, code)
+            }
+        }
+    }
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let review = &self.review;
+        writeln!(f, "PLAN  {}  nothing has been written", self.digest().short())?;
+        writeln!(f, "  Context  {}  cluster {}", review.environment, review.cluster)?;
+        write!(f, "  Object   {}", review.object)?;
+        if let Some(topic) = &review.mode_topic {
+            write!(f, "  topic/{topic}")?;
+        }
+        writeln!(f, "\n  Scope    {} Broker(s)", review.brokers.len())?;
+        for (broker, row) in &review.brokers {
+            writeln!(f, "  {broker}")?;
+            for (name, change) in &row.fields {
+                let absent = match row.blocked {
+                    None | Some(Block::MissingMode) => "unset",
+                    Some(_) => "unknown",
+                };
+                let current = change.current.map_or_else(|| absent.to_owned(), |v| v.to_string());
+                writeln!(f, "    {name}  {current} -> {}", change.target)?;
+            }
+            if let Some(block) = row.blocked {
+                let reason = block.reason();
+                writeln!(f, "    BLOCKED  {reason}")?;
+            }
+        }
+        let undo = match review.undo {
+            Undo::Reversible => "available after checking the changed fields",
+            Undo::Conditional => "conditional on draining the added queues",
+            Undo::Unavailable => "unavailable",
+        };
+        writeln!(f, "  Undo     {undo}")?;
+        if review.unsupported_fields {
+            writeln!(
+                f,
+                "BLOCKED  One or more fields or values are outside the conditional change contract."
+            )?;
+        }
+        if !self.is_executable() {
+            writeln!(f, "BLOCKED  No Broker can be changed by this plan.")?;
+        }
+        if let Some(command) = self.legacy {
+            writeln!(
+                f,
+                "Review the legacy command before use: rocketmq-rs mqadmin-rs help {command}"
+            )?;
+        }
+        Ok(())
+    }
+}

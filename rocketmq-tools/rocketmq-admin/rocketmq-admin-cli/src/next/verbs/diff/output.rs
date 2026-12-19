@@ -130,7 +130,7 @@ pub(super) fn write(
                     report.unresolved(&data.address, reason);
                 }
             }
-            render::diff(scope, data, report, code)
+            render::comparison("diff", scope, data, report, code)
         }
     })
 }

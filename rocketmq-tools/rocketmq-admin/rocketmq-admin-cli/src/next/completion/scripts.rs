@@ -225,7 +225,7 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     # Preserve the forwarded lag subcommand. Other watch positionals are addresses.
     if ($verb -ceq 'watch' -and $tokens.Count -gt 2 -and $tokens[2].Extent.Text -ceq 'lag') { $verb = 'watch lag' }
     # The static generator treats positional values as nested verbs.
-    if ($verb -cin 'ls','get','refs','why','diff','wait','watch','record','tail','catalog','completion') { $commandElements = $tokens[0,1] }
+    if ($verb -cin 'ls','get','set','refs','why','diff','wait','watch','record','tail','catalog','completion') { $commandElements = $tokens[0,1] }
     # Preserve pack for static flags and keep private recording paths offline.
     if ($verb -ceq 'record' -and $tokens.Count -gt 2 -and
         $tokens[2] -is [StringConstantExpressionAst] -and $tokens[2].Value -ceq 'pack') {

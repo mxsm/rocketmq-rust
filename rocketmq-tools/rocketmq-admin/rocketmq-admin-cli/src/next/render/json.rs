@@ -113,13 +113,19 @@ pub(super) fn query(operation: &str, scope: impl Serialize, report: Report, code
     response.write()
 }
 
-pub(in crate::next) fn diff(scope: impl Serialize, data: impl Serialize, report: Report, code: i32) -> i32 {
+pub(in crate::next) fn comparison(
+    operation: &'static str,
+    scope: impl Serialize,
+    data: impl Serialize,
+    report: Report,
+    code: i32,
+) -> i32 {
     let status = if report.unknown.is_empty() {
         "complete"
     } else {
         "partial"
     };
-    let mut response = Envelope::new("diff", status, scope, data);
+    let mut response = Envelope::new(operation, status, scope, data);
     response.exit_code = code;
     response.unknown = report.unknown;
     response.coverage["truncated"] = report.truncated.into();

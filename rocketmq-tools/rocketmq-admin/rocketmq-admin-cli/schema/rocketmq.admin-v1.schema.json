@@ -190,7 +190,7 @@
         "topic": { "$ref": "#/$defs/name" }
       }
     },
-    "previewOperation": { "enum": ["ls", "get", "run", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
+    "previewOperation": { "enum": ["ls", "get", "set", "run", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
     "previewText": { "type": "string", "minLength": 1 },
     "previewTimestamp": {
       "type": "string", "format": "date-time",
@@ -290,6 +290,89 @@
       },
       "if": { "properties": { "status": { "enum": ["same", "unknown"] } } },
       "then": { "properties": { "added": false, "removed": false, "between": false } }
+    },
+    "previewSetValue": {
+      "anyOf": [
+        { "type": ["integer", "boolean"] },
+        { "enum": ["normal", "fifo", "delay", "transaction", "unspecified", "pull", "pop"] }
+      ]
+    },
+    "previewSetBroker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields", "blocked"],
+      "properties": {
+        "fields": {
+          "type": "object",
+          "propertyNames": { "enum": [
+            "read-queues", "write-queues", "perm", "order", "message-type",
+            "consume-enable", "consume-from-min-enable", "consume-broadcast-enable", "consume-message-orderly",
+            "retry-queues", "retry-max-times", "broker-id", "which-broker-when-consume-slowly",
+            "notify-consumer-ids-changed-enable", "group-sys-flag", "consume-timeout-minutes",
+            "auto-create-topic-enable", "auto-create-subscription-group", "broker-permission",
+            "default-topic-queues", "message-index-enable", "trace-topic-enable", "mode", "pop-share-queue-num"
+          ] },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["current", "target"],
+            "properties": {
+              "current": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/previewSetValue" }] },
+              "target": { "$ref": "#/$defs/previewSetValue" }
+            }
+          }
+        },
+        "blocked": { "enum": [
+          null, "unsupported_broker", "unsupported_topic_type", "static_topic", "missing_object",
+          "missing_mode", "denied", "timeout", "unavailable"
+        ] }
+      }
+    },
+    "previewSet": {
+      "properties": {
+        "operation": { "const": "set" },
+        "scope": { "$ref": "#/$defs/previewScope", "properties": { "registered": { "const": true } } },
+        "next": { "maxItems": 0 },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["object", "topic", "digest", "brokers", "blocked", "unsupportedFields", "undo", "legacyCommand", "applyAvailable"],
+          "properties": {
+            "object": { "type": "string", "pattern": "^((topic|group)/[^/]+|broker/[^/]+/config)$" },
+            "topic": { "type": ["string", "null"], "minLength": 1 },
+            "digest": { "type": "string", "pattern": "^[0-9a-f]{6}$" },
+            "brokers": {
+              "type": "object", "minProperties": 1, "maxProperties": 64,
+              "propertyNames": { "$ref": "#/$defs/previewText" },
+              "additionalProperties": { "$ref": "#/$defs/previewSetBroker" }
+            },
+            "blocked": { "type": "boolean" },
+            "unsupportedFields": { "type": "boolean" },
+            "undo": { "enum": ["reversible", "conditional", "unavailable"] },
+            "legacyCommand": { "enum": [
+              null, "updateTopic", "updateTopicPerm", "updateStaticTopic", "updateSubGroup", "updateBrokerConfig", "setConsumeMode"
+            ] },
+            "applyAvailable": { "const": false }
+          },
+          "if": { "properties": { "blocked": { "const": false } } },
+          "then": {
+            "properties": {
+              "unsupportedFields": { "const": false }, "legacyCommand": { "const": null },
+              "brokers": { "additionalProperties": { "properties": {
+                "blocked": { "const": null }, "fields": { "minProperties": 1 }
+              } } }
+            }
+          },
+          "else": { "properties": { "undo": { "const": "unavailable" } } }
+        }
+      },
+      "if": { "properties": { "data": { "properties": {
+        "brokers": { "additionalProperties": { "properties": {
+          "blocked": { "not": { "enum": ["denied", "timeout", "unavailable"] } }
+        } } }
+      } } } },
+      "then": { "properties": { "status": { "const": "complete" }, "exitCode": { "const": 0 } } },
+      "else": { "properties": { "status": { "const": "partial" }, "exitCode": { "const": 70 } } }
     },
     "previewDiff": {
       "properties": {
@@ -574,6 +657,7 @@
         "oneOf": [
           { "$ref": "#/$defs/previewPoll" },
           { "$ref": "#/$defs/previewDiff" },
+          { "$ref": "#/$defs/previewSet" },
           {
             "properties": {
               "operation": { "const": "tail" },

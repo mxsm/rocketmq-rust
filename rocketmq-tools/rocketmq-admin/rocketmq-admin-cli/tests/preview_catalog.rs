@@ -117,6 +117,49 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
 }
 
 #[test]
+fn set_advertises_only_registered_read_only_previews() {
+    let data = catalog();
+    let set = named(&data["verbs"], "set");
+    let help = offline(&["set", "--help"]);
+    assert_eq!(set["effect"], "read");
+    for positional in ["address", "fields"] {
+        assert_eq!(named(&set["arguments"], positional)["required"], true);
+    }
+    for flag in [
+        "--context",
+        "--context-file",
+        "--cluster",
+        "--topic",
+        "--broker",
+        "--max-calls",
+        "--output",
+    ] {
+        assert!(has_flag(set, flag) && help.contains(flag), "{flag}");
+    }
+    for flag in [
+        "-n",
+        "--namesrvAddr",
+        "--apply",
+        "--expect",
+        "--note",
+        "--at",
+        "--allow-unknown",
+    ] {
+        assert!(!has_flag(set, flag), "{flag}");
+        assert!(!help.split_whitespace().any(|word| word == flag), "{flag}");
+    }
+    for term in [
+        "FIELD=VALUE",
+        "message-type",
+        "retry-max-times",
+        "broker-permission",
+        "pop-share-queue-num",
+    ] {
+        assert!(help.contains(term), "{term}");
+    }
+}
+
+#[test]
 fn diff_is_a_read_with_a_required_left_source_and_distinct_exit_codes() {
     let data = catalog();
     let diff = named(&data["verbs"], "diff");
