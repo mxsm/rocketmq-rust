@@ -63,8 +63,8 @@ pub trait MQConsumerInner: Sync + 'static {
     ///
     /// # Arguments
     ///
-    /// * `topic` - A string slice that holds the name of the topic.
-    /// * `info` - A reference to a `HashSet` containing `MessageQueue` information.
+    /// * `topic` - The topic name, passed by value as a `CheetahString`.
+    /// * `info` - The borrowed set of message queues for the topic.
     async fn update_topic_subscribe_info(&self, topic: CheetahString, info: &HashSet<MessageQueue>);
 
     /// Checks if the subscription information for a given topic needs to be updated asynchronously.
