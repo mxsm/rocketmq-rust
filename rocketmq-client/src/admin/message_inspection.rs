@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Single-target reads for inspection. Do not decode user payloads or
-//! derive the destination from a caller's untrusted message identifier.
+//! Single-target reads for inspection. Do not derive the destination from a
+//! caller's untrusted message identifier. Only tail can opt into stored bodies.
+
+#[path = "message_inspection/tail.rs"]
+mod tail;
+pub use tail::MessageTailRead;
+
 use super::{
     carries_key, metadata, DefaultMQAdminExt, MessageIndexQuery, MessageMetadataRead, MessageTraceRecordsRead,
 };

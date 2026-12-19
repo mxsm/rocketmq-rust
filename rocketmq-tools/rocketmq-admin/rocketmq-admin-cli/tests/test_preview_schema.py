@@ -63,6 +63,7 @@ class PreviewSchemaTests(unittest.TestCase):
             (["why", "group/Orders", "--at", "absent.rmqrec"], "why", 70),
             (["why", "group/Orders", "--fail-on", "invalid"], "why", 64),
             (["diff", "group/Orders"], "diff", 64),
+            (["tail", "topic/Orders", "--limit", "33"], "tail", 64),
             (["wait", "group/Orders", "--timeout", "1m"], "wait", 64),
             (["watch", "group/Orders", "--interval", "1s"], "watch", 64),
             (["--show-target", "--invalid-option"], "show-target", 64),
@@ -117,6 +118,19 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(result | {"unknown": self.result["unknown"]}))
         row["fields"]["topics"] = [1]
         self.assertFalse(VALIDATOR.is_valid(result))
+
+    def test_tail_is_complete_live_and_bounded(self):
+        data = self.result["data"] | {"rows": [{"address": "msg/Orders@master:0#1", "different": False, "fields": {"offset": 1}}]}
+        tail = self.result | {
+            "operation": "tail", "status": "complete", "exitCode": 0, "unknown": [], "next": [], "data": data,
+        }
+        VALIDATOR.validate(tail)
+        for patch in [
+            {"data": data | {"rows": data["rows"] * 33}},
+            {"scope": tail["scope"] | {"recordedAt": "2026-12-14T02:42:00Z"}},
+            {"status": "partial", "unknown": self.result["unknown"]},
+        ]:
+            self.assertFalse(VALIDATOR.is_valid(tail | patch))
 
     def diff(self, *rows):
         source = self.result["scope"] | {"recordedAt": "2026-12-14T02:42:00.123Z"}

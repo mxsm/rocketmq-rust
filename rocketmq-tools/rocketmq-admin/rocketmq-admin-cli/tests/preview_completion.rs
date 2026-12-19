@@ -77,6 +77,11 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
             "wait",
             "watch",
             "record",
+            "pack",
+            "--redact",
+            "tail",
+            "--limit",
+            "--body",
             "--every",
             "--keep",
             "--max-size",
@@ -261,6 +266,14 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=3
         _rocketmq__rs rocketmq-rs --fro group/orders
         printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs record pack group/ord --red)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs --red group/ord
+        printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs tail topic/Orders --lim)
+        COMP_CWORD=3
+        _rocketmq__rs rocketmq-rs --lim topic/Orders
+        printf '%s\n' "${COMPREPLY[@]}"
         COMP_WORDS=(rocketmq-rs wait -n "$TEST_NS" group/ord)
         COMP_CWORD=4
         _rocketmq__rs rocketmq-rs group/ord "$TEST_NS"
@@ -302,6 +315,18 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         # Replay never asks a configured live target for completion, even
         # while completing a path or editing an address before the option.
         export NAMESRV_ADDR="$TEST_NS"
+        COMP_WORDS=(rocketmq-rs record pack group/ord)
+        COMP_CWORD=3
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs record '"pack"' topic/path)
+        COMP_CWORD=3
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs record pack flight.rmqrec --from group/ord)
+        COMP_CWORD=5
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs tail topic/Orders --from group/ord)
+        COMP_CWORD=4
+        _rocketmq_rs_online && exit 1
         for verb in get refs why; do
             COMP_WORDS=(rocketmq-rs "$verb" --at flight.rmqrec group/ord)
             COMP_CWORD=4
@@ -330,7 +355,7 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
     exercise_shell(
         "bash",
         &["--noprofile", "--norc", "-c", script],
-        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\n--from\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
+        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\n--from\n--redact\n--limit\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
     )
     .await;
 }
@@ -344,6 +369,7 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
                 "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",
                 "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --at flight.rmqrec --fail-on c',
                 'rocketmq-rs diff group/orders --fro',
+                'rocketmq-rs record pack group/ord --red','rocketmq-rs tail topic/Orders --lim',
                 "rocketmq-rs wait -n $env:TEST_NS group/ord","rocketmq-rs watch -n $env:TEST_NS broker/b",
                 'rocketmq-rs watch lag --rou',"rocketmq-rs record -n $env:TEST_NS -o east:group/path topic/Orders group/ord") {
             (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
@@ -371,6 +397,10 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
                 'rocketmq-rs get "--at=flight.rmqrec" group/ord',
                 'rocketmq-rs diff --from flight.rmqrec --to context:west group/ord',
                 'rocketmq-rs diff topic/Orders --from group/ord',
+                'rocketmq-rs record pack group/ord',
+                'rocketmq-rs record "pack" topic/path',
+                'rocketmq-rs record pack flight.rmqrec --from group/ord',
+                'rocketmq-rs tail topic/Orders --from group/ord',
                 'rocketmq-rs why group/orders --at group/ord',
                 'rocketmq-rs ls queues --at flight.rmqrec@10:42 --on group/ord') {
             $null = TabExpansion2 $line $line.Length
@@ -411,7 +441,7 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
     exercise_shell(
         "pwsh",
         &[args[0], args[1], args[2], script],
-        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\n--from\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
+        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\n--from\n--redact\n--limit\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
     )
     .await;
 }

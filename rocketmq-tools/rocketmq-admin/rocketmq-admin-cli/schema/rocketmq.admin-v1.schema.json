@@ -190,7 +190,7 @@
         "topic": { "$ref": "#/$defs/name" }
       }
     },
-    "previewOperation": { "enum": ["ls", "get", "refs", "why", "diff", "wait", "watch", "catalog", "show-target", "preview"] },
+    "previewOperation": { "enum": ["ls", "get", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
     "previewText": { "type": "string", "minLength": 1 },
     "previewTimestamp": {
       "type": "string", "format": "date-time",
@@ -543,6 +543,19 @@
         "oneOf": [
           { "$ref": "#/$defs/previewPoll" },
           { "$ref": "#/$defs/previewDiff" },
+          {
+            "properties": {
+              "operation": { "const": "tail" },
+              "status": { "const": "complete" },
+              "exitCode": { "const": 0 },
+              "scope": { "$ref": "#/$defs/previewScope" },
+              "data": {
+                "$ref": "#/$defs/previewRows",
+                "properties": { "rows": { "maxItems": 32 } }
+              },
+              "next": { "maxItems": 0 }
+            }
+          },
           {
             "properties": {
               "operation": { "enum": ["ls", "get", "refs"] },

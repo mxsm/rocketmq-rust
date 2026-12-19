@@ -135,6 +135,9 @@ pub mod offset_plan;
 #[path = "read/inspect.rs"]
 pub mod inspect;
 
+#[path = "read/tail.rs"]
+mod tail;
+
 #[path = "read/lag.rs"]
 mod lag;
 

@@ -36,6 +36,8 @@ const BASH: &str = r#"_rocketmq_rs_online() {
     local i flag value lead= scope= candidate escaped prefix
     local -a target=()
     if [[ $verb == watch && ${COMP_WORDS[2]-} == lag ]]; then return 1; fi
+    # The recording directory for pack can look like a live address.
+    if [[ $verb == record && ${COMP_WORDS[2]-} =~ ^[\'\"]?pack[\'\"]?$ ]]; then return 1; fi
     # An offline query must never consult live inventory. Check the full
     # line because the cursor can be before the recording selector.
     for flag in "${COMP_WORDS[@]:2}"; do
@@ -166,7 +168,13 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
     # Preserve the forwarded lag subcommand. Other watch positionals are addresses.
     if ($verb -ceq 'watch' -and $tokens.Count -gt 2 -and $tokens[2].Extent.Text -ceq 'lag') { $verb = 'watch lag' }
     # The static generator treats positional values as nested verbs.
-    if ($verb -cin 'ls','get','refs','why','diff','wait','watch','record','catalog','completion') { $commandElements = $tokens[0,1] }
+    if ($verb -cin 'ls','get','refs','why','diff','wait','watch','record','tail','catalog','completion') { $commandElements = $tokens[0,1] }
+    # Preserve pack for static flags and keep private recording paths offline.
+    if ($verb -ceq 'record' -and $tokens.Count -gt 2 -and
+        $tokens[2] -is [StringConstantExpressionAst] -and $tokens[2].Value -ceq 'pack') {
+        $verb = 'record pack'
+        $commandElements = $tokens[0,1,2]
+    }
     $previous = ''
     foreach ($token in $tokens) {
         # PowerShell may offer only the suffix after a colon in -oeast:group/x.

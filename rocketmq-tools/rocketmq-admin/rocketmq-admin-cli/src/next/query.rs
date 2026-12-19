@@ -34,7 +34,7 @@ use super::list_plan::ListPlan;
 use super::reads::{Error, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
-use super::verbs::{diff, get, ls, record, refs, wait, why};
+use super::verbs::{diff, get, ls, record, refs, tail, wait, why};
 use super::{Address, catalog, completion};
 use crate::entry::forwarded_task;
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
@@ -101,6 +101,8 @@ enum Action {
     },
     /// Compare an object across live contexts and recorded instants.
     Diff(diff::Diff),
+    /// Read up to 32 messages from one queue without committing offsets.
+    Tail(tail::Tail),
     /// Record typed reads in private rotating files for later analysis.
     Record(record::Record),
     /// Wait until a condition holds across consecutive samples.
@@ -244,7 +246,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         .filter(|verb| {
             matches!(
                 *verb,
-                "ls" | "get" | "refs" | "why" | "wait" | "watch" | "diff" | "catalog"
+                "ls" | "get" | "refs" | "why" | "wait" | "watch" | "diff" | "tail" | "catalog"
             )
         })
         .unwrap_or("preview");
@@ -266,6 +268,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         };
     let format = match &command.action {
         Action::Diff(opts) => opts.output,
+        Action::Tail(opts) => opts.output,
         Action::Record(_) => Format::Table,
         Action::Wait(wait) => wait.polling.output,
         Action::Watch(polling) => polling.output,
@@ -295,6 +298,7 @@ fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<
             }));
         }
         Action::Diff(opts) => return opts.run(runtime),
+        Action::Tail(opts) => return opts.run(runtime),
         Action::Record(options) => return options.run(runtime),
         Action::Wait(wait) => return wait.polling.run(Some(wait), runtime),
         Action::Watch(polling) => return polling.run(None, runtime),

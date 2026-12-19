@@ -1777,6 +1777,15 @@
         },
         {
           "category": "stable",
+          "declaration": "pub use crate::admin::MessageTailRead",
+          "identity": "rocketmq-client/src/public_api.rs:pub use crate::admin::MessageTailRead",
+          "owner": "client",
+          "path": "rocketmq-client/src/public_api.rs",
+          "rationale": "bounded metadata and opt-in stored bytes for an admin queue tail",
+          "removal_condition": "retain while the read-only queue tail is supported"
+        },
+        {
+          "category": "stable",
           "declaration": "pub use crate::admin::MessageTraceRead",
           "identity": "rocketmq-client/src/public_api.rs:pub use crate::admin::MessageTraceRead",
           "owner": "client",
@@ -2352,7 +2361,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 261
+      "maximum_exports": 262
     },
     "rocketmq-model": {
       "entries": [

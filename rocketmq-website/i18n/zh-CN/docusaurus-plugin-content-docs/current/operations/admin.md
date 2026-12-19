@@ -217,6 +217,39 @@ rocketmq-rs ls clients --columns
 同一列多次出现在条件中时，严格模式会分别判断每一处的可能结果。
 因此，未读到 `owner` 时，即使是 `owner IS NULL OR owner IS NOT NULL` 也可能返回未知。
 
+### 查看少量消息
+
+`tail` 默认显示线上单个队列最近最多 10 条消息的元数据。`--limit` 允许的范围是 1 到 32。
+命令不使用消费组，也不发送 `PULL_MESSAGE` 请求，Broker 的拉取位点和已提交的消费位点均保持不变。
+
+```bash
+rocketmq-rs tail topic/OrderCreated --context east-test --broker broker-b --queue 4 --limit 5
+rocketmq-rs tail queue/OrderCreated@broker-b:4 --context east-test --offset 3201 --output json
+rocketmq-rs tail topic/OrderCreated -n 127.0.0.1:9876 --from 10:30 --to 10:45 --max-calls 20
+```
+
+使用 Topic 地址时，默认按 Broker 名、队列 ID 排序后选择第一个队列。
+可用 `--broker` 和 `--queue` 缩小范围。如果指定的队列 ID 匹配多个 Broker，
+必须同时指定 `--broker`。也可以直接使用队列地址。
+线上目标选项与其他查询相同。默认输出为 `--output table`。
+
+有消息可读时，CLI 先向选中的 Broker 发送一次 `QueryConsumeQueue`（321）查询队列索引，
+再按每个物理位点向同一个 Broker 发送一次 `ViewMessageById`（33）。
+读取 10 条消息需要 11 次 RPC，读取 32 条需要 33 次。逐条查询不会增加 NameServer 请求。
+设置 `--max-calls` 时还要计入集群发现、队列统计和按时间查位点的调用。
+若剩余预算不足以读取整批消息，`tail` 会在查询索引前停止。
+
+用 `--offset` 指定起始位点，或用 `--from`、`--to` 按消息存储时间筛选。
+时间范围包含端点，时间选项不能与 `--offset` 同用。支持本机当天的 `HH:MM` 或
+`HH:MM:SS`、带时区偏移的时间戳，也可以用 `-10m` 等负时长从命令启动时刻往前推。
+指定 `--from` 时，从该时刻向后读取。否则读取截止时刻之前（含该时刻）的最新消息。
+`tail` 不接受 `--at`。
+
+即使设置了 `ROCKETMQ_ADMIN_CEILING=read`，`--body` 也会显示消息正文。
+每批消息的存储大小合计上限为 16 MiB。未压缩的 UTF-8 正文会转义控制字符。
+压缩数据和二进制正文以 `hex:` 开头，原样显示存储字节的十六进制值，不自动解压。
+正文可能包含敏感数据，请先确认可以安全显示，使用 JSON 输出时也一样。
+
 ### 诊断消费组积压
 
 运行 `rocketmq-rs why east-test:group/order-service`，命令按已观察到的积压量从高到低
@@ -384,6 +417,33 @@ rocketmq-rs refs group/order-service --at flight.rmqrec --output json
 `--context-file` 或 `--cluster`。地址中的环境前缀必须与录制环境一致。
 写命令拒绝 `--at`，旧版快照文件仍由 `snapshot` 读取。
 
+### 分享脱敏后的录制文件
+
+```bash
+rocketmq-rs record pack flight.rmqrec -o incident.rmqrec --from 10:30 --to 10:45 --redact
+```
+
+`record pack` 从录制目录中选取完整轮次，写成单个私有 v1 文件。原目录继续轮转时，
+已打包的文件保持不变。每次打包请指定新路径，命令不会覆盖已有文件。
+
+可选的 `--from` 和 `--to` 按每轮采样时刻筛选，包含两个端点。支持本机时区的
+`HH:MM` 或 `HH:MM:SS`、带时区偏移的完整时间戳，也可以用 `-10m` 等负时长
+从最后一条读取记录的时刻往前推。打包不接受 `--at`。
+
+分享前请使用 `--redact`。同一文件内，每个 Topic 名、消费组名、Broker 名和地址
+都使用一致的代号。命令会再次扫描脱敏结果，如果仍有原名或原地址就丢弃输出并报错。
+不加 `--redact` 时会保留原始标识。每次打包都会生成新的别名映射。
+复查按字节匹配，如果原名恰好是格式中的固定字段，也会拒绝生成文件。
+
+通过安全渠道只传输脱敏后的文件，确保只有接收用户可访问（Unix 权限为 `0600`）。
+接收方无需集群凭据或密钥。将示例中的 `group/GROUP_ALIAS` 替换成 `record pack`
+打印的消费组地址，即可在另一台机器上离线查询。
+
+```bash
+rocketmq-rs why group/GROUP_ALIAS --at incident.rmqrec
+rocketmq-rs ls queues --on group/GROUP_ALIAS --at incident.rmqrec --where 'growth > 0'
+```
+
 ### 比较两次观测结果
 
 `diff` 使用与 `get` 相同的对象地址。下面依次比较录制与 `prod` 环境的现状、
@@ -455,7 +515,7 @@ rocketmq-rs --show-target --context east-test --output json
 
 在 PowerShell 中使用 `$env:ROCKETMQ_ADMIN_CEILING = 'read'`。此时只允许通过
 `rocketmq-rs` 运行 `ls`、`get`、`refs`、`why`、`wait`、`watch <地址>`、
-`record`、`diff`、`catalog`、`completion`、`--show-target`
+`record`、`record pack`、`diff`、`tail`、`catalog`、`completion`、`--show-target`
 及查看帮助和版本。写操作、原有任务以及 `mqadmin-rs`、`rocketmq-admin-cli` 等兼容入口
 都会在建立会话前以 77 退出。变量值只能为 `read`，其他值（包括空字符串）都会返回 64。
 未设置该变量时，已有命令保留原有输出和退出码。
