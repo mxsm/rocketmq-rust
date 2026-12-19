@@ -4633,6 +4633,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rocketmq-lab-prototype"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "rocketmq-broker",
+ "rocketmq-model",
+ "rocketmq-namesrv",
+ "rocketmq-observability",
+ "rocketmq-protocol",
+ "rocketmq-runtime",
+ "rocketmq-transport",
+ "tokio",
+]
+
+[[package]]
 name = "rocketmq-macros"
 version = "1.2.0"
 dependencies = [

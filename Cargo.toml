@@ -21,6 +21,7 @@ members = [
   "rocketmq-controller",
   "rocketmq-error",
   "rocketmq-filter",
+  "rocketmq-lab-prototype",
   "rocketmq-macros",
   "rocketmq-model",
   "rocketmq-namesrv",
