@@ -81,6 +81,8 @@ class PreviewSchemaTests(unittest.TestCase):
             (["run", "deliver"], "run", 64),
             (["run", "clean-log", "broker/a", "--apply"], "preview", 77),
             (["set", "topic/Orders", "perm=4", "--apply"], "preview", 77),
+            (["set", "group/orders", "offset=2026-12-12T02:00:00Z", "--topic", "Orders", "--apply"], "preview", 77),
+            (["set", "group/orders", "offset=invalid", "--topic", "Orders"], "set", 64),
             (["set", "topic/Orders", "perm=4", "-n", "127.0.0.1:1"], "set", 64),
             (["set", "topic/Orders", "perm=9"], "set", 64),
             (["undo", "op/abc", "-n", "127.0.0.1:1"], "undo", 64),
@@ -313,6 +315,125 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(partial | {"data": lost | {"uncertain": []}}))
         self.assertFalse(VALIDATOR.is_valid(partial | {"data": refused | {"uncertain": ["b"]}}))
         VALIDATOR.validate(partial | {"data": lost, "unknown": [{"subject": "broker/b", "reason": "No reply."}]})
+        self.assertFalse(VALIDATOR.is_valid(partial | {
+            "data": lost, "unknown": [{"subject": "broker/b", "reason": "No reply."}], "exitCode": 75,
+        }))
+
+    def test_offset_preview_reuses_plan_evidence_and_explains_undo(self):
+        envelope = example("preview-set.json")
+        plan = example("plan-offset.json")["data"] | {"savedReview": None}
+        rewind = {"broker": "broker-a", "queueId": 0, "from": "11800", "to": "11200", "effect": "replay"}
+        same = {"broker": "broker-b", "queueId": 0, "from": "3240", "to": "3240", "effect": "unchanged"}
+        data = {
+            "object": "group/invoice-worker", "topic": "InvoiceIssued", "source": None, "digest": "7c14e2",
+            "blocked": False, "reason": None, "applyAvailable": True, "preview": plan, "consequences": [rewind, same],
+        }
+        VALIDATOR.validate(envelope | {"data": data})
+        skip = rewind | {"from": "11200", "to": "11800", "effect": "skip"}
+        pending = plan["queues"][0] | {
+            "action": "blocked", "blocker": "pending_reset", "pendingReset": True,
+            "current": None, "effective": None, "delta": None,
+        }
+        ineligible = plan | {
+            "eligible": False, "blockedQueues": 1, "rewindQueues": 0,
+            "impactOffsets": None, "queues": [pending, plan["queues"][1]],
+        }
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | {"preview": ineligible}}))
+        VALIDATOR.validate(envelope | {
+            "status": "partial", "exitCode": 70, "unknown": [{"subject": "broker/a", "reason": "Reset pending."}],
+            "data": data | {
+                "digest": None, "blocked": True, "reason": "Reset pending.", "applyAvailable": False,
+                "preview": ineligible, "consequences": [],
+            },
+        })
+        legacy = {"legacyCommand": "resetOffsetByTime"}
+        unsupported = ineligible | {"queues": [
+            pending | {"blocker": "unsupported_conditional", "conditional": None, "pendingReset": False},
+            plan["queues"][1],
+        ]}
+        refused = data | legacy | {
+            "digest": None, "blocked": True, "reason": "Conditional reset unavailable.", "applyAvailable": False,
+            "preview": unsupported, "consequences": [],
+        }
+        response = envelope | {
+            "status": "partial", "exitCode": 70, "unknown": [{"subject": "broker/a", "reason": refused["reason"]}],
+        }
+        VALIDATOR.validate(response | {"data": refused})
+        self.assertFalse(VALIDATOR.is_valid(response | {"data": refused | {"preview": ineligible}}))
+        self.assertFalse(VALIDATOR.is_valid(response | {"data": refused | {"legacyCommand": "updateTopic"}}))
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | legacy}))
+        undo = data | {"source": "aabbccdd", "preview": None, "consequences": [skip]}
+        VALIDATOR.validate(envelope | {"operation": "undo", "data": undo})
+        for bad in (
+            {"scope": {}}, {"operation": "run"}, {"operation": "undo"},
+            {"scope": {"registered": False, "context": None, "cluster": "East"}},
+        ):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data} | bad))
+        for patch in (
+            {"object": "topic/InvoiceIssued"}, {"topic": None}, {"source": "ab12cd34"}, {"digest": None},
+            {"preview": None}, {"preview": plan | {"remoteWrites": 1}}, {"reviewFile": "private"},
+            {"consequences": [skip]}, {"consequences": [rewind | {"to": -4}]},
+            {"consequences": [rewind | {"queueId": 1000}]}, {"consequences": [rewind | {"address": "raw"}]},
+        ):
+            with self.subTest(patch=patch):
+                self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | patch}))
+        blocked = undo | {"digest": None, "blocked": True, "reason": "Group is online.", "applyAvailable": False}
+        partial = envelope | {
+            "operation": "undo", "status": "partial", "exitCode": 70,
+            "unknown": [{"subject": "group/invoice-worker", "reason": "Group is online."}],
+        }
+        VALIDATOR.validate(partial | {"data": blocked})
+        self.assertFalse(VALIDATOR.is_valid(partial | {"data": blocked, "unknown": []}))
+        for patch in (
+            {"source": None}, {"source": "123"}, {"digest": "7c14e2"}, {"preview": plan},
+            {"reason": None}, {"blocked": False}, {"applyAvailable": True}, legacy,
+        ):
+            self.assertFalse(VALIDATOR.is_valid(partial | {"data": blocked | patch}))
+
+    def test_offset_execution_preserves_three_states_and_prior_verified_queues(self):
+        envelope = example("preview-set.json")
+        first = {
+            "broker": "a", "queueId": 0, "expectedOffset": "11800", "plannedOffset": "11200",
+            "observedOffset": "11200", "applied": True, "status": "verified",
+        }
+        same = first | {"broker": "b", "expectedOffset": "11200", "applied": False, "status": "unchanged"}
+        data = {
+            "object": "group/invoice-worker", "topic": "InvoiceIssued", "source": None, "digest": "7c14e2",
+            "operationId": "aabbccdd", "receiptSaved": True, "shutdownClean": True, "stopped": None,
+            "queues": [first, same],
+        }
+        VALIDATOR.validate(envelope | {"data": data})
+        VALIDATOR.validate(envelope | {"operation": "undo", "data": data | {"source": "abcd1234"}})
+        noop = data | {"operationId": None, "receiptSaved": False, "queues": [same]}
+        VALIDATOR.validate(envelope | {"data": noop})
+        self.assertFalse(VALIDATOR.is_valid(envelope | {"data": noop | {"receiptSaved": True}}))
+        for patch in (
+            {"operationId": None}, {"operationId": "abc"}, {"source": "aabbccdd"}, {"queues": []},
+            {"receiptSaved": False}, {"shutdownClean": False}, {"stopped": "Failed."}, {"contextFile": "private"},
+        ):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | patch}))
+        for patch in (
+            {"applied": None}, {"applied": False}, {"observedOffset": None}, {"expectedOffset": "-1"},
+            {"plannedOffset": str(2**63)}, {"queueId": -1}, {"raw": "error"}, {"status": "unverified"},
+        ):
+            self.assertFalse(VALIDATOR.is_valid(envelope | {"data": data | {"queues": [first | patch]}}))
+        for status, applied, observed, code in (
+            ("not_sent", False, None, 130), ("conflict", False, "-1", 70), ("conflict", False, "11820", 70),
+            ("unknown", None, None, 75), ("unknown", None, "11200", 75), ("unverified", True, None, 70),
+        ):
+            with self.subTest(status=status, observed=observed):
+                last = first | {"broker": "b", "status": status, "applied": applied, "observedOffset": observed}
+                result = envelope | {
+                    "exitCode": code, "status": "cancelled" if code == 130 else "partial",
+                    "unknown": [{"subject": "broker/b", "reason": "Reply lost."}] if code == 75 else [],
+                }
+                stopped = data | {"queues": [first, last], "stopped": "Stopped after the first queue."}
+                VALIDATOR.validate(result | {"data": stopped})
+                self.assertFalse(VALIDATOR.is_valid(result | {"data": stopped, "exitCode": 70 if code == 75 else 75}))
+                for other in (True, False, None):
+                    if other is not applied:
+                        bad = stopped | {"queues": [first, last | {"applied": other}]}
+                        self.assertFalse(VALIDATOR.is_valid(result | {"data": bad}))
 
     def test_legacy_guidance_is_blocked_and_discloses_only_the_object_kind(self):
         for verb, kind, command in (

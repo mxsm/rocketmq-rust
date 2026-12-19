@@ -165,13 +165,13 @@ impl Plan {
                         },
                     });
                 }
+                let selection = OffsetSelection::from(&request);
                 let plan = OffsetResetPlan::try_new(
                     seal,
                     request.cluster,
                     request.topic,
                     request.consumer_group,
-                    request.timestamp,
-                    request.force,
+                    selection,
                     targets,
                     Vec::new(),
                 )
@@ -327,7 +327,7 @@ impl Plan {
                     .targets
                     .into_iter()
                     .next()?;
-                (row.applied, row.failure, MutationPersistenceState::NotRequired)
+                (row.applied?, row.failure, MutationPersistenceState::NotRequired)
             }
         };
         Some(outcome(tracker, applied, failure, persistence))

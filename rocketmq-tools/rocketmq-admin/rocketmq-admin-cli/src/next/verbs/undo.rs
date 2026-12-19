@@ -48,8 +48,9 @@ use crate::rocketmq_cli::{with_change_client, with_preview_client};
 A conflict on any changed field stops the whole undo. Check the three values.
 If added queues have unread messages, pause producers and preview --step 1.
 Reduce the advertised write queue count, wait for consumers, then preview --step 3.
-Each write needs its own --apply and, in scripts, its own --expect DIGEST.
-In a terminal, confirm by typing the original object name.
+For offsets, stop the group and review which messages will replay or be skipped.
+Offset writes require --apply and GROUP DIGEST at a terminal. No --expect.
+For other changes, confirm the object name or use --apply --expect DIGEST in scripts.
 
   rocketmq-rs undo op/7e91
   rocketmq-rs undo op/7e91 --apply --expect <DIGEST>"
@@ -177,7 +178,28 @@ impl Undo {
             return Err(Error::Usage("Use a local op/ID without an environment or facet."));
         }
         let file = ops::context_path(options.context_file.as_deref())?;
-        let (id, saved, receipts) = ops::for_undo(runtime.clone(), file.clone(), input.clone())?;
+        let (id, saved, receipts, queues) = ops::for_undo(runtime.clone(), file.clone(), input.clone())?;
+        if let Some(action) = saved.offset_action() {
+            if self.step.is_some() {
+                return Err(Error::Usage("Offset undo does not take --step."));
+            }
+            let target = format!("{}:group/{}", saved.review.environment, action.group)
+                .parse::<Address>()
+                .map_err(|_| Error::InventoryChanged)?;
+            let context = options.context(&target)?;
+            if !saved.matches(&context) {
+                return Err(Error::InventoryChanged);
+            }
+            return super::offset::Options {
+                apply: options.apply,
+                expect: options.expect.is_some(),
+                limit: options.max_calls,
+                annotation: &options.annotation,
+                file: Some(&file),
+                format: self.output(),
+            }
+            .restore(runtime, context, action, id, queues);
+        }
         let baseline = Baseline::new(id, saved, receipts)?;
         let context = options.context(baseline.address())?;
         let budget = baseline.budget(&context, options.max_calls, options.apply)?;

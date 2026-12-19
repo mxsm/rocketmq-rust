@@ -20,6 +20,7 @@ use std::num::NonZeroU32;
 
 use chrono::Days;
 use rocketmq_admin_core::named_context::NamedContext;
+use rocketmq_admin_core::read_client_adapter::offset_plan::OffsetPositions;
 use rocketmq_filter::filter::StrictMatch;
 use rocketmq_runtime::RuntimeConfig;
 use serde_json::json;
@@ -34,6 +35,8 @@ use crate::next::query::Options;
 use crate::next::render::{self, Cell, Format, Identity, Record, Report};
 use crate::next::target::{Target, write_result};
 use crate::rocketmq_cli::{with_local_runtime, with_preview_client};
+
+mod offset;
 
 #[derive(clap::Subcommand)]
 pub(in crate::next) enum Run {
@@ -133,6 +136,11 @@ impl Entry {
         if let Some(topic) = &review.mode_topic {
             let _ = write!(summary, " for topic/{topic}");
         }
+        if let Some(change) = self.intent.plan.offset_action() {
+            let origin = change.source.as_ref().map(|id| format!("op/{id}"));
+            let value = origin.as_ref().or(change.requested.as_ref()).map_or("", String::as_str);
+            summary = format!("offset={value} for topic/{}{}", change.topic, summary);
+        }
         if let Some(action) = &review.action {
             summary = format!("{} {}", action.label(), summary.trim_start());
             row.set("action", action.label());
@@ -217,7 +225,7 @@ pub(in crate::next) fn for_undo(
     runtime: RuntimeConfig,
     file: PathBuf,
     input: String,
-) -> Result<(String, RecordedPlan, Results), QueryError> {
+) -> Result<(String, RecordedPlan, Results, Vec<OffsetResetTargetReport>), QueryError> {
     let entry = local(runtime, move || {
         let storage = Storage::open(&file, Access::Inspect)?;
         let ids = storage.ids()?;
@@ -227,7 +235,7 @@ pub(in crate::next) fn for_undo(
     let receipt = entry.result.ok_or(QueryError::Unavailable(
         "No verified receipt. Inspect the interrupted operation with get op/ID.",
     ))?;
-    Ok((entry.intent.id, entry.intent.plan, receipt.brokers))
+    Ok((entry.intent.id, entry.intent.plan, receipt.brokers, receipt.queues))
 }
 
 pub(in crate::next) fn get(runtime: RuntimeConfig, options: &Options, input: &str) -> Result<i32, QueryError> {
@@ -249,7 +257,11 @@ pub(in crate::next) fn get(runtime: RuntimeConfig, options: &Options, input: &st
         };
         Ok((entry, format!("op/{}", prefix(&ids, index)), target))
     })?;
-    let observed = if let Some(target) = target {
+    let mut positions = None;
+    let observed = if let (Some(target), Some(action)) = (&target, entry.intent.plan.offset_action()) {
+        positions = offset::observe(runtime, target, action, options.max_calls)?;
+        None
+    } else if let Some(target) = target {
         let request = entry.intent.plan.request().ok_or(Error::Corrupt)?;
         match with_preview_client(runtime, |client| {
             Plan::preview(client, &target, &request, options.max_calls)
@@ -263,7 +275,7 @@ pub(in crate::next) fn get(runtime: RuntimeConfig, options: &Options, input: &st
     } else {
         None
     };
-    let (mut report, text) = detail(&entry, &address, observed.as_ref());
+    let (mut report, text) = detail(&entry, &address, observed.as_ref(), positions.as_ref());
     report.finish(None)?;
     let review = &entry.intent.plan.review;
     let identity = Identity {
@@ -287,7 +299,12 @@ fn cell(value: Option<Value>) -> Cell {
     }
 }
 
-pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (Report, String) {
+pub(super) fn detail(
+    entry: &Entry,
+    address: &str,
+    observed: Option<&Plan>,
+    positions: Option<&OffsetPositions>,
+) -> (Report, String) {
     let mut report = Report::default();
     let intent = &entry.intent;
     let plan = &intent.plan;
@@ -322,13 +339,41 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
     } else {
         let reason = if matches!(review.action, Some(Action::Run { .. })) {
             "A one-off action cannot be reconstructed from the current configuration. Do not retry blindly."
-        } else if observed.is_some() {
+        } else if observed.is_some() || positions.is_some() {
             "Current values cannot establish who changed a Broker."
         } else {
             "Cannot verify the original context and cluster. Check the registration, credentials and connectivity."
         };
         report.unresolved(address, format!("result unknown. {reason}"));
         let _ = writeln!(text, "  {reason}");
+    }
+    let status = entry.status();
+    let make_row = |broker: &str, state: &str| {
+        let mut row = Record::new(address).broker(broker);
+        if let Some(action) = &review.action {
+            row.set("action", action.label());
+            row.set("undo", review.undo.label());
+        }
+        if let Some(text_notice) = &notice {
+            row.set("notice", text_notice.as_str());
+        }
+        row.set("object", review.object.as_str());
+        row.set("started", intent.started.to_rfc3339());
+        row.set("digest", plan.digest());
+        if review.runtime_notice().is_some() {
+            row.set("runtime_only", true);
+        }
+        row.set("note", intent.note.as_deref().unwrap_or_default());
+        row.set("result", status);
+        row.set("state", state);
+        if let Some(receipt) = &entry.result {
+            row.set("finished", receipt.finished.to_rfc3339());
+        }
+        row
+    };
+    if let Some(action) = plan.offset_action() {
+        offset::rows(entry, action, positions, make_row, &mut report, &mut text);
+        return (report, text);
     }
     for (broker, before) in &review.brokers {
         let result = entry.result.as_ref().and_then(|r| r.brokers.get(broker));
@@ -360,34 +405,11 @@ pub(super) fn detail(entry: &Entry, address: &str, observed: Option<&Plan>) -> (
             }
         }
         text.push('\n');
-        let make_row = || {
-            let mut row = Record::new(address).broker(broker);
-            if let Some(action) = &review.action {
-                row.set("action", action.label());
-                row.set("undo", review.undo.label());
-            }
-            if let Some(text_notice) = &notice {
-                row.set("notice", text_notice.as_str());
-            }
-            row.set("object", review.object.as_str());
-            row.set("started", intent.started.to_rfc3339());
-            row.set("digest", plan.digest());
-            if review.runtime_notice().is_some() {
-                row.set("runtime_only", true);
-            }
-            row.set("note", intent.note.as_deref().unwrap_or_default());
-            row.set("result", entry.status());
-            row.set("state", state);
-            if let Some(receipt) = &entry.result {
-                row.set("finished", receipt.finished.to_rfc3339());
-            }
-            row
-        };
         if before.fields.is_empty() {
-            report.push(make_row());
+            report.push(make_row(broker, state));
         }
         for (key, change) in &before.fields {
-            let mut row = make_row();
+            let mut row = make_row(broker, state);
             row.set("field", key.as_str());
             row.set("before", cell(change.current));
             row.set("target", cell(Some(change.target)));

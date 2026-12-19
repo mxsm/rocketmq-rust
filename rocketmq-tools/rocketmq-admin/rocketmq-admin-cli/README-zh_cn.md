@@ -405,7 +405,7 @@ rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic 
 可用 `--context-file PATH` 指定另一份私有配置文件。若指定 `--cluster NAME`，
 集群名必须与登记值一致。不能用 `-n`、`NAMESRV_ADDR` 或录制文件（`--at`）选择目标。
 
-对 Topic、消费组或消费模式执行 `set` 时，默认选择该环境登记的所有主 Broker。
+用 `set` 修改 Topic、消费组或消费模式的配置时，默认选择该环境登记的所有主 Broker。
 可重复使用 `--broker NAME` 缩小范围，最多指定 64 个不同的主 Broker 名。
 Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和状态查询需要预留
 `1 + 2N` 次调用，预览 Broker 配置只需预留 `1 + N` 次。`--max-calls` 默认为 200。
@@ -416,12 +416,13 @@ Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和�
 | 消费组 | `consume-enable`、`consume-from-min-enable`、`consume-broadcast-enable`、`consume-message-orderly`、`retry-queues`、`retry-max-times`、`broker-id`、`which-broker-when-consume-slowly`、`notify-consumer-ids-changed-enable`、`group-sys-flag`、`consume-timeout-minutes` |
 | Broker | `auto-create-topic-enable`、`auto-create-subscription-group`、`broker-permission`、`default-topic-queues`、`message-index-enable`、`trace-topic-enable` |
 | 消费组加 `--topic NAME` | `mode`（`pull` 或 `pop`）、`pop-share-queue-num` |
+| 消费组加 `--topic NAME` | [单独设置 `offset=时间`，覆盖完整路由](#回退和还原消费位点) |
 
 开关填 `true` 或 `false`，权限取 2 到 7，Topic 队列数取 1 到 128。
 消息类型支持 `normal`、`fifo`、`delay`、`transaction` 和 `unspecified`。
 消费模式与普通消费组配置分开设置。首次为某个组和 Topic 指定消费模式时，
 必须提供 `mode`，省略 `pop-share-queue-num` 时默认为 0。修改已有设置时，省略该字段会保留原值。
-当前不支持通过 `set` 修改位点或 Broker 日志级别。
+`set` 暂不支持修改 Broker 日志级别。
 
 默认的 `--output table` 逐台列出 Broker 的现值和目标值，并显示计划摘要的前六位十六进制字符。
 使用 `--output json` 时，检查 `data.blocked` 和 `data.brokers` 下各台 Broker 的状态。
@@ -432,6 +433,8 @@ Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和�
 `set` 不接受 `--allow-unknown`。参数无效或尝试执行不支持的变更时退出 64。
 
 ### 执行已核对的变更
+
+以下确认规则适用于配置字段。修改[消费位点](#回退和还原消费位点)时必须在终端输入组名和摘要。
 
 假设只想把 `broker-a` 上消费组 `order-service` 的最大重试次数改为 8。先预览这项变更。
 
@@ -479,6 +482,8 @@ CLI 保留各 Broker 上未选字段的原值，逐台回读验证，最后把�
 
 ### 撤销已验证的变更
 
+撤销[消费位点变更](#回退和还原消费位点)前须先停组。撤销配置变更时，按以下步骤逐字段核对。
+
 在执行原变更的机器上，从 `ls ops` 找到操作编号或其唯一前缀。若原来指定过
 `--context-file PATH`，请继续使用同一文件。CLI 会核对记录中的环境、集群和固定的
 Broker。可选的 `--context` 和 `--cluster` 必须与记录一致。
@@ -524,6 +529,67 @@ rocketmq-rs undo op/7e91 --apply --expect "$UNDO_DIGEST" --note "CHG-42" --outpu
 
 每次写入都要在对应的 `--step` 命令上加 `--apply`。脚本还需用 `--expect`
 传入该步骤单独核对过的计划摘要。
+
+### 回退和还原消费位点
+
+变更期间请暂停该组的消费者。位点从 11800 回退到 11200 后，消费者可能会重复处理
+位点 11200 到 11799 的消息。如果在消费进度追上之前还原到 11800，就可能跳过这段范围内尚未处理的消息。
+
+```bash
+rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
+  --topic InvoiceIssued --context east-test --output json
+```
+
+单独设置 `offset`，指定 `--topic` 和带明确时区的 RFC 3339 时间，小数秒最多三位。使用已登记的环境，
+固定完整可读路由上的所有主节点。队列较多时请调高 `--max-calls`，为全部检查预留调用次数，不能用 `--broker` 缩小范围。
+只读预览的 `data.preview` 与 `rocketmq-admin-cli plan offset` 的队列计划一致，位点只会回退或保持不变。
+任一队列缺少提交值、有待处理的重置、目标已超出保留范围或无法取得证明，整批回退都会被阻止。
+Java 或旧版 Rust Broker 可能无法提供所需证明。缺少证明或不支持条件写入时，
+预览会返回 `data.legacyCommand`。用 `rocketmq-rs mqadmin-rs help resetOffsetByTime`
+查看旧命令的帮助。CLI 不会自动改用无条件重置。用 `data.consequences` 逐队列核对影响。
+
+在预览命令后加上 `--apply` 即可执行。也可以将审阅结果保存到新的私有文件，
+在五分钟内用 `--review` 传入，让 CLI 与实时重建的计划比对。
+
+```bash
+rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued \
+  --group invoice-worker --rewind-to 2026-12-12T10:00:00+08:00 --save ./review.json
+rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
+  --topic InvoiceIssued --context east-test --review ./review.json --apply --output json
+```
+
+回退和撤销时，`--apply` 都要求标准输入和标准错误连接终端。
+按提示准确输入组名、一个空格和当前 `data.digest` 的六位小写十六进制字符，例如 `invoice-worker 7c14e2`。
+不接受 `--expect` 或 `--yes`。重定向标准输入或标准错误时直接退出 64，不读取标准输入。
+确认时直接回车、按 Ctrl+C 或输错短语均取消操作，退出 130，写入次数为零。
+
+CLI 在写会话中重建计划。开始写入之前，集群身份、路由或任一队列位点有变，整批停止，退出 70。
+写入时 Broker 逐队列检查预期位点，CLI 对变更的队列逐一回读。全部队列都未变化或验证通过时退出 0。
+**跨队列写入不具有原子性**。发生错误后，CLI 会停止后续写入，之前成功写入的位点仍然生效。请检查 `data.queues`。
+
+| 队列结果 | `applied` | 含义和后续处理 |
+| --- | --- | --- |
+| `unchanged` | `false` | 不写入，也不回读验证。 |
+| `verified` | `true` | 回读值与目标一致。保留操作编号。 |
+| `conflict` | `false` | 位点已变，Broker 拒绝写入。请检查新值。退出 70。 |
+| `unknown` | `null` | 未收到写入响应。不要重发，先读现值再制定新计划。退出 75。 |
+| `unverified` | `true` | Broker 已确认写入。只重试读取。退出 70。 |
+| `not_sent` | `false` | 因前序失败或中断而未发送。队列之间中断时退出 130。 |
+
+**撤销前先停止组内所有客户端。** 将 `4a21` 替换为操作编号或唯一前缀。
+核对回执、实时位点和撤销预览中的 `data.consequences`，再用本次摘要确认。
+
+```bash
+rocketmq-rs get op/4a21
+rocketmq-rs ls queues --on group/invoice-worker --context east-test --output json
+rocketmq-rs undo op/4a21 --output json
+rocketmq-rs undo op/4a21 --apply --output json
+```
+
+即使原操作只成功了一部分，撤销也只处理已验证写入的队列。仅凭现值相符不能替代回执。
+已还原的队列会跳过。现值与改前和改后值均不符、目标超出保留范围或无法确认消费组已离线，都会阻止整批撤销。
+原写入留下的重置标记尚未处理时，CLI 会额外读取一次消费者实际可见的位点。
+只有该值与位点表一致且消费组保持离线，才允许撤销。
 
 ### 创建 Topic 或消费组
 
@@ -1015,7 +1081,8 @@ rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued --group
 
 回退可能导致业务重复处理。请确认应用能应对重复投递。[示例报告](schema/examples/plan-offset.json)中的 600
 表示位点差，无法证明业务处理成功的次数。计划位点取已核实提交值和原始候选值中的较小者。
-候选值更大时，报告仍保留它，标记 `forwardBlocked: true` 并跳过该队列。此命令没有强制前移或执行选项。
+候选值更大时，报告仍保留它，标记 `forwardBlocked: true` 并跳过该队列。`plan offset` 只做预览。
+要通过 `--apply` 执行，请参阅[回退和还原消费位点](#回退和还原消费位点)。
 
 ### 读取证据与兼容性
 

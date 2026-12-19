@@ -22,6 +22,7 @@ mod groups;
 pub(super) mod ls;
 pub(super) mod new;
 pub(super) mod observe;
+mod offset;
 mod queues;
 pub(super) mod record;
 pub(super) mod refs;

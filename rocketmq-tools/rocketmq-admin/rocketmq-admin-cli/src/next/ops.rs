@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use rocketmq_admin_core::core::supervised_mutation::OffsetResetTargetReport;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -26,6 +27,7 @@ use super::plan::RecordedPlan;
 use super::reads::Error as QueryError;
 use storage::{Access, Kind, Storage};
 
+pub(super) mod offsets;
 mod storage;
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
@@ -109,7 +111,7 @@ impl Outcome {
 
 /// Closed outcomes keep RPC errors, request payloads and configuration out
 /// of the log. Version counters describe observations only.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BrokerResult {
     pub(super) outcome: Outcome,
@@ -126,6 +128,8 @@ struct Receipt {
     intent_sha256: String,
     finished: DateTime<Utc>,
     brokers: Results,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    queues: Vec<OffsetResetTargetReport>,
 }
 
 fn checksum(bytes: &[u8]) -> String {
@@ -155,6 +159,7 @@ impl Entry {
                     || receipt.id != id
                     || receipt.intent_sha256 != checksum(&bytes)
                     || !receipt.brokers.keys().eq(intent.plan.review.brokers.keys())
+                    || !receipt.valid_queues(&intent.plan)
                 {
                     return Err(Error::Corrupt);
                 }
@@ -172,6 +177,9 @@ impl Entry {
         let Some(receipt) = &self.result else {
             return "result unknown";
         };
+        if let Some(status) = receipt.queue_status() {
+            return status;
+        }
         let mut rows = receipt.brokers.values().map(|row| row.outcome);
         match rows.next() {
             Some(first) if rows.all(|state| state == first) => first.label(),

@@ -56,6 +56,10 @@
     { "properties": { "status": { "const": "invalid" }, "exitCode": { "const": 64 } } },
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
+    { "properties": {
+      "operation": { "enum": ["set", "undo"] }, "status": { "const": "partial" }, "exitCode": { "const": 75 },
+      "data": { "required": ["operationId", "queues"] }
+    } },
     { "properties": { "operation": { "$ref": "#/$defs/previewOperation" }, "status": { "const": "partial" }, "exitCode": { "const": 0 } } },
     { "properties": { "operation": { "const": "diff" }, "status": { "const": "complete" }, "exitCode": { "const": 1 } } },
     {
@@ -609,6 +613,158 @@
             "unknown": { "minItems": 1 }, "data": { "properties": { "uncertain": { "minItems": 1 } } }
           } }
         }
+      }
+    },
+    "offsetChange": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "enum": ["set", "undo"] },
+        "data": {
+          "type": "object", "required": ["object", "topic", "source", "digest"],
+          "properties": {
+            "object": { "type": "string", "pattern": "^group/[A-Za-z0-9._%-]{1,127}$" },
+            "topic": { "$ref": "#/$defs/name" }
+          }
+        }
+      },
+      "if": { "properties": { "operation": { "const": "set" } } },
+      "then": { "properties": { "data": { "properties": {
+        "source": { "const": null }, "preview": { "$ref": "#/$defs/offsetPlan" },
+        "consequences": { "items": { "properties": { "effect": { "enum": ["replay", "unchanged"] } } } }
+      } } } },
+      "else": { "properties": { "data": { "properties": {
+        "source": { "$ref": "#/$defs/offsetOperationId" }, "preview": { "const": null }
+      } } } },
+      "oneOf": [
+        { "$ref": "#/$defs/offsetChangePreview" },
+        { "$ref": "#/$defs/offsetExecution" }
+      ]
+    },
+    "offsetOperationId": { "type": "string", "pattern": "^[0-9a-f]{8}$", "maxLength": 8 },
+    "offsetChangePreview": {
+      "properties": {
+        "data": {
+          "additionalProperties": false,
+          "required": ["blocked", "reason", "applyAvailable", "preview", "consequences"],
+          "dependentSchemas": {
+            "legacyCommand": {
+              "properties": {
+                "blocked": { "const": true },
+                "preview": {
+                  "type": "object",
+                  "properties": {
+                    "queues": { "contains": { "properties": {
+                      "blocker": { "enum": ["missing_proof", "unsupported_conditional"] }
+                    } } }
+                  }
+                }
+              }
+            }
+          },
+          "properties": {
+            "legacyCommand": { "const": "resetOffsetByTime" },
+            "object": true, "topic": true, "source": true, "digest": true, "preview": true,
+            "blocked": { "type": "boolean" }, "reason": true, "applyAvailable": { "type": "boolean" },
+            "consequences": {
+              "type": "array", "maxItems": 1000,
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["broker", "queueId", "from", "to", "effect"],
+                "properties": {
+                  "broker": { "$ref": "#/$defs/name" }, "queueId": { "$ref": "#/$defs/planQueue/properties/queueId" },
+                  "from": { "$ref": "#/$defs/planOffset" }, "to": { "$ref": "#/$defs/planOffset" },
+                  "effect": { "enum": ["replay", "skip", "unchanged"] }
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "data": { "properties": { "blocked": { "const": true } } } } },
+      "then": { "properties": {
+        "status": { "const": "partial" }, "exitCode": { "const": 70 },
+        "data": { "properties": {
+          "reason": { "$ref": "#/$defs/previewText" }, "digest": { "const": null }, "applyAvailable": { "const": false }
+        } }
+      } },
+      "else": { "properties": {
+        "status": { "const": "complete" }, "exitCode": { "const": 0 },
+        "data": { "properties": {
+          "reason": { "const": null }, "digest": { "$ref": "#/$defs/changeDigest" },
+          "preview": { "properties": { "eligible": { "const": true } } }
+        } }
+      } }
+    },
+    "offsetReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["broker", "queueId", "expectedOffset", "plannedOffset", "observedOffset", "applied", "status"],
+      "properties": {
+        "broker": { "$ref": "#/$defs/name" }, "queueId": { "$ref": "#/$defs/planQueue/properties/queueId" },
+        "expectedOffset": { "$ref": "#/$defs/planOffset" }, "plannedOffset": { "$ref": "#/$defs/planOffset" },
+        "observedOffset": { "oneOf": [{ "enum": [null, "-1"] }, { "$ref": "#/$defs/planOffset" }] },
+        "applied": true, "status": true
+      },
+      "oneOf": [
+        { "properties": { "status": { "enum": ["unchanged", "conflict"] }, "applied": { "const": false } } },
+        { "properties": { "status": { "const": "not_sent" }, "applied": { "const": false }, "observedOffset": { "const": null } } },
+        { "properties": { "status": { "const": "verified" }, "applied": { "const": true }, "observedOffset": { "$ref": "#/$defs/planOffset" } } },
+        { "properties": { "status": { "const": "unverified" }, "applied": { "const": true } } },
+        { "properties": { "status": { "const": "unknown" }, "applied": { "const": null } } }
+      ]
+    },
+    "offsetExecution": {
+      "properties": {
+        "data": {
+          "additionalProperties": false,
+          "required": ["operationId", "receiptSaved", "shutdownClean", "stopped", "queues"],
+          "properties": {
+            "object": true, "topic": true, "source": true, "digest": { "$ref": "#/$defs/changeDigest" },
+            "operationId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/offsetOperationId" }] },
+            "receiptSaved": { "type": "boolean" }, "shutdownClean": { "type": "boolean" },
+            "stopped": { "type": ["string", "null"], "minLength": 1 },
+            "queues": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/offsetReceipt" } }
+          },
+          "if": { "properties": { "operationId": { "const": null } } },
+          "then": { "properties": {
+            "receiptSaved": { "const": false }, "queues": { "items": { "properties": { "status": { "const": "unchanged" } } } }
+          } }
+        }
+      },
+      "if": { "properties": { "data": { "properties": {
+        "queues": { "contains": { "properties": { "status": { "const": "unknown" } } } }
+      } } } },
+      "then": { "properties": {
+        "status": { "const": "partial" }, "exitCode": { "const": 75 }, "unknown": { "minItems": 1 }
+      } },
+      "else": {
+        "oneOf": [
+          { "properties": {
+            "status": { "const": "complete" }, "exitCode": { "const": 0 },
+            "data": {
+              "properties": {
+                "stopped": { "const": null }, "shutdownClean": { "const": true },
+                "queues": { "items": { "properties": { "status": { "enum": ["verified", "unchanged"] } } } }
+              },
+              "if": { "properties": { "operationId": { "type": "string" } } },
+              "then": { "properties": { "receiptSaved": { "const": true } } }
+            }
+          } },
+          { "properties": {
+            "status": { "const": "partial" }, "exitCode": { "const": 70 },
+            "data": { "anyOf": [
+              { "properties": { "stopped": { "type": "string" } } },
+              { "properties": { "operationId": { "type": "string" }, "receiptSaved": { "const": false } } },
+              { "properties": { "shutdownClean": { "const": false } } }
+            ] }
+          } },
+          { "properties": {
+            "status": { "const": "cancelled" }, "exitCode": { "const": 130 },
+            "data": { "properties": { "queues": {
+              "contains": { "properties": { "status": { "const": "not_sent" } } },
+              "items": { "properties": { "status": { "enum": ["verified", "unchanged", "not_sent"] } } }
+            } } }
+          } }
+        ]
       }
     },
     "legacyGuide": {
@@ -1200,6 +1356,7 @@
           { "$ref": "#/$defs/previewSet" },
           { "$ref": "#/$defs/previewUndo" },
           { "$ref": "#/$defs/setExecution" },
+          { "$ref": "#/$defs/offsetChange" },
           { "$ref": "#/$defs/legacyGuide" },
           { "$ref": "#/$defs/changeResult" },
           {
