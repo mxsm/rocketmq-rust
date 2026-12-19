@@ -16,6 +16,7 @@
 //! group-wide evidence, then samples each selected Topic independently.
 
 mod coverage;
+pub(super) use coverage::reason as gap_reason;
 mod group;
 mod lag;
 #[cfg(test)]

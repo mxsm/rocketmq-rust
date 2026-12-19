@@ -20,6 +20,10 @@ macro_rules! read_methods {
     ($implement:ident) => {
         $implement! {
             broker::BrokerQueryAdmin {
+                query_health_inventory(cluster: &'a str) -> Vec<broker::HealthBroker>;
+                query_health_runtime(instance: &'a broker::HealthInstance) -> broker::HealthRuntime;
+                query_health_config(instance: &'a broker::HealthInstance) -> rocketmq_admin_core::core::diagnosis::broker::Config;
+                query_health_ha(cluster: &'a str, broker: &'a broker::HealthBroker) -> infrastructure_observation::BrokerHaObservation;
                 query_slow_consumer_protection_pinned(
                     masters: &'a Masters
                 ) -> AdminQueryResult<BTreeMap<String, Option<bool>>>;

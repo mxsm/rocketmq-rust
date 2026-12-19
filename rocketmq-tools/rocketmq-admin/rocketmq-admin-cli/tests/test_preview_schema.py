@@ -230,6 +230,16 @@ class PreviewSchemaTests(unittest.TestCase):
             "ruledOut": [comparison | {"topic": None}],
         }
         VALIDATOR.validate(partial | {"data": group})
+        broker = {
+            "broker": "broker-a", "causes": [], "ruledOutTotal": 1,
+            "ruledOut": [comparison | {
+                "topic": None, "rule": "dispatch_behind", "metric": "dispatch_behind_bytes",
+                "actual": 128, "unit": "bytes", "condition": ">=", "threshold": 268435456,
+            }],
+        }
+        VALIDATOR.validate(complete | {"data": broker, "exitCode": 0})
+        for invalid in (broker | {"broker": ""}, broker | {"group": "a"}, broker | group):
+            self.assertFalse(VALIDATOR.is_valid(complete | {"data": invalid, "exitCode": 0}))
         flag = comparison | {
             "rule": "pop_inflight_high", "metric": "uses_pop", "unit": "flag", "actual": False, "threshold": True,
         }

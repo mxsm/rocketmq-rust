@@ -31,7 +31,7 @@ use super::address::Object;
 use super::columns::Kind;
 use super::filter::{DEFAULT_MAX_CALLS, Plan};
 use super::list_plan::ListPlan;
-use super::reads::{Error, Reads, Scope};
+use super::reads::{Error, HealthInventory, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
 use super::verbs::{diff, get, ls, record, refs, tail, wait, why};
@@ -109,11 +109,11 @@ enum Action {
     Wait(wait::Wait),
     /// Refresh an object in the terminal or stream NDJSON in a pipe.
     Watch(wait::Polling),
-    /// Explain consumer lag, missing evidence and one next read.
+    /// Explain consumer lag or Broker health, missing evidence and one next read.
     Why {
-        #[arg(value_name = "group/NAME")]
+        #[arg(value_name = "group/NAME|broker/NAME")]
         address: Address,
-        /// Diagnose one topic. By default, check the three with the most lag.
+        /// For a group, diagnose one topic. By default, check the three with the most lag.
         #[arg(long)]
         topic: Option<String>,
         /// Show every ruled-out rule (default: two).
@@ -448,7 +448,40 @@ async fn run_session(
     verb: &mut Verb<'_>,
 ) -> Result<(Identity, Report), Error> {
     let (identity, mut scope) =
-        resolve_scope(session, target, &options.target, options.max_calls, verb.brokers()).await?;
+        if matches!(target, Target::AdHoc(_)) && matches!(verb, Verb::Why(request) if request.health()) {
+            // A missing master is itself a possible diagnosis. Resolve the full
+            // topology in one read without weakening discovery for other verbs.
+            let mut clusters = session
+                .cluster_health_inventory()
+                .await
+                .map_err(|_| Error::Unavailable("Could not discover the Broker inventory."))?;
+            let cluster = options
+                .target
+                .choose(clusters.keys().cloned().collect())
+                .map_err(Error::Target)?;
+            let inventory = clusters
+                .remove(&cluster)
+                .ok_or(Error::Unavailable("Missing cluster inventory."))?;
+            let scope = Scope {
+                masters: why::masters(&inventory),
+                health: HealthInventory::Discovered(inventory),
+                cluster: cluster.clone(),
+                remaining: options.max_calls - 1,
+                now_millis: chrono::Utc::now().timestamp_millis(),
+                source: crate::next::reads::Source::Live,
+                truncated: false,
+            };
+            (
+                Identity {
+                    cluster,
+                    context: None,
+                    registered: false,
+                },
+                scope,
+            )
+        } else {
+            resolve_scope(session, target, &options.target, options.max_calls, verb.brokers()).await?
+        };
     if matches!(target, Target::AdHoc(_))
         && let Verb::Ls { plan, kind, .. } = verb
     {
@@ -514,6 +547,11 @@ pub(super) async fn resolve_scope(
     let scope = Scope {
         cluster,
         masters,
+        health: if context.is_some() {
+            HealthInventory::Registered
+        } else {
+            HealthInventory::Observed(None)
+        },
         remaining: budget - discovery,
         now_millis: chrono::Utc::now().timestamp_millis(),
         source: crate::next::reads::Source::Live,

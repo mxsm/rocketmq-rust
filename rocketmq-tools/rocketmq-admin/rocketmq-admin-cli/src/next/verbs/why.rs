@@ -16,13 +16,18 @@
 //! change how a fact is displayed, never the predicate that produced it.
 
 mod advice;
+mod broker;
 mod gaps;
+mod health;
+
+pub(in crate::next) use health::masters;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+use rocketmq_admin_core::core::broker::is_logical_broker_name;
 use rocketmq_admin_core::core::diagnosis::{
     Advice, CONCENTRATION_RATIO, Comparison, Condition, Finding, RuleOutcome, RuleValue, share,
 };
@@ -34,9 +39,14 @@ use crate::next::diagnosis::{self, Diagnosis, LagTotals, TopicDiagnosis};
 use crate::next::reads::{Error, Reads, Scope};
 use crate::next::render::{Report, printable};
 
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Group { group: &'a str, topic: Option<&'a str> },
+    Broker(&'a str),
+}
+
 pub(in crate::next) struct Request<'a> {
-    group: &'a str,
-    topic: Option<&'a str>,
+    target: Target<'a>,
     all: bool,
     fail_on_cause: bool,
 }
@@ -48,23 +58,41 @@ impl<'a> Request<'a> {
         all: bool,
         fail_on_cause: bool,
     ) -> Result<Self, Error> {
-        let (Object::Group(group), None) = (address.object(), address.facet()) else {
-            return Err(Error::Usage("Use why group/<name> with an optional --topic NAME."));
+        let target = match (address.object(), address.facet()) {
+            (Object::Group(group), None) => {
+                if topic.is_some_and(|name| !diagnosis::valid_topic(name)) {
+                    return Err(Error::Usage("Use a valid RocketMQ topic name with --topic."));
+                }
+                Target::Group { group, topic }
+            }
+            (Object::Broker { name, id: None }, None) if topic.is_none() && is_logical_broker_name(name) => {
+                Target::Broker(name)
+            }
+            _ => {
+                return Err(Error::Usage(
+                    "Use why group/<name> [--topic NAME] or why broker/<name>.",
+                ));
+            }
         };
-        if topic.is_some_and(|name| !diagnosis::valid_topic(name)) {
-            return Err(Error::Usage("Use a valid RocketMQ topic name with --topic."));
-        }
         Ok(Self {
-            group,
-            topic,
+            target,
             all,
             fail_on_cause,
         })
     }
 
+    pub(in crate::next) fn health(&self) -> bool {
+        matches!(self.target, Target::Broker(_))
+    }
+
     pub(in crate::next) async fn run(&self, reads: &mut dyn Reads, scope: &mut Scope) -> Result<Report, Error> {
-        let result = diagnosis::collect(reads, scope, self.group, self.topic).await?;
-        Ok(report(self.group, result, self.all, self.fail_on_cause))
+        match self.target {
+            Target::Group { group, topic } => {
+                let result = diagnosis::collect(reads, scope, group, topic).await?;
+                Ok(report(group, result, self.all, self.fail_on_cause))
+            }
+            Target::Broker(name) => broker::run(reads, scope, name, self).await,
+        }
     }
 }
 
@@ -131,7 +159,7 @@ struct Exclusion {
 fn value<S: serde::Serializer>(value: &RuleValue, serializer: S) -> Result<S::Ok, S::Error> {
     match value {
         RuleValue::Count(n) | RuleValue::Millis(n) => serializer.serialize_u64(*n),
-        RuleValue::Messages(n) => serializer.serialize_i64(*n),
+        RuleValue::Bytes(n) | RuleValue::Messages(n) => serializer.serialize_i64(*n),
         RuleValue::Share(n) | RuleValue::Rate(n) => serializer.serialize_f64(*n),
         RuleValue::Flag(flag) => serializer.serialize_bool(*flag),
     }
@@ -140,6 +168,7 @@ fn value<S: serde::Serializer>(value: &RuleValue, serializer: S) -> Result<S::Ok
 fn display(value: RuleValue) -> String {
     match value {
         RuleValue::Count(n) => n.to_string(),
+        RuleValue::Bytes(n) => format!("{n} bytes"),
         RuleValue::Messages(n) => format!("{n} messages"),
         RuleValue::Millis(n) => format!("{n} ms"),
         RuleValue::Share(n) => {
@@ -167,6 +196,7 @@ impl Exclusion {
         };
         let unit = match test.actual {
             RuleValue::Count(_) => "count",
+            RuleValue::Bytes(_) => "bytes",
             RuleValue::Messages(_) => "messages",
             RuleValue::Millis(_) => "ms",
             RuleValue::Share(_) => "share",
@@ -186,15 +216,28 @@ impl Exclusion {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum Subject {
+    Group {
+        group: String,
+        topics: Vec<String>,
+        skipped: Vec<String>,
+        #[serde(rename = "possibleAutoDisable")]
+        possible_auto_disable: BTreeSet<String>,
+    },
+    Broker {
+        broker: String,
+    },
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::next) struct Explanation {
-    group: String,
-    topics: Vec<String>,
-    skipped: Vec<String>,
+    #[serde(flatten)]
+    subject: Subject,
     causes: Vec<Cause>,
     ruled_out: Vec<Exclusion>,
     ruled_out_total: usize,
-    possible_auto_disable: BTreeSet<String>,
     #[serde(skip)]
     pub(in crate::next) fail: bool,
     #[serde(skip)]
@@ -240,20 +283,35 @@ pub(in crate::next) fn report(group: &str, result: Diagnosis, all: bool, fail_on
         }
     }
     let next = next.or(follow_cause).unwrap_or_else(|| Next::queues(group));
+    let subject = Subject::Group {
+        group: group.to_owned(),
+        topics: result.topics.into_iter().filter_map(|t| t.topic).collect(),
+        skipped: result.skipped,
+        possible_auto_disable: result.auto_disabled,
+    };
+    explain(output, subject, causes, ruled_out, next, all, fail_on_cause)
+}
+
+fn explain(
+    mut output: Report,
+    subject: Subject,
+    causes: Vec<Cause>,
+    mut ruled_out: Vec<Exclusion>,
+    next: Next,
+    all: bool,
+    fail_on_cause: bool,
+) -> Report {
     output.next(next.args);
     let ruled_out_total = ruled_out.len();
     if !all {
         ruled_out.truncate(2);
     }
     output.diagnosis = Some(Box::new(Explanation {
-        group: group.to_owned(),
-        topics: result.topics.into_iter().filter_map(|t| t.topic).collect(),
-        skipped: result.skipped,
+        subject,
         fail: fail_on_cause && !causes.is_empty(),
         causes,
         ruled_out,
         ruled_out_total,
-        possible_auto_disable: result.auto_disabled,
         next_reason: next.reason,
     }));
     output
@@ -275,22 +333,29 @@ fn ranked(topic: &TopicDiagnosis) -> Vec<(&'static str, &Finding)> {
 
 impl Explanation {
     pub(in crate::next) fn write_table(&self, out: &mut String) {
-        let _ = write!(
-            out,
-            "Group {}  Topics {}",
-            self.group,
-            if self.topics.is_empty() {
-                "(none observed)".into()
-            } else {
-                self.topics.join(", ")
+        let multiple = match &self.subject {
+            Subject::Group {
+                group, topics, skipped, ..
+            } => {
+                let seen = if topics.is_empty() {
+                    "(none observed)".into()
+                } else {
+                    topics.join(", ")
+                };
+                let _ = write!(out, "Group {group}  Topics {seen}");
+                if !skipped.is_empty() {
+                    let _ = write!(out, "  Skipped {}", skipped.join(", "));
+                }
+                topics.len() > 1
             }
-        );
-        if !self.skipped.is_empty() {
-            let _ = write!(out, "  Skipped {}", self.skipped.join(", "));
-        }
+            Subject::Broker { broker } => {
+                let _ = write!(out, "Broker {}", printable(broker));
+                false
+            }
+        };
         out.push('\n');
         let scope = |topic: &Option<String>| match topic {
-            Some(name) if self.topics.len() > 1 => format!(" [{name}]"),
+            Some(name) if multiple => format!(" [{name}]"),
             _ => String::new(),
         };
         if self.causes.is_empty() {
@@ -308,15 +373,15 @@ impl Explanation {
                 let _ = writeln!(out, "  explains {}  {}", symptom.rule, symptom.text());
             }
         }
-        if !self.possible_auto_disable.is_empty() {
+        if let Subject::Group {
+            possible_auto_disable, ..
+        } = &self.subject
+            && !possible_auto_disable.is_empty()
+        {
             let _ = writeln!(
                 out,
                 "{} may have disabled consumption automatically (disableConsumeIfConsumerReadSlowly is on).",
-                self.possible_auto_disable
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                possible_auto_disable.iter().cloned().collect::<Vec<_>>().join(", ")
             );
         }
         let _ = write!(out, "RULED OUT  {}", self.ruled_out_total);

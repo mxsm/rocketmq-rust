@@ -95,8 +95,14 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
     assert!(has_flag(ls, "--where"));
     assert_eq!(named(&ls["arguments"], "kind")["required"], true);
     let why = named(&data["verbs"], "why");
+    assert_eq!(named(&why["arguments"], "address")["required"], true);
+    let help = offline(&["why", "--help"]);
+    for target in ["group/", "broker/"] {
+        assert!(help.contains(target), "{target}");
+    }
     for flag in ["--topic", "--all", "--fail-on"] {
         assert!(has_flag(why, flag), "{flag}");
+        assert!(help.contains(flag), "{flag}");
     }
     assert!(!has_flag(why, "--apply"));
     for name in ["catalog", "completion"] {

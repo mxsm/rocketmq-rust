@@ -25,6 +25,7 @@ fn fixture() -> Scope {
             .collect(),
         remaining: 100,
         now_millis: 1_700_000_000_000,
+        health: crate::next::reads::HealthInventory::Registered,
         source: crate::next::reads::Source::Live,
         truncated: false,
     }

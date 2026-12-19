@@ -23,15 +23,30 @@ pub(super) fn bash(script: String) -> String {
     // As with rocketmq-admin-cli, clap_complete 4.6 uses different encodings
     // for the hyphen in the executable name in its case labels and transitions.
     let script = script.replace("rocketmq__subcmd__rs__subcmd__", "rocketmq__rs__subcmd__");
-    let script = script.replacen(
-        "    prev=\"$3\"",
-        "    _rocketmq_rs_online && return 0\n    prev=\"$3\"",
-        1,
-    );
+    let script = script.replacen("_rocketmq__rs()", "_rocketmq_rs_static()", 1);
     format!("{script}\n{BASH}")
 }
 
-const BASH: &str = r#"_rocketmq_rs_online() {
+const BASH: &str = r#"_rocketmq__rs() {
+    COMPREPLY=()
+    _rocketmq_rs_online && return 0
+    _rocketmq_rs_static "$@"
+    # Clap shares one set of flags for both diagnosis targets.
+    if [[ ${COMP_WORDS[1]-} == why ]]; then
+        local i index
+        for ((i=2; i<${#COMP_WORDS[@]}; i++)); do
+            case "${COMP_WORDS[i-1]}" in --at|--context-file|=) continue ;; esac
+            if [[ ${COMP_WORDS[i]} =~ ^[\'\"]?([a-zA-Z0-9_.-]+:)?broker/ ]]; then
+                for index in "${!COMPREPLY[@]}"; do
+                    if [[ ${COMPREPLY[index]} == --topic ]]; then unset 'COMPREPLY[index]'; fi
+                done
+                break
+            fi
+        done
+    fi
+}
+
+_rocketmq_rs_online() {
     local verb="${COMP_WORDS[1]}" word="${COMP_WORDS[COMP_CWORD]}" prev=$((COMP_CWORD - 1))
     local i flag value lead= scope= candidate escaped prefix
     local -a target=()
@@ -63,6 +78,10 @@ const BASH: &str = r#"_rocketmq_rs_online() {
         get:--on:group/*|ls:--on:group/*) ;;
         *:--on:*) return 1 ;;
         get:*:topic/*|get:*:group/*|get:*:broker/*|refs:*:topic/*|refs:*:group/*|why:*:group/*) ;;
+        why:*:broker/*)
+            for flag in "${COMP_WORDS[@]:2}"; do
+                if [[ $flag =~ ^[\'\"]?--topic([\'\"]?$|=) ]]; then return 1; fi
+            done ;;
         wait:*:topic/*|wait:*:group/*|wait:*:broker/*|watch:*:topic/*|watch:*:group/*|watch:*:broker/*) ;;
         record:*:topic/*|record:*:group/*|record:*:broker/*) ;;
         *) return 1 ;;
@@ -160,6 +179,11 @@ pub(super) fn powershell(script: String, tree: &Command) -> String {
             "-CommandName 'rocketmq-rs','rocketmq-rs.exe'",
         )
         .replacen("    $commandElements = $commandAst.CommandElements", &hook, 1)
+        .replacen(
+            "    $completions.Where{",
+            "    if ($whyBroker) { $completions = $completions.Where{ $_.CompletionText -cne '--topic' } }\n    $completions.Where{",
+            1,
+        )
 }
 
 const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
@@ -174,6 +198,16 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         $tokens[2] -is [StringConstantExpressionAst] -and $tokens[2].Value -ceq 'pack') {
         $verb = 'record pack'
         $commandElements = $tokens[0,1,2]
+    }
+    $whyBroker = $false
+    if ($verb -ceq 'why') {
+        for ($i = 2; $i -lt $tokens.Count; $i++) {
+            if ($tokens[$i-1].Extent.Text -cin '--at','--context-file') { continue }
+            if ($tokens[$i] -is [StringConstantExpressionAst] -and $tokens[$i].Value -cmatch '^(?:[A-Za-z0-9_.-]+:)?broker/') {
+                $whyBroker = $true
+                break
+            }
+        }
     }
     $previous = ''
     foreach ($token in $tokens) {
@@ -201,7 +235,7 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         if ($previous -ceq '--on') {
             if ($verb -cnotin 'ls','get' -or $kind -cne 'group') { return }
         } elseif ($verb -ceq 'why') {
-            if ($kind -cne 'group') { return }
+            if ($kind -cnotin 'group','broker') { return }
         } elseif ($verb -cnotin 'get','wait','watch','record' -and ($verb -cne 'refs' -or $kind -ceq 'broker')) { return }
         # PowerShell 7.7+ accepts a single empty string to suppress filename fallback.
         # Older versions throw on both null and empty strings, so emit no objects there.
@@ -211,6 +245,9 @@ const POWERSHELL: &str = r#"    $tokens = $commandAst.CommandElements
         foreach ($token in $tokens) {
             if ($token.Extent.Text -cmatch '^--at(?:=|$)' -or
                 ($token -is [StringConstantExpressionAst] -and $token.Value -cmatch '^--at(?:=|$)')) { return $noMatches }
+            if ($verb -ceq 'why' -and $kind -ceq 'broker' -and
+                ($token.Extent.Text -cmatch '^--topic(?:=|$)' -or
+                 ($token -is [StringConstantExpressionAst] -and $token.Value -cmatch '^--topic(?:=|$)'))) { return $noMatches }
         }
         $target = @()
         $scope = ''

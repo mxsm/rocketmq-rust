@@ -237,6 +237,39 @@ fn route_maps_preserve_numeric_ids_but_reject_user_info_in_an_endpoint() {
 }
 
 #[test]
+fn health_reads_retain_typed_measurements_and_validate_every_pin() {
+    let broker = json!({"broker_name":"broker-a", "broker_addrs":{"0":"[::1]:10911","1":"broker-b:10911"}});
+    let mut inventory = clean(call(
+        "query_health_inventory",
+        json!({"cluster":"East"}),
+        json!([broker]),
+    ));
+    let mut health = clean(call(
+        "query_health_ha",
+        json!({"cluster":"East", "broker":broker}),
+        json!({"broker_name":"broker-a", "broker_id":0, "master_commit_log_max_offset":10, "in_sync_slave_count":0,
+            "pending_group_transfer_request_count":1, "pending_group_transfer_oldest_wait_millis":5000,
+            "group_transfer_ack_notify_count":0, "connections":[], "extra":SECRET}),
+    ));
+    let mut config = clean(call(
+        "query_health_config",
+        json!({"instance":{"broker_name":"broker-a", "broker_id":0, "broker_addr":"[::1]:10911"}}),
+        json!({"broker_id":0, "send_message_thread_pool_nums":16, "other_setting":SECRET}),
+    ));
+    assert_eq!(inventory["ok"][0], health["req"]["broker"]);
+    assert_eq!(health["ok"]["pending_group_transfer_oldest_wait_millis"], 5000);
+    assert_eq!(config["ok"]["send_message_thread_pool_nums"], 16);
+    let invalid = json!(format!("user:{SECRET}@broker:10911"));
+    inventory["ok"][0]["broker_addrs"]["1"] = invalid.clone();
+    health["req"]["broker"]["broker_addrs"]["1"] = invalid.clone();
+    config["req"]["instance"]["broker_addr"] = invalid;
+    for mut input in [inventory, health, config] {
+        assert!(scrub(&mut input).is_err());
+        assert!(input.is_null());
+    }
+}
+
+#[test]
 fn typed_config_attributes_and_nested_json_never_reach_recording() {
     let request = json!({"request":{"consumer_group":"orders","address":null}});
     let config = json!({

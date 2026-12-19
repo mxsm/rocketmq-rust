@@ -26,6 +26,7 @@ fn scope() -> Scope {
         masters: [("a".into(), "a:1000".into()), ("b".into(), "b:1000".into())].into(),
         remaining: 6,
         now_millis: 1,
+        health: crate::next::reads::HealthInventory::Registered,
         source: Source::Live,
         truncated: false,
     }

@@ -35,6 +35,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs get <ADDRESS> [--on group/NAME] [--output json]
        rocketmq-rs refs <ADDRESS> [--output json]
        rocketmq-rs why group/NAME [--topic TOPIC] [--all] [--fail-on cause] [--output json]
+       rocketmq-rs why broker/NAME [--all] [--fail-on cause] [--at RECORDING[@TIME]] [--output json]
        rocketmq-rs diff <ADDRESS> --from SOURCE [--to SOURCE | --at RECORDING[@TIME]] [--output json]
        rocketmq-rs wait <ADDRESS> --until SQL92 [--hold DURATION] --timeout DURATION
                         [--interval DURATION] [--output json]
@@ -51,7 +52,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   refs                    Show the clients and topics of a group or the groups using a topic
-  why                     Explain consumer lag and suggest one next step
+  why                     Explain consumer lag or broker health and suggest one next step
   diff                    Compare object values across observations or environments
   wait                    Wait for a condition to stay true
   watch                   Refresh an object in a terminal or stream NDJSON to a pipe
@@ -67,6 +68,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   context, doctor         Check a named environment
 
 Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
+For why broker/NAME, use a logical name without an ID or facet to check all broker IDs.
+The --topic filter applies only to why group/NAME.
 For diff, SOURCE can be live, context:NAME, NAME: or RECORDING[@TIME]. The right side
 defaults to live. Use --at to select a recording for the right side.
 For tail, use either --offset or a time range with --from, --to or both.
@@ -91,6 +94,7 @@ const ADDRESS_EXAMPLES: &str = "
   queue/OrderCreated@broker-b:4     Queue 4 on broker-b
   msg/OrderCreated@broker-b:4#3201  Message at queue offset 3201
   msg/7F00ABCD/trace                Trace by message ID
+  prod:broker/broker-a              Logical broker in prod
   broker/broker-b:1                 Broker replica 1
   lite/Orders/eu                    Lite topic under Orders
 

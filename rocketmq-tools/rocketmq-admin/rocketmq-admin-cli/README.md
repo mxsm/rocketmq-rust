@@ -351,6 +351,40 @@ using `next[0].argv`. A complete diagnosis exits 0 even when it finds a cause.
 `--allow-unknown` preserves missing evidence and changes a partial exit to 0.
 With `--fail-on cause`, a cause takes precedence and returns 1 in both cases.
 
+### Diagnose Broker health
+
+```bash
+rocketmq-rs why broker/broker-a -n 127.0.0.1:9876 --all
+rocketmq-rs why east-test:broker/broker-a --fail-on cause --output json
+```
+
+Use a logical Broker name to check the master and its replicas. An optional
+prefix such as `east-test:` selects a registered context. Instance IDs
+(`broker/broker-a:0`), facets (`broker/broker-a/config`) and `--topic` are
+invalid for this diagnosis.
+
+The checks are read-only. They use the instance summary, Broker diagnostics
+and HA replication status. The configuration comparison covers only
+`send_message_thread_pool_nums`, `pull_message_thread_pool_nums`,
+`flush_delay_offset_interval_ms` and `max_client_event_count`. In a registered
+context the CLI sends Broker queries only to the pinned masters. Checks
+that require direct observations from unseen replicas remain unknown.
+
+The report keeps confirmed causes alongside missing evidence. Use `--all`
+to show every ruled-out rule. Inapplicable rules are omitted. A complete
+report exits 0. A partial report exits 70, or 0 with `--allow-unknown`.
+With `--fail-on cause`, a confirmed cause takes precedence and returns 1.
+
+Live diagnosis with `-n` can identify a missing master. Recording needs
+the master inventory. If the pins change during a capture, the CLI stops
+before saving that round. Older recordings may lack the required reads.
+Replay never contacts the cluster to fill gaps.
+
+```bash
+rocketmq-rs record broker/broker-a -n 127.0.0.1:9876 --once -o broker.rmqrec
+rocketmq-rs why broker/broker-a --at broker.rmqrec --all
+```
+
 ### Wait for recovery or watch a live object
 
 Use `wait` to check that lag stays below a threshold. Use `watch` to see

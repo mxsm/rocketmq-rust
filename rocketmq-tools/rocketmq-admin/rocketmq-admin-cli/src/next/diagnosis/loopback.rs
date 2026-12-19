@@ -308,6 +308,7 @@ async fn exercise<T>(
         masters: pins.map(|(name, addr)| (name.to_owned(), addr.to_string())).into(),
         now_millis: NOW,
         remaining: budget,
+        health: crate::next::reads::HealthInventory::Registered,
         source: crate::next::reads::Source::Live,
         truncated: false,
     };

@@ -423,7 +423,7 @@
         "rule": { "$ref": "#/$defs/previewText" },
         "metric": { "$ref": "#/$defs/previewText" },
         "condition": { "enum": ["==", ">=", "<=", "<"] },
-        "unit": { "enum": ["count", "messages", "ms", "messages/s", "share", "flag"] }
+        "unit": { "enum": ["count", "messages", "bytes", "ms", "messages/s", "share", "flag"] }
       },
       "if": { "properties": { "unit": { "const": "flag" } } },
       "then": { "properties": { "actual": { "type": "boolean" }, "threshold": { "type": "boolean" } } },
@@ -431,16 +431,27 @@
     },
     "previewWhy": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["group", "topics", "skipped", "causes", "ruledOut", "ruledOutTotal", "possibleAutoDisable"],
+      "unevaluatedProperties": false,
+      "required": ["causes", "ruledOut", "ruledOutTotal"],
+      "oneOf": [
+        {
+          "required": ["group", "topics", "skipped", "possibleAutoDisable"],
+          "properties": {
+            "group": { "$ref": "#/$defs/previewText" },
+            "topics": { "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
+            "skipped": { "type": "array", "items": { "$ref": "#/$defs/previewText" } },
+            "possibleAutoDisable": { "type": "array", "items": { "$ref": "#/$defs/previewText" } }
+          }
+        },
+        {
+          "required": ["broker"],
+          "properties": { "broker": { "$ref": "#/$defs/previewText" } }
+        }
+      ],
       "properties": {
-        "group": { "$ref": "#/$defs/previewText" },
-        "topics": { "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
-        "skipped": { "type": "array", "items": { "$ref": "#/$defs/previewText" } },
         "causes": { "type": "array", "items": { "$ref": "#/$defs/whyCause" } },
         "ruledOut": { "type": "array", "items": { "$ref": "#/$defs/whyComparison" } },
-        "ruledOutTotal": { "type": "integer", "minimum": 0 },
-        "possibleAutoDisable": { "type": "array", "items": { "$ref": "#/$defs/previewText" } }
+        "ruledOutTotal": { "type": "integer", "minimum": 0 }
       }
     },
     "previewReads": {

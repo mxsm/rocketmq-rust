@@ -234,6 +234,35 @@ rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --outpu
 证据完整时，即使查出根因也退出 0。加上 `--allow-unknown` 会保留未知项并把部分结果的退出码改为 0。
 若使用 `--fail-on cause`，查出根因时优先退出 1，无论证据是否完整。
 
+### 诊断 Broker 健康状况
+
+```bash
+rocketmq-rs why broker/broker-a -n 127.0.0.1:9876 --all
+rocketmq-rs why east-test:broker/broker-a --fail-on cause --output json
+```
+
+使用 Broker 逻辑名检查主节点和同名副本。可加上 `east-test:` 这样的前缀选择已登记环境。
+诊断不接受实例 ID（`broker/broker-a:0`）、侧面（`broker/broker-a/config`）或 `--topic`。
+
+诊断只读，依据包括实例摘要、Broker 诊断信息和 HA 复制状态。配置对比仅检查
+`send_message_thread_pool_nums`、`pull_message_thread_pool_nums`、
+`flush_delay_offset_interval_ms` 和 `max_client_event_count`。
+在已登记环境中，CLI 只向固定的主节点地址发送 Broker 查询。
+若必须直接查询副本才能判断，相关规则的结果为未知。
+
+报告同时列出已确认的根因和缺失的证据。用 `--all` 查看所有已排除的规则。
+不适用的规则会略过。证据完整时退出 0，部分结果退出 70，加上 `--allow-unknown` 后退出 0。
+若使用 `--fail-on cause`，查出根因时优先退出 1。
+
+使用 `-n` 在线诊断时可以识别主节点缺失。录制需要完整的主节点清单。
+录制期间若固定的节点地址发生变化，CLI 会停止录制并丢弃该轮。
+旧录制可能缺少所需的查询，回放时不会连接集群补查。
+
+```bash
+rocketmq-rs record broker/broker-a -n 127.0.0.1:9876 --once -o broker.rmqrec
+rocketmq-rs why broker/broker-a --at broker.rmqrec --all
+```
+
 ### 等待恢复或持续观察对象
 
 用 `wait` 确认积压持续低于阈值。用 `watch` 查看该组每轮的积压量。

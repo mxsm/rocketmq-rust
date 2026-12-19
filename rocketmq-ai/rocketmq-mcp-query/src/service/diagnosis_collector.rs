@@ -81,42 +81,47 @@ pub(crate) fn lag_breakdown(queues: Vec<QueueLag>) -> QueueLagBreakdown {
 }
 
 fn observation<T>(source: EvidenceSource, result: &Result<T, ToolFailure>) -> Result<&T, EvidenceGap> {
+    result.as_ref().map_err(|error| EvidenceGap {
+        source,
+        reason: gap_reason(error),
+    })
+}
+
+/// Classify a failed source without carrying transport details into the shared rules.
+pub(crate) fn gap_reason(error: &ToolFailure) -> GapReason {
     use crate::tools::executor::{NotFoundEntity, ToolRejection as Rejection};
 
-    result.as_ref().map_err(|error| {
-        let reason = match error {
-            ToolFailure::Operational(_) => GapReason::Unreachable,
-            ToolFailure::Rejected(rejection) => match rejection {
-                Rejection::TimedOut { .. } => GapReason::Timeout,
-                Rejection::PermissionDenied
-                | Rejection::UnauthorizedScope
-                | Rejection::TenantMismatch
-                | Rejection::ClusterNotAllowed => GapReason::PermissionDenied,
-                Rejection::NotFound { entity } => GapReason::ObjectMissing(match entity {
-                    NotFoundEntity::Topic => Some(MissingTarget::Topic),
-                    NotFoundEntity::ConsumerGroup => Some(MissingTarget::ConsumerGroup),
-                    NotFoundEntity::Cluster
-                    | NotFoundEntity::Broker
-                    | NotFoundEntity::Message
-                    | NotFoundEntity::Proxy
-                    | NotFoundEntity::Controller
-                    | NotFoundEntity::Client => None,
-                }),
-                Rejection::RateLimited { .. } | Rejection::ConcurrencyLimited | Rejection::Cancelled => {
-                    GapReason::Unreachable
-                }
-                // The query server cannot serve this form or size of request.
-                Rejection::InvalidArguments { .. }
-                | Rejection::ChangePlanningDisabled
-                | Rejection::OutputTooLarge { .. }
-                | Rejection::CursorExpired
-                | Rejection::CursorInvalid
-                | Rejection::ResultTooLarge
-                | Rejection::AliasInputBoundExceeded => GapReason::NotSupported,
-            },
-        };
-        EvidenceGap { source, reason }
-    })
+    match error {
+        ToolFailure::Operational(_) => GapReason::Unreachable,
+        ToolFailure::Rejected(rejection) => match rejection {
+            Rejection::TimedOut { .. } => GapReason::Timeout,
+            Rejection::PermissionDenied
+            | Rejection::UnauthorizedScope
+            | Rejection::TenantMismatch
+            | Rejection::ClusterNotAllowed => GapReason::PermissionDenied,
+            Rejection::NotFound { entity } => GapReason::ObjectMissing(match entity {
+                NotFoundEntity::Topic => Some(MissingTarget::Topic),
+                NotFoundEntity::ConsumerGroup => Some(MissingTarget::ConsumerGroup),
+                NotFoundEntity::Cluster
+                | NotFoundEntity::Broker
+                | NotFoundEntity::Message
+                | NotFoundEntity::Proxy
+                | NotFoundEntity::Controller
+                | NotFoundEntity::Client => None,
+            }),
+            Rejection::RateLimited { .. } | Rejection::ConcurrencyLimited | Rejection::Cancelled => {
+                GapReason::Unreachable
+            }
+            // The query server cannot serve this form or size of request.
+            Rejection::InvalidArguments { .. }
+            | Rejection::ChangePlanningDisabled
+            | Rejection::OutputTooLarge { .. }
+            | Rejection::CursorExpired
+            | Rejection::CursorInvalid
+            | Rejection::ResultTooLarge
+            | Rejection::AliasInputBoundExceeded => GapReason::NotSupported,
+        },
+    }
 }
 
 impl LagSources {

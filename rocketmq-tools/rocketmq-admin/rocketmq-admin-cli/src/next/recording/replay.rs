@@ -36,7 +36,7 @@ use super::file::{Header, Sample};
 use super::methods::read_methods;
 use super::session::{Inventory, Verb, arguments, lag_arguments, method_name};
 use crate::next::columns::Kind;
-use crate::next::reads::{Error, Scope, Source};
+use crate::next::reads::{Error, HealthInventory, Scope, Source};
 
 type Masters = BTreeMap<String, String>;
 
@@ -193,6 +193,11 @@ impl RecordedReads {
                 .selected_at
                 .or(self.observed)
                 .ok_or(Error::Unavailable("not recorded: no sample at the requested time"))?,
+            health: if self.header.environment.is_some() {
+                HealthInventory::Registered
+            } else {
+                HealthInventory::Observed(None)
+            },
             source: Source::Recording,
             remaining: max_calls,
             truncated: false,
