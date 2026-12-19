@@ -29,12 +29,11 @@ pub(super) fn decode_with_numeric_keys<T: DeserializeOwned>(bytes: &[u8]) -> roc
 /// Quotes signed decimal object keys emitted by Java FastJSON, leaving string literals intact.
 pub(super) fn quote_unquoted_numeric_object_keys(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
-    let mut output = String::with_capacity(input.len() + 8);
+    let mut output = None;
     let mut last_copied = 0;
     let mut index = 0;
     let mut in_string = false;
     let mut escaped = false;
-    let mut changed = false;
 
     while index < bytes.len() {
         let byte = bytes[index];
@@ -79,12 +78,12 @@ pub(super) fn quote_unquoted_numeric_object_keys(input: &str) -> Option<String> 
                 }
 
                 if colon_index < bytes.len() && bytes[colon_index] == b':' {
+                    let output = output.get_or_insert_with(|| String::with_capacity(input.len() + 8));
                     output.push_str(&input[last_copied..key_start]);
                     output.push('"');
                     output.push_str(&input[key_start..digit_end]);
                     output.push('"');
                     last_copied = digit_end;
-                    changed = true;
                     index = digit_end;
                     continue;
                 }
@@ -94,10 +93,7 @@ pub(super) fn quote_unquoted_numeric_object_keys(input: &str) -> Option<String> 
         index += 1;
     }
 
-    if changed {
-        output.push_str(&input[last_copied..]);
-        Some(output)
-    } else {
-        None
-    }
+    let mut output = output?;
+    output.push_str(&input[last_copied..]);
+    Some(output)
 }
