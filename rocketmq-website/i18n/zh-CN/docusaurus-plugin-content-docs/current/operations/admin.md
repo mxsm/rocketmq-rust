@@ -326,6 +326,32 @@ rocketmq-rs record broker/broker-a -n 127.0.0.1:9876 --once -o broker.rmqrec
 rocketmq-rs why broker/broker-a --at broker.rmqrec --all
 ```
 
+### 诊断集群健康状况
+
+```bash
+rocketmq-rs why cluster/prod-a -n 127.0.0.1:9876 --all
+rocketmq-rs why east-test:cluster/prod-a --fail-on cause --output json
+```
+
+填写 NameServer 登记的完整集群名。若同时指定 `--cluster` 或已登记的上下文，
+集群名必须一致。即使同一 NameServer 登记了多个集群，也只需一次发现请求。
+随后，CLI 对每个允许访问的实例读取一次运行状态，对每个主节点读取一次 HA 状态。
+例如，两个主节点各有一个副本时，使用 `-n` 共需 7 次调用。若预算不足，
+CLI 会在发现拓扑后停止，不向 Broker 发送请求。
+
+报告会列出缺少主节点、实例不活跃、没有副本或存在复制问题的 Broker，
+还会检查集群是否为空以及 Broker 版本是否一致。例如，开发环境中的单机 Broker
+即使响应正常，也可能命中 `master_without_replica`。可以按报告建议继续检查
+指定的 Broker。已登记的上下文仅允许直接查询固定的主节点，依赖副本响应的
+判断可能显示为未知。
+
+```bash
+rocketmq-rs record cluster/prod-a -n 127.0.0.1:9876 --once -o cluster.rmqrec
+rocketmq-rs why cluster/prod-a --at cluster.rmqrec --all
+```
+
+录制需要主节点清单。回放时使用录制中的集群名，缺少的读取会明确列出，全程不联网。
+
 ### 等待恢复或持续观察对象
 
 用 `wait` 确认积压持续低于阈值。用 `watch` 查看该组每轮的积压量。

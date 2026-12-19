@@ -16,6 +16,7 @@
 //! snapshots, transport failures and the presentation of the recommended actions.
 
 pub mod broker;
+pub mod cluster;
 pub mod health;
 mod lag;
 mod observations;

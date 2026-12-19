@@ -238,7 +238,22 @@ class PreviewSchemaTests(unittest.TestCase):
             }],
         }
         VALIDATOR.validate(complete | {"data": broker, "exitCode": 0})
-        for invalid in (broker | {"broker": ""}, broker | {"group": "a"}, broker | group):
+        cluster = {
+            "cluster": "prod-a", "causes": [cause | {
+                "topic": None, "rule": "master_missing", "evidence": ["broker_inventory"], "explains": [],
+            }], "ruledOut": [], "ruledOutTotal": 0,
+        }
+        follow = {
+            "argv": ["rocketmq-rs", "why", "broker/broker-a", "--cluster", "prod-a"],
+            "effect": "read", "why": "Inspect the Broker.",
+        }
+        VALIDATOR.validate(complete | {"data": cluster, "exitCode": 1, "next": [follow]})
+        VALIDATOR.validate(complete | {
+            "data": broker, "exitCode": 0,
+            "next": [follow | {"argv": ["rocketmq-rs", "why", "broker/broker-a", "--all"]}],
+        })
+        for invalid in (broker | {"broker": ""}, broker | {"group": "a"}, broker | group,
+                        cluster | {"cluster": ""}, cluster | broker, cluster | group):
             self.assertFalse(VALIDATOR.is_valid(complete | {"data": invalid, "exitCode": 0}))
         flag = comparison | {
             "rule": "pop_inflight_high", "metric": "uses_pop", "unit": "flag", "actual": False, "threshold": True,

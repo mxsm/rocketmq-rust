@@ -31,7 +31,7 @@ use rocketmq_protocol::protocol::body::kv_table::KVTable;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 
 use super::source_failure_from_error;
-use crate::core::broker::{validate_pinned_masters, BrokerRuntimeRow, StoreUsageRatio};
+use crate::core::broker::{valid_broker_version, validate_pinned_masters, BrokerRuntimeRow, StoreUsageRatio};
 use crate::core::infrastructure_observation::MAX_HA_CONNECTIONS_PER_BROKER;
 use crate::core::query::{AdminQueryFailureCode, AdminQueryResult, AdminQuerySource, AdminSourceFailure};
 use crate::core::topic_observation::{
@@ -142,6 +142,10 @@ pub(super) async fn runtime(
     Ok(results.map(|rows| rows.into_values().collect()))
 }
 
+pub(super) fn project_version(value: &CheetahString) -> Option<String> {
+    valid_broker_version(value).then(|| value.to_string())
+}
+
 fn project_runtime(broker_name: String, stats: &KVTable) -> BrokerRuntimeRow {
     let disk = stats
         .table
@@ -152,12 +156,7 @@ fn project_runtime(broker_name: String, stats: &KVTable) -> BrokerRuntimeRow {
         .table
         .get("brokerVersionDesc")
         .or_else(|| stats.table.get("brokerVersion"))
-        .filter(|value| {
-            !value.is_empty()
-                && value.len() <= 128
-                && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
-        .map(ToString::to_string);
+        .and_then(project_version);
     let role = stats
         .table
         .get("brokerRole")
@@ -336,6 +335,8 @@ mod tests {
         assert_eq!(empty.disk, None);
         assert_eq!(empty.version, None);
         assert_eq!(empty.role, None);
+        stats.table.insert("brokerVersion".into(), "512".into());
+        assert_eq!(project_runtime("alpha".into(), &stats).version.as_deref(), Some("512"));
         stats.table.insert("commitLogDiskRatio".into(), "NaN".into());
         stats
             .table

@@ -17,11 +17,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rocketmq_admin_core::core::broker::{HealthBroker, canonical_remoting_endpoint};
+use rocketmq_admin_core::core::broker::{
+    HealthBroker, HealthInstance, HealthRuntime, MAX_EXACT_BROKER_INSTANCES, canonical_remoting_endpoint,
+    is_logical_broker_name,
+};
+use rocketmq_admin_core::core::diagnosis::broker::Config;
+use rocketmq_admin_core::core::diagnosis::cluster::evidence_id::{BROKER_ACTIVITY, BROKER_VERSION};
 use rocketmq_admin_core::core::diagnosis::health::{Assessment, Gap, Outcome, Rows};
 use rocketmq_admin_core::core::diagnosis::{BrokerCoverage, GapReason, Severity};
+use rocketmq_admin_core::core::infrastructure_observation::BrokerHaObservation;
 
 use super::{Cause, Conclusion, Exclusion, Next, Report, Request, Subject, explain, gaps};
+use crate::next::diagnosis::gap_reason;
 use crate::next::reads::{Error, HealthInventory, Reads, Scope};
 
 pub(in crate::next) fn masters(inventory: &[HealthBroker]) -> BTreeMap<String, String> {
@@ -36,7 +43,31 @@ pub(in crate::next) fn masters(inventory: &[HealthBroker]) -> BTreeMap<String, S
         .collect()
 }
 
+// A recording supplies rows directly, without the live topology parser.
+// Reject duplicate logical names before reducing the rows to master pins
+// so that counts and read budgets refer to the same set of instances.
+fn validate_membership(inventory: &[HealthBroker]) -> Result<(), Error> {
+    let mut names = BTreeSet::new();
+    let mut endpoints = BTreeSet::new();
+    for broker in inventory {
+        if !is_logical_broker_name(&broker.broker_name)
+            || !names.insert(&broker.broker_name)
+            || !(1..=MAX_EXACT_BROKER_INSTANCES).contains(&broker.broker_addrs.len())
+        {
+            return Err(Error::InventoryChanged);
+        }
+        for (&id, address) in &broker.broker_addrs {
+            let endpoint = canonical_remoting_endpoint(address).ok_or(Error::InventoryChanged)?;
+            if id > i64::MAX as u64 || !endpoints.insert(endpoint) {
+                return Err(Error::InventoryChanged);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify(scope: &Scope, inventory: &[HealthBroker]) -> Result<(), Error> {
+    validate_membership(inventory)?;
     let current = masters(inventory);
     if current.len() != scope.masters.len()
         || scope.masters.iter().any(|(name, original)| {
@@ -80,6 +111,86 @@ pub(super) async fn inventory(reads: &mut dyn Reads, scope: &mut Scope) -> Resul
     Ok(rows)
 }
 
+/// A named context authorizes its pinned masters only. Keep the same
+/// restriction for budgeting, runtime observations and configuration.
+pub(super) fn runtime_calls(scope: &Scope, broker: &HealthBroker) -> usize {
+    if matches!(scope.health, HealthInventory::Registered) {
+        usize::from(broker.broker_addrs.contains_key(&0))
+    } else {
+        broker.broker_addrs.len()
+    }
+}
+
+pub(super) struct Probe {
+    instance: HealthInstance,
+    permitted: bool,
+}
+
+pub(super) fn probes<'a>(scope: &Scope, broker: &'a HealthBroker) -> impl Iterator<Item = Probe> + 'a {
+    let registered = matches!(scope.health, HealthInventory::Registered);
+    broker.broker_addrs.iter().map(move |(&broker_id, endpoint)| Probe {
+        instance: HealthInstance {
+            broker_name: broker.broker_name.clone(),
+            broker_id,
+            broker_addr: endpoint.clone(),
+        },
+        permitted: !registered || broker_id == 0,
+    })
+}
+
+impl Probe {
+    pub(super) fn broker_id(&self) -> u64 {
+        self.instance.broker_id
+    }
+
+    pub(super) fn label(&self) -> String {
+        format!("{}.{}", self.instance.broker_name, self.broker_id())
+    }
+
+    pub(super) async fn runtime(&self, reads: &mut dyn Reads) -> Result<HealthRuntime, GapReason> {
+        if !self.permitted {
+            return Err(GapReason::PermissionDenied);
+        }
+        let row = reads
+            .query_health_runtime(&self.instance)
+            .await
+            .map_err(|e| gap_reason(&e))?;
+        if row.diagnostics.broker_id != self.broker_id() {
+            return Err(GapReason::Unreachable);
+        }
+        Ok(row)
+    }
+
+    pub(super) async fn config(&self, reads: &mut dyn Reads) -> Result<Config, GapReason> {
+        if !self.permitted {
+            return Err(GapReason::PermissionDenied);
+        }
+        let row = reads
+            .query_health_config(&self.instance)
+            .await
+            .map_err(|e| gap_reason(&e))?;
+        if row.broker_id != self.broker_id() {
+            return Err(GapReason::Unreachable);
+        }
+        Ok(row)
+    }
+}
+
+pub(super) async fn master_ha(
+    reads: &mut dyn Reads,
+    scope: &Scope,
+    broker: &HealthBroker,
+) -> Result<BrokerHaObservation, GapReason> {
+    let row = reads
+        .query_health_ha(&scope.cluster, broker)
+        .await
+        .map_err(|e| gap_reason(&e))?;
+    if row.broker_id != 0 || row.broker_name != broker.broker_name {
+        return Err(GapReason::Unreachable);
+    }
+    Ok(row)
+}
+
 /// Missing replies retain their logical instance ids, even when the same
 /// rule already holds on a different instance.
 pub(super) fn observed<T>(rows: Vec<T>, missing: &[(String, GapReason)]) -> Rows<T> {
@@ -106,7 +217,10 @@ fn rank(severity: Severity) -> u8 {
 
 fn detail(gap: &Gap) -> String {
     let reason = if gap.coverage.expected.is_some() && !gap.coverage.is_complete() {
-        gaps::coverage(&gap.coverage)
+        match gap.source {
+            BROKER_ACTIVITY | BROKER_VERSION => gaps::coverage_text(&gap.coverage, "instances measured"),
+            _ => gaps::coverage(&gap.coverage),
+        }
     } else if gap.reason == GapReason::NotSupported {
         "measurement unavailable".into()
     } else {
@@ -172,4 +286,28 @@ pub(super) fn report<A>(
         request.all,
         request.fail_on_cause,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_ambiguous_or_empty_registration_sets_on_replay() {
+        let master = HealthBroker {
+            broker_name: "a".into(),
+            broker_addrs: BTreeMap::from([(0, "127.0.0.1:10911".into())]),
+        };
+        let mut other = HealthBroker {
+            broker_name: "b".into(),
+            broker_addrs: BTreeMap::new(),
+        };
+        assert!(validate_membership(&[master.clone(), other.clone()]).is_err());
+        other.broker_addrs.insert(1, "127.0.0.1:10911".into());
+        assert!(validate_membership(&[master.clone(), other.clone()]).is_err());
+        other.broker_addrs.insert(1, "127.0.0.1:10912".into());
+        assert!(validate_membership(&[master.clone(), other.clone()]).is_ok());
+        other.broker_name = master.broker_name.clone();
+        assert!(validate_membership(&[master, other]).is_err());
+    }
 }

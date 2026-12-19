@@ -47,11 +47,15 @@ impl Next {
         }
     }
 
-    pub(super) fn broker(name: &str) -> Option<Self> {
+    pub(super) fn broker_address(name: &str) -> Option<String> {
         let address = format!("broker/{name}");
         let parsed = address.parse::<Address>().ok()?;
         (!parsed.has_facet() && matches!(parsed.object(), Object::Broker { name: id, id: None } if id == name))
-            .then(|| Self::get(address, "Check the Broker and retry the missing read."))
+            .then_some(address)
+    }
+
+    pub(super) fn broker(name: &str) -> Option<Self> {
+        Self::broker_address(name).map(|address| Self::get(address, "Check the Broker and retry the missing read."))
     }
 
     fn system_topic(group: &str, prefix: &str, reason: &'static str) -> Self {

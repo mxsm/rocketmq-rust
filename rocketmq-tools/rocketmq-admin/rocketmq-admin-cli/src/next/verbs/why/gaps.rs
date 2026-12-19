@@ -37,8 +37,12 @@ pub(super) fn reason(gap: GapReason) -> &'static str {
 }
 
 pub(super) fn coverage(observed: &BrokerCoverage) -> String {
+    coverage_text(observed, "Brokers answered")
+}
+
+pub(super) fn coverage_text(observed: &BrokerCoverage, label: &str) -> String {
     let expected = observed.expected.map_or_else(|| "?".into(), |n| n.to_string());
-    let mut text = format!("{}/{expected} Brokers answered", observed.answered);
+    let mut text = format!("{}/{expected} {label}", observed.answered);
     for (name, gap) in observed.unanswered() {
         let _ = write!(text, ", {name} ({})", reason(*gap));
     }

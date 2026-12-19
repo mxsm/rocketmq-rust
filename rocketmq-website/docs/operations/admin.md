@@ -367,6 +367,37 @@ rocketmq-rs record broker/broker-a -n 127.0.0.1:9876 --once -o broker.rmqrec
 rocketmq-rs why broker/broker-a --at broker.rmqrec --all
 ```
 
+### Diagnose cluster health
+
+```bash
+rocketmq-rs why cluster/prod-a -n 127.0.0.1:9876 --all
+rocketmq-rs why east-test:cluster/prod-a --fail-on cause --output json
+```
+
+Use the exact cluster name advertised by the NameServer. If you also
+supply `--cluster` or a registered context, the names must agree.
+A single discovery selects the cluster, even when the NameServer lists
+several. The CLI then reads runtime data once per permitted instance and
+HA status once per master. For two masters with one replica each, an ad
+hoc check needs seven calls. If the budget is too small, the CLI stops
+after discovery, before it sends any Broker requests.
+
+The report names Brokers with a missing master, an inactive instance,
+no replica or a replication problem. It also checks for an empty
+cluster and mixed Broker versions. For example, a single development
+Broker can report `master_without_replica` even when it answers normally.
+Use the suggested read to investigate a named Broker. A registered
+context only permits direct reads from pinned masters, so observations
+that require a replica can remain unknown.
+
+```bash
+rocketmq-rs record cluster/prod-a -n 127.0.0.1:9876 --once -o cluster.rmqrec
+rocketmq-rs why cluster/prod-a --at cluster.rmqrec --all
+```
+
+Recording requires a master inventory. Offline diagnosis uses the
+recorded name and reports any missing reads without connecting.
+
 ### Wait for recovery or watch a live object
 
 Use `wait` to check that lag stays below a threshold. Use `watch` to see

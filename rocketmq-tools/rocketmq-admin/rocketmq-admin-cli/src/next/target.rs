@@ -30,6 +30,7 @@ use rocketmq_runtime::RuntimeConfig;
 use serde::Serialize;
 
 use super::Address;
+use super::address::Object;
 use super::render::{self, Format};
 use crate::commands::load_named_context;
 use crate::rocketmq_cli::{with_preview_client, write_local_output};
@@ -210,6 +211,20 @@ impl TargetOptions {
             Source::Context(name) => self.registered(&name).map(Target::Registered),
             Source::NameServers(endpoints) => Ok(Target::AdHoc(endpoints)),
         }
+    }
+
+    /// An explicit cluster address is a selector, including when one
+    /// NameServer knows several clusters. It cannot override a prior choice.
+    pub(super) fn bind_cluster(&mut self, address: &Address) -> Result<(), Failure> {
+        if let Object::Cluster(name) = address.object() {
+            if self.cluster.as_ref().is_some_and(|choice| choice != name) {
+                return Err(Failure::Invalid(
+                    "The cluster address conflicts with another cluster selection.",
+                ));
+            }
+            self.cluster = Some(name.clone());
+        }
+        Ok(())
     }
 
     pub(super) fn choose(&self, names: Vec<String>) -> Result<String, Failure> {

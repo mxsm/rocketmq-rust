@@ -36,6 +36,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs refs <ADDRESS> [--output json]
        rocketmq-rs why group/NAME [--topic TOPIC] [--all] [--fail-on cause] [--output json]
        rocketmq-rs why broker/NAME [--all] [--fail-on cause] [--at RECORDING[@TIME]] [--output json]
+       rocketmq-rs why cluster/NAME [--all] [--fail-on cause] [--at RECORDING[@TIME]] [--output json]
        rocketmq-rs diff <ADDRESS> --from SOURCE [--to SOURCE | --at RECORDING[@TIME]] [--output json]
        rocketmq-rs wait <ADDRESS> --until SQL92 [--hold DURATION] --timeout DURATION
                         [--interval DURATION] [--output json]
@@ -52,7 +53,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   refs                    Show the clients and topics of a group or the groups using a topic
-  why                     Explain consumer lag or broker health and suggest one next step
+  why                     Explain consumer lag, broker health or cluster health
   diff                    Compare object values across observations or environments
   wait                    Wait for a condition to stay true
   watch                   Refresh an object in a terminal or stream NDJSON to a pipe
@@ -69,6 +70,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
 
 Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
 For why broker/NAME, use a logical name without an ID or facet to check all broker IDs.
+For why cluster/NAME, use the exact cluster name without a facet. If supplied,
+--cluster must match that name. Capture a sample with 'rocketmq-rs record cluster/prod-a -o flight.rmqrec --once'.
 The --topic filter applies only to why group/NAME.
 For diff, SOURCE can be live, context:NAME, NAME: or RECORDING[@TIME]. The right side
 defaults to live. Use --at to select a recording for the right side.
@@ -95,6 +98,7 @@ const ADDRESS_EXAMPLES: &str = "
   msg/OrderCreated@broker-b:4#3201  Message at queue offset 3201
   msg/7F00ABCD/trace                Trace by message ID
   prod:broker/broker-a              Logical broker in prod
+  prod:cluster/prod-a               Cluster prod-a in the prod context
   broker/broker-b:1                 Broker replica 1
   lite/Orders/eu                    Lite topic under Orders
 
