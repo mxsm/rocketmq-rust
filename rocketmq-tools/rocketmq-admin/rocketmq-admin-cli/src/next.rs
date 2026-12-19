@@ -19,12 +19,7 @@ mod completion;
 mod diagnosis;
 mod filter;
 mod list_plan;
-// The private preview engine lands before its consumers (operation log and
-// set). Keep the compilation boundary intact without exposing a write verb.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read-only plan engine precedes the operation log and set")
-)]
+mod ops;
 mod plan;
 mod query;
 mod reads;

@@ -190,7 +190,7 @@
         "topic": { "$ref": "#/$defs/name" }
       }
     },
-    "previewOperation": { "enum": ["ls", "get", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
+    "previewOperation": { "enum": ["ls", "get", "run", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
     "previewText": { "type": "string", "minLength": 1 },
     "previewTimestamp": {
       "type": "string", "format": "date-time",
@@ -614,6 +614,48 @@
             "properties": {
               "operation": { "const": "catalog" }, "status": { "const": "local" },
               "scope": { "const": {} }, "data": { "$ref": "#/$defs/previewCatalog" }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "run" }, "status": { "const": "local" },
+              "scope": { "const": {} }, "next": { "maxItems": 0 },
+              "data": {
+                "type": "object", "additionalProperties": false, "required": ["removed", "keepDays"],
+                "properties": {
+                  "removed": { "type": "integer", "minimum": 0 },
+                  "keepDays": { "type": "integer", "minimum": 1 }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "ls" }, "status": { "const": "local" },
+              "scope": { "const": {} }, "next": { "maxItems": 0 },
+              "data": {
+                "$ref": "#/$defs/previewRows",
+                "properties": {
+                  "rows": { "items": {
+                    "properties": {
+                      "address": { "pattern": "^op/[0-9a-f]{1,8}$" },
+                      "fields": {
+                        "required": ["context", "cluster", "object", "started", "brokers", "change", "result", "note"],
+                        "properties": {
+                          "context": { "$ref": "#/$defs/previewText" },
+                          "cluster": { "$ref": "#/$defs/previewText" },
+                          "object": { "$ref": "#/$defs/previewText" },
+                          "started": { "$ref": "#/$defs/previewTimestamp" },
+                          "brokers": { "type": "integer", "minimum": 1, "maximum": 64 },
+                          "change": { "$ref": "#/$defs/previewText" },
+                          "result": { "enum": ["result unknown", "verified", "unchanged", "failed", "not attempted", "unknown", "partial"] },
+                          "note": { "type": "string" }
+                        }
+                      }
+                    }
+                  } }
+                }
+              }
             }
           },
           {

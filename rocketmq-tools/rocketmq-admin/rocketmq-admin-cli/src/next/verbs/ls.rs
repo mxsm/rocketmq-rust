@@ -29,6 +29,7 @@ pub(in crate::next) async fn run(
 ) -> Result<Report, Error> {
     let scoped = || group.ok_or(Error::Usage("Select a group with --on group/<name>."));
     let mut report = match kind {
+        Kind::Ops => return Err(Error::Usage("The operation log is local.")),
         Kind::Groups => groups::list(reads, scope, plan).await?,
         Kind::Topics => topics::list(reads, scope, plan).await?,
         Kind::Brokers => brokers::list(reads, scope, plan).await?,

@@ -95,7 +95,7 @@ fn verbs(command: &Command, inherited: Option<&'static str>) -> Vec<Verb> {
             // checks. Never advertise a forwarded command as a safe read.
             let effect = match (inherited, child.get_name()) {
                 (None, "ls" | "get" | "refs" | "why" | "diff" | "wait" | "watch" | "record" | "tail") => "read",
-                (None, "catalog" | "completion") => "local",
+                (None, "catalog" | "completion" | "run") => "local",
                 (Some(_), "pack") if command.get_name() == "record" => "local",
                 (Some(effect), name) if !forwarded_task(command.get_name(), Some(name)) => effect,
                 _ => "compatibility",

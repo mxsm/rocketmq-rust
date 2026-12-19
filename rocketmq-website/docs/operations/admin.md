@@ -678,6 +678,43 @@ look up the relevant legacy command, for example
 separately. There is no automatic fallback. Missing configuration, denied
 access and incomplete reads also prevent execution.
 
+### Inspect the local operation log
+
+Use `ls ops` to find changes recorded on this machine. Add `--on` to narrow
+the list to one object. Replace `7e91` with the prefix shown in your list.
+Each operation has a random eight-digit hexadecimal ID. The CLI displays
+the shortest unique prefix and rejects ambiguous input.
+
+```bash
+rocketmq-rs ls ops
+rocketmq-rs ls ops --on prod:group/order-service
+rocketmq-rs get op/7e91
+```
+
+The log lives in `ops/` beside `contexts.toml`, by default in
+`~/.config/rocketmq/ops/`. Use `--context-file PATH` to select the log beside
+another private file. On Unix, the directory uses mode `0700` and files use
+`0600`. Windows uses restricted access control lists.
+
+An operation must save its intent in `<id>.plan.json` before changing the
+cluster. It saves the outcome in `<id>.result.json` afterwards. This preview
+can inspect records but cannot apply a plan. The log stores only permitted
+configuration fields and consumer group attribute names. Use `--note` only
+on commands that record changes. Keep credentials and message bodies out of notes.
+
+`ls ops` stays offline, even when it shows **result unknown**. Only a missing
+result file makes `get op/…` check live values. It uses the recorded context,
+cluster and pinned Brokers, ignoring shell defaults. If the identity check
+fails, the values remain unknown. A match with the target shows the current
+state but cannot establish who changed it. The result stays `partial` and
+exits 70, or 0 with `--allow-unknown`.
+
+The CLI keeps entries until you run `rocketmq-rs run clean-ops`. This removes
+entries older than 90 days, measured from the intent. Set `--keep-days N`
+to keep a different positive number of days. `ROCKETMQ_ADMIN_CEILING=read`
+blocks cleanup. Changes made elsewhere are absent from this log, so it
+cannot serve as a cluster audit log. Use `diff` to compare observations.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its

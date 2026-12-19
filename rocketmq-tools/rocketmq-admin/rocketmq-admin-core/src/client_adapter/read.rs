@@ -80,7 +80,7 @@ use crate::core::config_state::ConsumerGroupConfigStateRequest;
 use crate::core::config_state::ConsumerGroupConfigStateResult;
 use crate::core::config_state::TopicConfigStateRequest;
 use crate::core::config_state::TopicConfigStateResult;
-use crate::core::config_state::{ConditionalObject, ConditionalState};
+use crate::core::config_state::{ConditionalObject, ConditionalReview, ConditionalState};
 use crate::core::consumer;
 use crate::core::consumer::ConsumerQueryAdmin;
 use crate::core::consumer_observation::ConsumerObservationQueryAdmin;
@@ -1662,6 +1662,14 @@ impl ConfigStateQueryAdmin for ReadAdminSession {
         endpoint: &'a str,
         object: &'a ConditionalObject,
     ) -> AdminFuture<'a, ConditionalState> {
+        Box::pin(async move { Ok(self.query_conditional_review_at(endpoint, object).await?.state) })
+    }
+
+    fn query_conditional_review_at<'a>(
+        &'a mut self,
+        endpoint: &'a str,
+        object: &'a ConditionalObject,
+    ) -> AdminFuture<'a, ConditionalReview> {
         Box::pin(async move {
             self.ensure_open()?;
             conditional::read(&self.inner, endpoint, object).await

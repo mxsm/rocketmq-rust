@@ -169,7 +169,7 @@ mod platform {
         }
 
         pub(super) fn private_child(self, name: &OsStr, mode: OpenMode) -> io::Result<Self> {
-            if matches!(mode, OpenMode::Create) {
+            if matches!(mode, OpenMode::Create | OpenMode::CreateDurable) {
                 match mkdirat(&self.0, name, Mode::RWXU) {
                     Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                     Err(e) => return Err(e.into()),
@@ -178,6 +178,10 @@ mod platform {
             let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let directory = File::from(openat(&self.0, name, flags, Mode::empty())?);
             check_owner(&directory.metadata()?)?;
+            if matches!(mode, OpenMode::CreateDurable) {
+                // A concurrent writer may have created it but not yet synced the parent.
+                self.0.sync_all()?;
+            }
             Ok(Self(directory))
         }
 
@@ -237,6 +241,33 @@ mod platform {
 
         pub(super) fn publish(&self, stage: &OsStr, name: &OsStr) -> io::Result<()> {
             Ok(linkat(&self.0, stage, &self.0, name, AtFlags::empty())?)
+        }
+
+        pub(super) fn publish_durable(&self, stage: &OsStr, name: &OsStr) -> io::Result<()> {
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "android",
+                target_vendor = "apple",
+                target_os = "redox"
+            ))]
+            rustix::fs::renameat_with(&self.0, stage, &self.0, name, rustix::fs::RenameFlags::NOREPLACE)?;
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "android",
+                target_vendor = "apple",
+                target_os = "redox"
+            )))]
+            {
+                // Use an exclusive link on platforms without rename-no-replace.
+                // Fail closed if the temporary name cannot be removed.
+                self.publish(stage, name)?;
+                self.remove(stage)?;
+            }
+            self.sync()
+        }
+
+        pub(super) fn sync(&self) -> io::Result<()> {
+            self.0.sync_all()
         }
 
         pub(super) fn cleanup(&self, name: &OsStr) {
@@ -349,7 +380,7 @@ mod platform {
 
         pub(super) fn private_child(mut self, name: &OsStr, mode: OpenMode) -> io::Result<Self> {
             self.path.push(name);
-            if matches!(mode, OpenMode::Create) {
+            if matches!(mode, OpenMode::Create | OpenMode::CreateDurable) {
                 match create_private_directory(&self.path) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -408,6 +439,27 @@ mod platform {
         pub(super) fn publish(&self, stage: &OsStr, name: &OsStr) -> io::Result<()> {
             std::fs::hard_link(self.path.join(stage), self.path.join(name))
         }
+        pub(super) fn publish_durable(&self, stage: &OsStr, name: &OsStr) -> io::Result<()> {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+            let wide = |child: &OsStr| {
+                self.path
+                    .join(child)
+                    .as_os_str()
+                    .encode_wide()
+                    .chain([0])
+                    .collect::<Vec<u16>>()
+            };
+            let source = wide(stage);
+            let target = wide(name);
+            // SAFETY: Both validated, NUL-terminated paths are live throughout
+            // the same-directory move. No replace or copy flag is supplied.
+            if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
         pub(super) fn cleanup(&self, name: &OsStr) {
             let _ = self.remove(name);
         }
@@ -448,6 +500,9 @@ mod platform {
         }
         pub(super) fn publish(&self, _: &OsStr, _: &OsStr) -> io::Result<()> {
             Err(invalid())
+        }
+        pub(super) fn publish_durable(&self, _: &OsStr, _: &OsStr) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
         }
         pub(super) fn cleanup(&self, _: &OsStr) {}
     }

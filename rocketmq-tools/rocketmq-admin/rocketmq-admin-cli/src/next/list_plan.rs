@@ -39,7 +39,7 @@ pub(super) struct ListPlan {
     /// Show the execution order and call budget without sending requests.
     #[arg(long, conflicts_with = "at")]
     explain: bool,
-    /// Scope clients and queues to group/orders or prod:group/orders.
+    /// Scope clients and queues to a group, or local operations to an object.
     #[arg(long, value_name = "ADDRESS")]
     pub(super) on: Option<Address>,
     /// SQL92 condition over the names from --columns.
@@ -66,6 +66,16 @@ impl ListPlan {
     pub(super) fn offline(&self, plan: &Plan) -> Result<Option<String>, Error> {
         if !self.columns && !self.explain {
             return Ok(None);
+        }
+        if self.kind == Kind::Ops {
+            if self.broker_count.is_some() || self.object_count.is_some() || self.client_count.is_some() {
+                return Err(Error::Usage("Local operations do not use cluster size estimates."));
+            }
+            return Ok(Some(if self.columns {
+                self.kind.table()
+            } else {
+                "Read the private operation log, then filter locally. 0 RPCs.\n".to_owned()
+            }));
         }
         let pinned = self
             .options

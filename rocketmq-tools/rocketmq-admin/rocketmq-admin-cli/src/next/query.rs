@@ -35,7 +35,7 @@ use super::reads::{Error, HealthInventory, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
 use super::verbs::{diff, get, ls, record, refs, tail, wait, why};
-use super::{Address, catalog, completion};
+use super::{Address, catalog, completion, ops};
 use crate::entry::forwarded_task;
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
 
@@ -52,12 +52,19 @@ pub(super) struct Options {
     pub(super) allow_unknown: bool,
     /// Render the result as a table or JSON.
     #[arg(long, value_enum, default_value = "table")]
-    output: Format,
+    pub(super) output: Format,
     #[command(flatten)]
     pub(super) target: TargetOptions,
 }
 
 impl Options {
+    pub(super) fn log_file(&self) -> Result<Option<&std::path::Path>, Error> {
+        if self.at.is_some() {
+            return Err(Error::Usage("A recording cannot supply the local operation log."));
+        }
+        self.target.log_file().map_err(Error::Target)
+    }
+
     pub(super) fn for_completion(target: TargetOptions) -> Self {
         Self {
             target,
@@ -90,7 +97,10 @@ enum Action {
     },
     /// List objects or inspect the plan offline.
     Ls(ListPlan),
-    /// Read a topic, group, queue, broker, client or message by address.
+    /// Manage local operation records.
+    #[command(subcommand)]
+    Run(ops::Run),
+    /// Read a topic, group, queue, broker, client, message or local op/ID.
     Get {
         address: Address,
         /// Limit client lookup to one consumer group.
@@ -249,7 +259,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         .filter(|verb| {
             matches!(
                 *verb,
-                "ls" | "get" | "refs" | "why" | "wait" | "watch" | "diff" | "tail" | "catalog"
+                "ls" | "get" | "refs" | "why" | "wait" | "watch" | "diff" | "tail" | "catalog" | "run"
             )
         })
         .unwrap_or("preview");
@@ -276,6 +286,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         Action::Wait(wait) => wait.polling.output,
         Action::Watch(polling) => polling.output,
         Action::Ls(list) => list.options.output,
+        Action::Run(command) => command.output(),
         Action::Get { options, .. } | Action::Refs { options, .. } | Action::Why { options, .. } => options.output,
         Action::Catalog { output } => *output,
         Action::Completion { .. } => Format::Table,
@@ -305,7 +316,11 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
         Action::Record(options) => return options.run(runtime),
         Action::Wait(wait) => return wait.polling.run(Some(wait), runtime),
         Action::Watch(polling) => return polling.run(None, runtime),
+        Action::Run(command) => return command.run(runtime),
         Action::Ls(list) => {
+            if list.kind == Kind::Ops {
+                list.options.log_file()?;
+            }
             let plan = list.compile()?;
             if let Some(text) = list.offline(&plan)? {
                 return Ok(match list.options.output {
@@ -313,6 +328,9 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
                     Format::Json if list.columns => render::local("ls", json!({"columns":catalog::columns(list.kind)})),
                     Format::Json => render::local("ls", json!({"plan":text})),
                 });
+            }
+            if list.kind == Kind::Ops {
+                return ops::list(runtime, &list.options, list.on.as_ref(), &plan);
             }
             (
                 Verb::Ls {
@@ -325,6 +343,12 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
             )
         }
         Action::Get { address, on, options } => {
+            if let Object::Operation(id) = address.object() {
+                if address.environment().is_some() || on.is_some() {
+                    return Err(Error::Usage("Use get op/ID without a context prefix or --on."));
+                }
+                return ops::get(runtime, options, id);
+            }
             get::validate(address, on.as_ref())?;
             let bound = on.as_ref().and_then(Address::environment);
             if let (Some(a), Some(b)) = (address.environment(), bound)

@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 from jsonschema import Draft202012Validator
@@ -54,6 +55,10 @@ class PreviewSchemaTests(unittest.TestCase):
         env["ROCKETMQ_ADMIN_CEILING"] = "read"
         for args, operation, code in (
             (["catalog"], "catalog", 0),
+            (["ls", "ops", "--columns"], "ls", 0),
+            (["ls", "ops", "--explain"], "ls", 0),
+            (["get", "op/abc", "-n", "127.0.0.1:1"], "get", 64),
+            (["run", "clean-ops"], "preview", 77),
             (["ls", "groups", "--columns"], "ls", 0),
             (["ls", "groups", "--explain", "--where", "lag > 10000"], "ls", 0),
             (["get", "--allow-unknown"], "get", 64),
@@ -80,6 +85,29 @@ class PreviewSchemaTests(unittest.TestCase):
                 VALIDATOR.validate(output)
                 self.assertEqual(output["operation"], operation)
                 self.assertEqual(output["exitCode"], process.returncode)
+
+    @unittest.skipUnless(os.environ.get("ROCKETMQ_RS_BIN"), "set ROCKETMQ_RS_BIN to test a built rocketmq-rs")
+    def test_private_operation_log_is_local(self):
+        env = {k: v for k, v in os.environ.items() if k != "NAMESRV_ADDR" and not k.startswith("ROCKETMQ_")}
+        with tempfile.TemporaryDirectory() as temp:
+            contexts = str(Path(temp).resolve() / "contexts.toml")
+            for args, expected in (
+                (["ls", "ops"], {"rows": [], "matched": 0, "unmatched": 0}),
+                (["run", "clean-ops"], {"removed": 0, "keepDays": 90}),
+            ):
+                with self.subTest(args=args):
+                    process = subprocess.run(
+                        [os.environ["ROCKETMQ_RS_BIN"], *args, "--context-file", contexts, "--output", "json"],
+                        capture_output=True, env=env, timeout=15, check=True,
+                    )
+                    self.assertEqual(process.stderr, b"")
+                    result = json.loads(process.stdout)
+                    VALIDATOR.validate(result)
+                    self.assertEqual(result["operation"], args[0])
+                    self.assertEqual(result["status"], "local")
+                    self.assertEqual(result["data"], expected)
+                    self.assertFalse(VALIDATOR.is_valid(result | {"data": expected | {"extra": "value"}}))
+            self.assertFalse((Path(temp) / "ops").exists())
 
     def test_recorded_queries_keep_one_envelope_and_a_zoned_timestamp(self):
         recorded = self.result["scope"] | {"recordedAt": "2026-12-14T02:42:00.123Z"}
@@ -372,6 +400,21 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(target | {"scope": {}}))
         stamped = target["scope"] | {"recordedAt": "2026-12-14T02:42:00.123Z"}
         self.assertFalse(VALIDATOR.is_valid(target | {"scope": stamped}))
+
+    def test_operation_list_uses_short_addresses_and_closed_results(self):
+        local = self.result | {"status": "local", "exitCode": 0, "scope": {}, "unknown": [], "next": []}
+        fields = {
+            "context": "prod", "cluster": "East", "object": "group/orders", "note": "patch broker-a",
+            "change": "consume-enable=false on broker-a,broker-b",
+            "result": "result unknown", "started": "2026-12-19T12:34:56Z", "brokers": 2,
+        }
+        row = {"address": "op/7e91", "different": False, "fields": fields}
+        for key in ("verified", "partial", "result unknown"):
+            data = {"rows": [row | {"fields": fields | {"result": key}}], "matched": 1, "unmatched": 0}
+            VALIDATOR.validate(local | {"data": data})
+        for changed in (row | {"address": "op/x"}, row | {"fields": fields | {"result": "assumed"}}):
+            data = {"rows": [changed], "matched": 1, "unmatched": 0}
+            self.assertFalse(VALIDATOR.is_valid(local | {"data": data}))
 
     def test_errors_need_consistent_status_code_and_failure(self):
         failure = {"target": "rocketmq-rs", "stage": "options", "retryable": False}

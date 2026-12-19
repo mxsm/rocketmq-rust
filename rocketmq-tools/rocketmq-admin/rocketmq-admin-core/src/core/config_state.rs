@@ -108,6 +108,64 @@ pub enum ConditionalState {
     RequestMode(Option<RequestModeValue>),
 }
 
+/// Conditional state and optional consumer-group key names from the same
+/// observation. Attribute values and raw configuration never enter this type.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConditionalReview {
+    pub state: ConditionalState,
+    /// Sorted, unique, bounded identifiers. Empty for other objects, adapters
+    /// without this metadata and groups without eligible keys.
+    pub group_attribute_keys: Vec<String>,
+}
+
+impl ConditionalReview {
+    /// Maximum number of eligible names retained per Broker.
+    pub const MAX_GROUP_ATTRIBUTE_KEYS: usize = 128;
+
+    pub(crate) fn state_only(state: ConditionalState) -> Self {
+        Self {
+            state,
+            group_attribute_keys: Vec::new(),
+        }
+    }
+
+    /// Use the same narrow name policy for observation and local readback.
+    /// Never call this with an attribute value.
+    pub fn accepts_group_attribute_key(key: &str) -> bool {
+        if !(1..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+            return false;
+        }
+        let normalized = key
+            .bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|b| char::from(b.to_ascii_lowercase()))
+            .collect::<String>();
+        !normalized.is_empty()
+            && ![
+                "secret",
+                "password",
+                "passwd",
+                "pwd",
+                "credential",
+                "token",
+                "accesskey",
+                "privatekey",
+                "apikey",
+                "certificate",
+                "keystore",
+                "truststore",
+                "tls",
+                "ssl",
+                "authorization",
+                "bearer",
+                "aclkey",
+                "messagebody",
+            ]
+            .iter()
+            .any(|part| normalized.contains(part))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicConfigStateRequest {
     pub cluster: String,
@@ -216,6 +274,23 @@ pub trait ConfigStateQueryAdmin: Send {
                 "query_conditional_state_at",
                 "conditional state is unavailable on this adapter",
             ))
+        })
+    }
+
+    /// Read state with optional group attribute names, without a second
+    /// observation. Existing adapters return only the state by default.
+    ///
+    /// # Errors
+    /// Propagates errors from [Self::query_conditional_state_at].
+    fn query_conditional_review_at<'a>(
+        &'a mut self,
+        endpoint: &'a str,
+        object: &'a ConditionalObject,
+    ) -> AdminFuture<'a, ConditionalReview> {
+        Box::pin(async move {
+            self.query_conditional_state_at(endpoint, object)
+                .await
+                .map(ConditionalReview::state_only)
         })
     }
 
