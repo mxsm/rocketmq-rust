@@ -97,7 +97,7 @@ enum Action {
     },
     /// List objects or inspect the plan offline.
     Ls(ListPlan),
-    /// Preview field changes. Use --apply to confirm and verify conditional writes.
+    /// Preview field changes. Use --apply to confirm and verify writes.
     Set(set::Set),
     /// Compare recorded fields and restore verified changes on their original Brokers.
     Undo(undo::Undo),

@@ -16,6 +16,7 @@
 //! the runtime, before opening any mutation capability or recording intent.
 
 pub(super) mod apply;
+mod log_level;
 pub(super) mod output;
 
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -42,6 +43,7 @@ Fields
                 consume-message-orderly, retry-queues, retry-max-times, broker-id,
                 which-broker-when-consume-slowly, notify-consumer-ids-changed-enable,
                 group-sys-flag, consume-timeout-minutes
+  broker/NAME   log-level (info or debug) with --logger MODULE --for 60s..15m
   broker/NAME/config
                 auto-create-topic-enable, auto-create-subscription-group, broker-permission,
                 default-topic-queues, message-index-enable, trace-topic-enable
@@ -51,6 +53,7 @@ Fields
 Examples
   rocketmq-rs set prod:topic/Orders perm=4
   rocketmq-rs set prod:group/orders retry-max-times=8 --broker broker-a
+  rocketmq-rs set prod:broker/broker-b log-level=debug --logger rocketmq_broker::processor --for 15m
   rocketmq-rs set prod:group/orders mode=pop --topic Orders
   rocketmq-rs set prod:group/orders offset=2026-12-12T10:00:00Z --topic Orders
 
@@ -59,9 +62,13 @@ Examples
 Without --apply, only preview. BLOCKED means the plan cannot be executed.
 For offsets, stop consumers and confirm GROUP DIGEST in a terminal. No --expect.
 For other fields, confirm the exact name in a terminal. Scripts require --apply --expect.
+Log levels require authentication, authorization, a signed context and Broker log reload.
+The filter applies to a target prefix including child modules. Other targets use info until expiry.
+Coordinate writers. The final check for an active override and the write are separate requests.
 Broker settings apply only to the running process. Restart reloads the startup configuration.
 Stops at the first failure. No automatic rollback.
-A failed read leaves the other Brokers visible and exits 70.";
+A denied temporary log-level request exits 77.
+For configuration fields a failed read leaves the other Brokers visible and exits 70.";
 
 #[derive(Args)]
 #[command(after_help = FIELDS)]
@@ -71,6 +78,12 @@ pub(in crate::next) struct Set {
     /// One or more field assignments.
     #[arg(required = true, value_name = "FIELD=VALUE")]
     fields: Vec<String>,
+    /// Allowed rocketmq_broker:: module for a temporary log level.
+    #[arg(long, value_name = "MODULE")]
+    logger: Option<String>,
+    /// Temporary log level duration in whole seconds or minutes (60s to 15m).
+    #[arg(long = "for", value_name = "DURATION")]
+    duration: Option<String>,
     /// Topic for a consumer group's request mode or offset.
     #[arg(long, value_name = "NAME")]
     topic: Option<String>,
@@ -89,7 +102,7 @@ pub(in crate::next) struct Set {
     /// Require the registered context to name this cluster.
     #[arg(long, value_name = "NAME")]
     cluster: Option<String>,
-    /// Confirm a freshly reviewed plan and verify each conditional write.
+    /// Confirm a freshly reviewed plan and verify each write.
     #[arg(long)]
     apply: bool,
     /// Require a matching preview digest (6 to 64 hexadecimal digits).
@@ -131,7 +144,33 @@ impl Set {
         }
     }
 
+    fn validate_confirmation(&self) -> Result<bool, Error> {
+        let interactive = io::stdin().is_terminal();
+        if self.apply {
+            if interactive && !io::stderr().is_terminal() {
+                return Err(Error::Usage(
+                    "An interactive confirmation requires a terminal on stderr.",
+                ));
+            }
+            match self.expect.as_deref() {
+                Some(prefix) => Digest::validate_prefix(prefix)?,
+                None if !interactive => {
+                    return Err(Error::Usage(
+                        "Scripts must supply --apply --expect DIGEST from a preview.",
+                    ));
+                }
+                None => {}
+            }
+        } else if self.annotation.has_note() {
+            return Err(Error::Usage("Use --note only with --apply."));
+        }
+        Ok(interactive)
+    }
+
     pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
+        if self.logger.is_some() || self.duration.is_some() || self.fields.iter().any(|s| s.starts_with("log-level=")) {
+            return log_level::run(self, runtime);
+        }
         if self.fields.iter().any(|s| s.starts_with("offset=")) {
             let [field] = self.fields.as_slice() else {
                 return Err(Error::Usage("Set offset separately from other fields."));
@@ -189,25 +228,7 @@ impl Set {
             return super::change::guide("set", &context, &self.address, legacy, self.apply, self.output);
         }
         let request = self.request()?;
-        let interactive = io::stdin().is_terminal();
-        if self.apply {
-            if interactive && !io::stderr().is_terminal() {
-                return Err(Error::Usage(
-                    "An interactive confirmation requires a terminal on stderr.",
-                ));
-            }
-            match self.expect.as_deref() {
-                Some(prefix) => Digest::validate_prefix(prefix)?,
-                None if !interactive => {
-                    return Err(Error::Usage(
-                        "Scripts must supply --apply --expect DIGEST from a preview.",
-                    ));
-                }
-                None => {}
-            }
-        } else if self.annotation.has_note() {
-            return Err(Error::Usage("Use --note only with --apply."));
-        }
+        let interactive = self.validate_confirmation()?;
         let target = TargetOptions::for_plan(
             &self.address,
             self.context.clone(),

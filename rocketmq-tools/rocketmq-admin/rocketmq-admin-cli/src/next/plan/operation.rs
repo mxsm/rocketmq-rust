@@ -28,11 +28,22 @@ use rocketmq_admin_core::core::config_state::ConditionalReview;
     deny_unknown_fields
 )]
 pub(in crate::next) enum Action {
+    #[serde(rename = "log-level")]
+    LogLevel(Box<LogLevelAction>),
     Offset(Box<OffsetAction>),
-    Undo { source: String, step: Option<u8> },
-    New { like: Option<String> },
-    Rm { even_if_in_use: bool },
-    Run { operation: OneOff },
+    Undo {
+        source: String,
+        step: Option<u8>,
+    },
+    New {
+        like: Option<String>,
+    },
+    Rm {
+        even_if_in_use: bool,
+    },
+    Run {
+        operation: OneOff,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +86,7 @@ pub(in crate::next) enum OneOff {
 impl Action {
     pub(in crate::next) fn label(&self) -> &'static str {
         match self {
+            Self::LogLevel(_) => "set",
             Self::Offset(offset) if offset.source.is_none() => "set",
             Self::Offset(_) | Self::Undo { .. } => "undo",
             Self::New { .. } => "new",

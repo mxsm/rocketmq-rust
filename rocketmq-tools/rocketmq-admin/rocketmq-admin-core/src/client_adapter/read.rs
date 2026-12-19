@@ -152,6 +152,10 @@ pub(crate) mod pinned;
 #[path = "read/bulk.rs"]
 mod bulk;
 
+#[cfg(feature = "client-adapter")]
+#[path = "read/log_level.rs"]
+pub(crate) mod log_level;
+
 #[path = "read/conditional.rs"]
 mod conditional;
 

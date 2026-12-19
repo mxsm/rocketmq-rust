@@ -15,24 +15,12 @@
 //! An interrupted rewind, an unknown reply and an acknowledged write
 //! have different recovery rules even when the current offsets coincide.
 
-use std::net::TcpListener;
-
 use rocketmq_admin_core::core::supervised_mutation::{MutationFailureCode, OffsetResetPreviewRow};
-use rocketmq_admin_core::named_context::NamedContext;
 use rocketmq_admin_core::read_client_adapter::offset_plan::QueuePreview;
 
 use super::*;
 use crate::next::ops::offsets::{State, state, summarize};
-use crate::next::plan::{OffsetAction, offset_identity, wire};
-
-fn context() -> NamedContext {
-    let [ns, a, b] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
-    wire::registered(
-        &ns,
-        &a.local_addr().unwrap().to_string(),
-        &b.local_addr().unwrap().to_string(),
-    )
-}
+use crate::next::plan::{OffsetAction, offset_identity};
 
 fn action(queues: i32) -> OffsetAction {
     let rows = ["broker-a", "broker-b"]

@@ -117,6 +117,7 @@ pub(in crate::next) struct Recorded<T> {
 enum Evidence {
     Brokers(Results),
     Queues(Vec<OffsetResetTargetReport>),
+    LogLevel(Outcome, Option<u64>),
 }
 
 impl Annotation {
@@ -167,6 +168,28 @@ impl Annotation {
         .await
     }
 
+    /// Preserve only the outcome and the exact expiry read back from the
+    /// Broker. The caller's operation holder and response stay in memory.
+    pub(in crate::next) async fn record_log_level<F, T>(
+        &self,
+        lane: &BlockingExecutor,
+        contexts_file: &Path,
+        plan: RecordedPlan,
+        effect: impl FnOnce(String) -> F,
+    ) -> Result<Recorded<T>, Error>
+    where
+        F: Future<Output = (Outcome, Option<u64>, T)>,
+    {
+        if plan.log_level_action().is_none() || !plan.valid() {
+            return Err(Error::Corrupt);
+        }
+        self.publish(lane, contexts_file, plan, |id| async move {
+            let (outcome, expiry, output) = effect(id).await;
+            (Evidence::LogLevel(outcome, expiry), output)
+        })
+        .await
+    }
+
     async fn publish<F, T>(
         &self,
         lane: &BlockingExecutor,
@@ -195,11 +218,22 @@ impl Annotation {
             .map_err(|_| Error::Storage)??;
         let id = intent.id;
         let (evidence, output) = effect(id.clone()).await;
-        let (brokers, queues) = match evidence {
-            Evidence::Brokers(brokers) => (brokers, Vec::new()),
+        let finished = Utc::now();
+        let (brokers, queues, log_level) = match evidence {
+            Evidence::Brokers(brokers) => (brokers, Vec::new(), None),
             Evidence::Queues(queues) => {
                 let brokers = offsets::summarize(&intent.plan, &queues).ok_or(Error::Incomplete)?;
-                (brokers, queues)
+                (brokers, queues, None)
+            }
+            Evidence::LogLevel(outcome, expiry) => {
+                let action = intent.plan.log_level_action().ok_or(Error::Incomplete)?;
+                let proof = LogLevelReceipt::new(&intent_sha256, finished, outcome, expiry).ok_or(Error::Incomplete)?;
+                let result = BrokerResult { outcome, version: None };
+                (
+                    Results::from([(action.broker.clone(), result)]),
+                    Vec::new(),
+                    Some(proof),
+                )
             }
         };
         if !brokers.keys().eq(intent.plan.review.brokers.keys()) {
@@ -209,9 +243,10 @@ impl Annotation {
             version: 1,
             id: id.clone(),
             intent_sha256,
-            finished: Utc::now(),
+            finished,
             brokers,
             queues,
+            log_level,
         };
         let publication = lane
             .spawn_io("admin-op-result", move || {
