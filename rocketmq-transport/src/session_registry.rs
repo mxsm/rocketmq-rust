@@ -285,11 +285,7 @@ impl ServerPushSender {
         let mut connection = self.session.connection();
         match server_command_disposition(
             connection
-                .send_command_outcome_with_deadline(
-                    command.into_command(),
-                    RequestDeadline::after(timeout),
-                    "server-push",
-                )
+                .write_command_with_deadline(command.into_command(), RequestDeadline::after(timeout), "server-push")
                 .await,
         ) {
             ServerCommandDisposition::Written => Ok(ServerPushResult::Sent(ServerPushReceipt { session_id, kind })),
@@ -572,7 +568,7 @@ impl ServerRequestSender {
         let mut fail_closed = ServerRequestFailClosedGuard::new(self);
         fail_closed.arm();
         let write_outcome = connection
-            .send_command_outcome_with_deadline(command, deadline, "server-request")
+            .write_command_with_deadline(command, deadline, "server-request")
             .await;
         drop(outbound_lease);
         match server_command_disposition(write_outcome) {
