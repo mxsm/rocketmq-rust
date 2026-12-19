@@ -156,10 +156,10 @@ pub enum TelemetryDropReason {
     ByteLimit,
     /// The individual record exceeded its byte limit.
     RecordTooLarge,
-    /// A legacy exporter adapter could not acquire its internal lock.
+    /// The exporter could not acquire its lock.
     ///
-    /// The resource-budget-backed queue does not emit this reason; the variant remains part of the
-    /// public reporting contract for older adapters.
+    /// `TelemetryOutageQueue::try_enqueue` drops the record without waiting if its admission lock
+    /// is busy or poisoned. The queue counts the dropped record and its estimated bytes.
     LockUnavailable,
 }
 
