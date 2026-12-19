@@ -49,31 +49,31 @@ where
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     match value {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(value)) => Ok(Some(split_actions(&value))),
-        Some(serde_json::Value::Array(values)) => values
-            .into_iter()
-            .map(|value| match value {
-                serde_json::Value::String(action) => Ok(split_actions(&action)),
-                other => Err(D::Error::custom(format!(
-                    "actions entries must be strings, got {other:?}"
-                ))),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(|chunks| chunks.into_iter().flatten().collect::<Vec<_>>())
-            .map(Some),
+        Some(serde_json::Value::String(value)) => Ok(Some(split_actions(&value).collect())),
+        Some(serde_json::Value::Array(values)) => {
+            let mut actions = Vec::with_capacity(values.len());
+            for value in values {
+                let serde_json::Value::String(action) = value else {
+                    return Err(D::Error::custom(format!(
+                        "actions entries must be strings, got {value:?}"
+                    )));
+                };
+                actions.extend(split_actions(&action));
+            }
+            Ok(Some(actions))
+        }
         Some(other) => Err(D::Error::custom(format!(
             "actions must be a string or string array, got {other:?}"
         ))),
     }
 }
 
-fn split_actions(value: &str) -> Vec<CheetahString> {
+fn split_actions(value: &str) -> impl Iterator<Item = CheetahString> + '_ {
     value
         .split(',')
         .map(str::trim)
         .filter(|action| !action.is_empty())
         .map(CheetahString::from)
-        .collect()
 }
 
 #[cfg(test)]
