@@ -197,10 +197,12 @@ expected_masters = {{ lab-broker = "127.0.0.1:{ports.main}" }}
 
 
 class Lab:
-    def __init__(self, binaries, pool, separate=False, signed=False):
+    def __init__(self, binaries, pool, *, layout="builder", signed=False):
+        if layout not in ("builder", "embedded", "separate"):
+            raise ValueError("Unknown lab layout")
         self.binaries = binaries
         self.pool = pool
-        self.separate = separate
+        self.layout = layout
         self.signed = signed
         self.children = []
         self.lease = None
@@ -223,7 +225,10 @@ class Lab:
                 status = (Path("/proc") / str(proc.pid) / "status").read_text()
                 caught = int(re.search(r"^SigCgt:\s+([0-9a-f]+)$", status, re.M).group(1), 16)
                 armed = caught & (1 << (signal.SIGINT - 1))
-                if armed and (self.separate or b"LAB_READY" in (self.root / (name + ".log")).read_bytes()):
+                if armed and (
+                    self.layout == "separate"
+                    or f"LAB_READY {self.layout}".encode() in (self.root / (name + ".log")).read_bytes().splitlines()
+                ):
                     return
             if not seen <= expected or time.monotonic() >= deadline:
                 raise RuntimeError(f"{name} expected ports {sorted(expected)}, got {sorted(seen)}")
@@ -249,11 +254,11 @@ class Lab:
                 self.ports = ports
                 extra = write_config(self.root, ports, self.signed)
                 self.client = Client(self.root, self.binaries, ports, self.env | extra)
-            if self.separate:
+            if self.layout == "separate":
                 self._start("rocketmq-namesrv-rust", ["-c", "namesrv.toml"], {ports.ns})
                 self._start("rocketmq-broker-rust", ["-c", "broker.toml"], ports.broker_ports)
             else:
-                self._start("rocketmq-lab-prototype", [str(ports.ns)], ports.broker_ports | {ports.ns})
+                self._start("rocketmq-lab-prototype", [str(ports.ns), self.layout], ports.broker_ports | {ports.ns})
             self.client.wait_route("TBW102")
             self.check()
             return self

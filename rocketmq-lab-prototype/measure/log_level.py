@@ -82,7 +82,36 @@ def _read(lab, envelope: dict) -> dict:
     return data
 
 
-def measure(lab) -> dict:
+def _active(state):
+    return (
+        state["current"] == "debug"
+        and state["applyAvailable"] is False
+        and state["reason"].startswith("A temporary log filter is active.")
+    )
+
+
+def _after_expiry(lab, args, expires_at_ms):
+    remaining = expires_at_ms / 1000 - time.time()
+    if not 3 < remaining <= _TTL + 1:
+        raise RuntimeError("Unexpected temporary logger expiry")
+    # Sample both sides of the Broker timer without writing a restore request.
+    expiry = time.monotonic() + remaining
+    time.sleep(remaining - 3)
+    if not _active(_read(lab, lab.run(*args))) or time.monotonic() >= expiry:
+        raise RuntimeError("Could not confirm the active filter just before expiry")
+    time.sleep(max(0, expiry - time.monotonic()))
+    while True:
+        state = _read(lab, lab.run(*args))
+        if time.monotonic() > expiry + 5:
+            raise RuntimeError("Temporary logger did not recover within five seconds of expiry")
+        if state["current"] == "info" and state["applyAvailable"] is True:
+            return state["current"]
+        if not _active(state):
+            raise RuntimeError("Unexpected logger state during expiry")
+        time.sleep(0.1)
+
+
+def measure(lab, *, wait_for_expiry=False) -> dict:
     """Compare only verified state. Missing Broker control is a parity gap."""
     if lab.name != "lab" or lab.env.get("NAMESRV_ADDR") != lab.ns:
         raise RuntimeError("Invalid lab context")
@@ -116,19 +145,15 @@ def measure(lab) -> dict:
     ):
         raise RuntimeError("Temporary logger write was not verified")
     after = _read(lab, lab.run(*args))
-    if (
-        after["current"] != "debug"
-        or after["applyAvailable"] is not False
-        or not after["reason"].startswith("A temporary log filter is active.")
-        or int(receipt["expiresAtMillis"]) <= time.time_ns() // 1_000_000
-    ):
+    if not _active(after) or int(receipt["expiresAtMillis"]) <= time.time_ns() // 1_000_000:
         raise RuntimeError("Temporary logger did not read back as active")
-    return {
-        "log-level": {
-            "status": receipt["result"],
-            "logger": after["logger"],
-            "before": before["current"],
-            "current": after["current"],
-            "ttlSeconds": receipt["ttlSeconds"],
-        }
+    result = {
+        "status": receipt["result"],
+        "logger": after["logger"],
+        "before": before["current"],
+        "current": after["current"],
+        "ttlSeconds": receipt["ttlSeconds"],
     }
+    if wait_for_expiry:
+        result["afterExpiry"] = _after_expiry(lab, args, int(receipt["expiresAtMillis"]))
+    return {"log-level": result}

@@ -21,12 +21,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rocketmq_broker::config::raw::RawBrokerConfig;
 use rocketmq_broker::config::validated::ValidatedBrokerConfig;
 use rocketmq_broker::{EmbeddedBroker, build_broker_telemetry_bootstrap_config};
 use rocketmq_model::common::mq_version::CURRENT_VERSION;
-use rocketmq_namesrv::bootstrap::Builder;
+use rocketmq_namesrv::bootstrap::Builder as NameServerBuilder;
 use rocketmq_observability::{LogFilterInputs, LogFilterResolver, TelemetryHandle};
 use rocketmq_protocol::protocol::remoting_command_facade::initialize_remoting_defaults;
 use rocketmq_runtime::{ChildServiceContext, RuntimeConfig, RuntimeOwner};
@@ -35,6 +35,22 @@ use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    Builder,
+    Embedded,
+}
+
+impl Layout {
+    fn parse(name: &str) -> Result<Self> {
+        match name {
+            "builder" => Ok(Self::Builder),
+            "embedded" => Ok(Self::Embedded),
+            _ => bail!("expected builder or embedded"),
+        }
+    }
+}
 
 fn check_ports(ns: u16, main: u32, ha: usize) -> Result<()> {
     let main = u16::try_from(main)?;
@@ -56,11 +72,19 @@ fn main() -> Result<()> {
         "missing lab lease"
     );
     initialize_remoting_defaults(CURRENT_VERSION as i32)?;
-    let port = std::env::args_os()
-        .nth(1)
+    let mut args = std::env::args_os().skip(1);
+    let port = args
+        .next()
         .and_then(|s| s.into_string().ok())
         .context("missing NameServer port")?
         .parse::<u16>()?;
+    let layout = Layout::parse(
+        args.next()
+            .and_then(|s| s.into_string().ok())
+            .context("missing lab layout")?
+            .as_str(),
+    )?;
+    ensure!(args.next().is_none(), "unexpected lab arguments");
     let config = ValidatedBrokerConfig::try_from(RawBrokerConfig::load("broker.toml")?)?;
     let broker = config.broker();
     let store = config.store();
@@ -103,7 +127,7 @@ fn main() -> Result<()> {
         ..ServerConfig::default()
     };
     let owner = RuntimeOwner::plan(RuntimeConfig::broker_default())?.build()?;
-    let ns = Builder::new(owner.root_context().component("namesrv"), TelemetryHandle::noop())
+    let ns = NameServerBuilder::new(owner.root_context().component("namesrv"), TelemetryHandle::noop())
         .set_name_server_config(names)
         .set_server_config(server)
         .build();
@@ -111,7 +135,7 @@ fn main() -> Result<()> {
     let result = owner.block_on(async move {
         tokio::select! {
             result = Box::pin(ns.boot_with_shutdown(pending())) => result.context("NameServer stopped"),
-            result = Box::pin(serve(config, service, port)) => result,
+            result = Box::pin(serve(config, service, port, layout)) => result,
         }
     });
     // Only initialization failures return. The harness will also reap the
@@ -120,7 +144,12 @@ fn main() -> Result<()> {
     result
 }
 
-async fn serve(config: ValidatedBrokerConfig, context: ChildServiceContext, ns_port: u16) -> Result<()> {
+async fn serve(
+    config: ValidatedBrokerConfig,
+    context: ChildServiceContext,
+    ns_port: u16,
+    layout: Layout,
+) -> Result<()> {
     let mut settings = build_broker_telemetry_bootstrap_config(config.broker());
     settings.logging.reload = config.logging().logging.reload;
     let filter = LogFilterResolver::resolve(LogFilterInputs {
@@ -139,13 +168,32 @@ async fn serve(config: ValidatedBrokerConfig, context: ChildServiceContext, ns_p
     })
     .await
     .context("NameServer did not listen")?;
-    let mut broker = EmbeddedBroker::from_validated_config(config, context, guard.handle());
-    Box::pin(broker.initialize()).await?;
-    Box::pin(broker.start()).await?;
-    ensure!(broker.is_ready(), "Broker did not become ready");
+    match layout {
+        Layout::Builder => {
+            // The public bootstrap installs the guard's filter control in the Broker.
+            let broker = rocketmq_broker::Builder::new(context, guard)
+                .with_validated_config(config)
+                .build();
+            let initialized = Box::pin(broker.initialize()).await?;
+            let running = Box::pin(initialized.start()).await?;
+            ensure!(running.readiness().store_writable(), "Broker store is not writable");
+            wait_for_parent("builder").await
+        }
+        Layout::Embedded => {
+            // Keep the original handle-only path as a control in the same binary.
+            let mut broker = EmbeddedBroker::from_validated_config(config, context, guard.handle());
+            Box::pin(broker.initialize()).await?;
+            Box::pin(broker.start()).await?;
+            ensure!(broker.is_ready(), "Broker did not become ready");
+            wait_for_parent("embedded").await
+        }
+    }
+}
+
+async fn wait_for_parent(layout: &str) -> Result<()> {
     // The parent uses real admin RPCs for readiness and prints its measurements
     // before sending this signal. This tests process exit, not orderly shutdown.
-    println!("LAB_READY");
+    println!("LAB_READY {layout}");
     tokio::signal::ctrl_c().await?;
     std::process::exit(0)
 }
@@ -153,6 +201,14 @@ async fn serve(config: ValidatedBrokerConfig, context: ChildServiceContext, ns_p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_the_two_in_process_paths() {
+        assert_eq!(Layout::parse("builder").unwrap(), Layout::Builder);
+        assert_eq!(Layout::parse("embedded").unwrap(), Layout::Embedded);
+        assert!(Layout::parse("separate").is_err());
+        assert!(Layout::parse("").is_err());
+    }
 
     #[test]
     fn reject_collisions_including_the_implicit_fast_listener() {

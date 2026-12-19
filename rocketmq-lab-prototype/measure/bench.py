@@ -93,25 +93,25 @@ def isolation(start):
     return True
 
 
-def parity(start, selected):
-    def collect(separate):
+def parity(start, selected, candidate_layout):
+    def collect(layout):
         values = {}
         if selected in ("all", "fields", "offset"):
-            with start(separate=separate) as instance:
+            with start(layout=layout) as instance:
                 if selected in ("all", "offset"):
                     values.update(offset.measure(instance.client))
                 if selected in ("all", "fields"):
                     values.update(fields.measure(instance.client))
                 instance.check()
-        if selected in ("all", "logger"):
-            with start(separate=separate, signed=True) as instance:
-                values.update(log_level.measure(instance.client))
+        if selected in ("all", "logger", "expiry"):
+            with start(layout=layout, signed=True) as instance:
+                values.update(log_level.measure(instance.client, wait_for_expiry=selected == "expiry"))
                 instance.check()
-        emit(layout="separate" if separate else "embedded", readbacks=values)
+        emit(layout=layout, readbacks=values)
         return values
 
-    candidate, control = collect(False), collect(True)
-    expected = {"fields": 24, "logger": 1, "offset": 1, "all": 26}[selected]
+    candidate, control = collect(candidate_layout), collect("separate")
+    expected = {"fields": 24, "logger": 1, "expiry": 1, "offset": 1, "all": 26}[selected]
     if len(candidate) != expected or candidate.keys() != control.keys():
         raise RuntimeError("Field coverage mismatch")
     if "log-level" in control and control["log-level"]["status"] != "verified":
@@ -126,17 +126,24 @@ def parity(start, selected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--case", choices=["all", "startup", "isolation", "fields", "logger", "offset"], default="all")
-    parser.add_argument("--separate", action="store_true", help="repeat startup/isolation with separate services")
+    parser.add_argument("--case", default="all",
+                        choices=["all", "startup", "isolation", "fields", "logger", "offset", "expiry"],
+                        help="expiry additionally waits for the real log filter timers on both Brokers")
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--embedded", dest="layout", action="store_const", const="embedded",
+                        help="use the original EmbeddedBroker control instead of the default Broker builder")
+    layout.add_argument("--separate", dest="layout", action="store_const", const="separate",
+                        help="repeat startup/isolation with separate services")
+    parser.set_defaults(layout="builder")
     args = parser.parse_args()
-    if args.runs < 1 or args.separate and args.case not in ("startup", "isolation"):
+    if args.runs < 1 or args.layout == "separate" and args.case not in ("startup", "isolation"):
         parser.error("Use a positive run count. Use --separate only for startup or isolation.")
     os.umask(0o077)
     binaries = Path(os.environ["CARGO_TARGET_DIR"]).resolve(strict=True) / "debug"
     pool = Path(os.environ["XDG_STATE_HOME"]).resolve() / "rocketmq-lab-prototype"
 
-    def start(separate=args.separate, signed=False):
-        return Lab(binaries, pool, separate=separate, signed=signed)
+    def start(*, layout=args.layout, signed=False):
+        return Lab(binaries, pool, layout=layout, signed=signed)
 
     passed = True
     try:
@@ -146,13 +153,13 @@ def main():
             passed = fast and clean
         if args.case in ("all", "isolation"):
             passed &= isolation(start)
-        if args.case in ("all", "fields", "logger", "offset"):
-            passed &= parity(start, args.case)
+        if args.case in ("all", "fields", "logger", "offset", "expiry"):
+            passed &= parity(start, args.case, args.layout)
     finally:
         # Reuse next-start collection on final exit, leaving active siblings intact.
         if pool.is_dir():
             collect(pool)
-    emit(verdict="pass" if passed else "fail", case=args.case)
+    emit(verdict="pass" if passed else "fail", case=args.case, layout=args.layout)
     return 0 if passed else 1
 
 

@@ -65,7 +65,10 @@ class LabTests(unittest.TestCase):
                 broker = tomllib.loads((root / "broker.toml").read_text())
                 self.assertEqual(bool(keys), signed)
                 self.assertEqual(broker["broker"].get("authenticationEnabled", False), signed)
+                self.assertEqual(broker["broker"].get("authorizationEnabled", False), signed)
+                self.assertEqual(broker.get("logging", {}).get("reload", {}).get("enabled", False), signed)
                 if signed:
+                    self.assertEqual(broker["logging"]["filter"], "info")
                     self.assertEqual(broker["broker"]["signatureAlgorithm"], "HmacSHA256")
                 self.assertEqual("credentials" in tomllib.loads(text)["contexts"]["lab"], signed)
                 self.assertFalse(any(value in text for value in keys.values()))
