@@ -174,6 +174,8 @@ mod tests {
             "group/orders/config",
             "topic/orders/",
             "broker/a:1",
+            "cluster/",
+            "east:cluster/prod-a",
             "client/a",
             "bad env:group/a",
         ] {

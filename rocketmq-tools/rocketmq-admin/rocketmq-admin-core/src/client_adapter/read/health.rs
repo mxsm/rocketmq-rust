@@ -137,6 +137,12 @@ fn project_runtime(instance: &HealthInstance, table: &KVTable) -> HealthRuntime 
     let row = project_broker_diagnostics(instance.broker_name.clone(), instance.broker_id, table);
     HealthRuntime {
         broker_active: runtime_bool(table, "brokerActive"),
+        // Match MCP's version dimension. Comparing a numeric protocol code
+        // to a version description could falsely report a rolling upgrade.
+        version: table
+            .table
+            .get("brokerVersionDesc")
+            .and_then(super::pinned::project_version),
         diagnostics: Diagnostics {
             broker_id: row.broker_id,
             readiness: row.readiness,
@@ -266,6 +272,23 @@ mod tests {
             .unwrap()
             .insert("a".into());
         assert!(project_inventory(info).is_err());
+    }
+
+    #[test]
+    fn health_compares_only_safe_version_descriptions() {
+        let instance = HealthInstance {
+            broker_name: "a".into(),
+            broker_id: 0,
+            broker_addr: "a:10911".into(),
+        };
+        let mut table = KVTable::default();
+        table.table.insert("brokerVersion".into(), "512".into());
+        assert_eq!(project_runtime(&instance, &table).version, None);
+        table.table.insert("brokerVersionDesc".into(), "v5\nprivate".into());
+        assert_eq!(project_runtime(&instance, &table).version, None);
+        let version = rocketmq_model::version::CURRENT_VERSION.name();
+        table.table.insert("brokerVersionDesc".into(), version.into());
+        assert_eq!(project_runtime(&instance, &table).version.as_deref(), Some(version));
     }
 
     #[test]

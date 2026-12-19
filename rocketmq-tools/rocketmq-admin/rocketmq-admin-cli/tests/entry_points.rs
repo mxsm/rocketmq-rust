@@ -44,6 +44,10 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
         "[env:]kind/name[/facet]",
         "rocketmq-rs why group/NAME",
         "rocketmq-rs why broker/NAME",
+        "rocketmq-rs why cluster/NAME",
+        "prod:cluster/prod-a",
+        "rocketmq-rs record cluster/prod-a",
+        "--cluster must match",
         "prod:broker/broker-a",
         "all broker IDs",
         "--fail-on cause",
@@ -62,8 +66,16 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
     ] {
         assert!(help.contains(example), "missing {example}");
     }
-    let broker_usage = help.lines().find(|line| line.contains("why broker/NAME")).unwrap();
-    assert!(!broker_usage.contains("--topic"));
+    for target in ["broker/NAME", "cluster/NAME"] {
+        let usage = help
+            .lines()
+            .find(|line| line.contains(&format!("why {target}")))
+            .unwrap();
+        assert!(!usage.contains("--topic"));
+        for flag in ["--all", "--fail-on cause", "--at"] {
+            assert!(usage.contains(flag), "{target} missing {flag}");
+        }
+    }
     let admin = invoke(ADMIN, &["--help"]);
     assert!(admin.status.success());
     assert!(!String::from_utf8(admin.stdout).unwrap().contains("[/facet]"));

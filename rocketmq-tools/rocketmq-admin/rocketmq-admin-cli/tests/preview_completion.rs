@@ -91,6 +91,7 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
             "--hold",
             "--rounds",
             "--fail-on",
+            "cluster/",
             "cause",
             "--context-file",
             "rocketmq-rs __complete",
@@ -103,6 +104,9 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
         &["__complete", "group/private/config"],
         &["__complete", "broker/private:0"],
         &["__complete", "prod:broker/private/replicas"],
+        &["__complete", "cluster/prod"],
+        &["__complete", "prod:cluster/prod-a"],
+        &["__complete", "cluster/prod", "--at", "flight.rmqrec"],
         &["__complete", "topic/private\nvalue"],
         &["__complete", "group/ord", "--where", "private"],
         &["__complete", "group/ord", "--at", "flight.rmqrec"],
@@ -268,10 +272,26 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=6
         _rocketmq__rs rocketmq-rs c --fail-on
         [[ ${COMPREPLY[*]} == cause ]] || exit 1
-        COMP_WORDS=(rocketmq-rs why east : broker/broker-a --to)
-        COMP_CWORD=5
-        _rocketmq__rs rocketmq-rs --to broker/broker-a
-        [[ ${#COMPREPLY[@]} -eq 0 ]] || exit 1
+        for address in broker/broker-a cluster/prod-a; do
+            COMP_WORDS=(rocketmq-rs why east : "$address" --to)
+            COMP_CWORD=5
+            _rocketmq__rs rocketmq-rs --to "$address"
+            [[ ${#COMPREPLY[@]} -eq 0 ]] || exit 1
+        done
+        for verb in why record; do
+            COMP_WORDS=(rocketmq-rs "$verb" east : clu)
+            COMP_CWORD=4
+            _rocketmq__rs rocketmq-rs clu :
+            [[ ${COMPREPLY[*]} == cluster/ ]] || exit 1
+        done
+        COMP_WORDS=(rocketmq-rs why cluster/prod-a --at flight.rmqrec --fail-on c)
+        COMP_CWORD=6
+        _rocketmq__rs rocketmq-rs c --fail-on
+        [[ ${COMPREPLY[*]} == cause ]] || exit 1
+        COMP_WORDS=(rocketmq-rs why cluster/prod-a --al)
+        COMP_CWORD=3
+        _rocketmq__rs rocketmq-rs --al cluster/prod-a
+        [[ " ${COMPREPLY[*]} " == *" --all "* ]] || exit 1
         COMP_WORDS=(rocketmq-rs why group/orders --to)
         COMP_CWORD=3
         _rocketmq__rs rocketmq-rs --to group/orders
@@ -333,6 +353,22 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         # Replay never asks a configured live target for completion, even
         # while completing a path or editing an address before the option.
         export NAMESRV_ADDR="$TEST_NS"
+        COMP_WORDS=(rocketmq-rs record cluster/prod-a --cluster Prod-a group/ord)
+        COMP_CWORD=5
+        COMPREPLY=()
+        _rocketmq_rs_online
+        [[ ${#COMPREPLY[@]} -eq 0 ]] || exit 1
+        for verb in why record; do
+            COMP_WORDS=(rocketmq-rs "$verb" cluster/prod)
+            COMP_CWORD=2
+            _rocketmq_rs_online && exit 1
+        done
+        COMP_WORDS=(rocketmq-rs why east : cluster/prod --at=flight.rmqrec)
+        COMP_CWORD=4
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs why cluster/prod-a --at broker/b)
+        COMP_CWORD=4
+        _rocketmq_rs_online && exit 1
         COMP_WORDS=(rocketmq-rs why east : broker/b --at=flight.rmqrec)
         COMP_CWORD=4
         _rocketmq_rs_online && exit 1
@@ -409,9 +445,24 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne 'cause') {
             throw 'Group replay lost the static failure condition'
         }
-        $line = 'rocketmq-rs why east:broker/broker-a --to'
-        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -ccontains '--topic') {
-            throw 'Broker diagnosis advertised a group-only option'
+        foreach ($line in 'rocketmq-rs why east:broker/broker-a --to','rocketmq-rs why east:cluster/prod-a --to') {
+            if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -ccontains '--topic') {
+                throw "A group-only option was advertised for $line"
+            }
+        }
+        foreach ($verb in 'why','record') {
+            $line = "rocketmq-rs $verb east:clu"
+            if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne 'east:cluster/') {
+                throw "Missing static cluster prefix for $verb"
+            }
+        }
+        $line = 'rocketmq-rs why cluster/prod-a --at flight.rmqrec --fail-on c'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne 'cause') {
+            throw 'Cluster replay lost the static failure condition'
+        }
+        $line = 'rocketmq-rs why cluster/prod-a --al'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cnotcontains '--all') {
+            throw 'Cluster diagnosis lost --all'
         }
         $line = 'rocketmq-rs why group/orders --to'
         if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne '--topic') {
@@ -423,11 +474,16 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
             $script:lookups++
             if ($args[1] -cin 'topic/NoMatch','group/') { return }
             if ($args[1] -ceq 'east:group/ord') { return 'east:group/orders' }
+            if ($args[1] -ceq 'east:group/pro' -and $args[2] -ceq '--cluster=prod-a') { return 'east:group/process' }
             'broker/quote' + [char]0x201a + [char]0x201b
         }
         $line = 'rocketmq-rs record east:topic/Orders group/ord'
         if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne 'group/orders') {
             throw 'Recording completion used the wrong context'
+        }
+        $line = 'rocketmq-rs record east:cluster/prod-a group/pro'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne 'group/process') {
+            throw 'Recording completion lost the cluster or context'
         }
         $line = 'rocketmq-rs get broker/quote'
         $text = (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
@@ -446,6 +502,11 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
                 'rocketmq-rs tail topic/Orders --from group/ord',
                 'rocketmq-rs why group/orders --at group/ord',
                 'rocketmq-rs why --at flight.rmqrec broker/b',
+                'rocketmq-rs why cluster/prod',
+                'rocketmq-rs record east:cluster/prod',
+                'rocketmq-rs record cluster/prod-a --cluster=Prod-a group/pro',
+                'rocketmq-rs why cluster/prod-a --at broker/b',
+                'rocketmq-rs why --at flight.rmqrec cluster/prod',
                 'rocketmq-rs why --topic=Orders broker/b',
                 'rocketmq-rs why topic/Ord',
                 'rocketmq-rs ls queues --at flight.rmqrec@10:42 --on group/ord') {
@@ -454,6 +515,8 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         $line = 'rocketmq-rs why group/ord --at flight.rmqrec'
         $null = TabExpansion2 $line $line.IndexOf(' --at')
         $line = 'rocketmq-rs why east:broker/b --at=flight.rmqrec'
+        $null = TabExpansion2 $line $line.IndexOf(' --at')
+        $line = 'rocketmq-rs why east:cluster/prod --at=flight.rmqrec'
         $null = TabExpansion2 $line $line.IndexOf(' --at')
         if ($script:lookups -ne $before) { throw 'Replay completion attempted a live lookup' }
         $emptyCases = @(

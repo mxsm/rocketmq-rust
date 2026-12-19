@@ -230,7 +230,7 @@
       "properties": {
         "argv": {
           "type": "array", "minItems": 3,
-          "prefixItems": [{ "const": "rocketmq-rs" }, { "enum": ["ls", "get", "refs"] }],
+          "prefixItems": [{ "const": "rocketmq-rs" }, { "enum": ["ls", "get", "refs", "why"] }],
           "items": { "$ref": "#/$defs/previewText" }
         },
         "effect": { "const": "read" },
@@ -446,6 +446,10 @@
         {
           "required": ["broker"],
           "properties": { "broker": { "$ref": "#/$defs/previewText" } }
+        },
+        {
+          "required": ["cluster"],
+          "properties": { "cluster": { "$ref": "#/$defs/previewText" } }
         }
       ],
       "properties": {

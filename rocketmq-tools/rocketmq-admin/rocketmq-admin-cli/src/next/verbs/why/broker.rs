@@ -20,15 +20,13 @@ mod tests;
 
 use std::collections::BTreeSet;
 
-use rocketmq_admin_core::core::broker::{HealthBroker, HealthInstance};
+use rocketmq_admin_core::core::broker::HealthBroker;
 use rocketmq_admin_core::core::diagnosis::GapReason;
 use rocketmq_admin_core::core::diagnosis::broker::evidence_id::{BROKER_CONFIG, BROKER_DIAGNOSTICS, HA_STATUS};
 use rocketmq_admin_core::core::diagnosis::broker::{self, Advice, Evidence, Instance};
 use rocketmq_admin_core::core::diagnosis::health::Rows;
 
 use super::{Error, Next, Reads, Report, Request, Scope, Subject, health};
-use crate::next::diagnosis::gap_reason;
-use crate::next::reads::HealthInventory;
 
 pub(super) async fn run(
     reads: &mut dyn Reads,
@@ -119,12 +117,7 @@ fn follow(name: &str, missing: &BTreeSet<&'static str>, advice: Option<&Advice>)
 async fn observe(reads: &mut dyn Reads, scope: &mut Scope, target: &HealthBroker) -> Result<Evidence, Error> {
     let has_master = target.broker_addrs.contains_key(&0);
     let compare = target.broker_addrs.len() > 1;
-    let registered = matches!(scope.health, HealthInventory::Registered);
-    let count = if registered {
-        usize::from(has_master)
-    } else {
-        target.broker_addrs.len()
-    };
+    let count = health::runtime_calls(scope, target);
     scope.charge(count * (1 + usize::from(compare)) + usize::from(has_master))?;
 
     let mut summary = Vec::new();
@@ -132,50 +125,32 @@ async fn observe(reads: &mut dyn Reads, scope: &mut Scope, target: &HealthBroker
     let mut configs = Vec::new();
     let mut runtime_gaps = Vec::new();
     let mut config_gaps = Vec::new();
-    for (&broker_id, endpoint) in &target.broker_addrs {
-        let id = format!("{}.{broker_id}", target.broker_name);
-        let instance = HealthInstance {
-            broker_name: target.broker_name.clone(),
-            broker_id,
-            broker_addr: endpoint.clone(),
-        };
-        let permitted = !registered || broker_id == 0;
-        let runtime = if permitted {
-            reads.query_health_runtime(&instance).await.map_err(|e| gap_reason(&e))
-        } else {
-            Err(GapReason::PermissionDenied)
-        };
-        let active = match runtime {
-            Ok(row) if row.diagnostics.broker_id == broker_id => {
+    for probe in health::probes(scope, target) {
+        let active = match probe.runtime(reads).await {
+            Ok(row) => {
                 diagnostics.push(row.diagnostics);
                 row.broker_active
             }
-            other => {
-                runtime_gaps.push((id.clone(), other.err().unwrap_or(GapReason::Unreachable)));
+            Err(reason) => {
+                runtime_gaps.push((probe.label(), reason));
                 None
             }
         };
         summary.push(Instance {
-            broker_id,
+            broker_id: probe.broker_id(),
             broker_active: active,
         });
         if compare {
-            let config = if permitted {
-                reads.query_health_config(&instance).await.map_err(|e| gap_reason(&e))
-            } else {
-                Err(GapReason::PermissionDenied)
-            };
-            match config {
-                Ok(row) if row.broker_id == broker_id => configs.push(row),
-                other => config_gaps.push((id, other.err().unwrap_or(GapReason::Unreachable))),
+            match probe.config(reads).await {
+                Ok(row) => configs.push(row),
+                Err(reason) => config_gaps.push((probe.label(), reason)),
             }
         }
     }
     let ha = if has_master {
-        match reads.query_health_ha(&scope.cluster, target).await {
-            Ok(row) if row.broker_id == 0 && row.broker_name == target.broker_name => Rows::complete(vec![row]),
-            Ok(_) => Rows::missing(GapReason::Unreachable),
-            Err(error) => Rows::missing(gap_reason(&error)),
+        match health::master_ha(reads, scope, target).await {
+            Ok(row) => Rows::complete(vec![row]),
+            Err(reason) => Rows::missing(reason),
         }
     } else {
         Rows::complete(Vec::new())

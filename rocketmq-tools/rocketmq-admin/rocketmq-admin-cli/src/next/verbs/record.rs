@@ -43,7 +43,7 @@ pub(in crate::next) mod round;
 pub(in crate::next) struct Record {
     #[command(subcommand)]
     command: Option<Command>,
-    /// One or more objects sharing a single target context.
+    /// One or more objects sharing a single context, including cluster/NAME for health checks.
     #[arg(value_name = "ADDRESS", required = true, num_args = 1..)]
     targets: Vec<Address>,
     /// Private directory for UTC-named recording segments.
@@ -138,11 +138,14 @@ fn size(input: &str) -> Result<u64, &'static str> {
 }
 
 impl Record {
-    pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
+    pub(in crate::next) fn run(&mut self, runtime: RuntimeConfig) -> Result<i32, Error> {
         if let Some(Command::Pack(pack)) = &self.command {
             return pack.run(runtime);
         }
         let selector = validate(&self.targets)?;
+        for address in &self.targets {
+            self.target.bind_cluster(address).map_err(Error::Target)?;
+        }
         if self.max_calls == 0 {
             return Err(Error::Budget);
         }

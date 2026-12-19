@@ -32,8 +32,12 @@ use crate::next::verbs::{get, ls, refs, why};
 pub(in crate::next) fn validate(targets: &[Address]) -> Result<&Address, Error> {
     let mut selector = targets.first().ok_or(Error::Usage("Specify a recording target."))?;
     for address in targets {
-        get::validate(address, None)?;
-        if !address.has_facet() && matches!(address.object(), Object::Broker { id: None, .. }) {
+        if !matches!(address.object(), Object::Cluster(_)) {
+            get::validate(address, None)?;
+        }
+        if matches!(address.object(), Object::Cluster(_))
+            || (!address.has_facet() && matches!(address.object(), Object::Broker { id: None, .. }))
+        {
             why::Request::new(address, None, false, false)?;
         }
         if let Some(name) = address.environment() {
@@ -54,8 +58,11 @@ pub(in crate::next) async fn capture(
     validate(targets)?;
     let mut reads = Recording::new(session);
     for (index, address) in targets.iter().enumerate() {
-        reads.select(index, Verb::Get);
-        discard(get::run(&mut reads, scope, address, None).await)?;
+        // A cluster is a health target with no object-level get.
+        if !matches!(address.object(), Object::Cluster(_)) {
+            reads.select(index, Verb::Get);
+            discard(get::run(&mut reads, scope, address, None).await)?;
+        }
         match address.object() {
             Object::Group(group) => {
                 // Exercise the ordinary list planner, including the two
@@ -66,7 +73,7 @@ pub(in crate::next) async fn capture(
                 list(&mut reads, scope, index, Kind::Clients, Some(group), None).await?;
             }
             Object::Topic(_) => list(&mut reads, scope, index, Kind::Topics, None, Some("queues > 0")).await?,
-            Object::Broker { .. } => {
+            Object::Broker { .. } | Object::Cluster(_) => {
                 list(
                     &mut reads,
                     scope,
@@ -88,7 +95,10 @@ pub(in crate::next) async fn capture(
             reads.select(index, Verb::Refs);
             discard(refs::run(&mut reads, scope, address).await)?;
         }
-        if matches!(address.object(), Object::Group(_) | Object::Broker { id: None, .. }) {
+        if matches!(
+            address.object(),
+            Object::Group(_) | Object::Broker { id: None, .. } | Object::Cluster(_)
+        ) {
             reads.select(index, Verb::Why);
             let request = why::Request::new(address, None, false, false)?;
             discard(request.run(&mut reads, scope).await)?;

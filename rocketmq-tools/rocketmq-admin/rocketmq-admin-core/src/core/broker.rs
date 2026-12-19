@@ -108,7 +108,27 @@ pub struct HealthInstance {
 pub struct HealthRuntime {
     /// A legacy reply may omit this field. Only an explicit false proves inactivity.
     pub broker_active: Option<bool>,
+    /// The reported Broker version description, if present and safe to display.
+    /// Earlier v1 recordings contain no version measurement.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_health_version"
+    )]
+    pub version: Option<String>,
     pub diagnostics: super::diagnosis::broker::Diagnostics,
+}
+
+pub(crate) fn valid_broker_version(value: &str) -> bool {
+    (1..=128).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn deserialize_health_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let version = Option::<String>::deserialize(deserializer)?;
+    if version.as_deref().is_some_and(|value| !valid_broker_version(value)) {
+        return Err(serde::de::Error::custom("invalid recorded Broker version"));
+    }
+    Ok(version)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1524,6 +1544,39 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn health_runtime_preserves_v1_shape_and_rejects_unsafe_recorded_versions() {
+        let mut recorded = serde_json::json!({
+            "broker_active": true,
+            "diagnostics": {
+                "broker_id": 0,
+                "readiness": null,
+                "store_health": null,
+                "failed_phase_count": null,
+                "index_rebuild_failed": null
+            }
+        });
+        let legacy = serde_json::from_value::<HealthRuntime>(recorded.clone()).unwrap();
+        assert_eq!(legacy.version, None);
+        assert_eq!(serde_json::to_value(legacy).unwrap(), recorded);
+
+        recorded["version"] = "V5_3_1_SNAPSHOT".into();
+        let current = serde_json::from_value::<HealthRuntime>(recorded.clone()).unwrap();
+        assert_eq!(current.version.as_deref(), Some("V5_3_1_SNAPSHOT"));
+        assert_eq!(serde_json::to_value(current).unwrap(), recorded);
+        for invalid in [
+            "",
+            "v5\nprivate",
+            "host:10911",
+            "https://user:pass@host",
+            &"v".repeat(129),
+        ] {
+            recorded["version"] = invalid.into();
+            let error = serde_json::from_value::<HealthRuntime>(recorded.clone()).unwrap_err();
+            assert_eq!(error.to_string(), "invalid recorded Broker version");
+        }
+    }
 
     #[test]
     fn diagnostics_projection_accepts_the_current_broker_contract_and_uses_safe_fields_only() {

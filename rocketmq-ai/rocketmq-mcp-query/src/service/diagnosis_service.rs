@@ -17,6 +17,7 @@
 //! `finish` completes any report. `build_lag_report` writes the report of a backlog, which the
 //! diagnosis of one Topic and the diagnosis of a whole Consumer Group share.
 
+use rocketmq_admin_core::core::diagnosis::health;
 use serde_json::json;
 use serde_json::Value;
 
@@ -156,6 +157,24 @@ pub(crate) struct HealthFinding {
     /// What the condition affects, as the area of an impact.
     pub area: String,
     pub finding: Finding,
+}
+
+impl HealthFinding {
+    pub(crate) fn from_core<A: Into<Recommendation>>(rule_id: &'static str, result: health::Finding<A>) -> Self {
+        Self {
+            rule_id,
+            severity: result.severity.into(),
+            area: result.area,
+            finding: Finding {
+                cause: result.cause,
+                confidence: result.confidence,
+                reasoning: result.reasoning,
+                evidence_refs: result.evidence_refs,
+                stops_consumption: false,
+                recommendation: result.advice.into(),
+            },
+        }
+    }
 }
 
 /// Everything the report of a health diagnosis is written from.

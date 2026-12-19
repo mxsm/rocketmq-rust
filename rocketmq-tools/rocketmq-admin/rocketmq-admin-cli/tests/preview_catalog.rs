@@ -97,10 +97,10 @@ fn discovery_lists_public_arguments_effects_and_status_codes() {
     let why = named(&data["verbs"], "why");
     assert_eq!(named(&why["arguments"], "address")["required"], true);
     let help = offline(&["why", "--help"]);
-    for target in ["group/", "broker/"] {
+    for target in ["group/", "broker/", "cluster/"] {
         assert!(help.contains(target), "{target}");
     }
-    for flag in ["--topic", "--all", "--fail-on"] {
+    for flag in ["--topic", "--all", "--fail-on", "--cluster", "--at"] {
         assert!(has_flag(why, flag), "{flag}");
         assert!(help.contains(flag), "{flag}");
     }
@@ -167,6 +167,7 @@ fn recording_is_a_read_with_a_required_private_destination() {
         "--keep",
         "--max-size",
         "--once",
+        "--cluster",
         "--max-calls",
         "-n",
         "--context",
@@ -309,6 +310,7 @@ fn table_includes_commands_costs_and_exit_codes() {
         "--allow-unknown",
         "--at",
         "watch lag",
+        "group/NAME|broker/NAME|cluster/NAME",
         "record pack",
         "tail",
         "query_broker_lag (317)",

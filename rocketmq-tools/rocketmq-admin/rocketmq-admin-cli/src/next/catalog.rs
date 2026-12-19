@@ -32,6 +32,10 @@ use crate::entry::forwarded_task;
 #[serde(rename_all = "camelCase")]
 struct Argument {
     name: String,
+    // Positional syntax may contain placeholders. Only literal choices
+    // belong in the machine-readable values list.
+    #[serde(skip)]
+    syntax: Option<String>,
     flags: Vec<String>,
     required: bool,
     takes_value: bool,
@@ -63,6 +67,11 @@ fn arguments(command: &Command) -> Vec<Argument> {
                 .map(|name| format!("--{name}"));
             Argument {
                 name: arg.get_id().to_string(),
+                syntax: arg
+                    .get_value_names()
+                    .and_then(|names| names.first())
+                    .filter(|name| name.contains('/'))
+                    .map(ToString::to_string),
                 flags: short.chain(long).collect(),
                 required: arg.is_required_set(),
                 takes_value: arg.get_action().takes_values(),
@@ -186,7 +195,7 @@ fn synopsis(arguments: &[Argument]) -> String {
         .iter()
         .map(|arg| {
             if arg.flags.is_empty() {
-                format!("<{}>", arg.name)
+                format!("<{}>", arg.syntax.as_deref().unwrap_or(&arg.name))
             } else {
                 arg.flags.join("/")
             }

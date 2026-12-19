@@ -17,6 +17,7 @@
 
 mod advice;
 mod broker;
+mod cluster;
 mod gaps;
 mod health;
 
@@ -43,6 +44,7 @@ use crate::next::render::{Report, printable};
 enum Target<'a> {
     Group { group: &'a str, topic: Option<&'a str> },
     Broker(&'a str),
+    Cluster(&'a str),
 }
 
 pub(in crate::next) struct Request<'a> {
@@ -65,12 +67,18 @@ impl<'a> Request<'a> {
                 }
                 Target::Group { group, topic }
             }
+            (Object::Cluster(name), None)
+                if topic.is_none()
+                    && rocketmq_admin_core::core::consumer_observation::QueueSampleRequest::valid_identifier(name) =>
+            {
+                Target::Cluster(name)
+            }
             (Object::Broker { name, id: None }, None) if topic.is_none() && is_logical_broker_name(name) => {
                 Target::Broker(name)
             }
             _ => {
                 return Err(Error::Usage(
-                    "Use why group/<name> [--topic NAME] or why broker/<name>.",
+                    "Use why group/<name> [--topic NAME], why broker/<name> or why cluster/<name>.",
                 ));
             }
         };
@@ -82,7 +90,7 @@ impl<'a> Request<'a> {
     }
 
     pub(in crate::next) fn health(&self) -> bool {
-        matches!(self.target, Target::Broker(_))
+        matches!(self.target, Target::Broker(_) | Target::Cluster(_))
     }
 
     pub(in crate::next) async fn run(&self, reads: &mut dyn Reads, scope: &mut Scope) -> Result<Report, Error> {
@@ -92,6 +100,12 @@ impl<'a> Request<'a> {
                 Ok(report(group, result, self.all, self.fail_on_cause))
             }
             Target::Broker(name) => broker::run(reads, scope, name, self).await,
+            Target::Cluster(name) => {
+                if name != scope.cluster {
+                    return Err(Error::Usage("The cluster address does not match the selected cluster."));
+                }
+                cluster::run(reads, scope, self).await
+            }
         }
     }
 }
@@ -228,6 +242,9 @@ enum Subject {
     Broker {
         broker: String,
     },
+    Cluster {
+        cluster: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -347,6 +364,10 @@ impl Explanation {
                     let _ = write!(out, "  Skipped {}", skipped.join(", "));
                 }
                 topics.len() > 1
+            }
+            Subject::Cluster { cluster } => {
+                let _ = write!(out, "Cluster {}", printable(cluster));
+                false
             }
             Subject::Broker { broker } => {
                 let _ = write!(out, "Broker {}", printable(broker));

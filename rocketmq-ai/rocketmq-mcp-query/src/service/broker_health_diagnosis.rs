@@ -27,7 +27,6 @@ use crate::model::diagnosis::EvidenceKind;
 use crate::model::diagnosis::EvidenceSnapshot;
 use crate::model::diagnosis::MetricWatchItem;
 use crate::model::diagnosis::Recommendation;
-use crate::service::diagnosis_rules::Finding;
 use crate::service::diagnosis_service;
 use crate::service::diagnosis_service::HealthFinding;
 use crate::service::diagnosis_service::HealthReport;
@@ -141,19 +140,7 @@ pub(crate) fn evaluate(
                 args.broker_name
             );
         }
-        findings.push(HealthFinding {
-            rule_id: assessment.rule_id,
-            severity: result.severity.into(),
-            area: result.area,
-            finding: Finding {
-                cause: result.cause,
-                confidence: result.confidence,
-                reasoning: result.reasoning,
-                evidence_refs: result.evidence_refs,
-                stops_consumption: false,
-                recommendation: result.advice.into(),
-            },
-        });
+        findings.push(HealthFinding::from_core(assessment.rule_id, result));
     }
     let mut report = diagnosis_service::build_health_report(HealthReport {
         report_type: "broker_health",

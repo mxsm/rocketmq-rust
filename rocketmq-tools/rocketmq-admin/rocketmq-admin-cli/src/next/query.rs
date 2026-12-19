@@ -109,9 +109,9 @@ enum Action {
     Wait(wait::Wait),
     /// Refresh an object in the terminal or stream NDJSON in a pipe.
     Watch(wait::Polling),
-    /// Explain consumer lag or Broker health, missing evidence and one next read.
+    /// Explain consumer lag, Broker or cluster health, missing evidence and one next read.
     Why {
-        #[arg(value_name = "group/NAME|broker/NAME")]
+        #[arg(value_name = "group/NAME|broker/NAME|cluster/NAME")]
         address: Address,
         /// For a group, diagnose one topic. By default, check the three with the most lag.
         #[arg(long)]
@@ -250,7 +250,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
             )
         })
         .unwrap_or("preview");
-    let command =
+    let mut command =
         match Command::try_parse_from(std::iter::once(OsString::from("rocketmq-rs")).chain(args.iter().cloned())) {
             Ok(command) => command,
             Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
@@ -277,14 +277,14 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         Action::Catalog { output } => *output,
         Action::Completion { .. } => Format::Table,
     };
-    match dispatch(&command.action, operation, runtime) {
+    match dispatch(&mut command.action, operation, runtime) {
         Ok(code) => code,
         Err(error) => render::failure(operation, format, error.code(), error),
     }
 }
 
-fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<i32, Error> {
-    let (mut verb, selector, options) = match action {
+fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Result<i32, Error> {
+    let (mut verb, selector, options): (Verb<'_>, Option<&Address>, &Options) = match action {
         Action::Catalog { output } => {
             return Ok(match output {
                 Format::Table => write_result(&catalog::table(), 0),
@@ -341,16 +341,19 @@ fn dispatch(action: &Action, operation: &str, runtime: RuntimeConfig) -> Result<
             all,
             fail_on,
             options,
-        } => (
-            Verb::Why(why::Request::new(
-                address,
-                topic.as_deref(),
-                *all,
-                matches!(fail_on, Some(FailOn::Cause)),
-            )?),
-            Some(address),
-            options,
-        ),
+        } => {
+            options.target.bind_cluster(address).map_err(Error::Target)?;
+            (
+                Verb::Why(why::Request::new(
+                    address,
+                    topic.as_deref(),
+                    *all,
+                    matches!(fail_on, Some(FailOn::Cause)),
+                )?),
+                Some(address),
+                options,
+            )
+        }
         Action::Refs { address, options } => {
             if address.has_facet() || !matches!(address.object(), Object::Group(_) | Object::Topic(_)) {
                 return Err(Error::Usage("Use refs topic/<name> or refs group/<name>."));
