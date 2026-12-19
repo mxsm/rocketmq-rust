@@ -13,17 +13,15 @@
 // limitations under the License.
 
 use std::ops::Deref;
-use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::protocol::subscription::customized_retry_policy::CustomizedRetryPolicy;
+use crate::protocol::subscription::customized_retry_policy::DEFAULT_RETRY_POLICY;
 use crate::protocol::subscription::exponential_retry_policy::ExponentialRetryPolicy;
 use crate::protocol::subscription::group_retry_policy_type::GroupRetryPolicyType;
 use crate::protocol::subscription::retry_policy::RetryPolicy;
-
-static DEFAULT_RETRY_POLICY: LazyLock<CustomizedRetryPolicy> = LazyLock::new(CustomizedRetryPolicy::default);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
