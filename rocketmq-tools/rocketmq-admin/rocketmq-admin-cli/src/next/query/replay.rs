@@ -48,7 +48,10 @@ fn select(
         }
         Verb::Get(..) => reads.select(index, RecordedVerb::Get),
         Verb::Refs(_) => reads.select(index, RecordedVerb::Refs),
-        Verb::Why(_) => reads.select(index, RecordedVerb::Why),
+        Verb::Why(request) => match request.message_group() {
+            Some(group) => reads.select_delivery(index, group)?,
+            None => reads.select(index, RecordedVerb::Why),
+        },
     }
     Ok(())
 }

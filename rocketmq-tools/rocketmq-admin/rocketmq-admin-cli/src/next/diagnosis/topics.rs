@@ -36,6 +36,26 @@ pub(super) async fn activity(
     source: EvidenceSource,
     topic: String,
 ) -> Result<Observation<TopicActivity>, Error> {
+    let (activity, coverage) = stats(reads, scope, topic).await?;
+    let result = activity.ok_or_else(|| EvidenceGap {
+        source,
+        reason: coverage
+            .unanswered()
+            .values()
+            .next()
+            .copied()
+            .unwrap_or(GapReason::Unreachable),
+    });
+    Ok(Observation { result, coverage })
+}
+
+/// Counts come from all pinned masters, including successful empty replies
+/// from those that do not host this Topic.
+pub(super) async fn stats(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    topic: String,
+) -> Result<(Option<TopicActivity>, BrokerCoverage), Error> {
     let request = QueryTopicStatsRequest::try_new(&scope.cluster, &topic, MAX_TOPIC_STATS_ROWS)
         .map_err(|_| Error::Usage("Invalid system topic or cluster."))?;
     scope.charge(scope.masters.len())?;
@@ -66,27 +86,17 @@ pub(super) async fn activity(
     }
     scope.truncated |= truncated;
     let coverage = sources.finish(truncated);
-    let result = if coverage.answered == 0 {
-        let reason = coverage
-            .unanswered()
-            .values()
-            .next()
-            .copied()
-            .unwrap_or(GapReason::Unreachable);
-        Err(EvidenceGap { source, reason })
-    } else {
-        Ok(TopicActivity {
-            cluster: scope.cluster.clone(),
-            topic,
-            exists: queue_count > 0 || message_count > 0,
-            queue_count,
-            message_count,
-            last_message_at: newest.and_then(timestamp),
-            last_message_age_ms: newest.map(|at| elapsed_millis(at, scope.now_millis)),
-            generated_at: timestamp(scope.now_millis).unwrap_or_default(),
-        })
-    };
-    Ok(Observation { result, coverage })
+    let activity = (coverage.answered > 0).then(|| TopicActivity {
+        cluster: scope.cluster.clone(),
+        topic,
+        exists: queue_count > 0 || message_count > 0,
+        queue_count,
+        message_count,
+        last_message_at: newest.and_then(timestamp),
+        last_message_age_ms: newest.map(|at| elapsed_millis(at, scope.now_millis)),
+        generated_at: timestamp(scope.now_millis).unwrap_or_default(),
+    });
+    Ok((activity, coverage))
 }
 
 pub(super) fn config(

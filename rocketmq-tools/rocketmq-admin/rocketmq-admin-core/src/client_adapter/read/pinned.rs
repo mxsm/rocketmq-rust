@@ -249,13 +249,34 @@ pub(super) async fn subscribers(
     Ok(result)
 }
 
-fn topic_absent(error: &ClientError) -> bool {
-    let code = error.broker_response_code().or_else(|| {
+fn response_code(error: &ClientError) -> Option<i32> {
+    error.broker_response_code().or_else(|| {
         error
             .source_ref::<MQClientException>()
             .map(MQClientException::response_code)
-    });
-    !error.is(&rocketmq_error::AUTH_PERMISSION_DENIED) && code == Some(ResponseCode::TopicNotExist.to_i32())
+    })
+}
+
+fn topic_absent(error: &ClientError) -> bool {
+    !error.is(&rocketmq_error::AUTH_PERMISSION_DENIED)
+        && response_code(error) == Some(ResponseCode::TopicNotExist.to_i32())
+}
+
+// The read client also carries wire codes inside MQClientException.
+// Classify them before promotion loses this distinction in a recording.
+// SystemError can mean a failed store read. Never interpret a remote remark.
+pub(super) fn metadata_error(operation: &'static str, error: ClientError) -> AdminError {
+    let code = response_code(&error);
+    if error.is(&rocketmq_error::AUTH_PERMISSION_DENIED) || code == Some(ResponseCode::NoPermission.to_i32()) {
+        return AdminError::from_error(
+            operation,
+            rocketmq_error::Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED),
+        );
+    }
+    if code == Some(ResponseCode::QueryNotFound.to_i32()) {
+        return AdminError::not_found("message", "requested message");
+    }
+    super::promote_to_admin_error(operation, error)
 }
 
 pub(super) async fn stats(
@@ -326,6 +347,27 @@ mod tests {
         let denied = ClientError::from(MQClientException::new_with_code(16, "TopicNotExist 17"));
         assert!(topic_absent(&missing));
         assert!(!topic_absent(&denied));
+    }
+
+    #[test]
+    fn pinned_metadata_requires_an_explicit_query_miss() {
+        let classify = |code: ResponseCode| {
+            let error = ClientError::from(MQClientException::new_with_code(
+                code.to_i32(),
+                "QueryNotFound: can not find message by offset",
+            ));
+            metadata_error("query_message_metadata_pinned", error)
+        };
+        let missing = classify(ResponseCode::QueryNotFound);
+        assert_eq!(missing.code(), rocketmq_error::BROKER_QUERY_NOT_FOUND.code());
+        assert_eq!(missing.resource(), Some("message"));
+        assert_eq!(
+            classify(ResponseCode::NoPermission).code(),
+            rocketmq_error::AUTH_PERMISSION_DENIED.code()
+        );
+        for code in [ResponseCode::SystemError, ResponseCode::TopicNotExist] {
+            assert_ne!(classify(code).code(), rocketmq_error::BROKER_QUERY_NOT_FOUND.code());
+        }
     }
 
     #[test]

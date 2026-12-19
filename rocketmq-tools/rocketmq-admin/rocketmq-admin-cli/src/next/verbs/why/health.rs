@@ -24,7 +24,7 @@ use rocketmq_admin_core::core::broker::{
 use rocketmq_admin_core::core::diagnosis::broker::Config;
 use rocketmq_admin_core::core::diagnosis::cluster::evidence_id::{BROKER_ACTIVITY, BROKER_VERSION};
 use rocketmq_admin_core::core::diagnosis::health::{Assessment, Gap, Outcome, Rows};
-use rocketmq_admin_core::core::diagnosis::{BrokerCoverage, GapReason, Severity};
+use rocketmq_admin_core::core::diagnosis::{BrokerCoverage, GapReason, Severity, conclusion};
 use rocketmq_admin_core::core::infrastructure_observation::BrokerHaObservation;
 
 use super::{Cause, Conclusion, Exclusion, Next, Report, Request, Subject, explain, gaps};
@@ -258,9 +258,12 @@ pub(super) fn report<A>(
             output.unresolved(gap.source, detail(&gap));
         }
     }
-    findings.sort_by(|(_, a), (_, b)| {
-        rank(b.severity)
-            .cmp(&rank(a.severity))
+    // A confirmed missing target leads even a severe finding on the
+    // other half of the path. Keep Topic before Group when both are absent.
+    findings.sort_by(|(left, a), (right, b)| {
+        (*right == conclusion::TARGET_NOT_FOUND)
+            .cmp(&(*left == conclusion::TARGET_NOT_FOUND))
+            .then_with(|| rank(b.severity).cmp(&rank(a.severity)))
             .then_with(|| b.confidence.total_cmp(&a.confidence))
     });
     let next = follow(&missing, findings.first().map(|(_, finding)| &finding.advice));

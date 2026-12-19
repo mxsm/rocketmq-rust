@@ -58,8 +58,30 @@ fn header() -> Header {
         cluster: "East".to_string(),
         interval_ms: 10_000,
         targets: vec!["east:group/service".to_owned()],
+        message_group: None,
         masters: [("a".to_owned(), "127.0.0.1:10911".to_owned())].into(),
     }
+}
+
+#[test]
+fn a_message_group_identifies_a_recording_series_and_requires_a_message() {
+    let mut original = header();
+    assert!(serde_json::to_value(&original).unwrap().get("message_group").is_none());
+    original.message_group = Some("orders".into());
+    assert!(original.validate().is_err());
+    original.targets.push("east:msg/Orders@a:0#42".into());
+    original.validate().unwrap();
+    let encoded = serde_json::to_value(&original).unwrap();
+    assert_eq!(encoded["message_group"], "orders");
+    let mut other: Header = serde_json::from_value(encoded).unwrap();
+    assert!(original.same_series(&other));
+    other.message_group = Some("other".into());
+    assert!(!original.same_series(&other));
+    other.message_group = None;
+    other.validate().unwrap();
+    assert!(!original.same_series(&other));
+    other.message_group = Some("group/orders".into());
+    assert!(other.validate().is_err());
 }
 
 const START: i64 = 1_800_000_000_000;

@@ -47,7 +47,7 @@ fn cluster_causes_match_the_saved_mcp_reports() {
         };
         let name = mcp["cluster"].as_str().unwrap();
         let address = format!("cluster/{name}").parse().unwrap();
-        let request = Request::new(&address, None, true, true).unwrap();
+        let request = Request::new(&address, None, None, true, true).unwrap();
         let result = report(name, &evidence, Source::Live, None, &request);
         let expected = mcp["root_causes"].as_array().unwrap();
         assert_eq!(result.exit_code(false) == 1, !expected.is_empty(), "{path:?}");

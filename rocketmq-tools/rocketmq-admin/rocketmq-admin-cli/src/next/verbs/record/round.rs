@@ -29,7 +29,14 @@ use crate::next::render::Report;
 use crate::next::verbs::{get, ls, refs, why};
 
 /// Resolve the entire set against one context before starting any reads.
-pub(in crate::next) fn validate(targets: &[Address]) -> Result<&Address, Error> {
+pub(in crate::next) fn validate<'a>(targets: &'a [Address], group: Option<&str>) -> Result<&'a Address, Error> {
+    if group.is_some()
+        && !targets
+            .iter()
+            .any(|address| matches!(address.object(), Object::Message(_)))
+    {
+        return Err(Error::Usage("Use --group with at least one message recording target."));
+    }
     let mut selector = targets.first().ok_or(Error::Usage("Specify a recording target."))?;
     for address in targets {
         if !matches!(address.object(), Object::Cluster(_)) {
@@ -38,7 +45,9 @@ pub(in crate::next) fn validate(targets: &[Address]) -> Result<&Address, Error> 
         if matches!(address.object(), Object::Cluster(_))
             || (!address.has_facet() && matches!(address.object(), Object::Broker { id: None, .. }))
         {
-            why::Request::new(address, None, false, false)?;
+            why::Request::new(address, None, None, false, false)?;
+        } else if matches!(address.object(), Object::Message(_)) && group.is_some() {
+            why::Request::new(address, None, group, false, false)?;
         }
         if let Some(name) = address.environment() {
             if selector.environment().is_some_and(|current| current != name) {
@@ -54,8 +63,9 @@ pub(in crate::next) async fn capture(
     session: &mut dyn Reads,
     scope: &mut Scope,
     targets: &[Address],
+    group: Option<&str>,
 ) -> Result<Vec<Call>, Error> {
-    validate(targets)?;
+    validate(targets, group)?;
     let mut reads = Recording::new(session);
     for (index, address) in targets.iter().enumerate() {
         // A cluster is a health target with no object-level get.
@@ -95,14 +105,14 @@ pub(in crate::next) async fn capture(
             reads.select(index, Verb::Refs);
             discard(refs::run(&mut reads, scope, address).await)?;
         }
-        if matches!(
-            address.object(),
-            Object::Group(_) | Object::Broker { id: None, .. } | Object::Cluster(_)
-        ) {
-            reads.select(index, Verb::Why);
-            let request = why::Request::new(address, None, false, false)?;
-            discard(request.run(&mut reads, scope).await)?;
-        }
+        let message_group = match address.object() {
+            Object::Group(_) | Object::Broker { id: None, .. } | Object::Cluster(_) => None,
+            Object::Message(_) if group.is_some() => group,
+            _ => continue,
+        };
+        reads.select(index, Verb::Why);
+        let request = why::Request::new(address, None, message_group, false, false)?;
+        discard(request.run(&mut reads, scope).await)?;
     }
     reads.finish()
 }

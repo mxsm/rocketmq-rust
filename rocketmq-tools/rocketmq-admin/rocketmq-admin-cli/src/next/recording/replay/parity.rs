@@ -62,7 +62,7 @@ async fn run(reads: &mut dyn Reads, scope: &mut Scope, verb: Verb, filter: Optio
         }
         Verb::Refs => refs::run(reads, scope, &target).await?,
         Verb::Why => {
-            why::Request::new(&target, None, false, false)?
+            why::Request::new(&target, None, None, false, false)?
                 .run(reads, scope)
                 .await?
         }
@@ -119,6 +119,7 @@ async fn one_private_round_replays_live_tables_evidence_and_exit_codes_after_dis
             cluster: scope.cluster.clone(),
             interval_ms: 60_000,
             targets: vec![TARGET.into()],
+            message_group: None,
             masters: scope.masters.clone(),
         };
         let mut calls: Vec<Value> = recording

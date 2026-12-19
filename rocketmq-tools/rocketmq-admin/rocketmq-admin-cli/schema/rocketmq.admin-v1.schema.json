@@ -450,6 +450,22 @@
         {
           "required": ["cluster"],
           "properties": { "cluster": { "$ref": "#/$defs/previewText" } }
+        },
+        {
+          "required": ["group", "message"],
+          "properties": {
+            "group": { "$ref": "#/$defs/previewText" },
+            "message": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["topic", "queueId", "offset"],
+              "properties": {
+                "topic": { "$ref": "#/$defs/previewText" },
+                "queueId": { "type": "integer", "minimum": 0 },
+                "offset": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
         }
       ],
       "properties": {

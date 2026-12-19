@@ -41,6 +41,7 @@ fn header() -> Header {
         cluster: "East".into(),
         interval_ms: 10_000,
         targets: vec!["east:group/orders".into()],
+        message_group: None,
         masters: [("broker-a".into(), "127.0.0.1:10911".into())].into(),
     }
 }

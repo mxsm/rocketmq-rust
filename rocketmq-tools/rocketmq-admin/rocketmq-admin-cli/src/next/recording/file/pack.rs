@@ -59,6 +59,9 @@ pub(in crate::next) fn run(
             summary.push_str(target);
             summary.push('\n');
         }
+        if let Some(group) = &header.message_group {
+            summary.push_str(&format!("Message delivery group: --group {group}\n"));
+        }
         Some((aliases, names.scanner()?))
     } else {
         None

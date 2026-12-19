@@ -18,6 +18,7 @@
 mod advice;
 mod broker;
 mod cluster;
+mod delivery;
 mod gaps;
 mod health;
 
@@ -35,7 +36,7 @@ use rocketmq_admin_core::core::diagnosis::{
 use serde::Serialize;
 
 use self::advice::Next;
-use crate::next::address::{Address, Object};
+use crate::next::address::{Address, Message, Object};
 use crate::next::diagnosis::{self, Diagnosis, LagTotals, TopicDiagnosis};
 use crate::next::reads::{Error, Reads, Scope};
 use crate::next::render::{Report, printable};
@@ -45,6 +46,7 @@ enum Target<'a> {
     Group { group: &'a str, topic: Option<&'a str> },
     Broker(&'a str),
     Cluster(&'a str),
+    Message { selector: &'a Message, group: &'a str },
 }
 
 pub(in crate::next) struct Request<'a> {
@@ -57,10 +59,21 @@ impl<'a> Request<'a> {
     pub(in crate::next) fn new(
         address: &'a Address,
         topic: Option<&'a str>,
+        group: Option<&'a str>,
         all: bool,
         fail_on_cause: bool,
     ) -> Result<Self, Error> {
+        if group.is_some() && !matches!(address.object(), Object::Message(_)) {
+            return Err(Error::Usage("Use --group only with why msg/<ID>."));
+        }
         let target = match (address.object(), address.facet()) {
+            (Object::Message(selector), None) if topic.is_none() => {
+                let group = group
+                    .filter(|value| rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name(value).is_ok())
+                    .ok_or(Error::Usage("Use a valid consumer group name with why msg/<ID> --group NAME."))?;
+                super::get::message::validate(selector)?;
+                Target::Message { selector, group }
+            }
             (Object::Group(group), None) => {
                 if topic.is_some_and(|name| !diagnosis::valid_topic(name)) {
                     return Err(Error::Usage("Use a valid RocketMQ topic name with --topic."));
@@ -78,7 +91,7 @@ impl<'a> Request<'a> {
             }
             _ => {
                 return Err(Error::Usage(
-                    "Use why group/<name> [--topic NAME], why broker/<name> or why cluster/<name>.",
+                    "Use why group/<name>, why broker/<name>, why cluster/<name> or why msg/<ID> --group NAME.",
                 ));
             }
         };
@@ -87,6 +100,13 @@ impl<'a> Request<'a> {
             all,
             fail_on_cause,
         })
+    }
+
+    pub(in crate::next) fn message_group(&self) -> Option<&str> {
+        match self.target {
+            Target::Message { group, .. } => Some(group),
+            Target::Broker(_) | Target::Cluster(_) | Target::Group { .. } => None,
+        }
     }
 
     pub(in crate::next) fn health(&self) -> bool {
@@ -99,6 +119,7 @@ impl<'a> Request<'a> {
                 let result = diagnosis::collect(reads, scope, group, topic).await?;
                 Ok(report(group, result, self.all, self.fail_on_cause))
             }
+            Target::Message { selector, group } => delivery::run(reads, scope, selector, group, self).await,
             Target::Broker(name) => broker::run(reads, scope, name, self).await,
             Target::Cluster(name) => {
                 if name != scope.cluster {
@@ -245,6 +266,10 @@ enum Subject {
     Cluster {
         cluster: String,
     },
+    Message {
+        group: String,
+        message: Option<delivery::Location>,
+    },
 }
 
 #[derive(Serialize)]
@@ -364,6 +389,15 @@ impl Explanation {
                     let _ = write!(out, "  Skipped {}", skipped.join(", "));
                 }
                 topics.len() > 1
+            }
+            Subject::Message { group, message } => {
+                let _ = write!(out, "Group {}  Message ", printable(group));
+                if let Some(location) = message {
+                    let _ = write!(out, "{location}");
+                } else {
+                    out.push_str("(not located)");
+                }
+                false
             }
             Subject::Cluster { cluster } => {
                 let _ = write!(out, "Cluster {}", printable(cluster));

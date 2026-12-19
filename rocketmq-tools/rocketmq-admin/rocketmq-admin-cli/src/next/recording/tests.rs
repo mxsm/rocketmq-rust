@@ -77,7 +77,7 @@ async fn forwarding_keeps_typed_answers_errors_and_broker_charges() {
 async fn a_group_round_includes_both_growth_samples_and_separates_diagnosis() {
     with_group(async |session, scope| {
         let target = "group/order-service".parse().unwrap();
-        let calls = capture(session, scope, &[target]).await.unwrap();
+        let calls = capture(session, scope, &[target], None).await.unwrap();
         let rows = serde_json::to_value(calls).unwrap();
         let rows = rows.as_array().unwrap();
         let count = |verb: &str, method: &str| rows.iter().filter(|r| r["verb"] == verb && r["q"] == method).count();
@@ -197,7 +197,7 @@ async fn budget_exhaustion_rejects_the_round_instead_of_presenting_a_complete_sa
         scope.remaining = 1;
         let target = "group/order-service".parse().unwrap();
         assert!(matches!(
-            capture(session, scope, &[target]).await,
+            capture(session, scope, &[target], None).await,
             Err(crate::next::reads::Error::Budget)
         ));
         assert_eq!(scope.remaining, 1);
@@ -210,8 +210,12 @@ fn validate_the_whole_target_set_and_choose_one_context_before_recording() {
     let local = "group/orders".parse().unwrap();
     let east: crate::next::Address = "east:topic/orders".parse().unwrap();
     let west = "west:group/sales".parse().unwrap();
-    assert!(validate(&[]).is_err());
-    assert!(validate(&[east.clone(), west]).is_err());
-    assert!(validate(&[east.clone(), "op/abcd".parse().unwrap()]).is_err());
-    assert_eq!(validate(&[local, east.clone()]).unwrap(), &east);
+    assert!(validate(&[], None).is_err());
+    assert!(validate(&[east.clone(), west], None).is_err());
+    assert!(validate(&[east.clone(), "op/abcd".parse().unwrap()], None).is_err());
+    assert!(validate(std::slice::from_ref(&east), Some("orders")).is_err());
+    let messages = [east.clone(), "msg/Orders@a:0#42".parse().unwrap()];
+    assert!(validate(&messages, Some("group/orders")).is_err());
+    assert_eq!(validate(&messages, Some("orders")).unwrap(), &east);
+    assert_eq!(validate(&[local, east.clone()], None).unwrap(), &east);
 }

@@ -16,7 +16,7 @@ use super::*;
 use rocketmq_admin_core::core::consumer::{ConsumerLagRow, QueryConsumerLagResult};
 use rocketmq_admin_core::core::query::{AdminQueryFailureCode, AdminQueryResult, AdminQuerySource, AdminSourceFailure};
 
-fn fixture() -> Scope {
+pub(super) fn fixture() -> Scope {
     Scope {
         cluster: "east".to_owned(),
         masters: [("a", "only-a"), ("b", "only-b")]
@@ -82,7 +82,7 @@ fn a_wholly_failed_read_lists_all_affected_brokers_without_endpoints() {
     assert!(!format!("{c:?}").contains("only-"));
 }
 
-fn sample(broker: &str, count: i32, lag: i64, last: i64) -> QueryConsumerLagResult {
+pub(super) fn sample(broker: &str, count: i32, lag: i64, last: i64) -> QueryConsumerLagResult {
     let rows = (0..count)
         .map(|queue_id| ConsumerLagRow {
             topic: "Orders".to_owned(),

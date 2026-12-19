@@ -352,6 +352,39 @@ rocketmq-rs why cluster/prod-a --at cluster.rmqrec --all
 
 录制需要主节点清单。回放时使用录制中的集群名，缺少的读取会明确列出，全程不联网。
 
+### 判断消费组是否已越过某条消息的位点
+
+```bash
+rocketmq-rs why msg/7F00000100002A9F0000000000000001 --group order-service -n 127.0.0.1:9876
+rocketmq-rs why 'msg/OrderCreated@broker-a:0#0' --group order-service -n 127.0.0.1:9876 --all
+```
+
+把示例换成所选主节点上的物理消息 ID 或队列位置。`--group` 后直接写消费组名，
+省略 `group/` 前缀。CLI 从消息或队列地址获取 Topic，无需传 `--topic`。
+报告只显示消息的逻辑位置，省略物理 ID 和正文。Broker 仍可能通过网络传回整条消息。
+
+消费组提交的位点大于消息位点时，报告给出 `message_delivered`。
+这只能证明位点已越过该消息，无法证明业务处理成功。
+提交位点等于或小于消息位点时，报告给出 `message_waiting`。
+不同 Broker 可以有同号队列。当可能包含该消息的队列给出相互矛盾的结果时，
+报告给出 `message_position_undetermined`。查询失败会留下证据缺口，
+只有确认查无消息时才会给出 `message_not_found`。
+
+使用 `-n` 时，发现集群需要 1 次调用，查询物理 ID 需要 1 次（队列位置需要 2 次），
+查询路由需要 1 次，另对每个主节点各读取一次消费组配置、连接、位点和 Topic 统计。
+单主节点共需预留 7 或 8 次调用，确认目标缺失后可省去部分读取。
+`--all` 会列出全部排除项。存在未知项时默认退出码为 70，指定
+`--fail-on cause` 且有命中项时退出码为 1。
+
+```bash
+rocketmq-rs record 'msg/OrderCreated@broker-a:0#0' --group order-service -n 127.0.0.1:9876 --once -o delivery.rmqrec
+rocketmq-rs why 'msg/OrderCreated@broker-a:0#0' --group order-service --at delivery.rmqrec --all
+```
+
+回放时需指定录制时的消息和消费组。录制会分别采集 `get` 和 `why` 的数据，
+`--group` 适用于本次录制中的所有消息。省略该选项时，这些消息只能回放 `get`。
+用 `record pack --redact` 脱敏后，请使用打包命令给出的消息和消费组别名。
+
 ### 等待恢复或持续观察对象
 
 用 `wait` 确认积压持续低于阈值。用 `watch` 查看该组每轮的积压量。
@@ -408,7 +441,7 @@ v1 格式使用 JSON Lines，默认不记录消息正文、属性值和凭据。
 
 每轮按目标类型执行 `get`、`ls`、`refs`、`why` 适用的取数逻辑。
 录制消费组时，包括计算队列增长所需的两次进度读取。
-在原目录重启时，请沿用同一环境、集群、对象列表、采样间隔和主节点清单。
+在原目录重启时，请沿用同一环境、集群、对象列表、消息诊断所用的消费组、采样间隔和主节点清单。
 每次重启都会新建一段。
 
 #### 录制格式 v1
@@ -420,6 +453,7 @@ v1 格式使用 JSON Lines，默认不记录消息正文、属性值和凭据。
 
 1. 首行记录格式 `format`、CLI 版本 `cli_version`、环境 `environment`、
    集群 `cluster`、间隔 `interval_ms`、目标列表 `targets` 和主节点清单 `masters`。
+   录制消息投递诊断时，首行还包含 `message_group`。
 2. 每轮先写采样时刻 `t`（Unix 毫秒）、接下来的记录数 `calls`、
    实际调用数 `rpc_calls` 和跳过的采样点数 `skipped`。
 3. 之后每次读取一行，包含开始时刻 `t`、方法 `q`、请求 `req`、

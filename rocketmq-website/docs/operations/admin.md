@@ -398,6 +398,44 @@ rocketmq-rs why cluster/prod-a --at cluster.rmqrec --all
 Recording requires a master inventory. Offline diagnosis uses the
 recorded name and reports any missing reads without connecting.
 
+### Check whether a group passed a message
+
+```bash
+rocketmq-rs why msg/7F00000100002A9F0000000000000001 --group order-service -n 127.0.0.1:9876
+rocketmq-rs why 'msg/OrderCreated@broker-a:0#0' --group order-service -n 127.0.0.1:9876 --all
+```
+
+Replace the example with a physical message ID on a selected master
+or a queue position. Give the group name without the `group/` prefix.
+The CLI gets the topic from the message or its queue address. Omit
+`--topic`. The report shows the logical position and omits the physical
+ID and body. The Broker can still send the complete message over the wire.
+
+A committed offset greater than the message offset means the group
+passed that position (`message_delivered`). It cannot prove that an
+application finished processing the message. An equal or smaller offset
+means `message_waiting`. Several Brokers can have the same queue number.
+If their eligible offsets disagree, the result is
+`message_position_undetermined`. A failed lookup leaves a gap.
+Only a confirmed miss yields `message_not_found`.
+
+With `-n`, budget one call for discovery, one for a physical lookup
+(two for a queue position), one for the route and four per master for
+group configuration, connections, offsets and topic statistics. For one
+master that is seven or eight calls. Missing targets can save calls.
+Use `--all` for all exclusions. An incomplete diagnosis exits 70 by
+default. With `--fail-on cause`, a reported finding exits 1.
+
+```bash
+rocketmq-rs record 'msg/OrderCreated@broker-a:0#0' --group order-service -n 127.0.0.1:9876 --once -o delivery.rmqrec
+rocketmq-rs why 'msg/OrderCreated@broker-a:0#0' --group order-service --at delivery.rmqrec --all
+```
+
+Use the same message and group for playback. The recording includes
+separate reads for `get` and `why`. One `--group` applies to every message
+in the recording. Without it you can replay only `get` for those messages.
+After `record pack --redact`, use both aliases printed by the pack command.
+
 ### Wait for recovery or watch a live object
 
 Use `wait` to check that lag stays below a threshold. Use `watch` to see
@@ -459,7 +497,7 @@ Keep the original directory private. The read ceiling permits this local write.
 
 Each round runs the read paths of `get`, `ls`, `refs` and `why` that apply to
 the target. For a group this includes the two progress samples for queue
-growth. Use the same target list, interval and pinned masters when restarting
+growth. Use the same targets, message group, interval and pinned masters when restarting
 in an existing directory. Each restart opens a new file.
 
 #### Recording format v1
@@ -472,7 +510,8 @@ A single sample larger than the cap stops the recording without evicting
 the previous sample.
 
 1. The header records `format`, `cli_version`, `environment`, `cluster`,
-   `interval_ms`, `targets` and the pinned `masters`.
+   `interval_ms`, `targets` and the pinned `masters`. It also records
+   `message_group` when capturing message delivery.
 2. A round starts with its observation time `t` in Unix milliseconds,
    `calls` (the number of following records), `rpc_calls` and `skipped`.
 3. Each read stores its start `t`, method `q`, request `req`, result `ok` or

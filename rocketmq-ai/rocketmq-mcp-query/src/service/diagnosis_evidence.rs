@@ -15,9 +15,10 @@
 //! Adapt the MCP source rows and observation clock to the shared lag evidence.
 
 use rocketmq_admin_core::core::consumer_observation as admin;
+#[cfg(test)]
+pub(crate) use rocketmq_admin_core::core::diagnosis::LISTED_BROKER_LIMIT;
 pub(crate) use rocketmq_admin_core::core::diagnosis::{
-    duration_text, elapsed_millis, permits_read, permits_write, ConsumerGroupState, TopicActivity, TopicConfigSummary,
-    LISTED_BROKER_LIMIT,
+    duration_text, elapsed_millis, ConsumerGroupState, TopicActivity, TopicConfigSummary,
 };
 use rocketmq_admin_core::core::topic_observation as topic;
 

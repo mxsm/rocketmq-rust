@@ -241,6 +241,9 @@ impl Pass<'_> {
         if let Some(env) = &mut header.environment {
             *env = self.name(Role::Environment, env)?;
         }
+        if let Some(group) = &mut header.message_group {
+            *group = self.name(Role::Group, group)?;
+        }
         for target in &mut header.targets {
             *target = self.target(target)?;
         }

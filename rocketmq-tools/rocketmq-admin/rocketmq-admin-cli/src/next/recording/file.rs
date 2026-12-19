@@ -46,6 +46,10 @@ pub(in crate::next) struct Header {
     pub(in crate::next) cluster: String,
     pub(in crate::next) interval_ms: u64,
     pub(in crate::next) targets: Vec<String>,
+    /// Only message delivery has a second selector. Earlier files with
+    /// message targets recorded metadata alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::next) message_group: Option<String>,
     pub(in crate::next) masters: BTreeMap<String, String>,
 }
 
@@ -55,6 +59,17 @@ impl Header {
             || self.interval_ms == 0
             || self.cluster.is_empty()
             || self.targets.is_empty()
+            || self.message_group.as_deref().is_some_and(|group| {
+                rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name(
+                    group,
+                )
+                .is_err()
+                    || !self.targets.iter().any(|target| {
+                        target.parse::<crate::next::Address>().is_ok_and(|address| {
+                            !address.has_facet() && matches!(address.object(), crate::next::address::Object::Message(_))
+                        })
+                    })
+            })
             || self.masters.is_empty()
         {
             return Err(INVALID);
@@ -66,6 +81,7 @@ impl Header {
         self.environment == other.environment
             && self.cluster == other.cluster
             && self.targets == other.targets
+            && self.message_group == other.message_group
             && self.interval_ms == other.interval_ms
             && self.masters == other.masters
     }
