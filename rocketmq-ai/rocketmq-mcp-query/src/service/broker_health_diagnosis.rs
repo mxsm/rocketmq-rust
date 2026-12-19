@@ -12,31 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The health diagnosis of one Broker: every instance that carries its name.
-//!
-//! A Broker name stands for a master and its replicas. The diagnosis asks whether they answer,
-//! whether they are ready, whether their stores accept writes, whether the replicas keep up, and
-//! whether they are configured alike. A rule draws one conclusion from the evidence it names and
-//! is silent without it.
+//! Broker health diagnosis for MCP. Keep the original Tool results in the
+//! snapshot and render the findings from the shared Admin rules.
 
+mod adapter;
+
+use rocketmq_admin_core::core::diagnosis::broker::{self, Advice};
+pub(crate) use rocketmq_admin_core::core::diagnosis::broker::{evidence_id, BROKER_HEALTH_RULES_VERSION};
+use rocketmq_admin_core::core::diagnosis::health::Outcome;
 use serde_json::json;
 
-use crate::model::diagnosis::ConfidenceBand;
 use crate::model::diagnosis::DiagnosisReport;
 use crate::model::diagnosis::EvidenceKind;
 use crate::model::diagnosis::EvidenceSnapshot;
 use crate::model::diagnosis::MetricWatchItem;
 use crate::model::diagnosis::Recommendation;
-use crate::model::diagnosis::Severity;
-use crate::service::diagnosis_rules::conclusion;
 use crate::service::diagnosis_rules::Finding;
 use crate::service::diagnosis_service;
 use crate::service::diagnosis_service::HealthFinding;
 use crate::service::diagnosis_service::HealthReport;
 use crate::service::diagnosis_snapshot;
-use crate::tools::broker_tools::BackgroundIndexRebuildState;
 use crate::tools::broker_tools::BrokerDiagnosticsOutput;
-use crate::tools::broker_tools::BrokerDiagnosticsRow;
 use crate::tools::broker_tools::DescribeBrokerOutput;
 use crate::tools::config_tools::BrokerConfigSummaryOutput;
 use crate::tools::diagnosis_tools::DiagnoseBrokerHealthArgs;
@@ -45,31 +41,11 @@ use crate::tools::executor::ToolFailure;
 use crate::tools::infrastructure_tools::GetHaStatusOutput;
 
 pub(crate) const BROKER_HEALTH_EVIDENCE_VERSION: &str = "rocketmq-mcp.evidence.broker-health.v1";
-pub(crate) const BROKER_HEALTH_RULES_VERSION: &str = "rocketmq-mcp.rules.broker-health.v1";
-
-/// Identifiers of the evidence items of a Broker health diagnosis.
-pub(crate) mod evidence_id {
-    pub(crate) const BROKER_SUMMARY: &str = "broker_summary";
-    pub(crate) const BROKER_DIAGNOSTICS: &str = "broker_diagnostics";
-    pub(crate) const HA_STATUS: &str = "ha_status";
-    pub(crate) const BROKER_CONFIG: &str = "broker_config";
-}
 
 use evidence_id::BROKER_CONFIG;
 use evidence_id::BROKER_DIAGNOSTICS;
 use evidence_id::BROKER_SUMMARY;
 use evidence_id::HA_STATUS;
-
-/// The id a master registers under.
-const MASTER_ID: u64 = 0;
-
-/// Commit log bytes that are not yet dispatched to the consume queues from which a store counts
-/// as behind. Consumers cannot see a message before it is dispatched.
-const DISPATCH_BEHIND_BYTES_LIMIT: i64 = 256 * 1024 * 1024;
-
-/// How long a write may wait for its replicas before it counts as stalled: the time after which a
-/// synchronous master gives up on a replica by default.
-const SYNC_REPLICATION_WAIT_LIMIT_MILLIS: u64 = 5_000;
 
 /// What each evidence item other than the Broker rows adds to the confidence of a report, in
 /// thousandths.
@@ -129,51 +105,6 @@ impl BrokerHealthEvidence {
     }
 }
 
-/// What the rules read. `summary` is always there: no rule runs without it.
-struct RuleInput<'a> {
-    broker_name: &'a str,
-    summary: &'a DescribeBrokerOutput,
-    diagnostics: Option<&'a BrokerDiagnosticsOutput>,
-    ha: Option<&'a GetHaStatusOutput>,
-    config: Option<&'a BrokerConfigSummaryOutput>,
-}
-
-impl RuleInput<'_> {
-    /// The diagnostics rows of the instances that `matches`.
-    fn diagnosed(&self, matches: impl Fn(&BrokerDiagnosticsRow) -> bool) -> Vec<&BrokerDiagnosticsRow> {
-        self.diagnostics
-            .map(|diagnostics| diagnostics.brokers.iter().filter(|row| matches(row)).collect())
-            .unwrap_or_default()
-    }
-
-    fn replica_count(&self) -> usize {
-        self.summary
-            .brokers
-            .iter()
-            .filter(|row| row.broker_id != MASTER_ID)
-            .count()
-    }
-}
-
-type Rule = fn(&RuleInput<'_>) -> Option<HealthFinding>;
-
-/// The rule table. The identifier of a rule is the `rule_id` of the finding it returns; it is part
-/// of the report contract and never changes once released.
-const RULES: &[Rule] = &[
-    master_missing,
-    broker_instance_inactive,
-    broker_not_ready,
-    store_not_writeable,
-    store_under_pressure,
-    dispatch_behind,
-    sync_replication_stalled,
-    no_in_sync_replica,
-    replica_not_in_sync,
-    recovery_failed,
-    index_rebuild_failed,
-    config_inconsistent,
-];
-
 /// Evaluates the rules on `evidence` and writes the report.
 pub(crate) fn evaluate(
     args: &DiagnoseBrokerHealthArgs,
@@ -181,32 +112,58 @@ pub(crate) fn evaluate(
     policy_profile: &str,
 ) -> DiagnosisReport {
     let snapshot = evidence.snapshot(args);
-    let findings = match evidence.summary.as_ref() {
-        Ok(summary) => {
-            let input = RuleInput {
-                broker_name: &args.broker_name,
-                summary,
-                diagnostics: evidence.diagnostics.as_ref().ok(),
-                ha: evidence.ha.as_ref().ok(),
-                config: evidence.config.as_ref().ok(),
-            };
-            RULES.iter().filter_map(|rule| rule(&input)).collect()
-        }
-        Err(_) => Vec::new(),
+    let observations = broker::Evidence::from(evidence);
+    let instances = observations.summary.rows.len();
+    let missing_primary = observations.summary.gap.is_some().then_some("Broker");
+    let mut confidence = if missing_primary.is_some() {
+        0.20
+    } else {
+        diagnosis_service::weighted_confidence(&snapshot, 500, CONFIDENCE_WEIGHTS)
     };
-    let instances = evidence.summary.as_ref().map_or(0, |summary| summary.brokers.len());
+    let mut absent_summary = None;
+    let mut findings = Vec::new();
+    for assessment in broker::assess(&args.broker_name, &observations) {
+        // MCP v1 reports only positive findings. The snapshot carries the source failures.
+        let Outcome::Holds(mut result) = assessment.outcome else {
+            continue;
+        };
+        if result.advice == Advice::TargetNotFound {
+            let entity = NotFoundEntity::Broker;
+            confidence = result.confidence;
+            absent_summary = Some(format!(
+                "Broker {} health is Unknown because the {} does not exist in the selected cluster.",
+                args.broker_name,
+                entity.label()
+            ));
+            result.reasoning = format!(
+                "rocketmq_describe_broker reported that {} {} was not found.",
+                entity.label(),
+                args.broker_name
+            );
+        }
+        findings.push(HealthFinding {
+            rule_id: assessment.rule_id,
+            severity: result.severity.into(),
+            area: result.area,
+            finding: Finding {
+                cause: result.cause,
+                confidence: result.confidence,
+                reasoning: result.reasoning,
+                evidence_refs: result.evidence_refs,
+                stops_consumption: false,
+                recommendation: result.advice.into(),
+            },
+        });
+    }
     let mut report = diagnosis_service::build_health_report(HealthReport {
         report_type: "broker_health",
         rules_version: BROKER_HEALTH_RULES_VERSION,
         target: json!({ "broker_name": args.broker_name }),
         subject: format!("Broker {}", args.broker_name),
         policy_profile,
-        missing_primary: evidence.summary.is_err().then_some("Broker"),
+        missing_primary,
         healthy_summary: format!("{instances} instances answer and no rule found a problem."),
-        confidence: match &evidence.summary {
-            Ok(_) => diagnosis_service::weighted_confidence(&snapshot, 500, CONFIDENCE_WEIGHTS),
-            Err(_) => 0.20,
-        },
+        confidence,
         findings,
         risks: vec![
             "A Broker hosts queues of many Topics; restarting or reconfiguring it affects all of them.".to_string(),
@@ -215,8 +172,8 @@ pub(crate) fn evaluate(
         follow_up_metrics: follow_up_metrics(),
         snapshot,
     });
-    if evidence.summary.as_ref().err().and_then(ToolFailure::not_found_entity) == Some(NotFoundEntity::Broker) {
-        report_absent_broker(args, &mut report);
+    if let Some(summary) = absent_summary {
+        report.summary = summary;
     }
     report
 }
@@ -237,63 +194,6 @@ fn follow_up_metrics() -> Vec<MetricWatchItem> {
     ]
 }
 
-/// Replaces "evidence is missing" with the definite conclusion: there is no such Broker.
-fn report_absent_broker(args: &DiagnoseBrokerHealthArgs, report: &mut DiagnosisReport) {
-    const ABSENT_BROKER_CONFIDENCE: f32 = 0.90;
-
-    let entity = NotFoundEntity::Broker;
-    report.summary = format!(
-        "Broker {} health is Unknown because the {} does not exist in the selected cluster.",
-        args.broker_name,
-        entity.label()
-    );
-    report.confidence = ABSENT_BROKER_CONFIDENCE;
-    report.confidence_band = ConfidenceBand::High;
-    report.root_causes = vec![diagnosis_service::conclude(
-        conclusion::TARGET_NOT_FOUND,
-        BROKER_SUMMARY,
-        &format!("The {} does not exist in the selected cluster", entity.label()),
-        ABSENT_BROKER_CONFIDENCE,
-        &format!(
-            "rocketmq_describe_broker reported that {} {} was not found.",
-            entity.label(),
-            args.broker_name
-        ),
-    )];
-    report.recommendations = vec![Recommendation {
-        action: entity.suggestion().to_string(),
-        priority: "high".to_string(),
-        rationale: format!("The {} was not found, so there is nothing to diagnose.", entity.label()),
-        risk: "None. Listing names is read-only.".to_string(),
-        verification: "Run the diagnosis again with the confirmed name.".to_string(),
-    }];
-}
-
-fn finding(
-    rule_id: &'static str,
-    severity: Severity,
-    area: &str,
-    evidence_refs: &[&'static str],
-    cause: String,
-    reasoning: String,
-    recommendation: Recommendation,
-) -> HealthFinding {
-    HealthFinding {
-        rule_id,
-        severity,
-        area: area.to_string(),
-        finding: Finding {
-            cause,
-            // A rule reads a state the Broker reports about itself, so what fires is established.
-            confidence: 0.90,
-            reasoning,
-            evidence_refs: evidence_refs.to_vec(),
-            stops_consumption: false,
-            recommendation,
-        },
-    }
-}
-
 fn recommend(action: &str, priority: &str, rationale: &str, risk: &str, verification: &str) -> Recommendation {
     Recommendation {
         action: action.to_string(),
@@ -304,449 +204,118 @@ fn recommend(action: &str, priority: &str, rationale: &str, risk: &str, verifica
     }
 }
 
-/// Writes instance ids as `0, 1, 2`.
-fn ids(ids: impl Iterator<Item = u64>) -> String {
-    ids.map(|id| id.to_string()).collect::<Vec<_>>().join(", ")
+impl From<Advice> for Recommendation {
+    fn from(advice: Advice) -> Self {
+        match advice {
+            Advice::TargetNotFound => {
+                let entity = NotFoundEntity::Broker;
+                recommend(
+                    entity.suggestion(),
+                    "high",
+                    &format!("The {} was not found, so there is nothing to diagnose.", entity.label()),
+                    "None. Listing names is read-only.",
+                    "Run the diagnosis again with the confirmed name.",
+                )
+            }
+            Advice::MasterMissing => recommend(
+                "Find out why the master is gone: its process, its host, and its registration with the NameServer.",
+                "high",
+                "Producers write to the master only, so the queues of this Broker accept no messages.",
+                "Starting an old master after a replica took over can lose what the replica accepted since.",
+                "rocketmq_describe_broker lists an instance with id 0.",
+            ),
+            Advice::BrokerInstanceInactive => recommend(
+                "Check the process and the host of the instance, and the network path from this server to it.",
+                "high",
+                "An instance that does not answer serves no client, or this server cannot reach it.",
+                "A restart drops the connections of every client of the instance.",
+                "rocketmq_describe_broker reports broker_active=true for every instance.",
+            ),
+            Advice::BrokerNotReady => recommend(
+                "Read the readiness and recovery sections of rocketmq_get_broker_diagnostics for the instance.",
+                "high",
+                "An instance that is not ready rejects or does not receive client requests.",
+                "An instance that is still recovering becomes ready on its own; interrupting it restarts the recovery.",
+                "rocketmq_get_broker_diagnostics reports readiness.ready=true.",
+            ),
+            Advice::StoreNotWriteable => recommend(
+                "Check the disk of the instance: free space, I/O errors, and the store paths.",
+                "high",
+                "A store that cannot write or flush rejects messages, and unflushed messages are lost on a crash.",
+                "Freeing space by deleting store files loses the messages in them.",
+                "rocketmq_get_broker_diagnostics reports store_health.writeable=true and last_flush_error=false.",
+            ),
+            Advice::StoreUnderPressure => recommend(
+                "Compare the inbound TPS of the Broker with its disk throughput, and look for a slow disk.",
+                "medium",
+                "A store that cannot keep up makes the Broker reject sends as busy.",
+                "Raising flow-control limits lets memory fill up instead.",
+                "rocketmq_get_broker_diagnostics reports os_page_cache_busy=false.",
+            ),
+            Advice::DispatchBehind => recommend(
+                "Check the disk and CPU load of the instance; dispatch runs on one thread.",
+                "medium",
+                "Consumers see a message only after it is dispatched, so stored messages are delayed.",
+                "None. Watching the figure is read-only.",
+                "rocketmq_get_broker_diagnostics reports a falling dispatch_behind_bytes.",
+            ),
+            Advice::SyncReplicationStalled => recommend(
+                "Check the replicas of the Broker and the network between them and the master with \
+                 rocketmq_get_ha_status.",
+                "high",
+                "Producers of a synchronous master receive a timeout for every write that a replica does not confirm.",
+                "Switching the master to asynchronous replication trades the timeouts for possible message loss.",
+                "rocketmq_get_ha_status reports no pending transfer request.",
+            ),
+            Advice::NoInSyncReplica => recommend(
+                "Check that the replicas run and can reach the master, then watch them catch up.",
+                "high",
+                "Without an in-sync replica, losing the master loses the messages that were not replicated.",
+                "A replica that is far behind loads the master while it catches up.",
+                "rocketmq_get_ha_status reports in_sync_slave_count above zero.",
+            ),
+            Advice::ReplicaNotInSync => recommend(
+                "Check the load and the network of the replica that is behind.",
+                "medium",
+                "A replica that is behind cannot take over without losing what it has not received.",
+                "None. Watching the replica is read-only.",
+                "rocketmq_get_ha_status reports in_sync=true for every replica.",
+            ),
+            Advice::RecoveryFailed => recommend(
+                "Read the recovery section of rocketmq_get_broker_diagnostics and the Broker log of that start.",
+                "high",
+                "A store that did not recover completely may serve fewer messages than it holds.",
+                "Restarting to recover again repeats the same scan and the same downtime.",
+                "rocketmq_get_broker_diagnostics reports failed_phase_count=0 after the next start.",
+            ),
+            Advice::IndexRebuildFailed => recommend(
+                "Read the background_index_rebuild section of rocketmq_get_broker_diagnostics and the Broker log.",
+                "medium",
+                "Until the index is rebuilt, lookups by key or id miss the messages it does not cover.",
+                "None. Reading the state is read-only.",
+                "rocketmq_get_broker_diagnostics reports the rebuild as completed.",
+            ),
+            Advice::ConfigInconsistent => recommend(
+                "Compare the instances with rocketmq_get_broker_config_summary and decide which value is intended. Plan \
+                 a change with a dry run of rocketmq_patch_broker_config on the control MCP server.",
+                "low",
+                "A replica that is configured differently behaves differently once it takes over.",
+                "Some settings differ between a master and its replicas on purpose.",
+                "rocketmq_get_broker_config_summary reports the same values for every instance.",
+            ),
+        }
+    }
 }
 
-fn master_missing(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    if input.summary.brokers.iter().any(|row| row.broker_id == MASTER_ID) {
-        return None;
-    }
-    Some(finding(
-        "master_missing",
-        Severity::Critical,
-        "availability",
-        &[BROKER_SUMMARY],
-        "The Broker has no master".to_string(),
-        format!(
-            "No instance of {} is registered with id 0; the registered ids are {}.",
-            input.broker_name,
-            ids(input.summary.brokers.iter().map(|row| row.broker_id))
-        ),
-        recommend(
-            "Find out why the master is gone: its process, its host, and its registration with the NameServer.",
-            "high",
-            "Producers write to the master only, so the queues of this Broker accept no messages.",
-            "Starting an old master after a replica took over can lose what the replica accepted since.",
-            "rocketmq_describe_broker lists an instance with id 0.",
-        ),
-    ))
-}
-
-fn broker_instance_inactive(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let inactive = input
-        .summary
-        .brokers
-        .iter()
-        .filter(|row| !row.broker_active)
-        .map(|row| row.broker_id)
-        .collect::<Vec<_>>();
-    if inactive.is_empty() {
-        return None;
-    }
-    let master_down = inactive.contains(&MASTER_ID);
-    Some(finding(
-        "broker_instance_inactive",
-        if master_down {
-            Severity::Critical
-        } else {
-            Severity::Medium
-        },
-        "availability",
-        &[BROKER_SUMMARY],
-        if master_down {
-            "The master does not answer".to_string()
-        } else {
-            "A replica does not answer".to_string()
-        },
-        format!(
-            "{} of {} instances of {} are registered but did not answer: id {}.",
-            inactive.len(),
-            input.summary.brokers.len(),
-            input.broker_name,
-            ids(inactive.iter().copied())
-        ),
-        recommend(
-            "Check the process and the host of the instance, and the network path from this server to it.",
-            "high",
-            "An instance that does not answer serves no client, or this server cannot reach it.",
-            "A restart drops the connections of every client of the instance.",
-            "rocketmq_describe_broker reports broker_active=true for every instance.",
-        ),
-    ))
-}
-
-fn broker_not_ready(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let not_ready = input.diagnosed(|row| {
-        row.readiness
-            .as_ref()
-            .is_some_and(|readiness| !readiness.ready || !readiness.active || readiness.shutdown)
-    });
-    if not_ready.is_empty() {
-        return None;
-    }
-    let master_affected = not_ready.iter().any(|row| row.broker_id == MASTER_ID);
-    Some(finding(
-        "broker_not_ready",
-        if master_affected {
-            Severity::Critical
-        } else {
-            Severity::High
-        },
-        "readiness",
-        &[BROKER_DIAGNOSTICS],
-        "A Broker instance is not ready to serve".to_string(),
-        format!(
-            "Instance id {} of {} reports that it is not ready, not active, or shutting down.",
-            ids(not_ready.iter().map(|row| row.broker_id)),
-            input.broker_name
-        ),
-        recommend(
-            "Read the readiness and recovery sections of rocketmq_get_broker_diagnostics for the instance.",
-            "high",
-            "An instance that is not ready rejects or does not receive client requests.",
-            "An instance that is still recovering becomes ready on its own; interrupting it restarts the recovery.",
-            "rocketmq_get_broker_diagnostics reports readiness.ready=true.",
-        ),
-    ))
-}
-
-fn store_not_writeable(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let failing = input.diagnosed(|row| {
-        row.store_health
-            .as_ref()
-            .is_some_and(|store| !store.writeable || store.last_flush_error || store.shutdown)
-    });
-    if failing.is_empty() {
-        return None;
-    }
-    Some(finding(
-        "store_not_writeable",
-        Severity::Critical,
-        "store",
-        &[BROKER_DIAGNOSTICS],
-        "The message store does not accept writes".to_string(),
-        format!(
-            "Instance id {} of {} reports a store that is not writeable, failed its last flush, or is shut down.",
-            ids(failing.iter().map(|row| row.broker_id)),
-            input.broker_name
-        ),
-        recommend(
-            "Check the disk of the instance: free space, I/O errors, and the store paths.",
-            "high",
-            "A store that cannot write or flush rejects messages, and unflushed messages are lost on a crash.",
-            "Freeing space by deleting store files loses the messages in them.",
-            "rocketmq_get_broker_diagnostics reports store_health.writeable=true and last_flush_error=false.",
-        ),
-    ))
-}
-
-fn store_under_pressure(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let pressed = input.diagnosed(|row| {
-        row.store_health
-            .as_ref()
-            .is_some_and(|store| store.os_page_cache_busy || store.transient_store_pool_deficient)
-    });
-    if pressed.is_empty() {
-        return None;
-    }
-    Some(finding(
-        "store_under_pressure",
-        Severity::Medium,
-        "store",
-        &[BROKER_DIAGNOSTICS],
-        "The message store is under write pressure".to_string(),
-        format!(
-            "Instance id {} of {} reports a busy page cache or a transient store pool that ran out of buffers.",
-            ids(pressed.iter().map(|row| row.broker_id)),
-            input.broker_name
-        ),
-        recommend(
-            "Compare the inbound TPS of the Broker with its disk throughput, and look for a slow disk.",
-            "medium",
-            "A store that cannot keep up makes the Broker reject sends as busy.",
-            "Raising flow-control limits lets memory fill up instead.",
-            "rocketmq_get_broker_diagnostics reports os_page_cache_busy=false.",
-        ),
-    ))
-}
-
-fn dispatch_behind(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let behind = input.diagnosed(|row| {
-        row.store_health
-            .as_ref()
-            .is_some_and(|store| store.dispatch_behind_bytes >= DISPATCH_BEHIND_BYTES_LIMIT)
-    });
-    let worst = behind
-        .iter()
-        .filter_map(|row| row.store_health.as_ref().map(|store| store.dispatch_behind_bytes))
-        .max()?;
-    Some(finding(
-        "dispatch_behind",
-        Severity::Medium,
-        "store",
-        &[BROKER_DIAGNOSTICS],
-        "The store is behind in building its consume queues".to_string(),
-        format!(
-            "Instance id {} of {} has up to {worst} bytes of commit log that are not dispatched yet; the limit is \
-             {DISPATCH_BEHIND_BYTES_LIMIT}.",
-            ids(behind.iter().map(|row| row.broker_id)),
-            input.broker_name
-        ),
-        recommend(
-            "Check the disk and CPU load of the instance; dispatch runs on one thread.",
-            "medium",
-            "Consumers see a message only after it is dispatched, so stored messages are delayed.",
-            "None. Watching the figure is read-only.",
-            "rocketmq_get_broker_diagnostics reports a falling dispatch_behind_bytes.",
-        ),
-    ))
-}
-
-fn sync_replication_stalled(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let from_store = input
-        .diagnosed(|row| {
-            row.store_health.as_ref().is_some_and(|store| {
-                store.ha_pending_request_count > 0
-                    && store.ha_pending_oldest_wait_millis >= SYNC_REPLICATION_WAIT_LIMIT_MILLIS
-            })
-        })
-        .iter()
-        .filter_map(|row| row.store_health.as_ref())
-        .map(|store| store.ha_pending_oldest_wait_millis)
-        .max();
-    let from_ha = input
-        .ha
-        .into_iter()
-        .flat_map(|ha| &ha.brokers)
-        .filter(|broker| {
-            broker.pending_group_transfer_request_count > 0
-                && broker.pending_group_transfer_oldest_wait_millis >= SYNC_REPLICATION_WAIT_LIMIT_MILLIS
-        })
-        .map(|broker| broker.pending_group_transfer_oldest_wait_millis)
-        .max();
-    let waited = from_store.max(from_ha)?;
-    let mut evidence_refs = Vec::new();
-    if from_store.is_some() {
-        evidence_refs.push(BROKER_DIAGNOSTICS);
-    }
-    if from_ha.is_some() {
-        evidence_refs.push(HA_STATUS);
-    }
-    Some(finding(
-        "sync_replication_stalled",
-        Severity::High,
-        "replication",
-        &evidence_refs,
-        "Writes wait for replicas that do not acknowledge".to_string(),
-        format!(
-            "The oldest write of {} has waited {waited} ms for a replica; a synchronous master gives up after \
-             {SYNC_REPLICATION_WAIT_LIMIT_MILLIS} ms.",
-            input.broker_name
-        ),
-        recommend(
-            "Check the replicas of the Broker and the network between them and the master with \
-             rocketmq_get_ha_status.",
-            "high",
-            "Producers of a synchronous master receive a timeout for every write that a replica does not confirm.",
-            "Switching the master to asynchronous replication trades the timeouts for possible message loss.",
-            "rocketmq_get_ha_status reports no pending transfer request.",
-        ),
-    ))
-}
-
-fn no_in_sync_replica(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let master = input
-        .ha?
-        .brokers
-        .iter()
-        .find(|broker| broker.broker_name == input.broker_name && broker.broker_id == MASTER_ID)?;
-    let replicas = input.replica_count().max(master.connections.len());
-    if replicas == 0 || master.in_sync_slave_count > 0 {
-        return None;
-    }
-    Some(finding(
-        "no_in_sync_replica",
-        Severity::High,
-        "replication",
-        &[HA_STATUS, BROKER_SUMMARY],
-        "No replica is in sync with the master".to_string(),
-        format!(
-            "Replicas of {}: {replicas} known, {} connected to the master, 0 in sync.",
-            input.broker_name,
-            master.connections.len()
-        ),
-        recommend(
-            "Check that the replicas run and can reach the master, then watch them catch up.",
-            "high",
-            "Without an in-sync replica, losing the master loses the messages that were not replicated.",
-            "A replica that is far behind loads the master while it catches up.",
-            "rocketmq_get_ha_status reports in_sync_slave_count above zero.",
-        ),
-    ))
-}
-
-fn replica_not_in_sync(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let master = input
-        .ha?
-        .brokers
-        .iter()
-        .find(|broker| broker.broker_name == input.broker_name && broker.broker_id == MASTER_ID)?;
-    let lagging = master
-        .connections
-        .iter()
-        .filter(|connection| !connection.in_sync)
-        .collect::<Vec<_>>();
-    // With no replica in sync at all, `no_in_sync_replica` is the conclusion.
-    if lagging.is_empty() || master.in_sync_slave_count == 0 {
-        return None;
-    }
-    Some(finding(
-        "replica_not_in_sync",
-        Severity::Medium,
-        "replication",
-        &[HA_STATUS],
-        "A replica is behind the master".to_string(),
-        format!(
-            "Replica id {} of {} is not in sync; the furthest is {} bytes behind.",
-            ids(lagging.iter().map(|connection| connection.replica.broker_id)),
-            input.broker_name,
-            lagging
-                .iter()
-                .map(|connection| connection.diff)
-                .max()
-                .unwrap_or_default()
-        ),
-        recommend(
-            "Check the load and the network of the replica that is behind.",
-            "medium",
-            "A replica that is behind cannot take over without losing what it has not received.",
-            "None. Watching the replica is read-only.",
-            "rocketmq_get_ha_status reports in_sync=true for every replica.",
-        ),
-    ))
-}
-
-fn recovery_failed(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let failed = input.diagnosed(|row| {
-        row.recovery
-            .as_ref()
-            .is_some_and(|recovery| recovery.failed_phase_count.is_some_and(|count| count > 0))
-    });
-    if failed.is_empty() {
-        return None;
-    }
-    Some(finding(
-        "recovery_failed",
-        Severity::High,
-        "recovery",
-        &[BROKER_DIAGNOSTICS],
-        "The last store recovery did not complete".to_string(),
-        format!(
-            "Instance id {} of {} reports failed phases in its last recovery.",
-            ids(failed.iter().map(|row| row.broker_id)),
-            input.broker_name
-        ),
-        recommend(
-            "Read the recovery section of rocketmq_get_broker_diagnostics and the Broker log of that start.",
-            "high",
-            "A store that did not recover completely may serve fewer messages than it holds.",
-            "Restarting to recover again repeats the same scan and the same downtime.",
-            "rocketmq_get_broker_diagnostics reports failed_phase_count=0 after the next start.",
-        ),
-    ))
-}
-
-fn index_rebuild_failed(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let failed = input.diagnosed(|row| {
-        row.background_index_rebuild
-            .as_ref()
-            .is_some_and(|rebuild| rebuild.state == BackgroundIndexRebuildState::Failed)
-    });
-    if failed.is_empty() {
-        return None;
-    }
-    Some(finding(
-        "index_rebuild_failed",
-        Severity::Medium,
-        "recovery",
-        &[BROKER_DIAGNOSTICS],
-        "The background index rebuild failed".to_string(),
-        format!(
-            "Instance id {} of {} reports its background index rebuild as failed.",
-            ids(failed.iter().map(|row| row.broker_id)),
-            input.broker_name
-        ),
-        recommend(
-            "Read the background_index_rebuild section of rocketmq_get_broker_diagnostics and the Broker log.",
-            "medium",
-            "Until the index is rebuilt, lookups by key or id miss the messages it does not cover.",
-            "None. Reading the state is read-only.",
-            "rocketmq_get_broker_diagnostics reports the rebuild as completed.",
-        ),
-    ))
-}
-
-fn config_inconsistent(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let rows = &input.config?.brokers;
-    let first = rows.first()?;
-    let mut fields = Vec::new();
-    if rows
-        .iter()
-        .any(|row| row.send_message_thread_pool_nums != first.send_message_thread_pool_nums)
-    {
-        fields.push("send_message_thread_pool_nums");
-    }
-    if rows
-        .iter()
-        .any(|row| row.pull_message_thread_pool_nums != first.pull_message_thread_pool_nums)
-    {
-        fields.push("pull_message_thread_pool_nums");
-    }
-    if rows
-        .iter()
-        .any(|row| row.flush_delay_offset_interval_ms != first.flush_delay_offset_interval_ms)
-    {
-        fields.push("flush_delay_offset_interval_ms");
-    }
-    if rows
-        .iter()
-        .any(|row| row.max_client_event_count != first.max_client_event_count)
-    {
-        fields.push("max_client_event_count");
-    }
-    if fields.is_empty() {
-        return None;
-    }
-    Some(finding(
-        "config_inconsistent",
-        Severity::Low,
-        "configuration",
-        &[BROKER_CONFIG],
-        "The instances of the Broker are configured differently".to_string(),
-        format!(
-            "The {} instances of {} differ in {}.",
-            rows.len(),
-            input.broker_name,
-            fields.join(", ")
-        ),
-        recommend(
-            "Compare the instances with rocketmq_get_broker_config_summary and decide which value is intended. Plan \
-             a change with a dry run of rocketmq_patch_broker_config on the control MCP server.",
-            "low",
-            "A replica that is configured differently behaves differently once it takes over.",
-            "Some settings differ between a master and its replicas on purpose.",
-            "rocketmq_get_broker_config_summary reports the same values for every instance.",
-        ),
-    ))
-}
+#[cfg(test)]
+mod golden;
 
 #[cfg(test)]
 pub(crate) mod fixtures {
     use super::*;
     use crate::tools::broker_tools::AuthSecurityDiagnostics;
     use crate::tools::broker_tools::BrokerDiagnosticsCoverage;
+    use crate::tools::broker_tools::BrokerDiagnosticsRow;
     use crate::tools::broker_tools::BrokerReadinessDiagnostics;
     use crate::tools::broker_tools::HaDiagnostics;
     use crate::tools::broker_tools::RocksDbMaintenanceDiagnostics;
@@ -940,11 +509,19 @@ pub(crate) mod fixtures {
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_admin_core::core::diagnosis::broker::{
+        DISPATCH_BEHIND_BYTES_LIMIT, SYNC_REPLICATION_WAIT_LIMIT_MILLIS,
+    };
+
     use super::fixtures::diagnosed;
     use super::fixtures::instance;
     use super::*;
+    use crate::model::diagnosis::ConfidenceBand;
     use crate::model::diagnosis::EvidenceStatus;
+    use crate::model::diagnosis::Severity;
     use crate::tools::broker_tools::BackgroundIndexRebuildDiagnostics;
+    use crate::tools::broker_tools::BackgroundIndexRebuildState;
+    use crate::tools::broker_tools::BrokerDiagnosticsRow;
     use crate::tools::broker_tools::RecoveryDiagnostics;
     use crate::tools::executor::ToolExecutionError;
 
@@ -1196,21 +773,54 @@ mod tests {
         assert_eq!(report.severity, Severity::High);
     }
 
+    fn rebuild(state: BackgroundIndexRebuildState) -> BackgroundIndexRebuildDiagnostics {
+        BackgroundIndexRebuildDiagnostics {
+            state,
+            effective_enabled: true,
+            gray_mode: false,
+            current_safe_offset: 0,
+            target_offset: 10,
+            backlog_bytes: 10,
+            rebuilt_bytes: 0,
+            rebuilt_messages: 0,
+            failure_count: 3,
+            bytes_per_second: 0,
+        }
+    }
+
+    #[test]
+    fn missing_and_unknown_rebuild_states_are_not_successful_measurements() {
+        for (state, expected) in [
+            (None, None),
+            (Some(BackgroundIndexRebuildState::Unknown), None),
+            (Some(BackgroundIndexRebuildState::Completed), Some(false)),
+            (Some(BackgroundIndexRebuildState::Failed), Some(true)),
+        ] {
+            let mut row = diagnosed(0);
+            row.background_index_rebuild = state.map(rebuild);
+            assert_eq!(broker::Diagnostics::from(row).index_rebuild_failed, expected);
+        }
+    }
+
+    #[test]
+    fn partial_diagnostics_preserve_answered_rows_and_the_unavailable_count() {
+        let mut evidence = fixtures::evidence();
+        let diagnostics = evidence.diagnostics.as_mut().unwrap();
+        diagnostics.unavailable_brokers = 1;
+        diagnostics.brokers.truncate(1);
+        diagnostics.brokers[0].store_health = None;
+        let rows = broker::Evidence::from(evidence).diagnostics;
+        assert_eq!(rows.coverage.answered, 1);
+        assert_eq!(rows.coverage.expected, Some(2));
+        assert!(!rows.is_complete());
+        assert!(rows.rows[0].readiness.is_some());
+        assert!(rows.rows[0].store_health.is_none());
+    }
+
     #[test]
     fn index_rebuild_failed_fires_for_a_failed_background_rebuild() {
         let report = with_master(|row| {
-            row.background_index_rebuild = Some(BackgroundIndexRebuildDiagnostics {
-                state: BackgroundIndexRebuildState::Failed,
-                effective_enabled: true,
-                gray_mode: false,
-                current_safe_offset: 0,
-                target_offset: 10,
-                backlog_bytes: 10,
-                rebuilt_bytes: 0,
-                rebuilt_messages: 0,
-                failure_count: 3,
-                bytes_per_second: 0,
-            });
+            row.background_index_rebuild = Some(rebuild(BackgroundIndexRebuildState::Failed));
         });
 
         assert_eq!(rule_ids(&report), ["index_rebuild_failed"]);
@@ -1296,6 +906,19 @@ mod tests {
             "Broker broker-a health is Unknown because Broker evidence is missing."
         );
         assert!(report.root_causes.is_empty(), "no rule runs without the instances");
+        assert_eq!(report.confidence, 0.20);
+        assert_eq!(report.recommendations[0].action, "Collect the evidence again.");
+    }
+
+    #[test]
+    fn a_missing_cluster_does_not_establish_that_the_broker_is_absent() {
+        let mut evidence = fixtures::evidence();
+        evidence.summary = Err(ToolFailure::not_found(NotFoundEntity::Cluster));
+
+        let report = diagnose(evidence);
+
+        assert_eq!(report.severity, Severity::Unknown);
+        assert!(report.root_causes.is_empty());
         assert_eq!(report.confidence, 0.20);
         assert_eq!(report.recommendations[0].action, "Collect the evidence again.");
     }

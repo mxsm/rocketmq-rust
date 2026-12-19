@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use rocketmq_admin_core::core::broker::BrokerQueryAdmin;
+use rocketmq_admin_core::core::broker::{BrokerQueryAdmin, HealthBroker};
 use rocketmq_admin_core::core::broker_lag::BrokerLagQueryAdmin;
 use rocketmq_admin_core::core::client_connection::ClientConnectionQueryAdmin;
 use rocketmq_admin_core::core::config_state::ConfigStateQueryAdmin;
@@ -73,10 +73,20 @@ pub(super) enum Source {
     Recording,
 }
 
+/// Named contexts authorize pinned masters only. Direct ad hoc health queries
+/// already have their inventory from cluster selection. A recording captures
+/// its own read each round and never follows a changed endpoint.
+pub(super) enum HealthInventory {
+    Registered,
+    Discovered(Vec<HealthBroker>),
+    Observed(Option<Vec<HealthBroker>>),
+}
+
 /// A single invocation owns one budget. Endpoints never enter a report.
 pub(super) struct Scope {
     pub(super) cluster: String,
     pub(super) masters: BTreeMap<String, String>,
+    pub(super) health: HealthInventory,
     pub(super) remaining: usize,
     pub(super) source: Source,
     pub(super) now_millis: i64,
@@ -104,6 +114,7 @@ pub(super) enum Error {
     Unavailable(&'static str),
     Missing(&'static str),
     NotRecorded(Vec<&'static str>),
+    InventoryChanged,
     Budget,
     Plan(PlanError),
     Target(super::target::Failure),
@@ -113,7 +124,7 @@ impl Error {
     pub(super) fn code(&self) -> i32 {
         match self {
             Self::Missing(_) => CliExitCode::NOT_FOUND,
-            Self::Unavailable(_) | Self::NotRecorded(_) => CliExitCode::SOFTWARE,
+            Self::Unavailable(_) | Self::NotRecorded(_) | Self::InventoryChanged => CliExitCode::SOFTWARE,
             Self::Usage(_) | Self::Budget | Self::Plan(_) | Self::Target(_) => CliExitCode::USAGE,
         }
         .as_i32()
@@ -130,6 +141,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(reason) | Self::Missing(reason) | Self::Unavailable(reason) => f.write_str(reason),
+            Self::InventoryChanged => f.write_str("The Broker inventory does not match the pinned target."),
             Self::NotRecorded(methods) => write!(f, "not recorded: {}", methods.join(", ")),
             Self::Budget => {
                 f.write_str("The next read would exceed the call budget. Narrow the query or raise --max-calls.")

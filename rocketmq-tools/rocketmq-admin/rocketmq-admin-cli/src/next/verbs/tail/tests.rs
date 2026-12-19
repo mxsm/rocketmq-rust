@@ -180,6 +180,7 @@ async fn time_search_charges_each_bound_and_keeps_the_exclusive_queue_end() {
         cluster: "East".into(),
         masters: masters(),
         remaining: 1,
+        health: crate::next::reads::HealthInventory::Registered,
         source: Source::Live,
         now_millis: NOW,
         truncated: false,

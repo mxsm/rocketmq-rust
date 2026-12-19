@@ -33,6 +33,9 @@ pub(in crate::next) fn validate(targets: &[Address]) -> Result<&Address, Error> 
     let mut selector = targets.first().ok_or(Error::Usage("Specify a recording target."))?;
     for address in targets {
         get::validate(address, None)?;
+        if !address.has_facet() && matches!(address.object(), Object::Broker { id: None, .. }) {
+            why::Request::new(address, None, false, false)?;
+        }
         if let Some(name) = address.environment() {
             if selector.environment().is_some_and(|current| current != name) {
                 return Err(Error::Usage("Recording targets must select the same context."));
@@ -85,7 +88,7 @@ pub(in crate::next) async fn capture(
             reads.select(index, Verb::Refs);
             discard(refs::run(&mut reads, scope, address).await)?;
         }
-        if matches!(address.object(), Object::Group(_)) {
+        if matches!(address.object(), Object::Group(_) | Object::Broker { id: None, .. }) {
             reads.select(index, Verb::Why);
             let request = why::Request::new(address, None, false, false)?;
             discard(request.run(&mut reads, scope).await)?;

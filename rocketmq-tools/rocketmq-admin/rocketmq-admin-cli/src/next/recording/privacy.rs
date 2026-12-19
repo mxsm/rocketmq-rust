@@ -210,7 +210,7 @@ fn check_addresses(method: &str, request: &Value, answer: Option<&Value>) -> Res
     {
         return Err(rejected());
     }
-    if let Some(arg) = request.get("request") {
+    if let Some(arg) = request.get("request").or_else(|| request.get("instance")) {
         for name in ["broker_addr", "proxy_addr", "address"] {
             if let Some(addr) = arg.get(name)
                 && !addr.is_null()
@@ -220,9 +220,20 @@ fn check_addresses(method: &str, request: &Value, answer: Option<&Value>) -> Res
             }
         }
     }
-    if method == "get_topic_route"
-        && let Some(rows) = answer.and_then(|route| route.get("brokers")).and_then(Value::as_array)
-        && rows.iter().any(|row| !addresses(&row["broker_addrs"]))
+    if let Some(broker) = request.get("broker")
+        && method == "query_health_ha"
+        && !addresses(&broker["broker_addrs"])
+    {
+        return Err(rejected());
+    }
+    let inventory = match method {
+        "get_topic_route" => answer.and_then(|route| route.get("brokers")),
+        "query_health_inventory" => answer,
+        _ => None,
+    };
+    if inventory
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|row| !addresses(&row["broker_addrs"])))
     {
         return Err(rejected());
     }

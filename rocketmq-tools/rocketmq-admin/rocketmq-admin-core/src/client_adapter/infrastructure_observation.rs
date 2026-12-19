@@ -219,7 +219,6 @@ pub(crate) async fn query_ha_status(
 
 /// Topology already captured this inventory. Reuse it so HA identities and target limits refer
 /// to the same observation, without a hidden NameServer rediscovery for every Broker group.
-#[cfg(feature = "client-adapter")]
 pub(crate) async fn query_topology_ha_status(
     source: &DefaultMQAdminExt,
     controllers: &[ControllerObservationTarget],

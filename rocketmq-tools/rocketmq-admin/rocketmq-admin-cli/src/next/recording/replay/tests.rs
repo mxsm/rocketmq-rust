@@ -52,6 +52,40 @@ fn frame(t: i64, calls: Vec<Value>) -> Sample {
 }
 
 #[tokio::test]
+async fn a_changed_replica_cannot_publish_an_inventory_over_old_health_measurements() {
+    use crate::next::verbs::record::round;
+
+    let mut identity = header();
+    identity.targets = vec!["broker/a".into()];
+    identity.masters.insert("b".into(), "127.0.0.1:10912".into());
+    let targets = ["broker/a".parse().unwrap()];
+    let mut reads = RecordedReads::new(identity, AT);
+    let inventory = |t, replica| {
+        json!({
+            "q":"query_health_inventory","req":{"cluster":"East"},"t":t,"ms":1,"target":0,"verb":"why",
+            "ok":[
+                {"broker_name":"a", "broker_addrs":{"0":"127.0.0.1:10911"}},
+                {"broker_name":"b", "broker_addrs":{"0":"127.0.0.1:10912","1":replica}}
+            ]
+        })
+    };
+    // Missing stats are recoverable. Changed pins must abort the whole
+    // capture even if the selected Broker still has the same master.
+    reads
+        .include(frame(AT - 1, vec![inventory(AT - 1, "127.0.0.1:10913")]))
+        .unwrap();
+    let mut scope = reads.scope(100).unwrap();
+    round::capture(&mut reads, &mut scope, &targets).await.unwrap();
+    reads
+        .include(frame(AT, vec![inventory(AT, "127.0.0.1:10914")]))
+        .unwrap();
+    assert!(matches!(
+        round::capture(&mut reads, &mut scope, &targets).await,
+        Err(Error::InventoryChanged)
+    ));
+}
+
+#[tokio::test]
 async fn exact_key_and_latest_nonfuture_call_win_regardless_of_scan_order() {
     let mut session = RecordedReads::new(header(), AT);
     let mut other = inventory(AT, "other");

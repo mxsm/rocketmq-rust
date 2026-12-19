@@ -25,7 +25,7 @@ use rocketmq_admin_core::core::{AdminError, AdminResult};
 
 type Masters = BTreeMap<String, String>;
 
-pub(super) fn reason(error: &AdminError) -> GapReason {
+pub(in crate::next) fn reason(error: &AdminError) -> GapReason {
     match error.http_status().as_u16() {
         401 | 403 => GapReason::PermissionDenied,
         408 | 504 => GapReason::Timeout,

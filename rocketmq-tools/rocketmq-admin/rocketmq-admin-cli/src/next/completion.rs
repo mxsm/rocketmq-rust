@@ -72,16 +72,20 @@ fn selector(prefix: &str) -> Option<(Address, Kind)> {
     } else {
         prefix.parse().ok()?
     };
+    let kind = inventory_kind(&address)?;
+    Some((address, kind))
+}
+
+fn inventory_kind(address: &Address) -> Option<Kind> {
     if address.has_facet() {
         return None;
     }
-    let kind = match address.object() {
-        Object::Group(_) => Kind::Groups,
-        Object::Topic(_) => Kind::Topics,
-        Object::Broker { id: None, .. } => Kind::Brokers,
-        _ => return None,
-    };
-    Some((address, kind))
+    match address.object() {
+        Object::Group(_) => Some(Kind::Groups),
+        Object::Topic(_) => Some(Kind::Topics),
+        Object::Broker { id: None, .. } => Some(Kind::Brokers),
+        _ => None,
+    }
 }
 
 fn candidates(report: Report, prefix: &str, address: &Address) -> String {
@@ -92,7 +96,7 @@ fn candidates(report: Report, prefix: &str, address: &Address) -> String {
     let mut names = BTreeSet::new();
     for row in report.rows {
         let name = row.address;
-        if name.starts_with(local) && name.parse::<Address>().is_ok_and(|a| !a.has_facet()) {
+        if name.starts_with(local) && name.parse::<Address>().is_ok_and(|a| inventory_kind(&a).is_some()) {
             names.insert(name);
             if names.len() > MAX_CANDIDATES {
                 names.pop_last();
@@ -185,6 +189,8 @@ mod tests {
             "broker/aa",
             "broker/ab",
             "broker/aa",
+            "broker/aa:0",
+            "broker/ab:1",
             "broker/a\nsecret",
             "broker/a/config",
         ] {

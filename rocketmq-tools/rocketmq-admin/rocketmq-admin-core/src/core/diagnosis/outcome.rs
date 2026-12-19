@@ -91,6 +91,7 @@ pub enum MissingEvidence {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RuleValue {
     Count(u64),
+    Bytes(i64),
     Messages(i64),
     Millis(u64),
     Rate(f64),

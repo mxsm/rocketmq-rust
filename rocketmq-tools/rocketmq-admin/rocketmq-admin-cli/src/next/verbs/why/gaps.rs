@@ -24,7 +24,7 @@ use rocketmq_admin_core::core::diagnosis::{
 
 use super::{Diagnosis, Next, Report, TopicDiagnosis};
 
-fn reason(gap: GapReason) -> &'static str {
+pub(super) fn reason(gap: GapReason) -> &'static str {
     match gap {
         GapReason::Timeout => "timed out",
         GapReason::Unreachable => "did not return a usable reply",
@@ -36,7 +36,7 @@ fn reason(gap: GapReason) -> &'static str {
     }
 }
 
-fn coverage(observed: &BrokerCoverage) -> String {
+pub(super) fn coverage(observed: &BrokerCoverage) -> String {
     let expected = observed.expected.map_or_else(|| "?".into(), |n| n.to_string());
     let mut text = format!("{}/{expected} Brokers answered", observed.answered);
     for (name, gap) in observed.unanswered() {

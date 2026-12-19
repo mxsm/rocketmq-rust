@@ -87,6 +87,30 @@ pub struct BrokerRuntimeRow {
     pub role: Option<String>,
 }
 
+/// Membership of one logical Broker as advertised by one NameServer observation.
+/// A group of replicas without an ID-zero master is valid diagnostic evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthBroker {
+    pub broker_name: String,
+    pub broker_addrs: BTreeMap<u64, String>,
+}
+
+/// A single endpoint explicitly authorized by the caller for this observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthInstance {
+    pub broker_name: String,
+    pub broker_id: u64,
+    pub broker_addr: String,
+}
+
+/// The summary and diagnostic measurements from the same runtime response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthRuntime {
+    /// A legacy reply may omit this field. Only an explicit false proves inactivity.
+    pub broker_active: Option<bool>,
+    pub diagnostics: super::diagnosis::broker::Diagnostics,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeBrokerRuntimeRequest {
     pub cluster: String,
@@ -736,8 +760,44 @@ pub trait BrokerAdmin: Send {
     }
 }
 
+fn unavailable_health_read<T: 'static>(operation: &'static str) -> AdminFuture<'static, T> {
+    Box::pin(async move {
+        Err(crate::core::AdminError::operation_failed(
+            operation,
+            "Broker health reads are unavailable",
+        ))
+    })
+}
+
 /// Read-only broker administration capability.
 pub trait BrokerQueryAdmin: Send {
+    /// Discover all registered instances in the requested cluster in one read.
+    fn query_health_inventory<'a>(&'a mut self, _cluster: &'a str) -> AdminFuture<'a, Vec<HealthBroker>> {
+        unavailable_health_read("query_health_inventory")
+    }
+
+    /// Fetch one pinned instance's runtime table exactly once.
+    fn query_health_runtime<'a>(&'a mut self, _instance: &'a HealthInstance) -> AdminFuture<'a, HealthRuntime> {
+        unavailable_health_read("query_health_runtime")
+    }
+
+    /// Read only the allowlisted settings compared by the health rules.
+    fn query_health_config<'a>(
+        &'a mut self,
+        _instance: &'a HealthInstance,
+    ) -> AdminFuture<'a, super::diagnosis::broker::Config> {
+        unavailable_health_read("query_health_config")
+    }
+
+    /// Read the pinned master once, matching connections to the supplied inventory.
+    fn query_health_ha<'a>(
+        &'a mut self,
+        _cluster: &'a str,
+        _broker: &'a HealthBroker,
+    ) -> AdminFuture<'a, super::infrastructure_observation::BrokerHaObservation> {
+        unavailable_health_read("query_health_ha")
+    }
+
     /// Read the slow-consumer protection flag once per pinned master. A reply
     /// without the setting maps to `None`. Failed Brokers have no entry.
     ///
@@ -1039,15 +1099,7 @@ fn broker_logger(logger: impl Into<String>) -> AdminResult<String> {
 
 pub(super) fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult<String> {
     let broker_name = required("broker_name", broker_name)?;
-    if broker_name.len() > 100
-        || broker_name.parse::<std::net::IpAddr>().is_ok()
-        || broker_name.parse::<std::net::SocketAddr>().is_ok()
-        || broker_name.contains([':', '/', '\\', '@', '=', '&', '?'])
-        || broker_name.chars().any(char::is_control)
-        || !broker_name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
-    {
+    if !is_logical_broker_name(&broker_name) {
         Err(crate::core::AdminError::invalid_argument(
             "broker_name",
             "must be a logical Broker identifier of at most 100 bytes",
@@ -1055,6 +1107,17 @@ pub(super) fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult
     } else {
         Ok(broker_name)
     }
+}
+
+/// Validate a logical Broker identifier exactly as it will be used in a
+/// targeted query. Endpoints and empty names are never inventory selectors.
+pub fn is_logical_broker_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name.parse::<std::net::IpAddr>().is_err()
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.'))
 }
 
 /// Validate a bounded, one-to-one mapping of logical Brokers to master endpoints.
@@ -1433,7 +1496,7 @@ fn runtime_value<'a>(runtime: &'a KVTable, key: &str) -> Option<&'a str> {
 }
 
 #[cfg(any(feature = "read-client-adapter", test))]
-fn runtime_bool(runtime: &KVTable, key: &str) -> Option<bool> {
+pub(crate) fn runtime_bool(runtime: &KVTable, key: &str) -> Option<bool> {
     match runtime_value(runtime, key)? {
         "true" => Some(true),
         "false" => Some(false),

@@ -43,6 +43,9 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
     for example in [
         "[env:]kind/name[/facet]",
         "rocketmq-rs why group/NAME",
+        "rocketmq-rs why broker/NAME",
+        "prod:broker/broker-a",
+        "all broker IDs",
         "--fail-on cause",
         "rocketmq-rs wait <ADDRESS>",
         "--until",
@@ -59,6 +62,8 @@ fn preview_help_teaches_pasteable_addresses_without_changing_legacy_help() {
     ] {
         assert!(help.contains(example), "missing {example}");
     }
+    let broker_usage = help.lines().find(|line| line.contains("why broker/NAME")).unwrap();
+    assert!(!broker_usage.contains("--topic"));
     let admin = invoke(ADMIN, &["--help"]);
     assert!(admin.status.success());
     assert!(!String::from_utf8(admin.stdout).unwrap().contains("[/facet]"));

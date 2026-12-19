@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Consumer lag diagnosis over completed reads. Callers own the observation clock,
+//! Diagnosis over completed reads. Callers own the observation clock,
 //! snapshots, transport failures and the presentation of the recommended actions.
 
+pub mod broker;
+pub mod health;
 mod lag;
 mod observations;
 mod outcome;

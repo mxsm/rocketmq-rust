@@ -100,6 +100,38 @@ fn rewrite_lookup_keys_as_well_as_nested_broker_failures_and_client_relays() {
 }
 
 #[test]
+fn health_inventory_ha_and_per_instance_keys_share_the_same_aliases() {
+    let broker =
+        json!({"broker_name":"broker-private","broker_addrs":{"0":"master-private:10911","1":"replica-private:10911"}});
+    let instance = json!({"broker_name":"broker-private","broker_id":1,"broker_addr":"replica-private:10911"});
+    let mut calls = [
+        json!({"q":"query_health_inventory","req":{"cluster":"east-lab"},"ok":[broker]}),
+        json!({"q":"query_health_ha","req":{"cluster":"east-lab","broker":broker},
+               "ok":{"connections":[{"replica":{"broker_name":"broker-private","broker_id":1}}]}}),
+        json!({"q":"query_health_runtime","req":{"instance":instance},"ok":{"broker_active":true}}),
+        json!({"q":"query_health_config","req":{"instance":instance},"ok":{"broker_id":1}}),
+    ];
+    let mut names = Names::default();
+    for call in &mut calls {
+        Pass::Collect(&mut names).call(call).unwrap();
+    }
+    let aliases = names.seal().unwrap();
+    let scan = names.scanner().unwrap();
+    for call in &mut calls {
+        Pass::Apply(&aliases).call(call).unwrap();
+        scan.check(Cursor::new(call.to_string())).unwrap();
+    }
+    let inventory = &calls[0]["ok"][0];
+    assert_eq!(inventory, &calls[1]["req"]["broker"]);
+    let replica = &calls[1]["ok"]["connections"][0]["replica"];
+    assert_eq!(inventory["broker_name"], replica["broker_name"]);
+    assert_eq!(calls[2]["req"], calls[3]["req"]);
+    let arg = &calls[2]["req"]["instance"];
+    assert_eq!(arg["broker_name"], replica["broker_name"]);
+    assert_eq!(arg["broker_addr"], inventory["broker_addrs"]["1"]);
+}
+
+#[test]
 fn expanded_and_compact_ipv6_keep_the_same_owner_for_message_replay() {
     let expanded = "[2001:0db8:0:0:0:0:0:1]:10911";
     let socket = "[2001:db8::1]:10911".parse::<SocketAddr>().unwrap();

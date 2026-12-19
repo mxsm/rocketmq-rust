@@ -101,6 +101,8 @@ fn generation_and_invalid_prefixes_never_contact_the_cluster() {
     for args in [
         &["__complete"][..],
         &["__complete", "group/private/config"],
+        &["__complete", "broker/private:0"],
+        &["__complete", "prod:broker/private/replicas"],
         &["__complete", "topic/private\nvalue"],
         &["__complete", "group/ord", "--where", "private"],
         &["__complete", "group/ord", "--at", "flight.rmqrec"],
@@ -233,7 +235,7 @@ async fn exercise_shell(shell: &str, args: &[&str], expected: &str) {
     cli.env("PATH", std::env::join_paths(paths).unwrap())
         .env("TEST_NS", listener.local_addr().unwrap().to_string())
         .env("POWERSHELL_TELEMETRY_OPTOUT", "1");
-    let requests = &[106, 224, 106, 201, 106, 201, 106, 201, 106, 106, 201];
+    let requests = &[106, 224, 106, 201, 106, 201, 106, 106, 201, 106, 106, 201];
     assert_eq!(run(&listener, cli, requests).await, expected);
 }
 
@@ -258,7 +260,23 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         COMP_CWORD=4
         _rocketmq__rs rocketmq-rs group/f "$TEST_NS"
         printf '%s\n' "${COMPREPLY[@]}"
+        COMP_WORDS=(rocketmq-rs why -n "$TEST_NS" broker/b)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs broker/b "$TEST_NS"
+        printf '%s\n' "${COMPREPLY[@]}"
         COMP_WORDS=(rocketmq-rs why group/orders --at flight.rmqrec --fail-on c)
+        COMP_CWORD=6
+        _rocketmq__rs rocketmq-rs c --fail-on
+        [[ ${COMPREPLY[*]} == cause ]] || exit 1
+        COMP_WORDS=(rocketmq-rs why east : broker/broker-a --to)
+        COMP_CWORD=5
+        _rocketmq__rs rocketmq-rs --to broker/broker-a
+        [[ ${#COMPREPLY[@]} -eq 0 ]] || exit 1
+        COMP_WORDS=(rocketmq-rs why group/orders --to)
+        COMP_CWORD=3
+        _rocketmq__rs rocketmq-rs --to group/orders
+        [[ ${COMPREPLY[*]} == --topic ]] || exit 1
+        COMP_WORDS=(rocketmq-rs why broker/broker-a --at flight.rmqrec --fail-on c)
         COMP_CWORD=6
         _rocketmq__rs rocketmq-rs c --fail-on
         printf '%s\n' "${COMPREPLY[@]}"
@@ -315,6 +333,18 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
         # Replay never asks a configured live target for completion, even
         # while completing a path or editing an address before the option.
         export NAMESRV_ADDR="$TEST_NS"
+        COMP_WORDS=(rocketmq-rs why east : broker/b --at=flight.rmqrec)
+        COMP_CWORD=4
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs why --at flight.rmqrec broker/b)
+        COMP_CWORD=4
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs why --topic Orders broker/b)
+        COMP_CWORD=4
+        _rocketmq_rs_online && exit 1
+        COMP_WORDS=(rocketmq-rs why topic/Ord)
+        COMP_CWORD=2
+        _rocketmq_rs_online && exit 1
         COMP_WORDS=(rocketmq-rs record pack group/ord)
         COMP_CWORD=3
         _rocketmq_rs_online && exit 1
@@ -355,7 +385,7 @@ async fn bash_completes_static_choices_and_a_split_endpoint() {
     exercise_shell(
         "bash",
         &["--noprofile", "--norc", "-c", script],
-        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\ncause\n--from\n--redact\n--limit\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
+        "groups\ntopic/Orders\ntopic/Order\\|New\ngroup/orders\ngroup/fresh\nbroker/broker-a\ncause\n--from\n--redact\n--limit\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
     )
     .await;
 }
@@ -367,12 +397,25 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
         . ([scriptblock]::Create((rocketmq-rs completion powershell | Out-String)))
         foreach ($line in 'rocketmq-rs ls gro','rocketmq-rs ls groups --output j',
                 "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",
-                "rocketmq-rs why -n $env:TEST_NS group/f",'rocketmq-rs why group/orders --at flight.rmqrec --fail-on c',
+                "rocketmq-rs why -n $env:TEST_NS group/f","rocketmq-rs why -n $env:TEST_NS broker/b",
+                'rocketmq-rs why broker/broker-a --at flight.rmqrec --fail-on c',
                 'rocketmq-rs diff group/orders --fro',
                 'rocketmq-rs record pack group/ord --red','rocketmq-rs tail topic/Orders --lim',
                 "rocketmq-rs wait -n $env:TEST_NS group/ord","rocketmq-rs watch -n $env:TEST_NS broker/b",
                 'rocketmq-rs watch lag --rou',"rocketmq-rs record -n $env:TEST_NS -o east:group/path topic/Orders group/ord") {
             (TabExpansion2 $line $line.Length).CompletionMatches.CompletionText
+        }
+        $line = 'rocketmq-rs why group/orders --at flight.rmqrec --fail-on c'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne 'cause') {
+            throw 'Group replay lost the static failure condition'
+        }
+        $line = 'rocketmq-rs why east:broker/broker-a --to'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -ccontains '--topic') {
+            throw 'Broker diagnosis advertised a group-only option'
+        }
+        $line = 'rocketmq-rs why group/orders --to'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne '--topic') {
+            throw 'Group diagnosis lost its topic filter'
         }
         # Probe the completer separately from the restricted broker name parser.
         $script:lookups = 0
@@ -402,10 +445,15 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
                 'rocketmq-rs record pack flight.rmqrec --from group/ord',
                 'rocketmq-rs tail topic/Orders --from group/ord',
                 'rocketmq-rs why group/orders --at group/ord',
+                'rocketmq-rs why --at flight.rmqrec broker/b',
+                'rocketmq-rs why --topic=Orders broker/b',
+                'rocketmq-rs why topic/Ord',
                 'rocketmq-rs ls queues --at flight.rmqrec@10:42 --on group/ord') {
             $null = TabExpansion2 $line $line.Length
         }
         $line = 'rocketmq-rs why group/ord --at flight.rmqrec'
+        $null = TabExpansion2 $line $line.IndexOf(' --at')
+        $line = 'rocketmq-rs why east:broker/b --at=flight.rmqrec'
         $null = TabExpansion2 $line $line.IndexOf(' --at')
         if ($script:lookups -ne $before) { throw 'Replay completion attempted a live lookup' }
         $emptyCases = @(
@@ -441,7 +489,7 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
     exercise_shell(
         "pwsh",
         &[args[0], args[1], args[2], script],
-        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\ncause\n--from\n--redact\n--limit\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
+        "groups\njson\ntopic/Orders\n'topic/Order|New'\ngroup/orders\ngroup/fresh\nbroker/broker-a\ncause\n--from\n--redact\n--limit\ngroup/orders\nbroker/broker-a\n--rounds\ngroup/orders\n",
     )
     .await;
 }

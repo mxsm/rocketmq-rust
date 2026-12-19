@@ -63,6 +63,7 @@ use crate::core::broker::QueryBrokerDiagnosticsResult;
 use crate::core::broker::QueryBrokerDiagnosticsTargetRequest;
 use crate::core::broker::QueryBrokerLogFilterStateRequest;
 use crate::core::broker::QueryBrokerLogFilterStateTargetRequest;
+use crate::core::broker::{HealthBroker, HealthInstance, HealthRuntime};
 use crate::core::broker_lag::{BrokerLagQueryAdmin, GroupLagRow, QueryBrokerLagRequest};
 use crate::core::client_connection::ClientConnectionObservation;
 use crate::core::client_connection::ClientConnectionQueryAdmin;
@@ -140,6 +141,9 @@ mod tail;
 
 #[path = "read/lag.rs"]
 mod lag;
+
+#[path = "read/health.rs"]
+mod health;
 
 #[path = "read/pinned.rs"]
 pub(crate) mod pinned;
@@ -813,6 +817,29 @@ impl DerefMut for ReadAdminGuard {
 }
 
 impl BrokerQueryAdmin for ReadAdminSession {
+    fn query_health_inventory<'a>(&'a mut self, cluster: &'a str) -> AdminFuture<'a, Vec<HealthBroker>> {
+        Box::pin(health::inventory(self, cluster))
+    }
+
+    fn query_health_runtime<'a>(&'a mut self, instance: &'a HealthInstance) -> AdminFuture<'a, HealthRuntime> {
+        Box::pin(health::runtime(self, instance))
+    }
+
+    fn query_health_config<'a>(
+        &'a mut self,
+        instance: &'a HealthInstance,
+    ) -> AdminFuture<'a, crate::core::diagnosis::broker::Config> {
+        Box::pin(health::config(self, instance))
+    }
+
+    fn query_health_ha<'a>(
+        &'a mut self,
+        cluster: &'a str,
+        broker: &'a HealthBroker,
+    ) -> AdminFuture<'a, crate::core::infrastructure_observation::BrokerHaObservation> {
+        Box::pin(health::ha(self, cluster, broker))
+    }
+
     fn query_slow_consumer_protection_pinned<'a>(
         &'a mut self,
         masters: &'a BTreeMap<String, String>,
