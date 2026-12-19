@@ -637,6 +637,47 @@ Exit 0 means the observations match. Exit 1 means they differ. If either
 side has an unknown value, `diff` reports `cannot compare` and exits 70 even
 when other fields differ. It does not accept `--allow-unknown`.
 
+### Review a change plan
+
+A plan shows what would change on each primary Broker. For example,
+both Brokers below would grant read access only, but they start with
+different permissions. Check each row and the undo conditions.
+
+```text
+PLAN  53d610  nothing has been written
+  Context  prod  cluster East
+  Object   topic/Orders
+  Scope    2 Broker(s)
+  broker-a
+    order  false -> true
+    perm  6 -> 4
+  broker-b
+    order  false -> true
+    perm  2 -> 4
+  Undo     available after checking the changed fields
+```
+
+This example illustrates the read-only planning engine. The current preview
+does not expose `set` or `--apply`. A plan requires a registered context.
+An ad hoc `-n` address cannot select the Brokers for a change.
+
+The six hexadecimal characters after `PLAN` identify the beginning of a
+SHA-256 digest. It covers the environment, cluster, object, affected Brokers,
+current and requested values for the selected fields, blockers and undo
+conditions. The keys are sorted before hashing. Changing the order of
+fields or updating an unrelated group leaves the digest alone. Table
+versions are kept separately for conditional checks. The review check
+requires at least six hexadecimal characters for `--expect` and compares
+the **full** reviewed and recalculated digests.
+
+Each primary must support the required read. An explicit unsupported
+reply from even one Java or older Rust Broker blocks the entire plan.
+An unsupported field or Topic type also blocks it. The plan shows how to
+look up the relevant legacy command, for example
+`rocketmq-rs mqadmin-rs help updateTopic`. Review that command's effects
+separately. There is no automatic fallback. Missing configuration, denied
+access and incomplete reads also prevent execution.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its
