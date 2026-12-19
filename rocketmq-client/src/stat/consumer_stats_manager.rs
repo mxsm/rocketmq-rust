@@ -308,8 +308,10 @@ impl ConsumerStatsManager {
     /// Returns a point-in-time [`ConsumeStatus`] snapshot for the given
     /// consumer group and topic.
     ///
-    /// - Pull / consume RT uses the per-minute average; consume RT falls back to the per-hour
-    ///   average when the per-minute window is empty.
+    /// - Pull RT uses the per-minute average.
+    /// - Consume RT uses the per-hour average when the per-minute response-time
+    ///   sum is zero, including when every observation was 0 ms. Otherwise it
+    ///   uses the per-minute average.
     /// - `consume_failed_msgs` accumulates the per-hour sum of failed messages.
     pub fn consume_status(&self, group: &str, topic: &str) -> ConsumeStatus {
         let key = stats_key(topic, group);
