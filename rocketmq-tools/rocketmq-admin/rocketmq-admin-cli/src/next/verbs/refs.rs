@@ -14,6 +14,7 @@
 
 //! Connections between a topic, its consumer groups and their clients.
 
+use rocketmq_admin_core::core::consumer::GroupConfigTables;
 use rocketmq_admin_core::core::consumer_observation::ConsumerProgressQueueRow;
 use rocketmq_admin_core::core::topic_observation::QueryTopicSubscribersRequest;
 use rocketmq_model::common::mix_all::{get_dlq_topic, get_retry_topic};
@@ -133,14 +134,25 @@ fn last_commit(topic: &str, queues: &[ConsumerProgressQueueRow]) -> Cell {
     latest.map_or(Cell::Null, Cell::from)
 }
 
-async fn group(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<Report, Error> {
+/// Prove membership before reading live clients. An offline group's optional
+/// subscription list can be absent even when every connection read succeeded.
+pub(super) async fn group_evidence(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    group: &str,
+) -> Result<(GroupConfigTables, clients::Connections), Error> {
     scope.ensure(scope.masters.len().saturating_mul(2))?;
     let configs = reads::group_tables(reads, scope, group).await?;
+    let evidence = clients::connections(reads, scope, group).await?;
+    Ok((configs, evidence))
+}
+
+async fn group(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<Report, Error> {
+    let (configs, evidence) = group_evidence(reads, scope, group).await?;
     let mut report = Report::default();
     if configs.len() != scope.masters.len() {
         report.unknown(format!("Incomplete configuration for group/{group}"));
     }
-    let evidence = clients::connections(reads, scope, group).await?;
     for mut client in evidence.records(group) {
         client.set("relation", "client");
         report.push(client);

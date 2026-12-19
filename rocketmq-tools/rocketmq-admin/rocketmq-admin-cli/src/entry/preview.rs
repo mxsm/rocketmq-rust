@@ -34,6 +34,10 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs ls <KIND> [--on ADDRESS] [--where SQL92] [--output json]
        rocketmq-rs ls ops [--on ADDRESS] [--context-file PATH]
        rocketmq-rs get op/ID [--context-file PATH]
+       rocketmq-rs new <ADDRESS> [FIELD=VALUE]... [--like ADDRESS] [--apply --expect DIGEST]
+       rocketmq-rs new -f PATH [--context NAME] [--apply --expect DIGEST]
+       rocketmq-rs rm <ADDRESS> [--even-if-in-use] [--apply --expect DIGEST]
+       rocketmq-rs run <OPERATION> <ADDRESS> [OPTIONS] [--apply --expect DIGEST]
        rocketmq-rs run clean-ops [--keep-days N] [--context-file PATH]
        rocketmq-rs set <ADDRESS> <FIELD=VALUE>... [--broker NAME]... [--topic NAME]
                        [--apply [--expect DIGEST] [--note TEXT]] [--output json]
@@ -60,6 +64,9 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
   set                     Preview changes or apply them with conditional writes and read-back
+  new                     Create only where absent on every selected Broker
+  rm                      Check references and recent writes before deleting
+  run                     Preview or perform an irreversible one-off operation
   run clean-ops           Remove local operations older than 90 days by default
   refs                    Show the clients and topics of a group or the groups using a topic
   why                     Explain consumer lag, broker or cluster health, or message delivery
@@ -79,7 +86,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
 
 Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
 For local operations omit --at. Only get op/ID with a missing result checks the registered cluster.
-The read ceiling blocks run clean-ops.
+The read ceiling blocks run clean-ops and all --apply requests.
+Remote new, rm and run commands default to previews and require a registered context.
 For set, select a registered context, for example 'rocketmq-rs set prod:topic/Orders perm=4'.
 Use --apply to confirm by name in a terminal or supply --apply --expect DIGEST in a script.
 For why broker/NAME, use a logical name without an ID or facet to check all broker IDs.
@@ -127,8 +135,8 @@ Use 'rocketmq-rs ls --help' for queries and offline plans.";
 pub(super) fn run(args: &[OsString]) -> i32 {
     match args.first().and_then(|arg| arg.to_str()) {
         Some(
-            "ls" | "get" | "set" | "refs" | "why" | "diff" | "wait" | "watch" | "record" | "tail" | "catalog"
-            | "completion" | "run",
+            "ls" | "get" | "set" | "new" | "rm" | "refs" | "why" | "diff" | "wait" | "watch" | "record" | "tail"
+            | "catalog" | "completion" | "run",
         ) => {
             return crate::next::query(args, super::admin_cli_runtime_config());
         }

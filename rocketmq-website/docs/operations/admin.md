@@ -40,7 +40,7 @@ cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- diagnose lag --help
 cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerProgress
 ```
 
-Tasks such as `diagnose lag` and `watch lag` keep their output and exit codes. Use the `mqadmin-rs` prefix for existing domain or flat commands. Omitting it in `rocketmq-rs consumerProgress` returns 64 without a connection. The diagnostic shows the compatible invocation and a preview of the planned syntax with placeholders.
+Tasks such as `diagnose lag` and `watch lag` keep their output and exit codes. Use the `mqadmin-rs` prefix for existing domain or flat commands. Omitting it in `rocketmq-rs consumerProgress` returns 64 without a connection. The diagnostic shows the compatible invocation and suggested syntax with placeholders.
 
 Extract the Linux archive into an empty directory. Run `./install.sh "$HOME/.local/bin"` there to install the commands. The installer leaves an existing `rocketmq-rs` on PATH untouched and prints a hint.
 
@@ -778,6 +778,95 @@ The `undo` command is not yet available. Drain the added queues before
 restoring the original queue count. Conditional writes cannot remove a
 newly created consume mode override.
 
+### Create a Topic or consumer group
+
+`new`, `rm` and remote `run` commands require a registered context and preview
+by default. This example copies the basic settings of `Orders` from `prod`
+to `east-test`. Register both contexts first.
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders --output json
+```
+
+Review `data.brokers` and check that `data.applyAvailable` is true. Save this
+preview's `data.digest` as `REVIEWED_DIGEST`. The next command creates the Topic.
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders \
+  --apply --expect "$REVIEWED_DIGEST" --output json
+```
+
+Scripts must pass the reviewed digest with `--expect`. At a terminal, type
+the exact object name (here `OrdersCopy`) even with `--expect`. Both `new` and
+`rm` target all registered primaries by default. Repeat `--broker NAME` to
+narrow the selection. `new` requires absence on each selected Broker, creates
+conditionally and reads each result back.
+
+- A new Topic defaults to 8 read and 8 write queues, `perm=6`, `order=false`
+  and `message-type=normal`. A new group defaults to 16 retries.
+- `--like` copies the basic fields listed under `set` from the same object
+  kind. It matches Brokers by logical name. Without a match, the available
+  sources must agree. Add `FIELD=VALUE` to override a default or copied value.
+  Attributes, group retry policies, messages and offsets stay at the source.
+  For `order=true`, apply checks the NameServer order map for every ordered
+  target before the first write. If it would need changing, the batch stops.
+
+For a batch, preview `rocketmq-rs new -f objects.yaml --output json`. Use a
+YAML or JSON list of 1–64 unique targets in one context (up to 1 MiB).
+
+```yaml
+- address: east-test:topic/OrdersCopy
+  like: prod:topic/Orders
+- address: east-test:group/orders-copy
+  fields: {retry-max-times: 8}
+```
+
+Review `data.items` and use the single batch digest. Each attempted object
+gets its own intent and result. The batch stops on the first failure.
+
+### Check usage before deleting
+
+```bash
+rocketmq-rs rm east-test:topic/OrdersCopy --output json
+```
+
+Check `data.usage` for live references. Online consumers, a Topic write in
+the last 10 minutes or incomplete evidence block deletion. Brokers cannot
+link producers to Topics, so `Producers unknown` alone does not block it.
+To accept the risk, repeat the preview with `--even-if-in-use` and keep the
+flag when applying that digest.
+
+**Stop traffic first.** The CLI rechecks usage after confirmation, checks
+each Broker's configuration before deletion and verifies absence afterwards.
+The Broker has no atomic conditional delete. Deleting a Topic removes its
+messages and offsets. Deleting a group removes its offsets. NameServer
+routes may remain. Only basic settings can be rebuilt from the local plan.
+
+### Run a one-off operation
+
+Preview with `rocketmq-rs run send-check east-test:topic/OrdersCopy`. Applying
+this check sends real messages. Choose the scope carefully.
+
+| Arguments after `rocketmq-rs run` | Effect on apply |
+| --- | --- |
+| `clean-cq broker/NAME [--topic TOPIC]` | Clean all eligible queues on the Broker. `--topic` only checks the route. |
+| `clean-topics broker/NAME` or `clean-log broker/NAME` | Clean unused Topic data or request expired CommitLog cleanup. |
+| `reset-flush-offset broker/NAME:ID --offset N` | Set the primary flush offset on a replica (ID > 0). Consumer offsets stay unchanged. |
+| `switch-timer broker/NAME --role F` | Switch to the file time wheel (`F`) or RocksDB timeline (`R`). |
+| `lite-dispatch broker/NAME --topic TOPIC --group GROUP` | Trigger Lite dispatch for all clients in the group or add `--client-id ID` for one. `--topic` only selects the route. |
+| `send topic/NAME --body TEXT` | Send one message. Optional flags include `--keys KEYS`, `--tags TAGS` and the pair `--broker NAME --queue N`. |
+| `deliver topic/NAME --message-id ID --group GROUP --client-id CID` | Use the physical message ID. The CLI checks the stored Topic and owner before requesting delivery. The client may process the message again. |
+| `send-check topic/NAME`, `send-check broker/NAME` or `send-check cluster/NAME` | Defaults to `--count 2 --size 128` (bytes). Topics require at least two messages. A cluster sends the count per primary. A Broker sends one extra warm-up message. |
+
+`run elect broker/NAME` and `run clean-metadata controller/NAME` only preview
+the compatible command in `data.legacyCommand`. Changes to users, ACLs,
+Controller settings, NameServer settings or keys, `set topic/NAME/order`
+and removing cold data flow limits also stop at the preview.
+`run clean-ops` immediately cleans old local records.
+
+There is no automatic retry, rollback or undo. If a result is unknown,
+check `rocketmq-rs get op/ID` and the target before repeating a command.
+
 ### Inspect the local operation log
 
 Use `ls ops` to find changes recorded on this machine. Add `--on` to narrow
@@ -798,11 +887,13 @@ another private file. On Unix, the directory uses mode `0700` and files use
 
 An operation must save its intent in `<id>.plan.json` before changing the
 cluster. It saves the outcome in `<id>.result.json` afterwards.
-The log stores only permitted configuration fields and consumer group
-attribute names. Keep credentials and message bodies out of notes.
+The log limits configuration details to permitted fields and consumer group
+attribute names. It omits message bodies. Keep credentials and message bodies
+out of notes.
 
-`ls ops` stays offline, even when it shows **result unknown**. Only a missing
-result file makes `get op/…` check live values. It uses the recorded context,
+`ls ops` stays offline, even when it shows **result unknown**. A missing
+`run` result cannot be reconstructed from live state. For configuration changes
+with a missing result, `get op/…` checks live values using the recorded context,
 cluster and pinned Brokers, ignoring shell defaults. If the identity check
 fails, the values remain unknown. A match with the target shows the current
 state but cannot establish who changed it. The result stays `partial` and
@@ -863,10 +954,11 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
-accepts commands in this mode. It allows `ls`, `get`, `set` previews, `refs`,
-`why`, `wait`, `watch <address>`, `record`, `record pack`, `diff`, `tail`,
-`catalog`, `completion`, `--show-target`, help and version information.
-Writes, older tasks and compatibility entry points such as `mqadmin-rs` and
+accepts commands in this mode. It allows `set`, `new`, `rm` and remote `run`
+previews. You can also use `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
+`record`, `record pack`, `diff`, `tail`, `catalog`, `completion`, `--show-target`,
+help and version information. Writes (including `run clean-ops`), older
+tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other
 than `read`, including an empty string, returns 64. With the variable unset,
 existing commands keep their output and exit codes.

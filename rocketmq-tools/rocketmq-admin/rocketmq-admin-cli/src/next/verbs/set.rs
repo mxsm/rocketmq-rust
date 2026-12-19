@@ -128,6 +128,26 @@ impl Set {
     }
 
     pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
+        if let Some(legacy) = super::change::set_legacy(&self.address, &self.fields) {
+            if self.topic.is_some()
+                || !self.brokers.is_empty()
+                || !self.apply && self.annotation.has_note()
+                || self.fields.iter().any(|pair| {
+                    !pair
+                        .split_once('=')
+                        .is_some_and(|(key, value)| !key.is_empty() && !value.is_empty())
+                })
+            {
+                return Err(Error::Usage("Use only FIELD=VALUE with this preview."));
+            }
+            let context = super::change::registered(
+                &self.address,
+                self.context.clone(),
+                self.context_file.clone(),
+                self.cluster.clone(),
+            )?;
+            return super::change::guide("set", &context, &self.address, legacy, self.apply, self.output);
+        }
         let request = self.request()?;
         let interactive = io::stdin().is_terminal();
         if self.apply {
@@ -189,7 +209,7 @@ impl Set {
     }
 }
 
-fn confirm(plan: &Plan, name: &str) -> bool {
+pub(in crate::next) fn confirm(plan: impl std::fmt::Display, name: &str) -> bool {
     let mut prompt = io::stderr().lock();
     if write!(prompt, "{plan}Type {name} to apply: ")
         .and_then(|_| prompt.flush())

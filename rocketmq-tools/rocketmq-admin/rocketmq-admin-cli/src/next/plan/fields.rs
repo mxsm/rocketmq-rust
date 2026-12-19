@@ -32,6 +32,9 @@ pub(in crate::next) enum Value {
     Negative(i32),
     Message(TopicMessageType),
     Mode(RequestMode),
+    /// An explicit null target in a deletion plan. A missing current value
+    /// is still represented by Option on the observation side.
+    Absent,
 }
 
 impl From<i32> for Value {
@@ -43,6 +46,7 @@ impl From<i32> for Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Absent => f.write_str("absent"),
             Self::Toggle(b) => b.fmt(f),
             Self::Number(n) => n.fmt(f),
             Self::Negative(n) => n.fmt(f),

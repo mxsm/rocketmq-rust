@@ -39,7 +39,7 @@ cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- diagnose lag --help
 cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerProgress
 ```
 
-`diagnose lag` 和 `watch lag` 等任务保留原有输出和退出码。使用已有的命令域或扁平命令时，请加 `mqadmin-rs` 前缀。直接运行 `rocketmq-rs consumerProgress` 会以 64 退出，不会连接集群。错误信息会给出兼容写法，并用占位符展示规划中的新语法。
+`diagnose lag` 和 `watch lag` 等任务保留原有输出和退出码。使用已有的命令域或扁平命令时，请加 `mqadmin-rs` 前缀。直接运行 `rocketmq-rs consumerProgress` 会以 64 退出，不会连接集群。错误信息会给出兼容写法，并用占位符展示建议的新语法。
 
 将 Linux 归档解压到空目录，在该目录执行 `./install.sh "$HOME/.local/bin"`。如果 PATH 中已有 `rocketmq-rs`，安装脚本会保留原程序并给出提示。
 
@@ -676,6 +676,87 @@ CLI 保留各 Broker 上未选字段的原值，逐台回读验证，最后把�
 当前版本尚未提供 `undo` 命令。恢复原队列数前，必须先消费完新增队列中的消息。
 新建的消费模式设置无法通过条件写入删除。
 
+### 创建 Topic 或消费组
+
+`new`、`rm` 和远程 `run` 命令需要已注册的环境，默认只做预览。要将 `prod` 中
+`Orders` 的基本配置复制到 `east-test`，先注册这两个环境。
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders --output json
+```
+
+核对 `data.brokers`，确认 `data.applyAvailable` 为 true，将本次预览的
+`data.digest` 保存为 `REVIEWED_DIGEST`。以下命令会创建 Topic。
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders \
+  --apply --expect "$REVIEWED_DIGEST" --output json
+```
+
+脚本必须通过 `--expect` 传入已核对的摘要。终端交互时，即使指定 `--expect`，
+仍须准确输入对象名（本例为 `OrdersCopy`）。`new` 和 `rm` 默认选择所有已注册的主
+Broker，可重复指定 `--broker NAME` 缩小范围。`new` 要求目标在每个选中的
+Broker 上都不存在，按此条件创建后逐个回读验证。
+
+- 新 Topic 默认有 8 个读队列和 8 个写队列，`perm=6`、`order=false`、
+  `message-type=normal`。新消费组默认最多重试 16 次。
+- `--like` 从同类对象复制 `set` 表中的基本字段，按 Broker 逻辑名称匹配。
+  找不到同名 Broker 时，所有可用来源的基本配置必须一致。可用 `FIELD=VALUE`
+  覆盖默认值或复制的值。附加属性、消费组重试策略、消息和位点不会复制。
+  使用 `order=true` 时，执行前会检查所有有序 Topic 的 NameServer 配置。若需修改配置，整批会在首次写入前停止。
+
+批量创建时，用 `rocketmq-rs new -f objects.yaml --output json` 预览。YAML 或 JSON
+列表最多 1 MiB，须包含同一环境下 1 至 64 个不重复的目标。
+
+```yaml
+- address: east-test:topic/OrdersCopy
+  like: prod:topic/Orders
+- address: east-test:group/orders-copy
+  fields: {retry-max-times: 8}
+```
+
+核对 `data.items` 后使用整批的摘要。每个开始执行的对象单独记录意图和结果，
+首个失败会中止后续操作。
+
+### 删除前检查使用情况
+
+```bash
+rocketmq-rs rm east-test:topic/OrdersCopy --output json
+```
+
+在 `data.usage` 中查看实时引用关系。有消费者在线、Topic 在最近 10 分钟内有写入，
+或检查结果不完整时，默认禁止删除。Broker 无法确定生产者写入哪个 Topic，
+单独出现 `Producers unknown` 不会阻止删除。如果确实要承担风险，需加上
+`--even-if-in-use` 重新预览，使用新摘要执行时也要保留该选项。
+
+**请先停止相关流量。** CLI 在确认后复查使用情况，删除前逐个核对 Broker 配置，
+删除后回读确认对象已不存在。Broker 不支持原子条件删除。删除 Topic 会移除消息和
+位点，删除消费组会移除该组位点。NameServer 可能仍保留路由。本机计划只可用于重建基本配置。
+
+### 执行一次性操作
+
+用 `rocketmq-rs run send-check east-test:topic/OrdersCopy` 预览。
+实际执行会发送真实消息，请核对目标范围。
+
+| `rocketmq-rs run` 后的参数 | 执行效果 |
+| --- | --- |
+| `clean-cq broker/NAME [--topic TOPIC]` | 清理整个 Broker 上所有符合条件的队列。`--topic` 只校验路由。 |
+| `clean-topics broker/NAME` 或 `clean-log broker/NAME` | 清理闲置 Topic 数据或请求清理过期 CommitLog。 |
+| `reset-flush-offset broker/NAME:ID --offset N` | 在副本（ID > 0）上设置主节点刷盘位点。消费位点保持不变。 |
+| `switch-timer broker/NAME --role F` | 切换到文件时间轮（`F`）或 RocksDB 时间线（`R`）引擎。 |
+| `lite-dispatch broker/NAME --topic TOPIC --group GROUP` | 为组内所有客户端触发 Lite 分发，可加 `--client-id ID` 限定单个客户端。`--topic` 仅用于选择路由。 |
+| `send topic/NAME --body TEXT` | 发送一条消息。可选 `--keys KEYS`、`--tags TAGS`，也可成对指定 `--broker NAME --queue N`。 |
+| `deliver topic/NAME --message-id ID --group GROUP --client-id CID` | 使用物理消息 ID。CLI 会先核对消息所属的 Topic 和 Broker，再请求直投。客户端可能重复处理消息。 |
+| `send-check topic/NAME`、`send-check broker/NAME` 或 `send-check cluster/NAME` | 默认 `--count 2 --size 128`（字节）。Topic 至少发两条，集群按每个主 Broker 计数，单个 Broker 额外发送一条预热消息。 |
+
+`run elect broker/NAME` 和 `run clean-metadata controller/NAME` 仅通过
+`data.legacyCommand` 预览兼容命令。用户、ACL、Controller 配置、NameServer 配置和键值的变更、
+`set topic/NAME/order` 以及删除冷数据限流配置也仅支持预览。
+`run clean-ops` 会立即清理过期的本机记录。
+
+上述操作均不自动重试、回滚或撤销。结果未知时，先用 `rocketmq-rs get op/ID`
+查看记录并核查目标，再决定是否重试。
+
 ### 查看本机操作记录
 
 用 `ls ops` 查看本机记录的变更，加上 `--on` 可只看某个对象。
@@ -695,11 +776,13 @@ Windows 使用访问控制列表限制访问。
 
 执行变更前，必须先将意图写入 `<id>.plan.json`，执行后再将结果写入
 `<id>.result.json`。
-记录只保存允许的配置字段，消费组附加属性只保留键名。`--note` 仅用于记录变更的命令。
+记录中的配置仅包含允许的字段，消费组附加属性只保留键名。消息正文不会写入记录。
+`--note` 仅用于记录变更的命令。
 请勿在备注中填写凭据或消息正文。
 
 即使显示 **result unknown**（结果未知），`ls ops` 也只读本地文件。
-只有缺少结果文件时，`get op/…` 才会按记录中的环境、集群和固定的 Broker 查询现值，
+缺失的 `run` 结果无法从现值推断。配置变更缺少结果文件时，`get op/…` 才会按记录中的
+环境、集群和固定的 Broker 查询现值，
 忽略终端中的默认环境。目标身份核对失败时，现值仍为未知。现值与目标值相符，
 也无法据此判断是谁做了修改。查询结果仍为 `partial`，退出码为 70，
 加上 `--allow-unknown` 后退出码为 0。
@@ -754,7 +837,8 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 在 PowerShell 中使用 `$env:ROCKETMQ_ADMIN_CEILING = 'read'`。此时只允许通过
-`rocketmq-rs` 运行 `ls`、`get`、`set` 预览、`refs`、`why`、`wait`、`watch <地址>`、
+`rocketmq-rs` 预览 `set`、`new`、`rm` 和远程 `run` 命令，运行
+`ls`、`get`、`refs`、`why`、`wait`、`watch <地址>`、
 `record`、`record pack`、`diff`、`tail`、`catalog`、`completion`、`--show-target`
 及查看帮助和版本。写操作、原有任务以及 `mqadmin-rs`、`rocketmq-admin-cli` 等兼容入口
 都会在建立会话前以 77 退出。变量值只能为 `read`，其他值（包括空字符串）都会返回 64。
