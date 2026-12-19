@@ -109,7 +109,31 @@ fn selector(address: &Address) -> Result<String, QueryError> {
 }
 
 impl Entry {
-    fn summary(&self, short: &str) -> Record {
+    fn log_level_fields(&self, row: &mut Record) {
+        let Some(change) = self.intent.plan.log_level_action() else {
+            return;
+        };
+        row.set("runtime_only", true);
+        row.set("field", "log-level");
+        row.set("logger", change.logger.as_str());
+        row.set(
+            "before",
+            change
+                .current
+                .map_or(Cell::Null, |level| level.as_filter_value().into()),
+        );
+        row.set("level", change.level.as_filter_value());
+        row.set("ttl_seconds", change.ttl_seconds);
+        if let Some(expiry) = self.log_level_expiry() {
+            row.set("expires_at_millis", expiry.timestamp_millis());
+            row.set(
+                "expires_at",
+                expiry.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            );
+        }
+    }
+
+    pub(super) fn summary(&self, short: &str) -> Record {
         let review = &self.intent.plan.review;
         let mut row = Record::new(format!("op/{short}"));
         row.set("context", review.environment.as_str());
@@ -141,6 +165,19 @@ impl Entry {
             let value = origin.as_ref().or(change.requested.as_ref()).map_or("", String::as_str);
             summary = format!("offset={value} for topic/{}{}", change.topic, summary);
         }
+        if let Some(change) = self.intent.plan.log_level_action() {
+            self.log_level_fields(&mut row);
+            summary = format!(
+                "log-level={} for {} on {} for {}s",
+                change.level.as_filter_value(),
+                change.logger,
+                change.broker,
+                change.ttl_seconds
+            );
+            if let Some(expiry) = row.fields.get("expires_at") {
+                let _ = write!(summary, " expires {expiry}");
+            }
+        }
         if let Some(action) = &review.action {
             summary = format!("{} {}", action.label(), summary.trim_start());
             row.set("action", action.label());
@@ -161,6 +198,7 @@ pub(in crate::next) fn list(
 ) -> Result<i32, QueryError> {
     let file = context_path(options.log_file()?)?;
     let environment = on.and_then(Address::environment).map(str::to_owned);
+    let whole_broker = on.is_some_and(|address| !address.has_facet());
     let object = on.map(selector).transpose()?;
     let entries = local(runtime, move || {
         let storage = Storage::open(&file, Access::Inspect)?;
@@ -173,7 +211,8 @@ pub(in crate::next) fn list(
                 && object.as_ref().is_none_or(|key| {
                     key == &review.object
                         || (key.strip_suffix("/config") == Some(&review.object)
-                            && matches!(review.action, Some(Action::Run { .. })))
+                            && (matches!(review.action, Some(Action::Run { .. }))
+                                || (whole_broker && entry.intent.plan.log_level_action().is_some())))
                 })
             {
                 rows.push((entry.intent.started, entry.summary(prefix(&ids, index))));
@@ -235,6 +274,11 @@ pub(in crate::next) fn for_undo(
     let receipt = entry.result.ok_or(QueryError::Unavailable(
         "No verified receipt. Inspect the interrupted operation with get op/ID.",
     ))?;
+    if entry.intent.plan.log_level_action().is_some() {
+        return Err(QueryError::Usage(
+            "Temporary log levels expire on the Broker. Undo is unavailable.",
+        ));
+    }
     Ok((entry.intent.id, entry.intent.plan, receipt.brokers, receipt.queues))
 }
 
@@ -246,7 +290,11 @@ pub(in crate::next) fn get(runtime: RuntimeConfig, options: &Options, input: &st
         let ids = storage.ids()?;
         let index = resolve(&ids, &input)?;
         let entry = Entry::read(&storage, &ids[index])?;
-        let target = if entry.result.is_none() && !matches!(entry.intent.plan.review.action, Some(Action::Run { .. })) {
+        let target = if entry.result.is_none()
+            && !matches!(
+                entry.intent.plan.review.action,
+                Some(Action::Run { .. } | Action::LogLevel(_))
+            ) {
             let saved = &entry.intent.plan;
             NamedContext::load(&saved.review.environment, Some(&file))
                 .ok()
@@ -309,10 +357,11 @@ pub(super) fn detail(
     let intent = &entry.intent;
     let plan = &intent.plan;
     let review = &plan.review;
+    let status = entry.status();
     let mut text = format!(
         "{}  {}  {}  {}:{}  cluster {}\n",
         address,
-        entry.status(),
+        status,
         intent.started.to_rfc3339(),
         review.environment,
         review.object,
@@ -336,8 +385,17 @@ pub(super) fn detail(
     }
     if let Some(receipt) = &entry.result {
         let _ = writeln!(text, "  Finished  {}", receipt.finished.to_rfc3339());
+        if let Some(expiry) = entry.log_level_expiry() {
+            let _ = writeln!(
+                text,
+                "  Expires  {}",
+                expiry.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            );
+        }
     } else {
-        let reason = if matches!(review.action, Some(Action::Run { .. })) {
+        let reason = if plan.log_level_action().is_some() {
+            "No verified expiry. The current log level cannot identify a previous override."
+        } else if matches!(review.action, Some(Action::Run { .. })) {
             "A one-off action cannot be reconstructed from the current configuration. Do not retry blindly."
         } else if observed.is_some() || positions.is_some() {
             "Current values cannot establish who changed a Broker."
@@ -347,7 +405,6 @@ pub(super) fn detail(
         report.unresolved(address, format!("result unknown. {reason}"));
         let _ = writeln!(text, "  {reason}");
     }
-    let status = entry.status();
     let make_row = |broker: &str, state: &str| {
         let mut row = Record::new(address).broker(broker);
         if let Some(action) = &review.action {
@@ -369,6 +426,7 @@ pub(super) fn detail(
         if let Some(receipt) = &entry.result {
             row.set("finished", receipt.finished.to_rfc3339());
         }
+        entry.log_level_fields(&mut row);
         row
     };
     if let Some(action) = plan.offset_action() {
@@ -385,7 +443,11 @@ pub(super) fn detail(
             if result.outcome == Outcome::Unknown {
                 report.unresolved(broker, "The recorded outcome is unknown.".into());
             }
-            result.outcome.label()
+            if plan.log_level_action().is_some() {
+                status
+            } else {
+                result.outcome.label()
+            }
         } else if absent {
             if matches!(review.action, Some(Action::Rm { .. })) {
                 "changed"

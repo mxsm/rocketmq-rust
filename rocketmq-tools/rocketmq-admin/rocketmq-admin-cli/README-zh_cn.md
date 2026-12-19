@@ -414,7 +414,8 @@ Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和�
 | --- | --- |
 | Topic | `read-queues`、`write-queues`、`perm`、`order`、`message-type` |
 | 消费组 | `consume-enable`、`consume-from-min-enable`、`consume-broadcast-enable`、`consume-message-orderly`、`retry-queues`、`retry-max-times`、`broker-id`、`which-broker-when-consume-slowly`、`notify-consumer-ids-changed-enable`、`group-sys-flag`、`consume-timeout-minutes` |
-| Broker | `auto-create-topic-enable`、`auto-create-subscription-group`、`broker-permission`、`default-topic-queues`、`message-index-enable`、`trace-topic-enable` |
+| `broker/NAME/config` | `auto-create-topic-enable`、`auto-create-subscription-group`、`broker-permission`、`default-topic-queues`、`message-index-enable`、`trace-topic-enable` |
+| `broker/NAME` | [用 `--logger` 和 `--for` 临时设置 `log-level`](#临时调整-broker-日志级别) |
 | 消费组加 `--topic NAME` | `mode`（`pull` 或 `pop`）、`pop-share-queue-num` |
 | 消费组加 `--topic NAME` | [单独设置 `offset=时间`，覆盖完整路由](#回退和还原消费位点) |
 
@@ -422,10 +423,9 @@ Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和�
 消息类型支持 `normal`、`fifo`、`delay`、`transaction` 和 `unspecified`。
 消费模式与普通消费组配置分开设置。首次为某个组和 Topic 指定消费模式时，
 必须提供 `mode`，省略 `pop-share-queue-num` 时默认为 0。修改已有设置时，省略该字段会保留原值。
-`set` 暂不支持修改 Broker 日志级别。
 
 默认的 `--output table` 逐台列出 Broker 的现值和目标值，并显示计划摘要的前六位十六进制字符。
-使用 `--output json` 时，检查 `data.blocked` 和 `data.brokers` 下各台 Broker 的状态。
+预览普通配置字段时，使用 `--output json` 检查 `data.blocked` 和 `data.brokers` 下各台 Broker 的状态。
 结果完整时，即使计划标为 `BLOCKED`，预览也会退出 0。
 字段不受支持或任一 Java、旧版 Rust Broker 明确回复不支持，都会阻止整个计划。
 只有计划未被阻止且本机未设置只读限制时，`data.applyAvailable` 才为 `true`。
@@ -479,6 +479,44 @@ CLI 保留各 Broker 上未选字段的原值，逐台回读验证，最后把�
 用 `rocketmq-rs ls ops` 查看记录，或用 `rocketmq-rs get op/7e91` 查看详情，
 把 `7e91` 换成 `data.operationId` 或其唯一前缀。若执行时指定了 `--context-file PATH`，
 查询记录时也要指定同一文件。
+
+### 临时调整 Broker 日志级别
+
+选择一台已登记的 Rust 主 Broker，省略 `/config`，单独预览 `log-level`。
+
+```bash
+rocketmq-rs set prod:broker/broker-b log-level=debug --logger rocketmq_broker::processor --for 15m
+```
+
+**这项变更会替换整个日志过滤器**。示例使用 `info,rocketmq_broker::processor=debug`，
+所有以该前缀开头的日志目标都会生效，包括子模块。CLI 检查你输入的前缀，
+开启调试日志前请先确认它覆盖哪些子模块。未匹配的目标使用 `info`，
+到期后由 Broker 恢复启动时的过滤器。
+Java Broker 不支持这种临时设置，CLI 也不会改用永久更新命令。
+
+- Broker 必须同时启用认证和授权，并设置 `logging.reload.enabled = true`。
+  操作账号需有读取运行时信息和调用 `UpdateBrokerConfig` 的权限。
+- 在 `[contexts.prod.credentials]` 中用 `access_key_env` 和 `secret_key_env`
+  指定存放签名凭据的环境变量名。请勿将密钥写入文件。Broker 需接受 `HmacSHA256` 签名，
+  生产环境请启用验证服务端证书的 TLS。遇到退出码 77 时，检查
+  `ROCKETMQ_ADMIN_CEILING=read`、Broker 的认证和授权开关、AccessKey 及账号权限。
+- 级别仅支持 `info` 和 `debug`，时长用整秒或整分钟表示，范围为 60 到 900 秒。
+  CLI 先在本地检查时长和模块名。模块路径须以 `rocketmq_broker::` 开头，
+  采用小写，最长 128 字节，不能包含 `auth`、`message`、`store` 等受保护的名称。
+
+加上 `--output json`，查看预览中的 `data.applyAvailable` 和 `data.reason`。
+设置 `--max-calls` 时，预览需 2 次调用，执行需 8 次。确认后加 `--apply`，
+在终端按提示输入 `broker-b`。脚本用 `--apply --expect "$REVIEWED_DIGEST"` 传入
+已核对的 `data.digest`。`--note` 只能与 `--apply` 一起使用。
+
+请与其他操作人员协调。CLI 只发送一次写请求，发送前会再次检查，发现任何临时设置
+仍在生效就停止。Broker 无法原子地完成检查和写入。写入后，CLI 回读并核对操作编号、
+完整过滤器和到期时间。结果不确定时退出 70，不会自动重试。重试前先核对 Broker 的实时状态。
+
+用 `rocketmq-rs ls ops --on prod:broker/broker-b` 或 `rocketmq-rs get op/ID` 查看记录。
+只有已验证的回执才包含 Broker 返回的到期时间。到期后显示的 `restored automatically`
+（已自动恢复）由本机时钟和回执离线推算。若时钟有偏差、Broker 重启或恢复出错，
+请重新预览以核对实时日志级别。临时日志设置不支持 `undo`。
 
 ### 撤销已验证的变更
 

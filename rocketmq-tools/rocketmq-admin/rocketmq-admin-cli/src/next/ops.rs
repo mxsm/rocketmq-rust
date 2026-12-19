@@ -25,8 +25,10 @@ use sha2::{Digest, Sha256};
 
 use super::plan::RecordedPlan;
 use super::reads::Error as QueryError;
+use log_level::LogLevelReceipt;
 use storage::{Access, Kind, Storage};
 
+mod log_level;
 pub(super) mod offsets;
 mod storage;
 #[cfg(all(test, any(unix, windows)))]
@@ -130,6 +132,8 @@ struct Receipt {
     brokers: Results,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     queues: Vec<OffsetResetTargetReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log_level: Option<LogLevelReceipt>,
 }
 
 fn checksum(bytes: &[u8]) -> String {
@@ -160,6 +164,7 @@ impl Entry {
                     || receipt.intent_sha256 != checksum(&bytes)
                     || !receipt.brokers.keys().eq(intent.plan.review.brokers.keys())
                     || !receipt.valid_queues(&intent.plan)
+                    || !receipt.valid_log_level(&intent.plan)
                 {
                     return Err(Error::Corrupt);
                 }
@@ -174,9 +179,16 @@ impl Entry {
     }
 
     fn status(&self) -> &'static str {
+        self.status_at(Utc::now())
+    }
+
+    fn status_at(&self, now: DateTime<Utc>) -> &'static str {
         let Some(receipt) = &self.result else {
             return "result unknown";
         };
+        if self.log_level_expiry().is_some_and(|expiry| now >= expiry) {
+            return "restored automatically";
+        }
         if let Some(status) = receipt.queue_status() {
             return status;
         }

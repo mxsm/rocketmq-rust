@@ -668,7 +668,8 @@ or `1 + N` for Broker settings. The default `--max-calls` is 200.
 | --- | --- |
 | Topic | `read-queues`, `write-queues`, `perm`, `order`, `message-type` |
 | Group | `consume-enable`, `consume-from-min-enable`, `consume-broadcast-enable`, `consume-message-orderly`, `retry-queues`, `retry-max-times`, `broker-id`, `which-broker-when-consume-slowly`, `notify-consumer-ids-changed-enable`, `group-sys-flag`, `consume-timeout-minutes` |
-| Broker | `auto-create-topic-enable`, `auto-create-subscription-group`, `broker-permission`, `default-topic-queues`, `message-index-enable`, `trace-topic-enable` |
+| `broker/NAME/config` | `auto-create-topic-enable`, `auto-create-subscription-group`, `broker-permission`, `default-topic-queues`, `message-index-enable`, `trace-topic-enable` |
+| `broker/NAME` | [Temporary `log-level` with `--logger` and `--for`](#set-a-temporary-broker-log-level) |
 | Group with `--topic NAME` | `mode` (`pull` or `pop`), `pop-share-queue-num` |
 | Group with `--topic NAME` | [`offset=TIME` alone, across the full route](#rewind-and-restore-consumer-offsets) |
 
@@ -677,7 +678,6 @@ Topic queue counts. The supported message types are `normal`, `fifo`,
 `delay`, `transaction` and `unspecified`. Set the consume mode separately
 from group settings. A new override needs `mode` and defaults the share
 count to 0. Omit the count on an existing override to keep its value.
-`set` does not change Broker log levels.
 
 For example, `rocketmq-rs set prod:topic/Orders order=true perm=4`
 previews two fields. In the default `--output table` view, the Brokers
@@ -712,7 +712,7 @@ it. When the plan suggests a legacy command, check its effects separately
 with a command such as `rocketmq-rs mqadmin-rs help updateTopic`.
 The preview never switches to a legacy command.
 
-With `--output json`, check `data.blocked` and the reasons under
+For ordinary configuration fields, check `data.blocked` and the reasons under
 `data.brokers`. A complete preview exits 0 even for a `BLOCKED` plan.
 `data.applyAvailable` is `true` only for an unblocked plan with the read
 ceiling unset. A denied or inconclusive Broker read returns `partial` and
@@ -777,6 +777,52 @@ was skipped. If `data.receiptSaved` is false, keep the full operation ID
 and check the live values before retrying. Use `rocketmq-rs ls ops` or
 `rocketmq-rs get op/7e91`, replacing `7e91` with `data.operationId` or a
 unique prefix. Repeat `--context-file PATH` if you used a custom file.
+
+### Set a temporary Broker log level
+
+Preview `log-level` alone on a registered Rust primary. Omit `/config`.
+
+```bash
+rocketmq-rs set prod:broker/broker-b log-level=debug --logger rocketmq_broker::processor --for 15m
+```
+
+**Applying replaces the entire filter** with `info,rocketmq_broker::processor=debug`.
+The level applies to all log targets starting with the chosen prefix, including
+child modules. The CLI checks the prefix you enter. Review which child modules
+it covers before enabling debug logs. Unmatched targets use `info` until the
+Broker restores its startup filter.
+Java Brokers lack this feature. The CLI never substitutes a permanent update.
+
+- Enable Broker authentication and authorization. Set
+  `logging.reload.enabled = true` and grant the operator access to
+  runtime information and `UpdateBrokerConfig`.
+- In `[contexts.prod.credentials]`, set `access_key_env` and `secret_key_env`
+  to environment variable names. Keep secrets out of the file. The Broker
+  must accept `HmacSHA256` signatures. Use verified TLS in production.
+  For exit 77, check `ROCKETMQ_ADMIN_CEILING=read`, both Broker security
+  settings, the AccessKey and the operator's permissions.
+- Choose `info` or `debug` for 60–900 seconds in whole seconds or minutes.
+  The CLI checks the duration and lower-case `rocketmq_broker::` module path
+  locally. Paths may contain up to 128 bytes and must exclude protected
+  names such as `auth`, `message` and `store`.
+
+With `--output json`, check `data.applyAvailable` and `data.reason`.
+Allow 2 calls for preview or 8 for execution with `--max-calls`. Add
+`--apply` and type `broker-b` at the prompt. Scripts use the reviewed
+`data.digest` in `--apply --expect "$REVIEWED_DIGEST"`. Use `--note` only
+with `--apply`.
+
+Coordinate with other operators. The CLI stops if it sees an active
+override, including on its final check before the single write. The Broker
+cannot combine this check and write atomically. The CLI reads back the
+operation ID, full filter and expiry. If verification is uncertain (exit 70),
+check the live filter before retrying. The CLI never retries.
+
+Use `rocketmq-rs ls ops --on prod:broker/broker-b` or `rocketmq-rs get op/ID`.
+Only verified receipts include the expiry reported by the Broker. After that time,
+`restored automatically` reflects the local clock and receipt. If the clocks
+differ, the Broker restarts or a restore fails, repeat the preview to check
+the live level. Temporary logging has no `undo`.
 
 ### Undo a verified change
 
@@ -1025,10 +1071,11 @@ The log limits configuration details to permitted fields and consumer group
 attribute names. It omits message bodies. Keep credentials and message bodies
 out of notes.
 
-`ls ops` stays offline, even when it shows **result unknown**. A missing
-`run` result cannot be reconstructed from live state. For configuration or
-offset changes with a missing result, `get op/…` checks live values using
-the recorded context, cluster and pinned Brokers, ignoring shell defaults.
+`ls ops` stays offline, even when it shows **result unknown**. Missing
+`run` and `log-level` results cannot be reconstructed from live state.
+For configuration or offset changes with a missing result, `get op/…`
+checks live values using the recorded context, cluster and pinned Brokers,
+ignoring shell defaults.
 If the identity check fails, the values remain unknown. A match with the
 target shows the current state but cannot establish who changed it. The
 result stays `partial` and exits 70, or 0 with `--allow-unknown`.

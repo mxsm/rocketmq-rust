@@ -615,6 +615,104 @@
         }
       }
     },
+    "logModule": {
+      "type": "string", "maxLength": 128,
+      "pattern": "^rocketmq_broker(::[a-z_][a-z_0-9]*)+$",
+      "not": { "pattern": "message|body|security|auth|acl|secret|payload|store" }
+    },
+    "logLevelChange": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "const": "set" },
+        "data": {
+          "type": "object",
+          "required": ["object", "digest"],
+          "properties": {
+            "object": { "type": "string", "pattern": "^broker/[a-zA-Z0-9_.-]{1,100}$" },
+            "digest": { "$ref": "#/$defs/changeDigest" }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "const": "cancelled" } } },
+      "then": { "properties": { "data": { "maxProperties": 2 }, "unknown": { "maxItems": 0 } } },
+      "else": {
+        "properties": {
+          "data": {
+            "required": ["field", "logger", "current", "level", "ttlSeconds", "undo", "notice", "reason"],
+            "properties": {
+              "field": { "const": "log-level" },
+              "logger": { "$ref": "#/$defs/logModule" },
+              "current": { "enum": [null, "info", "debug"] },
+              "level": { "enum": ["info", "debug"] },
+              "ttlSeconds": { "type": "integer", "minimum": 60, "maximum": 900 },
+              "undo": { "const": "unavailable" },
+              "notice": { "$ref": "#/$defs/previewText" },
+              "reason": { "type": ["string", "null"], "minLength": 1 }
+            }
+          }
+        },
+        "if": { "properties": { "data": { "required": ["applyAvailable"] } } },
+        "then": {
+          "properties": {
+            "status": { "const": "complete" }, "exitCode": { "const": 0 },
+            "data": {
+              "additionalProperties": false,
+              "properties": {
+                "object": true, "field": true, "logger": true, "current": true, "level": true, "ttlSeconds": true,
+                "digest": true, "undo": true, "notice": true, "reason": true, "applyAvailable": { "type": "boolean" }
+              },
+              "if": { "properties": { "applyAvailable": { "const": true } } },
+              "then": { "properties": { "reason": { "const": null } } },
+              "else": { "properties": { "reason": { "type": "string" } } }
+            }
+          }
+        },
+        "else": { "$ref": "#/$defs/logLevelReceipt" }
+      }
+    },
+    "logLevelReceipt": {
+      "properties": {
+        "data": {
+          "required": ["operationId", "result", "expiresAtMillis", "receiptSaved", "shutdownClean"],
+          "additionalProperties": false,
+          "properties": {
+            "object": true, "field": true, "logger": true, "current": true, "level": true, "ttlSeconds": true,
+            "digest": true, "undo": true, "notice": true, "reason": true,
+            "operationId": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+            "result": { "enum": ["verified", "unknown", "failed", "not attempted"] },
+            "expiresAtMillis": true, "receiptSaved": { "type": "boolean" }, "shutdownClean": { "type": "boolean" }
+          },
+          "if": { "properties": { "result": { "const": "verified" } } },
+          "then": { "properties": {
+            "expiresAtMillis": { "type": "string", "pattern": "^[1-9][0-9]{0,14}$" }, "reason": { "const": null }
+          } },
+          "else": { "properties": { "expiresAtMillis": { "const": null }, "reason": { "type": "string" } } }
+        }
+      },
+      "oneOf": [
+        { "properties": {
+          "status": { "const": "complete" }, "exitCode": { "const": 0 },
+          "data": { "properties": {
+            "result": { "const": "verified" }, "receiptSaved": { "const": true }, "shutdownClean": { "const": true }
+          } }
+        } },
+        { "properties": {
+          "status": { "const": "denied" }, "exitCode": { "const": 77 },
+          "data": { "properties": { "result": { "enum": ["failed", "not attempted"] } } }
+        } },
+        { "properties": {
+          "status": { "const": "partial" }, "exitCode": { "const": 70 },
+          "data": { "anyOf": [
+            { "properties": { "result": { "not": { "const": "verified" } } } },
+            { "properties": { "receiptSaved": { "const": false } } },
+            { "properties": { "shutdownClean": { "const": false } } }
+          ] }
+        } }
+      ],
+      "if": { "properties": { "data": { "properties": { "result": { "const": "unknown" } } } } },
+      "then": { "properties": { "unknown": { "minItems": 1, "maxItems": 1 } } },
+      "else": { "properties": { "unknown": { "maxItems": 0 } } }
+    },
     "offsetChange": {
       "$ref": "#/$defs/registeredWrite",
       "properties": {
@@ -1356,6 +1454,7 @@
           { "$ref": "#/$defs/previewSet" },
           { "$ref": "#/$defs/previewUndo" },
           { "$ref": "#/$defs/setExecution" },
+          { "$ref": "#/$defs/logLevelChange" },
           { "$ref": "#/$defs/offsetChange" },
           { "$ref": "#/$defs/legacyGuide" },
           { "$ref": "#/$defs/changeResult" },
@@ -1433,8 +1532,31 @@
                           "started": { "$ref": "#/$defs/previewTimestamp" },
                           "brokers": { "type": "integer", "minimum": 1, "maximum": 64 },
                           "change": { "$ref": "#/$defs/previewText" },
-                          "result": { "enum": ["result unknown", "verified", "unchanged", "failed", "not attempted", "unknown", "partial"] },
+                          "result": { "enum": ["result unknown", "verified", "unchanged", "failed", "not attempted", "unknown", "partial", "restored automatically"] },
                           "note": { "type": "string" }
+                        },
+                        "if": { "anyOf": [
+                          { "required": ["field"], "properties": { "field": { "const": "log-level" } } },
+                          { "properties": { "result": { "const": "restored automatically" } } }
+                        ] },
+                        "then": {
+                          "required": ["field", "runtime_only", "logger", "before", "level", "ttl_seconds"],
+                          "properties": {
+                            "field": { "const": "log-level" }, "runtime_only": { "const": true },
+                            "object": { "pattern": "^broker/[a-zA-Z0-9_.-]{1,100}$" }, "brokers": { "const": 1 },
+                            "logger": { "$ref": "#/$defs/logModule" }, "before": { "enum": [null, "info", "debug"] },
+                            "level": { "enum": ["info", "debug"] },
+                            "ttl_seconds": { "type": "integer", "minimum": 60, "maximum": 900 }
+                          },
+                          "if": { "properties": { "result": { "enum": ["verified", "restored automatically"] } } },
+                          "then": {
+                            "required": ["expires_at", "expires_at_millis"],
+                            "properties": {
+                              "expires_at": { "$ref": "#/$defs/previewTimestamp" },
+                              "expires_at_millis": { "type": "integer", "minimum": 1, "maximum": 253402300799999 }
+                            }
+                          },
+                          "else": { "properties": { "expires_at": false, "expires_at_millis": false } }
                         }
                       }
                     }
@@ -1460,9 +1582,11 @@
       },
       "else": {
         "required": ["error"],
+        "if": { "properties": { "status": { "const": "denied" }, "data": { "type": "object" } } },
+        "then": { "$ref": "#/$defs/logLevelChange" },
+        "else": { "properties": { "scope": { "const": {} }, "data": { "const": null } } },
         "properties": {
           "status": { "enum": ["invalid", "not_found", "failed", "denied"] },
-          "scope": { "const": {} }, "data": { "const": null },
           "unknown": { "maxItems": 0 }, "next": { "maxItems": 0 },
           "failures": {
             "minItems": 1, "maxItems": 1,

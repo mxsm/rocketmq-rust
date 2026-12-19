@@ -14,15 +14,18 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::net::TcpListener;
 
 use clap::Parser;
+use rocketmq_admin_core::named_context::NamedContext;
 use rocketmq_runtime::RuntimeConfig;
 
 use super::*;
-use crate::next::plan::wire::operation_plan;
+use crate::next::plan::wire::{operation_plan, registered};
 use crate::rocketmq_cli::with_local_runtime;
 use writer::Annotation;
 
+mod log_level;
 mod offsets;
 
 struct Log(PathBuf);
@@ -60,6 +63,15 @@ fn runtime() -> RuntimeConfig {
         worker_threads: 1,
         ..RuntimeConfig::server_default("operations-test")
     }
+}
+
+fn context() -> NamedContext {
+    let [ns, a, b] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+    registered(
+        &ns,
+        &a.local_addr().unwrap().to_string(),
+        &b.local_addr().unwrap().to_string(),
+    )
 }
 
 fn results() -> Results {
@@ -311,10 +323,11 @@ fn collision_retries_and_only_manual_cleanup_expires_validated_operations() {
         finished: cutoff,
         brokers: results(),
         queues: Vec::new(),
+        log_level: None,
     };
-    storage
-        .publish(&intent.id, Kind::Result, &serde_json::to_vec(&receipt).unwrap())
-        .unwrap();
+    let bytes = serde_json::to_vec(&receipt).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("log_level"));
+    storage.publish(&intent.id, Kind::Result, &bytes).unwrap();
     let mut random = [0xdeadbeef, 0xfedcba09].into_iter();
     intent.started -= chrono::Duration::seconds(1);
     writer::begin(&storage, &mut intent, || random.next().unwrap()).unwrap();

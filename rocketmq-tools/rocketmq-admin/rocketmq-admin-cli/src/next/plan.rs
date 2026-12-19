@@ -40,7 +40,7 @@ mod output;
 pub(super) mod patch;
 mod recorded;
 pub(super) mod restore;
-pub(super) use recorded::{OffsetAction, RecordedPlan, offset_identity};
+pub(super) use recorded::{LogLevelAction, OffsetAction, RecordedPlan, offset_identity};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -292,8 +292,12 @@ impl Digest {
     }
 
     pub(super) fn check_prefix(&self, expected: &str) -> Result<(), Error> {
+        Self::check_review(self.full(), expected)
+    }
+
+    pub(super) fn check_review(digest: &str, expected: &str) -> Result<(), Error> {
         Self::validate_prefix(expected)?;
-        if !self.full().starts_with(&expected.to_ascii_lowercase()) {
+        if !digest.starts_with(&expected.to_ascii_lowercase()) {
             return Err(Error::Usage("The digest does not match the reviewed plan."));
         }
         Ok(())

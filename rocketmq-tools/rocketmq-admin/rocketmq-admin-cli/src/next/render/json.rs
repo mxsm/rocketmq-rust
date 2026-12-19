@@ -166,6 +166,8 @@ pub(super) fn failure(operation: &str, code: i32, reason: &str) -> i32 {
         ("not_found", "lookup")
     } else if code == CliExitCode::SOFTWARE.as_i32() {
         ("failed", "read")
+    } else if operation == "set" {
+        ("denied", "authorization")
     } else {
         ("denied", "ceiling")
     };
@@ -175,5 +177,17 @@ pub(super) fn failure(operation: &str, code: i32, reason: &str) -> i32 {
     response
         .failures
         .push(json!({"target":"rocketmq-rs","stage":stage,"retryable":false}));
+    response.write()
+}
+
+/// Keep the operation reference when a Broker refuses after the local
+/// intent was committed. Only the caller's closed diagnostic is exposed.
+pub(in crate::next) fn denied_change(scope: &Identity, data: impl Serialize, reason: &str) -> i32 {
+    let mut response = Envelope::new("set", "denied", scope, data);
+    response.exit_code = CliExitCode::PERMISSION.as_i32();
+    response.error = Some(reason);
+    response
+        .failures
+        .push(json!({"target":"rocketmq-rs","stage":"authorization","retryable":false}));
     response.write()
 }

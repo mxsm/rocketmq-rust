@@ -115,6 +115,7 @@ pub(super) enum Error {
     /// Allowlisted field comparisons only. Never interpolate an RPC diagnostic.
     UndoConflict(String),
     Unavailable(&'static str),
+    Permission(&'static str),
     Missing(&'static str),
     NotRecorded(Vec<&'static str>),
     InventoryChanged,
@@ -127,6 +128,7 @@ impl Error {
     pub(super) fn code(&self) -> i32 {
         match self {
             Self::Missing(_) => CliExitCode::NOT_FOUND,
+            Self::Permission(_) => CliExitCode::PERMISSION,
             Self::Unavailable(_) | Self::NotRecorded(_) | Self::InventoryChanged => CliExitCode::SOFTWARE,
             Self::Usage(_)
             | Self::LegacyCommand(_)
@@ -148,7 +150,9 @@ impl From<PlanError> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(reason) | Self::Missing(reason) | Self::Unavailable(reason) => f.write_str(reason),
+            Self::Usage(reason) | Self::Missing(reason) | Self::Unavailable(reason) | Self::Permission(reason) => {
+                f.write_str(reason)
+            }
             Self::UndoConflict(diagnostic) => f.write_str(diagnostic),
             Self::LegacyCommand(command) => write!(f, "Blocked. Review 'rocketmq-rs mqadmin-rs help {command}'."),
             Self::InventoryChanged => f.write_str("The Broker inventory does not match the pinned target."),

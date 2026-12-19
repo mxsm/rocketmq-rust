@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod inspect;
 #[path = "context/lag.rs"]
 mod lag;
+#[path = "context/log_level.rs"]
+mod log_level;
 #[path = "context/loopback.rs"]
 mod loopback;
 #[path = "context/object_queries.rs"]

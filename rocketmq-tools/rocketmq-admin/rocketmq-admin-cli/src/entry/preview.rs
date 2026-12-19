@@ -40,6 +40,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs rm <ADDRESS> [--even-if-in-use] [--apply --expect DIGEST]
        rocketmq-rs run <OPERATION> <ADDRESS> [OPTIONS] [--apply --expect DIGEST]
        rocketmq-rs run clean-ops [--keep-days N] [--context-file PATH]
+       rocketmq-rs set broker/NAME log-level=info|debug --logger MODULE --for DURATION
+                       [--apply [--expect DIGEST] [--note TEXT]] [--output json]
        rocketmq-rs set group/NAME offset=TIME --topic NAME [--review PATH] [--apply]
        rocketmq-rs set <ADDRESS> <FIELD=VALUE>... [--broker NAME]... [--topic NAME]
                        [--apply [--expect DIGEST] [--note TEXT]] [--output json]
@@ -65,7 +67,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
 
   ls                      List objects, show columns or explain a query
   get                     Read one object by address
-  set                     Preview changes or apply them with conditional writes and read-back
+  set                     Preview changes or apply them with preflight checks and read-back
   undo                    Compare recorded fields with each Broker before restoring them
   new                     Create only where absent on every selected Broker
   rm                      Check references and recent writes before deleting

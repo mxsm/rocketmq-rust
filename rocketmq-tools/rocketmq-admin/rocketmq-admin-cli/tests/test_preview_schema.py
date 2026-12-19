@@ -81,6 +81,8 @@ class PreviewSchemaTests(unittest.TestCase):
             (["run", "deliver"], "run", 64),
             (["run", "clean-log", "broker/a", "--apply"], "preview", 77),
             (["set", "topic/Orders", "perm=4", "--apply"], "preview", 77),
+            (["set", "broker/a", "log-level=debug", "--logger", "rocketmq_broker::auth", "--for", "1m"], "set", 64),
+            (["set", "broker/a", "log-level=info", "--apply"], "preview", 77),
             (["set", "group/orders", "offset=2026-12-12T02:00:00Z", "--topic", "Orders", "--apply"], "preview", 77),
             (["set", "group/orders", "offset=invalid", "--topic", "Orders"], "set", 64),
             (["set", "topic/Orders", "perm=4", "-n", "127.0.0.1:1"], "set", 64),
@@ -810,6 +812,48 @@ class PreviewSchemaTests(unittest.TestCase):
         stamped = target["scope"] | {"recordedAt": "2026-12-14T02:42:00.123Z"}
         self.assertFalse(VALIDATOR.is_valid(target | {"scope": stamped}))
 
+    def test_temporary_logger_requires_an_exact_module_and_verified_expiry(self):
+        scope = {"context": "prod", "cluster": "East", "registered": True}
+        common = self.result | {
+            "operation": "set", "status": "complete", "exitCode": 0, "scope": scope, "unknown": [], "next": [],
+        }
+        change = {
+            "object": "broker/a", "field": "log-level", "current": "info", "logger": "rocketmq_broker::processor",
+            "level": "debug", "ttlSeconds": 60, "undo": "unavailable", "notice": "Whole filter.", "digest": "aabcde",
+        }
+        preview = change | {"applyAvailable": True, "reason": None}
+        VALIDATOR.validate(common | {"data": preview})
+        VALIDATOR.validate(common | {"data": preview | {"applyAvailable": False, "reason": "Active"}})
+        for patch in (
+            {"object": "broker/a/config"}, {"logger": "rocketmq_broker::auth"}, {"logger": "other"},
+            {"ttlSeconds": 59}, {"ttlSeconds": 901}, {"level": "trace"}, {"undo": "conditional"},
+            {"applyAvailable": False}, {"operationId": "8ace34ab"}, {"reason": "Disabled"},
+        ):
+            self.assertFalse(VALIDATOR.is_valid(common | {"data": preview | patch}), patch)
+        receipt = change | {
+            "operationId": "8ace34ab", "result": "verified", "expiresAtMillis": "1797672960000",
+            "receiptSaved": True, "shutdownClean": True, "reason": None,
+        }
+        VALIDATOR.validate(common | {"data": receipt})
+        for patch in ({"result": "unknown"}, {"expiresAtMillis": None}, {"expiresAtMillis": 123},
+                      {"receiptSaved": False}, {"reason": "Missing"}, {"holder": "remote"}):
+            self.assertFalse(VALIDATOR.is_valid(common | {"data": receipt | patch}), patch)
+        partial = common | {"status": "partial", "exitCode": 70}
+        VALIDATOR.validate(partial | {"data": receipt | {"shutdownClean": False}})
+        failure = receipt | {"reason": "Unverified", "result": "unknown", "expiresAtMillis": None}
+        unknown = partial | {"data": failure, "unknown": self.result["unknown"]}
+        VALIDATOR.validate(unknown)
+        self.assertFalse(VALIDATOR.is_valid(unknown | {"unknown": []}))
+        self.assertFalse(VALIDATOR.is_valid(unknown | {"data": failure | {"expiresAtMillis": "1797672960000"}}))
+        refused = common | {
+            "status": "denied", "exitCode": 77, "data": failure | {"result": "failed"}, "error": "Denied",
+            "failures": [{"target": "rocketmq-rs", "stage": "authorization", "retryable": False}],
+        }
+        VALIDATOR.validate(refused)
+        self.assertFalse(VALIDATOR.is_valid(refused | {"data": receipt}))
+        VALIDATOR.validate(common | {"status": "cancelled", "exitCode": 130,
+                                     "data": {"object": "broker/a", "digest": "aabcde"}})
+
     def test_operation_list_uses_short_addresses_and_closed_results(self):
         local = self.result | {"status": "local", "exitCode": 0, "scope": {}, "unknown": [], "next": []}
         fields = {
@@ -824,6 +868,16 @@ class PreviewSchemaTests(unittest.TestCase):
         for changed in (row | {"address": "op/x"}, row | {"fields": fields | {"result": "assumed"}}):
             data = {"rows": [changed], "matched": 1, "unmatched": 0}
             self.assertFalse(VALIDATOR.is_valid(local | {"data": data}))
+
+        temporary = fields | {
+            "object": "broker/a", "brokers": 1, "result": "restored automatically", "field": "log-level",
+            "runtime_only": True, "logger": "rocketmq_broker::processor", "before": None, "level": "debug",
+            "ttl_seconds": 60, "expires_at_millis": 1797672960000, "expires_at": "2026-12-19T09:36:00Z",
+        }
+        for patch, valid in (({}, True), ({"result": "unknown"}, False), ({"ttl_seconds": 0}, False),
+                             ({"field": "perm"}, False), ({"expires_at_millis": None}, False)):
+            data = {"rows": [row | {"fields": temporary | patch}], "matched": 1, "unmatched": 0}
+            self.assertEqual(VALIDATOR.is_valid(local | {"data": data}), valid)
 
     def test_errors_need_consistent_status_code_and_failure(self):
         failure = {"target": "rocketmq-rs", "stage": "options", "retryable": False}

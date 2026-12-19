@@ -21,7 +21,9 @@ use rocketmq_admin_core::core::config_state::ConditionalReview;
 use super::operation::Action;
 use super::*;
 
+mod log_level;
 mod offsets;
+pub(in crate::next) use log_level::LogLevelAction;
 pub(in crate::next) use offsets::{OffsetAction, offset_identity};
 
 /// Bind the log to the original registration without storing its endpoints.
@@ -89,6 +91,12 @@ impl RecordedPlan {
     // Validate file contents before displaying anything or resolving a context.
     // The digest checks consistency, not authorship of this local file.
     pub(in crate::next) fn valid(&self) -> bool {
+        if let Some(action) = self.log_level_action() {
+            return self.address().is_some()
+                && self.versions.is_empty()
+                && self.group_attribute_keys.is_empty()
+                && action.valid(&self.review);
+        }
         if let Some(action) = self.offset_action() {
             return self.address().is_some()
                 && self.review.undo == Undo::Conditional
@@ -126,7 +134,7 @@ impl RecordedPlan {
             || review.binding.is_some() != matches!(review.action, Some(Action::Run { .. } | Action::Rm { .. }))
             || (matches!(
                 review.action,
-                Some(Action::Run { .. } | Action::New { .. } | Action::Rm { .. })
+                Some(Action::LogLevel(_) | Action::Run { .. } | Action::New { .. } | Action::Rm { .. })
             ) && (review.undo != Undo::Unavailable || review.mode_topic.is_some() || qualified.has_facet()))
             || review.unsupported_fields
             || !(1..=MAX_CONFIG_STATE_BROKERS).contains(&review.brokers.len())

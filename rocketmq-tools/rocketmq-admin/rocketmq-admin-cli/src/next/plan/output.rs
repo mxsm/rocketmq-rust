@@ -57,6 +57,13 @@ impl Review {
         let action = self.action.as_ref()?;
         let object = &self.object;
         let mut text = match action {
+            Action::LogLevel(change) => format!(
+                "Set {} from {} to {} for {}s. The Broker controls expiry.",
+                change.logger,
+                change.current.map_or("unknown", |level| level.as_filter_value()),
+                change.level.as_filter_value(),
+                change.ttl_seconds,
+            ),
             Action::Offset(offset) => match &offset.source {
                 Some(id) => format!("Restore verified offsets on topic/{} from op/{id}.", offset.topic),
                 None => format!(

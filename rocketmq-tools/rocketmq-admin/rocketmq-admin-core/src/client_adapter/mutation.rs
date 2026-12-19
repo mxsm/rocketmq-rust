@@ -18,6 +18,11 @@ mod acl_workspace;
 #[path = "mutation/consumer_configuration.rs"]
 mod consumer_configuration;
 
+#[cfg(feature = "client-adapter")]
+#[path = "mutation/log_level.rs"]
+mod log_level;
+#[cfg(feature = "client-adapter")]
+pub use crate::read_client_adapter::log_level::{LogLevelError, LogLevelState};
 #[path = "mutation/operation.rs"]
 mod operation;
 #[cfg(feature = "client-adapter")]
