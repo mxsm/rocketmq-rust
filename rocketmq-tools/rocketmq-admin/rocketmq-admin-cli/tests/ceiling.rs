@@ -60,6 +60,7 @@ fn read_refuses_legacy_tasks_aliases_and_writes_before_dispatch() {
         (RS, &["set", "group/secret-marker", "--apply", "--allow-unknown"]),
         (RS, &["rm", "topic/secret-marker"]),
         (RS, &["run", "deliver"]),
+        (RS, &["run", "clean-ops", "--context-file", "secret-marker"]),
         (RS, &["--verbose", "mqadmin-rs", "topicList"]),
     ] {
         let result = run(bin, "read", args, 77);

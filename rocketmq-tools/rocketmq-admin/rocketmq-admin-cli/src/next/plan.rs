@@ -32,13 +32,16 @@ use super::address::Object;
 use super::query::open_session;
 use super::reads::Error;
 use super::target::Target;
-use fields::{Value, field};
+pub(super) use fields::Value;
+use fields::field;
 
 mod fields;
+mod recorded;
+pub(super) use recorded::RecordedPlan;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod wire;
+pub(super) mod wire;
 
 pub(super) struct Request {
     address: Address,
@@ -179,15 +182,15 @@ enum Block {
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Change {
-    current: Option<Value>,
-    target: Value,
+pub(super) struct Change {
+    pub(super) current: Option<Value>,
+    pub(super) target: Value,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BrokerChange {
-    fields: BTreeMap<String, Change>,
+pub(super) struct BrokerChange {
+    pub(super) fields: BTreeMap<String, Change>,
     blocked: Option<Block>,
 }
 
@@ -195,12 +198,12 @@ struct BrokerChange {
 /// targets participate. No endpoints, versions, credentials, clocks or notes.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Review {
-    environment: String,
-    cluster: String,
-    object: String,
-    mode_topic: Option<String>,
-    brokers: BTreeMap<String, BrokerChange>,
+pub(super) struct Review {
+    pub(super) environment: String,
+    pub(super) cluster: String,
+    pub(super) object: String,
+    pub(super) mode_topic: Option<String>,
+    pub(super) brokers: BTreeMap<String, BrokerChange>,
     unsupported_fields: bool,
     undo: Undo,
 }
@@ -208,18 +211,23 @@ struct Review {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Digest(String);
 
+pub(super) fn hex_digest(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(2 * bytes.len());
+    for &byte in bytes {
+        hex.push(DIGITS[(byte >> 4) as usize] as char);
+        hex.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    hex
+}
+
 impl Digest {
     fn of(review: &Review) -> Result<Self, Error> {
         let invalid = |_| Error::Unavailable("Could not normalize the plan.");
         let mut canonical = serde_json::to_value(review).map_err(invalid)?;
         canonical.sort_all_objects();
         let bytes = serde_json::to_vec(&canonical).map_err(invalid)?;
-        use std::fmt::Write;
-        let mut hex = String::with_capacity(64);
-        for byte in Sha256::digest(bytes) {
-            write!(hex, "{byte:02x}").map_err(|_| Error::Unavailable("Could not encode the plan digest."))?;
-        }
-        Ok(Self(hex))
+        Ok(Self(hex_digest(&Sha256::digest(bytes))))
     }
 
     pub(super) fn short(&self) -> &str {
@@ -250,6 +258,8 @@ pub(super) struct Plan {
     // Opaque table counters are observations for the local operation log.
     // They cannot authorize a subsequent conditional write.
     versions: BTreeMap<String, u64>,
+    group_attribute_keys: BTreeMap<String, Vec<String>>,
+    pins: Option<String>,
     legacy: Option<&'static str>,
 }
 
@@ -270,8 +280,17 @@ impl Plan {
             Ok(DoctorStatus::Passed)
         ) {
             let mut states = BTreeMap::new();
+            let mut keys = BTreeMap::new();
             for (name, endpoint) in masters {
-                let state = session.query_conditional_state_at(endpoint, &request.object).await;
+                let state = session
+                    .query_conditional_review_at(endpoint, &request.object)
+                    .await
+                    .map(|review| {
+                        if !review.group_attribute_keys.is_empty() {
+                            keys.insert(name.to_owned(), review.group_attribute_keys);
+                        }
+                        review.state
+                    });
                 // Preserve the reason without retaining remote diagnostics.
                 states.insert(
                     name.to_owned(),
@@ -288,7 +307,11 @@ impl Plan {
                     }),
                 );
             }
-            Self::from_reads(context.name(), context.request().cluster(), request, states)
+            Self::from_reads(context.name(), context.request().cluster(), request, states).map(|mut plan| {
+                plan.group_attribute_keys = keys;
+                plan.pins = Some(recorded::pins(context));
+                plan
+            })
         } else {
             Err(Error::InventoryChanged)
         };
@@ -397,8 +420,15 @@ impl Plan {
             digest: Digest::of(&review)?,
             review,
             versions,
+            group_attribute_keys: BTreeMap::new(),
+            pins: None,
             legacy,
         })
+    }
+
+    pub(super) fn observed(&self, name: &str) -> Option<(&BrokerChange, Option<u64>)> {
+        let row = self.review.brokers.get(name)?;
+        matches!(row.blocked, None | Some(Block::MissingMode)).then_some((row, self.versions.get(name).copied()))
     }
 
     pub(super) fn digest(&self) -> &Digest {
@@ -409,6 +439,7 @@ impl Plan {
         !self.review.unsupported_fields && self.review.brokers.values().all(|row| row.blocked.is_none())
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "full digest verification precedes set"))]
     pub(super) fn verify(&self, reviewed: &Digest, expected: &str) -> Result<(), Error> {
         reviewed.check_prefix(expected)?;
         if !self.is_executable() || self.digest() != reviewed {

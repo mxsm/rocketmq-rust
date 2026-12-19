@@ -27,6 +27,7 @@ pub(super) enum Kind {
     Topics,
     Queues,
     Brokers,
+    Ops,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +122,9 @@ pub(super) struct Column {
 }
 
 pub(super) fn calls(reads: &[Read]) -> String {
+    if reads.is_empty() {
+        return "0".to_owned();
+    }
     reads.iter().map(|r| r.unit().label()).collect::<Vec<_>>().join(" + ")
 }
 
@@ -159,6 +163,17 @@ static QUEUES: &[Column] = &[
     column("owner", "string", &[Read::QueueConnections, Read::ClientRuntime]),
 ];
 
+static OPS: &[Column] = &[
+    column("context", "string", &[]),
+    column("cluster", "string", &[]),
+    column("object", "string", &[]),
+    column("started", "string", &[]),
+    column("change", "string", &[]),
+    column("brokers", "integer", &[]),
+    column("result", "string", &[]),
+    column("note", "string", &[]),
+];
+
 static BROKERS: &[Column] = &[
     column("disk", "number", &[Read::BrokerRuntime]),
     column("version", "string", &[Read::BrokerRuntime]),
@@ -176,6 +191,7 @@ impl Kind {
             Self::Topics => TOPICS,
             Self::Queues => QUEUES,
             Self::Brokers => BROKERS,
+            Self::Ops => OPS,
         }
     }
 
@@ -189,6 +205,7 @@ impl Kind {
             Self::Topics => &[Read::TopicInventory],
             Self::Queues => &[Read::GroupInventory, Read::QueueProgress],
             Self::Brokers => &[Read::Topology],
+            Self::Ops => &[],
         }
     }
 

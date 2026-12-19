@@ -198,6 +198,27 @@ fn exercise(
     .unwrap()
 }
 
+// Exercise the same allowlisted read as an operation writer, including
+// untrusted attributes and a server remark that must never reach disk.
+pub(in crate::next) fn operation_plan(consume_a: bool, consume_b: bool) -> Plan {
+    let request = Request::new(
+        &"prod:group/orders".parse().unwrap(),
+        None,
+        &[],
+        &[("consume-enable", "false")],
+    )
+    .unwrap();
+    let group = |enabled| {
+        let mut config = serde_json::to_value(SubscriptionGroupConfig::new("orders".into())).unwrap();
+        config["consumeEnable"] = json!(enabled);
+        config["attributes"] = json!({"owner":"attribute-value-marker","acl.secret":"acl-value-marker"});
+        let mut reply = ok(config);
+        reply.add_ext_field("subscriptionGroupVersion", "2");
+        vec![capability(), (352, reply)]
+    };
+    preview(request, group(consume_a), group(consume_b))
+}
+
 #[test]
 fn pinned_masters_keep_different_permissions_and_allow_an_explicit_zero_version() {
     let request = Request::new(&"prod:topic/Orders".parse().unwrap(), None, &[], &[("perm", "4")]).unwrap();

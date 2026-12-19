@@ -301,3 +301,59 @@ fn reject_adhoc_targets_before_opening_a_session_and_reject_ambiguous_intents() 
     .unwrap();
     assert!(matches!(error, Error::Usage(_)));
 }
+
+// The recovery read needs the union of fields for all selected masters,
+// even if only one of them acquired the implicit zero in the original plan.
+#[test]
+fn recorded_modes_recover_each_brokers_explicit_and_implicit_fields() {
+    let address = "group/orders".parse().unwrap();
+    let request = Request::new(&address, Some("Orders"), &[], &[("mode", "pop")]).unwrap();
+    let mut plan = Plan::from_reads(
+        "prod",
+        "East",
+        &request,
+        BTreeMap::from([
+            (
+                "broker-a".into(),
+                Ok(ConditionalState::RequestMode(Some(RequestModeValue {
+                    mode: RequestMode::Pull,
+                    pop_share_queue_num: 3,
+                }))),
+            ),
+            ("broker-b".into(), Ok(ConditionalState::RequestMode(None))),
+        ]),
+    )
+    .unwrap();
+    plan.pins = Some("0".repeat(64));
+    let saved = RecordedPlan::capture(&plan).unwrap();
+    let encoded = serde_json::to_vec(&saved).unwrap();
+    let decoded: RecordedPlan = serde_json::from_slice(&encoded).unwrap();
+    let recovery = decoded.request().unwrap();
+    assert_eq!(recovery.targets.len(), 2);
+    assert_eq!(recovery.targets["pop-share-queue-num"], Value::Number(0));
+    assert_eq!(decoded.review.brokers["broker-a"].fields.len(), 1);
+    assert_eq!(decoded.review.brokers["broker-b"].fields.len(), 2);
+    let share = Request::new(&address, Some("Orders"), &[], &[("pop-share-queue-num", "2")]).unwrap();
+    let removed = one(&share, ConditionalState::RequestMode(None));
+    assert!(!removed.is_executable());
+    assert_eq!(
+        removed.observed("broker-a").unwrap().0.fields["pop-share-queue-num"].current,
+        None
+    );
+    assert!(RecordedPlan::capture(&removed).is_none());
+}
+
+#[test]
+fn recorded_targets_must_still_be_allowlisted_even_with_a_consistent_digest() {
+    let mut plan = one(&request("topic/Orders", &[("perm", "4")]), topic(6, 1));
+    plan.pins = Some("a".repeat(64));
+    let mut saved = RecordedPlan::capture(&plan).unwrap();
+    assert!(saved.request().is_some());
+    saved.versions.clear();
+    assert!(saved.request().is_none());
+    let fields = &mut plan.review.brokers.get_mut("broker-a").unwrap().fields;
+    let change = fields.remove("perm").unwrap();
+    fields.insert("password".to_owned(), change);
+    plan.digest = Digest::of(&plan.review).unwrap();
+    assert!(RecordedPlan::capture(&plan).is_none());
+}

@@ -24,7 +24,7 @@ use rocketmq_protocol::protocol::body::supervised_mutation::{
 
 use super::{pinned, promote_to_admin_error};
 use crate::core::broker::is_valid_remoting_endpoint;
-use crate::core::config_state::{ConditionalObject, ConditionalState};
+use crate::core::config_state::{ConditionalObject, ConditionalReview, ConditionalState};
 use crate::core::supervised_mutation::{
     BrokerMutationConfigState, RequestMode, RequestModeValue, SubscriptionGroupReplacement, TopicMessageType,
     TopicReplacement,
@@ -37,7 +37,7 @@ pub(super) async fn read(
     client: &DefaultMQAdminExt,
     endpoint: &str,
     object: &ConditionalObject,
-) -> AdminResult<ConditionalState> {
+) -> AdminResult<ConditionalReview> {
     object.validate()?;
     if !is_valid_remoting_endpoint(endpoint) || client.client_config().is_vip_channel_enabled() {
         return Err(AdminError::invalid_argument(
@@ -49,25 +49,25 @@ pub(super) async fn read(
     // Topic and group reads require a Rust capability probe. The client
     // performs it for groups to protect direct SDK callers of request 352.
     // A successful 403 already verifies both the peer and group existence.
-    match object {
+    let state = match object {
         ConditionalObject::Broker => match client.conditional_broker_config_at(&endpoint).await {
             Ok(snapshot) => broker_state(snapshot),
             Err(error) => failure(error, None),
         },
         ConditionalObject::Topic(name) => {
             if let Err(error) = client.conditional_broker_config_at(&endpoint).await {
-                return failure(error, None);
+                return failure(error, None).map(ConditionalReview::state_only);
             }
             read_topic(client, &endpoint, name).await
         }
         ConditionalObject::Group(name) => match client.conditional_group_config_at(&endpoint, name).await {
-            Ok(snapshot) => group_state(name, snapshot),
+            Ok(snapshot) => return group_state(name, snapshot),
             Err(error) => failure(error, Some(ResponseCode::SubscriptionGroupNotExist)),
         },
         ConditionalObject::RequestMode { topic, group } => {
             let mode = match client.conditional_request_mode_at(&endpoint, topic, group).await {
                 Ok(snapshot) => snapshot.current.map(mode_value).transpose()?,
-                Err(error) => return failure(error, None),
+                Err(error) => return failure(error, None).map(ConditionalReview::state_only),
             };
             // The supervised preflight also rejects unsupported topic types.
             match read_topic(client, &endpoint, topic).await? {
@@ -75,7 +75,8 @@ pub(super) async fn read(
                 blocked => Ok(blocked),
             }
         }
-    }
+    }?;
+    Ok(ConditionalReview::state_only(state))
 }
 
 async fn read_topic(client: &DefaultMQAdminExt, endpoint: &CheetahString, name: &str) -> AdminResult<ConditionalState> {
@@ -168,7 +169,7 @@ fn topic_state(name: &str, snapshot: TopicConfigVersioned) -> AdminResult<Condit
     })
 }
 
-fn group_state(name: &str, snapshot: SubscriptionGroupConfigVersioned) -> AdminResult<ConditionalState> {
+fn group_state(name: &str, snapshot: SubscriptionGroupConfigVersioned) -> AdminResult<ConditionalReview> {
     let config = snapshot.config;
     if config.group_name().as_str() != name
         || config.retry_queue_nums() < 0
@@ -177,20 +178,34 @@ fn group_state(name: &str, snapshot: SubscriptionGroupConfigVersioned) -> AdminR
     {
         return Err(invalid());
     }
-    Ok(ConditionalState::Group {
-        version: snapshot.version,
-        config: SubscriptionGroupReplacement {
-            consume_enable: config.consume_enable(),
-            consume_from_min_enable: config.consume_from_min_enable(),
-            consume_broadcast_enable: config.consume_broadcast_enable(),
-            consume_message_orderly: config.consume_message_orderly(),
-            retry_queue_nums: config.retry_queue_nums(),
-            retry_max_times: config.retry_max_times(),
-            broker_id: config.broker_id(),
-            which_broker_when_consume_slowly: config.which_broker_when_consume_slowly(),
-            notify_consumer_ids_changed_enable: config.notify_consumer_ids_changed_enable(),
-            group_sys_flag: config.group_sys_flag(),
-            consume_timeout_minute: config.consume_timeout_minute(),
+    // Keep only the lexicographically first eligible names, independent of
+    // HashMap iteration order. Never clone or inspect an attribute value.
+    let mut keys = std::collections::BTreeSet::new();
+    for name in config.attributes().keys() {
+        if ConditionalReview::accepts_group_attribute_key(name.as_str()) {
+            keys.insert(name.as_str());
+            if keys.len() > ConditionalReview::MAX_GROUP_ATTRIBUTE_KEYS {
+                keys.pop_last();
+            }
+        }
+    }
+    Ok(ConditionalReview {
+        group_attribute_keys: keys.into_iter().map(str::to_owned).collect(),
+        state: ConditionalState::Group {
+            version: snapshot.version,
+            config: SubscriptionGroupReplacement {
+                consume_enable: config.consume_enable(),
+                consume_from_min_enable: config.consume_from_min_enable(),
+                consume_broadcast_enable: config.consume_broadcast_enable(),
+                consume_message_orderly: config.consume_message_orderly(),
+                retry_queue_nums: config.retry_queue_nums(),
+                retry_max_times: config.retry_max_times(),
+                broker_id: config.broker_id(),
+                which_broker_when_consume_slowly: config.which_broker_when_consume_slowly(),
+                notify_consumer_ids_changed_enable: config.notify_consumer_ids_changed_enable(),
+                group_sys_flag: config.group_sys_flag(),
+                consume_timeout_minute: config.consume_timeout_minute(),
+            },
         },
     })
 }
@@ -293,8 +308,9 @@ mod tests {
         assert!(group_state("other", row.clone()).is_err());
         let observed = group_state("billing", row.clone()).unwrap();
         assert!(!format!("{observed:?}").contains("omitted"));
+        assert_eq!(observed.group_attribute_keys, ["unrelated"]);
         assert!(matches!(
-            observed,
+            observed.state,
             ConditionalState::Group {
                 version: 0,
                 config: SubscriptionGroupReplacement {
@@ -306,6 +322,38 @@ mod tests {
         ));
         row.config.set_retry_max_times(-2);
         assert!(group_state("billing", row).is_err());
+    }
+
+    #[test]
+    fn group_review_keeps_only_bounded_sorted_keys_from_the_validated_snapshot() {
+        let mut config = SubscriptionGroupConfig::new("billing".into());
+        let mut attributes = (0..130)
+            .rev()
+            .map(|index| (format!("team.x_{index:03}").into(), "private-value".into()))
+            .collect::<HashMap<_, _>>();
+        for name in [
+            "",
+            "-",
+            "bad\nkey",
+            "attr=body",
+            "a/b",
+            "access_key",
+            "pass.word",
+            "Acl-Key",
+            "SSL.Certificate",
+        ] {
+            attributes.insert(name.into(), "private-value".into());
+        }
+        attributes.insert("a".repeat(129).into(), "private-value".into());
+        config.set_attributes(attributes);
+        let row = SubscriptionGroupConfigVersioned { version: 93, config };
+        let review = group_state("billing", row).unwrap();
+        assert_eq!(
+            review.group_attribute_keys,
+            (0..128).map(|index| format!("team.x_{index:03}")).collect::<Vec<_>>()
+        );
+        assert!(matches!(review.state, ConditionalState::Group { version: 93, .. }));
+        assert!(!format!("{review:?}").contains("private-value"));
     }
 
     #[test]
