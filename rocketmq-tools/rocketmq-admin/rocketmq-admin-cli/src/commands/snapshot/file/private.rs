@@ -80,7 +80,12 @@ impl PrivateDir {
     }
 
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
-        let mut entries = self.0.names()?;
+        self.names_up_to(usize::MAX)
+    }
+
+    /// Bound enumeration itself, counting the lock file before filtering it out.
+    pub(crate) fn names_up_to(&self, limit: usize) -> io::Result<Vec<OsString>> {
+        let mut entries = self.0.names(limit)?;
         entries.retain(|name| !is_lock(name));
         Ok(entries)
     }

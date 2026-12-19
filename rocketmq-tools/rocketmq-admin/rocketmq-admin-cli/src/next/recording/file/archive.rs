@@ -16,6 +16,7 @@
 //! lane. Selecting an instant rereads only the byte ranges in its window.
 //! New appends cannot change which samples were visible when the file opened.
 
+mod incident;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +34,16 @@ use crate::next::Address;
 use crate::next::recording::replay::RecordedReads;
 use crate::next::recording::time::Moment;
 
+pub(in crate::next) use incident::incident_baseline;
+
 const EMPTY: Error = Error::Unavailable("not recorded: no complete sample");
+
+#[derive(PartialEq)]
+enum Source {
+    FileOrDirectory,
+    Directory,
+    IncidentHint,
+}
 
 fn validate_identity(header: &Header) -> Result<(), Error> {
     if !QueueSampleRequest::valid_identifier(&header.cluster)
@@ -89,23 +99,28 @@ pub(in crate::next) struct Archive {
 
 impl Archive {
     pub(in crate::next) fn open(path: &Path) -> Result<Self, Error> {
-        Self::open_source(path, false)
+        Self::open_source(path, Source::FileOrDirectory)
     }
 
     pub(super) fn directory(path: &Path) -> Result<Self, Error> {
-        Self::open_source(path, true)
+        Self::open_source(path, Source::Directory)
     }
 
-    fn open_source(path: &Path, directory_only: bool) -> Result<Self, Error> {
+    fn open_source(path: &Path, mode: Source) -> Result<Self, Error> {
         let mut files = Vec::new();
         let mut frames: Vec<Frame> = Vec::new();
         let mut first: Option<Header> = None;
+        let mut remaining = incident::MAX_BYTES;
         let mut add = |source: File, expected: Option<i64>| -> Result<(), Error> {
             let size = source.metadata().map_err(|_| IO_ERROR)?.len();
+            if mode == Source::IncidentHint {
+                remaining = remaining.checked_sub(size).ok_or(INVALID)?;
+            }
             let mut start = expected;
             let found = scan((&source).take(size), |_, sample, offset, size| {
                 if start.take().is_some_and(|stamp| stamp != sample.t)
                     || frames.last().is_some_and(|f| f.start > sample.t)
+                    || (mode == Source::IncidentHint && frames.len() == incident::MAX_ROUNDS)
                 {
                     return Err(INVALID);
                 }
@@ -133,7 +148,12 @@ impl Archive {
         };
         match PrivateDir::open(path) {
             Ok(dir) => {
-                let mut names = dir.names().map_err(|_| IO_ERROR)?;
+                let mut names = if mode == Source::IncidentHint {
+                    dir.names_up_to(incident::MAX_ENTRIES)
+                } else {
+                    dir.names()
+                }
+                .map_err(|_| IO_ERROR)?;
                 names.sort();
                 for name in names {
                     if let Some(t) = segment_start(&name) {
@@ -141,7 +161,7 @@ impl Archive {
                     }
                 }
             }
-            Err(_) if directory_only => return Err(IO_ERROR),
+            Err(_) if mode != Source::FileOrDirectory => return Err(IO_ERROR),
             Err(_) => add(open_private_stream(path).map_err(|_| IO_ERROR)?, None)?,
         }
         if frames.is_empty() {

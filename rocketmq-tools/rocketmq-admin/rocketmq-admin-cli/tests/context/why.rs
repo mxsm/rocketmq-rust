@@ -14,6 +14,9 @@
 
 //! Run the read-only executable against the two Brokers from the lag incident.
 
+#[path = "why/incident.rs"]
+mod incident;
+
 use std::net::SocketAddr;
 use std::process::Output;
 use std::time::Duration;
@@ -168,60 +171,75 @@ impl BrokerA {
             &pins[1].1.to_string(),
         );
         let fixture = Fixture::new(&(config + REFERENCES));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"));
-        command
-            .kill_on_drop(true)
-            .args(["why", "east-test:group/order-service"])
-            .args(args)
-            .env("HOME", &fixture.home)
-            .env("USERPROFILE", &fixture.home)
-            .env_remove("NAMESRV_ADDR")
-            .env_remove("ROCKETMQ_ADMIN_CONTEXT")
-            .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
-            .env_remove("ROCKETMQ_ACL_SECRET_KEY")
-            .env_remove("rocketmq.serialize.type")
-            .env_remove("ROCKETMQ_SERIALIZE_TYPE")
-            .env("ROCKETMQ_ADMIN_CEILING", "read")
-            .env("DOCTOR_TEST_ACCESS", "access-secret-marker")
-            .env("DOCTOR_TEST_SECRET", "acl-secret-marker")
-            .env("DOCTOR_TEST_TOKEN", "token-secret-marker");
+        let mut command = command(&fixture, &["why", "east-test:group/order-service"]);
+        command.args(args);
         let (mut ns, mut left, mut right) = (Vec::new(), Vec::new(), Vec::new());
         tokio::select! {
             child = command.output() => child.unwrap(),
             _ = serve_frames(&names, &mut ns, 1, |request, _| {
                 assert_eq!(RequestCode::from(request.code()), RequestCode::GetRouteinfoByTopic);
                 assert_eq!(request.ext_field("topic"), Some(TOPIC));
-                let brokers = pins.map(|(name, addr)| json!({
-                    "cluster":"EastTestCluster", "brokerName":name, "enableActingMaster":false,
-                    "brokerAddrs":{"0":addr.to_string()}
-                }));
-                let queues = pins.map(|(name, _)| json!({
-                    "brokerName":name,"readQueueNums":5,"writeQueueNums":5,"perm":6,"topicSysFlag":0
-                }));
-                Some(reply(json!({"brokerDatas":brokers,"queueDatas":queues,"filterServerTable":{}})))
+                Some(route(pins))
             }) => unreachable!(),
             _ = async {
                 if let Some(a) = &a {
-                    serve_frames(a, &mut left, 7, |request, _| Some(broker(A, request))).await;
+                    serve_frames(a, &mut left, 7, |request, _| Some(broker(A, request, true, 0))).await;
                 }
             }, if a.is_some() => unreachable!(),
-            _ = serve_frames(&b, &mut right, 8, |request, _| Some(broker(B, request))) => unreachable!(),
+            _ = serve_frames(&b, &mut right, 8, |request, _| Some(broker(B, request, false, 0))) => unreachable!(),
             _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("diagnosis stalled {args:?}"),
         }
     }
+}
+
+fn command(fixture: &Fixture, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"));
+    command
+        .kill_on_drop(true)
+        .current_dir(&fixture.home)
+        .args(args)
+        .env("HOME", &fixture.home)
+        .env("USERPROFILE", &fixture.home)
+        .env_remove("NAMESRV_ADDR")
+        .env_remove("ROCKETMQ_ADMIN_CONTEXT")
+        .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
+        .env_remove("ROCKETMQ_ACL_SECRET_KEY")
+        .env_remove("rocketmq.serialize.type")
+        .env_remove("ROCKETMQ_SERIALIZE_TYPE")
+        .env("ROCKETMQ_ADMIN_CEILING", "read")
+        .env("DOCTOR_TEST_ACCESS", "access-secret-marker")
+        .env("DOCTOR_TEST_SECRET", "acl-secret-marker")
+        .env("DOCTOR_TEST_TOKEN", "token-secret-marker");
+    command
+}
+
+fn route(pins: [(&str, SocketAddr); 2]) -> RemotingCommand {
+    let brokers = pins.map(|(name, addr)| {
+        json!({
+            "cluster":"EastTestCluster", "brokerName":name, "enableActingMaster":false,
+            "brokerAddrs":{"0":addr.to_string()}
+        })
+    });
+    let queues = pins.map(|(name, _)| {
+        json!({
+            "brokerName":name,"readQueueNums":5,"writeQueueNums":5,"perm":6,"topicSysFlag":0
+        })
+    });
+    reply(json!({"brokerDatas":brokers,"queueDatas":queues,"filterServerTable":{}}))
 }
 
 fn reply(body: Value) -> RemotingCommand {
     RemotingCommand::create_response_command_with_code(0).set_body(serde_json::to_vec(&body).unwrap())
 }
 
-fn broker(name: &str, request: &RemotingCommand) -> RemotingCommand {
+fn broker(name: &str, request: &RemotingCommand, enabled: bool, growth: i64) -> RemotingCommand {
     let version = json!({"counter":1,"timestamp":1,"stateVersion":0});
     let topic = request.ext_field("topic").unwrap_or_default();
     let queue = |topic: &str, id: usize| json!({"topic":topic, "brokerName":name, "queueId":id}).to_string();
     reply(match RequestCode::from(request.code()) {
         RequestCode::GetAllSubscriptionGroupConfig => json!({
-            "subscriptionGroupTable":{(GROUP):{"groupName":GROUP,"consumeEnable":name == A}},
+            "subscriptionGroupTable":{(GROUP):{"groupName":GROUP,"consumeEnable":enabled,
+                "subscriptionDataSet":[{"topic":TOPIC,"expressionType":"TAG","expression":"*","version":0}]}},
             "forbiddenTable":{},"dataVersion":version
         }),
         RequestCode::GetConsumerConnectionList => json!({
@@ -233,8 +251,11 @@ fn broker(name: &str, request: &RemotingCommand) -> RemotingCommand {
                 "topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,"attributes":{}}},
             "dataVersion":version
         }),
-        RequestCode::GetConsumeStats => {
-            assert_eq!(request.ext_field("consumerGroup"), Some(GROUP));
+        RequestCode::GetConsumeStats | RequestCode::GetBrokerConsumeStats => {
+            let batch = RequestCode::from(request.code()) == RequestCode::GetBrokerConsumeStats;
+            if !batch {
+                assert_eq!(request.ext_field("consumerGroup"), Some(GROUP));
+            }
             assert!(matches!(topic, "" | TOPIC));
             let lags = if name == B {
                 [5512, 5488, 5503, 5490, 5507]
@@ -246,10 +267,15 @@ fn broker(name: &str, request: &RemotingCommand) -> RemotingCommand {
             let mut table = json!({});
             for (id, lag) in lags.into_iter().enumerate() {
                 table[queue(TOPIC, id)] = json!({
-                    "brokerOffset":lag + 5, "consumerOffset":5, "pullOffset":5, "lastTimestamp":last
+                    "brokerOffset":lag + 5 + growth, "consumerOffset":5, "pullOffset":5, "lastTimestamp":last
                 });
             }
-            json!({"consumeTps":2.0,"offsetTable":table})
+            let stats = json!({"consumeTps":2.0,"offsetTable":table});
+            if batch {
+                json!({"consumeStatsList":[{(GROUP):[stats]}],"totalDiff":lags.iter().sum::<i64>(),"totalInflightDiff":0})
+            } else {
+                stats
+            }
         }
         RequestCode::GetTopicStatsInfo => {
             assert!(matches!(topic, "%RETRY%order-service" | "%DLQ%order-service"));

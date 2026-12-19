@@ -212,14 +212,22 @@ impl Undo {
         })
         .map_err(|_| Error::Unavailable("The read runtime did not complete cleanly."))??;
         if !options.apply {
-            return Ok(preview.render(self.output()));
+            let funded = baseline.budget(&context, options.max_calls, true).is_ok_and(|budget| {
+                let probes = if self.step == Some(1) {
+                    2
+                } else {
+                    2 + preview.queues.len()
+                };
+                budget >= preview.probe_cost.saturating_mul(probes)
+            });
+            return Ok(preview.render(options, funded));
         }
         let plan = &preview.inverse.plan;
         preview.require_clear()?;
         let expected = options.expect.as_deref().unwrap_or_else(|| plan.digest().short());
         plan.digest().check_prefix(expected)?;
         if plan.review.brokers.is_empty() {
-            return Ok(preview.render(self.output()));
+            return Ok(preview.render(options, true));
         }
         let name = match baseline.address().object() {
             Object::Topic(n) | Object::Group(n) | Object::Broker { name: n, .. } => n,
@@ -238,6 +246,7 @@ impl Undo {
             result?,
             clean,
             options.context_file.is_some(),
+            preview.recovery_hint(options),
         ))
     }
 

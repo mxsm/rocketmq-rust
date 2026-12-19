@@ -266,6 +266,7 @@ impl Set {
             result?,
             clean,
             self.context_file.is_some(),
+            None,
         ))
     }
 }

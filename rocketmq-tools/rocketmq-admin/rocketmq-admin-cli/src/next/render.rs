@@ -34,8 +34,10 @@ use super::reads::Error;
 use super::target::write_result;
 use super::verbs::why::Explanation;
 
+mod hint;
 mod json;
-pub(super) use json::{comparison, denied_change, local, poll, target};
+pub(super) use hint::{Hint, command};
+pub(super) use json::{comparison, denied_change, local, local_with_hint, poll, poll_with_hint, target};
 
 pub(crate) fn wants_json(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == "--output=json")
@@ -186,14 +188,16 @@ pub(super) struct Report {
     pub(super) diagnosis: Option<Box<Explanation>>,
     unknown: BTreeSet<Unknown>,
     pub(super) truncated: bool,
-    next: Vec<String>,
+    pub(super) next: Option<Hint>,
     unmatched: usize,
     uncertain: usize,
 }
 
 impl Report {
     pub(super) fn has_unknown(&self) -> bool {
-        self.truncated || !self.unknown.is_empty() || self.rows.iter().any(|row| !row.unknown.is_empty())
+        self.truncated
+            || !self.unknown.is_empty()
+            || self.rows.iter().any(|row| row.uncertain || !row.unknown.is_empty())
     }
 
     pub(super) fn push(&mut self, row: Record) {
@@ -239,7 +243,13 @@ impl Report {
     }
 
     pub(super) fn next(&mut self, args: Vec<String>) {
-        self.next = args;
+        let reason = match args.first().map(String::as_str) {
+            Some("refs") => "Inspect related objects.",
+            Some("ls") => "List the related objects.",
+            Some("why") => "Diagnose the growing queue lag for this group.",
+            _ => "Inspect the object.",
+        };
+        self.next = Some(Hint::read(args, reason));
     }
 
     pub(super) fn select(&mut self, plan: &Plan) -> Result<(), Error> {
@@ -284,17 +294,17 @@ impl Report {
                 });
             }
         }
-        if let Some(target_args) = target_args
-            && !self.next.is_empty()
-        {
-            self.next.insert(0, "rocketmq-rs".to_owned());
-            self.next.extend(target_args);
+        if let (Some(args), Some(hint)) = (target_args, self.next.as_mut()) {
+            hint.target(args);
+            if let Some(view) = &self.diagnosis {
+                hint.why = view.next_reason;
+            }
         } else if let Some(view) = &mut self.diagnosis {
             // Never reconstruct an unrepresentable context path lossily.
-            self.next = vec!["rocketmq-rs".into(), "get".into(), "--help".into()];
             view.next_reason = "Check target options. The current target cannot be copied safely.";
+            self.next = Some(Hint::read(vec!["get".into(), "--help".into()], view.next_reason));
         } else {
-            self.next.clear();
+            self.next = None;
         }
         Ok(())
     }
@@ -361,17 +371,11 @@ impl Report {
                 printable(&item.reason)
             );
         }
-        if !self.next.is_empty() {
-            let command = self
-                .next
-                .iter()
-                .map(|part| shell_word(part))
-                .collect::<Vec<_>>()
-                .join(" ");
+        if let Some(hint) = &self.next {
             if let Some(view) = &self.diagnosis {
                 let _ = writeln!(out, "\nNote  {}", view.next_reason);
             }
-            let _ = writeln!(out, "Next  {command}");
+            hint.write_next(&mut out);
         }
         out
     }
@@ -513,7 +517,7 @@ mod tests {
             text.ends_with("Next  rocketmq-rs get 'group/Orders|EU' --context prod\n"),
             "{text}"
         );
-        assert_eq!(report.next[2], "group/Orders|EU");
+        assert_eq!(serde_json::to_value(report.next).unwrap()["argv"][2], "group/Orders|EU");
     }
 
     #[test]
@@ -521,6 +525,6 @@ mod tests {
         let mut report = Report::default();
         report.next(vec!["get".into(), "group/orders".into()]);
         report.finish(None).unwrap();
-        assert!(report.next.is_empty());
+        assert!(report.next.is_none());
     }
 }

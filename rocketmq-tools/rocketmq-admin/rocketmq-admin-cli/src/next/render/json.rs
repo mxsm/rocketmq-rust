@@ -21,7 +21,7 @@ use rocketmq_error::CliExitCode;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Explanation, Identity, Record, Report, Unknown, write_result};
+use super::{Explanation, Hint, Identity, Record, Report, Unknown, write_result};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,7 +36,7 @@ struct Envelope<'a, S, D> {
     failures: Vec<Value>,
     warnings: Vec<String>,
     unknown: BTreeSet<Unknown>,
-    next: Vec<Value>,
+    next: Vec<Hint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a str>,
 }
@@ -87,7 +87,6 @@ pub(super) fn query(operation: &str, scope: impl Serialize, report: Report, code
     } else {
         "partial"
     };
-    let reason = report.diagnosis.as_ref().map(|view| view.next_reason);
     let data = match report.diagnosis {
         Some(view) => Data::Diagnosis(view),
         None => Data::Rows {
@@ -100,16 +99,7 @@ pub(super) fn query(operation: &str, scope: impl Serialize, report: Report, code
     response.exit_code = code;
     response.coverage["truncated"] = report.truncated.into();
     response.unknown = report.unknown;
-    if let Some(verb) = report.next.get(1) {
-        let why = reason.unwrap_or(match verb.as_str() {
-            "refs" => "Inspect related objects.",
-            "ls" => "List the related objects.",
-            _ => "Inspect the object.",
-        });
-        response
-            .next
-            .push(json!({"argv":report.next,"effect":"read","why":why}));
-    }
+    response.next.extend(report.next);
     response.write()
 }
 
@@ -129,6 +119,7 @@ pub(in crate::next) fn comparison(
     response.exit_code = code;
     response.unknown = report.unknown;
     response.coverage["truncated"] = report.truncated.into();
+    response.next.extend(report.next);
     response.write()
 }
 
@@ -140,10 +131,23 @@ pub(in crate::next) fn poll(
     report: &Report,
     data: impl Serialize,
 ) -> Result<String, crate::next::reads::Error> {
+    poll_with_hint(operation, status, code, identity, report, data, None)
+}
+
+pub(in crate::next) fn poll_with_hint(
+    operation: &str,
+    status: &'static str,
+    code: i32,
+    identity: Option<&Identity>,
+    report: &Report,
+    data: impl Serialize,
+    hint: Option<Hint>,
+) -> Result<String, crate::next::reads::Error> {
     let scope = identity.map_or_else(|| json!({}), |scope| json!(scope));
     let mut response = Envelope::new(operation, status, scope, data);
     response.exit_code = code;
     response.unknown.clone_from(&report.unknown);
+    response.next.extend(hint);
     response.coverage["truncated"] = report.truncated.into();
     let mut text = serde_json::to_string(&response)
         .map_err(|_| crate::next::reads::Error::Unavailable("Could not encode the observation."))?;
@@ -152,7 +156,13 @@ pub(in crate::next) fn poll(
 }
 
 pub(in crate::next) fn local(operation: &str, data: Value) -> i32 {
-    Envelope::new(operation, "local", json!({}), data).write()
+    local_with_hint(operation, data, None)
+}
+
+pub(in crate::next) fn local_with_hint(operation: &str, data: Value, hint: Option<Hint>) -> i32 {
+    let mut response = Envelope::new(operation, "local", json!({}), data);
+    response.next.extend(hint);
+    response.write()
 }
 
 pub(in crate::next) fn target(scope: impl Serialize) -> i32 {

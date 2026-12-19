@@ -258,6 +258,7 @@ rocketmq-rs tail topic/OrderCreated -n 127.0.0.1:9876 --from 10:30 --to 10:45 --
 
 下面的输出来自两个模拟 Broker。`broker-b` 上的消费已关闭，能解释积压集中和消费延迟。
 慢消费保护已开启，Broker 有可能自动关闭消费。单凭这个设置无法确定操作来源。
+本例中没有匹配的录制。
 
 ```text
 $ rocketmq-rs why east-test:group/order-service
@@ -296,6 +297,33 @@ rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --outpu
 与 `data.ruledOutTotal`。采纳 `next[0].argv` 前请检查顶层的 `unknown`。
 证据完整时，即使查出根因也退出 0。加上 `--allow-unknown` 会保留未知项并把部分结果的退出码改为 0。
 若使用 `--fail-on cause`，查出根因时优先退出 1，无论证据是否完整。
+
+### 从队列积压增长追查到消费恢复
+
+在保存私有滚动录制的目录中运行下列命令。把 `prod` 换成已登记的环境名。
+逐条核对并复制 `Next` 后面的命令，CLI 不会自动执行。
+
+```bash
+rocketmq-rs ls queues --on prod:group/order-service --where 'growth > 0'
+```
+
+1. 如果有队列的积压在增长，按提示用 `why` 诊断消费组。若线上证据完整且根因为
+   `consumption_disabled`，CLI 会在当前目录的录制中查找消费关闭前的样本，
+   用实际采样时刻填入 `diff` 命令的 `--from flight.rmqrec@TIME`。
+   录制的环境、集群、主 Broker 清单和消费组必须匹配，
+   且受影响的 Broker 在采样时仍允许消费。缺少这些证据时，按提示查询配置或补查未知项。
+2. 如果录制与线上数据的完整对比结果显示 `consume_enabled` 从 true 变为 false，
+   在执行变更的机器上运行 `rocketmq-rs ls ops --on prod:group/order-service`。
+   如果近期关闭消费的本机操作已通过验证，可按提示用完整操作编号预览 `undo`。
+3. 核对预览中的 Broker 和字段。要恢复消费，单独执行 `Apply` 行中带 `--apply`
+   的命令，按提示输入消费组名确认。设置 `ROCKETMQ_ADMIN_CEILING=read`
+   后，CLI 会隐藏这条命令并阻止写入。
+4. CLI 回读确认恢复后，按提示用 `wait` 检查积压量是否连续两分钟低于 100。
+   请根据业务需要调整阈值。
+
+```bash
+rocketmq-rs wait prod:group/order-service --until 'lag < 100' --hold 2m --timeout 15m
+```
 
 ### 诊断 Broker 健康状况
 
@@ -971,8 +999,9 @@ rocketmq-rs ls groups --context east-test --where "lag > 10000" --allow-unknown 
 例如，[消费组查询结果](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/schema/examples/preview-ls-partial.json)
 中无法确定的内容会保留，退出码从 70 变为 0。遇到致命错误时仍返回非零值。
 顶层 `unknown` 数组中的每一项都用 `subject` 和 `reason` 标明无法确定的内容和原因。
-`next` 数组中的每条建议都包含原因 `why`、值为 `read` 的操作类型 `effect`，
-以及以 `rocketmq-rs` 开头的参数数组 `argv`。采纳建议前请核对目标和参数，
+`next` 数组中的每条建议都包含原因 `why`、操作类型 `effect` 和以 `rocketmq-rs`
+开头的参数数组 `argv`。`diff`、`wait` 等查询的 `effect` 为 `read`，
+`undo` 预览则为 `preview`。`next` 不包含 `--apply`。采纳建议前请核对目标和参数，
 将参数逐个传给可信的可执行文件，切勿将数组拼接成 Shell 代码执行。
 
 ### 限制当前终端只能运行只读命令

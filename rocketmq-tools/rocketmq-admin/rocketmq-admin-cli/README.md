@@ -309,6 +309,7 @@ All reads share the query budget of 200 calls by default.
 In this two-Broker test, consumption is disabled on `broker-b`. That explains
 both the concentration of lag and the delay. The slow-consumer setting can
 explain how consumption was disabled, but it cannot identify who changed it.
+There is no matching recording in this example.
 
 ```text
 $ rocketmq-rs why east-test:group/order-service
@@ -350,6 +351,44 @@ In JSON, check `data.causes` and each cause's `explains` list. Compare
 using `next[0].argv`. A complete diagnosis exits 0 even when it finds a cause.
 `--allow-unknown` preserves missing evidence and changes a partial exit to 0.
 With `--fail-on cause`, a cause takes precedence and returns 1 in both cases.
+
+### Follow growing lag through recovery
+
+Start in the parent directory of your private `flight.rmqrec` recording.
+Replace `prod` with your registered context. Review and copy each command
+after `Next` separately. The CLI never runs it for you.
+
+```bash
+rocketmq-rs ls queues --on prod:group/order-service --where 'growth > 0'
+```
+
+1. If queues are growing, follow `why` for the group. A complete live
+   diagnosis of `consumption_disabled` can suggest `diff` with
+   `--from flight.rmqrec@TIME`. The CLI fills in the actual sample time.
+   The context, cluster, masters and group must match, and the recording
+   must show consumption enabled earlier on the affected Brokers. Without
+   that evidence, follow the suggested read to check the configuration
+   or fill a gap. Automatic lookup skips recordings with more than 128
+   directory entries, 64 MiB of segments or 8,192 rounds, and comparisons
+   that exceed the default call budget. You can still choose an earlier
+   sample explicitly with `diff --from`.
+2. If a complete comparison with live data shows `consume_enabled`
+   changed from true to false, run the suggested command on the machine
+   that made the change. `rocketmq-rs ls ops --on prod:group/order-service`
+   can suggest an `undo` preview with the full ID of a recent verified
+   operation that disabled consumption. The newest entry must match
+   the registered Broker addresses and change only this field.
+3. Check the Brokers and fields in the preview. To restore consumption,
+   run the separate `Apply` command with `--apply` and type the group name
+   when prompted. Setting `ROCKETMQ_ADMIN_CEILING=read` hides the command
+   and blocks writes. A call budget too small for the write also hides
+   the example.
+4. After the CLI verifies the restore, follow `wait` to check that lag
+   stays below 100 for two minutes. Adjust the threshold to your service.
+
+```bash
+rocketmq-rs wait prod:group/order-service --until 'lag < 100' --hold 2m --timeout 15m
+```
 
 ### Diagnose Broker health
 
@@ -943,10 +982,11 @@ the flag would change the exit code from 70 to 0 and preserve the unknowns.
 Fatal errors still return a nonzero code.
 
 Each entry in the top-level `unknown` array gives the `subject` and `reason`
-for a gap. Each `next` suggestion includes `why`, an `effect` of
-`read` and an `argv` array starting with `rocketmq-rs`. Review the target
-and arguments before following a suggestion. Pass each argument separately
-to a trusted executable. Never evaluate the array as shell code.
+for a gap. Each `next` suggestion includes `why`, `effect` and an `argv`
+array starting with `rocketmq-rs`. The effect is `read` for queries such
+as `diff` or `wait` and `preview` for `undo`. `next` never includes `--apply`.
+Review the target and arguments before following a suggestion. Pass each
+argument separately to a trusted executable. Never evaluate the array as shell code.
 
 ### Restrict a shell to read commands
 

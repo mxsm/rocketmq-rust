@@ -159,11 +159,15 @@ impl TargetOptions {
         }
     }
 
+    pub(super) fn context_file(&self) -> Option<&std::path::Path> {
+        self.context_file.as_deref()
+    }
+
     pub(super) fn log_file(&self) -> Result<Option<&std::path::Path>, Failure> {
         if self.context.is_some() || self.nameservers.is_some() || self.cluster.is_some() {
             return Err(Failure::Invalid("Only --context-file selects a local operation log."));
         }
-        Ok(self.context_file.as_deref())
+        Ok(self.context_file())
     }
 
     fn registered(&self, name: &str) -> Result<NamedContext, Failure> {

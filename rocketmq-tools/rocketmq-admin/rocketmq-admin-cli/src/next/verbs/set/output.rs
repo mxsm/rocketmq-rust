@@ -24,7 +24,7 @@ use super::apply::Execution;
 use super::{Error, Plan};
 use crate::next::ops::{Outcome, Results, writer::Recorded};
 use crate::next::plan::Undo;
-use crate::next::render::{self, Format, Identity, Report};
+use crate::next::render::{self, Format, Hint, Identity, Report};
 use crate::next::target::write_result;
 
 fn verb(plan: &Plan) -> &'static str {
@@ -166,12 +166,27 @@ pub(in crate::next::verbs) fn render(
     record: Recorded<Execution>,
     clean: bool,
     custom: bool,
+    next: Option<Hint>,
 ) -> i32 {
     let data = Applied::new(plan, &record, clean);
     let complete = data.stopped.is_none() && data.receipt_saved && clean;
+    // Even a successful command may report an unchanged Broker. Only offer
+    // recovery monitoring when every planned write was actually verified.
+    let next = next.filter(|_| {
+        complete
+            && !data.changed.is_empty()
+            && data.changed.len() == data.brokers.len()
+            && data.brokers.keys().eq(plan.review.brokers.keys())
+    });
     let code = if complete { 0 } else { 70 };
     match format {
-        Format::Table => write_result(&data.table(plan, &record.prefix, custom), code),
+        Format::Table => {
+            let mut text = data.table(plan, &record.prefix, custom);
+            if let Some(next) = next {
+                next.write_next(&mut text);
+            }
+            write_result(&text, code)
+        }
         Format::Json => {
             let mut report = Report::default();
             for broker in &data.uncertain {
@@ -181,7 +196,7 @@ pub(in crate::next::verbs) fn render(
                 );
             }
             let status = if complete { "complete" } else { "partial" };
-            match render::poll(verb(plan), status, code, Some(&identity(plan)), &report, data) {
+            match render::poll_with_hint(verb(plan), status, code, Some(&identity(plan)), &report, data, next) {
                 Ok(text) => write_result(&text, code),
                 Err(error) => render::failure(verb(plan), format, error.code(), error),
             }
