@@ -30,20 +30,25 @@ use crate::next::filter::DEFAULT_MAX_CALLS;
 use crate::next::query::{open_session, resolve_scope};
 use crate::next::reads::{Error, Scope};
 use crate::next::recording::Call;
+use crate::next::recording::file::pack;
 use crate::next::recording::file::{Header, Sample, Writer};
+use crate::next::recording::time::Moment;
 use crate::next::target::{Target, TargetOptions};
-use crate::rocketmq_cli::{interrupt, with_preview_client, write_local_output};
+use crate::rocketmq_cli::{interrupt, with_local_runtime, with_preview_client, write_local_output};
 
 pub(in crate::next) mod round;
 
 #[derive(Args)]
+#[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
 pub(in crate::next) struct Record {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// One or more objects sharing a single target context.
     #[arg(value_name = "ADDRESS", required = true, num_args = 1..)]
     targets: Vec<Address>,
     /// Private directory for UTC-named recording segments.
-    #[arg(short = 'o', long, value_name = "DIR")]
-    directory: PathBuf,
+    #[arg(short = 'o', long, value_name = "DIR", required = true)]
+    directory: Option<PathBuf>,
     /// Time between round starts, in whole seconds, minutes or hours.
     #[arg(long, default_value = "10s", value_parser = positive)]
     every: Duration,
@@ -61,6 +66,54 @@ pub(in crate::next) struct Record {
     once: bool,
     #[command(flatten)]
     target: TargetOptions,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Pack complete rounds into a new private file without connecting to a cluster.
+    Pack(Pack),
+}
+
+#[derive(Args)]
+struct Pack {
+    /// Source recording directory.
+    #[arg(value_name = "DIR")]
+    source: PathBuf,
+    /// New output file. Existing files are never replaced.
+    #[arg(short = 'o', long, value_name = "FILE")]
+    output: PathBuf,
+    /// First round time, inclusive (local HH:MM[:SS], zoned timestamp, or -10m).
+    #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+    from: Option<String>,
+    /// Last round time, inclusive. Same syntax as --from.
+    #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+    to: Option<String>,
+    /// Replace identifiers with consistent aliases and verify the result.
+    #[arg(long)]
+    redact: bool,
+}
+
+impl Pack {
+    fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
+        let source = self.source.clone();
+        let output = self.output.clone();
+        let from = self.from.as_deref().map(Moment::parse).transpose()?;
+        let to = self.to.as_deref().map(Moment::parse).transpose()?;
+        let redact = self.redact;
+        with_local_runtime(runtime, |service| async move {
+            service
+                .storage_io()
+                .spawn_io("admin-record-pack", move || {
+                    let summary = pack::run(&source, &output, from, to, redact)?;
+                    write_local_output(summary.as_bytes())
+                        .map_err(|_| Error::Unavailable("Cannot write the pack summary."))?;
+                    Ok(0)
+                })
+                .await
+                .map_err(|_| STORAGE)?
+        })
+        .map_err(|_| STORAGE)?
+    }
 }
 
 fn positive(input: &str) -> Result<Duration, &'static str> {
@@ -86,6 +139,9 @@ fn size(input: &str) -> Result<u64, &'static str> {
 
 impl Record {
     pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
+        if let Some(Command::Pack(pack)) = &self.command {
+            return pack.run(runtime);
+        }
         let selector = validate(&self.targets)?;
         if self.max_calls == 0 {
             return Err(Error::Budget);
@@ -128,7 +184,10 @@ impl Record {
             targets: self.targets.iter().map(ToString::to_string).collect(),
             masters: scope.masters.clone(),
         };
-        let directory = self.directory.clone();
+        let directory = self
+            .directory
+            .clone()
+            .ok_or(Error::Usage("Specify a recording directory."))?;
         let keep_ms = self.keep.as_millis() as u64;
         let max_size = self.max_size;
         let writer = client

@@ -17,6 +17,7 @@
 //! All file operations here run on the caller's storage I/O lane.
 
 pub(in crate::next) mod archive;
+pub(in crate::next) mod pack;
 #[cfg(test)]
 mod tests;
 mod writer;

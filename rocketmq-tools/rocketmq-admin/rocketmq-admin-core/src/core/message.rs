@@ -24,6 +24,9 @@ use crate::core::queue::QueueRef;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+mod tail;
+pub use tail::{MessageTailQueryAdmin, TailMessage, TailRequest};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageRecord {
     pub topic: String,

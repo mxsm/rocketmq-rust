@@ -183,6 +183,71 @@ fn recording_is_a_read_with_a_required_private_destination() {
 }
 
 #[test]
+fn pack_is_local_and_requires_a_source_directory_and_destination_file() {
+    let data = catalog();
+    let record = named(&data["verbs"], "record");
+    let pack = named(&record["subcommands"], "pack");
+    assert_eq!(pack["effect"], "local");
+    let help = offline(&["record", "pack", "--help"]);
+    for flag in ["-o", "--output", "--from", "--to", "--redact"] {
+        assert!(has_flag(pack, flag), "{flag}");
+        assert!(help.contains(flag), "{flag}");
+    }
+    let arguments = pack["arguments"].as_array().unwrap();
+    assert!(
+        arguments
+            .iter()
+            .any(|arg| arg["required"] == true && arg["flags"].as_array().unwrap().is_empty())
+    );
+    assert!(
+        arguments.iter().any(
+            |arg| arg["required"] == true && arg["flags"].as_array().unwrap().iter().any(|flag| flag == "--output")
+        )
+    );
+    for flag in ["--at", "--apply", "-n", "--context", "--every", "--directory"] {
+        assert!(!has_flag(pack, flag), "{flag}");
+    }
+    assert!(offline(&["--help"]).contains("rocketmq-rs record pack <DIR> -o <FILE>"));
+}
+
+#[test]
+fn tail_exposes_a_bounded_live_read_on_topics_and_queues() {
+    let data = catalog();
+    let tail = named(&data["verbs"], "tail");
+    assert_eq!(tail["effect"], "read");
+    assert_eq!(named(&tail["arguments"], "address")["required"], true);
+    assert_eq!(named(&tail["arguments"], "body")["takesValue"], false);
+    assert_eq!(
+        named(&tail["arguments"], "output")["values"],
+        serde_json::json!(["table", "json"])
+    );
+    let help = offline(&["tail", "--help"]);
+    for flag in [
+        "--broker",
+        "--queue",
+        "--offset",
+        "--limit",
+        "--body",
+        "--from",
+        "--to",
+        "--output",
+        "--max-calls",
+        "--context",
+        "-n",
+        "--cluster",
+    ] {
+        assert!(has_flag(tail, flag), "{flag}");
+        assert!(help.contains(flag), "{flag}");
+    }
+    for flag in ["--at", "--apply", "--allow-unknown"] {
+        assert!(!has_flag(tail, flag), "{flag}");
+    }
+    let overview = offline(&["--help"]);
+    assert!(overview.contains("rocketmq-rs tail topic/NAME"));
+    assert!(overview.contains("rocketmq-rs tail queue/NAME@BROKER:ID"));
+}
+
+#[test]
 fn polling_verbs_and_the_forwarded_watch_task_have_separate_contracts() {
     let data = catalog();
     let verbs = &data["verbs"];
@@ -238,6 +303,8 @@ fn table_includes_commands_costs_and_exit_codes() {
         "--allow-unknown",
         "--at",
         "watch lag",
+        "record pack",
+        "tail",
         "query_broker_lag (317)",
         "B*O + C",
         "denied",

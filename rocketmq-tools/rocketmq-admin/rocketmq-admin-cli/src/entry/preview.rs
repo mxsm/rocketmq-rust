@@ -41,6 +41,11 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs watch <ADDRESS> [--interval DURATION] [--output json]
        rocketmq-rs record <ADDRESS>... -o DIR [--every DURATION] [--keep DURATION]
                           [--max-size SIZE] [--once]
+       rocketmq-rs record pack <DIR> -o <FILE> [--from TIME] [--to TIME] [--redact]
+       rocketmq-rs tail topic/NAME [--broker NAME] [--queue ID] [--limit 1..32]
+                        [--offset OFFSET] [--from TIME] [--to TIME]
+                        [--body] [--max-calls N] [--output table|json]
+       rocketmq-rs tail queue/NAME@BROKER:ID [OPTIONS]
        rocketmq-rs --show-target [ADDRESS] [--context NAME | -n ADDR] [--cluster NAME]
 
   ls                      List objects, show columns or explain a query
@@ -51,6 +56,8 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
   wait                    Wait for a condition to stay true
   watch                   Refresh an object in a terminal or stream NDJSON to a pipe
   record                  Save read observations in a private, rotating directory
+  record pack             Export a time range from a local recording
+  tail                    Read message metadata without committing offsets (add --body for content)
   catalog                 List verbs, arguments, columns and costs (--output json)
   completion <shell>      Generate Bash or PowerShell completion (--generate-completion <shell>)
   mqadmin-rs <command>    Run an existing admin command
@@ -62,6 +69,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
 Use --at RECORDING[@TIME] with get, ls, refs or why to replay without connecting.
 For diff, SOURCE can be live, context:NAME, NAME: or RECORDING[@TIME]. The right side
 defaults to live. Use --at to select a recording for the right side.
+For tail, use either --offset or a time range with --from, --to or both.
 Use --show-target to inspect selection without querying the object.
 An address prefix selects a context. Otherwise use --context or -n,
 then ROCKETMQ_ADMIN_CONTEXT, then NAMESRV_ADDR. Ad-hoc targets are read-only.
@@ -91,7 +99,9 @@ Use 'rocketmq-rs ls --help' for queries and offline plans.";
 
 pub(super) fn run(args: &[OsString]) -> i32 {
     match args.first().and_then(|arg| arg.to_str()) {
-        Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "watch" | "record" | "catalog" | "completion") => {
+        Some(
+            "ls" | "get" | "refs" | "why" | "diff" | "wait" | "watch" | "record" | "tail" | "catalog" | "completion",
+        ) => {
             return crate::next::query(args, super::admin_cli_runtime_config());
         }
         Some("--show-target") => return crate::next::show_target(args, super::admin_cli_runtime_config()),
@@ -223,7 +233,7 @@ const FORMS: &[(&str, &str)] = &[
     ("checkMsgSendRT", "run send-check topic/<name>"),
     ("consumeMessage", "tail topic/<name>"),
     ("decodeMessageId", "get msg/<id> --offline"),
-    ("printMsg", "tail topic/<name> --from --to"),
+    ("printMsg", "tail topic/<name> --from <time> --to <time>"),
     ("printMsgByQueue", "tail queue/<name>@<broker>:<queue>"),
     ("queryMsgById", "get msg/<id>"),
     ("queryMsgByKey", "ls msgs --on topic/<name> --key <key>"),

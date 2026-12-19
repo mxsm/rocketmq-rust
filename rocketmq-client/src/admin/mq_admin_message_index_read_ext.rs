@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Exact-Broker, read-only, body-free message index capability.
+//! Exact-Broker message inspection and body-free message index reads.
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::MessageConst;
@@ -28,6 +28,7 @@ use crate::trace::trace_data_encoder::TraceDataEncoder;
 
 #[path = "message_inspection.rs"]
 mod inspection;
+pub use inspection::MessageTailRead;
 
 /// What one Broker's index is asked for: the messages of a Topic that carry
 /// a key and were stored within a time window.

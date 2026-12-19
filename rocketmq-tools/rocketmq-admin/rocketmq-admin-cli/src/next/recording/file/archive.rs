@@ -89,6 +89,14 @@ pub(in crate::next) struct Archive {
 
 impl Archive {
     pub(in crate::next) fn open(path: &Path) -> Result<Self, Error> {
+        Self::open_source(path, false)
+    }
+
+    pub(super) fn directory(path: &Path) -> Result<Self, Error> {
+        Self::open_source(path, true)
+    }
+
+    fn open_source(path: &Path, directory_only: bool) -> Result<Self, Error> {
         let mut files = Vec::new();
         let mut frames: Vec<Frame> = Vec::new();
         let mut first: Option<Header> = None;
@@ -133,6 +141,7 @@ impl Archive {
                     }
                 }
             }
+            Err(_) if directory_only => return Err(IO_ERROR),
             Err(_) => add(open_private_stream(path).map_err(|_| IO_ERROR)?, None)?,
         }
         if frames.is_empty() {
@@ -182,7 +191,25 @@ impl Archive {
         Ok(reads)
     }
 
-    fn sample(&mut self, index: usize) -> Result<Sample, Error> {
+    /// Cuts are inclusive and use the round clock. A slow RPC cannot split a round.
+    pub(super) fn range(&self, from: Option<Moment>, to: Option<Moment>) -> Result<std::ops::Range<usize>, Error> {
+        let first = self.frames.first().ok_or(EMPTY)?.start;
+        let last = self.frames.last().ok_or(EMPTY)?.last;
+        let resolve = |value: Moment| value.resolve(first, last);
+        let from = from.map(resolve).transpose()?;
+        let to = to.map(resolve).transpose()?;
+        if matches!((from, to), (Some(a), Some(b)) if a > b) {
+            return Err(Error::Usage("Use --from at or before --to."));
+        }
+        let start = self.frames.partition_point(|f| from.is_some_and(|t| f.start < t));
+        let end = self.frames.partition_point(|f| to.is_none_or(|t| f.start <= t));
+        if start >= end {
+            return Err(EMPTY);
+        }
+        Ok(start..end)
+    }
+
+    pub(super) fn sample(&mut self, index: usize) -> Result<Sample, Error> {
         let frame = self.frames.get(index).ok_or(INVALID)?;
         let file = self.files.get_mut(frame.file).ok_or(INVALID)?;
         file.seek(SeekFrom::Start(frame.offset)).map_err(|_| IO_ERROR)?;

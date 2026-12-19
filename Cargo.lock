@@ -4331,6 +4331,7 @@ dependencies = [
 name = "rocketmq-admin-cli"
 version = "1.2.0"
 dependencies = [
+ "aho-corasick",
  "bytes",
  "cheetah-string",
  "chrono",

@@ -53,20 +53,37 @@ impl Destination {
         if bytes.len() > LIMIT {
             return Err(invalid());
         }
+        self.publish_stream(
+            |file| file.write_all(bytes),
+            |_| {
+                if stopped() {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn publish_stream<E>(
+        &self,
+        write: impl FnOnce(&mut File) -> Result<(), E>,
+        verify: impl FnOnce(&OsStr) -> Result<(), E>,
+        map_io: fn(io::Error) -> E,
+    ) -> Result<(), E> {
         let name = OsString::from(format!(".rmq-{}.tmp", uuid::Uuid::new_v4().simple()));
-        let mut file = self.dir.create(&name)?;
+        let mut file = self.dir.create(&name).map_err(map_io)?;
         let cleanup = Temporary {
             dir: &self.dir,
             name: &name,
         };
         // Always close first, including the error path on Windows.
-        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        let written = write(&mut file).and_then(|()| file.sync_all().map_err(map_io));
         drop(file);
         written?;
-        if stopped() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        self.dir.publish(&name, &self.name)?;
+        verify(&name)?;
+        self.dir.publish(&name, &self.name).map_err(map_io)?;
         drop(cleanup);
         Ok(())
     }
@@ -81,6 +98,22 @@ impl Drop for Temporary<'_> {
     fn drop(&mut self) {
         self.dir.cleanup(self.name);
     }
+}
+
+/// Validate the synced private stream before making it visible, without
+/// buffering a whole recording or applying the single-snapshot size cap.
+pub(crate) fn write_private_stream<E>(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), E>,
+    verify: impl FnOnce(File) -> Result<(), E>,
+    map_io: fn(io::Error) -> E,
+) -> Result<(), E> {
+    let output = Destination::prepare(path).map_err(map_io)?;
+    output.publish_stream(
+        write,
+        |name| verify(output.dir.open_private(name).map_err(map_io)?),
+        map_io,
+    )
 }
 
 /// Open an existing private stream without applying the snapshot size cap.

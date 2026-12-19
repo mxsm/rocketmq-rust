@@ -258,6 +258,47 @@ rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object
 For one group, the client columns `client_id`, `group` and `online` share one
 connection read per master, plus one group inventory call.
 
+### Inspect a small batch of messages
+
+`tail` shows metadata for up to 10 recent messages from one live queue by
+default. Set `--limit` to a value from 1 to 32. The command uses no consumer
+group and sends no `PULL_MESSAGE` request, so the Broker's pull and
+committed consumer offsets stay unchanged.
+
+```bash
+rocketmq-rs tail topic/OrderCreated --context east-test --broker broker-b --queue 4 --limit 5
+rocketmq-rs tail queue/OrderCreated@broker-b:4 --context east-test --offset 3201 --output json
+rocketmq-rs tail topic/OrderCreated -n 127.0.0.1:9876 --from 10:30 --to 10:45 --max-calls 20
+```
+
+For a Topic, the default is the first queue in Broker name and queue ID
+order. Use `--broker` and `--queue` to narrow the choice. If several Brokers
+have the requested queue ID, specify `--broker` as well. A queue address
+selects it directly. The usual live target options apply. Output defaults
+to `--output table`.
+
+For a nonempty batch, the CLI sends one `QueryConsumeQueue` (321) request
+to the selected Broker to read the queue index. It then sends one
+`ViewMessageById` (33) request per physical offset to that same Broker.
+Reading 10 messages takes 11 RPCs and reading 32 takes 33. The per-message
+requests add no NameServer calls. Include discovery, queue statistics and
+any timestamp lookups in `--max-calls` as well. If the remaining budget
+cannot cover the batch, `tail` stops before reading the index.
+
+Start at `--offset` or filter by message storage time with `--from` or
+`--to`. Time bounds are inclusive and cannot be combined with `--offset`.
+Use today's local `HH:MM` or `HH:MM:SS`, a timestamp with an explicit offset,
+or a duration such as `-10m` relative to the time the command starts.
+With `--from`, reads start at that time. Otherwise `tail` returns the newest
+messages up to the upper bound. `tail` does not accept `--at`.
+
+Even under `ROCKETMQ_ADMIN_CEILING=read`, `--body` displays message contents.
+The stored messages in a batch may total at most 16 MiB. The CLI escapes
+control characters in uncompressed UTF-8 text. For compressed or binary
+bodies it prints `hex:` followed by the stored bytes in hexadecimal without
+decompressing them. Use `--body` only where sensitive data can be shown
+safely, including in JSON output.
+
 ### Explain lag in a consumer group
 
 Run `rocketmq-rs why east-test:group/order-service` to check up to three
@@ -399,6 +440,39 @@ It rejects `-n`, `--context`, `--context-file` and `--cluster`. An address prefi
 must match the recorded context. Write commands reject `--at`. Use
 `snapshot` for legacy snapshot files.
 
+### Share a redacted recording
+
+```bash
+rocketmq-rs record pack flight.rmqrec -o incident.rmqrec --from 10:30 --to 10:45 --redact
+```
+
+`record pack` copies complete rounds from a recording directory into a
+single private v1 file. The file stays fixed as the source directory
+rotates. Choose a new output path each time. The CLI refuses to overwrite
+an existing file.
+
+Optional `--from` and `--to` bounds include both endpoints and apply to
+the round's sample time. Use local `HH:MM` or `HH:MM:SS`, a full timestamp
+with a time zone offset, or a duration such as `-10m` relative to the last
+recorded read. Packing does not accept `--at`.
+
+Use `--redact` before sharing. Each Topic, group, Broker name and address
+gets a consistent alias throughout the file. The CLI scans the result again
+and discards it if any original name or address remains. Without `--redact`,
+the original identifiers remain visible. Each pack gets a fresh mapping.
+The scan matches bytes, so a name that also occurs in a fixed schema field
+can prevent the file from being published.
+
+Transfer only the redacted file over a private channel. Restrict it to
+the receiving user (mode `0600` on Unix). The recipient needs no cluster
+credentials or keys. Replace `group/GROUP_ALIAS` with the group address
+printed by `record pack` to run these queries offline on the other machine.
+
+```bash
+rocketmq-rs why group/GROUP_ALIAS --at incident.rmqrec
+rocketmq-rs ls queues --on group/GROUP_ALIAS --at incident.rmqrec --where 'growth > 0'
+```
+
 ### Compare two observations
 
 Use the same object address as for `get`. The examples compare a recording
@@ -472,7 +546,8 @@ rocketmq-rs --show-target --context east-test --output json
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
 accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
-`record`, `diff`, `catalog`, `completion`, `--show-target`, help and version information.
+`record`, `record pack`, `diff`, `tail`, `catalog`, `completion`, `--show-target`, help and
+version information.
 Writes, older tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other
 than `read`, including an empty string, returns 64. With the variable unset,

@@ -45,6 +45,7 @@ rocketmq-runtime    = { workspace = true }
 
 uuid = { workspace = true }
 zeroize = { workspace = true }
+aho-corasick = "1.1"
 bytes = { workspace = true }
 cheetah-string = { workspace = true }
 chrono = "0.4"

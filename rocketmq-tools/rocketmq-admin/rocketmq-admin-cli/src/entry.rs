@@ -79,7 +79,7 @@ fn read_command(arguments: &[OsString]) -> bool {
         return true;
     }
     match first.to_str() {
-        Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "record" | "--show-target") => true,
+        Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "record" | "tail" | "--show-target") => true,
         Some("watch") => !forwarded_task("watch", arguments.get(1).and_then(|arg| arg.to_str())),
         Some("catalog" | "completion" | "__complete" | "--generate-completion") => true,
         Some("-h" | "--help" | "help") => arguments.len() == 1,
@@ -385,6 +385,7 @@ mod tests {
             "wait",
             "watch",
             "record",
+            "tail",
             "--show-target",
             "catalog",
             "completion",
@@ -397,6 +398,29 @@ mod tests {
                 Entry::select(&mut args, Some(OsStr::new("read"))),
                 Ok(Entry::Preview)
             ));
+        }
+    }
+
+    #[test]
+    fn tail_and_pack_select_preview_and_reject_replay() {
+        for original in [
+            &["rocketmq-rs", "tail", "topic/Orders"][..],
+            &[
+                "rocketmq-rs",
+                "record",
+                "pack",
+                "flight.rmqrec",
+                "-o",
+                "incident.rmqrec",
+            ],
+        ] {
+            let mut args = original.iter().map(OsString::from).collect();
+            for ceiling in [None, Some(OsStr::new("read"))] {
+                assert!(matches!(Entry::select(&mut args, ceiling), Ok(Entry::Preview)));
+                assert_eq!(args, original);
+            }
+            args.push("--at=flight.rmqrec".into());
+            assert!(matches!(Entry::select(&mut args, None), Err(Refusal::InvalidReplay)));
         }
     }
 
