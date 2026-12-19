@@ -177,10 +177,10 @@ pub fn string_to_properties(input: &str) -> Option<HashMap<CheetahString, Cheeta
             continue;
         }
 
-        // Preserve raw backslashes and only split on unescaped key whitespace.
+        // Preserve raw backslashes and split only at unescaped separators.
         let mut escaped = false;
         let separator = line.find(|ch| {
-            let split = matches!(ch, '=' | ':') || (!escaped && matches!(ch, ' ' | '\t' | '\x0c'));
+            let split = !escaped && matches!(ch, '=' | ':' | ' ' | '\t' | '\x0c');
             escaped = ch == '\\' && !escaped;
             split
         });
@@ -354,6 +354,22 @@ mod tests {
         assert_eq!(result["host"], "::1");
         assert_eq!(result[r"raw\ key"], "value");
         assert_eq!(result[r"path\\"], "tail");
+    }
+
+    #[test]
+    fn escaped_separators_stay_in_property_keys() {
+        let input = r"
+            zone\:east=1
+            zone\:west=2
+            a\=b:3
+            path\\=4
+        ";
+        let properties = string_to_properties(input).unwrap();
+
+        assert_eq!(properties[r"zone\:east"], "1");
+        assert_eq!(properties[r"zone\:west"], "2");
+        assert_eq!(properties[r"a\=b"], "3");
+        assert_eq!(properties[r"path\\"], "4");
     }
 
     #[test]
