@@ -12,10 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::LazyLock;
+
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::protocol::subscription::retry_policy::RetryPolicy;
+
+pub(super) static DEFAULT_RETRY_POLICY: LazyLock<CustomizedRetryPolicy> = LazyLock::new(CustomizedRetryPolicy::default);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomizedRetryPolicy {
@@ -56,9 +60,13 @@ impl Default for CustomizedRetryPolicy {
 
 impl RetryPolicy for CustomizedRetryPolicy {
     fn next_delay_duration(&self, reconsume_times: i32) -> i64 {
+        let delays = match self.next() {
+            [] => DEFAULT_RETRY_POLICY.next(),
+            delays => delays,
+        };
         let reconsume_times = reconsume_times.max(0) as usize;
-        let index = (reconsume_times + 2).min(self.next.len() - 1);
-        self.next[index]
+        let index = (reconsume_times + 2).min(delays.len() - 1);
+        delays[index]
     }
 }
 
@@ -74,6 +82,16 @@ mod customized_retry_policy_tests {
             540_000, 600_000, 1_200_000, 1_800_000, 3_600_000, 7_200_000,
         ];
         assert_eq!(policy.next(), expected_sequence);
+    }
+
+    #[test]
+    fn empty_retry_schedule_uses_default_delays() {
+        let policy: CustomizedRetryPolicy = serde_json::from_str(r#"{"next":[]}"#).unwrap();
+        let default = CustomizedRetryPolicy::default();
+
+        for count in [-1, 0, 1, i32::MAX] {
+            assert_eq!(policy.next_delay_duration(count), default.next_delay_duration(count));
+        }
     }
 
     #[test]
