@@ -209,6 +209,34 @@ impl TargetOptions {
         Ok(())
     }
 
+    /// Plans cannot use ad hoc discovery, even via the ambient NAMESRV_ADDR.
+    pub(super) fn for_plan(
+        address: &Address,
+        context: Option<String>,
+        context_file: Option<PathBuf>,
+        cluster: Option<String>,
+    ) -> Result<Target, Failure> {
+        let options = Self {
+            context,
+            context_file,
+            cluster,
+            nameservers: None,
+        };
+        let source = options.checked_source(Some(address), |key| {
+            if key == CONTEXT_ENV {
+                std::env::var_os(key)
+            } else {
+                None
+            }
+        })?;
+        let Source::Context(name) = source else {
+            return Err(Failure::Invalid(
+                "Select a registered context with an address prefix, --context or ROCKETMQ_ADMIN_CONTEXT.",
+            ));
+        };
+        options.registered(&name).map(Target::Registered)
+    }
+
     pub(super) fn live(&self, address: Option<&Address>) -> Result<Target, Failure> {
         match self.checked_source(address, |key| std::env::var_os(key))? {
             Source::Missing => {

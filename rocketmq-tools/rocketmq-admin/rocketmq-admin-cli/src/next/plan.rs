@@ -16,7 +16,6 @@
 //! session-bound preflight token or arbitrary configuration in a Plan.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::Arc;
 
 use rocketmq_admin_core::core::config_state::{
@@ -36,6 +35,7 @@ pub(super) use fields::Value;
 use fields::field;
 
 mod fields;
+mod output;
 mod recorded;
 pub(super) use recorded::RecordedPlan;
 #[cfg(test)]
@@ -67,7 +67,7 @@ impl Request {
         }
         let mut selected: BTreeSet<_> = brokers.iter().cloned().collect();
         if selected.len() != brokers.len() || selected.len() > MAX_CONFIG_STATE_BROKERS {
-            return Err(Error::Usage("Select at most 64 distinct Brokers."));
+            return Err(Error::Usage("Use --broker to select at most 64 distinct Brokers."));
         }
         let object = match (address.object(), mode_topic) {
             (Object::Topic(name), None) => ConditionalObject::Topic(name.clone()),
@@ -100,15 +100,17 @@ impl Request {
             .map_err(|_| Error::Usage("Invalid or reserved change target."))?;
         let mut targets = BTreeMap::new();
         let mut unsupported_fields = false;
+        let mut seen = BTreeSet::new();
         for &(name, input) in fields {
+            if !seen.insert(name) {
+                return Err(Error::Usage("Specify each field only once."));
+            }
             let Some(value) = field(&object, name).map(|f| f.parse(input)).transpose()?.flatten() else {
                 // Do not retain even the name of an arbitrary configuration key.
                 unsupported_fields = true;
                 continue;
             };
-            if targets.insert(name.to_owned(), value).is_some() {
-                return Err(Error::Usage("Specify each field only once."));
-            }
+            targets.insert(name.to_owned(), value);
         }
         Ok(Self {
             address: address.clone(),
@@ -444,62 +446,6 @@ impl Plan {
         reviewed.check_prefix(expected)?;
         if !self.is_executable() || self.digest() != reviewed {
             return Err(Error::Usage("The plan is blocked or changed. Review it again."));
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Display for Plan {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let review = &self.review;
-        writeln!(f, "PLAN  {}  nothing has been written", self.digest().short())?;
-        writeln!(f, "  Context  {}  cluster {}", review.environment, review.cluster)?;
-        write!(f, "  Object   {}", review.object)?;
-        if let Some(topic) = &review.mode_topic {
-            write!(f, "  topic/{topic}")?;
-        }
-        writeln!(f, "\n  Scope    {} Broker(s)", review.brokers.len())?;
-        for (broker, row) in &review.brokers {
-            writeln!(f, "  {broker}")?;
-            for (name, change) in &row.fields {
-                let absent = if row.blocked.is_some() { "unknown" } else { "unset" };
-                let current = change.current.map_or_else(|| absent.to_owned(), |v| v.to_string());
-                writeln!(f, "    {name}  {current} -> {}", change.target)?;
-            }
-            if let Some(block) = row.blocked {
-                let reason = match block {
-                    Block::UnsupportedBroker => "conditional state unsupported (Java or older Rust Broker)",
-                    Block::UnsupportedTopicType => "the Topic type does not support conditional changes",
-                    Block::StaticTopic => "static Topic mappings require a separate review",
-                    Block::MissingObject => "the object does not exist",
-                    Block::MissingMode => "set a mode before assigning a share count",
-                    Block::Denied => "access to conditional state was denied",
-                    Block::Timeout => "the conditional state read timed out",
-                    Block::Unavailable => "could not verify the current state",
-                };
-                writeln!(f, "    BLOCKED  {reason}")?;
-            }
-        }
-        let undo = match review.undo {
-            Undo::Reversible => "available after checking the changed fields",
-            Undo::Conditional => "conditional on draining the added queues",
-            Undo::Unavailable => "unavailable",
-        };
-        writeln!(f, "  Undo     {undo}")?;
-        if review.unsupported_fields {
-            writeln!(
-                f,
-                "BLOCKED  One or more fields or values are outside the conditional change contract."
-            )?;
-        }
-        if !self.is_executable() {
-            writeln!(f, "BLOCKED  No Broker can be changed by this plan.")?;
-        }
-        if let Some(command) = self.legacy {
-            writeln!(
-                f,
-                "Review the legacy command before use: rocketmq-rs mqadmin-rs help {command}"
-            )?;
         }
         Ok(())
     }

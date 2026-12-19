@@ -639,9 +639,48 @@ when other fields differ. It does not accept `--allow-unknown`.
 
 ### Review a change plan
 
-A plan shows what would change on each primary Broker. For example,
-both Brokers below would grant read access only, but they start with
-different permissions. Check each row and the undo conditions.
+Use `rocketmq-rs set` to preview one or more `field=value` pairs. It opens
+a read-only session and works under `ROCKETMQ_ADMIN_CEILING=read`.
+The preview skips confirmation, leaves the cluster unchanged and creates
+no operation record. It rejects `--apply`, `--expect` and `--note` before
+connecting, even with the ceiling unset.
+
+```bash
+rocketmq-rs set prod:topic/OrderCreated perm=4
+rocketmq-rs set prod:group/order-service retry-max-times=8 consume-enable=true --broker broker-a
+rocketmq-rs set prod:broker/broker-b/config auto-create-topic-enable=false --output json
+rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic OrderCreated
+```
+
+Select a registered context with an address prefix, `--context NAME` or
+`ROCKETMQ_ADMIN_CONTEXT`. Use `--context-file PATH` for another
+private context file. `--cluster NAME` must match the registered cluster.
+Neither `-n` nor `NAMESRV_ADDR` can select a target for `set`. The
+preview reads live state only and rejects `--at`.
+
+By default, previews for Topics, groups and consume modes check all
+registered primary Brokers. To narrow the scope, repeat `--broker NAME`
+for up to 64 distinct names. A Broker address selects only that primary.
+For N selected Brokers, allow `1 + 2N` calls for identity and state checks,
+or `1 + N` for Broker settings. The default `--max-calls` is 200.
+
+| Target | Fields |
+| --- | --- |
+| Topic | `read-queues`, `write-queues`, `perm`, `order`, `message-type` |
+| Group | `consume-enable`, `consume-from-min-enable`, `consume-broadcast-enable`, `consume-message-orderly`, `retry-queues`, `retry-max-times`, `broker-id`, `which-broker-when-consume-slowly`, `notify-consumer-ids-changed-enable`, `group-sys-flag`, `consume-timeout-minutes` |
+| Broker | `auto-create-topic-enable`, `auto-create-subscription-group`, `broker-permission`, `default-topic-queues`, `message-index-enable`, `trace-topic-enable` |
+| Group with `--topic NAME` | `mode` (`pull` or `pop`), `pop-share-queue-num` |
+
+Use `true` or `false` for switches, 2–7 for permissions and 1–128 for
+Topic queue counts. The supported message types are `normal`, `fifo`,
+`delay`, `transaction` and `unspecified`. Preview the consume mode separately
+from group settings. A new override needs `mode` and defaults the share
+count to 0. Offset changes and Broker log levels are outside this preview.
+
+For example, `rocketmq-rs set prod:topic/Orders order=true perm=4`
+previews two fields. In the default `--output table` view, the Brokers
+start with different permissions. Both would grant read access only.
+Check each row and the undo conditions.
 
 ```text
 PLAN  53d610  nothing has been written
@@ -657,26 +696,26 @@ PLAN  53d610  nothing has been written
   Undo     available after checking the changed fields
 ```
 
-This example illustrates the read-only planning engine. The current preview
-does not expose `set` or `--apply`. A plan requires a registered context.
-An ad hoc `-n` address cannot select the Brokers for a change.
-
 The six hexadecimal characters after `PLAN` identify the beginning of a
 SHA-256 digest. It covers the environment, cluster, object, affected Brokers,
 current and requested values for the selected fields, blockers and undo
 conditions. The keys are sorted before hashing. Changing the order of
 fields or updating an unrelated group leaves the digest alone. Table
-versions are kept separately for conditional checks. The review check
-requires at least six hexadecimal characters for `--expect` and compares
-the **full** reviewed and recalculated digests.
+versions stay outside the digest.
 
 Each primary must support the required read. An explicit unsupported
 reply from even one Java or older Rust Broker blocks the entire plan.
-An unsupported field or Topic type also blocks it. The plan shows how to
-look up the relevant legacy command, for example
-`rocketmq-rs mqadmin-rs help updateTopic`. Review that command's effects
-separately. There is no automatic fallback. Missing configuration, denied
-access and incomplete reads also prevent execution.
+An unsupported field, unsupported Topic type or missing object also blocks
+it. When the plan suggests a legacy command, check its effects separately
+with a command such as `rocketmq-rs mqadmin-rs help updateTopic`.
+The preview never switches to a legacy command.
+
+With `--output json`, check `data.blocked` and the reasons under
+`data.brokers`. A complete preview exits 0 even for a `BLOCKED` plan.
+`data.applyAvailable` is always `false`. A denied or inconclusive Broker
+read returns `partial` and exits 70. `set` does not accept `--allow-unknown`.
+Invalid arguments return 64. Under the read ceiling, `--apply` is denied
+with exit 77.
 
 ### Inspect the local operation log
 
@@ -764,9 +803,9 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
-accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
-`record`, `record pack`, `diff`, `tail`, `catalog`, `completion`, `--show-target`, help and
-version information.
+accepts commands in this mode. It allows `ls`, `get`, `set` previews, `refs`,
+`why`, `wait`, `watch <address>`, `record`, `record pack`, `diff`, `tail`,
+`catalog`, `completion`, `--show-target`, help and version information.
 Writes, older tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other
 than `read`, including an empty string, returns 64. With the variable unset,

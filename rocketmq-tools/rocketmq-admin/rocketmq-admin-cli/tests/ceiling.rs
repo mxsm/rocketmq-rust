@@ -58,6 +58,7 @@ fn read_refuses_legacy_tasks_aliases_and_writes_before_dispatch() {
         (RS, &["watch", "lag", "--help"]),
         (RS, &["find", "lag"]),
         (RS, &["set", "group/secret-marker", "--apply", "--allow-unknown"]),
+        (RS, &["set", "topic/secret-marker", "perm=4", "--apply=true"]),
         (RS, &["rm", "topic/secret-marker"]),
         (RS, &["run", "deliver"]),
         (RS, &["run", "clean-ops", "--context-file", "secret-marker"]),
@@ -92,7 +93,14 @@ fn denied_preview_json_preserves_failure_even_with_allow_unknown() {
     for (level, args, code, status) in [
         (
             "read",
-            &["set", "topic/secret-marker", "--allow-unknown", "--output=json"][..],
+            &[
+                "set",
+                "topic/secret-marker",
+                "perm=4",
+                "--apply",
+                "--allow-unknown",
+                "--output=json",
+            ][..],
             77,
             "denied",
         ),
@@ -119,6 +127,7 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
         &["--version", "--verbose"],
         &["ls", "groups", "--explain", "--where", "lag > 10000"],
         &["get", "--help"],
+        &["set", "--help"],
         &["refs", "--help"],
         &["why", "--help"],
         &["wait", "--help"],
@@ -134,6 +143,18 @@ fn permitted_preview_commands_stay_local_when_no_read_is_needed() {
             output.stderr.is_empty() && !output.stdout.is_empty(),
             "{args:?}: {output:?}"
         );
+    }
+}
+
+#[test]
+fn set_requires_a_registered_context_and_rejects_unknown_evidence_overrides() {
+    for args in [
+        &["set", "topic/secret-marker", "perm=4"][..],
+        &["set", "topic/secret-marker", "perm=4", "-n", "127.0.0.1:9876"],
+        &["set", "topic/secret-marker", "perm=4", "--allow-unknown"],
+    ] {
+        let result = run(RS, "read", args, 64);
+        assert!(result.stdout.is_empty() && !result.stderr.is_empty());
     }
 }
 

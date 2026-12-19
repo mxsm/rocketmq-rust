@@ -49,6 +49,15 @@ fn one(request: &Request, state: ConditionalState) -> Plan {
 }
 
 #[test]
+fn broker_selection_accepts_64_names_and_rejects_the_next_one() {
+    let address = "topic/Orders".parse().unwrap();
+    let brokers: Vec<_> = (0..65).map(|n| format!("broker-{n}")).collect();
+    let build = |names: &[String]| Request::new(&address, None, names, &[("perm", "4")]);
+    assert_eq!(build(&brokers[..64]).unwrap().brokers.len(), 64);
+    assert!(matches!(build(&brokers), Err(Error::Usage(message)) if message.contains("--broker")));
+}
+
+#[test]
 fn canonical_digest_uses_selected_fields_not_order_versions_or_unrelated_properties() {
     let a = request("prod:topic/Orders", &[("order", "true"), ("perm", "4")]);
     let b = request("topic/Orders", &[("perm", "04"), ("order", "true")]);
@@ -264,7 +273,9 @@ fn a_new_override_never_changes_an_unreviewed_value() {
     assert!(without.to_string().contains("pop-share-queue-num  unset -> 0"));
     assert!(!previous.to_string().contains("pop-share-queue-num"));
     let share = Request::new(&address, Some("Orders"), &[], &[("pop-share-queue-num", "2")]).unwrap();
-    assert!(!one(&share, ConditionalState::RequestMode(None)).is_executable());
+    let missing = one(&share, ConditionalState::RequestMode(None));
+    assert!(!missing.is_executable());
+    assert!(missing.to_string().contains("pop-share-queue-num  unset -> 2"));
 }
 
 #[test]

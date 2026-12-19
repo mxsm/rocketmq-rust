@@ -253,6 +253,10 @@ async fn exercise_shell(shell: &str, args: &[&str], expected: &str) {
 async fn bash_completes_static_choices_and_a_split_endpoint() {
     let script = r#"
         source <(rocketmq-rs completion bash)
+        COMP_WORDS=(rocketmq-rs set topic/Orders perm=4 --bro)
+        COMP_CWORD=4
+        _rocketmq__rs rocketmq-rs --bro perm=4
+        [[ ${COMPREPLY[*]} == --broker ]] || exit 1
         COMP_WORDS=(rocketmq-rs ls gro)
         COMP_CWORD=2
         _rocketmq__rs rocketmq-rs gro ls
@@ -473,6 +477,10 @@ async fn powershell_completes_static_choices_and_quoted_addresses_when_installed
     let script = r#"
         $ErrorActionPreference = 'Stop'
         . ([scriptblock]::Create((rocketmq-rs completion powershell | Out-String)))
+        $line = 'rocketmq-rs set topic/Orders perm=4 --bro'
+        if ((TabExpansion2 $line $line.Length).CompletionMatches.CompletionText -cne '--broker') {
+            throw 'Missing the Broker selector for set'
+        }
         foreach ($line in 'rocketmq-rs ls gro','rocketmq-rs ls groups --output j',
                 "rocketmq-rs refs -n $env:TEST_NS topic/Ord","rocketmq-rs ls clients -n$env:TEST_NS --on group/ord",
                 "rocketmq-rs why -n $env:TEST_NS group/f","rocketmq-rs why -n $env:TEST_NS broker/b",

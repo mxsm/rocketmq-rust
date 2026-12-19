@@ -560,7 +560,40 @@ rocketmq-rs diff group/order-service/config --from context:east-test --to prod: 
 
 ### 核对变更计划
 
-计划逐台列出主 Broker 上哪些字段会变。下面两台 Broker 的权限不同，目标都是只读。
+`rocketmq-rs set` 通过只读会话预览一个或多个 `字段=值`，设置
+`ROCKETMQ_ADMIN_CEILING=read` 后也能运行。预览无需确认，不会写入 Broker 或生成操作记录。
+即使未设置该环境变量，命令也会在连接前拒绝 `--apply`、`--expect` 和 `--note`。
+
+```bash
+rocketmq-rs set prod:topic/OrderCreated perm=4
+rocketmq-rs set prod:group/order-service retry-max-times=8 consume-enable=true --broker broker-a
+rocketmq-rs set prod:broker/broker-b/config auto-create-topic-enable=false --output json
+rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic OrderCreated
+```
+
+通过地址前缀、`--context NAME` 或 `ROCKETMQ_ADMIN_CONTEXT` 选择已登记的环境。
+可用 `--context-file PATH` 指定另一份私有配置文件。若指定 `--cluster NAME`，
+集群名必须与登记值一致。不能用 `-n`、`NAMESRV_ADDR` 或录制文件（`--at`）选择目标。
+
+预览 Topic、消费组或消费模式时，默认检查该环境登记的所有主 Broker。
+可重复使用 `--broker NAME` 缩小范围，最多指定 64 个不同的主 Broker 名。
+使用 Broker 地址时只检查指定的主节点。选中 N 台 Broker 时，身份核对和状态查询需要预留
+`1 + 2N` 次调用，预览 Broker 配置只需预留 `1 + N` 次。`--max-calls` 默认为 200。
+
+| 目标 | 字段 |
+| --- | --- |
+| Topic | `read-queues`、`write-queues`、`perm`、`order`、`message-type` |
+| 消费组 | `consume-enable`、`consume-from-min-enable`、`consume-broadcast-enable`、`consume-message-orderly`、`retry-queues`、`retry-max-times`、`broker-id`、`which-broker-when-consume-slowly`、`notify-consumer-ids-changed-enable`、`group-sys-flag`、`consume-timeout-minutes` |
+| Broker | `auto-create-topic-enable`、`auto-create-subscription-group`、`broker-permission`、`default-topic-queues`、`message-index-enable`、`trace-topic-enable` |
+| 消费组加 `--topic NAME` | `mode`（`pull` 或 `pop`）、`pop-share-queue-num` |
+
+开关填 `true` 或 `false`，权限取 2 到 7，Topic 队列数取 1 到 128。
+消息类型支持 `normal`、`fifo`、`delay`、`transaction` 和 `unspecified`。
+消费模式与普通消费组配置分开预览。首次为某个组和 Topic 指定消费模式时，
+必须提供 `mode`，省略 `pop-share-queue-num` 时按 0 预览。当前不支持预览位点或 Broker 日志级别变更。
+
+例如，`rocketmq-rs set prod:topic/Orders order=true perm=4` 同时预览两个字段。
+默认的 `--output table` 显示两台 Broker 的权限不同，目标都是只读。
 核对时要看每台的现值、目标值和撤销条件。
 
 ```text
@@ -577,20 +610,20 @@ PLAN  53d610  nothing has been written
   Undo     available after checking the changed fields
 ```
 
-这是只读计划模块的输出示例。当前预览版尚未开放 `set` 和 `--apply`。
-生成计划必须使用登记过的环境，不能用临时的 `-n` 地址选择变更目标。
-
 `PLAN` 后的六位十六进制字符是 SHA-256 摘要的开头。摘要涵盖环境、集群、对象、
 受影响的 Broker、所选字段的现值和目标值、阻止执行的原因及撤销条件。
 计算前会对键排序，调整字段顺序或修改无关的消费组不会影响摘要。
-表版本号单独保留，供条件检查使用。核对时，`--expect` 至少需要六位十六进制字符，
-已审阅的计划与重新计算的计划要比较**完整摘要**。
+表版本号不参与摘要计算。
 
 每台主 Broker 都必须支持所需查询。只要一台 Java 或旧版 Rust Broker 明确回答不支持，
-整个计划就会标为 `BLOCKED`。超出条件写范围的字段或 Topic 类型也会阻止执行。
-计划会提示如何查询对应的旧命令，例如 `rocketmq-rs mqadmin-rs help updateTopic`。
-使用前应另行核对旧命令的影响，工具不会自动切换到旧命令。配置不存在、权限不足或
-无法读到完整状态时，也不能执行。
+整个计划就会标为 `BLOCKED`。不支持的字段或 Topic 类型、缺失的对象也会阻止整个计划。
+若计划提示了对应的旧命令，可用 `rocketmq-rs mqadmin-rs help updateTopic` 等命令
+另行核对其影响。预览不会自动切换到旧命令。
+
+使用 `--output json` 时，检查 `data.blocked` 和 `data.brokers` 下各台 Broker 的状态。
+结果完整时，即使计划标为 `BLOCKED`，预览也会退出 0。`data.applyAvailable` 始终为 `false`。
+若某台 Broker 拒绝访问或无法确定其状态，预览返回 `partial`，退出 70。
+`set` 不接受 `--allow-unknown`。参数无效时退出 64。只读限制下使用 `--apply` 会退出 77。
 
 ### 查看本机操作记录
 
@@ -670,7 +703,7 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 在 PowerShell 中使用 `$env:ROCKETMQ_ADMIN_CEILING = 'read'`。此时只允许通过
-`rocketmq-rs` 运行 `ls`、`get`、`refs`、`why`、`wait`、`watch <地址>`、
+`rocketmq-rs` 运行 `ls`、`get`、`set` 预览、`refs`、`why`、`wait`、`watch <地址>`、
 `record`、`record pack`、`diff`、`tail`、`catalog`、`completion`、`--show-target`
 及查看帮助和版本。写操作、原有任务以及 `mqadmin-rs`、`rocketmq-admin-cli` 等兼容入口
 都会在建立会话前以 77 退出。变量值只能为 `read`，其他值（包括空字符串）都会返回 64。

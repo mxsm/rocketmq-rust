@@ -35,7 +35,7 @@ use super::target::write_result;
 use super::verbs::why::Explanation;
 
 mod json;
-pub(super) use json::{diff, local, poll, target};
+pub(super) use json::{comparison, local, poll, target};
 
 pub(crate) fn wants_json(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == "--output=json")

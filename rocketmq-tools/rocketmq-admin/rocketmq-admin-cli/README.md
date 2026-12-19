@@ -530,6 +530,56 @@ Exit 0 means the observations match. Exit 1 means they differ. If either
 side has an unknown value, `diff` reports `cannot compare` and exits 70 even
 when other fields differ. It does not accept `--allow-unknown`.
 
+### Preview configuration changes
+
+Use `rocketmq-rs set` to preview one or more `field=value` pairs. It opens
+a read-only session and works under `ROCKETMQ_ADMIN_CEILING=read`.
+The preview skips confirmation, leaves the cluster unchanged and creates
+no operation record. It rejects `--apply`, `--expect` and `--note` before
+connecting, even with the ceiling unset.
+
+```bash
+rocketmq-rs set prod:topic/OrderCreated perm=4
+rocketmq-rs set prod:group/order-service retry-max-times=8 consume-enable=true --broker broker-a
+rocketmq-rs set prod:broker/broker-b/config auto-create-topic-enable=false --output json
+rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic OrderCreated
+```
+
+Select a registered context with an address prefix, `--context NAME` or
+`ROCKETMQ_ADMIN_CONTEXT`. Use `--context-file PATH` for another
+private context file. `--cluster NAME` must match the registered cluster.
+Neither `-n` nor `NAMESRV_ADDR` can select a target for `set`. The
+preview reads live state only and rejects `--at`.
+
+By default, previews for Topics, groups and consume modes check all
+registered primary Brokers. To narrow the scope, repeat `--broker NAME`
+for up to 64 distinct names. A Broker address selects only that primary.
+For N selected Brokers, allow `1 + 2N` calls for identity and state checks,
+or `1 + N` for Broker settings. The default `--max-calls` is 200.
+
+| Target | Fields |
+| --- | --- |
+| Topic | `read-queues`, `write-queues`, `perm`, `order`, `message-type` |
+| Group | `consume-enable`, `consume-from-min-enable`, `consume-broadcast-enable`, `consume-message-orderly`, `retry-queues`, `retry-max-times`, `broker-id`, `which-broker-when-consume-slowly`, `notify-consumer-ids-changed-enable`, `group-sys-flag`, `consume-timeout-minutes` |
+| Broker | `auto-create-topic-enable`, `auto-create-subscription-group`, `broker-permission`, `default-topic-queues`, `message-index-enable`, `trace-topic-enable` |
+| Group with `--topic NAME` | `mode` (`pull` or `pop`), `pop-share-queue-num` |
+
+Use `true` or `false` for switches, 2–7 for permissions and 1–128 for
+Topic queue counts. The supported message types are `normal`, `fifo`,
+`delay`, `transaction` and `unspecified`. Preview the consume mode separately
+from group settings. A new override needs `mode` and defaults the share
+count to 0. Offset changes and Broker log levels are outside this preview.
+
+The default `--output table` shows each Broker's current and requested
+values and the first six hexadecimal digits of the plan digest.
+With `--output json`, check `data.blocked` and the reasons under
+`data.brokers`. A complete preview exits 0 even when the plan is `BLOCKED`.
+An unsupported field or an explicit unsupported reply from a Java or
+older Rust Broker can block the entire plan. `data.applyAvailable` is
+always `false`. An inconclusive read returns `partial` and exits 70.
+`set` does not accept `--allow-unknown`. Invalid arguments return 64.
+Under the read ceiling, `--apply` is denied with exit 77.
+
 ### Read JSON results in scripts
 
 Use `catalog` offline to discover what the installed binary supports. Its
@@ -579,9 +629,9 @@ rocketmq-rs --show-target --context east-test --output json
 ```
 
 In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
-accepts commands in this mode. It allows `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
-`record`, `record pack`, `diff`, `tail`, `catalog`, `completion`, `--show-target`, help and
-version information.
+accepts commands in this mode. It allows `ls`, `get`, `set` previews, `refs`,
+`why`, `wait`, `watch <address>`, `record`, `record pack`, `diff`, `tail`,
+`catalog`, `completion`, `--show-target`, help and version information.
 Writes, older tasks and compatibility entry points such as `mqadmin-rs` and
 `rocketmq-admin-cli` exit with 77 before opening a session. Any value other
 than `read`, including an empty string, returns 64. With the variable unset,

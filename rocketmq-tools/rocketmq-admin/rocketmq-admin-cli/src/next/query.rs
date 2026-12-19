@@ -34,9 +34,9 @@ use super::list_plan::ListPlan;
 use super::reads::{Error, HealthInventory, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
-use super::verbs::{diff, get, ls, record, refs, tail, wait, why};
+use super::verbs::{diff, get, ls, record, refs, set, tail, wait, why};
 use super::{Address, catalog, completion, ops};
-use crate::entry::forwarded_task;
+use crate::entry::{forwarded_task, requests_apply};
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
 
 #[derive(Args)]
@@ -97,6 +97,8 @@ enum Action {
     },
     /// List objects or inspect the plan offline.
     Ls(ListPlan),
+    /// Preview field changes using a registered context. Execution is disabled.
+    Set(set::Set),
     /// Manage local operation records.
     #[command(subcommand)]
     Run(ops::Run),
@@ -259,10 +261,20 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
         .filter(|verb| {
             matches!(
                 *verb,
-                "ls" | "get" | "refs" | "why" | "wait" | "watch" | "diff" | "tail" | "catalog" | "run"
+                "ls" | "get" | "set" | "refs" | "why" | "wait" | "watch" | "diff" | "tail" | "catalog" | "run"
             )
         })
         .unwrap_or("preview");
+    // Clap can finish successfully on --help before seeing a later flag.
+    // An execution request must never look like a successful preview.
+    if operation == "set" && requests_apply(args) {
+        return render::failure(
+            operation,
+            Format::requested(args),
+            CliExitCode::USAGE.as_i32(),
+            "Execution is disabled. Remove --apply to preview the change.",
+        );
+    }
     let mut command =
         match Command::try_parse_from(std::iter::once(OsString::from("rocketmq-rs")).chain(args.iter().cloned())) {
             Ok(command) => command,
@@ -280,6 +292,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
             }
         };
     let format = match &command.action {
+        Action::Set(opts) => opts.output,
         Action::Diff(opts) => opts.output,
         Action::Tail(opts) => opts.output,
         Action::Record(_) => Format::Table,
@@ -311,6 +324,7 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
                 CompletionShell::Powershell => Shell::PowerShell,
             }));
         }
+        Action::Set(opts) => return opts.run(runtime),
         Action::Diff(opts) => return opts.run(runtime),
         Action::Tail(opts) => return opts.run(runtime),
         Action::Record(options) => return options.run(runtime),

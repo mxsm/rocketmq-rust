@@ -23,6 +23,7 @@ pub(super) mod observe;
 mod queues;
 pub(super) mod record;
 pub(super) mod refs;
+pub(super) mod set;
 pub(super) mod tail;
 mod topics;
 pub(super) mod wait;

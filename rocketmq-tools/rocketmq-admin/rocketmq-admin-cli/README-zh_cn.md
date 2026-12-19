@@ -388,6 +388,47 @@ rocketmq-rs diff group/order-service/config --from context:east-test --to prod: 
 相同退出 0，有差异退出 1。任一侧存在未知值时，`diff` 会提示 `cannot compare`
 并退出 70，即使其他字段已有明确差异。该命令不接受 `--allow-unknown`。
 
+### 预览配置变更
+
+`rocketmq-rs set` 通过只读会话预览一个或多个 `字段=值`，设置
+`ROCKETMQ_ADMIN_CEILING=read` 后也能运行。预览无需确认，不会写入 Broker 或生成操作记录。
+即使未设置该环境变量，命令也会在连接前拒绝 `--apply`、`--expect` 和 `--note`。
+
+```bash
+rocketmq-rs set prod:topic/OrderCreated perm=4
+rocketmq-rs set prod:group/order-service retry-max-times=8 consume-enable=true --broker broker-a
+rocketmq-rs set prod:broker/broker-b/config auto-create-topic-enable=false --output json
+rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic OrderCreated
+```
+
+通过地址前缀、`--context NAME` 或 `ROCKETMQ_ADMIN_CONTEXT` 选择已登记的环境。
+可用 `--context-file PATH` 指定另一份私有配置文件。若指定 `--cluster NAME`，
+集群名必须与登记值一致。不能用 `-n`、`NAMESRV_ADDR` 或录制文件（`--at`）选择目标。
+
+预览 Topic、消费组或消费模式时，默认检查该环境登记的所有主 Broker。
+可重复使用 `--broker NAME` 缩小范围，最多指定 64 个不同的主 Broker 名。
+使用 Broker 地址时只检查指定的主节点。选中 N 台 Broker 时，身份核对和状态查询需要预留
+`1 + 2N` 次调用，预览 Broker 配置只需预留 `1 + N` 次。`--max-calls` 默认为 200。
+
+| 目标 | 字段 |
+| --- | --- |
+| Topic | `read-queues`、`write-queues`、`perm`、`order`、`message-type` |
+| 消费组 | `consume-enable`、`consume-from-min-enable`、`consume-broadcast-enable`、`consume-message-orderly`、`retry-queues`、`retry-max-times`、`broker-id`、`which-broker-when-consume-slowly`、`notify-consumer-ids-changed-enable`、`group-sys-flag`、`consume-timeout-minutes` |
+| Broker | `auto-create-topic-enable`、`auto-create-subscription-group`、`broker-permission`、`default-topic-queues`、`message-index-enable`、`trace-topic-enable` |
+| 消费组加 `--topic NAME` | `mode`（`pull` 或 `pop`）、`pop-share-queue-num` |
+
+开关填 `true` 或 `false`，权限取 2 到 7，Topic 队列数取 1 到 128。
+消息类型支持 `normal`、`fifo`、`delay`、`transaction` 和 `unspecified`。
+消费模式与普通消费组配置分开预览。首次为某个组和 Topic 指定消费模式时，
+必须提供 `mode`，省略 `pop-share-queue-num` 时按 0 预览。当前不支持预览位点或 Broker 日志级别变更。
+
+默认的 `--output table` 逐台列出 Broker 的现值和目标值，并显示计划摘要的前六位十六进制字符。
+使用 `--output json` 时，检查 `data.blocked` 和 `data.brokers` 下各台 Broker 的状态。
+结果完整时，即使计划标为 `BLOCKED`，预览也会退出 0。
+字段不受支持或任一 Java、旧版 Rust Broker 明确回复不支持，都会阻止整个计划。
+`data.applyAvailable` 始终为 `false`。无法确定某台 Broker 的状态时返回 `partial`，
+退出 70。`set` 不接受 `--allow-unknown`。参数无效时退出 64。只读限制下使用 `--apply` 会退出 77。
+
 ## 用 mqadmin-rs 执行 Java 风格的命令
 
 在发布工作流中选择发布 crate 后，可从 GitHub Actions 构建产物中下载 Linux 归档

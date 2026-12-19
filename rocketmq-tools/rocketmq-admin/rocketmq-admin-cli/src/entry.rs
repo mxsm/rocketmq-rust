@@ -71,6 +71,12 @@ fn is_preview(args: &[OsString]) -> bool {
         .is_some_and(|program| flat::invoked_as(program, "rocketmq-rs"))
 }
 
+pub(crate) fn requests_apply(arguments: &[OsString]) -> bool {
+    arguments
+        .iter()
+        .any(|arg| arg == "--apply" || arg.as_encoded_bytes().starts_with(b"--apply="))
+}
+
 fn read_command(arguments: &[OsString]) -> bool {
     let Some(first) = arguments.first() else {
         return true; // The bare preview prints help.
@@ -80,6 +86,9 @@ fn read_command(arguments: &[OsString]) -> bool {
     }
     match first.to_str() {
         Some("ls" | "get" | "refs" | "why" | "diff" | "wait" | "record" | "tail" | "--show-target") => true,
+        // Only the preview is a read. Refuse execution requests before
+        // parsing, even when supplied after a positional argument.
+        Some("set") => !requests_apply(arguments),
         Some("watch") => !forwarded_task("watch", arguments.get(1).and_then(|arg| arg.to_str())),
         Some("catalog" | "completion" | "__complete" | "--generate-completion") => true,
         Some("-h" | "--help" | "help") => arguments.len() == 1,
