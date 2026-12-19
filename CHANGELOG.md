@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(namesrv):** Correct the `KVConfigManager::put_kv_config` Rustdoc: on success the durable generation covers the update, but a timeout after submission can return while the write is still pending and may become durable later ([#15228](https://github.com/mxsm/rocketmq-rust/issues/15228)).
 - **docs(client):** Correct the `MQHelper::reset_offset_by_timestamp_with_client_runtime` Rustdoc: the helper requests a lower-bound timestamp lookup for each subscription queue of the topic and updates the consume offset only when the returned offset is nonnegative, so a negative result leaves that queue unchanged ([#15118](https://github.com/mxsm/rocketmq-rust/issues/15118)).
 - **docs(store):** Describe `ConsumeQueueTrait::get_max_offset_in_queue` as the exclusive upper bound of the queue's logical offsets: for a nonempty queue, the last logical message offset is one less than the returned value ([#15120](https://github.com/mxsm/rocketmq-rust/issues/15120)).
 - **docs(store-local):** Clarify when `TimelineRunReader::read_next_checked` verifies the full body checksum: only for scans that start at record zero; after a nonzero seek, each record read still has its own checksum checked ([#15129](https://github.com/mxsm/rocketmq-rust/issues/15129)).
