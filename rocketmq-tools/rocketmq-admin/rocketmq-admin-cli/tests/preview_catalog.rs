@@ -155,6 +155,7 @@ fn set_advertises_conditional_execution_and_requires_a_registered_context() {
         "--context-file",
         "--cluster",
         "--topic",
+        "--review",
         "--broker",
         "--apply",
         "--expect",
@@ -174,6 +175,8 @@ fn set_advertises_conditional_execution_and_requires_a_registered_context() {
         "retry-max-times",
         "broker-permission",
         "pop-share-queue-num",
+        "offset=",
+        "GROUP DIGEST",
     ] {
         assert!(help.contains(term), "{term}");
     }

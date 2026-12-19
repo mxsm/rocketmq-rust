@@ -109,7 +109,7 @@ fn preview(request: Request, a: Vec<Reply>, b: Vec<Reply>) -> Plan {
     exercise(request, [nameserver, first, second], context, a, b)
 }
 
-fn registered(nameserver: &TcpListener, addr_a: &str, addr_b: &str) -> NamedContext {
+pub(in crate::next) fn registered(nameserver: &TcpListener, addr_a: &str, addr_b: &str) -> NamedContext {
     let path = std::env::temp_dir().join(format!("plan-{}.toml", uuid::Uuid::new_v4()));
     #[cfg(unix)]
     let mut file = {

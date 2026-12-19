@@ -48,7 +48,8 @@ const ISSUER: &str = "https://issuer.example.test";
 const AUDIENCE: &str = "rocketmq-mcp-control";
 const SESSION_HEADER: &str = "mcp-session-id";
 const PROTOCOL_VERSION: &str = "2025-11-25";
-const EXPECTED_TOOL_NAMES: [&str; 5] = [
+const EXPECTED_TOOL_NAMES: [&str; 6] = [
+    crate::tools::GET_MUTATION_RESULT_TOOL,
     "rocketmq_patch_broker_config",
     "rocketmq_reset_consumer_offset",
     "rocketmq_set_consumer_request_mode",
@@ -241,7 +242,7 @@ impl McpClient {
                     raw_responses: vec![body],
                 };
                 mcp.initialized().await?;
-                mcp.assert_five_tools().await?;
+                mcp.assert_reviewed_tools().await?;
                 return Ok(mcp);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -270,7 +271,7 @@ impl McpClient {
         Ok(())
     }
 
-    async fn assert_five_tools(&mut self) -> E2eResult<()> {
+    async fn assert_reviewed_tools(&mut self) -> E2eResult<()> {
         let response = self.request(2, "tools/list", serde_json::json!({})).await?;
         let tools = response["result"]["tools"]
             .as_array()
@@ -278,15 +279,21 @@ impl McpClient {
         let mut names = tools
             .iter()
             .map(|tool| {
-                tool["name"]
+                let name = tool["name"]
                     .as_str()
-                    .ok_or_else(|| E2eError::new("tools/list entry omitted its name"))
+                    .ok_or_else(|| E2eError::new("tools/list entry omitted its name"))?;
+                let lookup = name == crate::tools::GET_MUTATION_RESULT_TOOL;
+                super::ensure(
+                    tool["annotations"]["readOnlyHint"] == lookup && tool["annotations"]["destructiveHint"] == !lookup,
+                    "tools/list misclassified a mutation or its read-only result lookup",
+                )?;
+                Ok(name)
             })
             .collect::<E2eResult<Vec<_>>>()?;
         names.sort_unstable();
         super::ensure(
             names.as_slice() == EXPECTED_TOOL_NAMES,
-            "tools/list did not expose exactly the five reviewed mutation tools",
+            "tools/list must expose exactly the five reviewed mutations and the read-only result lookup",
         )
     }
 

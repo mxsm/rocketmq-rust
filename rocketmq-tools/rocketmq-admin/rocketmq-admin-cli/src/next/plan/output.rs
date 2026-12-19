@@ -57,6 +57,14 @@ impl Review {
         let action = self.action.as_ref()?;
         let object = &self.object;
         let mut text = match action {
+            Action::Offset(offset) => match &offset.source {
+                Some(id) => format!("Restore verified offsets on topic/{} from op/{id}.", offset.topic),
+                None => format!(
+                    "Rewind offsets on topic/{} to {}.",
+                    offset.topic,
+                    offset.requested.as_deref()?
+                ),
+            },
             Action::Undo { source, step } => match step {
                 Some(n) => format!("Restore fields from op/{source}, step {n}."),
                 None => format!("Restore fields from op/{source}."),

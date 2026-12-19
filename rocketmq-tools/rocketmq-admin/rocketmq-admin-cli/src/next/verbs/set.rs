@@ -46,18 +46,19 @@ Fields
                 auto-create-topic-enable, auto-create-subscription-group, broker-permission,
                 default-topic-queues, message-index-enable, trace-topic-enable
   group/NAME --topic NAME
-                mode (pull or pop), pop-share-queue-num
+                mode (pull or pop), pop-share-queue-num, offset (RFC 3339 with a known zone)
 
 Examples
   rocketmq-rs set prod:topic/Orders perm=4
   rocketmq-rs set prod:group/orders retry-max-times=8 --broker broker-a
   rocketmq-rs set prod:group/orders mode=pop --topic Orders
+  rocketmq-rs set prod:group/orders offset=2026-12-12T10:00:00Z --topic Orders
 
   rocketmq-rs set prod:topic/Orders perm=4 --apply --expect <DIGEST>
 
 Without --apply, only preview. BLOCKED means the plan cannot be executed.
-Confirm with the exact object name in a terminal, even with --expect.
-Scripts require --apply --expect with the digest from a reviewed preview.
+For offsets, stop consumers and confirm GROUP DIGEST in a terminal. No --expect.
+For other fields, confirm the exact name in a terminal. Scripts require --apply --expect.
 Broker settings apply only to the running process. Restart reloads the startup configuration.
 Stops at the first failure. No automatic rollback.
 A failed read leaves the other Brokers visible and exits 70.";
@@ -70,9 +71,12 @@ pub(in crate::next) struct Set {
     /// One or more field assignments.
     #[arg(required = true, value_name = "FIELD=VALUE")]
     fields: Vec<String>,
-    /// Topic for a consumer group's request mode.
+    /// Topic for a consumer group's request mode or offset.
     #[arg(long, value_name = "NAME")]
     topic: Option<String>,
+    /// Check a private five-minute review from plan offset --save against the live plan.
+    #[arg(long, value_name = "PATH")]
+    review: Option<PathBuf>,
     /// Select a pinned Broker by logical name. Repeat for up to 64 distinct Brokers.
     #[arg(long = "broker", value_name = "NAME")]
     brokers: Vec<String>,
@@ -128,6 +132,42 @@ impl Set {
     }
 
     pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
+        if self.fields.iter().any(|s| s.starts_with("offset=")) {
+            let [field] = self.fields.as_slice() else {
+                return Err(Error::Usage("Set offset separately from other fields."));
+            };
+            let (Object::Group(group), Some(topic), Some(instant)) = (
+                self.address.object(),
+                self.topic.as_deref(),
+                field.strip_prefix("offset="),
+            ) else {
+                return Err(Error::Usage("Use set group/NAME offset=TIME --topic TOPIC."));
+            };
+            if self.address.has_facet() || !self.brokers.is_empty() {
+                return Err(Error::Usage(
+                    "Offsets require the full group and all pinned Topic queues.",
+                ));
+            }
+            let options = super::offset::Options {
+                apply: self.apply,
+                expect: self.expect.is_some(),
+                limit: self.max_calls,
+                annotation: &self.annotation,
+                file: self.context_file.as_deref(),
+                format: self.output,
+            };
+            options.validate()?;
+            let context = super::change::registered(
+                &self.address,
+                self.context.clone(),
+                self.context_file.clone(),
+                self.cluster.clone(),
+            )?;
+            return options.reset(runtime, context, group, topic, instant, self.review.as_deref());
+        }
+        if self.review.is_some() {
+            return Err(Error::Usage("Use --review only with offset=TIME."));
+        }
         if let Some(legacy) = super::change::set_legacy(&self.address, &self.fields) {
             if self.topic.is_some()
                 || !self.brokers.is_empty()

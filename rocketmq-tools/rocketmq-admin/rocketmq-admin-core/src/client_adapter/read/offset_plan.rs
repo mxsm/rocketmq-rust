@@ -37,8 +37,11 @@ use crate::core::supervised_mutation::{OffsetResetPreviewRequest, MAX_OFFSET_RES
 
 #[path = "offset_plan/evidence.rs"]
 mod evidence;
+#[cfg(feature = "named-context")]
+#[path = "offset_plan/review.rs"]
+mod review;
 use evidence::{digest, Baseline};
-pub use evidence::{Blocker, OffsetPreview, QueuePreview, Review};
+pub use evidence::{Blocker, OffsetPositions, OffsetPreview, QueuePreview, Review};
 
 /// Failure of a read or of an invariant required before admitting any review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,7 @@ pub enum PlanError {
     Timeout,
     StaticTopic,
     TargetLimit,
+    Budget { required: usize },
     RouteMismatch,
     MasterMismatch,
     Changed,
@@ -100,6 +104,23 @@ pub fn validate_rewind_scope(cluster: &str, group: &str, topic: &str) -> Result<
 #[derive(Default)]
 pub(crate) struct MasterInstances(BTreeMap<String, String>);
 
+#[derive(Clone, Copy)]
+enum Observation {
+    Rewind(i64),
+    Position,
+}
+
+fn check_budget(queues: usize, max_calls: usize) -> Result<()> {
+    // The layout caps the total at MAX_OFFSET_RESET_TARGETS. Reserve
+    // discovery and route checks twice, two proofs per queue, and one
+    // timestamp lookup or pending reset check per queue.
+    let required = 4 + 3 * queues;
+    if required > max_calls {
+        return Err(PlanError::Budget { required });
+    }
+    Ok(())
+}
+
 struct Reads<'a, F> {
     client: &'a DefaultMQAdminExt,
     pins: &'a DoctorRequest,
@@ -144,15 +165,15 @@ impl<F: Future<Output = ()>> Reads<'_, F> {
         layout(pins, &info, data)
     }
 
-    // Read every committed offset before the first timestamp lookup and
-    // verify the full set again after the last one.
+    // Always verify the full set twice, bracketing timestamp lookups or
+    // the ordinary queue reads needed to disambiguate pending resets.
     async fn queues(
         &mut self,
         queues: &BTreeMap<String, u32>,
         instances: &mut MasterInstances,
         topic: &str,
         group: &str,
-        timestamp: i64,
+        observation: Observation,
     ) -> Result<Vec<QueuePreview>> {
         let pins = self.pins;
         let client = self.client;
@@ -180,6 +201,25 @@ impl<F: Future<Output = ()>> Reads<'_, F> {
                 targets.push((target, baseline));
             }
         }
+        let Observation::Rewind(timestamp) = observation else {
+            let mut rows = Vec::with_capacity(targets.len());
+            for (target, before) in targets {
+                let visible = if before.pending_commit().is_some() {
+                    self.read(async {
+                        client
+                            .queue_commit_at(target.endpoint, group, &target.queue)
+                            .await
+                            .map_err(classify)
+                    })
+                    .await?
+                } else {
+                    None
+                };
+                let after = self.baseline(group, &target).await?;
+                rows.push(before.position(after, target.queue, visible)?);
+            }
+            return Ok(rows);
+        };
         let mut candidates = Vec::with_capacity(targets.len());
         for (target, _) in &targets {
             let value = self
@@ -210,7 +250,7 @@ impl<F: Future<Output = ()>> Reads<'_, F> {
                     .map_err(classify)
             })
             .await?;
-        Baseline::verify(self.pins, group, target, observation)
+        Baseline::verify(self.pins.cluster(), group, target, observation)
     }
 }
 
@@ -281,10 +321,53 @@ fn layout(pins: &DoctorRequest, info: &ClusterInfo, route: TopicRouteData) -> Re
     })
 }
 
+/// Compare both NameServer replies with the registered identity using the
+/// same complete route checks as the read-only preview. The mutation adapter
+/// must also match these counts against the reviewed queues before contacting
+/// any Broker.
+#[cfg(feature = "client-adapter")]
+pub(crate) fn verify_offset_route(
+    pins: &DoctorRequest,
+    info: &ClusterInfo,
+    route: TopicRouteData,
+) -> Result<BTreeMap<String, u32>> {
+    if !pins.matches_discovery(info) {
+        return Err(PlanError::MasterMismatch);
+    }
+    Ok(layout(pins, info, route)?.queues)
+}
+
 struct Target<'a> {
     queue: MessageQueue,
     count: u32,
     endpoint: &'a str,
+}
+
+// A mutation session already resolved this master and queue. Match the
+// exact conditional-table proof, including a pending reset marker. A single
+// read does not establish stability, so the caller compares the fingerprint
+// and committed position against the evidence it obtained before dispatch.
+#[cfg(feature = "client-adapter")]
+pub(crate) fn verify_offset_position(
+    cluster: &str,
+    endpoint: &str,
+    group: &str,
+    queue: MessageQueue,
+    read_queues: u32,
+    observation: rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OffsetPlanObservation,
+) -> Result<QueuePreview> {
+    validate_rewind_scope(cluster, group, queue.topic_str())?;
+    if queue.queue_id() < 0 || queue.queue_id() as u32 >= read_queues || read_queues as usize > MAX_OFFSET_RESET_TARGETS
+    {
+        return Err(PlanError::Invalid);
+    }
+    let target = Target {
+        queue,
+        count: read_queues,
+        endpoint,
+    };
+    let evidence = Baseline::verify(cluster, group, &target, observation)?;
+    Ok(evidence.table_position(target.queue, None))
 }
 
 // The full adapter also needs exact evidence for a single validated master.
@@ -319,7 +402,7 @@ pub(crate) async fn preview_master(
             instances,
             &request.topic,
             &request.consumer_group,
-            request.timestamp,
+            Observation::Rewind(request.timestamp),
         )
         .await
 }
@@ -338,11 +421,70 @@ impl ReadAdminSession {
         request: &OffsetResetPreviewRequest,
         cancel: impl Future<Output = ()>,
     ) -> Result<OffsetPreview> {
+        self.preview_rewind_budgeted(pins, request, usize::MAX, cancel).await
+    }
+
+    /// Preview the same rewind within an explicit remote call budget.
+    ///
+    /// # Errors
+    /// In addition to [Self::preview_rewind] failures, rejects an insufficient
+    /// budget before reading any queue.
+    pub async fn preview_rewind_budgeted(
+        &self,
+        pins: &DoctorRequest,
+        request: &OffsetResetPreviewRequest,
+        max_calls: usize,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<OffsetPreview> {
         if request.force || request.timestamp < 0 {
             return Err(PlanError::Invalid);
         }
         let scope = validate_rewind_scope(&request.cluster, &request.consumer_group, &request.topic)?;
-        self.check_queue_targets(pins, &scope).map_err(|_| PlanError::Invalid)?;
+        let (route, rows) = self
+            .observe_offsets(pins, &scope, Observation::Rewind(request.timestamp), max_calls, cancel)
+            .await?;
+        Ok(OffsetPreview {
+            intent: request.clone(),
+            route,
+            rows,
+        })
+    }
+
+    /// Read stable committed positions and retention bounds without searching
+    /// by timestamp. At most 3N + 4 requests are made in 60 seconds. Each
+    /// row must be checked for blockers before using its current offset.
+    /// For an offline restore, a pending marker requires one additional
+    /// read between the two proofs. The offset visible to consumers must
+    /// agree with the committed table. The marker is bound to the comparison.
+    ///
+    /// # Errors
+    /// Rejects invalid scopes, incomplete discovery, inconsistent masters,
+    /// changed evidence, failed reads and cancellation.
+    pub async fn observe_offset_positions(
+        &self,
+        pins: &DoctorRequest,
+        group: &str,
+        topic: &str,
+        max_calls: usize,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<OffsetPositions> {
+        let scope = validate_rewind_scope(pins.cluster(), group, topic)?;
+        let (route, rows) = self
+            .observe_offsets(pins, &scope, Observation::Position, max_calls, cancel)
+            .await?;
+        Ok(OffsetPositions { scope, route, rows })
+    }
+
+    async fn observe_offsets(
+        &self,
+        pins: &DoctorRequest,
+        scope: &QueueSampleRequest,
+        observation: Observation,
+        max_calls: usize,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<(String, Vec<QueuePreview>)> {
+        self.check_queue_targets(pins, scope).map_err(|_| PlanError::Invalid)?;
+        check_budget(0, max_calls)?;
         let mut reads = Reads {
             client: &self.inner,
             pins,
@@ -350,13 +492,14 @@ impl ReadAdminSession {
             deadline: Instant::now() + Duration::from_secs(60),
         };
         let initial = reads.route(scope.topic()).await?;
+        check_budget(initial.queues.values().map(|n| *n as usize).sum(), max_calls)?;
         let rows = reads
             .queues(
                 &initial.queues,
                 &mut MasterInstances::default(),
                 scope.topic(),
                 scope.consumer_group(),
-                request.timestamp,
+                observation,
             )
             .await?;
         match reads.route(scope.topic()).await {
@@ -364,11 +507,7 @@ impl ReadAdminSession {
             Ok(_) | Err(PlanError::MissingTopic) => return Err(PlanError::Changed),
             Err(reason) => return Err(reason),
         }
-        Ok(OffsetPreview {
-            intent: request.clone(),
-            route: initial.fingerprint,
-            rows,
-        })
+        Ok((initial.fingerprint, rows))
     }
 }
 

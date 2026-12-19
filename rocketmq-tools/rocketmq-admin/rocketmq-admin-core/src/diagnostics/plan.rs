@@ -81,6 +81,56 @@ impl OffsetPlan {
         REVIEW_TIMEOUT
     }
 
+    /// The validated business scope and rewind policy for both sessions.
+    pub fn request(&self) -> &OffsetResetPreviewRequest {
+        &self.request
+    }
+
+    /// Project the same queue evidence as the read-only plan command.
+    /// Evidence for another request is never eligible for execution.
+    pub fn output(&self, preview: &OffsetPreview) -> PlanOutput {
+        let rows = preview.rows();
+        let eligible = preview.is_for(&self.request) && preview.eligible();
+        let rewind_queues = rows.iter().filter(|row| row.delta.is_some_and(|d| d < 0)).count();
+        let skipped_queues = rows.iter().filter(|row| row.delta == Some(0)).count();
+        let impact_offsets = rows
+            .iter()
+            .try_fold(0u128, |sum, row| Some(sum + u128::from(row.delta?.unsigned_abs())));
+        PlanOutput {
+            expected_cluster: self.request.cluster.clone(),
+            rewind_to: self.original.clone(),
+            utc: self.utc.clone(),
+            timestamp_millis: self.request.timestamp.to_string(),
+            eligible,
+            remote_writes: 0,
+            rewind_queues,
+            skipped_queues,
+            blocked_queues: rows.len() - rewind_queues - skipped_queues,
+            impact_offsets: impact_offsets.map(|n| n.to_string()),
+            queues: rows.to_vec(),
+            saved_review: None,
+        }
+    }
+
+    /// Covers 1,000 rows with maximum-length identifiers and decimal offsets.
+    pub const MAX_REVIEW_BYTES: usize = 1024 * 1024;
+
+    /// Compare a private v1 review to an independently obtained, fresh
+    /// preview. The returned exclusive expiry must be rechecked at dispatch.
+    /// A match grants no authority to write or to skip confirmation.
+    ///
+    /// # Errors
+    /// Rejects malformed, altered, stale, incomplete or mismatched reviews.
+    pub fn verify_review(&self, preview: &OffsetPreview, context: &str, bytes: &[u8], now_ms: i64) -> AdminResult<i64> {
+        let invalid = || AdminError::invalid_argument("review", "invalid, changed or expired offset review");
+        if bytes.len() > Self::MAX_REVIEW_BYTES || !preview.is_for(&self.request) {
+            return Err(invalid());
+        }
+        preview
+            .validate_review(context, &self.original, &self.utc, bytes, now_ms)
+            .map_err(|_| invalid())
+    }
+
     /// Run the same preview with an optional in-memory handoff of eligible
     /// evidence. This entry point is for a lifecycle owner that always awaits
     /// cleanup and shares the stop future with any subsequent publication.
@@ -110,7 +160,7 @@ impl OffsetPlan {
             Ok(preview) => preview,
             Err(error) => return (failure(error), None),
         };
-        let output = output(self, &preview);
+        let output = self.output(&preview);
         let handoff = if output.eligible {
             match capture(&preview, &output) {
                 Ok(value) => value,
@@ -162,6 +212,7 @@ fn failure(error: PlanError) -> Report {
         PlanError::Timeout => (Status::Timeout, "read"),
         PlanError::StaticTopic => (Status::Blocked, "static_topic"),
         PlanError::TargetLimit => (Status::Blocked, "target_limit"),
+        PlanError::Budget { .. } => (Status::Blocked, "call_budget"),
         PlanError::RouteMismatch => (Status::Blocked, "route_mismatch"),
         PlanError::MasterMismatch => (Status::Blocked, "master_mismatch"),
         PlanError::Changed => (Status::Blocked, "evidence_changed"),
@@ -169,30 +220,6 @@ fn failure(error: PlanError) -> Report {
         PlanError::Malformed => (Status::Failed, "invalid_evidence"),
     };
     Report::failure(status, stage)
-}
-
-fn output(task: &OffsetPlan, preview: &OffsetPreview) -> PlanOutput {
-    let rows = preview.rows();
-    let eligible = preview.eligible();
-    let rewind_queues = rows.iter().filter(|row| row.delta.is_some_and(|d| d < 0)).count();
-    let skipped_queues = rows.iter().filter(|row| row.delta == Some(0)).count();
-    let impact_offsets = rows
-        .iter()
-        .try_fold(0u128, |sum, row| Some(sum + u128::from(row.delta?.unsigned_abs())));
-    PlanOutput {
-        expected_cluster: task.request.cluster.clone(),
-        rewind_to: task.original.clone(),
-        utc: task.utc.clone(),
-        timestamp_millis: task.request.timestamp.to_string(),
-        eligible,
-        remote_writes: 0,
-        rewind_queues,
-        skipped_queues,
-        blocked_queues: rows.len() - rewind_queues - skipped_queues,
-        impact_offsets: impact_offsets.map(|n| n.to_string()),
-        queues: rows.to_vec(),
-        saved_review: None,
-    }
 }
 
 fn report(task: &OffsetPlan, target: &Target, output: PlanOutput) -> Report {

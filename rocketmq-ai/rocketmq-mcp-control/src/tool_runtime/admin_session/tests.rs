@@ -157,7 +157,7 @@ impl MutationAdmin for ProductionPathBackend {
                     expected_offset: 9,
                     planned_offset: 4,
                     observed_offset: (!verification_failure).then_some(4),
-                    applied: true,
+                    applied: Some(true),
                     changed: true,
                     failure: verification_failure.then_some(admin::MutationFailureCode::VerificationFailed),
                     retryable: verification_failure,

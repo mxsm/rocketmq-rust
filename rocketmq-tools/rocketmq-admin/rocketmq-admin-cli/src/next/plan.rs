@@ -40,7 +40,7 @@ mod output;
 pub(super) mod patch;
 mod recorded;
 pub(super) mod restore;
-pub(super) use recorded::RecordedPlan;
+pub(super) use recorded::{OffsetAction, RecordedPlan, offset_identity};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

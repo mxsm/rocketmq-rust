@@ -551,7 +551,7 @@ private context file. `--cluster NAME` must match the registered cluster.
 Neither `-n` nor `NAMESRV_ADDR` can select a target for `set`. The
 command reads live state only and rejects `--at`.
 
-For Topics, groups and consume modes, `set` defaults to all
+For Topic, group and consume mode settings, `set` defaults to all
 registered primary Brokers. To narrow the scope, repeat `--broker NAME`
 for up to 64 distinct names. A Broker address selects only that primary.
 To preview N Brokers, allow `1 + 2N` calls for identity and state checks,
@@ -563,13 +563,14 @@ or `1 + N` for Broker settings. The default `--max-calls` is 200.
 | Group | `consume-enable`, `consume-from-min-enable`, `consume-broadcast-enable`, `consume-message-orderly`, `retry-queues`, `retry-max-times`, `broker-id`, `which-broker-when-consume-slowly`, `notify-consumer-ids-changed-enable`, `group-sys-flag`, `consume-timeout-minutes` |
 | Broker | `auto-create-topic-enable`, `auto-create-subscription-group`, `broker-permission`, `default-topic-queues`, `message-index-enable`, `trace-topic-enable` |
 | Group with `--topic NAME` | `mode` (`pull` or `pop`), `pop-share-queue-num` |
+| Group with `--topic NAME` | [`offset=TIME` alone, across the full route](#rewind-and-restore-consumer-offsets) |
 
 Use `true` or `false` for switches, 2–7 for permissions and 1–128 for
 Topic queue counts. The supported message types are `normal`, `fifo`,
 `delay`, `transaction` and `unspecified`. Set the consume mode separately
 from group settings. A new override needs `mode` and defaults the share
 count to 0. Omit the count on an existing override to keep its value.
-`set` does not change offsets or Broker log levels.
+`set` does not change Broker log levels.
 
 The default `--output table` shows each Broker's current and requested
 values and the first six hexadecimal digits of the plan digest.
@@ -583,6 +584,9 @@ exits 70. `set` rejects `--allow-unknown`. Invalid arguments or an attempt
 to apply an unsupported change return 64.
 
 ### Apply a reviewed change
+
+These confirmation rules apply to configuration fields. [Consumer offsets](#rewind-and-restore-consumer-offsets)
+require interactive confirmation with the group name and digest.
 
 To change the retry limit for `order-service` to 8 on `broker-a` only,
 start with a preview.
@@ -640,6 +644,9 @@ unique prefix. Repeat `--context-file PATH` if you used a custom file.
 
 ### Undo a verified change
 
+For [consumer offsets](#rewind-and-restore-consumer-offsets), stop the group before undo.
+For configuration changes, follow the field checks below.
+
 Use the operation ID or a unique prefix from `ls ops`. Run the preview on the
 machine that recorded the change, with the same `--context-file PATH` if you
 specified one. The CLI checks the recorded context, cluster and pinned
@@ -691,6 +698,82 @@ explicit queue ID can still send to a retiring queue after step 1.
 
 For each write, repeat the corresponding `--step` command with `--apply`.
 In scripts, pass that step's own reviewed digest with `--expect`.
+
+### Rewind and restore consumer offsets
+
+Pause the group's consumers during the change. Rewinding from 11,800 to 11,200
+can replay messages at offsets 11,200 through 11,799. Restoring 11,800 before the
+group catches up can skip unprocessed messages in that range.
+
+```bash
+rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
+  --topic InvoiceIssued --context east-test --output json
+```
+
+Set `offset` separately with `--topic` and an RFC 3339 time with a known zone
+and at most three fractional digits. The registered context must pin the
+full readable route. For large plans, raise `--max-calls` to cover all checks.
+You cannot select individual Brokers with `--broker`.
+Check `data.consequences` for each queue. The read-only `data.preview` matches
+`rocketmq-admin-cli plan offset`. It never advances a committed offset.
+A missing commit, pending reset, expired target or missing evidence from
+even one Broker blocks the rewind. Java and older Rust Brokers may lack
+the required offset proof. If the proof or conditional write support is
+missing, the preview includes `data.legacyCommand`. Review the separate
+command with `rocketmq-rs mqadmin-rs help resetOffsetByTime`. The CLI
+never substitutes an unconditional reset.
+
+Add `--apply` to the preview command to proceed. Optionally, save a private
+review to a new file. Pass it to `--review` within five minutes to check it
+against a fresh plan.
+
+```bash
+rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued \
+  --group invoice-worker --rewind-to 2026-12-12T10:00:00+08:00 --save ./review.json
+rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
+  --topic InvoiceIssued --context east-test --review ./review.json --apply --output json
+```
+
+For rewind and undo, `--apply` requires a terminal on stdin and stderr.
+Type the exact group name, one space and the six lowercase hex digits of
+the current plan digest (`data.digest`), for example `invoice-worker 7c14e2`.
+The CLI rejects `--expect` and `--yes`. If either stream is redirected,
+the CLI exits 64 without reading stdin. At the prompt, pressing Enter alone,
+pressing Ctrl+C or typing a wrong phrase cancels without writing and exits 130.
+
+The CLI rebuilds the plan in the write session. A change in cluster identity,
+route or queue positions before dispatch blocks all writes and exits 70.
+Each Broker checks the expected offset on write. The CLI reads back each
+changed queue. Exit 0 means every queue was unchanged or verified.
+Writes across queues are **not atomic**. A failure stops further writes and
+leaves earlier ones in place. Inspect `data.queues` after any error.
+
+| Queue result | `applied` | Meaning and next step |
+| --- | --- | --- |
+| `unchanged` | `false` | No write or verification read. |
+| `verified` | `true` | The read matched the target. Keep the operation ID. |
+| `conflict` | `false` | The Broker rejected a stale position. Inspect the new value. Exit 70. |
+| `unknown` | `null` | The reply was lost. Do not resend. Read live positions before making a new plan. Exit 75. |
+| `unverified` | `true` | The Broker acknowledged the write. Retry only the read. Exit 70. |
+| `not_sent` | `false` | An earlier failure or interruption stopped dispatch. An interrupt between queues exits 130. |
+
+**Stop every client in the group before undo.** Replace `4a21` with the
+operation ID or a unique prefix. Check the receipt, live offsets and undo
+preview's `data.consequences` before confirming with the new digest.
+
+```bash
+rocketmq-rs get op/4a21
+rocketmq-rs ls queues --on group/invoice-worker --context east-test --output json
+rocketmq-rs undo op/4a21 --output json
+rocketmq-rs undo op/4a21 --apply --output json
+```
+
+Undo covers only verified writes, even after partial success. A matching live
+value cannot replace a receipt. The CLI skips queues already restored. It
+blocks the whole undo if a position matches neither recorded value, if a
+target has expired or if it cannot confirm the group is offline. When a reset
+marker is pending, the CLI also reads the position a consumer would see.
+It must match the committed table entry for an offline restore to proceed.
 
 ### Create a Topic or consumer group
 
@@ -1349,7 +1432,8 @@ A rewind can repeat application work. Confirm that handlers can tolerate duplica
 offsets in this [example report](schema/examples/plan-offset.json) do not establish a count of
 successful business operations. The effective offset is the smaller of the verified commit and
 the raw candidate. A higher candidate stays visible with `forwardBlocked: true` and the queue is
-skipped. There is no force or apply option.
+skipped. `plan offset` is read-only. To use the result with `--apply`, see
+[Rewind and restore consumer offsets](#rewind-and-restore-consumer-offsets).
 
 ### Read evidence and compatibility
 

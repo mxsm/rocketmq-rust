@@ -21,6 +21,9 @@ use rocketmq_admin_core::core::config_state::ConditionalReview;
 use super::operation::Action;
 use super::*;
 
+mod offsets;
+pub(in crate::next) use offsets::{OffsetAction, offset_identity};
+
 /// Bind the log to the original registration without storing its endpoints.
 /// A context with the same name but new pins must not redirect a recovery read.
 pub(super) fn pins(context: &NamedContext) -> String {
@@ -86,6 +89,14 @@ impl RecordedPlan {
     // Validate file contents before displaying anything or resolving a context.
     // The digest checks consistency, not authorship of this local file.
     pub(in crate::next) fn valid(&self) -> bool {
+        if let Some(action) = self.offset_action() {
+            return self.address().is_some()
+                && self.review.undo == Undo::Conditional
+                && self.review.mode_topic.is_none()
+                && self.versions.is_empty()
+                && self.group_attribute_keys.is_empty()
+                && action.valid(&self.review);
+        }
         if let Some(Action::Run { operation }) = &self.review.action {
             return self.address().is_some_and(|address| {
                 self.versions.is_empty()

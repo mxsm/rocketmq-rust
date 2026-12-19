@@ -23,6 +23,8 @@ use crate::next::plan::wire::operation_plan;
 use crate::rocketmq_cli::with_local_runtime;
 use writer::Annotation;
 
+mod offsets;
+
 struct Log(PathBuf);
 
 impl Log {
@@ -182,7 +184,7 @@ fn receipts_are_bound_to_the_exact_safe_intent_including_partial_outcomes() {
     assert_eq!(entry.intent.plan.group_attribute_keys["broker-a"], ["owner"]);
     assert_eq!(entry.intent.plan.versions["broker-a"], 2);
     assert_eq!(entry.result.as_ref().unwrap().brokers["broker-a"].version, Some(3));
-    let (report, text) = view::detail(&entry, "op/1", None);
+    let (report, text) = view::detail(&entry, "op/1", None, None);
     assert_eq!(report.exit_code(false), 0);
     assert!(text.contains("broker-a  verified") && text.contains("broker-b  not attempted"));
     assert!(text.contains("patch broker-b"));
@@ -224,14 +226,14 @@ fn interrupted_operation_is_compared_per_broker_without_inventing_a_result() {
     let entry = Entry::read(&storage, &id).unwrap();
     assert_eq!(entry.status(), "result unknown");
     let observed = operation_plan(false, true);
-    let (report, text) = view::detail(&entry, "op/9", Some(&observed));
+    let (report, text) = view::detail(&entry, "op/9", Some(&observed), None);
     assert_eq!(report.exit_code(false), 70);
     assert_eq!(report.exit_code(true), 0);
     assert!(
         text.contains("broker-a  changed") && text.contains("broker-b  unchanged"),
         "{text}"
     );
-    let (_, text) = view::detail(&entry, "op/9", None);
+    let (_, text) = view::detail(&entry, "op/9", None, None);
     assert_eq!(text.matches("now UNKNOWN").count(), 2);
     assert!(storage.read(&id, Kind::Result).unwrap().is_none());
 }
@@ -308,6 +310,7 @@ fn collision_retries_and_only_manual_cleanup_expires_validated_operations() {
         intent_sha256: hash,
         finished: cutoff,
         brokers: results(),
+        queues: Vec::new(),
     };
     storage
         .publish(&intent.id, Kind::Result, &serde_json::to_vec(&receipt).unwrap())

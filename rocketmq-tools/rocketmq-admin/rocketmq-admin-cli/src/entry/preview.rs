@@ -40,6 +40,7 @@ Usage: rocketmq-rs <COMMAND> [OPTIONS]
        rocketmq-rs rm <ADDRESS> [--even-if-in-use] [--apply --expect DIGEST]
        rocketmq-rs run <OPERATION> <ADDRESS> [OPTIONS] [--apply --expect DIGEST]
        rocketmq-rs run clean-ops [--keep-days N] [--context-file PATH]
+       rocketmq-rs set group/NAME offset=TIME --topic NAME [--review PATH] [--apply]
        rocketmq-rs set <ADDRESS> <FIELD=VALUE>... [--broker NAME]... [--topic NAME]
                        [--apply [--expect DIGEST] [--note TEXT]] [--output json]
        rocketmq-rs get <ADDRESS> [--on group/NAME] [--output json]
@@ -92,7 +93,8 @@ undo op/ID checks the original registered cluster before any change.
 The read ceiling blocks run clean-ops and all --apply requests.
 Remote new, rm and run commands default to previews and require a registered context.
 For set, select a registered context, for example 'rocketmq-rs set prod:topic/Orders perm=4'.
-Use --apply to confirm by name in a terminal or supply --apply --expect DIGEST in a script.
+Offsets and their undo require --apply in a terminal. Type the group and the plan digest.
+For other fields, confirm by name or supply --apply --expect DIGEST in a script.
 For why broker/NAME, use a logical name without an ID or facet to check all broker IDs.
 For why cluster/NAME, use the exact cluster name without a facet. If supplied,
 --cluster must match that name. Capture a sample with 'rocketmq-rs record cluster/prod-a -o flight.rmqrec --once'.

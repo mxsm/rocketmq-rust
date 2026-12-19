@@ -114,6 +114,11 @@ pub(in crate::next) struct Recorded<T> {
     pub(in crate::next) saved: bool,
 }
 
+enum Evidence {
+    Brokers(Results),
+    Queues(Vec<OffsetResetTargetReport>),
+}
+
 impl Annotation {
     pub(in crate::next) fn has_note(&self) -> bool {
         self.note.is_some()
@@ -132,12 +137,52 @@ impl Annotation {
     where
         F: Future<Output = (Results, T)>,
     {
+        let saved = RecordedPlan::capture(plan).ok_or(Error::Corrupt)?;
+        self.publish(lane, contexts_file, saved, |id| async move {
+            let (brokers, output) = effect(id).await;
+            (Evidence::Brokers(brokers), output)
+        })
+        .await
+    }
+
+    /// Require one ordered receipt per reviewed queue. No broker-level
+    /// summary can authorize the restoration of an individual offset.
+    pub(in crate::next) async fn record_offsets<F, T>(
+        &self,
+        lane: &BlockingExecutor,
+        contexts_file: &Path,
+        plan: RecordedPlan,
+        effect: impl FnOnce(String) -> F,
+    ) -> Result<Recorded<T>, Error>
+    where
+        F: Future<Output = (Vec<OffsetResetTargetReport>, T)>,
+    {
+        if plan.offset_action().is_none() || !plan.valid() {
+            return Err(Error::Corrupt);
+        }
+        self.publish(lane, contexts_file, plan, |id| async move {
+            let (queues, output) = effect(id).await;
+            (Evidence::Queues(queues), output)
+        })
+        .await
+    }
+
+    async fn publish<F, T>(
+        &self,
+        lane: &BlockingExecutor,
+        contexts_file: &Path,
+        plan: RecordedPlan,
+        effect: impl FnOnce(String) -> F,
+    ) -> Result<Recorded<T>, Error>
+    where
+        F: Future<Output = (Evidence, T)>,
+    {
         let mut intent = Intent {
             version: 1,
             id: String::new(),
             started: Utc::now(),
             note: self.note.clone(),
-            plan: RecordedPlan::capture(plan).ok_or(Error::Corrupt)?,
+            plan,
         };
         let file = contexts_file.to_path_buf();
         let (storage, intent, intent_sha256) = lane
@@ -149,7 +194,14 @@ impl Annotation {
             .await
             .map_err(|_| Error::Storage)??;
         let id = intent.id;
-        let (brokers, output) = effect(id.clone()).await;
+        let (evidence, output) = effect(id.clone()).await;
+        let (brokers, queues) = match evidence {
+            Evidence::Brokers(brokers) => (brokers, Vec::new()),
+            Evidence::Queues(queues) => {
+                let brokers = offsets::summarize(&intent.plan, &queues).ok_or(Error::Incomplete)?;
+                (brokers, queues)
+            }
+        };
         if !brokers.keys().eq(intent.plan.review.brokers.keys()) {
             return Err(Error::Incomplete);
         }
@@ -159,6 +211,7 @@ impl Annotation {
             intent_sha256,
             finished: Utc::now(),
             brokers,
+            queues,
         };
         let publication = lane
             .spawn_io("admin-op-result", move || {
