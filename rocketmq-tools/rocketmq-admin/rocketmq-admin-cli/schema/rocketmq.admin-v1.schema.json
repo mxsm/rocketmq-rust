@@ -234,12 +234,29 @@
       "properties": {
         "argv": {
           "type": "array", "minItems": 3,
-          "prefixItems": [{ "const": "rocketmq-rs" }, { "enum": ["ls", "get", "refs", "why"] }],
-          "items": { "$ref": "#/$defs/previewText" }
+          "prefixItems": [{ "const": "rocketmq-rs" }],
+          "items": { "$ref": "#/$defs/previewText", "not": { "pattern": "^--apply(?:=|$)" } }
         },
-        "effect": { "const": "read" },
+        "effect": { "enum": ["read", "preview"] },
         "why": { "$ref": "#/$defs/previewText" }
-      }
+      },
+      "if": { "properties": { "effect": { "const": "preview" } } },
+      "then": { "properties": { "argv": {
+        "prefixItems": [true, { "const": "undo" }, { "pattern": "^op/[0-9a-f]{8}$" }],
+        "oneOf": [
+          { "maxItems": 3 },
+          { "minItems": 4, "maxItems": 4, "prefixItems": [true, true, true, { "pattern": "^--context-file=.+" }] },
+          { "minItems": 5, "maxItems": 5, "prefixItems": [true, true, true, { "const": "--context-file" }] }
+        ]
+      } } },
+      "else": { "properties": { "argv": {
+        "prefixItems": [true, { "enum": ["ls", "get", "refs", "why", "diff", "wait"] }]
+      } } }
+    },
+    "queryActions": {
+      "items": { "properties": { "argv": {
+        "prefixItems": [true, { "enum": ["ls", "get", "refs", "why"] }]
+      } } }
     },
     "previewCell": { "type": ["string", "number", "boolean", "null", "array"], "items": { "type": "string" } },
     "previewRowList": {
@@ -553,9 +570,26 @@
       } }
     },
     "setExecution": {
-      "$ref": "#/$defs/registeredWrite",
+      "allOf": [{
+        "if": { "properties": { "next": { "minItems": 1 } } },
+        "then": { "properties": {
+          "operation": { "const": "undo" }, "status": { "const": "complete" },
+          "data": { "properties": {
+            "changed": { "minItems": 1 }, "object": { "pattern": "^group/" }
+          } },
+          "next": { "maxItems": 1, "items": { "properties": { "argv": {
+            "minItems": 9,
+            "prefixItems": [
+              true, { "const": "wait" }, { "pattern": "^[^:]+:group/" }, { "const": "--until" },
+              { "const": "lag < 100" }, { "const": "--hold" }, { "const": "2m" },
+              { "const": "--timeout" }, { "const": "15m" }
+            ]
+          } } } }
+        } }
+      }],
       "properties": {
         "operation": { "enum": ["set", "undo"] },
+        "scope": { "$ref": "#/$defs/registeredWrite/properties/scope" },
         "data": {
           "type": "object",
           "required": ["object", "digest"],
@@ -1163,9 +1197,27 @@
       }
     },
     "previewDiff": {
+      "allOf": [{
+        "if": { "properties": { "next": { "minItems": 1 } } },
+        "then": { "properties": {
+          "status": { "const": "complete" }, "exitCode": { "const": 1 },
+          "scope": { "properties": {
+            "from": { "required": ["recordedAt"], "properties": { "registered": { "const": true } } },
+            "to": { "properties": { "recordedAt": false, "registered": { "const": true } } }
+          } },
+          "data": { "properties": { "rows": { "contains": {
+            "required": ["broker"],
+            "properties": { "field": { "const": "consume_enabled" }, "status": { "const": "changed" },
+              "before": { "const": true }, "after": { "const": false } }
+          } } } }
+        } }
+      }],
       "properties": {
         "operation": { "const": "diff" },
-        "next": { "maxItems": 0 },
+        "next": { "maxItems": 1, "items": { "properties": { "argv": {
+          "minItems": 5,
+          "prefixItems": [true, { "const": "ls" }, { "const": "ops" }, { "const": "--on" }, { "pattern": "^[^:]+:group/" }]
+        } } } },
         "scope": {
           "type": "object",
           "additionalProperties": false,
@@ -1474,29 +1526,51 @@
           {
             "properties": {
               "operation": { "enum": ["ls", "get", "refs"] },
+              "next": { "$ref": "#/$defs/queryActions" },
               "status": { "enum": ["complete", "partial"] },
               "scope": { "$ref": "#/$defs/previewQueryScope" },
               "data": { "$ref": "#/$defs/previewRows" }
             }
           },
           {
+            "if": { "properties": { "next": { "contains": { "properties": {
+              "argv": { "prefixItems": [true, { "const": "diff" }] }
+            } } } } },
+            "then": { "properties": {
+              "status": { "const": "complete" },
+              "scope": { "properties": { "registered": { "const": true }, "recordedAt": false } },
+              "data": { "required": ["topics"], "properties": { "causes": {
+                "minItems": 1, "prefixItems": [{ "properties": { "rule": { "const": "consumption_disabled" } } }]
+              } } },
+              "next": { "items": { "properties": { "argv": {
+                "minItems": 5,
+                "prefixItems": [true, true, { "pattern": "^group/" }, { "const": "--from" }, { "pattern": "^flight[.]rmqrec@.+" }]
+              } } } }
+            } },
             "properties": {
               "operation": { "const": "why" },
               "status": { "enum": ["complete", "partial"] },
               "scope": { "$ref": "#/$defs/previewQueryScope" },
               "data": { "$ref": "#/$defs/previewWhy" },
-              "next": { "minItems": 1, "maxItems": 1 }
+              "next": {
+                "minItems": 1, "maxItems": 1,
+                "items": { "properties": { "argv": {
+                  "prefixItems": [true, { "enum": ["ls", "get", "refs", "why", "diff"] }]
+                } } }
+              }
             }
           },
           {
             "properties": {
               "operation": { "const": "show-target" }, "status": { "const": "complete" },
+              "next": { "$ref": "#/$defs/queryActions" },
               "scope": { "$ref": "#/$defs/previewScope" }, "data": { "const": {} }
             }
           },
           {
             "properties": {
               "operation": { "const": "catalog" }, "status": { "const": "local" },
+              "next": { "$ref": "#/$defs/queryActions" },
               "scope": { "const": {} }, "data": { "$ref": "#/$defs/previewCatalog" }
             }
           },
@@ -1514,9 +1588,18 @@
             }
           },
           {
+            "if": { "properties": { "next": { "minItems": 1 } } },
+            "then": { "properties": { "data": { "properties": {
+              "matched": { "minimum": 1 },
+              "rows": { "minItems": 1, "prefixItems": [{ "properties": { "fields": { "properties": {
+                "object": { "pattern": "^group/" }, "result": { "const": "verified" },
+                "change": { "pattern": "^consume-enable=false on " }
+              } } } }] }
+            } } } },
             "properties": {
               "operation": { "const": "ls" }, "status": { "const": "local" },
-              "scope": { "const": {} }, "next": { "maxItems": 0 },
+              "scope": { "const": {} },
+              "next": { "maxItems": 1, "items": { "properties": { "effect": { "const": "preview" } } } },
               "data": {
                 "$ref": "#/$defs/previewRows",
                 "properties": {
@@ -1569,6 +1652,7 @@
             "properties": {
               "operation": { "const": "ls" }, "status": { "const": "local" },
               "scope": { "const": {} },
+              "next": { "$ref": "#/$defs/queryActions" },
               "data": {
                 "maxProperties": 1,
                 "oneOf": [

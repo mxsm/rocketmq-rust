@@ -21,7 +21,6 @@ use std::num::NonZeroU32;
 use chrono::Days;
 use rocketmq_admin_core::named_context::NamedContext;
 use rocketmq_admin_core::read_client_adapter::offset_plan::OffsetPositions;
-use rocketmq_filter::filter::StrictMatch;
 use rocketmq_runtime::RuntimeConfig;
 use serde_json::json;
 
@@ -36,6 +35,7 @@ use crate::next::render::{self, Cell, Format, Identity, Record, Report};
 use crate::next::target::{Target, write_result};
 use crate::rocketmq_cli::{with_local_runtime, with_preview_client};
 
+mod history;
 mod offset;
 
 #[derive(clap::Subcommand)]
@@ -196,13 +196,21 @@ pub(in crate::next) fn list(
     on: Option<&Address>,
     plan: &filter::Plan,
 ) -> Result<i32, QueryError> {
-    let file = context_path(options.log_file()?)?;
+    let explicit_file = options.log_file()?;
+    let file = context_path(explicit_file)?;
     let environment = on.and_then(Address::environment).map(str::to_owned);
+    let scoped_group = environment.is_some() && on.is_some_and(|address| matches!(address.object(), Object::Group(_)));
     let whole_broker = on.is_some_and(|address| !address.has_facet());
     let object = on.map(selector).transpose()?;
     let entries = local(runtime, move || {
         let storage = Storage::open(&file, Access::Inspect)?;
         let ids = storage.ids()?;
+        // Context files in the same directory share a journal. Listing stays
+        // local and usable even if the original registration has changed.
+        let context = environment
+            .as_deref()
+            .filter(|_| scoped_group)
+            .and_then(|name| NamedContext::load(name, Some(&file)).ok());
         let mut rows = Vec::new();
         for (index, id) in ids.iter().enumerate() {
             let entry = Entry::read(&storage, id)?;
@@ -215,25 +223,19 @@ pub(in crate::next) fn list(
                                 || (whole_broker && entry.intent.plan.log_level_action().is_some())))
                 })
             {
-                rows.push((entry.intent.started, entry.summary(prefix(&ids, index))));
+                let pinned = context.as_ref().is_some_and(|ctx| entry.intent.plan.matches(ctx));
+                rows.push(history::Row::new(entry, prefix(&ids, index), pinned));
             }
         }
-        rows.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
         Ok(rows)
     })?;
     let total = entries.len();
-    let mut rows = Vec::new();
-    for (_, row) in entries {
-        match plan.match_record(&row)? {
-            StrictMatch::Match => rows.push(row),
-            StrictMatch::NoMatch => {}
-            StrictMatch::Unknown => return Err(QueryError::Unavailable("Cannot evaluate the local operation filter.")),
-        }
-    }
+    let (rows, hint) = history::select(entries, plan, explicit_file)?;
     Ok(match options.output {
-        Format::Json => render::local(
+        Format::Json => render::local_with_hint(
             "ls",
             json!({"rows":rows, "matched":rows.len(), "unmatched":total-rows.len()}),
+            hint,
         ),
         Format::Table => {
             let mut text = String::from("OPERATION  STARTED  CONTEXT:OBJECT  CLUSTER  CHANGE  RESULT  NOTE\n");
@@ -253,6 +255,9 @@ pub(in crate::next) fn list(
                 );
             }
             let _ = writeln!(text, "{} matched, {} unmatched", rows.len(), total - rows.len());
+            if let Some(hint) = hint {
+                hint.write_next(&mut text);
+            }
             write_result(&text, 0)
         }
     })

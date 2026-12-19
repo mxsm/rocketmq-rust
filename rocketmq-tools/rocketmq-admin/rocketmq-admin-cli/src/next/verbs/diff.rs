@@ -15,7 +15,7 @@
 //! Compare two observations through the ordinary read-only session traits.
 //! The input syntax is explicit so a missing file can never select a context.
 
-mod group;
+pub(in crate::next) mod group;
 mod model;
 mod output;
 mod source;
@@ -91,7 +91,7 @@ struct ResultSet {
 impl Diff {
     pub(in crate::next) fn run(&self, runtime: RuntimeConfig) -> Result<i32, Error> {
         match self.compare(runtime) {
-            Ok(result) => output::write(&self.address, self.output, result.left, result.right, result.changes),
+            Ok(result) => output::write(self, result),
             Err(error @ (Error::Missing(_) | Error::Unavailable(_) | Error::NotRecorded(_))) => Ok(render::failure(
                 "diff",
                 self.output,

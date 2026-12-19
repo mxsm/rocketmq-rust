@@ -291,6 +291,13 @@ class PreviewSchemaTests(unittest.TestCase):
         }
         VALIDATOR.validate(envelope | {"data": data})
         VALIDATOR.validate(envelope | {"operation": "undo", "data": data})
+        wait = {"argv": ["rocketmq-rs", "wait", "prod:group/orders", "--until", "lag < 100",
+                         "--hold", "2m", "--timeout", "15m"], "effect": "read", "why": "Verify recovery."}
+        restored = envelope | {"operation": "undo", "data": data, "next": [wait]}
+        VALIDATOR.validate(restored)
+        for change in [{"operation": "set"}, {"next": [wait, wait]}, {"data": data | {"changed": []}},
+                       {"next": [wait | {"effect": "preview"}]}, {"next": [wait | {"argv": wait["argv"] + ["--apply"]}]}]:
+            self.assertFalse(VALIDATOR.is_valid(restored | change))
         broker = data | {"object": "broker/a/config"}
         VALIDATOR.validate(envelope | {"data": broker | {"runtimeOnly": True}})
         self.assertFalse(VALIDATOR.is_valid(envelope | {"data": broker}))
@@ -599,6 +606,19 @@ class PreviewSchemaTests(unittest.TestCase):
                         }
                         self.assertEqual(VALIDATOR.is_valid(result), (status, code) == expected)
 
+    def test_recorded_disable_suggests_only_scoped_local_history(self):
+        row = {"field": "consume_enabled", "broker": "broker-b", "before": True, "after": False, "status": "changed"}
+        result = self.diff(row) | {"status": "complete", "exitCode": 1, "unknown": []}
+        hint = {"argv": ["rocketmq-rs", "ls", "ops", "--on", "east-test:group/orders"],
+                "effect": "read", "why": "Look for a change."}
+        scope = result["scope"] | {"to": self.result["scope"]}
+        compare = result | {"scope": scope, "next": [hint]}
+        VALIDATOR.validate(compare)
+        for patch in ({"scope": result["scope"]}, {"scope": scope | {"to": scope["from"]}},
+                      {"next": [hint | {"argv": ["rocketmq-rs", "ls", "groups"]}]},
+                      {"data": compare["data"] | {"rows": [row | {"before": False, "after": True}]}}):
+            self.assertFalse(VALIDATOR.is_valid(compare | patch))
+
     def test_diff_requires_two_scopes_and_typed_changes(self):
         interval = {"from": "2026-12-14T10:42:00+08:00", "to": "2026-12-14T02:42:10.123Z"}
         row = {
@@ -663,6 +683,14 @@ class PreviewSchemaTests(unittest.TestCase):
             VALIDATOR.validate(no_cause | {"exitCode": 0})
             self.assertFalse(VALIDATOR.is_valid(no_cause | {"exitCode": 1}))
         self.assertFalse(VALIDATOR.is_valid(complete | {"exitCode": 70}))
+        diff = {"argv": ["rocketmq-rs", "diff", "group/Orders", "--from", "flight.rmqrec@2026-12-19T12:34:56.001Z",
+                         "--context", "east-test"], "effect": "read", "why": "Compare configuration."}
+        incident = complete | {"exitCode": 0, "next": [diff]}
+        VALIDATOR.validate(incident)
+        for patch in ({"data": data | {"causes": []}}, {"scope": complete["scope"] | {"recordedAt": "2026-12-19T12:34:56Z"}},
+                      {"scope": complete["scope"] | {"context": None, "registered": False}},
+                      {"status": "partial", "unknown": partial["unknown"]}):
+            self.assertFalse(VALIDATOR.is_valid(incident | patch))
         self.assertFalse(VALIDATOR.is_valid(self.result | {"exitCode": 1}))
         group = data | {
             "topics": [], "causes": [cause | {"topic": None, "explains": []}],
@@ -853,6 +881,32 @@ class PreviewSchemaTests(unittest.TestCase):
         self.assertFalse(VALIDATOR.is_valid(refused | {"data": receipt}))
         VALIDATOR.validate(common | {"status": "cancelled", "exitCode": 130,
                                      "data": {"object": "broker/a", "digest": "aabcde"}})
+
+    def test_group_history_only_suggests_a_preview_with_an_unambiguous_id(self):
+        row = {"address": "op/7", "different": False, "fields": {
+            "context": "prod", "cluster": "East", "object": "group/orders", "note": "",
+            "change": "consume-enable=false on broker-b", "result": "verified",
+            "started": "2026-12-19T12:34:56Z", "brokers": 1,
+        }}
+        args = ["rocketmq-rs", "undo", "op/7e91a0ff"]
+        hint = {"argv": args, "why": "Review the inverse.", "effect": "preview"}
+        local = self.result | {"status": "local", "exitCode": 0, "scope": {}, "unknown": [], "next": [hint],
+                               "data": {"rows": [row], "matched": 1, "unmatched": 0}}
+        for tail in ([], ["--context-file", "a b/config.toml"], ["--context-file=-odd"]):
+            VALIDATOR.validate(local | {"next": [hint | {"argv": args + tail}]})
+        for change in ({"effect": "read"}, {"effect": "write"}, {"argv": args[:2] + ["op/7"]},
+                       {"argv": args + ["--apply"]}, {"argv": args + ["--context-file", "--apply"]},
+                       {"argv": ["rocketmq-rs", "rm", "group/orders"]}):
+            self.assertFalse(VALIDATOR.is_valid(local | {"next": [hint | change]}))
+        self.assertFalse(VALIDATOR.is_valid(self.result | {"next": [hint]}))
+        for data in ({"rows": [], "matched": 0, "unmatched": 0}, {"plan": "Would fetch queues"},
+                     {"rows": [row], "matched": 0, "unmatched": 0}):
+            self.assertFalse(VALIDATOR.is_valid(local | {"data": data}))
+        for fields in ({"object": "topic/orders"}, {"result": "partial"}, {"change": "retry-max-times=4 on broker-b"}):
+            rows = [row | {"fields": row["fields"] | fields}]
+            self.assertFalse(VALIDATOR.is_valid(local | {"data": local["data"] | {"rows": rows}}))
+        target = self.result | {"operation": "show-target", "status": "complete", "exitCode": 0, "unknown": [], "data": {}}
+        self.assertFalse(VALIDATOR.is_valid(target | {"next": [hint]}))
 
     def test_operation_list_uses_short_addresses_and_closed_results(self):
         local = self.result | {"status": "local", "exitCode": 0, "scope": {}, "unknown": [], "next": []}

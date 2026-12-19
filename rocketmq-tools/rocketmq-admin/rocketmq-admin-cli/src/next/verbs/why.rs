@@ -33,6 +33,7 @@ use rocketmq_admin_core::core::broker::is_logical_broker_name;
 use rocketmq_admin_core::core::diagnosis::{
     Advice, CONCENTRATION_RATIO, Comparison, Condition, Finding, RuleOutcome, RuleValue, share,
 };
+use rocketmq_admin_core::named_context::NamedContext;
 use serde::Serialize;
 
 use self::advice::Next;
@@ -259,6 +260,8 @@ enum Subject {
         skipped: Vec<String>,
         #[serde(rename = "possibleAutoDisable")]
         possible_auto_disable: BTreeSet<String>,
+        #[serde(skip)]
+        disabled: BTreeSet<String>,
     },
     Broker {
         broker: String,
@@ -290,6 +293,7 @@ pub(in crate::next) fn report(group: &str, result: Diagnosis, all: bool, fail_on
     let mut output = Report::default();
     let mut next = gaps::selection(&mut output, &result, group);
     let mut follow_cause = None;
+    let mut disabled = BTreeSet::new();
     let mut causes = vec![];
     let mut ruled_out = vec![];
     for topic in &result.topics {
@@ -300,7 +304,12 @@ pub(in crate::next) fn report(group: &str, result: Diagnosis, all: bool, fail_on
             if topic.explains.iter().any(|&(_, symptom)| symptom == id) {
                 continue;
             }
-            follow_cause.get_or_insert_with(|| Next::for_cause(group, topic.topic.as_deref(), &finding.advice));
+            follow_cause.get_or_insert_with(|| {
+                if let Advice::EnableConsumption { brokers } = &finding.advice {
+                    disabled.extend(brokers.iter().cloned());
+                }
+                Next::for_cause(group, topic.topic.as_deref(), &finding.advice)
+            });
             let explains = topic
                 .explains
                 .iter()
@@ -330,6 +339,7 @@ pub(in crate::next) fn report(group: &str, result: Diagnosis, all: bool, fail_on
         topics: result.topics.into_iter().filter_map(|t| t.topic).collect(),
         skipped: result.skipped,
         possible_auto_disable: result.auto_disabled,
+        disabled,
     };
     explain(output, subject, causes, ruled_out, next, all, fail_on_cause)
 }
@@ -374,6 +384,20 @@ fn ranked(topic: &TopicDiagnosis) -> Vec<(&'static str, &Finding)> {
 }
 
 impl Explanation {
+    // Only replace the leading cause's advice when the same group was
+    // previously enabled on the affected Brokers in a usable recording.
+    pub(in crate::next) fn comparison(&mut self, context: &NamedContext, started: i64) -> Option<Vec<String>> {
+        let Subject::Group { group, disabled, .. } = &self.subject else {
+            return None;
+        };
+        if disabled.is_empty() {
+            return None;
+        }
+        let from = crate::next::recording::incident_baseline(context, group, disabled, started)?;
+        self.next_reason = "Compare against the recorded group before consumption was disabled.";
+        Some(vec!["diff".into(), format!("group/{group}"), "--from".into(), from])
+    }
+
     pub(in crate::next) fn write_table(&self, out: &mut String) {
         let multiple = match &self.subject {
             Subject::Group {

@@ -446,10 +446,23 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
             Target::AdHoc(_) => plan.prepare(None, options.max_calls - usize::from(!brokers_only))?,
         }
     }
+    // A rolling recorder can see a later state while diagnosis is in flight.
+    let started = chrono::Utc::now().timestamp_millis();
     let (identity, mut report) =
         with_preview_client(runtime, |client| execute(client, &target, options, &mut verb))
             .map_err(|_| Error::Unavailable("The read runtime could not start or shut down cleanly."))??;
-    report.finish(options.target.follow_up(&target, &identity.cluster))?;
+    // The live client is shut down. Optional local history must never
+    // redirect an offline query, hide missing evidence or add Broker RPCs.
+    let follow = options.target.follow_up(&target, &identity.cluster);
+    if let Target::Registered(context) = &target
+        && follow.is_some()
+        && !report.has_unknown()
+        && let Some(view) = &mut report.diagnosis
+        && let Some(args) = view.comparison(context, started)
+    {
+        report.next(args);
+    }
+    report.finish(follow)?;
     Ok(render::output(
         operation,
         options.output,

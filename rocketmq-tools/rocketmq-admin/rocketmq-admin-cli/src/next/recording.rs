@@ -23,4 +23,5 @@ mod session;
 mod tests;
 pub(super) mod time;
 
+pub(super) use file::archive::incident_baseline;
 pub(super) use session::{Call, Recording, Verb};

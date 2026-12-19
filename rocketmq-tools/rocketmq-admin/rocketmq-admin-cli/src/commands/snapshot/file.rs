@@ -185,12 +185,15 @@ mod platform {
             Ok(Self(directory))
         }
 
-        pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+        pub(super) fn names(&self, limit: usize) -> io::Result<Vec<OsString>> {
             let mut names = Vec::new();
             for entry in Dir::read_from(&self.0)? {
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();
                 if !matches!(name, b"." | b"..") {
+                    if names.len() == limit {
+                        return Err(invalid());
+                    }
                     names.push(OsStr::from_bytes(name).to_owned());
                 }
             }
@@ -400,9 +403,16 @@ mod platform {
             Ok(self)
         }
 
-        pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+        pub(super) fn names(&self, limit: usize) -> io::Result<Vec<OsString>> {
             std::fs::read_dir(&self.path)?
-                .map(|entry| entry.map(|item| item.file_name()))
+                .enumerate()
+                .map(|(i, entry)| {
+                    if i == limit {
+                        Err(invalid())
+                    } else {
+                        entry.map(|item| item.file_name())
+                    }
+                })
                 .collect()
         }
 
@@ -474,7 +484,7 @@ mod platform {
         pub(super) fn private_child(self, _: &OsStr, _: OpenMode) -> io::Result<Self> {
             Err(io::ErrorKind::Unsupported.into())
         }
-        pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+        pub(super) fn names(&self, _: usize) -> io::Result<Vec<OsString>> {
             Err(io::ErrorKind::Unsupported.into())
         }
         pub(super) fn open_private(&self, _: &OsStr) -> io::Result<File> {

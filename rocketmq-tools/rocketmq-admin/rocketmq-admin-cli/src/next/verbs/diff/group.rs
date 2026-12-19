@@ -30,7 +30,7 @@ use super::super::{clients, get, queues};
 use crate::next::reads::{self, Error, Reads, Scope};
 use crate::next::render::{Cell, Record};
 
-pub(super) async fn observe(
+pub(in crate::next) async fn observe(
     reads: &mut dyn Reads,
     scope: &mut Scope,
     name: &str,

@@ -47,6 +47,19 @@ impl Cluster {
 }
 
 #[tokio::test]
+async fn preview_stays_read_only_when_the_apply_budget_is_too_small() {
+    let (cluster, id) = Cluster::changed().await;
+    for (budget, available) in [("5", false), ("27", false), ("28", true)] {
+        let preview = cluster
+            .command(&["undo", &format!("op/{id}"), "--max-calls", budget], None, 0)
+            .await;
+        assert_eq!(preview["data"]["applyAvailable"], available, "{preview}");
+        assert_eq!(preview["next"], json!([]));
+    }
+    assert_eq!(cluster.journal_size(), 2);
+}
+
+#[tokio::test]
 async fn restores_distinct_values_using_fresh_versions_and_can_undo_the_undo() {
     let (mut cluster, id) = Cluster::changed().await;
     let preview = cluster.undo(&id[..4], None, 0).await;

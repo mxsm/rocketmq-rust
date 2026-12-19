@@ -195,6 +195,7 @@ rocketmq-rs tail topic/OrderCreated -n 127.0.0.1:9876 --from 10:30 --to 10:45 --
 
 下面的输出来自两个模拟 Broker。`broker-b` 上的消费已关闭，能解释积压集中和消费延迟。
 慢消费保护已开启，Broker 有可能自动关闭消费。单凭这个设置无法确定操作来源。
+本例中没有匹配的录制。
 
 ```text
 $ rocketmq-rs why east-test:group/order-service
@@ -233,6 +234,41 @@ rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --outpu
 与 `data.ruledOutTotal`。采纳 `next[0].argv` 前请检查顶层的 `unknown`。
 证据完整时，即使查出根因也退出 0。加上 `--allow-unknown` 会保留未知项并把部分结果的退出码改为 0。
 若使用 `--fail-on cause`，查出根因时优先退出 1，无论证据是否完整。
+
+### 从队列积压增长追查到消费恢复
+
+在保存私有滚动录制的目录中运行下列命令。把 `prod` 换成已登记的环境名。
+逐条核对并复制 `Next` 后面的命令，CLI 不会自动执行。
+
+```bash
+rocketmq-rs ls queues --on prod:group/order-service --where 'growth > 0'
+```
+
+1. 如果有队列的积压在增长，按提示用 `why` 诊断消费组。若线上证据完整且根因为
+   `consumption_disabled`，CLI 会在当前目录的录制中查找消费关闭前的样本，
+   用实际采样时刻填入 `diff` 命令的 `--from flight.rmqrec@TIME`。
+   录制的环境、集群、主 Broker 清单和消费组必须匹配，
+   且受影响的 Broker 在采样时仍允许消费。缺少这些证据时，按提示查询配置或补查未知项。
+   目录项超过 128 个、录制分段总计超过 64 MiB、采样超过 8192 轮或对比将超出默认调用
+   预算时，CLI 会跳过自动查找。仍可用 `diff --from` 手动指定较早的样本。
+2. 如果录制与线上数据的完整对比结果显示 `consume_enabled` 从 true 变为 false，
+   在执行变更的机器上运行 `rocketmq-rs ls ops --on prod:group/order-service`。
+   如果最近一次操作只关闭了消费、回读验证成功，且登记的 Broker 地址仍然匹配，
+   可按提示用完整操作编号预览 `undo`。
+3. 核对预览中的 Broker 和字段。要恢复消费，单独执行 `Apply` 行中带 `--apply`
+   的命令，按提示输入消费组名确认。设置 `ROCKETMQ_ADMIN_CEILING=read`
+   后，CLI 会隐藏这条命令并阻止写入。调用预算不足以完成写入时也会隐藏该命令。
+4. CLI 回读确认恢复后，按提示用 `wait` 检查积压量是否连续两分钟低于 100。
+   请根据业务需要调整阈值。
+
+```bash
+rocketmq-rs wait prod:group/order-service --until 'lag < 100' --hold 2m --timeout 15m
+```
+
+JSON 输出中，`next` 数组中的每条建议都包含原因 `why`、操作类型 `effect` 和以 `rocketmq-rs`
+开头的参数数组 `argv`。`diff`、`wait` 等查询的 `effect` 为 `read`，
+`undo` 预览则为 `preview`。`next` 不包含 `--apply`。
+请核对目标和参数，将参数逐个传给可信的可执行文件，切勿将数组拼接成 Shell 代码执行。
 
 ### 诊断 Broker 健康状况
 
