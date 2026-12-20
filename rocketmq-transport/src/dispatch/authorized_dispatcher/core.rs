@@ -665,7 +665,7 @@ async fn deliver_and_observe(
         write_elapsed,
         match result.as_ref() {
             Ok(ResponseCompletionResult::Completed(receipt)) => Ok(*receipt),
-            Ok(outcome) => Err((Some(*outcome), response_outcome_progress(*outcome))),
+            Ok(outcome) => Err((Some(*outcome), write_progress_for_completion(*outcome))),
             Err(error) => Err((None, Some(error.write_progress()))),
         },
     );
@@ -737,7 +737,7 @@ async fn send_boundary_response(
                 }
                 Ok(outcome) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
                     completion: Some(*outcome),
-                    progress: response_outcome_progress(*outcome),
+                    progress: write_progress_for_completion(*outcome),
                 },
                 Err(error) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
                     completion: None,
@@ -766,8 +766,8 @@ async fn send_boundary_response(
         .map_err(AuthorizedDispatchError::BoundaryResponse)
 }
 
-const fn response_outcome_progress(outcome: ResponseCompletionResult) -> Option<WriteProgress> {
-    match outcome {
+const fn write_progress_for_completion(completion: ResponseCompletionResult) -> Option<WriteProgress> {
+    match completion {
         ResponseCompletionResult::Completed(_) | ResponseCompletionResult::AlreadyCompleted(_) => None,
         ResponseCompletionResult::DeadlineExpired
         | ResponseCompletionResult::Cancelled
