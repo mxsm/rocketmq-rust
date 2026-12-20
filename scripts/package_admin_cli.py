@@ -33,6 +33,7 @@ def add_file(archive: tarfile.TarFile, path: Path, name: str, mode: int) -> None
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--lab-binary", type=Path, help="Required when the tagged source has the lab worker")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     binary = args.binary
@@ -42,6 +43,14 @@ def main() -> None:
         parser.error("--output must be a .tar.gz archive")
 
     root = Path(os.environ.get("RELEASE_SOURCE_ROOT", Path(__file__).resolve().parents[1]))
+    # The CLI only starts a worker found beside its own executable. An archive
+    # without it would offer lab and --rehearse commands that can never run.
+    lab = args.lab_binary
+    lab_name = f"rocketmq-lab{binary.suffix}"
+    if (root / "rocketmq-lab/Cargo.toml").is_file() != (lab is not None):
+        parser.error("--lab-binary must be used if and only if the tagged source has the rocketmq-lab package")
+    if lab is not None and (lab.name != lab_name or not lab.is_file()):
+        parser.error(f"--lab-binary must point to {lab_name}")
     # A release retry can use this packager on a tag predating the second binary.
     preview = root / "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/bin/rocketmq_rs.rs"
     aliases = ["mqadmin-rs"]
@@ -63,6 +72,8 @@ def main() -> None:
             alias.linkname = target
             alias.mode = 0o755
             archive.addfile(alias)
+        if lab is not None:
+            add_file(archive, lab, f"bin/{lab_name}", 0o755)
         if preview.is_file() and not binary.suffix:
             add_file(archive, Path(__file__).with_name("install_admin_cli.sh"), "install.sh", 0o755)
 

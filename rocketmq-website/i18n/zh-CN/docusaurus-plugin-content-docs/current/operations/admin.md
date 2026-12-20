@@ -41,7 +41,7 @@ cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerPro
 
 `diagnose lag` 和 `watch lag` 等任务保留原有输出和退出码。使用已有的命令域或扁平命令时，请加 `mqadmin-rs` 前缀。直接运行 `rocketmq-rs consumerProgress` 会以 64 退出，不会连接集群。错误信息会给出兼容写法，并用占位符展示建议的新语法。
 
-将 Linux 归档解压到空目录，在该目录执行 `./install.sh "$HOME/.local/bin"`。如果 PATH 中已有 `rocketmq-rs`，安装脚本会保留原程序并给出提示。
+将 Linux 归档解压到空目录，在该目录执行 `./install.sh "$HOME/.local/bin"`，安装各命令和预演所需的 `rocketmq-lab`。如果 PATH 中已有 `rocketmq-rs`，安装脚本会保留原程序并给出提示。
 
 ### 读懂对象地址
 
@@ -662,9 +662,10 @@ PLAN  53d610  nothing has been written
 两种方式都只从已登记的源环境读取配置，写入只发生在本地临时集群。
 由于需要本地写入，`ROCKETMQ_ADMIN_CEILING=read` 会阻止这两种操作。
 
-独立的 `rocketmq-lab` 包在同一进程中启动真实的 NameServer 和 Broker，
-仅监听回环地址。在工作区根目录构建两个包，将可信的 `rocketmq-lab`
-可执行文件和 `rocketmq-rs` 放在同一目录。
+独立的 `rocketmq-lab` 程序在同一进程中启动真实的 NameServer 和 Broker，
+仅监听回环地址。Linux 归档已包含该程序，`install.sh` 会把它和 `rocketmq-rs`
+装到同一目录。`cargo install` 不会安装它。从源码构建时，在工作区根目录构建两个包，
+并把两个可执行文件放在一起。
 
 ```bash
 cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins

@@ -116,7 +116,8 @@ domain command or a Java-style command with `mqadmin-rs`. For example,
 shows the compatible command and, when available, suggested syntax with
 placeholders. The preview does not execute these suggestions.
 
-The Linux archive contains hard links for both `rocketmq-rs` and `mqadmin-rs`.
+The Linux archive contains hard links for both `rocketmq-rs` and `mqadmin-rs`,
+and the separate `rocketmq-lab` program that rehearsals need.
 Extract into an empty directory and run `./install.sh "$HOME/.local/bin"` there.
 The installer preserves existing files and skips `rocketmq-rs` with a hint if it
 is already on PATH. Cargo installs both binaries by default. If you already use
@@ -641,9 +642,10 @@ running for inspection. Both read a registered source context and write
 only to a disposable local cluster. `ROCKETMQ_ADMIN_CEILING=read` blocks both
 commands because they write locally.
 
-The separate `rocketmq-lab` package runs a real NameServer and Broker in one
-process on loopback. Build both packages from the workspace root and keep
-the trusted `rocketmq-lab` executable beside `rocketmq-rs`.
+The separate `rocketmq-lab` worker runs a real NameServer and Broker in one
+process on loopback. The Linux archive contains it and `install.sh` places it
+beside `rocketmq-rs`. Cargo does not install it. From source, build both
+packages in the workspace root and keep the two executables together.
 
 ```bash
 cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins
@@ -1119,9 +1121,10 @@ artifacts include `rocketmq-admin-cli-<version>-<host>.tar.gz` for the Linux
 runner. Extract the tarball with a tool that preserves hard links.
 
 The Admin CLI release archive contains `bin/rocketmq-admin-cli` and a hard link
-named `bin/mqadmin-rs`. Keep Java's `mqadmin` on your PATH alongside them. A
-local copy named `mqadmin` also enables flat commands, so check which executable
-a script will run before using that name.
+named `bin/mqadmin-rs`. `bin/rocketmq-lab` is a separate program. Keep Java's
+`mqadmin` on your PATH alongside them. A local copy named `mqadmin` also
+enables flat commands, so check which executable a script will run before
+using that name.
 
 ```bash
 mqadmin-rs consumerProgress -g order-service -n 127.0.0.1:9876
