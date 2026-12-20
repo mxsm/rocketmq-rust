@@ -665,7 +665,10 @@ async fn deliver_and_observe(
         write_elapsed,
         match result.as_ref() {
             Ok(ResponseCompletionResult::Completed(receipt)) => Ok(*receipt),
-            Ok(outcome) => Err((Some(*outcome), write_progress_for_completion(*outcome))),
+            Ok(reply_completion) => Err((
+                Some(*reply_completion),
+                write_progress_for_completion(*reply_completion),
+            )),
             Err(error) => Err((None, Some(error.write_progress()))),
         },
     );
