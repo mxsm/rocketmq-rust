@@ -275,6 +275,24 @@ impl ReadAdminSession {
         Ok(report.identity)
     }
 
+    /// Name the pinned masters that the NameServer does not list, and verify
+    /// every other pin exactly as [`Self::check_context_identity`] does. It
+    /// uses the same single read, and contacts no Broker.
+    ///
+    /// # Errors
+    /// Rejects a closed session or mismatched NameServer before dispatch. The
+    /// inner status reports failed discovery and contradictory evidence.
+    #[cfg(feature = "named-context")]
+    pub async fn missing_context_masters(
+        &mut self,
+        request: &DoctorRequest,
+    ) -> AdminResult<Result<BTreeSet<String>, DoctorStatus>> {
+        self.check_discovery_target(request)?;
+        let mut report = DoctorReport::new(request);
+        let discovery = report.read(Instant::now() + REQUEST_TIMEOUT, self.discovery()).await;
+        Ok(discovery.and_then(|info| registered_masters(request, &info, &mut report.masters)))
+    }
+
     fn check_discovery_target(&self, request: &DoctorRequest) -> AdminResult<()> {
         self.ensure_open()?;
         if self.nameserver_endpoints.len() != 1 || self.nameserver_endpoints[0].as_str() != request.nameserver() {
@@ -420,6 +438,20 @@ fn verify_identity(
     info: &ClusterInfo,
     results: &mut BTreeMap<String, DoctorStatus>,
 ) -> Check<()> {
+    let registered = registered_masters(request, info, results);
+    // A missing master outranks a mismatch among the remaining pins.
+    if results.values().any(|status| *status == DoctorStatus::MasterMissing) {
+        return Err(DoctorStatus::MasterMissing);
+    }
+    registered.map(drop)
+}
+
+/// Return the pins without a registered master after verifying all the others.
+fn registered_masters(
+    request: &DoctorRequest,
+    info: &ClusterInfo,
+    results: &mut BTreeMap<String, DoctorStatus>,
+) -> Check<BTreeSet<String>> {
     let clusters = info.cluster_addr_table.as_ref().ok_or(DoctorStatus::InvalidEvidence)?;
     if clusters.is_empty() {
         return Err(DoctorStatus::InvalidEvidence);
@@ -439,7 +471,7 @@ fn verify_identity(
     {
         return Err(DoctorStatus::UnexpectedMaster);
     }
-    let mut missing = false;
+    let mut missing = BTreeSet::new();
     for (name, status) in results {
         if !names.contains(name.as_str())
             || brokers
@@ -447,29 +479,28 @@ fn verify_identity(
                 .is_none_or(|data| !data.broker_addrs().contains_key(&0))
         {
             *status = DoctorStatus::MasterMissing;
-            missing = true;
+            missing.insert(name.clone());
         }
     }
-    if missing {
-        return Err(DoctorStatus::MasterMissing);
-    }
-    if names
-        .iter()
+    let mut present = request.clone();
+    present.masters.retain(|name, _| !missing.contains(name));
+    if present
+        .masters()
         .any(|name| brokers.get(name).is_none_or(|data| data.broker_name() != name))
     {
         return Err(DoctorStatus::InvalidEvidence);
     }
     verify_masters(
-        request,
-        names.iter().filter_map(|name| brokers.get(name)),
+        &present,
+        present.masters().filter_map(|name| brokers.get(name)),
         DoctorStatus::UnexpectedMaster,
     )?;
 
-    // The selected brokers are internally consistent. A different cluster
-    // must not claim any pinned endpoint, even under a replica ID.
-    let pinned: BTreeSet<_> = request.masters.values().map(String::as_str).collect();
+    // The selected brokers are internally consistent. No other Broker may
+    // claim a pinned endpoint, even under a replica ID.
+    let pinned: BTreeSet<_> = present.masters.values().map(String::as_str).collect();
     for (name, broker) in brokers {
-        if !names.contains(name)
+        if !present.masters.contains_key(name.as_str())
             && broker
                 .broker_addrs()
                 .values()
@@ -479,7 +510,7 @@ fn verify_identity(
             return Err(DoctorStatus::Duplicate);
         }
     }
-    Ok(())
+    Ok(missing)
 }
 
 fn verify_route(request: &DoctorRequest, route: TopicRouteData) -> Check<()> {

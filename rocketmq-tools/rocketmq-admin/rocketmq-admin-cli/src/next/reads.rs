@@ -86,6 +86,9 @@ pub(super) enum HealthInventory {
 pub(super) struct Scope {
     pub(super) cluster: String,
     pub(super) masters: BTreeMap<String, String>,
+    /// Brokers that only `ls brokers` may accept without a registered master.
+    /// No read goes to them, and the listing reports them as incomplete.
+    pub(super) without_master: BTreeSet<String>,
     pub(super) health: HealthInventory,
     pub(super) remaining: usize,
     pub(super) source: Source,

@@ -141,9 +141,22 @@ pub(super) struct Record {
     different: bool,
     #[serde(skip)]
     uncertain: bool,
+    #[serde(skip)]
+    unread: Option<&'static str>,
 }
 
 impl Record {
+    /// Nothing was read from this object. Without this a row that requests no
+    /// fields would look healthy.
+    pub(super) fn unread(mut self, reason: &'static str) -> Self {
+        self.unread = Some(reason);
+        self
+    }
+
+    pub(super) fn is_unread(&self) -> bool {
+        self.unread.is_some()
+    }
+
     pub(super) fn retain_fields(&mut self, keep: impl Fn(&str) -> bool) {
         self.fields.retain(|name, _| keep(name));
         self.unknown.retain(|name| keep(name));
@@ -274,10 +287,12 @@ impl Report {
             if row.address.parse::<Address>().is_err() {
                 return Err(Error::Unavailable("The cluster returned an invalid object address."));
             }
-            if !row.unknown.is_empty() || row.uncertain {
+            if !row.unknown.is_empty() || row.uncertain || row.unread.is_some() {
                 row.uncertain = true;
                 self.uncertain += 1;
-                let mut reason = if row.unknown.is_empty() {
+                let mut reason = if let Some(reason) = row.unread {
+                    reason.to_owned()
+                } else if row.unknown.is_empty() {
                     "The filter result is unknown".to_owned()
                 } else {
                     format!(

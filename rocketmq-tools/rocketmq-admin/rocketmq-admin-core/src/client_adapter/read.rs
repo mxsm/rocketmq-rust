@@ -35,6 +35,7 @@ use rocketmq_model::common::mix_all;
 use rocketmq_model::topic::DLQ_GROUP_TOPIC_PREFIX;
 use rocketmq_model::topic::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
+use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
 use rocketmq_protocol::protocol::body::kv_table::KVTable;
 use rocketmq_protocol::protocol::body::producer_table_info::ProducerTableInfo;
@@ -464,41 +465,20 @@ impl ReadAdminSession {
     }
 
     /// Discover cluster membership and master addresses in one NameServer read.
-    /// Never probe runtime statistics or substitute a replica for a missing master.
+    /// Never probe runtime statistics or substitute a replica for a missing
+    /// master. The caller decides whether a Broker without one is acceptable.
     ///
     /// # Errors
     /// Returns an error for failed discovery, conflicting memberships, invalid
-    /// names, duplicate endpoints or a missing ID-zero Broker.
-    pub async fn cluster_master_inventory(&mut self) -> AdminResult<BTreeMap<String, BTreeMap<String, String>>> {
+    /// names or duplicate endpoints.
+    pub async fn cluster_master_inventory(&mut self) -> AdminResult<BTreeMap<String, MasterInventory>> {
         self.ensure_open()?;
         let info = self
             .inner
             .examine_broker_cluster_info()
             .await
             .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
-        let invalid = || AdminError::operation_failed("examine_broker_cluster_info", "invalid master inventory");
-        let brokers = info.broker_addr_table.ok_or_else(invalid)?;
-        let mut result = BTreeMap::new();
-        for (cluster, names) in info.cluster_addr_table.ok_or_else(invalid)? {
-            if !crate::core::consumer_observation::QueueSampleRequest::valid_identifier(&cluster) {
-                return Err(invalid());
-            }
-            let mut pins = BTreeMap::new();
-            for name in names {
-                let data = brokers.get(&name).ok_or_else(invalid)?;
-                if data.cluster() != cluster || data.broker_name() != &name {
-                    return Err(invalid());
-                }
-                let master = data.broker_addrs().get(&0).ok_or_else(invalid)?;
-                let endpoint = crate::core::broker::canonical_remoting_endpoint(master).ok_or_else(invalid)?;
-                pins.insert(name.to_string(), endpoint);
-            }
-            if !pins.is_empty() {
-                crate::core::broker::validate_pinned_masters(&pins)?;
-            }
-            result.insert(cluster.to_string(), pins);
-        }
-        Ok(result)
+        project_masters(info)
     }
 
     /// One uncached native NameServer read to a member of this session's
@@ -3086,6 +3066,45 @@ fn bounded_subscription_group_value(field: &'static str, value: i32, maximum: u3
     Ok(value)
 }
 
+/// The masters of one cluster, and its Brokers that have none registered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MasterInventory {
+    pub masters: BTreeMap<String, String>,
+    pub without_master: BTreeSet<String>,
+}
+
+fn project_masters(info: ClusterInfo) -> AdminResult<BTreeMap<String, MasterInventory>> {
+    let invalid = || AdminError::operation_failed("examine_broker_cluster_info", "invalid master inventory");
+    let brokers = info.broker_addr_table.ok_or_else(invalid)?;
+    let mut result = BTreeMap::new();
+    for (cluster, names) in info.cluster_addr_table.ok_or_else(invalid)? {
+        if !crate::core::consumer_observation::QueueSampleRequest::valid_identifier(&cluster) {
+            return Err(invalid());
+        }
+        let mut found = MasterInventory::default();
+        for name in names {
+            let data = brokers.get(&name).ok_or_else(invalid)?;
+            if data.cluster() != cluster || data.broker_name() != &name {
+                return Err(invalid());
+            }
+            let Some(master) = data.broker_addrs().get(&0) else {
+                if !crate::core::broker::is_logical_broker_name(&name) {
+                    return Err(invalid());
+                }
+                found.without_master.insert(name.to_string());
+                continue;
+            };
+            let endpoint = crate::core::broker::canonical_remoting_endpoint(master).ok_or_else(invalid)?;
+            found.masters.insert(name.to_string(), endpoint);
+        }
+        if !found.masters.is_empty() {
+            crate::core::broker::validate_pinned_masters(&found.masters)?;
+        }
+        result.insert(cluster.to_string(), found);
+    }
+    Ok(result)
+}
+
 fn project_allowlisted_config(config: rocketmq_client_rust::BrokerConfigAllowlisted) -> BrokerAllowlistedConfig {
     BrokerAllowlistedConfig {
         generation: config.generation,
@@ -3147,13 +3166,43 @@ mod tests {
         ));
     }
 
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     use rocketmq_protocol::protocol::body::connection::Connection;
     use rocketmq_protocol::protocol::body::producer_info::ProducerInfo;
+    use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use rocketmq_protocol::protocol::LanguageCode;
 
     use super::*;
+
+    #[test]
+    fn a_broker_without_a_master_is_named_and_never_replaced_by_its_replica() {
+        let broker = |cluster: &str, name: &str, id, address: &str| {
+            let data = BrokerData::new(cluster.into(), name.into(), HashMap::from([(id, address.into())]), None);
+            (CheetahString::from(name), data)
+        };
+        let info = || {
+            ClusterInfo::new(
+                Some(HashMap::from([
+                    broker("east", "a", 0, "A:10911"),
+                    broker("east", "b", 1, "b:10921"),
+                    broker("west", "c", 0, "c:10911"),
+                ])),
+                Some(HashMap::from([
+                    ("east".into(), HashSet::from(["a".into(), "b".into()])),
+                    ("west".into(), HashSet::from(["c".into()])),
+                ])),
+            )
+        };
+        let found = project_masters(info()).unwrap();
+        assert_eq!(found["east"].masters, BTreeMap::from([("a".into(), "a:10911".into())]));
+        assert_eq!(found["east"].without_master, BTreeSet::from(["b".into()]));
+        assert!(found["west"].without_master.is_empty());
+
+        let mut conflicting = info();
+        conflicting.broker_addr_table.as_mut().unwrap().remove("b");
+        assert!(project_masters(conflicting).is_err());
+    }
 
     mod consumer_snapshot_tests {
         use std::collections::HashSet;

@@ -39,7 +39,7 @@ pub(in crate::next) async fn run(
     report.select(plan)?;
     if kind == Kind::Queues && !scope.truncated && growing(&report) {
         report.next(vec!["why".into(), format!("group/{}", scoped()?)]);
-    } else if let Some(row) = report.rows.first() {
+    } else if let Some(row) = report.rows.iter().find(|row| !row.is_unread()) {
         let mut args = vec!["get".to_owned(), row.address.clone()];
         if kind == Kind::Clients {
             args.extend(["--on".to_owned(), format!("group/{}", scoped()?)]);

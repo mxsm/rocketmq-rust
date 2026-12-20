@@ -43,6 +43,8 @@ pub(super) enum Case {
     Different,
     GroupOnlyOnA,
     Down,
+    /// Broker B is registered with its replica only, as during a failover.
+    NoMaster,
     EmptyQueue,
     ManyGroups,
 }
@@ -269,9 +271,14 @@ expected_masters = {{ {masters} }}
 
     fn names(&self, code: i32) -> Value {
         let broker = |i: usize| {
+            let id = if self.case == Case::NoMaster && i == 1 {
+                "1"
+            } else {
+                "0"
+            };
             json!({
                 "cluster":"EastTestCluster", "brokerName":MASTERS[i], "enableActingMaster":false,
-                "brokerAddrs":{"0":self.addresses[i].to_string()}
+                "brokerAddrs":{(id):self.addresses[i].to_string()}
             })
         };
         match code {

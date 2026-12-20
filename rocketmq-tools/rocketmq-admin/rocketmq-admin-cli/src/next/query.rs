@@ -14,13 +14,14 @@
 
 //! Resolve a target once and keep connection setup outside the replayable verbs.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::sync::Arc;
 
 use clap::{Arg, ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use rocketmq_admin_core::named_context::ContextOpenError;
-use rocketmq_admin_core::read_client_adapter::{ClientRuntime, DoctorStatus, ReadAdminBuilder, ReadAdminSession};
+use rocketmq_admin_core::read_client_adapter::{ClientRuntime, ReadAdminBuilder, ReadAdminSession};
 use rocketmq_error::CliExitCode;
 use rocketmq_runtime::RuntimeConfig;
 use serde_json::json;
@@ -563,6 +564,7 @@ async fn run_session(
                 .ok_or(Error::Unavailable("Missing cluster inventory."))?;
             let scope = Scope {
                 masters: why::masters(&inventory),
+                without_master: BTreeSet::new(),
                 health: HealthInventory::Discovered(inventory),
                 cluster: cluster.clone(),
                 remaining: options.max_calls - 1,
@@ -585,7 +587,7 @@ async fn run_session(
         && let Verb::Ls { plan, kind, .. } = verb
     {
         plan.prepare(
-            Some(scope.masters.len()),
+            Some(scope.masters.len() + scope.without_master.len()),
             options.max_calls - usize::from(*kind != Kind::Brokers),
         )?;
     }
@@ -609,14 +611,22 @@ pub(super) async fn resolve_scope(
     budget: usize,
     brokers_only: bool,
 ) -> Result<(Identity, Scope), Error> {
-    let (context, cluster, masters, discovery) = match target {
+    let (context, cluster, masters, without_master, discovery) = match target {
         Target::Registered(context) => {
             let request = context.request();
-            if brokers_only && !matches!(session.check_context_identity(request).await, Ok(DoctorStatus::Passed)) {
-                return Err(Error::Unavailable("Could not verify the pinned Broker inventory."));
-            }
+            // Losing a master must not hide the others. Any pin that is still
+            // registered has to match before its Broker is contacted.
+            let missing = if brokers_only {
+                match session.missing_context_masters(request).await {
+                    Ok(Ok(missing)) => missing,
+                    _ => return Err(Error::Unavailable("Could not verify the pinned Broker inventory.")),
+                }
+            } else {
+                BTreeSet::new()
+            };
             let pins = request
                 .masters()
+                .filter(|name| !missing.contains(*name))
                 .filter_map(|name| {
                     request
                         .master_address(name)
@@ -627,6 +637,7 @@ pub(super) async fn resolve_scope(
                 Some(context.name().to_owned()),
                 request.cluster().to_owned(),
                 pins,
+                missing,
                 usize::from(brokers_only),
             )
         }
@@ -636,16 +647,23 @@ pub(super) async fn resolve_scope(
                 .await
                 .map_err(|_| Error::Unavailable("Could not discover the cluster master inventory."))?;
             let name = options.choose(all.keys().cloned().collect()).map_err(Error::Target)?;
-            let pins = all
-                .remove(&name)
-                .filter(|p| !p.is_empty())
-                .ok_or(Error::Unavailable("No master available in the selected cluster."))?;
-            (None, name, pins, 1)
+            let found = all.remove(&name).unwrap_or_default();
+            // Other queries would return totals that silently omit a Broker.
+            if !brokers_only && !found.without_master.is_empty() {
+                return Err(Error::Unavailable(
+                    "A Broker in the selected cluster has no registered master. Run 'rocketmq-rs ls brokers' to find it.",
+                ));
+            }
+            if found.masters.is_empty() && found.without_master.is_empty() {
+                return Err(Error::Unavailable("No master available in the selected cluster."));
+            }
+            (None, name, found.masters, found.without_master, 1)
         }
     };
     let scope = Scope {
         cluster,
         masters,
+        without_master,
         health: if context.is_some() {
             HealthInventory::Registered
         } else {
