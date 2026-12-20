@@ -1722,6 +1722,11 @@ stderr. If it cannot read a configuration, it warns that the current values are 
 defaults will apply. Creating a missing object needs no warning. The check does not lock the
 configuration against concurrent changes.
 
+With `-c`, the CLI updates every registered master. If a Broker in the cluster has no master, a
+`WARNING` names it and the others are still updated. Run the command again after its master
+returns. `updateTopic -o true` stops before writing in that case, because the NameServer order
+configuration needs an entry for every Broker.
+
 When a warning appears and both stdin and stderr are terminals, press Enter to cancel or type
 `yes` to continue. `-y` / `--yes` skips the question but keeps the warning. If either stream
 is redirected the command proceeds without prompting, so scripts must still supply the settings

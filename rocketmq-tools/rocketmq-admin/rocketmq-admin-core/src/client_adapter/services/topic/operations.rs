@@ -47,7 +47,7 @@ use super::types::UpdateTopicRequest;
 use super::types::UpdateTopicResult;
 use super::update::TopicUpdateTargets;
 use crate::client_adapter::services::admin::AdminBuilder;
-use crate::client_adapter::services::preview::{preview_cluster_masters, ConfigPlanMode};
+use crate::client_adapter::services::preview::{preview_cluster_masters, registered_cluster_masters, ConfigPlanMode};
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
@@ -522,6 +522,7 @@ impl TopicService {
         order: bool,
         mode: ConfigPlanMode,
     ) -> CanonicalResult<TopicUpdateTargets> {
+        let mut without_master = Vec::new();
         let (target_addrs, target_broker_names, cluster_wide) = match target {
             super::types::TopicTarget::Broker(addr) => {
                 let broker_names = if order {
@@ -548,7 +549,13 @@ impl TopicService {
                     ConfigPlanMode::Standard => {
                         BrokerAddressResolver::fetch_master_addr_by_cluster_name(&cluster_info, &cluster_name)?
                     }
-                    ConfigPlanMode::Preview => preview_cluster_masters(&cluster_info, &cluster_name)?,
+                    // The order map names every Broker, including the skipped ones.
+                    ConfigPlanMode::Preview if order => preview_cluster_masters(&cluster_info, &cluster_name)?,
+                    ConfigPlanMode::Preview => {
+                        let masters = registered_cluster_masters(&cluster_info, &cluster_name)?;
+                        without_master = masters.without_master;
+                        masters.addresses
+                    }
                 };
 
                 if master_addrs.is_empty() {
@@ -569,6 +576,7 @@ impl TopicService {
             addresses: target_addrs,
             broker_names: target_broker_names,
             cluster_wide,
+            without_master,
         })
     }
 
