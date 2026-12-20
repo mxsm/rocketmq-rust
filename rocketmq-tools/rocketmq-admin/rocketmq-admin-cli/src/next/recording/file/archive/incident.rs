@@ -18,14 +18,14 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::FutureExt;
 use rocketmq_admin_core::named_context::NamedContext;
 
-use super::{Archive, RecordedReads, Source};
+use super::{Archive, RecordedReads, Segment, Source};
 use crate::next::Address;
 use crate::next::filter::DEFAULT_MAX_CALLS;
 use crate::next::recording::Verb;
@@ -73,16 +73,17 @@ fn source(
     let header = &archive.header;
     if header.environment.as_deref() != Some(context.name())
         || header.cluster != pins.cluster()
-        || header.masters.len() != pins.masters().len()
-        || header
-            .masters
-            .iter()
-            .any(|(name, pin)| pins.master_address(name) != Some(pin.as_str()))
         || header.targets.len() > DEFAULT_MAX_CALLS
-        || header.cli_version.len() + header.targets.iter().map(String::len).sum::<usize>() > MAX_HEADER_TEXT
+        || archive.segments.iter().any(|Segment { header, .. }| {
+            header.cli_version.len() + header.targets.iter().map(String::len).sum::<usize>() > MAX_HEADER_TEXT
+        })
     {
         return None;
     }
+    let masters: BTreeMap<_, _> = pins
+        .masters()
+        .filter_map(|name| Some((name.to_owned(), pins.master_address(name)?.to_owned())))
+        .collect();
     let address = format!("group/{group}").parse::<Address>().ok()?;
     let target = archive.target(&address).ok()??;
     if header.targets.get(target)?.parse::<Address>().ok()?.has_facet() {
@@ -95,10 +96,11 @@ fn source(
     if archive.frames.first()?.start <= 0 || archive.frames.windows(2).any(|pair| pair[0].last >= pair[1].start) {
         return None;
     }
-    let request = serde_json::json!({"masters": &header.masters});
+    let request = serde_json::json!({"masters": &masters});
     for index in (0..archive.frames.len()).rev() {
         let at = archive.frames[index].last;
-        if at >= started {
+        // Rounds recorded with other masters are no baseline for these pins.
+        if at >= started || archive.segment_header(index).ok()?.masters != masters {
             continue;
         }
         let sample = archive.sample(index).ok()?;
@@ -119,7 +121,7 @@ fn source(
         {
             continue;
         }
-        let mut reads = RecordedReads::new(archive.header.clone(), at);
+        let mut reads = RecordedReads::new(archive.segment_header(index).ok()?.clone(), at);
         reads.include(sample).ok()?;
         reads.select(Some(target), Verb::Get);
         let mut scope = reads.scope(DEFAULT_MAX_CALLS).ok()?;

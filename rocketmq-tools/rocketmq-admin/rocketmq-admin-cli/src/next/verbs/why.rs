@@ -22,7 +22,7 @@ mod delivery;
 mod gaps;
 mod health;
 
-pub(in crate::next) use health::masters;
+pub(in crate::next) use health::{masters, moved};
 #[cfg(test)]
 mod tests;
 

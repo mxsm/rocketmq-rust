@@ -15,6 +15,8 @@
 //! Record a single pinned target set. Disk work is owned and awaited by
 //! the existing CLI runtime. The foreground process is the only scheduler.
 
+use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +27,7 @@ use rocketmq_runtime::RuntimeConfig;
 
 use self::round::{capture, drive, validate};
 use super::wait::duration;
+use super::why;
 use crate::next::Address;
 use crate::next::filter::DEFAULT_MAX_CALLS;
 use crate::next::query::{open_session, resolve_scope};
@@ -181,6 +184,7 @@ impl Record {
             _ = &mut stop => return Ok(130),
             result = resolve_scope(session, target, &self.target, self.max_calls, false) => result?,
         };
+        let named = identity.context.is_some();
         let header = Header {
             format: "v1".to_owned(),
             cli_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -206,6 +210,8 @@ impl Record {
             .await
             .map_err(|_| STORAGE)??;
         let mut output = Output {
+            named,
+            reported: BTreeSet::new(),
             writer: Some(writer),
             estimate: Some(Estimate {
                 interval_ms: self.every.as_millis(),
@@ -246,6 +252,10 @@ impl Record {
         Ok(Observation {
             t: scope.now_millis,
             rpc_calls: self.max_calls - scope.remaining,
+            moved: calls
+                .iter()
+                .find_map(Call::inventory)
+                .map(|inventory| why::moved(&scope.masters, &inventory)),
             calls,
         })
     }
@@ -257,6 +267,22 @@ struct Observation {
     t: i64,
     rpc_calls: usize,
     calls: Vec<Call>,
+    /// Brokers whose registered master differs from the pins, if observed.
+    moved: Option<BTreeSet<String>>,
+}
+
+fn moved_notice(names: &BTreeSet<String>, named: bool) -> String {
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+    // A named context has its own pins. A restart would read the same ones.
+    let next = if named {
+        "Update the context and restart"
+    } else {
+        "Restart"
+    };
+    format!(
+        "WARNING  The registered masters changed: {names}. Recording continues with the original addresses. {next} \
+         this command to follow new addresses.\n"
+    )
 }
 
 /// Project a nominal hour from the first persisted sample. Discovery only
@@ -292,6 +318,10 @@ impl Estimate {
 }
 
 struct Output {
+    /// The target is a named context, which defines the masters itself.
+    named: bool,
+    /// The last inventory change shown to the operator.
+    reported: BTreeSet<String>,
     writer: Option<Writer>,
     estimate: Option<Estimate>,
 }
@@ -300,6 +330,13 @@ impl Output {
     async fn emit(&mut self, client: &ClientRuntime, read: Observation, skipped: u64) -> Result<(), Error> {
         let mut writer = self.writer.take().ok_or(STORAGE)?;
         let estimate = self.estimate.take();
+        let notice = match read.moved {
+            Some(moved) if moved != self.reported => {
+                self.reported = moved;
+                (!self.reported.is_empty()).then(|| moved_notice(&self.reported, self.named))
+            }
+            _ => None,
+        };
         let saved = client
             .service_context()
             .storage_io()
@@ -321,6 +358,10 @@ impl Output {
                     let text = estimate.text(count, read.rpc_calls, bytes, writer.header_bytes())?;
                     write_local_output(text.as_bytes())
                         .map_err(|_| Error::Unavailable("Cannot write the recording estimate."))?;
+                }
+                if let Some(notice) = notice {
+                    // The evidence is already saved. A closed stderr is no reason to stop.
+                    let _ = std::io::stderr().lock().write_all(notice.as_bytes());
                 }
                 Ok::<_, Error>(writer)
             })
@@ -352,6 +393,31 @@ mod tests {
                 .unwrap()
                 .contains("52378200 bytes/hour")
         );
+    }
+
+    #[test]
+    fn an_inventory_change_names_brokers_and_never_their_addresses() {
+        use rocketmq_admin_core::core::broker::HealthBroker;
+
+        let broker = |name: &str, id: u64, port: u16| HealthBroker {
+            broker_name: name.into(),
+            broker_addrs: [(id, format!("127.0.0.1:{port}"))].into(),
+        };
+        let pins = why::masters(&[broker("a", 0, 1001), broker("b", 0, 1002), broker("c", 0, 1003)]);
+        let now = [
+            broker("a", 0, 1001),
+            broker("b", 1, 2002),
+            broker("c", 0, 2003),
+            broker("d", 0, 1004),
+        ];
+        let names = why::moved(&pins, &now);
+        assert_eq!(names, ["b", "c", "d"].map(String::from).into());
+        assert!(moved_notice(&names, true).contains("Update the context and restart this command"));
+        let text = moved_notice(&names, false);
+        assert!(text.starts_with("WARNING  The registered masters changed: b, c, d. Recording continues"));
+        assert!(text.ends_with(".\n") && !text.contains("127.0.0.1") && !text.contains("  to follow"));
+        // Duplicate names cannot identify a Broker.
+        assert!(why::moved(&pins, &[broker("a", 0, 9), broker("a", 0, 10)]).is_empty());
     }
 
     #[test]
