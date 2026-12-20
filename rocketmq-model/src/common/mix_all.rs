@@ -170,7 +170,7 @@ pub fn human_readable_byte_count(bytes: i64, si: bool) -> String {
 pub fn string_to_properties(input: &str) -> Option<HashMap<CheetahString, CheetahString>> {
     let mut properties = HashMap::new();
 
-    for line in input.lines() {
+    for line in input.split(['\r', '\n']) {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
             // Skip empty lines or comments
@@ -339,6 +339,15 @@ mod tests {
         expected.insert(CheetahString::from("key3"), CheetahString::from("value3"));
 
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn properties_accept_mixed_line_endings() {
+        let input = "# broker\rbrokerName=broker-a\rlistenPort=10911\r\n! override\nlistenPort=10919";
+        let properties = string_to_properties(input).unwrap();
+
+        assert_eq!(properties["brokerName"], "broker-a");
+        assert_eq!(properties["listenPort"], "10919");
     }
 
     #[test]
