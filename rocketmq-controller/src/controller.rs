@@ -475,24 +475,16 @@ pub trait Controller: Send + Sync {
 
 // ==================== Mock Controller for Testing ====================
 
-/// Mock controller implementation for unit tests
-///
-/// Provides a no-op implementation of all Controller methods. Useful for:
-/// - Testing components that depend on Controller trait
-/// - Integration tests that don't require full Raft cluster
-/// - Performance benchmarking
+/// A stateless test double for code that uses the [`Controller`] trait.
+/// It reports itself as leader and returns success responses without starting a Raft cluster.
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use rocketmq_controller::MockController;
+/// ```rust
+/// use rocketmq_controller::{Controller, MockController};
 ///
-/// #[tokio::test]
-/// async fn test_request_processor() {
-///     let controller = Arc::new(MockController::new());
-///     let processor = ControllerRequestProcessor::new(controller);
-///     // ... test processor logic
-/// }
+/// let controller = MockController::new();
+/// assert!(controller.is_leader());
 /// ```
 pub struct MockController;
 
