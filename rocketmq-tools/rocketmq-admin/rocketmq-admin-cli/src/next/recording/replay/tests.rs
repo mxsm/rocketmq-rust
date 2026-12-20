@@ -53,7 +53,7 @@ fn frame(t: i64, calls: Vec<Value>) -> Sample {
 }
 
 #[tokio::test]
-async fn a_changed_replica_cannot_publish_an_inventory_over_old_health_measurements() {
+async fn a_changed_inventory_is_recorded_without_contacting_another_master() {
     use crate::next::verbs::record::round;
 
     let mut identity = header();
@@ -61,27 +61,86 @@ async fn a_changed_replica_cannot_publish_an_inventory_over_old_health_measureme
     identity.masters.insert("b".into(), "127.0.0.1:10912".into());
     let targets = ["broker/a".parse().unwrap()];
     let mut reads = RecordedReads::new(identity, AT);
-    let inventory = |t, replica| {
+    let inventory = |t, a: Value| {
         json!({
             "q":"query_health_inventory","req":{"cluster":"East"},"t":t,"ms":1,"target":0,"verb":"why",
             "ok":[
-                {"broker_name":"a", "broker_addrs":{"0":"127.0.0.1:10911"}},
-                {"broker_name":"b", "broker_addrs":{"0":"127.0.0.1:10912","1":replica}}
+                {"broker_name":"a", "broker_addrs":a},
+                {"broker_name":"b", "broker_addrs":{"0":"127.0.0.1:10912"}}
             ]
         })
     };
-    // Missing stats are recoverable. Changed pins must abort the whole
-    // capture even if the selected Broker still has the same master.
-    reads
-        .include(frame(AT - 1, vec![inventory(AT - 1, "127.0.0.1:10913")]))
-        .unwrap();
-    let mut scope = reads.scope(100).unwrap();
-    round::capture(&mut reads, &mut scope, &targets, None).await.unwrap();
-    reads
-        .include(frame(AT, vec![inventory(AT, "127.0.0.1:10914")]))
-        .unwrap();
+    // The selected Broker loses its master, gets another one, then recovers
+    // with another replica. Each round is kept, whatever it could not read.
+    for (t, a, expected) in [
+        (
+            AT - 4,
+            json!({"0":"127.0.0.1:10911","1":"127.0.0.1:10913"}),
+            vec!["127.0.0.1:10911", "127.0.0.1:10913"],
+        ),
+        (AT - 3, json!({"1":"127.0.0.1:10913"}), vec!["127.0.0.1:10913"]),
+        (
+            AT - 2,
+            json!({"0":"127.0.0.1:20911","1":"127.0.0.1:10913"}),
+            vec!["127.0.0.1:10913"],
+        ),
+        (
+            AT - 1,
+            json!({"0":"127.0.0.1:10911","1":"127.0.0.1:20913"}),
+            vec!["127.0.0.1:10911", "127.0.0.1:20913"],
+        ),
+    ] {
+        reads.include(frame(t, vec![inventory(t, a)])).unwrap();
+        let mut scope = reads.scope(100).unwrap();
+        let calls = round::capture(&mut reads, &mut scope, &targets, None).await.unwrap();
+        let calls = serde_json::to_value(calls).unwrap();
+        let asked: Vec<_> = calls
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| call["q"] == "query_health_runtime")
+            .map(|call| call["req"]["instance"]["broker_addr"].as_str().unwrap())
+            .collect();
+        assert_eq!(asked, expected, "{t}");
+    }
+}
+
+#[tokio::test]
+async fn a_cluster_replay_reports_a_lost_master_and_never_hides_a_lost_broker() {
+    use crate::next::reads::HealthInventory;
+    use crate::next::verbs::why::Request;
+
+    let mut identity = header();
+    identity.targets = vec!["cluster/East".into()];
+    identity.masters.insert("b".into(), "127.0.0.1:10912".into());
+    let observe = |brokers: Value, registered: bool| {
+        let mut identity = identity.clone();
+        identity.environment = registered.then(|| "east".into());
+        let mut reads = RecordedReads::new(identity, AT);
+        let call = json!({
+            "q":"query_health_inventory","req":{"cluster":"East"},"t":AT,"ms":1,"target":0,"verb":"why","ok":brokers
+        });
+        reads.include(frame(AT, vec![call])).unwrap();
+        async move {
+            let mut scope = reads.scope(100).unwrap();
+            assert_eq!(matches!(scope.health, HealthInventory::Registered), registered);
+            let address = "cluster/East".parse().unwrap();
+            let request = Request::new(&address, None, None, true, false).unwrap();
+            request.run(&mut reads, &mut scope).await
+        }
+    };
+    let lost_master = json!([
+        {"broker_name":"a", "broker_addrs":{"1":"127.0.0.1:10913"}},
+        {"broker_name":"b", "broker_addrs":{"0":"127.0.0.1:10912"}}
+    ]);
+    let report = observe(lost_master.clone(), false).await.unwrap();
+    let data = serde_json::to_value(report.diagnosis.unwrap()).unwrap();
+    assert_eq!(data["causes"][0]["rule"], "master_missing");
+    // A named context keeps its stricter contract.
+    assert!(matches!(observe(lost_master, true).await, Err(Error::InventoryChanged)));
+    let lost_broker = json!([{"broker_name":"b", "broker_addrs":{"0":"127.0.0.1:10912"}}]);
     assert!(matches!(
-        round::capture(&mut reads, &mut scope, &targets, None).await,
+        observe(lost_broker, false).await,
         Err(Error::InventoryChanged)
     ));
 }

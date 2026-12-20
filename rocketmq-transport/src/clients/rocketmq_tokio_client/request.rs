@@ -183,7 +183,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
                     })
                 }
                 .await;
-                self.record_nameserver_outcome(
+                self.record_nameserver_latency_or_error(
                     Some(&metric_identity),
                     Some(&metric_lease),
                     started_at.elapsed(),
@@ -392,7 +392,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
             }
         };
         let latency = start.elapsed();
-        self.record_nameserver_outcome(
+        self.record_nameserver_latency_or_error(
             nameserver_metric_addr.as_ref(),
             nameserver_lease.as_ref(),
             latency,

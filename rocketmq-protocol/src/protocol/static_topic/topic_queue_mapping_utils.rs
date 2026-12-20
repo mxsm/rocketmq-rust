@@ -151,13 +151,10 @@ impl TopicQueueMappingUtils {
     pub fn get_mapping_detail_from_config(
         configs: Vec<TopicConfigAndQueueMapping>,
     ) -> Result<Vec<TopicQueueMappingDetail>> {
-        let mut detail_list = vec![];
-        for config_mapping in &configs {
-            if let Some(detail) = &config_mapping.topic_queue_mapping_detail {
-                detail_list.push(detail.clone());
-            }
-        }
-        Ok(detail_list)
+        Ok(configs
+            .into_iter()
+            .filter_map(|config| config.topic_queue_mapping_detail)
+            .collect())
     }
     pub fn check_name_epoch_num_consistence(
         topic: &CheetahString,
@@ -519,7 +516,6 @@ impl TopicQueueMappingUtils {
                 broker_config_map.values().cloned().collect(),
             )?);
             global_id_map = TopicQueueMappingUtils::check_and_build_mapping_items(detail_list, false, true)?;
-            TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
             TopicQueueMappingUtils::check_physical_queue_consistence(broker_config_map)?;
             Some(epoch)
         };
@@ -593,12 +589,11 @@ impl TopicQueueMappingUtils {
         //double check the config
 
         TopicQueueMappingUtils::check_name_epoch_num_consistence(&CheetahString::from(topic), &updated)?;
-        global_id_map = TopicQueueMappingUtils::check_and_build_mapping_items(
+        TopicQueueMappingUtils::check_and_build_mapping_items(
             TopicQueueMappingUtils::get_mapping_detail_from_config(updated.values().cloned().collect())?,
             false,
             true,
         )?;
-        TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
         TopicQueueMappingUtils::check_physical_queue_consistence(&updated)?;
         *broker_config_map = updated;
         Ok(TopicRemappingDetailWrapper::new(
@@ -748,7 +743,6 @@ impl TopicQueueMappingUtils {
         )?;
 
         TopicQueueMappingUtils::check_physical_queue_consistence(broker_config_map)?;
-        TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
 
         let new_epoch = next_mapping_epoch(Some(epoch))?;
         let broker_num_map = initial_broker_counts(target_brokers)?;
@@ -883,7 +877,6 @@ impl TopicQueueMappingUtils {
             true,
         )?;
         TopicQueueMappingUtils::check_physical_queue_consistence(&updated)?;
-        TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
         TopicQueueMappingUtils::check_leader_in_target_brokers(
             &global_id_map.values().cloned().collect::<Vec<_>>(),
             target_brokers,

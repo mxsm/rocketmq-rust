@@ -83,6 +83,42 @@ fn unknown_or_missing_beats_differences_and_never_equals_unknown() {
 }
 
 #[test]
+fn a_confirmed_absence_is_a_difference_but_a_failed_read_still_proves_nothing() {
+    let mut row = Record::new("group/check").broker("a");
+    row.set("configured", true);
+    row.set("retry_max_times", 16);
+    row.set("lag", 5);
+    let present = Fields::from_rows(vec![row]);
+    let absent = Fields::absent("Consumer group not found.");
+    for (left, right, before, after) in [(&present, &absent, true, false), (&absent, &present, false, true)] {
+        let result = Comparison::new(left, right);
+        assert_eq!(result.exit(), 1);
+        assert_eq!(result.rows[0].key.field, "exists");
+        assert_eq!(result.rows[0].before, Cell::Bool(before));
+        assert_eq!(result.rows[0].after, Cell::Bool(after));
+        assert_eq!(result.rows[1].key.field, "configured");
+        assert!(result.rows.iter().all(|row| row.status == Status::Changed));
+        assert!(
+            result.rows[2..]
+                .iter()
+                .all(|row| { *(if after { &row.before } else { &row.after }) == Cell::Null })
+        );
+    }
+    let unknown = rows(&[("lag", Cell::Unknown)]);
+    assert_eq!(Comparison::new(&unknown, &absent).exit(), 70);
+    let failed = Comparison::new(&Fields::default(), &absent);
+    assert_eq!((failed.exit(), &failed.rows[0].before), (70, &Cell::Unknown));
+
+    // The deletion happened between the last two rounds that could be read.
+    let mut changes = Comparison::new(&present, &absent);
+    changes.step((1000, &present), (2000, &Fields::default())).unwrap();
+    assert!(changes.pending());
+    changes.step((3000, &present), (4000, &absent)).unwrap();
+    assert!(!changes.pending());
+    assert_eq!(changes.rows[0].between.as_ref().unwrap().to, stamp(4000).unwrap());
+}
+
+#[test]
 fn time_windows_track_each_field_separately_and_skip_missing_history() {
     let point = |lag: i64, flag: Cell| rows(&[("lag", lag.into()), ("consume_enabled", flag)]);
     let first = point(12, true.into());

@@ -667,7 +667,7 @@ pub(super) async fn resolve_scope(
         health: if context.is_some() {
             HealthInventory::Registered
         } else {
-            HealthInventory::Observed(None)
+            HealthInventory::Observed
         },
         remaining: budget - discovery,
         now_millis: chrono::Utc::now().timestamp_millis(),

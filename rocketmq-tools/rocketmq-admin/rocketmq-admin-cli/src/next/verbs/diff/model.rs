@@ -35,13 +35,41 @@ pub(super) struct Key {
     pub(super) field: String,
 }
 
+const OBSERVATION: &str = "observation";
+const EXISTS: &str = "exists";
+
+/// The default is an observation that could not be made. It proves nothing,
+/// not even that the object was absent.
 #[derive(Default)]
 pub(super) struct Fields {
     values: BTreeMap<Key, Cell>,
     logical: Option<String>,
+    absent: Option<&'static str>,
 }
 
 impl Fields {
+    /// A complete read established that the object does not exist.
+    pub(super) fn absent(reason: &'static str) -> Self {
+        Self {
+            absent: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn absence(&self) -> Option<&'static str> {
+        self.absent
+    }
+
+    fn exists(&self) -> &Cell {
+        if self.absent.is_some() {
+            &Cell::Bool(false)
+        } else if self.values.keys().any(|key| key.field != OBSERVATION) {
+            &Cell::Bool(true)
+        } else {
+            &Cell::Unknown
+        }
+    }
+
     pub(super) fn from_rows(rows: Vec<Record>) -> Self {
         let logical = rows
             .first()
@@ -100,7 +128,7 @@ impl Fields {
         self.values.insert(
             Key {
                 broker: None,
-                field: "observation".into(),
+                field: OBSERVATION.into(),
             },
             Cell::Unknown,
         );
@@ -109,6 +137,16 @@ impl Fields {
     fn value(&self, key: &Key) -> &Cell {
         if let Some(value) = self.values.get(key) {
             return value;
+        }
+        if key.broker.is_none() && key.field == EXISTS {
+            return self.exists();
+        }
+        if self.absent.is_some() && key.field != OBSERVATION {
+            return if key.field == "configured" {
+                &Cell::Bool(false)
+            } else {
+                &Cell::Null
+            };
         }
         // Only a successful inventory can establish that a configuration
         // did not exist. A failed broker or an absent source stays unknown.
@@ -202,9 +240,14 @@ pub(super) struct Comparison {
 
 impl Comparison {
     pub(super) fn new(left: &Fields, right: &Fields) -> Self {
+        let existence = (left.absent.is_some() != right.absent.is_some()).then(|| Key {
+            broker: None,
+            field: EXISTS.into(),
+        });
         let keys: BTreeSet<_> = left.values.keys().chain(right.values.keys()).collect();
-        let rows = keys
-            .into_iter()
+        let rows = existence
+            .iter()
+            .chain(keys)
             .map(|key| Row::new(key.clone(), left.value(key), right.value(key)))
             .collect();
         Self { rows }

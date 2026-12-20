@@ -77,13 +77,21 @@ impl Header {
         Ok(())
     }
 
-    fn same_series(&self, other: &Self) -> bool {
-        self.environment == other.environment
-            && self.cluster == other.cluster
-            && self.targets == other.targets
-            && self.message_group == other.message_group
-            && self.interval_ms == other.interval_ms
-            && self.masters == other.masters
+    /// Whether `next` continues this recording. Each segment keeps its own
+    /// pins, because a master can move before the operator restarts the
+    /// recorder. Without a named context, a cluster name alone does not
+    /// identify a cluster, so at least one master has to stay the same.
+    fn continued_by(&self, next: &Self) -> bool {
+        self.environment == next.environment
+            && self.cluster == next.cluster
+            && self.targets == next.targets
+            && self.message_group == next.message_group
+            && self.interval_ms == next.interval_ms
+            && (self.environment.is_some()
+                || self
+                    .masters
+                    .iter()
+                    .any(|(name, pin)| next.masters.get(name) == Some(pin)))
     }
 }
 

@@ -18,6 +18,7 @@ use std::net::SocketAddr;
 
 use rocketmq_admin_core::client_adapter::ClientRuntime;
 use rocketmq_admin_core::client_adapter::services::{BrokerPreview, CurrentConfig};
+use rocketmq_admin_core::core::broker::is_logical_broker_name;
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::ui::prompt::confirm_with_warning;
@@ -39,8 +40,21 @@ impl Resets {
     }
 }
 
-fn warnings<T>(command: &'static str, brokers: &[BrokerPreview<T>], compare: impl Fn(&T, &mut Resets)) -> String {
+fn warnings<T>(
+    command: &'static str,
+    brokers: &[BrokerPreview<T>],
+    without_master: &[String],
+    compare: impl Fn(&T, &mut Resets),
+) -> String {
     let mut warning = String::new();
+    for name in without_master {
+        // A NameServer may return any text as a name.
+        let name = if is_logical_broker_name(name) { name } else { "a Broker" };
+        warning.push_str(&format!(
+            "WARNING  {command} will not change {name}, because it has no registered master. Run the command again \
+             after its master returns.\n"
+        ));
+    }
     for (index, broker) in brokers.iter().enumerate() {
         // A malformed endpoint may contain user-provided text. Only show parsed addresses.
         let target = broker
@@ -72,10 +86,11 @@ pub(super) async fn confirm_update<T>(
     runtime: &ClientRuntime,
     command: &'static str,
     brokers: &[BrokerPreview<T>],
+    without_master: &[String],
     yes: bool,
     compare: impl Fn(&T, &mut Resets),
 ) -> CanonicalResult<bool> {
-    let warning = warnings(command, brokers, compare);
+    let warning = warnings(command, brokers, without_master, compare);
     if warning.is_empty() {
         return Ok(true);
     }
@@ -106,10 +121,12 @@ mod tests {
                 current: CurrentConfig::Present(8),
             },
         ];
-        let warning = warnings("updateTopic", &brokers, |current, changes| {
+        let without_master = ["broker-b".to_owned(), "unsafe-marker\n".to_owned()];
+        let warning = warnings("updateTopic", &brokers, &without_master, |current, changes| {
             changes.omitted("read-queue-nums", false, *current, 8);
         });
-        assert_eq!(warning.matches("WARNING").count(), 2);
+        assert_eq!(warning.matches("WARNING").count(), 4);
+        assert!(warning.contains("will not change broker-b,"));
         assert!(warning.contains("127.0.0.1:1010"));
         assert!(warning.contains("4 -> 8"));
         assert!(warning.contains("Broker #2"));

@@ -16,6 +16,7 @@
 //! Neither source credentials nor a source mutation session cross that boundary.
 
 mod metadata;
+pub(in crate::next) use metadata::OrderCheck;
 mod storage;
 mod worker;
 
@@ -93,18 +94,21 @@ pub(super) struct Session {
     source: Identity,
     broker: String,
     advisory: bool,
+    order: Option<Option<u32>>,
 }
 
 impl Session {
+    /// `order` names a Topic change that may need its source order entry.
     pub(super) fn start(
         runtime: RuntimeConfig,
         source: &NamedContext,
         broker: String,
         objects: &[ConditionalObject],
+        order: Option<OrderCheck<'_>>,
         limit: usize,
         signed: bool,
     ) -> Result<Self, Error> {
-        let metadata = metadata::capture(runtime.clone(), source, &broker, objects, limit)?;
+        let metadata = metadata::capture(runtime.clone(), source, &broker, objects, order, limit)?;
         let (worker, context, file, credentials) = worker::Worker::start(metadata.broker(), signed)?;
         if !signed {
             metadata.seed(runtime, &context)?;
@@ -115,6 +119,7 @@ impl Session {
             file,
             credentials,
             broker,
+            order: metadata.order(),
             // A signed logger rehearsal starts from the worker's own filter.
             // No source log runtime is read, so its result is always advisory.
             advisory: signed || metadata.advisory(),
@@ -159,7 +164,22 @@ impl Session {
         object: &ConditionalObject,
         limit: usize,
     ) -> Result<Value, Error> {
-        metadata::capture(runtime, &self.context, BROKER, std::slice::from_ref(object), limit)?.values(object)
+        metadata::capture(
+            runtime,
+            &self.context,
+            BROKER,
+            std::slice::from_ref(object),
+            None,
+            limit,
+        )?
+        .values(object)
+    }
+
+    /// The source Broker's order entry against the one a live change requires.
+    /// The lab prepares its own entry, so its result cannot show a mismatch.
+    pub(super) fn order_entry(&self, required: Option<u32>) -> Option<Value> {
+        self.order
+            .map(|current| json!({"current": current, "required": required, "matches": current == required}))
     }
 
     pub(super) fn order(&self, runtime: RuntimeConfig, topic: &str, ordered: bool, queues: u32) -> Result<(), Error> {
@@ -215,8 +235,28 @@ impl Session {
             ));
         }
         text.push_str(&format!("Before  {}\nAfter   {}\n", data["before"], data["after"]));
+        if let Some(notice) = order_notice(&self.broker, &data["orderEntry"]) {
+            text.push_str(&notice);
+        }
         self.render("set", format, data, text)
     }
+}
+
+fn order_notice(broker: &str, entry: &Value) -> Option<String> {
+    if entry["matches"] != false {
+        return None;
+    }
+    let queues = |value: &Value| {
+        value
+            .as_u64()
+            .map_or_else(|| "none".to_owned(), |n| format!("{n} queues"))
+    };
+    Some(format!(
+        "BLOCKED  --apply would refuse this change on {broker}. Its source NameServer order entry does not match.\n\
+         Order entry  {} now, {} required. Check updateOrderConf first.\n",
+        queues(&entry["current"]),
+        queues(&entry["required"])
+    ))
 }
 
 pub(in crate::next) fn failure(format: Format, operation: &str, error: Error) -> i32 {
@@ -258,7 +298,7 @@ impl Lab {
             ));
         }
         let broker = select(&source, self.broker.as_deref())?;
-        let mut session = Session::start(runtime.clone(), &source, broker, &objects, self.max_calls, false)?;
+        let mut session = Session::start(runtime.clone(), &source, broker, &objects, None, self.max_calls, false)?;
         let path = session
             .file
             .to_str()
@@ -290,5 +330,29 @@ impl Lab {
             }
         })
         .map_err(|_| Error::Unavailable("The local lab runtime failed."))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_order_entry_is_reported_only_when_it_would_block_the_live_change() {
+        for (current, required, text) in [
+            (None, Some(8), "none now, 8 queues required"),
+            (Some(4), Some(8), "4 queues now, 8 queues required"),
+            (Some(4), None, "4 queues now, none required"),
+        ] {
+            let entry = json!({"current": current, "required": required, "matches": false});
+            let notice = order_notice("broker-a", &entry).unwrap();
+            assert!(notice.starts_with("BLOCKED  --apply would refuse this change on broker-a."));
+            assert!(notice.contains(text) && notice.contains("updateOrderConf"), "{notice}");
+            assert_eq!(notice.matches('\n').count(), 2);
+        }
+        let entry = json!({"current": 8, "required": 8, "matches": true});
+        assert_eq!(order_notice("broker-a", &entry), None);
+        // Other changes do not involve an order entry.
+        assert_eq!(order_notice("broker-a", &Value::Null), None);
     }
 }

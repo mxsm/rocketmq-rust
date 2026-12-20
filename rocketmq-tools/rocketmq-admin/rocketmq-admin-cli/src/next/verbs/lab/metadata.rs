@@ -31,10 +31,22 @@ use crate::next::reads::Error;
 use crate::rocketmq_cli::with_preview_client;
 pub(super) use local::prepare_order;
 
+/// A Topic change that may depend on its NameServer order entry.
+#[derive(Clone, Copy)]
+pub(in crate::next) struct OrderCheck<'a> {
+    pub(in crate::next) topic: &'a str,
+    /// The change sets `order` itself, rather than only the write queue count.
+    pub(in crate::next) sets_order: bool,
+}
+
+const SOURCE_ORDER: &str = "Could not verify the source NameServer order entries. --apply would refuse this change.";
+
 #[derive(Default)]
 pub(super) struct Metadata {
     rows: Vec<(Object, State)>,
     advisory: bool,
+    /// The source Broker's order entry, when the caller asked for it.
+    order: Option<Option<u32>>,
 }
 
 pub(super) fn capture(
@@ -42,6 +54,7 @@ pub(super) fn capture(
     source: &NamedContext,
     broker: &str,
     objects: &[Object],
+    order: Option<OrderCheck<'_>>,
     limit: usize,
 ) -> Result<Metadata, Error> {
     let endpoint = source
@@ -77,6 +90,11 @@ pub(super) fn capture(
                     metadata.advisory = true;
                 }
                 metadata.push(object.clone(), state)?;
+            }
+            if let Some(topic) = order.and_then(|check| metadata.ordered(check)) {
+                input.scope.charge(1)?;
+                let entry = input.reader.topic_order_entry(source.request(), topic, broker).await;
+                metadata.order = Some(entry.map_err(|_| Error::Unavailable(SOURCE_ORDER))?);
             }
             Ok(metadata)
         }
@@ -115,6 +133,19 @@ impl Metadata {
 
     pub(super) fn advisory(&self) -> bool {
         self.advisory
+    }
+
+    pub(super) fn order(&self) -> Option<Option<u32>> {
+        self.order
+    }
+
+    /// A queue count alone concerns the order map only on an ordered Topic.
+    fn ordered<'a>(&self, check: OrderCheck<'a>) -> Option<&'a str> {
+        let current = match self.find(&Object::Topic(check.topic.to_owned())) {
+            Some(State::Topic { config, .. }) => config.order,
+            _ => false,
+        };
+        (check.sets_order || current).then_some(check.topic)
     }
 
     pub(super) fn broker(&self) -> Option<BrokerMutationConfigState> {

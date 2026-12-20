@@ -178,8 +178,14 @@ jobs:
           host="$(rustc -vV | sed -n 's/^host: //p')"
           name="rocketmq-admin-cli-$VERSION-${host:?missing Rust host}"
           ROCKETMQ_RELEASE_ARTIFACT_ID="$name" cargo build --locked --release -p rocketmq-admin-cli --bin rocketmq-admin-cli
+          lab=()
+          # Build the worker on its own, so its dependencies cannot change the CLI's features.
+          if [[ -f rocketmq-lab/Cargo.toml ]]; then
+            cargo build --locked --release -p rocketmq-lab --bin rocketmq-lab
+            lab=(--lab-binary target/release/rocketmq-lab)
+          fi
           python target/release-tooling/scripts/package_admin_cli.py \
-            --binary target/release/rocketmq-admin-cli --output "target/release/$name.tar.gz"
+            --binary target/release/rocketmq-admin-cli "${lab[@]}" --output "target/release/$name.tar.gz"
           check_dir="$(mktemp -d "$RUNNER_TEMP/admin-cli.XXXXXX")"
           tar -xzf "target/release/$name.tar.gz" -C "$check_dir"
           [[ "$check_dir/bin/mqadmin-rs" -ef "$check_dir/bin/rocketmq-admin-cli" ]]
@@ -189,6 +195,10 @@ jobs:
             [[ "$check_dir/bin/rocketmq-rs" -ef "$check_dir/bin/rocketmq-admin-cli" ]]
             "$check_dir/bin/rocketmq-rs" mqadmin-rs help consumerProgress | cmp - "$check_dir/help.txt"
             "$check_dir/bin/rocketmq-rs" --version | grep -Fx 'rocketmq-rs'
+          fi
+          if (( ${#lab[@]} )); then
+            cmp "$check_dir/bin/rocketmq-lab" target/release/rocketmq-lab
+            [[ -x "$check_dir/bin/rocketmq-lab" ]]
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Upload the Admin CLI archive
