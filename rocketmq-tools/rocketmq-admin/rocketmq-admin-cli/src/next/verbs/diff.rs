@@ -132,7 +132,16 @@ impl Diff {
         .map_err(|_| RUNTIME)?
     }
 
+    /// An object confirmed as absent is an observation like any other. A read
+    /// that failed is not, and stays an error.
     async fn observe(&self, reads: &mut dyn Reads, scope: &mut Scope) -> Result<Fields, Error> {
+        match self.present(reads, scope).await {
+            Err(Error::Missing(reason)) => Ok(Fields::absent(reason)),
+            result => result,
+        }
+    }
+
+    async fn present(&self, reads: &mut dyn Reads, scope: &mut Scope) -> Result<Fields, Error> {
         let mut fields = match self.address.object() {
             Object::Group(name) => {
                 Fields::from_rows(group::observe(reads, scope, name, self.address.has_facet()).await?)

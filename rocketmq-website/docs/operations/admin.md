@@ -671,6 +671,10 @@ Exit 0 means the observations match. Exit 1 means they differ. If either
 side has an unknown value, `diff` reports `cannot compare` and exits 70 even
 when other fields differ. It does not accept `--allow-unknown`.
 
+If the object exists on one side only, the first row is `exists` with `true`
+and `false`, and `diff` exits 1. If both sides confirm that it is missing,
+`diff` exits 70. Check the name in that case.
+
 ### Review a change plan
 
 Use `rocketmq-rs set` to preview one or more `field=value` pairs. It opens
