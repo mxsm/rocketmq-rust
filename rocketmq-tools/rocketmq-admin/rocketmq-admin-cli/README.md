@@ -705,6 +705,9 @@ Press Ctrl+C in the first terminal to stop the lab and remove its files.
   imports source messages, consumer offsets or credentials.
 - The worker can update the local NameServer order map for ordered Topics.
   For a live change, the source NameServer entries must already match.
+  The rehearsal reads the source entry without changing it. If it differs,
+  the output ends with `BLOCKED`, and `data.orderEntry.matches` is `false` in
+  JSON. The local result remains valid and the exit code is still 0.
 - Broker configuration rehearsals cover the six fields listed above.
   For consume mode, select a group and supply its Topic with `--topic`.
 - Offset rehearsals require equal read and write queue counts from 1 to 16.

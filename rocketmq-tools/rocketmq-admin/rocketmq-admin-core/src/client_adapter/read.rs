@@ -157,6 +157,10 @@ mod bulk;
 #[path = "read/log_level.rs"]
 pub(crate) mod log_level;
 
+#[cfg(feature = "client-adapter")]
+#[path = "read/order.rs"]
+mod order;
+
 #[path = "read/conditional.rs"]
 mod conditional;
 

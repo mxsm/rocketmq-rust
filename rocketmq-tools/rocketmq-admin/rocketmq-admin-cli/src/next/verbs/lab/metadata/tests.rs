@@ -77,6 +77,41 @@ fn copied_settings_round_trip_through_set_without_source_counters() {
 }
 
 #[test]
+fn the_source_order_map_is_read_only_for_a_change_that_depends_on_it() {
+    use crate::next::plan::Request;
+
+    let check = |fields: &[(&str, &str)], ordered: bool| {
+        let address = "prod:topic/Orders".parse().unwrap();
+        let request = Request::new(&address, None, &[], fields).unwrap();
+        let topic = Object::Topic("Orders".into());
+        let mut state = create::defaults(&topic).unwrap();
+        let State::Topic { config, .. } = &mut state else {
+            unreachable!()
+        };
+        config.order = ordered;
+        let mut metadata = Metadata::default();
+        metadata.push(topic, state).unwrap();
+        request
+            .order_check()
+            .and_then(|check| metadata.ordered(check))
+            .map(str::to_owned)
+    };
+    for (fields, ordered, needed) in [
+        (&[("order", "true")][..], false, true),
+        (&[("order", "false")], true, true),
+        (&[("write-queues", "4")], true, true),
+        (&[("write-queues", "4")], false, false),
+        (&[("perm", "4"), ("read-queues", "4")], true, false),
+    ] {
+        assert_eq!(
+            check(fields, ordered).as_deref(),
+            needed.then_some("Orders"),
+            "{fields:?}"
+        );
+    }
+}
+
+#[test]
 fn unset_mode_is_not_a_missing_object_or_explicit_pull() {
     let mut metadata = Metadata::default();
     let mode = Object::RequestMode {

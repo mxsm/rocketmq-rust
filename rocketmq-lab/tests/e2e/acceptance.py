@@ -94,13 +94,34 @@ def equal(actual, expected, label):
           f"{label} differs in value or type")
 
 
+def order_conf(cluster, *args):
+    subprocess.run(
+        [cluster.binaries / "rocketmq-admin-cli", "topic", "updateOrderConf",
+         "-n", f"{LOOPBACK}:{cluster.ns}", "-t", "LabFields", "-m", *args],
+        cwd=cluster.home, env=cluster.local, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True,
+    )
+
+
+def order_entries(cluster):
+    """A rehearsal must disclose the source entry that the live preflight would refuse."""
+    def entry(current, required):
+        return {"current": current, "required": required, "matches": current == required}
+
+    queues = ("set", "prod:topic/LabFields", "write-queues=6")
+    rehearse(cluster, (*queues, "--broker", FIRST), FIRST, entry(None, 6))
+    order_conf(cluster, "put", "-v", ";".join(f"{broker}:4" for broker in BROKERS))
+    try:
+        rehearse(cluster, (*queues, "--broker", FIRST), FIRST, entry(4, 6))
+        rehearse(cluster, ("set", "prod:topic/LabFields", "order=false", "--broker", FIRST), FIRST, entry(4, None))
+        # A setting outside the order map has nothing to disclose.
+        rehearse(cluster, ("set", "prod:topic/LabFields", "perm=4", "--broker", FIRST), FIRST)
+    finally:
+        order_conf(cluster, "delete")
+
+
 def prepare(cluster):
     def order(*args):
-        subprocess.run(
-            [cluster.binaries / "rocketmq-admin-cli", "topic", "updateOrderConf",
-             "-n", f"{LOOPBACK}:{cluster.ns}", "-t", "LabFields", "-m", *args],
-            cwd=cluster.home, env=cluster.local, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True,
-        )
+        order_conf(cluster, *args)
 
     # Match each conditional Topic write's precondition. Deleting the map does
     # not clear the ordered bit on the Broker. The set must actually change it.
@@ -127,6 +148,7 @@ def parity(cluster, runs):
     history = cluster.home / ".config/rocketmq/ops"
     receipts = set(history.iterdir())
     isolation(cluster)
+    order_entries(cluster)
     partial, changed = rehearse(cluster, ("set", f"prod:topic/{TOPIC}", "read-queues=4"), FIRST)
     check(partial["read-queues"] == 2 and len(partial) == 5, "Incomplete Topic baseline")
     equal(changed, dict(partial, **{"read-queues": 4}), "Fields omitted from a rehearsal")
@@ -135,7 +157,9 @@ def parity(cluster, runs):
         original = baseline[change.broker]
         check(all(original[k] != v for k, v in change.target.items()), f"Unchanged test field for {change.obj}")
         for _ in range(runs if change is CHANGES[0] else 1):
-            observed, changed = rehearse(cluster, change.args(), change.broker)
+            # The fixture deleted the order map, as order=false requires.
+            order = {"current": None, "required": None, "matches": True} if "order" in change.target else None
+            observed, changed = rehearse(cluster, change.args(), change.broker, order)
             equal(observed, original, f"{change.obj} baseline")
             equal(changed, change.target, f"{change.obj} lab readback")
         candidates.append(changed)
