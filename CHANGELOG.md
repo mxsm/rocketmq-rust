@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Correct the `OffsetStore::update_and_freeze_offset` and `OffsetStoreTrait::update_and_freeze_offset` Rustdoc: ordinary `update_offset` calls leave a frozen entry unchanged, but another `update_and_freeze_offset` call replaces the offset and leaves the entry frozen ([#15325](https://github.com/mxsm/rocketmq-rust/issues/15325)).
 - **refactor(transport):** Rename the `response_outcome_progress` helper to `write_progress_for_completion` in the authorized dispatcher, so both call sites name the progress of the write they report ([#15278](https://github.com/mxsm/rocketmq-rust/issues/15278)).
 - **refactor(transport):** Rename the `deferred_response_outcome` helper to `deferred_attempt_from_completion` in `DeferredResponder`, so the conversion from a `ResponseCompletionResult` back to a `DeferredResponseAttempt` reads in both directions ([#15271](https://github.com/mxsm/rocketmq-rust/issues/15271)).
 - **refactor(transport):** Rename the three session routing bindings that read `DispatchSubmissionResult::keeps_session_open()` to `dispatch_submission`, in the client route, the Tokio connection handler and the server's frame route, so an accepted or rejected submission is not mistaken for the result of executing the request ([#15279](https://github.com/mxsm/rocketmq-rust/issues/15279)).
