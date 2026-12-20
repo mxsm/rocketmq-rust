@@ -134,9 +134,8 @@ async fn observe(
 ) -> Result<(Evidence, Option<Evidence>), Error> {
     let has_master = target.broker_addrs.contains_key(&0);
     let count = health::runtime_calls(scope, target);
-    // One readable configuration has nothing to be compared with.
-    let compare = count > 1;
-    scope.charge(count * (1 + usize::from(compare)) + usize::from(has_master))?;
+    let compare = health::compares_config(scope, target);
+    scope.charge(count * (1 + usize::from(compare)) + health::ha_calls(scope, target))?;
 
     let mut summary = Vec::new();
     let mut diagnostics = Vec::new();

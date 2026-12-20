@@ -66,29 +66,33 @@ fn validate_membership(inventory: &[HealthBroker]) -> Result<(), Error> {
     Ok(())
 }
 
-fn verify(scope: &Scope, inventory: &[HealthBroker]) -> Result<(), Error> {
-    validate_membership(inventory)?;
-    let current = masters(inventory);
-    if current.len() != scope.masters.len()
-        || scope.masters.iter().any(|(name, original)| {
-            let Some(expected) = canonical_remoting_endpoint(original) else {
-                return true;
-            };
-            current
-                .get(name)
-                .and_then(|addr| canonical_remoting_endpoint(addr))
-                .as_ref()
-                != Some(&expected)
-        })
-    {
-        return Err(Error::InventoryChanged);
+fn same_endpoint(pin: Option<&String>, current: Option<&String>) -> bool {
+    let endpoint = |address: Option<&String>| address.and_then(|addr| canonical_remoting_endpoint(addr));
+    endpoint(pin).is_some_and(|pin| Some(pin) == endpoint(current))
+}
+
+/// Names whose registered master differs from the pins, in either direction.
+/// An ambiguous inventory has no reliable names.
+pub(in crate::next) fn moved(pins: &BTreeMap<String, String>, inventory: &[HealthBroker]) -> BTreeSet<String> {
+    if validate_membership(inventory).is_err() {
+        return BTreeSet::new();
     }
-    Ok(())
+    let current = masters(inventory);
+    pins.keys()
+        .chain(current.keys())
+        .filter(|name| !same_endpoint(pins.get(*name), current.get(*name)))
+        .cloned()
+        .collect()
+}
+
+fn registered(scope: &Scope) -> bool {
+    matches!(scope.health, HealthInventory::Registered)
 }
 
 /// For a direct ad hoc read, selection and discovery are the same operation.
 /// An archive needs a typed observation under the Why verb for each round.
-/// Neither a new master nor a changed replica can redirect subsequent reads.
+/// A named context never accepts a different master. An ad hoc recording keeps
+/// the changed inventory as evidence, and `master_pinned` bounds its reads.
 pub(super) async fn inventory(reads: &mut dyn Reads, scope: &mut Scope) -> Result<Vec<HealthBroker>, Error> {
     if let HealthInventory::Discovered(rows) = &scope.health {
         return Ok(rows.clone());
@@ -98,50 +102,72 @@ pub(super) async fn inventory(reads: &mut dyn Reads, scope: &mut Scope) -> Resul
         .query_health_inventory(&scope.cluster)
         .await
         .map_err(|_| Error::Unavailable("Could not read the Broker inventory."))?;
-    verify(scope, &rows)?;
-    if let HealthInventory::Observed(previous) = &mut scope.health {
-        if let Some(pins) = previous {
-            if *pins != rows {
-                return Err(Error::InventoryChanged);
-            }
-        } else {
-            *previous = Some(rows.clone());
-        }
+    validate_membership(&rows)?;
+    if registered(scope) && !moved(&scope.masters, &rows).is_empty() {
+        return Err(Error::InventoryChanged);
     }
     Ok(rows)
+}
+
+/// A cluster report must not present the remaining Brokers as the whole
+/// cluster after one of the original Brokers has left the inventory.
+pub(super) fn require_pinned(scope: &Scope, inventory: &[HealthBroker]) -> Result<(), Error> {
+    let present = |name: &String| inventory.iter().any(|broker| broker.broker_name == *name);
+    if scope.masters.keys().all(present) {
+        Ok(())
+    } else {
+        Err(Error::InventoryChanged)
+    }
+}
+
+/// Never send a read to a master that was not selected when the command started.
+fn master_pinned(scope: &Scope, broker: &HealthBroker) -> bool {
+    same_endpoint(scope.masters.get(&broker.broker_name), broker.broker_addrs.get(&0))
 }
 
 /// A named context authorizes its pinned masters only. Keep the same
 /// restriction for budgeting, runtime observations and configuration.
 pub(super) fn runtime_calls(scope: &Scope, broker: &HealthBroker) -> usize {
-    if matches!(scope.health, HealthInventory::Registered) {
-        usize::from(broker.broker_addrs.contains_key(&0))
-    } else {
-        broker.broker_addrs.len()
-    }
+    probes(scope, broker).filter(|probe| probe.refused.is_none()).count()
+}
+
+/// Replication status comes from the master alone.
+pub(super) fn ha_calls(scope: &Scope, broker: &HealthBroker) -> usize {
+    usize::from(master_pinned(scope, broker))
+}
+
+/// Comparing configurations needs two instances that this command may read.
+/// A master that moved still counts, so its absence stays visible as a gap.
+pub(super) fn compares_config(scope: &Scope, broker: &HealthBroker) -> bool {
+    !registered(scope) && broker.broker_addrs.len() > 1
 }
 
 pub(super) struct Probe {
     instance: HealthInstance,
-    permitted: bool,
+    refused: Option<GapReason>,
 }
 
 pub(super) fn probes<'a>(scope: &Scope, broker: &'a HealthBroker) -> impl Iterator<Item = Probe> + 'a {
-    let registered = matches!(scope.health, HealthInventory::Registered);
+    let registered = registered(scope);
+    let master_pinned = master_pinned(scope, broker);
     broker.broker_addrs.iter().map(move |(&broker_id, endpoint)| Probe {
         instance: HealthInstance {
             broker_name: broker.broker_name.clone(),
             broker_id,
             broker_addr: endpoint.clone(),
         },
-        permitted: !registered || broker_id == 0,
+        refused: match broker_id {
+            0 if master_pinned => None,
+            0 => Some(GapReason::Unreachable),
+            _ => registered.then_some(GapReason::PermissionDenied),
+        },
     })
 }
 
 impl Probe {
     /// A registered replica of a named context is outside its authorization.
     pub(super) fn permitted(&self) -> bool {
-        self.permitted
+        self.refused != Some(GapReason::PermissionDenied)
     }
 
     pub(super) fn broker_id(&self) -> u64 {
@@ -153,8 +179,8 @@ impl Probe {
     }
 
     pub(super) async fn runtime(&self, reads: &mut dyn Reads) -> Result<HealthRuntime, GapReason> {
-        if !self.permitted {
-            return Err(GapReason::PermissionDenied);
+        if let Some(reason) = self.refused {
+            return Err(reason);
         }
         let row = reads
             .query_health_runtime(&self.instance)
@@ -167,8 +193,8 @@ impl Probe {
     }
 
     pub(super) async fn config(&self, reads: &mut dyn Reads) -> Result<Config, GapReason> {
-        if !self.permitted {
-            return Err(GapReason::PermissionDenied);
+        if let Some(reason) = self.refused {
+            return Err(reason);
         }
         let row = reads
             .query_health_config(&self.instance)
@@ -186,6 +212,9 @@ pub(super) async fn master_ha(
     scope: &Scope,
     broker: &HealthBroker,
 ) -> Result<BrokerHaObservation, GapReason> {
+    if !master_pinned(scope, broker) {
+        return Err(GapReason::Unreachable);
+    }
     let row = reads
         .query_health_ha(&scope.cluster, broker)
         .await

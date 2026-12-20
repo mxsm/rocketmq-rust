@@ -68,7 +68,7 @@ pub(super) fn run(
     let file = path.clone();
     let (identity, mut report, observed, cutoff) = with_local_runtime(runtime, |service| async move {
         let selected = selector.cloned();
-        let (header, index, cutoff, mut reads) = service
+        let (index, cutoff, mut reads) = service
             .storage_io()
             .spawn_io("admin-record-replay", move || {
                 let mut archive = Archive::open(&file)?;
@@ -78,10 +78,11 @@ pub(super) fn run(
                     .map(|address| archive.target(address))
                     .transpose()?
                     .flatten();
-                Ok::<_, Error>((archive.header, index, cutoff, reads))
+                Ok::<_, Error>((index, cutoff, reads))
             })
             .await
             .map_err(|_| RUNTIME)??;
+        let header = reads.header.clone();
         if selector
             .and_then(Address::environment)
             .is_some_and(|name| Some(name) != header.environment.as_deref())

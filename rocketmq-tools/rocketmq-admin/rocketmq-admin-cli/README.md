@@ -426,8 +426,10 @@ report exits 0. A partial report exits 70, or 0 with `--allow-unknown`.
 With `--fail-on cause`, a confirmed cause takes precedence and returns 1.
 
 Live diagnosis with `-n` can identify a missing master. Recording needs
-the master inventory. If the pins change during a capture, the CLI stops
-before saving that round. Older recordings may lack the required reads.
+the master inventory when it starts. If a master disappears or moves during
+a capture, recording continues. With `-n`, a replay then reports the missing
+master. With a named context, `why` reports that the inventory does not match
+the context, as it does live. Older recordings may lack the required reads.
 Replay never contacts the cluster to fill gaps.
 
 ```bash
@@ -484,6 +486,13 @@ creates a private directory and prints the first sample's size and projected
 hourly load. It then runs in the foreground until Ctrl+C (exit 130).
 Use `--once` to stop after one sample. One writer owns a directory at a time.
 
+A capture keeps the master addresses it found at the start and never contacts
+others. When the registered masters change, the CLI prints one `WARNING` with
+the Broker names. To follow the new addresses, restart the same command with
+the same directory. For a named context, update its masters first. Each restart
+begins a new segment, and replay uses the addresses recorded in the segment it
+reads.
+
 The interval defaults to 10 seconds and retention to two hours. Use positive
 whole durations in `s`, `m` or `h`. Slow rounds skip ticks. All targets share one
 cluster and the same `--max-calls` budget per round (default 200). The CLI drops
@@ -533,7 +542,8 @@ rocketmq-rs record pack flight.rmqrec -o incident.rmqrec --from 10:30 --to 10:45
 `record pack` copies complete rounds from a recording directory into a
 single private v1 file. The file stays fixed as the source directory
 rotates. Choose a new output path each time. The CLI refuses to overwrite
-an existing file.
+an existing file. One file holds one set of master addresses. If they changed
+within the range, the CLI prints the two bounds to use for separate files.
 
 Optional `--from` and `--to` bounds include both endpoints and apply to
 the round's sample time. Use local `HH:MM` or `HH:MM:SS`, a full timestamp

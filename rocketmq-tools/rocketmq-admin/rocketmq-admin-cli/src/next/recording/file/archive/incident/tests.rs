@@ -233,6 +233,19 @@ fn reject_unregistered_or_mismatched_recordings_and_ambiguous_clocks() {
 }
 
 #[test]
+fn rounds_recorded_with_other_masters_are_not_a_baseline() {
+    let mut f = Flight::new();
+    f.writer().append(f.sample(T, true)).unwrap();
+    let pins = f.header.masters.clone();
+    f.header.masters.insert("broker-b".into(), "localhost:1".into());
+    f.writer().append(f.sample(T + 10_000, true)).unwrap();
+    assert_eq!(f.hint().unwrap(), "flight.rmqrec@2027-01-15T08:00:00.003Z");
+    f.header.masters = pins;
+    f.writer().append(f.sample(T + 20_000, true)).unwrap();
+    assert_eq!(f.hint().unwrap(), "flight.rmqrec@2027-01-15T08:00:20.003Z");
+}
+
+#[test]
 fn incomplete_tail_is_invisible_but_corruption_and_oversize_suppress_advice() {
     let f = Flight::new();
     f.writer().append(f.sample(T, true)).unwrap();
