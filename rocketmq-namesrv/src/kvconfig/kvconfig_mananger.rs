@@ -305,7 +305,9 @@ impl KVConfigManager {
 
     /// Adds or updates a key-value configuration.
     ///
-    /// The mutation returns only after its generation is durable.
+    /// On success, the durable generation covers this update. If the deadline
+    /// expires after submission, the call can return a timeout while the write
+    /// is still pending. The write may become durable later.
     ///
     /// # Arguments
     ///
