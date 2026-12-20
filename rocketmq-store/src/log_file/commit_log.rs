@@ -1255,23 +1255,22 @@ impl CommitLog {
         need_ack_nums
     }
 
-    /// Handles disk flushing and high availability (HA) operations for a message.
-    ///
-    /// This function determines the appropriate actions to take based on the flush disk type
-    /// and whether HA handling is required. It performs disk flushing and HA replication
-    /// either synchronously or asynchronously, depending on the configuration.
+    /// Waits for any required synchronous flush and replica acknowledgments after append.
+    /// In `AsyncFlush` mode, the sequencer has already signaled the flush.
     ///
     /// # Arguments
     ///
-    /// * `put_message_result` - The result of the message put operation, which may be updated based
-    ///   on the outcomes of disk flushing and HA.
-    /// * `msg` - The message being processed.
-    /// * `need_ack_nums` - The number of acknowledgments required for HA.
-    /// * `need_handle_ha` - A boolean indicating whether HA handling is required.
+    /// * `put_message_result` - The result of the completed append.
+    /// * `msg` - The appended message and its flush requirements.
+    /// * `need_ack_nums` - The required number of acknowledgments.
+    /// * `need_handle_ha` - Whether to wait for replica acknowledgments.
+    /// * `requested_lease` - The optional write lease captured for this append.
     ///
     /// # Returns
     ///
-    /// Returns the updated `PutMessageResult` after handling disk flushing and HA.
+    /// Returns the updated put result. A failed final write lease check sets the status
+    /// to `ServiceNotAvailable` and does not roll back the append. An unexpired renewal
+    /// under the same authority passes this check.
     async fn handle_disk_flush_and_ha(
         &self,
         mut put_message_result: PutMessageResult,
