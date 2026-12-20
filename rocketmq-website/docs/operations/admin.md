@@ -42,7 +42,7 @@ cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerPro
 
 Tasks such as `diagnose lag` and `watch lag` keep their output and exit codes. Use the `mqadmin-rs` prefix for existing domain or flat commands. Omitting it in `rocketmq-rs consumerProgress` returns 64 without a connection. The diagnostic shows the compatible invocation and suggested syntax with placeholders.
 
-Extract the Linux archive into an empty directory. Run `./install.sh "$HOME/.local/bin"` there to install the commands. The installer leaves an existing `rocketmq-rs` on PATH untouched and prints a hint.
+Extract the Linux archive into an empty directory. Run `./install.sh "$HOME/.local/bin"` there to install the commands and the `rocketmq-lab` worker for rehearsals. The installer leaves an existing `rocketmq-rs` on PATH untouched and prints a hint.
 
 ### Read an object address
 
@@ -775,9 +775,10 @@ running for inspection. Both read a registered source context and write
 only to a disposable local cluster. `ROCKETMQ_ADMIN_CEILING=read` blocks both
 commands because they write locally.
 
-The separate `rocketmq-lab` package runs a real NameServer and Broker in one
-process on loopback. Build both packages from the workspace root and keep
-the trusted `rocketmq-lab` executable beside `rocketmq-rs`.
+The separate `rocketmq-lab` worker runs a real NameServer and Broker in one
+process on loopback. The Linux archive contains it and `install.sh` places it
+beside `rocketmq-rs`. Cargo does not install it. From source, build both
+packages in the workspace root and keep the two executables together.
 
 ```bash
 cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins

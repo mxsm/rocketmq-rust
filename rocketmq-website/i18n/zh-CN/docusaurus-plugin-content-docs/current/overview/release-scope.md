@@ -24,7 +24,7 @@ RocketMQ-Rust 包含的产品多于一次核心发行。使用根 Cargo manifest
 | 分类 | 在发行模型中的含义 | 当前示例 |
 | --- | --- | --- |
 | `registry-publish` | 纳入 registry 包规划 | 客户端、模型、协议、传输、运行时、安全、存储、服务库、Admin Core，以及 Admin CLI、Admin TUI 和存储检查工具 |
-| `binary-only` | 仅构建可执行文件 | `rocketmq-rs` 的可选预演进程 `rocketmq-lab` |
+| `binary-only` | 仅构建可执行文件 | `rocketmq-rs` 的可选预演进程 `rocketmq-lab`，随 Admin CLI 归档提供 |
 | `internal-only` | 模式允许的内部包分类 | 当前核心条目未使用 |
 | `non-publish` | 模式允许的不发布包分类 | 当前核心条目未使用 |
 

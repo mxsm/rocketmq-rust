@@ -96,7 +96,8 @@ rocketmq-rs mqadmin-rs help consumerProgress
 `mqadmin-rs` 前缀。例如，`rocketmq-rs consumerProgress` 会在连接集群前以 64 退出。
 错误信息给出兼容写法，有对应新语法时也用占位符展示建议写法。程序不会自动执行建议。
 
-Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`。将归档解压到空目录，
+Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`，并包含预演所需的
+独立程序 `rocketmq-lab`。将归档解压到空目录，
 在该目录执行 `./install.sh "$HOME/.local/bin"`。安装脚本保留已有文件。
 如果 PATH 中已有 `rocketmq-rs`，脚本会提示并跳过该名称。Cargo 默认安装两个二进制。
 如果已有另一个同名程序，可以执行 `cargo install rocketmq-admin-cli --bin rocketmq-admin-cli`。
@@ -489,9 +490,10 @@ Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和�
 两种方式都只从已登记的源环境读取配置，写入只发生在本地临时集群。
 由于需要本地写入，`ROCKETMQ_ADMIN_CEILING=read` 会阻止这两种操作。
 
-独立的 `rocketmq-lab` 包在同一进程中启动真实的 NameServer 和 Broker，
-仅监听回环地址。在工作区根目录构建两个包，将可信的 `rocketmq-lab`
-可执行文件和 `rocketmq-rs` 放在同一目录。
+独立的 `rocketmq-lab` 程序在同一进程中启动真实的 NameServer 和 Broker，
+仅监听回环地址。Linux 归档已包含该程序，`install.sh` 会把它和 `rocketmq-rs`
+装到同一目录。`cargo install` 不会安装它。从源码构建时，在工作区根目录构建两个包，
+并把两个可执行文件放在一起。
 
 ```bash
 cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins
@@ -832,6 +834,7 @@ rocketmq-rs rm east-test:topic/OrdersCopy --output json
 `rocketmq-admin-cli-<version>-<host>.tar.gz`。请使用支持保留硬链接的工具解压。
 
 Admin CLI 发行归档包含 `bin/rocketmq-admin-cli` 和它的硬链接 `bin/mqadmin-rs`。
+`bin/rocketmq-lab` 是独立程序。
 这样就可以和 Java 的 `mqadmin` 共用 PATH。自行改名为 `mqadmin` 也能启用扁平写法，
 使用前请确认脚本实际调用的是哪个程序。
 
