@@ -56,6 +56,11 @@ impl Fixture {
     }
 
     fn record(&self, name: &str, partial: bool) {
+        self.record_until(name, partial, usize::MAX);
+    }
+
+    /// The group is gone from both Brokers from round `deleted` on.
+    fn record_until(&self, name: &str, partial: bool, deleted: usize) {
         let mut file = OpenOptions::new()
             .write(true)
             .mode(0o600)
@@ -90,6 +95,11 @@ impl Fixture {
                 data["b"] = json!({"orders":config});
                 Vec::new()
             };
+            if index >= deleted {
+                for broker in data.as_object_mut().unwrap().values_mut() {
+                    *broker = json!({});
+                }
+            }
             let tables = AdminQueryResult::from_sources(data, 2 - failures.len(), failures).unwrap();
             let marker = json!({"t":time,"calls":1,"rpc_calls":2,"skipped":0});
             let read = json!({"t":time+3,"ms":2,"target":0,"verb":"get","q":"get_all_subscription_group",
@@ -175,6 +185,33 @@ fn each_change_is_bracketed_by_adjacent_observations_inside_the_range() {
     let out = fixture.run(&["--from", FIRST, "--at", LAST], 1);
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("CHANGED") && text.contains("consume_enabled"));
+}
+
+#[test]
+fn a_deleted_object_is_a_difference_with_the_time_it_disappeared() {
+    let fixture = Fixture::new();
+    fixture.record_until("deleted.rmqrec", false, 2);
+    let compare = |from: &str, to: &str, code| {
+        let out = fixture.run(&["--from", from, "--to", to, "--output", "json"], code);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let (first, last) = ("deleted.rmqrec@08:00:01", "deleted.rmqrec@08:00:31");
+    let doc = compare(first, last, 1);
+    let row = &doc["data"]["rows"][0];
+    assert_eq!((&row["field"], &row["status"]), (&json!("exists"), &json!("changed")));
+    assert_eq!((&row["before"], &row["after"]), (&json!(true), &json!(false)));
+    let between = json!({"from":"2027-01-15T08:00:10.000Z","to":"2027-01-15T08:00:20.000Z"});
+    assert_eq!(row["between"], between);
+    assert_eq!(enabled(&doc)["after"], Value::Null);
+    let table = fixture.run(&["--from", first, "--to", last], 1);
+    assert!(String::from_utf8(table.stdout).unwrap().contains("exists"));
+
+    // Nothing to compare on either side is most likely a wrong name.
+    let doc = compare("deleted.rmqrec@08:00:21", last, 70);
+    assert!(doc["error"].as_str().unwrap().contains("cannot compare"), "{doc}");
+    // An incomplete read cannot prove that the group is gone.
+    fixture.record_until("unread.rmqrec", true, 2);
+    compare("unread.rmqrec@08:00:01", "unread.rmqrec@08:00:31", 70);
 }
 
 #[test]

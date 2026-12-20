@@ -84,6 +84,56 @@ async fn index_selects_by_call_time_but_uses_the_round_clock_across_segments() {
     drop(writer);
 }
 
+#[tokio::test]
+async fn each_instant_uses_the_masters_of_its_own_segment_and_never_mixes_them() {
+    let home = Home(std::env::temp_dir().join(format!("rmq-archive-{}", Uuid::new_v4())));
+    let mut moved = header();
+    moved.masters.insert("broker-a".into(), "127.0.0.1:20911".into());
+    let write = |header: &Header, t, name| {
+        let mut writer = Writer::open(&home.0, header.clone(), 7_200_000, 1 << 20).unwrap();
+        writer.append(round(t, name)).unwrap();
+    };
+    write(&header(), FIRST, "before");
+    write(&moved, FIRST + 10_000, "after");
+
+    let mut archive = Archive::open(&home.0).unwrap();
+    for (time, masters, group) in [
+        (Moment::Absolute(FIRST + 5), header().masters, "before"),
+        (Moment::Latest, moved.masters.clone(), "after"),
+    ] {
+        let (_, mut reads) = archive.at(&time).unwrap();
+        assert_eq!(reads.scope(10).unwrap().masters, masters);
+        let reply = reads.cluster_consumer_inventory("East").await.unwrap();
+        assert_eq!(reply.groups, [group.to_owned()].into());
+    }
+    for (index, masters) in [(0, header().masters), (1, moved.masters)] {
+        assert_eq!(archive.round(index).unwrap().scope(10).unwrap().masters, masters);
+    }
+    // The newest round is inside the window, but describes another endpoint.
+    let mut latest = round(FIRST + 20_000, "latest");
+    latest.calls[0]["req"]["cluster"] = json!("West");
+    let mut writer = Writer::open(&home.0, header(), 7_200_000, 1 << 20).unwrap();
+    writer.append(latest).unwrap();
+    let (_, mut reads) = Archive::open(&home.0).unwrap().at(&Moment::Latest).unwrap();
+    let reply = reads.cluster_consumer_inventory("East").await.unwrap();
+    assert_eq!(reply.groups, ["before".to_owned()].into());
+    drop(writer);
+
+    let output = home.0.join("packed.rmqrec");
+    let pack = |from: Option<i64>, to: Option<i64>| {
+        let bound = |t: Option<i64>| t.map(Moment::Absolute);
+        crate::next::recording::file::pack::run(&home.0, &output, bound(from), bound(to), false)
+    };
+    let refused = pack(None, None).unwrap_err();
+    assert_eq!(refused.code(), 64);
+    let text = refused.to_string();
+    assert!(text.contains("--to 2027-01-15T08:00:00.000Z") && text.contains("--from 2027-01-15T08:00:10.000Z"));
+    assert!(!output.exists());
+    pack(Some(FIRST + 10_000), Some(FIRST + 10_000)).unwrap();
+    let (_, reads) = Archive::open(&output).unwrap().at(&Moment::Latest).unwrap();
+    assert_eq!(reads.scope(10).unwrap().masters["broker-a"], "127.0.0.1:20911");
+}
+
 #[test]
 fn reject_untrusted_header_text_before_constructing_output() {
     let mut data = header();

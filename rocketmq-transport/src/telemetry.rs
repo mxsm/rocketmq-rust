@@ -344,7 +344,7 @@ impl RequestObservation {
         write_elapsed: Duration,
         result: Result<ResponseReceipt, (Option<ResponseCompletionResult>, Option<WriteProgress>)>,
     ) {
-        let outcome = match result {
+        let response_event = match result {
             Ok(receipt) => ResponseLifecycleEvent::DeliveryCompleted(receipt),
             Err((completion, progress)) => ResponseLifecycleEvent::Failed { completion, progress },
         };
@@ -355,7 +355,7 @@ impl RequestObservation {
                 Some(response_code),
                 Some(body_kind),
                 mode,
-                outcome,
+                response_event,
             ),
             Some(write_elapsed),
         );
@@ -367,7 +367,7 @@ impl RequestObservation {
         response_code: Option<i32>,
         body_kind: Option<ResponseBodyKind>,
         write_elapsed: Option<Duration>,
-        outcome: ResponseLifecycleEvent,
+        response_event: ResponseLifecycleEvent,
     ) {
         self.complete_with_rejection(
             ResponseMetadata::new(
@@ -380,14 +380,14 @@ impl RequestObservation {
                 } else {
                     ResponseObservationMode::NoResponse
                 },
-                outcome,
+                response_event,
             ),
             write_elapsed,
             reason,
         );
     }
 
-    pub(crate) fn complete_no_response(&self, outcome: ResponseLifecycleEvent) {
+    pub(crate) fn complete_no_response(&self, response_event: ResponseLifecycleEvent) {
         self.complete(
             ResponseMetadata::new(
                 self.inner.original.request_id(),
@@ -395,7 +395,7 @@ impl RequestObservation {
                 None,
                 None,
                 ResponseObservationMode::NoResponse,
-                outcome,
+                response_event,
             ),
             None,
         );

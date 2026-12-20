@@ -276,7 +276,7 @@ pub(super) fn rehearse(
     }
     // A lab gets its own signed account and clean baseline. No source ACL
     // material or active production override enters the local process.
-    let session = lab::Session::start(runtime.clone(), source, broker, &[], options.max_calls, true)?;
+    let session = lab::Session::start(runtime.clone(), source, broker, &[], None, options.max_calls, true)?;
     let target = Target::Local(&session);
     let change = Change {
         broker: lab::BROKER,

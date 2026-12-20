@@ -50,6 +50,12 @@ enum Case {
     Unmeasured,
     ReplicaOnly,
     Empty,
+    /// broker-a keeps only its replica. broker-b is unchanged.
+    #[cfg(unix)]
+    Lost,
+    /// The replica of broker-a became its master, at its own address.
+    #[cfg(unix)]
+    Promoted,
 }
 
 fn command(args: &[&str]) -> Command {
@@ -136,11 +142,14 @@ impl Cluster {
                 vec!["broker-a"]
             }
             _ => {
-                brokers["broker-a"] = broker(
-                    "prod-a",
-                    "broker-a",
-                    json!({"0":address(&self.a),"1":address(&self.replica)}),
-                );
+                let addresses = match case {
+                    #[cfg(unix)]
+                    Case::Lost => json!({"1":address(&self.replica)}),
+                    #[cfg(unix)]
+                    Case::Promoted => json!({"0":address(&self.replica)}),
+                    _ => json!({"0":address(&self.a),"1":address(&self.replica)}),
+                };
+                brokers["broker-a"] = broker("prod-a", "broker-a", addresses);
                 brokers["broker-b"] = broker("prod-a", "broker-b", json!({"0":address(&self.b)}));
                 vec!["broker-b", "broker-a"]
             }
@@ -173,7 +182,7 @@ impl Cluster {
                     "secretAccessKey":"secret-marker"
                 }}))
             }
-            ("a" | "b", 907) => {
+            ("a" | "b" | "replica", 907) => {
                 let mut view = HARuntimeInfo {
                     master: true,
                     ..Default::default()
@@ -445,6 +454,111 @@ expected_masters = {{ broker-a = "{}", broker-b = "{}" }}"#,
         let mut table = command(&["why", TARGET, "--context", "east", "--context-file"]);
         let text = cluster.run(table.arg(&file), Case::Skew, PINNED, 0).await;
         assert!(String::from_utf8_lossy(&text.stdout).contains("REPLICAS   not checked"));
+    }
+
+    /// Record every second while broker-a loses its master, until the CLI
+    /// has saved a round that shows it. Returns the diagnostics.
+    async fn record_a_lost_master(cluster: &Cluster, source: &std::path::Path) -> String {
+        use std::cell::Cell;
+
+        use rustix::process::{Pid, Signal, kill_process};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+        let discoveries = Cell::new(0);
+        let case = || if discoveries.get() > 3 { Case::Lost } else { Case::Skew };
+        let reply = |name: &'static str, request: RemotingCommand| {
+            let rpc = (name, request.code());
+            if rpc == ("ns", 106) {
+                discoveries.set(discoveries.get() + 1);
+            }
+            cluster.reply(case(), rpc)
+        };
+        let mut record = command(&["record", TARGET, "--every", "1s", "-n"]);
+        record.arg(address(&cluster.ns)).arg("-o").arg(source);
+        record
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = record.spawn().unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let session = async {
+            let mut text = String::new();
+            while !text.contains("WARNING") {
+                assert_ne!(stderr.read_line(&mut text).await.unwrap(), 0, "stopped early: {text}");
+            }
+            let pid = Pid::from_raw(child.id().unwrap() as i32).unwrap();
+            kill_process(pid, Signal::INT).unwrap();
+            stderr.read_to_string(&mut text).await.unwrap();
+            assert_eq!(child.wait().await.unwrap().code(), Some(130), "{text}");
+            text
+        };
+        tokio::select! {
+            biased;
+            _ = serve(&cluster.ns, "ns", ALL, |r| reply("ns", r)) => unreachable!(),
+            _ = serve(&cluster.a, "a", ALL, |r| reply("a", r)) => unreachable!(),
+            _ = serve(&cluster.replica, "replica", ALL, |r| reply("replica", r)) => unreachable!(),
+            _ = serve(&cluster.b, "b", ALL, |r| reply("b", r)) => unreachable!(),
+            text = session => text,
+            _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("the recorder never reported the lost master"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_master_is_recorded_and_the_same_directory_follows_the_next_one() {
+        let cluster = Cluster::new().await;
+        let home = Scratch::new();
+        let source = home.0.join("source.rmqrec");
+        let text = record_a_lost_master(&cluster, &source).await;
+        assert!(
+            text.contains("The registered masters changed: broker-a. Recording continues"),
+            "{text}"
+        );
+        assert_eq!(text.matches("WARNING").count(), 1, "{text}");
+        assert!(!text.contains(&address(&cluster.replica)), "{text}");
+
+        // The saved round answers like a live check at the same moment.
+        let replay = || {
+            let mut cli = why(TARGET);
+            cli.arg("--at").arg(&source);
+            cli
+        };
+        let saved = cluster.report(&mut replay(), Case::Lost, &[], 0).await;
+        let calls = &[("b", 28), ("b", 907), ("ns", 106), ("replica", 28)];
+        let live = cluster.report(&mut cluster.direct(TARGET), Case::Lost, calls, 0).await;
+        assert!(rules(&live, "causes").contains(&"master_missing"));
+        for field in ["causes", "ruledOut"] {
+            assert_eq!(rules(&saved, field), rules(&live, field));
+        }
+
+        // A restart pins the new master and continues the same recording.
+        let mut record = command(&["record", TARGET, "--once", "--every", "1s", "-n"]);
+        record.arg(address(&cluster.ns)).arg("-o").arg(&source);
+        let promoted = [
+            ("b", 28),
+            ("b", 28),
+            ("b", 907),
+            ("b", 907),
+            ("ns", 106),
+            ("ns", 106),
+            ("replica", 28),
+            ("replica", 28),
+            ("replica", 907),
+            ("replica", 907),
+        ];
+        cluster.run(&mut record, Case::Promoted, &promoted, 0).await;
+        let saved = cluster.report(&mut replay(), Case::Promoted, &[], 0).await;
+        assert!(!rules(&saved, "causes").contains(&"master_missing"));
+
+        // One packed file has one set of masters. Say where to split.
+        let mut pack = command(&["record", "pack"]);
+        pack.arg(&source).arg("-o").arg(home.0.join("packed.rmqrec"));
+        let refused = cluster.run(&mut pack, Case::Promoted, &[], 64).await;
+        let refused = String::from_utf8(refused.stderr).unwrap();
+        let bound = |option: &str| {
+            let (_, rest) = refused.split_once(option).unwrap();
+            rest.split_whitespace().next().unwrap().trim_end_matches('.').to_owned()
+        };
+        // Both bounds are UTC timestamps of the same length.
+        assert!(bound("--to") < bound("--from"), "{refused}");
     }
 
     #[tokio::test]

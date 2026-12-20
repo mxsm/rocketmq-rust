@@ -103,17 +103,19 @@ impl MessageBatch {
     ///
     /// Returns an error for an empty batch, a delayed or retry message, or mixed topics or wait modes.
     pub fn validate_members(messages: &[Message]) -> rocketmq_error::Result<&Message> {
-        let first = messages
-            .first()
+        let (first, rest) = messages
+            .split_first()
             .ok_or_else(|| crate::error::invalid_argument("MessageBatch::generate_from_vec: messages is empty"))?;
-        for message in messages {
+        validate_batch_message(first)?;
+        let wait_store_msg_ok = first.is_wait_store_msg_ok();
+        for message in rest {
             validate_batch_message(message)?;
             if first.topic() != message.topic() {
                 return Err(crate::error::invalid_argument(
                     "The topic of the messages in one batch should be the same",
                 ));
             }
-            if first.is_wait_store_msg_ok() != message.is_wait_store_msg_ok() {
+            if wait_store_msg_ok != message.is_wait_store_msg_ok() {
                 return Err(crate::error::invalid_argument(
                     "The waitStoreMsgOK of the messages in one batch should the same",
                 ));

@@ -399,9 +399,11 @@ impl Message {
     ///
     /// # Errors
     ///
-    /// Returns the model validation error for empty or unrepresentable inputs.
+    /// Returns a validation error for blank names or values, reserved names or unrepresentable inputs.
     pub fn put_user_property(&mut self, name: CheetahString, value: CheetahString) -> rocketmq_error::Result<()> {
-        if name.is_empty() || value.is_empty() {
+        // Match Java String.trim().isEmpty() without changing the stored text.
+        let is_blank = |text: &str| text.bytes().all(|byte| byte <= b' ');
+        if is_blank(name.as_str()) || is_blank(value.as_str()) {
             return Err(crate::error::invalid_property(
                 "The name or value of property can not be null or blank string!",
             ));
@@ -614,6 +616,19 @@ mod tests {
         // The body should share the same underlying data
         let body = msg.body().unwrap();
         assert_eq!(body.as_ptr(), original_bytes.as_ptr());
+    }
+
+    #[test]
+    fn blank_user_properties_leave_the_message_unchanged() {
+        let mut message = Message::default();
+        message.put_user_property("key".into(), " original ".into()).unwrap();
+
+        assert!(message.put_user_property("key".into(), " \t".into()).is_err());
+        assert!(message.put_user_property("\r\n".into(), "value".into()).is_err());
+        assert_eq!(message.get_user_property("key").unwrap(), " original ");
+
+        message.put_user_property("key".into(), "\u{a0}".into()).unwrap();
+        assert_eq!(message.get_user_property("key").unwrap(), "\u{a0}");
     }
 
     #[test]

@@ -74,12 +74,13 @@ pub(super) enum Source {
 }
 
 /// Named contexts authorize pinned masters only. Direct ad hoc health queries
-/// already have their inventory from cluster selection. A recording captures
-/// its own read each round and never follows a changed endpoint.
+/// already have their inventory from cluster selection. An ad hoc recording
+/// observes the inventory again each round. It reports a missing or changed
+/// master but only ever contacts the masters it started with.
 pub(super) enum HealthInventory {
     Registered,
     Discovered(Vec<HealthBroker>),
-    Observed(Option<Vec<HealthBroker>>),
+    Observed,
 }
 
 /// A single invocation owns one budget. Endpoints never enter a report.
@@ -122,6 +123,11 @@ pub(super) enum Error {
     Missing(&'static str),
     NotRecorded(Vec<&'static str>),
     InventoryChanged,
+    /// Two adjacent rounds that contacted different masters, by round time.
+    Repinned {
+        before: String,
+        after: String,
+    },
     Budget,
     Plan(PlanError),
     Target(super::target::Failure),
@@ -136,6 +142,7 @@ impl Error {
             Self::Usage(_)
             | Self::LegacyCommand(_)
             | Self::UndoConflict(_)
+            | Self::Repinned { .. }
             | Self::Budget
             | Self::Plan(_)
             | Self::Target(_) => CliExitCode::USAGE,
@@ -159,6 +166,10 @@ impl fmt::Display for Error {
             Self::UndoConflict(diagnostic) => f.write_str(diagnostic),
             Self::LegacyCommand(command) => write!(f, "Blocked. Review 'rocketmq-rs mqadmin-rs help {command}'."),
             Self::InventoryChanged => f.write_str("The Broker inventory does not match the pinned target."),
+            Self::Repinned { before, after } => write!(
+                f,
+                "The recorded masters changed. Pack each part separately, one with --to {before} and one with --from {after}."
+            ),
             Self::NotRecorded(methods) => write!(f, "not recorded: {}", methods.join(", ")),
             Self::Budget => {
                 f.write_str("The next read would exceed the call budget. Narrow the query or raise --max-calls.")
