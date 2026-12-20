@@ -27,6 +27,7 @@ use crate::protocol::RemotingDeserializable;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TopicStatsTable {
+    #[serde(default)]
     topic_put_tps: f64,
     #[serde(with = "any_key_map")]
     offset_table: HashMap<MessageQueue, TopicOffset>,
@@ -188,6 +189,16 @@ mod tests {
             .expect("decode")
             .get_offset_table()
             .is_empty());
+    }
+
+    #[test]
+    fn decode_java_topic_stats_without_put_tps() {
+        let body = br#"{"offsetTable":{{"brokerName":"broker-a","queueId":0,"topic":"orders"}:{"lastUpdateTimestamp":1700000000000,"maxOffset":42,"minOffset":3}}}"#;
+        let table = TopicStatsTable::decode(body).unwrap();
+
+        let queue = MessageQueue::from_parts("orders", "broker-a", 0);
+        assert_eq!(table.get_offset_table()[&queue].get_max_offset(), 42);
+        assert_eq!(table.get_topic_put_tps(), 0.0);
     }
 
     #[test]
