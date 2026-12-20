@@ -381,7 +381,7 @@ impl ExtraInfoUtil {
         msg_queue_offset: i64,
         retry_policy: &PopRetryPolicy,
     ) -> String {
-        let base = Self::build_extra_info_with_offset(
+        let mut base = Self::build_extra_info_with_offset(
             ck_queue_offset,
             pop_time,
             invisible_time,
@@ -392,10 +392,10 @@ impl ExtraInfoUtil {
             msg_queue_offset,
         );
         if KeyBuilder::classify_pop_retry_topic(topic).is_some() {
-            format!("{base}{KEY_SEPARATOR}{}", retry_policy.generation)
-        } else {
-            base
+            base.push_str(KEY_SEPARATOR);
+            base.push_str(itoa::Buffer::new().format(retry_policy.generation));
         }
+        base
     }
 
     /// Build start offset info
