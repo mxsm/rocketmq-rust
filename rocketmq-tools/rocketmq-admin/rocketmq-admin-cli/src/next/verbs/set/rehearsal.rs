@@ -62,7 +62,15 @@ pub(super) fn run(options: &Set, runtime: RuntimeConfig) -> Result<i32, Error> {
         ],
         _ => vec![object.clone()],
     };
-    let lab = Session::start(runtime.clone(), &source, broker, &objects, options.max_calls, false)?;
+    let lab = Session::start(
+        runtime.clone(),
+        &source,
+        broker,
+        &objects,
+        request.order_check(),
+        options.max_calls,
+        false,
+    )?;
     let local = match object {
         ConditionalObject::Broker => format!("lab:broker/{BROKER}/config"),
         _ => format!("lab:{}", options.address.object()),
@@ -111,7 +119,15 @@ fn rewind(options: &Set, runtime: RuntimeConfig, source: &NamedContext, broker: 
         ConditionalObject::Topic(topic.into()),
         ConditionalObject::Group(group.clone()),
     ];
-    let lab = Session::start(runtime.clone(), source, broker, &objects, options.max_calls, false)?;
+    let lab = Session::start(
+        runtime.clone(),
+        source,
+        broker,
+        &objects,
+        None,
+        options.max_calls,
+        false,
+    )?;
     let local = offset::Options {
         apply: true,
         expect: false,
@@ -133,7 +149,9 @@ fn configure(runtime: RuntimeConfig, options: &Set, lab: &Session, request: &Req
         .map_err(|_| Error::Unavailable("Could not finish the local preview."))??;
     plan.require_executable()?;
     // Conditional set requires a matching NameServer order map. Only the
-    // disposable NameServer may receive this preparatory write.
+    // disposable NameServer may receive this preparatory write. Report what
+    // the source still needs, because the local result cannot show it.
+    let mut source_order = None;
     if let ConditionalObject::Topic(topic) = &request.object {
         let (row, _) = plan.observed(BROKER).ok_or(Error::InventoryChanged)?;
         let desired = |key: &str| {
@@ -148,6 +166,10 @@ fn configure(runtime: RuntimeConfig, options: &Set, lab: &Session, request: &Req
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or(Error::InventoryChanged)?;
             lab.order(runtime.clone(), topic, ordered, count)?;
+            // The same rule as the live preflight. Other fields leave the map alone.
+            if row.fields.contains_key("order") || ordered && row.fields.contains_key("write-queues") {
+                source_order = lab.order_entry(ordered.then_some(count));
+            }
         }
     }
     let (recorded, clean) = with_change_client(runtime.clone(), |client| {
@@ -187,5 +209,9 @@ fn configure(runtime: RuntimeConfig, options: &Set, lab: &Session, request: &Req
             "Local read-back differs from the requested configuration.",
         ));
     }
-    Ok(json!({"before":before,"after":after}))
+    let mut data = json!({"before":before,"after":after});
+    if let Some(entry) = source_order {
+        data["orderEntry"] = entry;
+    }
+    Ok(data)
 }

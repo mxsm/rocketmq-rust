@@ -302,6 +302,67 @@ async fn yes_does_not_suppress_warnings_for_omitted_fields() {
     assert!(stderr.contains("write-queue-nums 4 -> 8"), "{stderr}");
 }
 
+/// Update a cluster in which Broker b has only a replica. Never contact it.
+async fn update_without_a_master(args: &[&str], previews: (ResponseCode, Value)) -> (std::process::Output, Vec<i32>) {
+    let ns = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let replica = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = |listener: &TcpListener| listener.local_addr().unwrap().to_string();
+    let broker = |name: &str, id: &str, listener: &TcpListener| json!({"cluster":"east","brokerName":name,"brokerAddrs":{id:addr(listener)},"enableActingMaster":false});
+    let inventory = json!({
+        "clusterAddrTable":{"east":["a","b"]},
+        "brokerAddrTable":{"a":broker("a","0",&a),"b":broker("b","1",&replica)}
+    });
+    let lookup = |request: RemotingCommand| {
+        assert_eq!(request.code(), 106);
+        RemotingCommand::create_success_response_command().set_body(serde_json::to_vec(&inventory).unwrap())
+    };
+    let calls = RefCell::new(Vec::new());
+    let respond = |request: RemotingCommand| {
+        calls.borrow_mut().push(request.code());
+        match request.code() {
+            201 | 351 => RemotingCommand::create_response_command_with_code(previews.0)
+                .set_body(serde_json::to_vec(&previews.1).unwrap()),
+            200 | 17 => RemotingCommand::create_success_response_command(),
+            code => panic!("unexpected request {code}"),
+        }
+    };
+    let mut cli = command(args, &addr(&ns));
+    cli.args(["-c", "east"]);
+    let output = tokio::select! {
+        result = cli.output() => result.unwrap(),
+        _ = serve(&ns, lookup) => unreachable!(),
+        _ = serve(&a, respond) => unreachable!(),
+        _ = replica.accept() => panic!("a replica never receives a configuration update"),
+        _ = tokio::time::sleep(Duration::from_secs(15)) => panic!("CLI did not finish"),
+    };
+    (output, calls.into_inner())
+}
+
+#[tokio::test]
+async fn a_broker_without_a_master_does_not_block_updates_to_the_others() {
+    let mut topic = TOPIC.to_vec();
+    topic.extend(["-r", "8", "-w", "8"]);
+    for (args, previews, expected) in [
+        (GROUP, existing_group(), [201, 200]),
+        (&topic, existing_topic(), [351, 17]),
+    ] {
+        let (output, calls) = update_without_a_master(args, previews).await;
+        let stderr = diagnostics(output);
+        assert_eq!(calls, expected, "{stderr}");
+        let notice = format!(
+            "WARNING {} will not change b, because it has no registered master.",
+            args[1]
+        );
+        assert_eq!(stderr.matches(&notice).count(), 1, "{stderr}");
+    }
+    // One order entry per Broker goes to the NameServer, so none may be missing.
+    topic.extend(["-o", "true"]);
+    let (output, calls) = update_without_a_master(&topic, existing_topic()).await;
+    assert!(!output.status.success());
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
 #[tokio::test]
 async fn cluster_update_previews_both_masters_before_writing_and_retains_a_failed_read() {
     let ns = TcpListener::bind("127.0.0.1:0").await.unwrap();

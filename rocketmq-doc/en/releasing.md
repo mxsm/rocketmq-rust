@@ -61,7 +61,8 @@ The root workspace has 32 members. The crates job uses the repository toolchain
 and selects 30 packages for crates.io, comprising the 29 `registry-publish` entries
 in `scripts/core-release-scope.json` and the additional `rocketmq-dashboard-common`
 package. Both `rocketmq-dashboard-storage` and the separate `rocketmq-lab`
-worker set `publish = false`. Standalone Dashboard, MCP, and SRE products have separate
+worker set `publish = false`. The Admin CLI archive for Linux includes the
+`rocketmq-lab` executable. Standalone Dashboard, MCP, and SRE products have separate
 container images.
 Cargo verifies package archives and publishes missing crates in dependency
 order with `--locked`; archive verification is never disabled.

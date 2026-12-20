@@ -342,7 +342,7 @@ where
                 match deferred_receiver.take() {
                     Some(receiver) => match receiver.receive().await {
                         Ok(response) => Ok(EmbeddedDispatchResult::Reply(response)),
-                        Err(outcome) => Ok(embedded_response_outcome(outcome)),
+                        Err(completion) => Ok(embedded_dispatch_result_from_completion(completion)),
                     },
                     None => Ok(EmbeddedDispatchResult::CompletionClosed),
                 }
@@ -690,19 +690,19 @@ where
             );
             match send_result {
                 Ok(ResponseCompletionResult::Completed(_)) => {}
-                Ok(outcome) => return Ok(embedded_response_outcome(outcome)),
+                Ok(completion) => return Ok(embedded_dispatch_result_from_completion(completion)),
                 Err(error) => return Err(EmbeddedDispatchError::response(error)),
             }
             match receiver.receive().await {
                 Ok(response) => Ok(EmbeddedDispatchResult::Reply(response)),
-                Err(outcome) => Ok(embedded_response_outcome(outcome)),
+                Err(completion) => Ok(embedded_dispatch_result_from_completion(completion)),
             }
         }
     }
 }
 
-const fn embedded_response_outcome(outcome: ResponseCompletionResult) -> EmbeddedDispatchResult {
-    match outcome {
+const fn embedded_dispatch_result_from_completion(completion: ResponseCompletionResult) -> EmbeddedDispatchResult {
+    match completion {
         ResponseCompletionResult::Completed(_) | ResponseCompletionResult::AlreadyCompleted(_) => {
             EmbeddedDispatchResult::CompletionClosed
         }

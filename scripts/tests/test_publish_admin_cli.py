@@ -32,10 +32,13 @@ class AdminCliArchiveTests(unittest.TestCase):
         for name in ("LICENSE-APACHE", "NOTICE"):
             (self.root / name).write_text(f"Tagged source {name}", encoding="utf-8")
 
-    def package(self, binary, output):
+    def package(self, binary, output, lab=None):
         binary.write_bytes(b"admin cli")
+        arguments = ["--binary", str(binary), "--output", str(output)]
+        if lab:
+            arguments += ["--lab-binary", str(lab)]
         return subprocess.run(
-            [sys.executable, "-B", str(PACKAGER), "--binary", str(binary), "--output", str(output)],
+            [sys.executable, "-B", str(PACKAGER), *arguments],
             env={**os.environ, "RELEASE_SOURCE_ROOT": str(self.root)}, capture_output=True, text=True,
         )
 
@@ -64,10 +67,13 @@ class AdminCliArchiveTests(unittest.TestCase):
                 for name in ("LICENSE-APACHE", "NOTICE"):
                     self.assertEqual((extracted / name).read_bytes(), (self.root / name).read_bytes())
 
-    def package_with_preview(self, suffix=""):
+    def preview_source(self):
         source = self.root / "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/bin/rocketmq_rs.rs"
         source.parent.mkdir(parents=True, exist_ok=True)
         source.touch()
+
+    def package_with_preview(self, suffix=""):
+        self.preview_source()
         binary = self.root / f"rocketmq-admin-cli{suffix}"
         archive = self.root / f"{binary.name}.tar.gz"
         result = self.package(binary, archive)
@@ -83,6 +89,75 @@ class AdminCliArchiveTests(unittest.TestCase):
                     self.assertTrue(link.islnk())
                     self.assertEqual(link.linkname, f"bin/rocketmq-admin-cli{suffix}")
                     self.assertEqual(link.size, 0)
+
+    def lab_source(self):
+        manifest = self.root / "rocketmq-lab/Cargo.toml"
+        manifest.parent.mkdir(exist_ok=True)
+        manifest.touch()
+
+    def lab_binary(self, name):
+        path = self.root / "target" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"lab worker")
+        return path
+
+    def package_with_lab(self, suffix=""):
+        self.lab_source()
+        self.preview_source()
+        binary = self.root / f"rocketmq-admin-cli{suffix}"
+        lab = self.lab_binary(f"rocketmq-lab{suffix}")
+        archive = self.root / f"{binary.name}.tar.gz"
+        result = self.package(binary, archive, lab)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return archive
+
+    def test_lab_worker_is_a_separate_executable_beside_the_cli(self):
+        for suffix in ("", ".exe"):
+            with self.subTest(suffix=suffix), tarfile.open(self.package_with_lab(suffix)) as package:
+                worker = package.getmember(f"bin/rocketmq-lab{suffix}")
+                self.assertTrue(worker.isreg())
+                self.assertEqual(worker.mode, 0o755)
+                self.assertEqual(package.extractfile(worker).read(), b"lab worker")
+                self.assertEqual(package.extractfile(f"bin/rocketmq-rs{suffix}").read(), b"admin cli")
+
+    def test_lab_worker_must_match_the_tagged_source(self):
+        binary = self.root / "rocketmq-admin-cli"
+        archive = self.root / "admin.tar.gz"
+        lab = self.lab_binary("rocketmq-lab")
+        other = self.lab_binary("lab")
+        # A tag without the package has no worker to ship.
+        self.assertEqual(self.package(binary, archive, lab).returncode, 2)
+        self.lab_source()
+        for path in (None, other, self.root / "missing/rocketmq-lab"):
+            with self.subTest(path=path):
+                result = self.package(binary, archive, path)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--lab-binary", result.stderr)
+                self.assertFalse(archive.exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux archive installer")
+    def test_install_places_the_lab_worker_beside_the_cli(self):
+        extracted = self.root / "unpacked"
+        with tarfile.open(self.package_with_lab()) as package:
+            package.extractall(extracted, filter="data")
+        for occupied in (False, True):
+            dest = self.root / f"bin-lab-{occupied}"
+            dest.mkdir()
+            if occupied:
+                (dest / "rocketmq-lab").write_bytes(b"existing")
+            result = subprocess.run([str(extracted / "install.sh"), str(dest)],
+                                    env={**os.environ, "PATH": os.defpath}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            worker = dest / "rocketmq-lab"
+            self.assertEqual(worker.read_bytes(), b"existing" if occupied else b"lab worker")
+            self.assertEqual("rocketmq-lab" in result.stderr, occupied)
+            # Both programs keep their own content.
+            for name in ("rocketmq-admin-cli", "mqadmin-rs", "rocketmq-rs"):
+                self.assertEqual((dest / name).read_bytes(), b"admin cli")
+            self.assertCountEqual(
+                [path.name for path in dest.iterdir()],
+                ["rocketmq-admin-cli", "mqadmin-rs", "rocketmq-rs", "rocketmq-lab"],
+            )
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux archive installer")
     def test_install_keeps_an_existing_rocketmq_rs_on_path(self):

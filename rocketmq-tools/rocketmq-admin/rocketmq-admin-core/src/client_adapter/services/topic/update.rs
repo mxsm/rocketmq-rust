@@ -32,6 +32,7 @@ pub(super) struct TopicUpdateTargets {
     pub(super) addresses: Vec<CheetahString>,
     pub(super) broker_names: HashSet<String>,
     pub(super) cluster_wide: bool,
+    pub(super) without_master: Vec<String>,
 }
 
 /// Read-only observations bound to the request and its resolved targets.
@@ -85,6 +86,12 @@ async fn preview(admin: &DefaultMQAdminExt, request: UpdateTopicRequest) -> Resu
 impl TopicUpdatePreview {
     pub fn brokers(&self) -> &[BrokerPreview<TopicConfig>] {
         &self.brokers
+    }
+
+    /// Brokers of the selected cluster that the update leaves unchanged,
+    /// because none of their registered instances is a master.
+    pub fn without_master(&self) -> &[String] {
+        &self.targets.without_master
     }
 
     /// Replace the configuration on exactly the previewed targets, including

@@ -24,7 +24,7 @@ The scope lists repository exclusions for Dashboard, MCP and SRE. MCP Control is
 | Classification | Meaning in the release model | Current examples |
 | --- | --- | --- |
 | `registry-publish` | Selected for registry package planning | Client, model, protocol, transport, runtime, security, storage, service libraries, Admin Core, and the Admin CLI, Admin TUI and store inspection tools |
-| `binary-only` | Executable outside the registry package list | `rocketmq-lab`, the optional worker for `rocketmq-rs` |
+| `binary-only` | Executable outside the registry package list | `rocketmq-lab`, the optional worker for `rocketmq-rs`, included in the Admin CLI archive |
 | `internal-only` | Allowed schema classification for internal packages | No current core entry uses it |
 | `non-publish` | Allowed schema classification for packages outside publication | No current core entry uses it |
 
