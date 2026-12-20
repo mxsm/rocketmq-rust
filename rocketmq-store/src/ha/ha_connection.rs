@@ -39,9 +39,10 @@ pub trait HAConnection: Sync {
     /// This initiates a clean shutdown of the connection.
     async fn shutdown(&mut self);
 
-    /// Close the HA connection immediately
+    /// The default and auto-switch implementations leave socket cleanup to the connection services.
     ///
-    /// This forcibly closes the connection without waiting for pending operations.
+    /// Calling `close` alone does not force the socket closed. Use [`shutdown`](Self::shutdown)
+    /// to signal the workers and wait for the task group within its shutdown timeout.
     fn close(&self);
 
     /// Get the underlying TCP stream
