@@ -76,8 +76,8 @@ pub(in crate::next) async fn capture(
         match address.object() {
             Object::Group(group) => {
                 // Exercise the ordinary list planner, including the two
-                // progress observations needed for a growth comparison.
-                list(&mut reads, scope, index, Kind::Groups, None, None).await?;
+                // progress observations needed for a growth comparison. A
+                // filtered group listing also records what a plain one reads.
                 list(&mut reads, scope, index, Kind::Groups, None, Some("lag > 0")).await?;
                 list(&mut reads, scope, index, Kind::Queues, Some(group), Some("growth > 0")).await?;
                 list(&mut reads, scope, index, Kind::Clients, Some(group), None).await?;

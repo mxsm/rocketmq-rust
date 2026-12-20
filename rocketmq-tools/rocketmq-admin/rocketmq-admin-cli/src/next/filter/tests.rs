@@ -90,7 +90,7 @@ fn a_budget_failure_or_unresolved_size_never_starts_inventory() {
     assert!(matches!(
         query.schedule(sizes(10, 500, 100), Some(&mut observer)),
         Err(PlanError::Budget {
-            required: 5111,
+            required: 5120,
             limit: 200,
             symbolic: false
         })
@@ -108,7 +108,7 @@ fn a_budget_failure_or_unresolved_size_never_starts_inventory() {
             Some(&mut observer)
         ),
         Err(PlanError::Budget {
-            required: 201,
+            required: 400,
             symbolic: true,
             ..
         })
@@ -135,7 +135,7 @@ fn lag_and_connection_filters_narrow_the_next_batch() {
     assert_eq!(
         observer.calls,
         [
-            (Read::GroupInventory, Cluster),
+            (Read::GroupConfig, Broker(0)),
             (Read::GroupLag, Broker(0)),
             (Read::GroupConnections, Object { object: 1, broker: 0 }),
             (Read::GroupConnections, Object { object: 2, broker: 0 }),
@@ -157,7 +157,7 @@ fn a_decisive_disjunction_skips_connections_and_a_missing_lag_stays_unknown() {
     assert_eq!(
         observer.calls,
         [
-            (Read::GroupInventory, Cluster),
+            (Read::GroupConfig, Broker(0)),
             (Read::GroupLag, Broker(0)),
             (Read::GroupConnections, Object { object: 0, broker: 0 })
         ]
@@ -191,7 +191,7 @@ fn exact_budget_includes_shared_reads_once_and_reserves_both_samples() {
             Kind::Groups,
             "topics > 1 AND consume_enabled = TRUE AND lag > 0",
             sizes(10, 500, 0),
-            21,
+            20,
         ),
         (
             Kind::Topics,
@@ -231,7 +231,7 @@ fn newly_discovered_clients_cannot_exceed_the_reservation() {
     assert_eq!(
         observer.calls,
         [
-            (Read::GroupInventory, Cluster),
+            (Read::GroupConfig, Broker(0)),
             (Read::GroupConnections, Object { object: 0, broker: 0 })
         ]
     );
@@ -260,8 +260,8 @@ fn a_single_topic_can_require_both_samples_on_each_master() {
 fn a_decisive_constant_still_validates_names_but_reads_only_the_inventory() {
     let query = Plan::compile(Kind::Groups, Some("TRUE OR lag > 0 OR owner IS NULL"), 1).unwrap();
     let mut observer = Fixture::with_rows(&[0]);
-    query.schedule(Sizes::default(), Some(&mut observer)).unwrap();
-    assert_eq!(observer.calls, [(Read::GroupInventory, Cluster)]);
+    query.schedule(sizes(1, 1, 0), Some(&mut observer)).unwrap();
+    assert_eq!(observer.calls, [(Read::GroupConfig, Broker(0))]);
     assert!(matches!(
         Plan::compile(Kind::Groups, Some("TRUE OR lage > 0"), 1),
         Err(PlanError::Column("lag"))

@@ -177,8 +177,8 @@ pub(super) fn data() -> Value {
         inventory.insert(
             name,
             json!({
-                "plain": reads(kind.inventory_for(false)),
-                "filtered": reads(kind.inventory_for(true)),
+                "plain": reads(kind.inventory()),
+                "filtered": reads(kind.inventory()),
             }),
         );
     }

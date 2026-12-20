@@ -35,35 +35,24 @@ type Enablement = BTreeMap<String, Option<bool>>;
 
 pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, plan: &Plan) -> Result<Report, Error> {
     let mut report = Report::default();
-    let mut groups = if plan.needs(Read::GroupInventory) {
-        reads::groups(reads, scope).await?
-    } else {
-        BTreeSet::new()
-    };
     let brokers = scope.masters.len();
-    let configs = if plan.needs(Read::GroupConfig) {
-        scope.charge(brokers)?;
-        match reads.get_all_subscription_group(&scope.masters).await {
-            Ok(result) => {
-                for failure in &result.source_failures {
-                    report.unknown(format!(
-                        "Group configuration unavailable on {}",
-                        failure.logical_target()
-                    ));
-                }
-                result.data
+    scope.charge(brokers)?;
+    let configs = match reads.get_all_subscription_group(&scope.masters).await {
+        Ok(result) => {
+            for failure in &result.source_failures {
+                report.unknown(format!(
+                    "Group configuration unavailable on {}",
+                    failure.logical_target()
+                ));
             }
-            Err(_) => {
-                report.unknown("Group configuration unavailable");
-                BTreeMap::new()
-            }
+            result.data
         }
-    } else {
-        BTreeMap::new()
+        Err(_) => {
+            report.unknown("Group configuration unavailable");
+            BTreeMap::new()
+        }
     };
-    for table in configs.values() {
-        groups.extend(table.keys().cloned());
-    }
+    let mut groups: BTreeSet<_> = configs.values().flat_map(|table| table.keys().cloned()).collect();
     let count = groups.len();
     groups.retain(|group| validate_subscription_group_name(group).is_ok());
     if groups.len() != count {
@@ -255,11 +244,22 @@ async fn group_lag(
     Ok(observations)
 }
 
-fn total_lag(masters: &BTreeMap<String, String>, lag: &LagByBroker) -> Option<u64> {
-    masters.keys().try_fold(0u64, |total, master| match lag.get(master)? {
-        GroupLag::Known(value) => total.checked_add(*value),
-        GroupLag::NoOffsets | GroupLag::Unknown => None,
-    })
+/// Sum the committed queues. A Broker that reports no offsets for the group has
+/// nothing to add. Without offsets on any Broker the lag is NULL, never zero.
+/// A Broker that did not answer leaves the total unknown.
+fn total_lag(masters: &BTreeMap<String, String>, lag: &LagByBroker) -> Cell {
+    let mut total = None;
+    for master in masters.keys() {
+        match lag.get(master) {
+            Some(GroupLag::Known(value)) => match total.unwrap_or(0u64).checked_add(*value) {
+                Some(sum) => total = Some(sum),
+                None => return Cell::Unknown,
+            },
+            Some(GroupLag::NoOffsets) => {}
+            Some(GroupLag::Unknown) | None => return Cell::Unknown,
+        }
+    }
+    total.map_or(Cell::Null, Cell::from)
 }
 
 fn group_rows(
@@ -272,7 +272,10 @@ fn group_rows(
 ) -> Vec<Record> {
     let mut record = Record::new(format!("group/{group}"));
     if plan.needs(Read::GroupLag) {
-        record.set("lag", lag.and_then(|observed| total_lag(masters, observed)));
+        record.set(
+            "lag",
+            lag.map_or(Cell::Unknown, |observed| total_lag(masters, observed)),
+        );
     }
     if !plan.references("consume_enabled") && !plan.references("topics") {
         return vec![record];
@@ -363,13 +366,25 @@ mod tests {
     fn group_lag_needs_all_masters_and_a_representable_total() {
         let masters = BTreeMap::from([("a".into(), "a:1000".into()), ("b".into(), "b:1000".into())]);
         let mut observed = LagByBroker::from([("a".into(), GroupLag::Known(1))]);
-        assert_eq!(total_lag(&masters, &observed), None);
-        for unavailable in [GroupLag::Unknown, GroupLag::NoOffsets, GroupLag::Known(u64::MAX)] {
+        assert_eq!(total_lag(&masters, &observed), Cell::Unknown);
+        for unavailable in [GroupLag::Unknown, GroupLag::Known(u64::MAX)] {
             observed.insert("b".into(), unavailable);
-            assert_eq!(total_lag(&masters, &observed), None);
+            assert_eq!(total_lag(&masters, &observed), Cell::Unknown);
         }
         observed.insert("b".into(), GroupLag::Known(9));
-        assert_eq!(total_lag(&masters, &observed), Some(10));
+        assert_eq!(total_lag(&masters, &observed), Cell::Unsigned(10));
+    }
+
+    #[test]
+    fn a_broker_without_offsets_is_neither_unread_nor_a_zero_total() {
+        let masters = BTreeMap::from([("a".into(), "a:1000".into()), ("b".into(), "b:1000".into())]);
+        let lag = |a, b| total_lag(&masters, &LagByBroker::from([("a".into(), a), ("b".into(), b)]));
+        assert_eq!(lag(GroupLag::Known(7), GroupLag::NoOffsets), Cell::Unsigned(7));
+        assert_eq!(lag(GroupLag::NoOffsets, GroupLag::Known(0)), Cell::Unsigned(0));
+        assert_eq!(lag(GroupLag::NoOffsets, GroupLag::NoOffsets), Cell::Null);
+        assert_eq!(lag(GroupLag::NoOffsets, GroupLag::Unknown), Cell::Unknown);
+        let silent = LagByBroker::from([("a".into(), GroupLag::NoOffsets)]);
+        assert_eq!(total_lag(&masters, &silent), Cell::Unknown);
     }
 
     #[test]

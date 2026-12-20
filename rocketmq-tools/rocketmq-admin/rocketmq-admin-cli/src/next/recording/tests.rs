@@ -83,10 +83,14 @@ async fn a_group_round_includes_both_growth_samples_and_separates_diagnosis() {
         let count = |verb: &str, method: &str| rows.iter().filter(|r| r["verb"] == verb && r["q"] == method).count();
         assert_eq!(count("get", "get_all_subscription_group"), 1);
         assert_eq!(count("ls", "get_all_subscription_group"), 1);
-        for kind in ["groups", "queues", "clients"] {
+        for (kind, method) in [
+            ("groups", "get_all_subscription_group"),
+            ("queues", "cluster_consumer_inventory"),
+            ("clients", "cluster_consumer_inventory"),
+        ] {
             assert!(
                 rows.iter()
-                    .any(|r| r["verb"] == "ls" && r["kind"] == kind && r["q"] == "cluster_consumer_inventory")
+                    .any(|r| r["verb"] == "ls" && r["kind"] == kind && r["q"] == method)
             );
         }
         assert_eq!(count("ls", "query_broker_lag"), 1);

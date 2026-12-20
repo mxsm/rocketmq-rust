@@ -122,11 +122,14 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    /// A bound group needs no NameServer inventory. A watch (or a predicate
-    /// without columns) still observes the group once, using its current lag.
+    /// A bound group needs no inventory, only the columns in its condition. A
+    /// watch (or a predicate without columns) still observes its current lag.
     pub(super) fn for_group_observation(condition: Option<&str>, max_calls: usize) -> Result<Self, PlanError> {
         let mut plan = Self::compile(Kind::Groups, condition, max_calls)?;
-        plan.reads.remove(&Read::GroupInventory);
+        let configured = |name: &&str| plan.references(name);
+        if !["topics", "consume_enabled"].iter().any(configured) {
+            plan.reads.remove(&Read::GroupConfig);
+        }
         if condition.is_none() || plan.reads.is_empty() {
             plan.reads = BTreeSet::from([Read::GroupLag]);
         }
@@ -197,7 +200,7 @@ impl Plan {
             .map(compile_strict)
             .transpose()
             .map_err(PlanError::Condition)?;
-        let mut reads = BTreeSet::from_iter(kind.inventory_for(condition.is_some()).iter().copied());
+        let mut reads = BTreeSet::from_iter(kind.inventory().iter().copied());
         if let Some(expr) = &condition {
             for name in expr.columns() {
                 let Some(column) = kind.columns().iter().find(|column| column.name == name) else {
@@ -252,7 +255,7 @@ impl Plan {
             sizes.objects
         };
         let undecided = self.decide(&Row::default())? == StrictMatch::Unknown && candidates != Some(0);
-        let inventory = self.kind.inventory_for(self.condition.is_some());
+        let inventory = self.kind.inventory();
         for &read in &self.reads {
             if !undecided && !inventory.contains(&read) {
                 continue;
@@ -405,7 +408,10 @@ impl Schedule {
 
     fn describe(&self, budget: usize) -> String {
         let mut text = String::from("CALLS    READ METHOD\n");
-        let mut total = self.known.to_string();
+        let mut total = Vec::new();
+        if self.known > 0 || !self.symbolic() {
+            total.push(self.known.to_string());
+        }
         let mut filtered = false;
         for &(read, count) in &self.steps {
             if read.after_filter() && !filtered {
@@ -416,7 +422,7 @@ impl Schedule {
                 Some(n) => n.to_string(),
                 None => {
                     let term = self.sizes.formula(read.unit());
-                    let _ = write!(total, " + {term}");
+                    total.push(term.clone());
                     term
                 }
             };
@@ -427,6 +433,7 @@ impl Schedule {
         } else {
             call_unit(self.known)
         };
+        let total = total.join(" + ");
         let _ = writeln!(text, "Upper bound: {total} {noun}  |  Budget: {budget} (--max-calls)");
         if self.symbolic() {
             let _ = writeln!(text, "{UNITS}.");

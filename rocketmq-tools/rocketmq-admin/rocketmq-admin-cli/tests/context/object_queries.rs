@@ -178,6 +178,29 @@ async fn a_missing_group_never_triggers_a_creating_config_read() {
 }
 
 #[tokio::test]
+async fn a_filter_sees_configured_groups_without_a_retry_topic_or_offsets() {
+    let cluster = Cluster::new(Case::Healthy).await;
+    // "fresh" has neither. Its lag is a confirmed NULL, not an unread value.
+    for condition in ["lag IS NULL", "lag IS NULL AND consume_enabled = FALSE"] {
+        let idle = cluster.run(&["ls", "groups", "--where", condition], Complete).await;
+        assert_eq!(idle.rows().len(), 1, "{condition}");
+        assert_eq!(idle.row("group/fresh")["fields"]["lag"], Value::Null);
+        assert_eq!(idle.result["data"]["unmatched"], 1);
+    }
+    let lagging = cluster.run(&["ls", "groups", "--where", "lag >= 0"], Complete).await;
+    assert_eq!(lagging.rows().len(), 1);
+    assert_eq!(lagging.row("group/orders")["fields"]["lag"], 24_002);
+    // With one master down, only the answer from the other is known.
+    let partial = check_allow_unknown(
+        &Cluster::new(Case::Down).await,
+        &["ls", "groups", "--where", "lag IS NULL"],
+        Partial,
+    )
+    .await;
+    assert_unknown(partial.row("group/fresh"), "lag");
+}
+
+#[tokio::test]
 async fn a_confirmed_empty_queue_has_no_last_message_timestamp() {
     let address = "queue/Orders@broker-a:0";
     let run = Cluster::new(Case::EmptyQueue)
@@ -210,15 +233,15 @@ async fn filters_reuse_topic_configuration_and_only_probe_undecided_brokers() {
 }
 
 #[tokio::test]
-async fn a_500_group_lag_query_fits_exactly_eleven_calls_on_ten_brokers() {
+async fn a_500_group_lag_query_fits_exactly_twenty_calls_on_ten_brokers() {
     let cluster = Cluster::new(Case::ManyGroups).await;
-    let mut args = ["ls", "groups", "--where", "lag > 10000", "--max-calls", "10"];
+    let mut args = ["ls", "groups", "--where", "lag > 10000", "--max-calls", "19"];
     let blocked = check_allow_unknown(&cluster, &args, Invalid).await;
     assert!(blocked.discovery.is_empty() && blocked.calls.iter().all(Vec::is_empty));
-    args[5] = "11";
+    args[5] = "20";
     let complete = cluster.run(&args, Complete).await;
-    assert_eq!(complete.discovery, [224]);
-    assert_eq!(complete.calls, vec![vec![317]; 10]);
+    assert!(complete.discovery.is_empty());
+    assert_eq!(complete.calls, vec![vec![201, 317]; 10]);
     assert_eq!(complete.rows().len(), 500);
     for row in complete.rows() {
         assert_eq!(row["fields"]["lag"], 120_010);
@@ -232,8 +255,8 @@ async fn a_decisive_cheap_filter_skips_client_queries_and_shared_reads_are_charg
         .run(&["ls", "groups", "--where", "lag < 10 AND clients > 0"], Complete)
         .await;
     assert!(filtered.rows().is_empty());
-    assert_eq!(filtered.result["data"]["unmatched"], 1);
-    assert_eq!(filtered.calls, vec![vec![317]; 2]);
+    assert_eq!(filtered.result["data"]["unmatched"], 2);
+    assert_eq!(filtered.calls, vec![vec![201, 317]; 2]);
     let queues = cluster
         .run(
             &[

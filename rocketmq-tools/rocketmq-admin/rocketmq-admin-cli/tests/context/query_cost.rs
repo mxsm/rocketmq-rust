@@ -14,13 +14,14 @@
 
 //! Compare the offline estimate with the requests observed by independent loopback peers.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::process::Command;
 use std::time::Duration;
 
 use rocketmq_admin_core::core::broker_lag::{BrokerLagQueryAdmin, GroupLag, QueryBrokerLagRequest};
-use rocketmq_admin_core::core::consumer::ConsumerQueryAdmin;
+use rocketmq_admin_core::core::config_state::ConfigStateQueryAdmin;
 use rocketmq_admin_core::core::security::AdminCredentials;
 use rocketmq_admin_core::read_client_adapter::{ClientRuntime, ClientRuntimeConfig, ReadAdminBuilder, TelemetryHandle};
 use rocketmq_model::common::mq_version::CURRENT_VERSION;
@@ -43,7 +44,7 @@ fn batch(broker: &str) -> Value {
 }
 
 #[test]
-fn offline_group_lag_bound_matches_inventory_and_broker_rpcs() {
+fn offline_group_lag_bound_matches_the_broker_rpcs() {
     let peers: [_; 3] = std::array::from_fn(|_| {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -82,13 +83,25 @@ fn offline_group_lag_bound_matches_inventory_and_broker_rpcs() {
             .instance_name(format!("query-cost-{}", ns.local_addr().unwrap().port()))
             .credentials(AdminCredentials::try_new("test", "test", None).unwrap());
         let mut session = Box::pin(builder.build_and_start()).await.unwrap();
-        let topics: Vec<_> = (0..GROUPS).map(|i| format!("%RETRY%group-{i}")).collect();
+        let tables: serde_json::Map<_, _> = (0..GROUPS)
+            .map(|i| format!("group-{i}"))
+            .map(|name| (name.clone(), json!({"groupName": name, "consumeEnable": true})))
+            .collect();
+        let tables = json!({"subscriptionGroupTable": tables, "forbiddenTable": {},
+            "dataVersion": {"counter": 1, "timestamp": 1, "stateVersion": 0}});
+        let reply = |code, broker| match code {
+            201 => Some((0, tables.clone())),
+            317 => Some((0, batch(broker))),
+            _ => None,
+        };
         let (mut names, mut first, mut second) = (vec![], vec![], vec![]);
         let reads = async {
-            let inventory = session.cluster_consumer_inventory("EastTestCluster").await.unwrap();
-            assert_eq!(inventory.groups.len(), GROUPS);
-            let brokers = [("broker-a".to_owned(), a_addr), ("broker-b".to_owned(), b_addr)].into();
-            let query = QueryBrokerLagRequest::try_new(brokers, inventory.groups, Duration::from_secs(5)).unwrap();
+            let brokers = BTreeMap::from([("broker-a".to_owned(), a_addr), ("broker-b".to_owned(), b_addr)]);
+            let inventory = session.get_all_subscription_group(&brokers).await.unwrap();
+            assert!(!inventory.partial);
+            let groups: BTreeSet<_> = inventory.data.into_values().flat_map(BTreeMap::into_keys).collect();
+            assert_eq!(groups.len(), GROUPS);
+            let query = QueryBrokerLagRequest::try_new(brokers, groups, Duration::from_secs(5)).unwrap();
             let mut remaining = 2;
             let result = session.query_broker_lag(&query, &mut remaining).await.unwrap();
             assert_eq!(remaining, 0);
@@ -98,15 +111,15 @@ fn offline_group_lag_bound_matches_inventory_and_broker_rpcs() {
         };
         tokio::select! {
             () = reads => (),
-            _ = serve_with_limit(&ns, &mut names, 1, |_, _| Some((0, json!({"topicList": topics})))) => unreachable!(),
-            _ = serve_with_limit(&a, &mut first, 1, |_, _| Some((0, batch("broker-a")))) => unreachable!(),
-            _ = serve_with_limit(&b, &mut second, 1, |_, _| Some((0, batch("broker-b")))) => unreachable!(),
+            _ = serve_with_limit(&ns, &mut names, 1, |_, _| None) => unreachable!(),
+            _ = serve_with_limit(&a, &mut first, 2, |r, _| reply(r.code(), "broker-a")) => unreachable!(),
+            _ = serve_with_limit(&b, &mut second, 2, |r, _| reply(r.code(), "broker-b")) => unreachable!(),
             _ = tokio::time::sleep(Duration::from_secs(12)) => panic!("inventory or lag query stalled"),
         }
         Box::pin(session.shutdown()).await;
-        assert_eq!(names, [224]);
-        assert_eq!(first, [317]);
-        assert_eq!(second, [317]);
+        assert!(names.is_empty());
+        assert_eq!(first, [201, 317]);
+        assert_eq!(second, [201, 317]);
         names.len() + first.len() + second.len()
     });
     assert!(owner.block_on(runtime.shutdown()).is_healthy());

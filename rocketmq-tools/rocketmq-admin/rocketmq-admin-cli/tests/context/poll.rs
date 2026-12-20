@@ -182,7 +182,7 @@ async fn run(case: Case) -> Output {
                 return None;
             }
             if case == Case::Missing {
-                return Some((0, json!({"consumeStatsList":[], "totalDiff":0, "totalInflightDiff":0})));
+                return Some((1, json!({})));
             }
             Some((0, batch("broker-b", 32)))
         }) => unreachable!(),

@@ -81,7 +81,7 @@ fn invalid_live_queries_are_rejected_before_discovery() {
 }
 
 #[test]
-fn one_lag_batch_per_broker_and_one_inventory_call() {
+fn one_inventory_and_one_lag_batch_per_broker() {
     let plan = offline(
         &[
             "ls",
@@ -96,7 +96,7 @@ fn one_lag_batch_per_broker_and_one_inventory_call() {
         ],
         0,
     );
-    assert!(plan.contains("query_broker_lag") && plan.contains("11 calls"), "{plan}");
+    assert!(plan.contains("query_broker_lag") && plan.contains("20 calls"), "{plan}");
     assert!(plan.contains("200"));
     assert!(!plan.contains("consumer_connection_at"));
 }
@@ -189,7 +189,7 @@ fn unresolved_counts_never_use_nameserver_count_or_assume_zero_clients() {
         ],
         0,
     );
-    assert!(plan.contains("Upper bound: 1 call"), "{plan}");
+    assert!(plan.contains("Upper bound: B calls"), "{plan}");
     assert!(!plan.contains("consumer_running_info_at"));
 }
 
