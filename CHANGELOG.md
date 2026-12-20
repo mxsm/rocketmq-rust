@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store-local):** Document how `ConsumeQueueTimeBoundary::Upper` behaves for each queue type: a single queue returns the last offset at or before the target time (or zero), while a batch queue returns the last qualifying batch base offset in the first file at or after the target ([#15223](https://github.com/mxsm/rocketmq-rust/issues/15223)).
 - **docs(transport):** Correct the `DeferredExpiry::resume_cutoff` Rustdoc: the cutoff is an exclusive deadline, so deferred business recovery must start strictly before it, and `None` means the owner has no deadline ([#15222](https://github.com/mxsm/rocketmq-rust/issues/15222)).
 - **docs(protocol):** Correct the `RemotingCommandFactory::create_request` Rustdoc: the supplied bytes are stored in the command body, and callers who send the body separately should start from `create_remoting_command` and pass the body length to `EncodedFrameHead::from_command_and_body_len` ([#15198](https://github.com/mxsm/rocketmq-rust/issues/15198)).
 - **docs(store):** Explain that `PutMessagePreflight::is_writeable` requires the running flags to allow writes, no started shutdown, an open CommitLog queue, and any required Controller write lease to be active and unexpired ([#15203](https://github.com/mxsm/rocketmq-rust/issues/15203)).
