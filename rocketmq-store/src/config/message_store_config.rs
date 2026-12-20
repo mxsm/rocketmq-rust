@@ -1354,7 +1354,7 @@ pub struct MessageStoreConfig {
     #[serde(default)]
     pub ha_flow_control_enable: bool,
 
-    #[serde(default = "defaults::topic_queue_lock_num")]
+    #[serde(default = "defaults::max_ha_transfer_byte_in_second")]
     pub max_ha_transfer_byte_in_second: usize,
 
     #[serde(default = "defaults::ha_max_time_slave_not_catchup")]
@@ -2824,6 +2824,14 @@ mod tests {
         assert_eq!(properties["commitLogMicroBatchMaxItems"], "32");
         assert_eq!(properties["commitLogMicroBatchMaxBytes"], (1024 * 1024).to_string());
         assert_eq!(properties["commitLogMicroBatchMaxWaitMicros"], "0");
+    }
+
+    #[test]
+    fn serde_defaults_the_ha_transfer_limit_to_the_production_value() -> Result<(), serde_json::Error> {
+        let legacy: MessageStoreConfig = serde_json::from_str("{}")?;
+
+        assert_eq!(legacy.max_ha_transfer_byte_in_second, 100 * 1024 * 1024);
+        Ok(())
     }
 
     #[test]
