@@ -217,6 +217,7 @@ impl CommandExecute for UpdateTopicSubCommand {
             &client_runtime,
             "updateTopic",
             preview.brokers(),
+            preview.without_master(),
             self.common_args.skip_confirm,
             |current, resets| self.compare(current, &config, resets),
         )
