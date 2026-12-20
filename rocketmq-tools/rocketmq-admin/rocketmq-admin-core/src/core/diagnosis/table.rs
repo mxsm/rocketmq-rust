@@ -61,10 +61,12 @@ enum Scope {
     Backlog,
 }
 
-/// Evidence needed to exclude a cause after checking for a positive finding.
+/// Answers a conclusion needs before it stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Coverage {
+    /// One observation settles it, whatever the other Brokers would have said.
     Any,
+    /// Every Broker must have answered.
     All,
 }
 
@@ -75,6 +77,10 @@ struct Rule {
     pub scope: Scope,
     /// Reads needed by the predicate, in addition to the backlog precondition.
     pub requires: &'static [EvidenceSource],
+    /// Answers needed to report the cause. A share, a rate or a median of the
+    /// group total can change in either direction with each missing Broker.
+    pub confirm: Coverage,
+    /// Answers needed to exclude the cause.
     pub rule_out: Coverage,
     pub evaluate: fn(&RuleInput<'_>) -> Option<RuleOutcome>,
 }
@@ -225,6 +231,7 @@ const RULES: &[Rule] = &[
         id: "no_online_consumer",
         scope: Scope::Always,
         requires: &[EvidenceSource::ConsumerConnections, EvidenceSource::ConsumerGroup],
+        confirm: Coverage::Any,
         rule_out: Coverage::Any,
         evaluate: no_online_consumer,
     },
@@ -232,6 +239,7 @@ const RULES: &[Rule] = &[
         id: "consumption_disabled",
         scope: Scope::Always,
         requires: &[EvidenceSource::ConsumerGroup],
+        confirm: Coverage::Any,
         rule_out: Coverage::All,
         evaluate: consumption_disabled,
     },
@@ -239,6 +247,7 @@ const RULES: &[Rule] = &[
         id: "read_permission_missing",
         scope: Scope::Always,
         requires: &[EvidenceSource::TopicRoute],
+        confirm: Coverage::Any,
         rule_out: Coverage::All,
         evaluate: read_permission_missing,
     },
@@ -250,6 +259,7 @@ const RULES: &[Rule] = &[
             EvidenceSource::ConsumerConnections,
             EvidenceSource::ConsumerGroup,
         ],
+        confirm: Coverage::Any,
         rule_out: Coverage::All,
         evaluate: consumer_missing_on_broker,
     },
@@ -257,6 +267,7 @@ const RULES: &[Rule] = &[
         id: "consume_throughput_low",
         scope: Scope::Backlog,
         requires: &[EvidenceSource::ConsumerLag],
+        confirm: Coverage::All,
         rule_out: Coverage::Any,
         evaluate: consume_throughput_low,
     },
@@ -264,6 +275,7 @@ const RULES: &[Rule] = &[
         id: "lag_concentrated_on_broker",
         scope: Scope::Backlog,
         requires: &[EvidenceSource::ConsumerLag],
+        confirm: Coverage::All,
         rule_out: Coverage::All,
         evaluate: lag_concentrated_on_broker,
     },
@@ -271,6 +283,7 @@ const RULES: &[Rule] = &[
         id: "lag_concentrated_on_queue",
         scope: Scope::Backlog,
         requires: &[EvidenceSource::ConsumerLag],
+        confirm: Coverage::All,
         rule_out: Coverage::All,
         evaluate: lag_concentrated_on_queue,
     },
@@ -278,6 +291,7 @@ const RULES: &[Rule] = &[
         id: "consume_delay",
         scope: Scope::Backlog,
         requires: &[EvidenceSource::ConsumerLag],
+        confirm: Coverage::All,
         rule_out: Coverage::All,
         evaluate: consume_delay,
     },
@@ -289,6 +303,7 @@ const RULES: &[Rule] = &[
             EvidenceSource::ConsumerConnections,
             EvidenceSource::ConsumerGroup,
         ],
+        confirm: Coverage::Any,
         rule_out: Coverage::All,
         evaluate: pop_inflight_high,
     },
@@ -296,6 +311,7 @@ const RULES: &[Rule] = &[
         id: "retry_queue_growing",
         scope: Scope::Backlog,
         requires: &[EvidenceSource::RetryTopicStats],
+        confirm: Coverage::Any,
         rule_out: Coverage::All,
         evaluate: retry_queue_growing,
     },
@@ -303,6 +319,7 @@ const RULES: &[Rule] = &[
         id: "dead_letter_queue_growing",
         scope: Scope::Backlog,
         requires: &[EvidenceSource::DeadLetterTopicStats],
+        confirm: Coverage::Any,
         rule_out: Coverage::All,
         evaluate: dead_letter_queue_growing,
     },
@@ -450,6 +467,11 @@ fn consumer_missing_on_broker(input: &RuleInput<'_>) -> Option<RuleOutcome> {
             AtLeast,
             Count(1),
         ));
+    }
+    // Silent Brokers may hold the only consumers, or the group may have none
+    // at all. Only a known consumer elsewhere makes this a local problem.
+    if input.coverage.is_some() && group.online_broker_count == 0 {
+        return Some(unmeasured(EvidenceSource::ConsumerConnections, "online_broker_count"));
     }
     let lag = unattended
         .iter()

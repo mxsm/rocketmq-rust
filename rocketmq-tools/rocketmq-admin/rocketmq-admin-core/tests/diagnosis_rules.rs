@@ -480,6 +480,53 @@ fn a_positive_observation_precedes_missing_answers() {
 }
 
 #[test]
+fn a_share_rate_or_median_of_the_backlog_needs_every_broker() {
+    type Change = fn(&mut Sample);
+    let cases: [(&str, Change); 4] = [
+        ("consume_throughput_low", |s| s.lag.consume_tps = 0.5),
+        ("lag_concentrated_on_broker", |s| {
+            s.lag = lag([1_400, 1_400, 600, 600]);
+        }),
+        ("lag_concentrated_on_queue", |s| s.lag = lag([2_800, 400, 400, 400])),
+        ("consume_delay", |s| s.lag.delay.consume_delay_ms = Some(300_000)),
+    ];
+    for (id, change) in cases {
+        let mut sample = Sample::complete();
+        change(&mut sample);
+        assert!(matches!(sample.check(id, None), RuleOutcome::Holds(_)), "{id}");
+        // The silent Broker can hold most of the backlog or the throughput.
+        sample.partial(EvidenceSource::ConsumerLag);
+        assert_eq!(
+            sample.check(id, None),
+            RuleOutcome::Unknown(vec![MissingEvidence::Coverage {
+                source: EvidenceSource::ConsumerLag,
+                coverage: sample.coverage[&EvidenceSource::ConsumerLag].clone(),
+            }]),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn an_unattended_broker_needs_a_known_consumer_elsewhere() {
+    let mut sample = Sample::complete();
+    offline(&mut sample.details.brokers[0]);
+    sample.partial(EvidenceSource::ConsumerConnections);
+    assert!(matches!(
+        sample.check("consumer_missing_on_broker", None),
+        RuleOutcome::Holds(_)
+    ));
+    // Nobody is connected to the Broker that answered. The other one is
+    // silent, so the group may have no consumer at all.
+    sample.details.brokers.truncate(1);
+    sample.details.total_connection_count = 0;
+    assert!(matches!(
+        sample.check("consumer_missing_on_broker", None),
+        RuleOutcome::Unknown(_)
+    ));
+}
+
+#[test]
 fn configuration_and_connections_do_not_share_completeness() {
     let mut sample = Sample::complete();
     sample.partial(EvidenceSource::ConsumerConnections);

@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! The scope of a rule and the evidence needed to exclude it are different.
-//! A known positive observation survives gaps in other Brokers' replies.
+//! An observation on one Broker survives gaps in other Brokers' replies. A
+//! conclusion about the whole backlog does not.
 
 use super::{Coverage, Rule, RuleInput, Scope, RULES};
 use crate::core::diagnosis::{
@@ -67,10 +68,10 @@ impl Rule {
             }
         }
 
-        let checked = (self.evaluate)(input);
-        if let Some(outcome @ RuleOutcome::Holds(_)) = checked {
-            return outcome;
-        }
+        let checked = match (self.evaluate)(input) {
+            Some(outcome @ RuleOutcome::Holds(_)) if self.confirm == Coverage::Any => return outcome,
+            other => other,
+        };
 
         let mut missing = Vec::new();
         for &source in self.requires {
