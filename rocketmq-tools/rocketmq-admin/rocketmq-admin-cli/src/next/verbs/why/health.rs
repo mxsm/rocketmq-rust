@@ -139,6 +139,11 @@ pub(super) fn probes<'a>(scope: &Scope, broker: &'a HealthBroker) -> impl Iterat
 }
 
 impl Probe {
+    /// A registered replica of a named context is outside its authorization.
+    pub(super) fn permitted(&self) -> bool {
+        self.permitted
+    }
+
     pub(super) fn broker_id(&self) -> u64 {
         self.instance.broker_id
     }
@@ -229,16 +234,58 @@ fn detail(gap: &Gap) -> String {
     format!("{} {reason}", gap.source)
 }
 
+/// The same rules over the instances that a named context may read.
+pub(super) struct Pinned<A> {
+    pub(super) rules: Vec<Assessment<A>>,
+    pub(super) incomplete: Vec<Gap>,
+}
+
+/// Decide from every registered instance first. An unread replica leaves a rule
+/// open, and its absence is by design rather than a failed read. If the pinned
+/// masters answered the rule, report that the replicas were not checked. Any
+/// gap on the masters themselves stays unknown.
+fn settle<A>(
+    rules: Vec<Assessment<A>>,
+    pinned: Vec<Assessment<A>>,
+    replicas_not_checked: &mut Vec<&'static str>,
+) -> Vec<Assessment<A>> {
+    let mut pinned: BTreeMap<_, _> = pinned.into_iter().map(|rule| (rule.rule_id, rule.outcome)).collect();
+    let mut settled = Vec::with_capacity(rules.len());
+    for mut rule in rules {
+        if matches!(rule.outcome, Outcome::Unknown(_)) {
+            match pinned.remove(rule.rule_id) {
+                Some(Outcome::RuledOut(_) | Outcome::NotApplicable) => {
+                    replicas_not_checked.push(rule.rule_id);
+                    continue;
+                }
+                Some(gaps @ Outcome::Unknown(_)) => rule.outcome = gaps,
+                Some(Outcome::Holds(_)) | None => {}
+            }
+        }
+        settled.push(rule);
+    }
+    settled
+}
+
 /// Keep the stable severity and confidence ordering used by the health
 /// reports. Inapplicable checks do not count as exclusions.
 pub(super) fn report<A>(
     subject: Subject,
     rules: Vec<Assessment<A>>,
     incomplete: Vec<Gap>,
+    pinned: Option<Pinned<A>>,
     follow: impl FnOnce(&BTreeSet<&'static str>, Option<&A>) -> Next,
     request: &Request<'_>,
 ) -> Report {
     let mut output = Report::default();
+    let mut replicas_not_checked = Vec::new();
+    let (rules, incomplete) = match pinned {
+        Some(pinned) => (
+            settle(rules, pinned.rules, &mut replicas_not_checked),
+            pinned.incomplete,
+        ),
+        None => (rules, incomplete),
+    };
     let mut missing = BTreeSet::new();
     let mut findings = Vec::new();
     let mut ruled_out = Vec::new();
@@ -280,7 +327,7 @@ pub(super) fn report<A>(
             explains: Vec::new(),
         })
         .collect();
-    explain(
+    let mut output = explain(
         output,
         subject,
         causes,
@@ -288,12 +335,64 @@ pub(super) fn report<A>(
         next,
         request.all,
         request.fail_on_cause,
-    )
+    );
+    if let Some(view) = &mut output.diagnosis {
+        view.replicas_not_checked = replicas_not_checked;
+    }
+    output
 }
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_admin_core::core::diagnosis::{Comparison, Condition, RuleValue};
+
     use super::*;
+
+    #[test]
+    fn an_unread_replica_is_not_a_failed_read_but_a_silent_master_is() {
+        let unknown = |source| {
+            Outcome::Unknown(vec![Gap {
+                source,
+                reason: GapReason::Timeout,
+                coverage: BrokerCoverage::default(),
+            }])
+        };
+        let excluded = || {
+            Outcome::RuledOut(Comparison {
+                metric: "count",
+                actual: RuleValue::Count(0),
+                condition: Condition::AtLeast,
+                threshold: RuleValue::Count(1),
+            })
+        };
+        let rules = |outcomes: Vec<(&'static str, Outcome<()>)>| {
+            let outcomes = outcomes.into_iter();
+            outcomes
+                .map(|(rule_id, outcome)| Assessment { rule_id, outcome })
+                .collect::<Vec<_>>()
+        };
+        let mut not_checked = Vec::new();
+        let settled = settle(
+            rules(vec![
+                ("master_only", excluded()),
+                ("inactive", unknown("all")),
+                ("config", unknown("all")),
+                ("store", unknown("all")),
+            ]),
+            rules(vec![
+                ("master_only", unknown("ignored")),
+                ("inactive", excluded()),
+                ("config", Outcome::NotApplicable),
+                ("store", unknown("master")),
+            ]),
+            &mut not_checked,
+        );
+        assert_eq!(not_checked, ["inactive", "config"]);
+        assert_eq!(
+            settled,
+            rules(vec![("master_only", excluded()), ("store", unknown("master"))])
+        );
+    }
 
     #[test]
     fn reject_ambiguous_or_empty_registration_sets_on_replay() {

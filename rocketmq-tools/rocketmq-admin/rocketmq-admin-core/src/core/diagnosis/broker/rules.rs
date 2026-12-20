@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 
 use super::evidence_id::{BROKER_CONFIG, BROKER_DIAGNOSTICS, BROKER_SUMMARY, HA_STATUS};
-use super::{Advice, Diagnostics, Evidence, DISPATCH_BEHIND_BYTES_LIMIT, SYNC_REPLICATION_WAIT_LIMIT_MILLIS};
+use super::{Advice, Config, Diagnostics, Evidence, DISPATCH_BEHIND_BYTES_LIMIT, SYNC_REPLICATION_WAIT_LIMIT_MILLIS};
 use crate::core::diagnosis::health::{Assessment, Finding, Gap, Outcome};
 use crate::core::diagnosis::Condition::{AtLeast, Equal};
 use crate::core::diagnosis::RuleValue::{Bytes, Count, Flag, Millis};
@@ -559,6 +559,24 @@ fn index_rebuild_failed(input: &Input<'_>) -> Decision {
     )
 }
 
+fn settings(row: &Config) -> [(&'static str, Option<i128>); 4] {
+    [
+        (
+            "send_message_thread_pool_nums",
+            row.send_message_thread_pool_nums.map(Into::into),
+        ),
+        (
+            "pull_message_thread_pool_nums",
+            row.pull_message_thread_pool_nums.map(Into::into),
+        ),
+        (
+            "flush_delay_offset_interval_ms",
+            row.flush_delay_offset_interval_ms.map(Into::into),
+        ),
+        ("max_client_event_count", row.max_client_event_count.map(Into::into)),
+    ]
+}
+
 fn config_inconsistent(input: &Input<'_>) -> Decision {
     let summary = &input.evidence.summary;
     let config = &input.evidence.config;
@@ -566,33 +584,17 @@ fn config_inconsistent(input: &Input<'_>) -> Decision {
     if summary.is_complete() && summary.rows.len() == 1 && rows.len() < 2 {
         return Outcome::NotApplicable;
     }
-    if let Some(first) = rows.first() {
-        // An absent setting and an explicit value differ. If every instance
-        // omits a setting, we have no basis for asserting the values agree.
+    let mut compared = false;
+    if let Some((first, others)) = rows.split_first() {
+        // An absent setting and an explicit value differ. A setting that every
+        // instance omits does not exist in this Broker, so nothing can differ.
+        // A Rust Broker has no send or pull thread pool, for example.
         let mut fields = Vec::new();
-        if rows
-            .iter()
-            .any(|r| r.send_message_thread_pool_nums != first.send_message_thread_pool_nums)
-        {
-            fields.push("send_message_thread_pool_nums");
-        }
-        if rows
-            .iter()
-            .any(|r| r.pull_message_thread_pool_nums != first.pull_message_thread_pool_nums)
-        {
-            fields.push("pull_message_thread_pool_nums");
-        }
-        if rows
-            .iter()
-            .any(|r| r.flush_delay_offset_interval_ms != first.flush_delay_offset_interval_ms)
-        {
-            fields.push("flush_delay_offset_interval_ms");
-        }
-        if rows
-            .iter()
-            .any(|r| r.max_client_event_count != first.max_client_event_count)
-        {
-            fields.push("max_client_event_count");
+        for (index, (name, value)) in settings(first).into_iter().enumerate() {
+            compared |= value.is_some();
+            if others.iter().any(|row| settings(row)[index].1 != value) {
+                fields.push(name);
+            }
         }
         if !fields.is_empty() {
             return holds(
@@ -617,12 +619,7 @@ fn config_inconsistent(input: &Input<'_>) -> Decision {
     if !config.is_complete()
         || rows.len() < 2
         || !covers_instances(input.evidence, rows.iter().map(|row| row.broker_id))
-        || rows.iter().any(|r| {
-            r.send_message_thread_pool_nums.is_none()
-                || r.pull_message_thread_pool_nums.is_none()
-                || r.flush_delay_offset_interval_ms.is_none()
-                || r.max_client_event_count.is_none()
-        })
+        || !compared
     {
         gaps.push(config.gap(BROKER_CONFIG));
     }

@@ -283,8 +283,12 @@ rocketmq-rs why east-test:broker/broker-a --fail-on cause --output json
 诊断只读，依据包括实例摘要、Broker 诊断信息和 HA 复制状态。配置对比仅检查
 `send_message_thread_pool_nums`、`pull_message_thread_pool_nums`、
 `flush_delay_offset_interval_ms` 和 `max_client_event_count`。
+所有实例都没有返回的配置项会跳过，例如 Rust Broker 没有线程池大小这两项。
 在已登记环境中，CLI 只向固定的主节点地址发送 Broker 查询。
-若必须直接查询副本才能判断，相关规则的结果为未知。
+某条规则在主节点上没有发现问题，但还需要查询副本时，报告把它列在
+`REPLICAS   not checked` 下，JSON 中对应 `replicasNotChecked`。
+这类规则不算已排除，也不影响退出码。要连同副本一起检查，请使用 `-n`。
+固定的主节点没有应答时，相关规则仍为未知。
 
 报告同时列出已确认的根因和缺失的证据。用 `--all` 查看所有已排除的规则。
 不适用的规则会略过。证据完整时退出 0，部分结果退出 70，加上 `--allow-unknown` 后退出 0。

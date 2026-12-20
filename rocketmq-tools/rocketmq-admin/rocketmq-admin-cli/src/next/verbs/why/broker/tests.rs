@@ -86,7 +86,7 @@ fn broker_causes_including_ties_match_the_saved_mcp_reports() {
         let name = mcp["target"]["broker_name"].as_str().unwrap();
         let address = format!("broker/{name}").parse().unwrap();
         let request = Request::new(&address, None, None, true, true).unwrap();
-        let result = report(name, &evidence(&mcp), &request);
+        let result = report(name, &evidence(&mcp), None, &request);
         let expected = mcp["root_causes"].as_array().unwrap();
         assert_eq!(result.exit_code(false) == 1, !expected.is_empty(), "{path:?}");
         let data = serde_json::to_value(result.diagnosis.unwrap()).unwrap();

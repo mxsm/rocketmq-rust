@@ -367,11 +367,19 @@ fn config_compares_optional_values_without_claiming_unmeasured_agreement() {
             e.config.rows[1].pull_message_thread_pool_nums = Some(8);
         },
     );
+    // Compare what the Broker version has. Only an empty set proves nothing.
     let mut e = healthy();
     for row in &mut e.config.rows {
+        row.send_message_thread_pool_nums = None;
+        row.pull_message_thread_pool_nums = None;
         row.max_client_event_count = None;
     }
-    unknown(&e, id, BROKER_CONFIG, GapReason::NotSupported);
+    assert_eq!(negative(&e, id).actual, RuleValue::Count(0));
+    let mut empty = e.clone();
+    for row in &mut empty.config.rows {
+        row.flush_delay_offset_interval_ms = None;
+    }
+    unknown(&empty, id, BROKER_CONFIG, GapReason::NotSupported);
     e.config.rows[1].max_client_event_count = Some(100);
     let finding = holds(&e, id, Advice::ConfigInconsistent);
     assert!(finding.reasoning.contains("max_client_event_count"));

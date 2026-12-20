@@ -24,7 +24,7 @@ use rocketmq_admin_core::core::broker::HealthBroker;
 use rocketmq_admin_core::core::diagnosis::GapReason;
 use rocketmq_admin_core::core::diagnosis::broker::evidence_id::{BROKER_CONFIG, BROKER_DIAGNOSTICS, HA_STATUS};
 use rocketmq_admin_core::core::diagnosis::broker::{self, Advice, Evidence, Instance};
-use rocketmq_admin_core::core::diagnosis::health::Rows;
+use rocketmq_admin_core::core::diagnosis::health::{Gap, Rows};
 
 use super::{Error, Next, Reads, Report, Request, Scope, Subject, health};
 
@@ -36,19 +36,22 @@ pub(super) async fn run(
 ) -> Result<Report, Error> {
     let inventory = health::inventory(reads, scope).await?;
     let selected = inventory.iter().find(|broker| broker.broker_name == name);
-    let evidence = match selected {
+    let (evidence, pinned) = match selected {
         Some(target) => observe(reads, scope, target).await?,
-        None => Evidence {
-            summary: Rows::missing(GapReason::ObjectMissing(None)),
-            diagnostics: Rows::complete(Vec::new()),
-            ha: Rows::complete(Vec::new()),
-            config: Rows::complete(Vec::new()),
-        },
+        None => (
+            Evidence {
+                summary: Rows::missing(GapReason::ObjectMissing(None)),
+                diagnostics: Rows::complete(Vec::new()),
+                ha: Rows::complete(Vec::new()),
+                config: Rows::complete(Vec::new()),
+            },
+            None,
+        ),
     };
-    Ok(report(name, &evidence, request))
+    Ok(report(name, &evidence, pinned.as_ref(), request))
 }
 
-fn report(name: &str, evidence: &Evidence, request: &Request<'_>) -> Report {
+fn incomplete(evidence: &Evidence) -> Vec<Gap> {
     let mut gaps = Vec::new();
     if !evidence.diagnostics.is_complete() {
         gaps.push(evidence.diagnostics.gap(BROKER_DIAGNOSTICS));
@@ -59,12 +62,20 @@ fn report(name: &str, evidence: &Evidence, request: &Request<'_>) -> Report {
     if !evidence.ha.is_complete() {
         gaps.push(evidence.ha.gap(HA_STATUS));
     }
+    gaps
+}
+
+fn report(name: &str, evidence: &Evidence, pinned: Option<&Evidence>, request: &Request<'_>) -> Report {
     health::report(
         Subject::Broker {
             broker: name.to_owned(),
         },
         broker::assess(name, evidence),
-        gaps,
+        incomplete(evidence),
+        pinned.map(|evidence| health::Pinned {
+            rules: broker::assess(name, evidence),
+            incomplete: incomplete(evidence),
+        }),
         |missing, advice| follow(name, missing, advice),
         request,
     )
@@ -114,10 +125,17 @@ fn follow(name: &str, missing: &BTreeSet<&'static str>, advice: Option<&Advice>)
     }
 }
 
-async fn observe(reads: &mut dyn Reads, scope: &mut Scope, target: &HealthBroker) -> Result<Evidence, Error> {
+/// Return the evidence about every registered instance, and about the pinned
+/// master alone if the context may not read the replicas.
+async fn observe(
+    reads: &mut dyn Reads,
+    scope: &mut Scope,
+    target: &HealthBroker,
+) -> Result<(Evidence, Option<Evidence>), Error> {
     let has_master = target.broker_addrs.contains_key(&0);
-    let compare = target.broker_addrs.len() > 1;
     let count = health::runtime_calls(scope, target);
+    // One readable configuration has nothing to be compared with.
+    let compare = count > 1;
     scope.charge(count * (1 + usize::from(compare)) + usize::from(has_master))?;
 
     let mut summary = Vec::new();
@@ -125,14 +143,18 @@ async fn observe(reads: &mut dyn Reads, scope: &mut Scope, target: &HealthBroker
     let mut configs = Vec::new();
     let mut runtime_gaps = Vec::new();
     let mut config_gaps = Vec::new();
+    let mut unread = BTreeSet::new();
     for probe in health::probes(scope, target) {
+        if !probe.permitted() {
+            unread.insert(probe.broker_id());
+        }
         let active = match probe.runtime(reads).await {
             Ok(row) => {
                 diagnostics.push(row.diagnostics);
                 row.broker_active
             }
             Err(reason) => {
-                runtime_gaps.push((probe.label(), reason));
+                runtime_gaps.push((probe.broker_id(), probe.label(), reason));
                 None
             }
         };
@@ -143,7 +165,7 @@ async fn observe(reads: &mut dyn Reads, scope: &mut Scope, target: &HealthBroker
         if compare {
             match probe.config(reads).await {
                 Ok(row) => configs.push(row),
-                Err(reason) => config_gaps.push((probe.label(), reason)),
+                Err(reason) => config_gaps.push((probe.broker_id(), probe.label(), reason)),
             }
         }
     }
@@ -155,10 +177,28 @@ async fn observe(reads: &mut dyn Reads, scope: &mut Scope, target: &HealthBroker
     } else {
         Rows::complete(Vec::new())
     };
-    Ok(Evidence {
-        summary: Rows::complete(summary),
-        diagnostics: health::observed(diagnostics, &runtime_gaps),
-        config: health::observed(configs, &config_gaps),
-        ha,
-    })
+    // Rows exist only for instances that were read, so only the registrations
+    // and the gaps depend on which instances are in view.
+    let evidence = |hidden: &BTreeSet<u64>| {
+        let gaps = |all: &[(u64, String, GapReason)]| {
+            all.iter()
+                .filter(|(id, ..)| !hidden.contains(id))
+                .map(|(_, label, reason)| (label.clone(), *reason))
+                .collect::<Vec<_>>()
+        };
+        Evidence {
+            summary: Rows::complete(
+                summary
+                    .iter()
+                    .filter(|row: &&Instance| !hidden.contains(&row.broker_id))
+                    .copied()
+                    .collect(),
+            ),
+            diagnostics: health::observed(diagnostics.clone(), &gaps(&runtime_gaps)),
+            config: health::observed(configs.clone(), &gaps(&config_gaps)),
+            ha: ha.clone(),
+        }
+    };
+    let pinned = (has_master && !unread.is_empty()).then(|| evidence(&unread));
+    Ok((evidence(&BTreeSet::new()), pinned))
 }

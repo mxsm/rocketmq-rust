@@ -94,6 +94,7 @@ fn report(target: &Target<'_>, evidence: &Evidence, source: Source, request: &Re
         subject,
         delivery::assess(target, evidence, &Thresholds::DEFAULT),
         incomplete,
+        None,
         |missing, advice| follow(target, source, missing, advice),
         request,
     )

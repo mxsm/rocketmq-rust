@@ -433,11 +433,18 @@ expected_masters = {{ broker-a = "{}", broker-b = "{}" }}"#,
         };
         cluster.run(&mut pinned("cluster/prod-b"), Case::Skew, &[], 64).await;
         let report = cluster
-            .report(pinned(TARGET).args(["--max-calls", "5"]), Case::Skew, PINNED, 70)
+            .report(pinned(TARGET).args(["--max-calls", "5"]), Case::Skew, PINNED, 0)
             .await;
         assert_eq!(report["scope"]["context"], "east");
+        assert_eq!(report["status"], "complete");
         assert_eq!(rules(&report, "causes"), ["master_without_replica"]);
-        assert_unknown(&report, &["broker_instance_inactive", "version_skew"]);
+        // The replica runs another version, which this context cannot see.
+        let skipped = ["broker_instance_inactive", "version_skew"];
+        assert_eq!(report["data"]["replicasNotChecked"], json!(skipped));
+        assert!(rules(&report, "ruledOut").iter().all(|rule| !skipped.contains(rule)));
+        let mut table = command(&["why", TARGET, "--context", "east", "--context-file"]);
+        let text = cluster.run(table.arg(&file), Case::Skew, PINNED, 0).await;
+        assert!(String::from_utf8_lossy(&text.stdout).contains("REPLICAS   not checked"));
     }
 
     #[tokio::test]

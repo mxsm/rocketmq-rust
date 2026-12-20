@@ -283,6 +283,10 @@ pub(in crate::next) struct Explanation {
     causes: Vec<Cause>,
     ruled_out: Vec<Exclusion>,
     ruled_out_total: usize,
+    /// Rules that found nothing on the pinned masters, and would also need the
+    /// replicas. The context does not authorize reading them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    replicas_not_checked: Vec<&'static str>,
     #[serde(skip)]
     pub(in crate::next) fail: bool,
     #[serde(skip)]
@@ -364,6 +368,7 @@ fn explain(
         causes,
         ruled_out,
         ruled_out_total,
+        replicas_not_checked: Vec::new(),
         next_reason: next.reason,
     }));
     output
@@ -478,6 +483,13 @@ impl Explanation {
                 display(row.actual),
                 row.condition,
                 display(row.threshold)
+            );
+        }
+        if !self.replicas_not_checked.is_empty() {
+            let _ = writeln!(
+                out,
+                "REPLICAS   not checked, this context reads only its pinned masters\n           {}",
+                self.replicas_not_checked.join(", ")
             );
         }
     }
