@@ -1499,7 +1499,9 @@ pub fn parse_delay_level(level_string: &str) -> (BTreeMap<i32, i64>, i32) {
         let Ok(num) = num_str.parse::<i64>() else {
             continue;
         };
-        let delay_time_millis = tu * num;
+        let Ok(delay_time_millis) = tu.checked_mul(num) else {
+            continue;
+        };
         delay_level_table.insert(level, delay_time_millis);
     }
 
