@@ -19,6 +19,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
+
 use rocketmq_admin_core::core::diagnosis::cluster::evidence_id::{BROKER_ACTIVITY, BROKER_VERSION, HA_STATUS};
 use rocketmq_admin_core::core::diagnosis::cluster::{
     self, Advice, BrokerInventory, Evidence, Gaps, Instance, ReplicationSummary,
@@ -42,8 +44,12 @@ pub(super) async fn run(reads: &mut dyn Reads, scope: &mut Scope, request: &Requ
     let mut activity_missing = Vec::new();
     let mut version_missing = Vec::new();
     let mut ha_missing = Vec::new();
+    let mut unread = BTreeSet::new();
     for broker in &brokers {
         for probe in health::probes(scope, broker) {
+            if !probe.permitted() {
+                unread.insert(probe.label());
+            }
             let (broker_active, version, missing) = match probe.runtime(reads).await {
                 Ok(row) => (row.broker_active, row.version, GapReason::NotSupported),
                 Err(reason) => (None, None, reason),
@@ -74,11 +80,11 @@ pub(super) async fn run(reads: &mut dyn Reads, scope: &mut Scope, request: &Requ
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let inventory = BrokerInventory::from_rows(&scope.cluster, &instances, observed.clone());
     let replication = ReplicationSummary::from_ha(&scope.cluster, &masters, Some(&inventory), observed);
-    let gaps = Gaps {
+    let gaps = |count: usize, activity: &[(String, GapReason)], version: &[(String, GapReason)]| Gaps {
         inventory: None,
-        activity: gap(BROKER_ACTIVITY, instances.len(), &activity_missing),
-        version: if instances.len() > 1 {
-            gap(BROKER_VERSION, instances.len(), &version_missing)
+        activity: gap(BROKER_ACTIVITY, count, activity),
+        version: if count > 1 {
+            gap(BROKER_VERSION, count, version)
         } else {
             None
         },
@@ -87,8 +93,28 @@ pub(super) async fn run(reads: &mut dyn Reads, scope: &mut Scope, request: &Requ
     let evidence = Evidence {
         inventory: Some(&inventory),
         replication: Some(&replication),
-        gaps,
+        gaps: gaps(instances.len(), &activity_missing, &version_missing),
     };
+    // The replication view comes from the masters, so it is the same for both.
+    let masters_only = (!unread.is_empty()).then(|| {
+        let rows: Vec<_> = instances.iter().filter(|row| row.broker_id == 0).cloned().collect();
+        BrokerInventory::from_rows(&scope.cluster, &rows, inventory.generated_at.clone())
+    });
+    let pinned = masters_only.as_ref().map(|masters| {
+        let answered = |missing: &[(String, GapReason)]| {
+            let on_masters = missing.iter().filter(|(label, _)| !unread.contains(label));
+            on_masters.cloned().collect::<Vec<_>>()
+        };
+        Evidence {
+            inventory: Some(masters),
+            replication: Some(&replication),
+            gaps: gaps(
+                masters.instance_count,
+                &answered(&activity_missing),
+                &answered(&version_missing),
+            ),
+        }
+    });
     let inactive_master = instances
         .iter()
         .find(|row| row.broker_id == 0 && row.broker_active == Some(false))
@@ -96,6 +122,7 @@ pub(super) async fn run(reads: &mut dyn Reads, scope: &mut Scope, request: &Requ
     Ok(report(
         &scope.cluster,
         &evidence,
+        pinned.as_ref(),
         scope.source,
         inactive_master,
         request,
@@ -115,25 +142,32 @@ fn gap(source: &'static str, expected: usize, missing: &[(String, GapReason)]) -
     })
 }
 
+fn incomplete(gaps: &Gaps) -> Vec<Gap> {
+    [&gaps.inventory, &gaps.activity, &gaps.version, &gaps.replication]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+}
+
 fn report(
     name: &str,
     evidence: &Evidence<'_>,
+    pinned: Option<&Evidence<'_>>,
     source: Source,
     inactive_master: Option<&str>,
     request: &Request<'_>,
 ) -> Report {
-    let gaps = &evidence.gaps;
-    let incomplete = [&gaps.inventory, &gaps.activity, &gaps.version, &gaps.replication]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
     health::report(
         Subject::Cluster {
             cluster: name.to_owned(),
         },
         cluster::assess(evidence),
-        incomplete,
+        incomplete(&evidence.gaps),
+        pinned.map(|evidence| health::Pinned {
+            rules: cluster::assess(evidence),
+            incomplete: incomplete(&evidence.gaps),
+        }),
         |_, advice| follow(name, evidence, source, inactive_master, advice),
         request,
     )

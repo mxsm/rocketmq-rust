@@ -1499,7 +1499,7 @@ fn parse_background_index(runtime: &KVTable) -> Option<BackgroundIndexRebuildDia
     Some(BackgroundIndexRebuildDiagnostics {
         state: runtime_value(runtime, "backgroundIndexRebuildState")?.to_owned(),
         effective_enabled: runtime_bool(runtime, "backgroundIndexRebuildEffectiveEnable")?,
-        gray_mode: runtime_bool(runtime, "backgroundIndexRebuildGrayMode")?,
+        gray_mode: background_index_gray_mode(runtime_value(runtime, "backgroundIndexRebuildGrayMode")?)?,
         current_safe_offset: runtime_i64(runtime, "backgroundIndexRebuildCurrentSafeOffset")?,
         target_offset: runtime_i64(runtime, "backgroundIndexRebuildTargetOffset")?,
         backlog_bytes: runtime_i64(runtime, "backgroundIndexRebuildBacklogBytes")?,
@@ -1508,6 +1508,16 @@ fn parse_background_index(runtime: &KVTable) -> Option<BackgroundIndexRebuildDia
         failure_count: runtime_u64(runtime, "backgroundIndexRebuildFailureCount")?,
         bytes_per_second: runtime_u64(runtime, "backgroundIndexRebuildBytesPerSecond")?,
     })
+}
+
+/// The store reports the mode by name, not as a flag.
+#[cfg(any(feature = "read-client-adapter", test))]
+fn background_index_gray_mode(mode: &str) -> Option<bool> {
+    match mode {
+        "balanced_gray" | "fast_gray" | "true" => Some(true),
+        "index_disabled" | "disabled" | "strict_blocked" | "false" => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(any(feature = "read-client-adapter", test))]

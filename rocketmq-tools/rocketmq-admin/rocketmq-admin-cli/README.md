@@ -411,9 +411,14 @@ invalid for this diagnosis.
 The checks are read-only. They use the instance summary, Broker diagnostics
 and HA replication status. The configuration comparison covers only
 `send_message_thread_pool_nums`, `pull_message_thread_pool_nums`,
-`flush_delay_offset_interval_ms` and `max_client_event_count`. In a registered
-context the CLI sends Broker queries only to the pinned masters. Checks
-that require direct observations from unseen replicas remain unknown.
+`flush_delay_offset_interval_ms` and `max_client_event_count`. A setting that
+no instance reports is skipped. A Rust Broker has no thread pool sizes, for
+example. In a registered context the CLI sends Broker queries only to the
+pinned masters. If a check finds nothing on them but also needs the replicas,
+the report lists it under `REPLICAS   not checked`, or `replicasNotChecked` in
+JSON. Such a check is not ruled out and does not change the exit code. Use `-n`
+to include the replicas. A pinned master that does not answer still leaves the
+check unknown.
 
 The report keeps confirmed causes alongside missing evidence. Use `--all`
 to show every ruled-out rule. Inapplicable rules are omitted. A complete

@@ -19,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use rocketmq_protocol::protocol::RemotingCommand;
+use rocketmq_protocol::protocol::body::ha_connection_runtime_info::HAConnectionRuntimeInfo;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -30,6 +31,7 @@ mod loopback;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Case {
+    Synced,
     Pair,
     ReplicaUnavailable,
     MasterOnly,
@@ -38,6 +40,19 @@ enum Case {
     Missing,
     #[cfg(unix)]
     Pinned,
+    #[cfg(unix)]
+    PinnedSilent,
+}
+
+impl Case {
+    fn in_sync(self) -> bool {
+        match self {
+            Self::Synced => true,
+            #[cfg(unix)]
+            Self::Pinned | Self::PinnedSilent => true,
+            _ => false,
+        }
+    }
 }
 
 fn response(body: Value) -> RemotingCommand {
@@ -55,7 +70,7 @@ fn runtime(case: Case) -> RemotingCommand {
         "storeSyncFlushQueueDepth":"0", "storeSyncFlushTimeoutTotal":"0", "storeSyncFlushOldestWaitMillis":"0",
         "recoveryReportAvailable":"true", "recoveryFailedPhaseCount":"0",
         "backgroundIndexRebuildState":"idle", "backgroundIndexRebuildEffectiveEnable":"false",
-        "backgroundIndexRebuildGrayMode":"false", "backgroundIndexRebuildCurrentSafeOffset":"0",
+        "backgroundIndexRebuildGrayMode":"disabled", "backgroundIndexRebuildCurrentSafeOffset":"0",
         "backgroundIndexRebuildTargetOffset":"0", "backgroundIndexRebuildBacklogBytes":"0",
         "backgroundIndexRebuildRebuiltBytes":"0", "backgroundIndexRebuildRebuiltMessages":"0",
         "backgroundIndexRebuildFailureCount":"0", "backgroundIndexRebuildBytesPerSecond":"0",
@@ -76,10 +91,12 @@ fn runtime(case: Case) -> RemotingCommand {
     response(json!({"table":table}))
 }
 
-fn config(threads: u32) -> RemotingCommand {
+fn config(threads: Option<u32>) -> RemotingCommand {
+    let pools = threads.map_or(String::new(), |threads| {
+        format!("sendMessageThreadPoolNums={threads}\npullMessageThreadPoolNums=32\n")
+    });
     let mut reply = RemotingCommand::create_success_response_command().set_body(format!(
-        "sendMessageThreadPoolNums={threads}\npullMessageThreadPoolNums=32\nflushDelayOffsetInterval=10000\n\
-         maxClientEventCount=100\naccessKey=config-secret-marker\n"
+        "{pools}flushDelayOffsetInterval=10000\nmaxClientEventCount=100\naccessKey=config-secret-marker\n"
     ));
     reply.add_ext_field("configGeneration", "7");
     reply
@@ -149,7 +166,7 @@ async fn run(case: Case, args: &[&str], exit: i32, expected: &[(u8, i32)]) -> Va
     let pins;
     match case {
         #[cfg(unix)]
-        Case::Pinned => {
+        Case::Pinned | Case::PinnedSilent => {
             pins = Pins::new(nameserver, &master_addr, &other_addr);
             cli.args(["--context", "east", "--context-file"]).arg(&pins.0);
         }
@@ -184,12 +201,27 @@ async fn run(case: Case, args: &[&str], exit: i32, expected: &[(u8, i32)]) -> Va
         calls.borrow_mut().push((id, request.code()));
         match request.code() {
             28 if id == 1 && case == Case::ReplicaUnavailable => RemotingCommand::create_response_command_with_code(1),
+            #[cfg(unix)]
+            28 if case == Case::PinnedSilent => RemotingCommand::create_response_command_with_code(1),
             28 => runtime(case),
-            26 => config(if case == Case::Pair && id == 1 { 32 } else { 16 }),
-            907 if id == 0 => response(json!(HARuntimeInfo {
-                master: true,
-                ..Default::default()
-            })),
+            // Rust Brokers have neither thread pool.
+            26 if case == Case::Synced => config(None),
+            26 => config(Some(if case == Case::Pair && id == 1 { 32 } else { 16 })),
+            907 if id == 0 => {
+                let mut view = HARuntimeInfo {
+                    master: true,
+                    ..Default::default()
+                };
+                if case.in_sync() {
+                    view.in_sync_slave_nums = 1;
+                    view.ha_connection_info.push(HAConnectionRuntimeInfo {
+                        addr: replica_addr.clone(),
+                        in_sync: true,
+                        ..Default::default()
+                    });
+                }
+                response(json!(view))
+            }
             code => panic!("unexpected Broker RPC {code} on instance {id}"),
         }
     };
@@ -256,6 +288,23 @@ async fn one_runtime_read_per_instance_and_one_master_ha_read_fit_the_exact_budg
 }
 
 #[tokio::test]
+async fn a_healthy_replicated_broker_is_complete_without_thread_pool_settings() {
+    let report = run(Case::Synced, &[], 0, PAIR).await;
+    assert_eq!(report["status"], "complete");
+    assert_eq!(report["unknown"], json!([]));
+    assert_eq!(causes(&report), [""; 0]);
+    let ruled_out = report["data"]["ruledOut"].as_array().unwrap();
+    for rule in [
+        "config_inconsistent",
+        "index_rebuild_failed",
+        "broker_instance_inactive",
+    ] {
+        assert!(ruled_out.iter().any(|row| row["rule"] == rule), "{rule}: {report}");
+    }
+    assert!(report["data"].get("replicasNotChecked").is_none());
+}
+
+#[tokio::test]
 async fn single_instances_skip_config_and_only_a_registered_master_has_an_ha_view() {
     let master = run(Case::MasterOnly, &["--max-calls", "3"], 0, &[(0, 28), (0, 907)]).await;
     assert_eq!(master["status"], "complete");
@@ -301,9 +350,25 @@ async fn absent_or_invalid_activity_is_unknown_but_does_not_hide_a_store_failure
 #[cfg(unix)]
 #[tokio::test]
 async fn registered_context_reads_only_the_selected_pinned_master() {
-    let report = run(Case::Pinned, &["--max-calls", "4"], 70, &[(0, 28), (0, 26), (0, 907)]).await;
+    let report = run(Case::Pinned, &["--max-calls", "3"], 0, &[(0, 28), (0, 907)]).await;
     assert_eq!(report["scope"]["context"], "east");
+    assert_eq!(report["status"], "complete");
+    assert_eq!(report["unknown"], json!([]));
+    assert_eq!(causes(&report), [""; 0]);
+    // State what the context cannot see. Never count it as ruled out.
+    let skipped = report["data"]["replicasNotChecked"].as_array().unwrap();
+    for rule in ["broker_instance_inactive", "store_not_writeable", "config_inconsistent"] {
+        assert!(skipped.iter().any(|id| id == rule), "{rule}: {report}");
+        let ruled_out = report["data"]["ruledOut"].as_array().unwrap();
+        assert!(ruled_out.iter().all(|row| row["rule"] != rule), "{rule}: {report}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_silent_pinned_master_is_still_unknown() {
+    let report = run(Case::PinnedSilent, &[], 70, &[(0, 28), (0, 907)]).await;
     assert_eq!(report["status"], "partial");
-    assert_eq!(causes(&report), ["no_in_sync_replica"]);
-    assert_unknown(&report, "config_inconsistent");
+    assert_unknown(&report, "broker_instance_inactive");
+    assert!(!report["unknown"].to_string().contains("permission"), "{report}");
 }

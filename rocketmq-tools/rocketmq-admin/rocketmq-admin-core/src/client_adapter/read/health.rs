@@ -311,7 +311,7 @@ mod tests {
             ("recoveryReportAvailable", "true"),
             ("recoveryFailedPhaseCount", "3"),
             ("backgroundIndexRebuildEffectiveEnable", "true"),
-            ("backgroundIndexRebuildGrayMode", "false"),
+            ("backgroundIndexRebuildGrayMode", "disabled"),
             ("backgroundIndexRebuildCurrentSafeOffset", "0"),
             ("backgroundIndexRebuildTargetOffset", "0"),
             ("backgroundIndexRebuildBacklogBytes", "0"),

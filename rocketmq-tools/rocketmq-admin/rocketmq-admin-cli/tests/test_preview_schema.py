@@ -743,6 +743,11 @@ class PreviewSchemaTests(unittest.TestCase):
             }],
         }
         VALIDATOR.validate(complete | {"data": broker, "exitCode": 0})
+        pinned = broker | {"replicasNotChecked": ["broker_instance_inactive"]}
+        VALIDATOR.validate(complete | {"data": pinned, "exitCode": 0})
+        self.assertFalse(VALIDATOR.is_valid(complete | {
+            "data": broker | {"replicasNotChecked": []}, "exitCode": 0,
+        }))
         cluster = {
             "cluster": "prod-a", "causes": [cause | {
                 "topic": None, "rule": "master_missing", "evidence": ["broker_inventory"], "explains": [],
