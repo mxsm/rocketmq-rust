@@ -242,9 +242,9 @@ impl RemotingRequest {
 
     pub(crate) fn resolve_response_action(
         &mut self,
-        outcome: ResponseAction,
+        response_action: ResponseAction,
     ) -> Result<ResponseAction, TransportContractViolation> {
-        self.inline_response.resolve(self.original, outcome)
+        self.inline_response.resolve(self.original, response_action)
     }
 
     pub(crate) fn consume_oneway_deferred(

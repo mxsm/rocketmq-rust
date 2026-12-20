@@ -357,7 +357,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
             self.session_cache_identity(addr, &client)
         };
 
-        let outcome = match client.send_read(request, deadline).await {
+        let final_request_result = match client.send_read(request, deadline).await {
             Ok(OutboundRequestResult::Response(response)) => {
                 if response.code() == ResponseCode::GoAway.to_i32() {
                     self.telemetry.record_go_away_received();
@@ -396,9 +396,9 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
             nameserver_metric_addr.as_ref(),
             nameserver_lease.as_ref(),
             latency,
-            matches!(&outcome, Ok(OutboundRequestResult::Response(_))),
+            matches!(&final_request_result, Ok(OutboundRequestResult::Response(_))),
         );
-        match &outcome {
+        match &final_request_result {
             Ok(OutboundRequestResult::Response(_)) => debug!(
                 endpoint_kind = if nameserver_request { "nameserver" } else { "direct" },
                 nameserver_generation = ?nameserver_generation,
@@ -411,7 +411,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
                 "request did not produce a response"
             ),
         }
-        outcome
+        final_request_result
     }
 }
 

@@ -177,10 +177,13 @@ impl ReplicationStateRoot {
 
     /// Computes the membership this master should propose to the Controller.
     ///
-    /// The proposal keeps the local broker, the committed members, and pending additions whose
-    /// last catch-up is within `timeout_millis`; a member without a catch-up time never
-    /// connected. A proposal that differs from the committed set stays pending until the
-    /// Controller commits a new set.
+    /// Considers committed members and pending additions. The local broker is
+    /// exempt from the timeout. Other members need a recorded catch-up time
+    /// no more than `timeout_millis` old.
+    ///
+    /// A proposal that differs from the committed set becomes pending. A later
+    /// check that matches the committed set clears the pending proposal without
+    /// waiting for a Controller update.
     pub fn maybe_shrink_sync_state_set(&self, now_millis: u64, timeout_millis: u64) -> HashSet<i64> {
         let local_broker_id = self.local_broker_id();
         let mut tracker = self.tracker();

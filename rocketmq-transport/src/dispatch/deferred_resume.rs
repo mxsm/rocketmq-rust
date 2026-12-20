@@ -668,7 +668,7 @@ where
     // for affine resources that must span business execution and socket I/O.
     let handler_future = handler(resume, reason);
     tokio::pin!(handler_future);
-    let outcome = tokio::select! {
+    let handler_completion = tokio::select! {
         biased;
         stop = stop_view.wait_before_write() => ResumeHandlerCompletion::Stopped(finish_lifecycle(
             id,
@@ -692,7 +692,7 @@ where
             }
         },
     };
-    let result = match outcome {
+    let result = match handler_completion {
         ResumeHandlerCompletion::Stopped(result) => result,
         ResumeHandlerCompletion::Completed(Ok(response)) => {
             if let Some(stop) = stop_view.current_before_write() {
