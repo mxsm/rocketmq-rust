@@ -103,7 +103,10 @@ impl RemotingCommandFactory {
         RemotingCommand::with_resolved_defaults(self.defaults.version(), self.defaults.serialize_type()).set_code(code)
     }
 
-    /// Creates a request with an external body.
+    /// Creates a request with the supplied bytes stored in the command body.
+    ///
+    /// For an external body, start with [`Self::create_remoting_command`] and
+    /// pass the body length to `EncodedFrameHead::from_command_and_body_len`.
     pub fn create_request(&self, code: impl Into<i32>, body: impl Into<Bytes>) -> RemotingCommand {
         self.create_remoting_command(code).set_body(body)
     }

@@ -179,7 +179,11 @@ pub trait SettingsPolicyProvider: Send + Sync {
     ) -> ProxyServiceFuture<'a, Arc<ServerSettingsPolicy>>;
 }
 
-/// Applies all server-owned values in one place while preserving client-owned identity and subscriptions.
+/// Applies the server's publishing or subscription settings and retry policy
+/// while preserving client identity and subscriptions.
+///
+/// If `pub_sub` is `None`, returns an unchanged clone of the client settings,
+/// including the client's retry policy.
 pub fn effective_settings(client: &v2::Settings, policy: &ServerSettingsPolicy) -> v2::Settings {
     let mut effective = client.clone();
     let values = policy.values();

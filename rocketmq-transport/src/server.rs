@@ -754,11 +754,11 @@ impl SessionHandle {
     }
 
     pub(crate) fn request_close(&self, cause: SessionCloseCause) -> (bool, SessionCloseCause) {
-        let outcome = self.send.server_outbound.close(cause);
+        let (initiated, winning_cause) = self.send.server_outbound.close(cause);
         let _ = self.send.session_closed_tx.send(true);
         self.send.reader_cancellation.cancel();
         self.send.request_stop.token().cancel();
-        outcome
+        (initiated, winning_cause)
     }
 
     pub(crate) fn acquire_server_outbound(&self) -> Result<ServerOutboundLease<'_>, rocketmq_error::SharedError> {
