@@ -136,8 +136,7 @@ pub fn broker_vip_channel(is_broker_vip_channel: bool, broker_addr: &str) -> Che
         if let Some(split) = broker_addr.rfind(':') {
             let ip = &broker_addr[..split];
             if let Ok(port) = broker_addr[split + 1..].parse::<i32>() {
-                let broker_addr_new = format!("{}:{}", ip, port - 2);
-                return CheetahString::from_string(broker_addr_new);
+                return CheetahString::concat(&[ip, ":", itoa::Buffer::new().format(port - 2)]);
             }
         }
     }
