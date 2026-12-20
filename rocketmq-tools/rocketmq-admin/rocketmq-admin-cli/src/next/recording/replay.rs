@@ -212,6 +212,7 @@ impl RecordedReads {
         Ok(Scope {
             cluster: self.header.cluster.clone(),
             masters: self.header.masters.clone(),
+            without_master: BTreeSet::new(),
             now_millis: self
                 .selected_round
                 .map(|(time, _)| time)

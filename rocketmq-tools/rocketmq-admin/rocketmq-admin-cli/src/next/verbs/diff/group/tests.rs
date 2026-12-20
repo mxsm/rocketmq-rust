@@ -24,6 +24,7 @@ fn scope() -> Scope {
     Scope {
         cluster: "East".into(),
         masters: [("a".into(), "a:1000".into()), ("b".into(), "b:1000".into())].into(),
+        without_master: Default::default(),
         remaining: 6,
         now_millis: 1,
         health: crate::next::reads::HealthInventory::Registered,

@@ -21,7 +21,7 @@ use rocketmq_admin_core::core::broker::BrokerRuntimeRow;
 use crate::next::columns::Read;
 use crate::next::filter::Plan;
 use crate::next::reads::{Error, Reads, Scope};
-use crate::next::render::{Record, Report};
+use crate::next::render::{Cell, Record, Report};
 
 pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, plan: &Plan) -> Result<Report, Error> {
     let mut report = Report::default();
@@ -57,6 +57,15 @@ pub(in crate::next) async fn list(reads: &mut dyn Reads, scope: &mut Scope, plan
                 row.set("in_sync", in_sync);
             }
         }
+    }
+    // Only the NameServer can confirm these Brokers. Nothing was read from them.
+    for name in &scope.without_master {
+        let mut row = Record::new(format!("broker/{name}")).unread("No master is registered");
+        set_runtime(&mut row, None, |column| plan.references(column));
+        if plan.references("in_sync") {
+            row.set("in_sync", Cell::Unknown);
+        }
+        rows.insert(name.clone(), row);
     }
     for row in rows.into_values() {
         report.push(row);

@@ -130,6 +130,7 @@ pub(super) fn pinned_scope(context: &NamedContext, remaining: usize) -> Scope {
             .masters()
             .filter_map(|n| request.master_address(n).map(|a| (n.into(), a.into())))
             .collect(),
+        without_master: BTreeSet::new(),
         health: HealthInventory::Registered,
         source: Source::Live,
         remaining,

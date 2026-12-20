@@ -318,6 +318,33 @@ async fn a_stopped_broker_cannot_turn_unknown_values_into_empty_or_zero() {
 }
 
 #[tokio::test]
+async fn a_broker_without_a_master_is_listed_as_unknown_beside_the_others() {
+    let cluster = Cluster::new(Case::NoMaster).await;
+    let listed = check_allow_unknown(&cluster, &["ls", "brokers"], Partial).await;
+    assert_eq!(listed.discovery, [106]);
+    assert_eq!(listed.rows().len(), 2);
+    assert!(listed.calls.iter().all(Vec::is_empty));
+    let unknown = json!({"subject":"broker/broker-b","reason":"No master is registered"});
+    assert_eq!(listed.result["unknown"], json!([unknown]));
+    assert_eq!(listed.result["data"]["matched"], 1);
+    follow_next(&cluster, &listed).await;
+
+    // Its replica is listening. The context never authorized that address.
+    let filtered = check_allow_unknown(
+        &cluster,
+        &["ls", "brokers", "--where", "disk > 0 AND in_sync = FALSE"],
+        Partial,
+    )
+    .await;
+    assert_eq!(filtered.calls, [vec![28, 907], vec![]]);
+    assert_eq!(filtered.row("broker/broker-a")["fields"]["disk"], 0.7);
+    for field in ["disk", "in_sync"] {
+        assert_unknown(filtered.row("broker/broker-b"), field);
+    }
+    assert_eq!(filtered.result["unknown"], json!([unknown]));
+}
+
+#[tokio::test]
 async fn get_preserves_known_fields_and_distinguishes_a_failed_message_read() {
     let cluster = Cluster::new(Case::Down).await;
     for address in ["topic/Orders", "group/orders"] {

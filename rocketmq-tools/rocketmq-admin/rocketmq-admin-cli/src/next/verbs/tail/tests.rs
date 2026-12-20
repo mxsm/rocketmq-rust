@@ -179,6 +179,7 @@ async fn time_search_charges_each_bound_and_keeps_the_exclusive_queue_end() {
     let mut scope = Scope {
         cluster: "East".into(),
         masters: masters(),
+        without_master: Default::default(),
         remaining: 1,
         health: crate::next::reads::HealthInventory::Registered,
         source: Source::Live,

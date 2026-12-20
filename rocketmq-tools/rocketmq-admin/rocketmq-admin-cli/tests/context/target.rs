@@ -226,10 +226,67 @@ async fn ad_hoc_targets_require_an_exact_cluster_and_never_claim_registration() 
     discover(false, &["East", "secret-marker\n"], &[], 70).await;
 }
 
-#[tokio::test]
-async fn ad_hoc_brokers_reuse_one_discovery_and_respect_cluster_selection() {
+/// The NameServer is the only peer. A Broker must never be contacted.
+async fn query_inventory(inventory: &Value, args: &[&str]) -> Output {
     let ns = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = ns.local_addr().unwrap().to_string();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"));
+    child
+        .kill_on_drop(true)
+        .args(args)
+        .args(["-n", &addr, "--output", "json"])
+        .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
+        .env_remove("ROCKETMQ_ACL_SECRET_KEY")
+        .env_remove("ROCKETMQ_ADMIN_CONTEXT");
+    let mut seen = vec![];
+    let output = tokio::select! {
+        _ = super::loopback::serve(&ns, &mut seen, false, |request| {
+            assert_eq!(request,106);
+            Some((0,inventory.clone()))
+        }) => unreachable!(),
+        out = child.output() => out.unwrap(),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => panic!("broker inventory stalled"),
+    };
+    assert_eq!(seen, [106], "{output:?}");
+    output
+}
+
+#[tokio::test]
+async fn an_ad_hoc_listing_shows_the_broker_that_lost_its_master() {
+    let broker = |name, id: &str, endpoint| {
+        json!({
+            "cluster":"East", "brokerName":name, "brokerAddrs":{(id):endpoint}, "enableActingMaster":false
+        })
+    };
+    let inventory = |a_id| {
+        json!({
+            "clusterAddrTable":{"East":["a", "b"]},
+            "brokerAddrTable":{
+                "a":broker("a", a_id, "127.0.0.1:10911"),
+                "b":broker("b", "1", "127.0.0.1:20911")
+            }
+        })
+    };
+    // The same holds when no Broker has a master left.
+    for (a_id, lost) in [("0", 1), ("1", 2)] {
+        let output = query_inventory(&inventory(a_id), &["ls", "brokers"]).await;
+        let listed: Value = serde_json::from_str(&verify(output, 70)).unwrap();
+        assert_eq!(listed["status"], "partial");
+        assert_eq!(listed["data"]["rows"].as_array().unwrap().len(), 2);
+        let unknown = listed["unknown"].as_array().unwrap();
+        assert_eq!(unknown.len(), lost);
+        // Without a filter there are no fields to miss, but the row is not OK.
+        assert_eq!(listed["data"]["matched"], 2 - lost);
+        assert!(unknown.iter().all(|item| item["reason"] == "No master is registered"));
+        assert_eq!(listed["next"].as_array().unwrap().len(), usize::from(lost == 1));
+    }
+    // A total without that Broker would look complete. Point to the listing.
+    let refused = document(query_inventory(&inventory("0"), &["ls", "groups"]).await, 70);
+    assert!(refused["error"].as_str().unwrap().contains("ls brokers"), "{refused}");
+}
+
+#[tokio::test]
+async fn ad_hoc_brokers_reuse_one_discovery_and_respect_cluster_selection() {
     let broker = |cluster, name, endpoint| {
         json!({
             "cluster":cluster, "brokerName":name, "brokerAddrs":{"0":endpoint}, "enableActingMaster":false
@@ -243,24 +300,8 @@ async fn ad_hoc_brokers_reuse_one_discovery_and_respect_cluster_selection() {
         }
     });
     for (selection, code) in [(&["--cluster", "East"][..], 0), (&[][..], 64)] {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_rocketmq-rs"));
-        child
-            .kill_on_drop(true)
-            .args(["ls", "brokers", "-n", &addr, "--max-calls", "1", "--output", "json"])
-            .args(selection)
-            .env_remove("ROCKETMQ_ACL_ACCESS_KEY")
-            .env_remove("ROCKETMQ_ACL_SECRET_KEY")
-            .env_remove("ROCKETMQ_ADMIN_CONTEXT");
-        let mut seen = vec![];
-        let output = tokio::select! {
-            _ = super::loopback::serve(&ns, &mut seen, false, |request| {
-                assert_eq!(request,106);
-                Some((0,inventory.clone()))
-            }) => unreachable!(),
-            out = child.output() => out.unwrap(),
-            _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => panic!("broker inventory stalled"),
-        };
-        assert_eq!(seen, [106], "{output:?}");
+        let args = [&["ls", "brokers", "--max-calls", "1"][..], selection].concat();
+        let output = query_inventory(&inventory, &args).await;
         let reply: Value = serde_json::from_str(&verify(output, code)).unwrap();
         if code == 0 {
             assert_eq!(

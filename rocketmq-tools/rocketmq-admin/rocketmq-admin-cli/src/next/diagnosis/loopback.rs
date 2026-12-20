@@ -306,6 +306,7 @@ async fn exercise<T>(
     let mut scope = Scope {
         cluster: cluster.into(),
         masters: pins.map(|(name, addr)| (name.to_owned(), addr.to_string())).into(),
+        without_master: Default::default(),
         now_millis: NOW,
         remaining: budget,
         health: crate::next::reads::HealthInventory::Registered,

@@ -23,6 +23,7 @@ pub(super) fn fixture() -> Scope {
             .into_iter()
             .map(|(n, v)| (n.to_owned(), v.to_owned()))
             .collect(),
+        without_master: Default::default(),
         remaining: 100,
         now_millis: 1_700_000_000_000,
         health: crate::next::reads::HealthInventory::Registered,

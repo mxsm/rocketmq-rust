@@ -243,6 +243,11 @@ for scripts and check the exit code even if the command printed rows.
 Code 70 indicates an incomplete read, 66 a missing object and 64 invalid
 usage or a call budget violation.
 
+`ls brokers` still lists the other Brokers while one has no registered master,
+for example during a failover. The affected Broker is marked as unknown and the
+command exits 70. With `-n`, the other queries stop instead, because a total
+without that Broker would look complete.
+
 Use `--columns` to check the available filters and `--explain` to estimate
 calls offline. Only `--explain` accepts the optional counts `--broker-count`,
 `--object-count` and `--client-count`. The default limit is 200 calls per
