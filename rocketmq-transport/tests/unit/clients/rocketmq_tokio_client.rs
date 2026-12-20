@@ -509,7 +509,7 @@ async fn stale_nameserver_request_outcome_cannot_mutate_a_readded_generation() {
         .nameserver_health
         .owns_latency_for_test(&identity, &readded_lease));
 
-    client.record_nameserver_outcome(Some(&identity), Some(&stale_lease), Duration::from_millis(1), false);
+    client.record_nameserver_latency_or_error(Some(&identity), Some(&stale_lease), Duration::from_millis(1), false);
 
     assert_eq!(client.nameserver_health.latency_error_count_for_test(&identity), 0);
     assert!(client
