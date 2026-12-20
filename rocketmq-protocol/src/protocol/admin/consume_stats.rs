@@ -346,8 +346,7 @@ fn append_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys, o
                 '{' if matches!(keys, MapKeys::Clients) => return None,
                 '{' => {
                     let object_end = consume_balanced_object_end(chars, index)?;
-                    let raw_key = chars[index..=object_end].iter().collect::<String>();
-                    append_json_string(output, &raw_key);
+                    append_json_string(output, &chars[index..=object_end]);
                     index = object_end + 1;
                     expecting_key = false;
                 }
@@ -409,9 +408,9 @@ fn append_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys, o
     Some(index)
 }
 
-fn append_json_string(output: &mut String, value: &str) {
+fn append_json_string(output: &mut String, value: &[char]) {
     output.push('"');
-    for ch in value.chars() {
+    for &ch in value {
         match ch {
             '"' => output.push_str("\\\""),
             '\\' => output.push_str("\\\\"),
