@@ -6,7 +6,7 @@ Use this map to find the owner of a behavior before editing it. Cargo packages, 
 
 ## Workspace membership and release scope
 
-The root `Cargo.toml` lists **31 workspace members**. The release workflow selects the **29 core packages** in `scripts/core-release-scope.json` plus `rocketmq-dashboard-common`, for a total of **30 crates.io packages**. The remaining member, `rocketmq-dashboard-storage`, sets `publish = false`.
+The root `Cargo.toml` lists **32 workspace members**. The release workflow selects the **29 registry-publish packages** in `scripts/core-release-scope.json` plus `rocketmq-dashboard-common`, for a total of **30 crates.io packages**. Both `rocketmq-dashboard-storage` and `rocketmq-lab` set `publish = false`.
 
 Workspace membership selects Cargo's build graph. Core-release classification describes packaging intent such as registry publication, binary-only or internal use. Neither count proves that all packages have already been published at the source version.
 
@@ -32,6 +32,7 @@ Folder and package names can differ. The `rocketmq-client` directory contains pa
 | `rocketmq-controller` | Controller metadata, OpenRaft and Broker-role coordination | Write authority, epochs and replica membership |
 | `rocketmq-proxy`, `rocketmq-proxy-core`, `rocketmq-proxy-cluster`, `rocketmq-proxy-local` | Proxy ingress, common contracts and remote/embedded adapters | Mode-specific backend and runtime ownership |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-core` | Reusable typed administration services | Read/mutation adapter selection |
+| `rocketmq-lab` | Disposable Broker and NameServer for [local rehearsals](../operations/admin.md) | Separate loopback worker started by `rocketmq-rs` |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-cli`, `rocketmq-admin-tui` under the same parent | Command-line and terminal administration | Tool invocation and operator-facing errors |
 | `rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol`, `rocketmq-tui-transport` | Admin TUI session messages, discovery and local transport | Session protocol and interprocess communication |
 | `rocketmq-tools/rocketmq-store-inspect` | Explicit storage inspection operations | Offline access and data-format scope |

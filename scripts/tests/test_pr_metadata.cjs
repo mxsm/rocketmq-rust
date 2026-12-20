@@ -59,8 +59,10 @@ function api(pr, workflowCreatedAt = origin) {
       listForRepo() {},
       listComments() {},
       get: async ({ issue_number }) => {
-        if (!issues[issue_number]) throw Object.assign(new Error('missing issue'), { status: 404 });
-        return { data: issues[issue_number] };
+        const issue = issues[issue_number];
+        if (!issue) throw Object.assign(new Error('missing issue'), { status: 404 });
+        if (issue instanceof Error) throw issue;
+        return { data: issue };
       },
       createComment: async ({ issue_number, body }) => {
         assert.equal(issue_number, pr.number);
@@ -221,6 +223,21 @@ test('only linked issues contribute labels and a contributor cannot impersonate 
   await scan(client);
   assert.equal(client.comments.length, 2);
   assert.deepEqual(pr.labels.map(l => l.name).sort(), ['auto merge', 'cli', 'ready to review', 'waiting-review']);
+});
+
+test('a deleted issue does not block labels from other issues linked to the same PR', async () => {
+  const pr = forkPR({ body: 'Fixes #11, closes #12' });
+  const client = api(pr);
+  client.issues[11] = Object.assign(new Error('This issue was deleted'), { status: 410 });
+  await syncIssueLabels(client, repo, pr.number);
+  assert.deepEqual(client.writes, [['add', ['cli']]]);
+});
+
+test('a temporary failure reading a linked issue still fails label sync for retry', async () => {
+  const pr = forkPR();
+  const client = api(pr);
+  client.issues[12] = Object.assign(new Error('service unavailable'), { status: 503 });
+  await assert.rejects(syncIssueLabels(client, repo, pr.number), { status: 503 });
 });
 
 test('failure on one PR fails the scan for retry and allows other PRs to be handled', async () => {

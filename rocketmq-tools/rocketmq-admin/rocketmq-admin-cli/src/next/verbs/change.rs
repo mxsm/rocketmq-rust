@@ -448,7 +448,7 @@ impl Options {
                 }
             }
         }
-        let path = ops::context_path(self.context_file.as_deref())?;
+        let path = ops::write_path(context, self.context_file.as_deref())?;
         let (outcome, clean) = with_change_client(runtime, |client| apply(self, jobs, client, context, &path, &batch))
             .map_err(|_| Error::Unavailable("The change runtime could not start."))?;
         output::applied(C::VERB, context, &batch, &outcome?, clean, self.output)

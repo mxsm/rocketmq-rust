@@ -194,7 +194,7 @@
         "topic": { "$ref": "#/$defs/name" }
       }
     },
-    "previewOperation": { "enum": ["ls", "get", "set", "new", "rm", "run", "undo", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
+    "previewOperation": { "enum": ["ls", "get", "set", "lab", "new", "rm", "run", "undo", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
     "previewText": { "type": "string", "minLength": 1 },
     "previewTimestamp": {
       "type": "string", "format": "date-time",
@@ -343,6 +343,68 @@
         "default-topic-queues", "message-index-enable", "trace-topic-enable", "mode", "pop-share-queue-num"
       ] }
     ] },
+    "labData": {
+      "type": "object",
+      "required": ["sourceBroker", "limits", "advisory"],
+      "properties": {
+        "sourceBroker": { "$ref": "#/$defs/previewText" },
+        "limits": { "$ref": "#/$defs/previewText" },
+        "advisory": { "type": "boolean" }
+      }
+    },
+    "labFields": {
+      "type": "object", "minProperties": 1,
+      "oneOf": [
+        { "propertyNames": { "$ref": "#/$defs/setField" }, "additionalProperties": { "$ref": "#/$defs/previewSetValue" } },
+        { "propertyNames": { "pattern": "^([0-9]|1[0-5])$" }, "additionalProperties": { "$ref": "#/$defs/planOffset" } },
+        { "additionalProperties": false, "properties": { "log-level": { "enum": ["info", "debug"] } } }
+      ]
+    },
+    "labResult": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "enum": ["lab", "set"] },
+        "status": { "const": "complete" }, "exitCode": { "const": 0 }
+      },
+      "if": { "properties": { "operation": { "const": "lab" } } },
+      "then": { "properties": {
+        "data": {
+          "$ref": "#/$defs/labData", "unevaluatedProperties": false,
+          "required": ["contextFile", "context", "objects", "ready"],
+          "properties": {
+            "contextFile": { "$ref": "#/$defs/previewText" },
+            "context": { "const": "lab" },
+            "objects": {
+              "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^(topic|group)/[^/]+$" }
+            },
+            "ready": { "const": true }
+          }
+        }
+      } },
+      "else": { "properties": {
+        "data": {
+          "$ref": "#/$defs/labData", "unevaluatedProperties": false,
+          "required": ["rehearsed", "object", "before", "after"],
+          "properties": {
+            "rehearsed": { "const": true },
+            "object": { "type": "string", "pattern": "^((topic|group)/[^/]+|broker/[^/]+(/config)?)$" },
+            "before": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/labFields" }] },
+            "after": { "$ref": "#/$defs/labFields" },
+            "synthetic": { "type": "boolean" },
+            "logger": { "$ref": "#/$defs/logModule" },
+            "ttlSeconds": { "type": "integer", "minimum": 60, "maximum": 900 },
+            "topic": { "$ref": "#/$defs/previewText" }
+          },
+          "dependentRequired": { "logger": ["ttlSeconds"], "ttlSeconds": ["logger"] },
+          "if": { "properties": { "before": { "const": null } } },
+          "then": {
+            "required": ["topic"],
+            "properties": { "object": { "pattern": "^group/" }, "after": { "required": ["mode"] } }
+          }
+        }
+      } }
+    },
     "previewSetBroker": {
       "type": "object",
       "additionalProperties": false,
@@ -1503,6 +1565,7 @@
         "oneOf": [
           { "$ref": "#/$defs/previewPoll" },
           { "$ref": "#/$defs/previewDiff" },
+          { "$ref": "#/$defs/labResult" },
           { "$ref": "#/$defs/previewSet" },
           { "$ref": "#/$defs/previewUndo" },
           { "$ref": "#/$defs/setExecution" },
