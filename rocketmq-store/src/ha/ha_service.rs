@@ -185,10 +185,8 @@ pub trait HAService: Sync {
     /// A reference to an `Option<GeneralHAClient>` instance.
     fn get_ha_client(&self) -> Option<&GeneralHAClient>;
 
-    /// Get the maximum offset across all slaves
-    ///
-    /// # Returns
-    /// Atomic reference to the maximum slave offset
+    /// Returns a snapshot of the highest offset acknowledged by a slave so far.
+    /// Call this method again to read the latest value.
     fn get_push_to_slave_max_offset(&self) -> i64;
 
     /// Get HA runtime information
