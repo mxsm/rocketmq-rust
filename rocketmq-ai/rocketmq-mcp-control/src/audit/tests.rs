@@ -138,7 +138,9 @@ async fn trail_normalizes_hostile_sink_errors_and_timeouts() {
     }
 }
 
-#[tokio::test]
+// Pause Tokio time in tests that append to real files through AuditTrail. The writes and
+// syncs still run, but slow storage cannot consume the transaction timeout.
+#[tokio::test(start_paused = true)]
 async fn jsonl_sink_persists_queryable_ordered_bounded_records() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control-audit.jsonl");
@@ -307,7 +309,7 @@ async fn terminal_records_use_monotonic_duration_and_exact_result_code_pairs() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mixed_v1_v2_restart_maps_legacy_codes_without_rewriting_history() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("mixed.jsonl");
@@ -826,7 +828,7 @@ async fn terminal_state_rejects_duplicate_unknown_and_cross_trail_tokens() {
     assert_eq!(sink.records().await.unwrap().len(), 4);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn restart_preserves_dangling_start_and_allocates_a_new_invocation() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("dangling.jsonl");
@@ -1272,7 +1274,7 @@ async fn write_lines(path: &std::path::Path, lines: &[serde_json::Value]) {
     tokio::fs::write(path, contents).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn v3_records_carry_target_and_digests() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("v3.jsonl");
@@ -1371,7 +1373,7 @@ async fn v3_records_carry_target_and_digests() {
     assert_eq!(sink.records().await.unwrap().len(), 3);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mixed_v1_v2_v3_file_recovers() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("mixed.jsonl");
@@ -1591,7 +1593,7 @@ async fn sixty_four_broker_targets_fit_within_the_record_bound() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn full_segment_rotates_without_failing_the_invocation() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("rotating.jsonl");
@@ -1636,7 +1638,7 @@ async fn full_segment_rotates_without_failing_the_invocation() {
     assert_eq!(start_topic(&resumed, true).await.id().get(), 41);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn segment_header_links_to_the_previous_segment() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("linked.jsonl");
@@ -1680,7 +1682,7 @@ async fn segment_header_links_to_the_previous_segment() {
     assert_eq!(active_lines[2]["invocation_id"], 31);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unfinished_invocations_survive_rotation_and_restart() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("carried.jsonl");
@@ -1739,7 +1741,7 @@ async fn unfinished_invocations_survive_rotation_and_restart() {
     assert!(JsonlAuditSink::open(&tampered, 16, 4096).await.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rotation_failure_is_audit_unavailable_and_blocks_execution() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("blocked.jsonl");
@@ -1777,7 +1779,7 @@ async fn rotation_failure_is_audit_unavailable_and_blocks_execution() {
     assert_audit_unavailable(JsonlAuditSink::open(&path, 16, 4096).await.err().unwrap());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn interrupted_rotation_is_finished_on_restart() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("interrupted.jsonl");
