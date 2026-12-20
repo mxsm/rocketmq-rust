@@ -274,20 +274,20 @@ impl InlineResponseSlot {
     pub(crate) fn resolve(
         &mut self,
         original: OriginalRequestIdentity,
-        outcome: ResponseAction,
+        response_action: ResponseAction,
     ) -> Result<ResponseAction, TransportContractViolation> {
         let state = std::mem::replace(&mut self.state, InlineResponseState::Completed);
         drop(self.deferred_seed.take());
         match state {
-            InlineResponseState::Open | InlineResponseState::OpenWithDeferred => match outcome {
-                outcome @ ResponseAction::Reply(_) => Ok(outcome),
+            InlineResponseState::Open | InlineResponseState::OpenWithDeferred => match response_action {
+                response_action @ ResponseAction::Reply(_) => Ok(response_action),
                 ResponseAction::Deferred(_) => Err(TransportContractViolation::DeferredResponderNotTaken),
                 ResponseAction::NoReply(marker) => {
                     validate_marker(&marker, original)?;
                     Ok(ResponseAction::NoReply(marker))
                 }
             },
-            InlineResponseState::DeferredTaken => match outcome {
+            InlineResponseState::DeferredTaken => match response_action {
                 ResponseAction::Reply(_) => Err(TransportContractViolation::ReplyAfterDeferredTaken),
                 ResponseAction::Deferred(registration) => {
                     if registration.request_id() != original.request_id() {

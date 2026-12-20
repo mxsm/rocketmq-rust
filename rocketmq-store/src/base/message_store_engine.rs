@@ -135,7 +135,9 @@ impl PutMessagePreflight {
         self.shutdown.load(Ordering::SeqCst)
     }
 
-    /// Returns whether the store running flags permit writes.
+    /// Returns `true` when the running flags allow writes, shutdown has not
+    /// started, the CommitLog queue is not closing, and any required Controller
+    /// write lease is active and unexpired.
     pub fn is_writeable(&self) -> bool {
         self.is_store_ready_for_promotion() && self.controller_write_lease.is_write_permitted()
     }

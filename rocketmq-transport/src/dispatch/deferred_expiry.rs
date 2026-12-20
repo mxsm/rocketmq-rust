@@ -153,7 +153,9 @@ impl DeferredExpiry {
         self.protocol_at
     }
 
-    /// Returns the latest instant at which deferred business recovery may begin.
+    /// Returns the exclusive deadline for starting deferred business recovery.
+    ///
+    /// Recovery must start strictly before this instant. Returns `None` when the owner has no deadline.
     #[must_use]
     pub const fn resume_cutoff(self) -> Option<Instant> {
         self.resume_cutoff

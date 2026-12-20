@@ -371,8 +371,8 @@ impl DeferredResponder {
         let bound = match response.bind(self.original) {
             Ok(bound) => bound,
             Err(source) => {
-                if let Some(outcome) = finish_deferred_claim(claim.fail(WriteProgress::NotStarted))? {
-                    return Ok(outcome);
+                if let Some(prior_completion) = finish_deferred_claim(claim.fail(WriteProgress::NotStarted))? {
+                    return Ok(prior_completion);
                 }
                 if let Some(observation) = &self.observation {
                     observation.complete_failure_without_kind(
@@ -399,8 +399,8 @@ impl DeferredResponder {
                     ResponseCompletionResult::Completed(_) => claim.complete(),
                     _ => claim.fail(progress),
                 };
-                if let Some(outcome) = finish_deferred_claim(claim_result)? {
-                    return Ok(outcome);
+                if let Some(prior_completion) = finish_deferred_claim(claim_result)? {
+                    return Ok(prior_completion);
                 }
                 if let Some(observation) = &self.observation {
                     match response_outcome {
@@ -424,8 +424,8 @@ impl DeferredResponder {
             }
             Err(error) => {
                 let progress = error.write_progress();
-                if let Some(outcome) = finish_deferred_claim(claim.fail(progress))? {
-                    return Ok(outcome);
+                if let Some(prior_completion) = finish_deferred_claim(claim.fail(progress))? {
+                    return Ok(prior_completion);
                 }
                 if let Some(observation) = &self.observation {
                     observation.complete_reply(
