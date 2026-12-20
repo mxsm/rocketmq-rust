@@ -436,6 +436,9 @@ rocketmq-rs diff group/order-service/config --from context:east-test --to prod: 
 相同退出 0，有差异退出 1。任一侧存在未知值时，`diff` 会提示 `cannot compare`
 并退出 70，即使其他字段已有明确差异。该命令不接受 `--allow-unknown`。
 
+对象只在一侧存在时，首行为 `exists`，两侧分别是 `true` 和 `false`，退出码为 1。
+两侧都确认对象不存在时退出 70，请核对名称。
+
 ### 预览配置变更
 
 `rocketmq-rs set` 通过只读会话预览一个或多个 `字段=值`，设置
