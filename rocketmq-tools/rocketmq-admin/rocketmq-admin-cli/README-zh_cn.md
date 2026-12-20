@@ -428,7 +428,7 @@ rocketmq-rs diff group/order-service/config --from context:east-test --to prod: 
 
 `rocketmq-rs set` 通过只读会话预览一个或多个 `字段=值`，设置
 `ROCKETMQ_ADMIN_CEILING=read` 后也能运行。预览无需确认，不会写入 Broker 或生成操作记录。
-只有加上 `--apply` 才会尝试写入，因此 `catalog` 将 `set` 的操作类型标为 `write`。
+只有加上 `--apply` 才会尝试写入源集群，因此 `catalog` 将 `set` 的操作类型标为 `write`。
 
 ```bash
 rocketmq-rs set prod:topic/OrderCreated perm=4
@@ -441,7 +441,7 @@ rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic 
 可用 `--context-file PATH` 指定另一份私有配置文件。若指定 `--cluster NAME`，
 集群名必须与登记值一致。不能用 `-n`、`NAMESRV_ADDR` 或录制文件（`--at`）选择目标。
 
-用 `set` 修改 Topic、消费组或消费模式的配置时，默认选择该环境登记的所有主 Broker。
+在线上预览或修改 Topic、消费组或消费模式的配置时，默认选择该环境登记的所有主 Broker。
 可重复使用 `--broker NAME` 缩小范围，最多指定 64 个不同的主 Broker 名。
 Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和状态查询需要预留
 `1 + 2N` 次调用，预览 Broker 配置只需预留 `1 + N` 次。`--max-calls` 默认为 200。
@@ -467,6 +467,68 @@ Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和�
 只有计划未被阻止且本机未设置只读限制时，`data.applyAvailable` 才为 `true`。
 若某台 Broker 拒绝访问或无法确定其状态，预览返回 `partial`，退出 70。
 `set` 不接受 `--allow-unknown`。参数无效或尝试执行不支持的变更时退出 64。
+
+### 在本地 Broker 上预演变更
+
+用 `set --rehearse` 预演一次变更，或用 `lab` 启动本地集群以便反复查询。
+两种方式都只从已登记的源环境读取配置，写入只发生在本地临时集群。
+由于需要本地写入，`ROCKETMQ_ADMIN_CEILING=read` 会阻止这两种操作。
+
+独立的 `rocketmq-lab` 包在同一进程中启动真实的 NameServer 和 Broker，
+仅监听回环地址。在工作区根目录构建两个包，将可信的 `rocketmq-lab`
+可执行文件和 `rocketmq-rs` 放在同一目录。
+
+```bash
+cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins
+```
+
+下面使用刚构建的程序，把 `prod` 换成已登记的环境名。复制 Topic 或消费组配置时，
+CLI 只读取一台已登记的主 Broker，默认按 Broker 名排序后选第一台。
+可用 `--broker broker-b` 指定来源，预演位点变更时也一样。
+
+#### 预演一次变更
+
+```bash
+rocketmq-rs set prod:topic/Orders read-queues=8 --rehearse --broker broker-b --output json
+```
+
+CLI 启动临时集群，修改本地 Topic，回读后关闭集群。成功时，`status` 为
+`complete`，`data.rehearsed` 为 `true`。请核对 `data.sourceBroker`、
+`data.before` 和 `data.after`。
+预演不能与 `--apply`、`--expect`、`--note` 或 `--review` 一起使用。
+若要修改源环境，请另行预览线上变更，逐台核对现值。
+
+#### 保持本地集群运行
+
+```bash
+rocketmq-rs lab --from prod:topic/Orders,prod:group/orders --broker broker-b
+```
+
+看到 `READY` 后，保持命令运行，另开终端。只运行一个 lab 时，
+用 `rocketmq-rs ls topics --on lab:` 列出 Topic。多个 lab 并行运行时，
+将 `LAB_CONTEXT` 设为目标 lab 打印的私有配置文件路径。
+使用 `--output json` 时，可从 `data.contextFile` 和 `data.sourceBroker`
+读取路径和源 Broker。
+
+```bash
+rocketmq-rs get lab:topic/Orders --context-file "$LAB_CONTEXT"
+rocketmq-rs get lab:group/orders --context-file "$LAB_CONTEXT"
+```
+
+在第一个终端按 Ctrl+C，停止 lab 并清理临时文件。
+
+#### 预演能验证什么
+
+- lab 仅复制支持的 Topic 和消费组配置。源环境的消息、消费位点和凭据不会复制到本地。
+- 预演顺序消息配置时，lab 可以更新本地 NameServer 的顺序消息配置表。
+  在线上执行变更时，源环境的 NameServer 必须已有匹配的配置。
+- Broker 配置预演覆盖上表中的六个字段。预演消费模式时，指定消费组并用 `--topic` 选择 Topic。
+- 位点预演要求读写队列数相同，且在 1 到 16 之间。每个队列都使用本地测试消息，
+  初始消费位点为 1。请选择过去的时间。对于 16 个队列的 Topic，可指定 `--max-calls 400`，
+  为队列准备、检查和回读留出足够的调用次数。预演无法预测线上位点或重放消息量。
+- 临时日志级别预演使用新建的本地账号发送签名请求。到期后，本地 Broker 自动恢复日志过滤器。
+- 源端为 Java Broker 时，预演结果仅供参考。单台本地 Rust Broker 无法复现生产环境的性能、
+  再均衡、故障转移或磁盘行为。
 
 ### 执行已核对的变更
 
@@ -615,7 +677,8 @@ rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
 ```
 
 单独设置 `offset`，指定 `--topic` 和带明确时区的 RFC 3339 时间，小数秒最多三位。使用已登记的环境，
-固定完整可读路由上的所有主节点。队列较多时请调高 `--max-calls`，为全部检查预留调用次数，不能用 `--broker` 缩小范围。
+固定完整可读路由上的所有主节点。队列较多时请调高 `--max-calls`，为全部检查预留调用次数。
+在线上预览或变更位点时不能用 `--broker` 缩小范围。
 只读预览的 `data.preview` 与 `rocketmq-admin-cli plan offset` 的队列计划一致，位点只会回退或保持不变。
 任一队列缺少提交值、有待处理的重置、目标已超出保留范围或无法取得证明，整批回退都会被阻止。
 Java 或旧版 Rust Broker 可能无法提供所需证明。缺少证明或不支持条件写入时，

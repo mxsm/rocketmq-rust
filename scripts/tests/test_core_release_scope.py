@@ -102,7 +102,7 @@ print(json.dumps([finding.as_dict() for finding in findings]))
         )
 
         self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
-        self.assertIn("CORE_RELEASE_SCOPE_OK packages=29 workspace_exclusions=2", completed.stdout)
+        self.assertIn("CORE_RELEASE_SCOPE_OK packages=30 workspace_exclusions=2", completed.stdout)
 
     def test_public_helpers_expose_core_and_excluded_projects(self) -> None:
         code = """
@@ -110,6 +110,9 @@ import core_release_scope as scope
 loaded = scope.load_scope()
 published = {item['name'] for item in scope.core_packages(loaded) if item['classification'] == 'registry-publish'}
 assert {'rocketmq-tui-protocol', 'rocketmq-tui-transport'} <= published
+assert 'rocketmq-lab' not in published
+assert any(item['name'] == 'rocketmq-lab' and item['classification'] == 'binary-only'
+           for item in scope.core_packages(loaded))
 assert {item['name'] for item in scope.excluded_projects(loaded)} >= {
     'rocketmq-dashboard-common', 'rocketmq-dashboard-storage', 'rocketmq-mcp', 'rocketmq-sre'
 }

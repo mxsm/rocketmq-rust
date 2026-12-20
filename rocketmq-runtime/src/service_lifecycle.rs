@@ -749,7 +749,8 @@ impl ServiceLifecycle {
         }
     }
 
-    /// Records the first shutdown request and returns its immutable deadline.
+    /// Records and returns the first [`ShutdownRequest`]. Later calls return
+    /// that same request with its original reason and deadline.
     ///
     /// Repeated pre-stop or signal delivery is idempotent and cannot extend the budget.
     pub fn request_shutdown(&self, reason: ShutdownReason) -> ShutdownRequest {

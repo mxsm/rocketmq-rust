@@ -157,6 +157,7 @@ fn set_advertises_conditional_execution_and_requires_a_registered_context() {
         "--topic",
         "--review",
         "--broker",
+        "--rehearse",
         "--apply",
         "--expect",
         "--note",
@@ -180,6 +181,33 @@ fn set_advertises_conditional_execution_and_requires_a_registered_context() {
     ] {
         assert!(help.contains(term), "{term}");
     }
+}
+
+#[test]
+fn lab_starts_a_local_cluster_from_registered_objects_without_live_write_flags() {
+    let data = catalog();
+    let lab = named(&data["verbs"], "lab");
+    assert_eq!(lab["effect"], "write");
+    let help = offline(&["lab", "--help"]);
+    for flag in [
+        "--from",
+        "--context",
+        "--context-file",
+        "--cluster",
+        "--broker",
+        "--max-calls",
+        "--output",
+    ] {
+        assert!(has_flag(lab, flag) && help.contains(flag), "{flag}");
+    }
+    assert_eq!(named(&lab["arguments"], "from")["required"], true);
+    for flag in ["-n", "--at", "--apply", "--expect", "--rehearse"] {
+        assert!(!has_flag(lab, flag), "{flag}");
+    }
+    let overview = offline(&["--help"]);
+    assert!(overview.contains("rocketmq-rs lab --from prod:topic/Orders,prod:group/orders"));
+    assert!(overview.contains("perm=4 --rehearse"));
+    assert!(offline(&["ls", "--help"]).contains("rocketmq-rs ls topics --on lab:"));
 }
 
 #[test]

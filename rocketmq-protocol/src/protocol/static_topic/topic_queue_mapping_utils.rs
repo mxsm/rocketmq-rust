@@ -229,21 +229,22 @@ impl TopicQueueMappingUtils {
     }
 
     pub fn check_if_reuse_physical_queue(mapping_ones: &Vec<TopicQueueMappingOne>) -> Result<()> {
-        let mut physical_queue_id_map: HashMap<String, TopicQueueMappingOne> = HashMap::new();
+        let mut physical_queue_id_map = HashMap::new();
         for mapping_one in mapping_ones {
             for item in mapping_one.items() {
                 if let Some(bname) = &item.bname {
-                    let physical_queue_id = format!("{} - {}", bname, item.queue_id);
-                    if let Some(id) = physical_queue_id_map.get(&physical_queue_id) {
+                    if let Some(previous_id) =
+                        physical_queue_id_map.insert((bname, item.queue_id), mapping_one.global_id())
+                    {
                         return Err(static_topic_mapping_inconsistent(format!(
-                            "Topic {} global queue id {} and {} shared the same physical queue {}",
+                            "Topic {} global queue id {} and {} shared the same physical queue {} - {}",
                             mapping_one.topic(),
                             mapping_one.global_id(),
-                            id.global_id(),
-                            physical_queue_id
+                            previous_id,
+                            bname,
+                            item.queue_id
                         )));
                     }
-                    physical_queue_id_map.insert(physical_queue_id, mapping_one.clone());
                 }
             }
         }

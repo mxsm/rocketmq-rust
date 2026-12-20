@@ -54,8 +54,8 @@ impl Command<'_> {
     pub(super) fn table(&self, preview: &Preview) -> Result<String, Error> {
         let mut text = format!(
             "{}    {}    group/{}    topic/{}\n",
-            self.context.name(),
-            self.context.request().cluster(),
+            self.context().name(),
+            self.context().request().cluster(),
             self.group,
             self.topic
         );
@@ -232,8 +232,8 @@ impl Command<'_> {
             Format::Table => response.text,
             Format::Json => {
                 let identity = Identity {
-                    context: Some(self.context.name().into()),
-                    cluster: self.context.request().cluster().into(),
+                    context: Some(self.context().name().into()),
+                    cluster: self.context().request().cluster().into(),
                     registered: true,
                 };
                 let verb = if self.source().is_some() { "undo" } else { "set" };

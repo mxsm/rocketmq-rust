@@ -28,7 +28,8 @@ use super::reads::Error;
     after_help = "Unknown counts stay symbolic. Use --context or an address prefix to count pinned Brokers.\n\n\
                   Examples\n  rocketmq-rs ls queues --columns\n  \
                   rocketmq-rs ls groups --explain --where 'lag > 10000' --broker-count 10\n  \
-                  rocketmq-rs ls clients --on group/orders --context prod"
+                  rocketmq-rs ls clients --on group/orders --context prod\n  \
+                  rocketmq-rs ls topics --on lab:"
 )]
 pub(super) struct ListPlan {
     #[arg(value_enum)]
@@ -39,7 +40,7 @@ pub(super) struct ListPlan {
     /// Show the execution order and call budget without sending requests.
     #[arg(long, conflicts_with = "at")]
     explain: bool,
-    /// Scope clients and queues to a group, or local operations to an object.
+    /// Select a context with NAME:, a group for clients or queues, or an object for local operations.
     #[arg(long, value_name = "ADDRESS")]
     pub(super) on: Option<Address>,
     /// SQL92 condition over the names from --columns.

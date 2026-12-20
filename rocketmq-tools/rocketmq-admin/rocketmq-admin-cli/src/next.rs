@@ -33,3 +33,4 @@ pub(crate) use completion::complete;
 pub(crate) use query::query;
 pub(crate) use render::{denied, wants_json};
 pub(crate) use target::show_target;
+pub(crate) use verbs::lab::active_lab_file;

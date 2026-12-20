@@ -19,6 +19,7 @@ mod clients;
 pub(super) mod diff;
 pub(super) mod get;
 mod groups;
+pub(super) mod lab;
 pub(super) mod ls;
 pub(super) mod new;
 pub(super) mod observe;

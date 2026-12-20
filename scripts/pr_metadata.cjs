@@ -115,7 +115,8 @@ async function syncIssueLabels(github, repo, number) {
     try {
       ({ data: issue } = await github.rest.issues.get({ ...repo, issue_number }));
     } catch (error) {
-      if (error.status === 404) continue;
+      // GitHub returns 410 for a deleted issue when the caller can read the repository.
+      if (error.status === 404 || error.status === 410) continue;
       throw error;
     }
     if (issue.pull_request) continue;

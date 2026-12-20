@@ -4633,6 +4633,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "rocketmq-lab"
+version = "1.2.0"
+dependencies = [
+ "rocketmq-admin-core",
+ "rocketmq-broker",
+ "rocketmq-model",
+ "rocketmq-namesrv",
+ "rocketmq-observability",
+ "rocketmq-protocol",
+ "rocketmq-runtime",
+ "rocketmq-store",
+ "rocketmq-transport",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "rocketmq-macros"
 version = "1.2.0"
 dependencies = [

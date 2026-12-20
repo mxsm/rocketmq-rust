@@ -34,9 +34,9 @@ use super::list_plan::ListPlan;
 use super::reads::{Error, HealthInventory, Reads, Scope};
 use super::render::{self, Format, Identity, Report};
 use super::target::{ShowTarget, Target, TargetOptions, write_result};
-use super::verbs::{diff, get, ls, new, record, refs, rm, run, set, tail, undo, wait, why};
+use super::verbs::{diff, get, lab, ls, new, record, refs, rm, run, set, tail, undo, wait, why};
 use super::{Address, catalog, completion, ops};
-use crate::entry::{forwarded_task, requests_apply};
+use crate::entry::{forwarded_task, requests_flag};
 use crate::rocketmq_cli::{RocketMQCli, with_preview_client};
 
 #[derive(Args)]
@@ -97,8 +97,10 @@ enum Action {
     },
     /// List objects or inspect the plan offline.
     Ls(ListPlan),
-    /// Preview field changes. Use --apply to confirm and verify writes.
+    /// Preview field changes, rehearse in a local lab or use --apply to confirm writes.
     Set(set::Set),
+    /// Start a temporary local cluster with selected configuration from a registered context.
+    Lab(lab::Lab),
     /// Compare recorded fields and restore verified changes on their original Brokers.
     Undo(undo::Undo),
     /// Create missing Topics or groups, optionally from a template or a file.
@@ -269,6 +271,7 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
                 *verb,
                 "ls" | "get"
                     | "set"
+                    | "lab"
                     | "undo"
                     | "new"
                     | "rm"
@@ -283,18 +286,26 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
             )
         })
         .unwrap_or("preview");
+    let rehearsal = operation == "set" && requests_flag(args, "--rehearse");
+    let usage = |reason: &'static str| {
+        let format = Format::requested(args);
+        if operation == "lab" || rehearsal {
+            lab::failure(format, operation, Error::Usage(reason))
+        } else {
+            render::failure(operation, format, CliExitCode::USAGE.as_i32(), reason)
+        }
+    };
     // Clap can finish successfully on --help before seeing a later flag.
     // An execution request must never look like a successful preview.
-    if matches!(operation, "set" | "undo" | "new" | "rm" | "run")
-        && requests_apply(args)
+    if matches!(operation, "set" | "undo" | "new" | "rm" | "run" | "lab")
         && args.iter().any(|arg| arg == "--help" || arg == "-h")
     {
-        return render::failure(
-            operation,
-            Format::requested(args),
-            CliExitCode::USAGE.as_i32(),
-            "Remove --apply when requesting help.",
-        );
+        if requests_flag(args, "--apply") {
+            return usage("Remove --apply when requesting help.");
+        }
+        if rehearsal {
+            return usage("Remove --rehearse when requesting help.");
+        }
     }
     let mut command =
         match Command::try_parse_from(std::iter::once(OsString::from("rocketmq-rs")).chain(args.iter().cloned())) {
@@ -304,16 +315,18 @@ pub(crate) fn query(args: &[OsString], runtime: RuntimeConfig) -> i32 {
             }
             Err(_) => {
                 // Never forward raw clap diagnostics containing a SQL literal, path or address.
-                return render::failure(
-                    operation,
-                    Format::requested(args),
-                    CliExitCode::USAGE.as_i32(),
-                    "Invalid object query. Run 'rocketmq-rs --help' for available commands.",
-                );
+                return usage(match operation {
+                    "lab" => "Use lab --from with Topic or group addresses from one registered context.",
+                    "set" if rehearsal => {
+                        "Use set ADDRESS FIELD=VALUE --rehearse without --apply, --expect, --review or --note."
+                    }
+                    _ => "Invalid object query. Run 'rocketmq-rs --help' for available commands.",
+                });
             }
         };
     let format = match &command.action {
         Action::Set(opts) => opts.output,
+        Action::Lab(opts) => opts.output,
         Action::Undo(opts) => opts.output(),
         Action::New(opts) => opts.output(),
         Action::Rm(opts) => opts.output(),
@@ -349,6 +362,7 @@ fn dispatch(action: &mut Action, operation: &str, runtime: RuntimeConfig) -> Res
             }));
         }
         Action::Set(opts) => return opts.run(runtime),
+        Action::Lab(opts) => return opts.run(runtime),
         Action::Undo(opts) => return opts.run(runtime),
         Action::New(opts) => return opts.run(runtime),
         Action::Rm(opts) => return opts.run(runtime),
