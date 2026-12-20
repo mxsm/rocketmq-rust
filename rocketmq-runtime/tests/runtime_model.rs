@@ -381,10 +381,8 @@ async fn task_capability_spawns_only_parent_owned_work() {
     let report = context.shutdown_tasks(Duration::from_secs(1)).await;
     assert!(report.is_healthy(), "{}", report.to_json());
     assert!(owner_cancellation.is_cancelled());
-    assert!(
-        spawner.spawn_service("late-task", async {}).is_err(),
-        "a cloned capability must not outlive owner shutdown"
-    );
+    let error = spawner.spawn_service("late-task", async {}).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Closed);
 }
 
 #[tokio::test]
@@ -630,7 +628,9 @@ async fn task_group_shutdown_reports_panics() {
 #[tokio::test]
 async fn task_group_enters_poisoned_state_after_task_panic_and_rejects_new_work() {
     let context = RuntimeContext::from_current("task-group-poisoned-test");
-    let group = context.service_context("service").task_group().clone();
+    let service = context.service_context("service");
+    let group = service.task_group();
+    let spawner = service.task_spawner();
 
     group
         .spawn("panic-task", TaskKind::Worker, async move {
@@ -650,6 +650,8 @@ async fn task_group_enters_poisoned_state_after_task_panic_and_rejects_new_work(
     .expect("task group should enter poisoned state after task panic");
     assert_eq!(group.event_counts().poisoned_groups, 1);
 
+    let error = spawner.spawn_service("late-service", async {}).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Poisoned);
     let error = group
         .spawn_service("late-task-after-panic", async {})
         .expect_err("poisoned task group should reject new tasks");
