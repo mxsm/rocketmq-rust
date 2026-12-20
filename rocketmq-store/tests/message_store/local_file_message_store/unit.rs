@@ -253,8 +253,9 @@ fn delay_level_numbers_ignore_separator_whitespace() {
 
 #[test]
 fn delay_level_numbers_skip_millisecond_overflow() {
-    let (table, _) = super::parse_delay_level("1s 9223372036854775807d");
-    assert_eq!(table.into_iter().collect::<Vec<_>>(), [(1, 1_000)]);
+    let (table, max_level) = super::parse_delay_level("1s 9223372036854775807d 2s");
+    assert_eq!(max_level, 3);
+    assert_eq!(table.into_iter().collect::<Vec<_>>(), [(1, 1_000), (3, 2_000)]);
 }
 
 #[test]
