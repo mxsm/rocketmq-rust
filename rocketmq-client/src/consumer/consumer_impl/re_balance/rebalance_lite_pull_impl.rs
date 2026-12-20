@@ -355,10 +355,11 @@ impl Rebalance for RebalanceLitePullImpl {
         -1
     }
 
-    /// No-op for LitePull consumers.
+    /// This hook is a no-op for LitePull.
     ///
-    /// LitePull consumers drive message fetching directly through `poll()`; they do not use
-    /// the `PullRequest` queue mechanism employed by Push consumers.
+    /// The default LitePull consumer starts background pull tasks for assigned queues.
+    /// `poll()` reads batches from the local consume queue. This hook therefore has no
+    /// Push-style `PullRequest` values to dispatch.
     async fn dispatch_pull_request(&self, _pull_request_list: Vec<PullRequest>, _delay: u64) {}
 
     /// No-op for LitePull consumers.
