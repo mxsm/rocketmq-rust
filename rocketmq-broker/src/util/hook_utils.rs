@@ -23,6 +23,7 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::common::mix_all::DLQ_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
@@ -84,8 +85,10 @@ impl HookUtils {
         }
 
         let topic_data = msg.topic().as_bytes();
-        let retry_topic = msg.topic().starts_with(RETRY_GROUP_TOPIC_PREFIX);
-        if !retry_topic && topic_data.len() > i8::MAX as usize {
+        if topic_data.len() > i8::MAX as usize
+            && !msg.topic().starts_with(RETRY_GROUP_TOPIC_PREFIX)
+            && !msg.topic().starts_with(DLQ_GROUP_TOPIC_PREFIX)
+        {
             warn!(
                 "putMessage message topic[{}] length too long {}, but it is not supported by broker",
                 msg.topic(),
