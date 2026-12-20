@@ -74,14 +74,40 @@ fn a_message_group_identifies_a_recording_series_and_requires_a_message() {
     let encoded = serde_json::to_value(&original).unwrap();
     assert_eq!(encoded["message_group"], "orders");
     let mut other: Header = serde_json::from_value(encoded).unwrap();
-    assert!(original.same_series(&other));
+    assert!(original.continued_by(&other));
     other.message_group = Some("other".into());
-    assert!(!original.same_series(&other));
+    assert!(!original.continued_by(&other));
     other.message_group = None;
     other.validate().unwrap();
-    assert!(!original.same_series(&other));
+    assert!(!original.continued_by(&other));
     other.message_group = Some("group/orders".into());
     assert!(other.validate().is_err());
+}
+
+#[test]
+fn a_restart_may_follow_a_moved_master_but_not_an_unrelated_cluster() {
+    let mut old = header();
+    let mut new = header();
+    new.masters.insert("a".into(), "127.0.0.1:20911".into());
+    assert!(old.continued_by(&new));
+    // "DefaultCluster" names many clusters. One shared master links them.
+    for h in [&mut old, &mut new] {
+        h.environment = None;
+        h.targets = vec!["group/service".into()];
+    }
+    assert!(!old.continued_by(&new));
+    for h in [&mut old, &mut new] {
+        h.masters.insert("b".into(), "127.0.0.1:10912".into());
+    }
+    assert!(old.continued_by(&new));
+
+    let home = Home::new();
+    home.writer(7_200_000, MIB).append(sample(START)).unwrap();
+    let mut moved = header();
+    moved.masters.insert("a".into(), "127.0.0.1:20911".into());
+    let mut writer = Writer::open(&home.0, moved, 7_200_000, MIB).unwrap();
+    writer.append(sample(START + 10_000)).unwrap();
+    assert_eq!(home.segments().len(), 2);
 }
 
 const START: i64 = 1_800_000_000_000;

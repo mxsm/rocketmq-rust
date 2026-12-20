@@ -27,6 +27,8 @@ use crate::commands::snapshot::file::PrivateDir;
 
 const TEN_MINUTES: u64 = 600_000;
 const NAME: &str = "%Y%m%dT%H%M%S%.3fZ.jsonl";
+const OTHER_SERIES: Error =
+    Error::Usage("Choose a different directory for this recording target, interval or cluster.");
 
 fn segment_name(t: i64) -> Result<OsString, Error> {
     let time = DateTime::<Utc>::from_timestamp_millis(t).ok_or(INVALID)?;
@@ -73,6 +75,7 @@ impl Writer {
         let mut names = dir.names().map_err(|_| IO_ERROR)?;
         names.sort();
         let mut segments = VecDeque::new();
+        let mut previous: Option<Header> = None;
         let mut bytes = 0_u64;
         for name in names {
             // Only fully identified v1 files for this same observation are
@@ -91,11 +94,10 @@ impl Writer {
             else {
                 continue;
             };
-            if !found.same_series(&header) {
-                return Err(Error::Usage(
-                    "Choose a different directory for this recording target or interval.",
-                ));
+            if previous.is_some_and(|segment| !segment.continued_by(&found)) {
+                return Err(OTHER_SERIES);
             }
+            previous = Some(found);
             bytes = bytes.checked_add(size).ok_or(INVALID)?;
             segments.push_back(Segment {
                 name,
@@ -103,6 +105,9 @@ impl Writer {
                 last: last.unwrap_or(first),
                 size,
             });
+        }
+        if previous.is_some_and(|segment| !segment.continued_by(&header)) {
+            return Err(OTHER_SERIES);
         }
         let mut encoded = Vec::new();
         encode_line(&mut encoded, &header)?;

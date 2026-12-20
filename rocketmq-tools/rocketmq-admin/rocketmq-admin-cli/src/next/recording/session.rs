@@ -70,6 +70,16 @@ pub(in crate::next) struct Call {
     cost: Option<usize>,
 }
 
+impl Call {
+    /// The Broker registrations that a health diagnosis observed, if any.
+    pub(in crate::next) fn inventory(&self) -> Option<Vec<broker::HealthBroker>> {
+        match &self.result {
+            Outcome::Ok(rows) if self.q == "query_health_inventory" => Vec::deserialize(rows).ok(),
+            _ => None,
+        }
+    }
+}
+
 pub(in crate::next) struct Recording<'r, R: Reads + ?Sized> {
     inner: &'r mut R,
     verb: Verb,

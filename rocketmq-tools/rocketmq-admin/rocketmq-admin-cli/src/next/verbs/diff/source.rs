@@ -215,9 +215,7 @@ impl Reader<'_> {
             let (time, fields) = match self.replay(&file, reads, self.plan.max_calls).await {
                 Ok((point, _)) => (point.time, point.fields),
                 // Do not silently carry a known value across a gap.
-                Err(Error::Unavailable(_) | Error::Missing(_) | Error::NotRecorded(_)) => {
-                    (file.round_start(index)?, Fields::default())
-                }
+                Err(Error::Unavailable(_) | Error::NotRecorded(_)) => (file.round_start(index)?, Fields::default()),
                 Err(error) => return Err(error),
             };
             if previous.abs_diff(time) <= max_age {
@@ -256,6 +254,10 @@ pub(super) async fn compare(
     let (left, mut history) = reader.read(from, None, None).await?;
     let shared = if same { history.take() } else { None };
     let (right, file) = reader.read(to, shared, plan.address.environment()).await?;
+    // Two absent sides say nothing about an object, and are often a typo.
+    if let (Some(reason), Some(_)) = (left.fields.absence(), right.fields.absence()) {
+        return Err(Error::Missing(reason));
+    }
     let mut changes = Comparison::new(&left.fields, &right.fields);
     if same && let Some(archive) = file {
         let (earlier, later) = if left.time <= right.time {

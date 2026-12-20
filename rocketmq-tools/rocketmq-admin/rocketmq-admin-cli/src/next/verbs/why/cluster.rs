@@ -33,9 +33,10 @@ use crate::next::reads::Source;
 
 pub(super) async fn run(reads: &mut dyn Reads, scope: &mut Scope, request: &Request<'_>) -> Result<Report, Error> {
     let brokers = health::inventory(reads, scope).await?;
+    health::require_pinned(scope, &brokers)?;
     let cost = brokers
         .iter()
-        .map(|broker| health::runtime_calls(scope, broker) + usize::from(broker.broker_addrs.contains_key(&0)))
+        .map(|broker| health::runtime_calls(scope, broker) + health::ha_calls(scope, broker))
         .sum();
     scope.charge(cost)?;
 

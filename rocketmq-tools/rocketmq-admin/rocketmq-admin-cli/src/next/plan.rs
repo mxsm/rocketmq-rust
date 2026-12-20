@@ -31,6 +31,7 @@ use super::address::Object;
 use super::query::open_session;
 use super::reads::Error;
 use super::target::Target;
+use super::verbs::lab::OrderCheck;
 pub(super) use fields::Value;
 use fields::field;
 
@@ -129,6 +130,16 @@ impl Request {
             return Err(Error::Usage("A rehearsal requires supported set fields."));
         }
         Ok(())
+    }
+
+    /// Only a change to the order flag or the write queue count can need a
+    /// different NameServer order entry.
+    pub(super) fn order_check(&self) -> Option<OrderCheck<'_>> {
+        let ConditionalObject::Topic(topic) = &self.object else {
+            return None;
+        };
+        let sets_order = self.targets.contains_key("order");
+        (sets_order || self.targets.contains_key("write-queues")).then_some(OrderCheck { topic, sets_order })
     }
 
     fn scope<'a>(&self, context: &'a NamedContext, budget: usize) -> Result<BTreeMap<&'a str, &'a str>, Error> {

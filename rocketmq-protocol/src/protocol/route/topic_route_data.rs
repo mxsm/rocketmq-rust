@@ -150,6 +150,16 @@ mod tests {
     }
 
     #[test]
+    fn decode_java_route_without_acting_master_flag() {
+        let body = br#"{"brokerDatas":[{"brokerAddrs":{0:"127.0.0.1:10911"},"brokerName":"broker-a","cluster":"DefaultCluster"}],"filterServerTable":{},"queueDatas":[{"brokerName":"broker-a","perm":6,"readQueueNums":4,"topicSysFlag":0,"writeQueueNums":4}]}"#;
+        let route = TopicRouteData::decode(body).unwrap();
+
+        let broker = &route.broker_datas[0];
+        assert_eq!(broker.broker_addrs()[&0], "127.0.0.1:10911");
+        assert!(!broker.enable_acting_master());
+    }
+
+    #[test]
     fn decode_java_fastjson_topic_route_data() {
         let java_body = br#"{"brokerDatas":[{"brokerAddrs":{0:"127.0.0.1:10911"},"brokerName":"interopBroker","cluster":"DefaultCluster","enableActingMaster":false}],"filterServerTable":{},"queueDatas":[{"brokerName":"interopBroker","perm":6,"readQueueNums":4,"topicSysFlag":0,"writeQueueNums":4}],"topicQueueMappingByBroker":{"interopBroker":{"topic":"TopicA","scope":"ScopeA","totalQueues":4,"bname":"interopBroker","epoch":1,"dirty":false,"currIdMap":{0:0}}}}"#;
 

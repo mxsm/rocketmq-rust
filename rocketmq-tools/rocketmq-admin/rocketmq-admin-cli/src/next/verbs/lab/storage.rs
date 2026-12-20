@@ -135,10 +135,16 @@ fn collect(root: &Path, pool: &PrivateDir) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct Slot {
-    pub(super) root: PathBuf,
+struct Open {
     lease: File,
     dir: PrivateDir,
+}
+
+/// Windows cannot remove a directory while one of its handles is open, so
+/// the handles have to go before the directory does.
+pub(super) struct Slot {
+    pub(super) root: PathBuf,
+    open: Option<Open>,
 }
 
 impl Slot {
@@ -168,35 +174,46 @@ impl Slot {
         let mut lease = dir.create_file(OsStr::new(OWNER))?;
         lease.try_lock()?;
         lease.write_all(MARK)?;
-        Ok(Self { root, lease, dir })
+        Ok(Self {
+            root,
+            open: Some(Open { lease, dir }),
+        })
+    }
+
+    fn dir(&self) -> io::Result<&PrivateDir> {
+        self.open
+            .as_ref()
+            .map(|open| &open.dir)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
     // Transfer ownership from the lease to the pool lock after reaping the
     // child. If this fails, collect() retries under the next pool lock.
-    pub(super) fn discard(&self) -> io::Result<()> {
-        let Some(parent) = self.root.parent() else {
+    pub(super) fn discard(&mut self) -> io::Result<()> {
+        let (Some(parent), Some(open)) = (self.root.parent(), &self.open) else {
             return Ok(());
         };
         let pool = PrivateDir::open(parent)?;
         let _guard = pool.lock_writer()?;
-        if held(&self.dir, WORKER) {
+        if held(&open.dir, WORKER) {
             return Ok(());
         }
         // On Windows a second handle cannot read the locked marker.
-        self.lease.unlock()?;
-        if marked(&self.dir, OWNER) {
+        open.lease.unlock()?;
+        if marked(&open.dir, OWNER) {
+            self.open = None;
             fs::remove_dir_all(&self.root)?;
         }
         Ok(())
     }
 
     pub(super) fn publish(&self, bytes: &[u8]) -> io::Result<PathBuf> {
-        self.dir.publish_durable(OsStr::new(FILE), bytes)?;
+        self.dir()?.publish_durable(OsStr::new(FILE), bytes)?;
         Ok(self.root.join(FILE))
     }
 
     pub(super) fn announce(&self) -> io::Result<()> {
-        self.dir.publish_durable(OsStr::new(ACTIVE), MARK)
+        self.dir()?.publish_durable(OsStr::new(ACTIVE), MARK)
     }
 }
 
@@ -206,15 +223,18 @@ mod tests {
 
     #[test]
     fn next_start_only_collects_marked_inactive_slots() {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(Uuid::new_v4().simple().to_string());
-        let first = Slot::create(&root).unwrap();
+        let mut root = std::env::temp_dir();
+        // macOS links its temp directory. Windows would add a verbatim prefix,
+        // which a private directory path must not have.
+        if cfg!(unix) {
+            root = root.canonicalize().unwrap();
+        }
+        root.push(Uuid::new_v4().simple().to_string());
+        let mut first = Slot::create(&root).unwrap();
         let unrelated = root.join(format!("lab-{}", Uuid::new_v4().simple()));
         fs::create_dir(&unrelated).unwrap();
         fs::write(unrelated.join(OWNER), b"unrelated").unwrap();
-        let worker = first.dir.create_file(OsStr::new(WORKER)).unwrap();
+        let worker = first.dir().unwrap().create_file(OsStr::new(WORKER)).unwrap();
         worker.try_lock().unwrap();
         first.announce().unwrap();
         let second = Slot::create(&root).unwrap();

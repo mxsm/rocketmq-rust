@@ -34,12 +34,26 @@ fi
 # command that appears between the PATH check and installation.
 tmp=$(mktemp -- "$dest/.rocketmq-admin-cli.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
-cat "$source_dir/bin/rocketmq-admin-cli" > "$tmp"
-chmod 755 "$tmp"
-for name do
-    if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
-        echo "Keeping existing $name in the destination." >&2
-        continue
-    fi
-    ln -T -- "$tmp" "$dest/$name"
-done
+
+# Usage: install_links <archive program> <command>...
+install_links() {
+    cat "$source_dir/bin/$1" > "$tmp"
+    chmod 755 "$tmp"
+    shift
+    for name do
+        if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
+            echo "Keeping existing $name in the destination." >&2
+            continue
+        fi
+        ln -T -- "$tmp" "$dest/$name"
+    done
+}
+
+install_links rocketmq-admin-cli "$@"
+# The CLI starts the lab worker from its own directory. Older archives have none.
+if [ -f "$source_dir/bin/rocketmq-lab" ]; then
+    # Never write through a link to the first program.
+    rm -f -- "$tmp"
+    tmp=$(mktemp -- "$dest/.rocketmq-admin-cli.XXXXXXXX")
+    install_links rocketmq-lab rocketmq-lab
+fi

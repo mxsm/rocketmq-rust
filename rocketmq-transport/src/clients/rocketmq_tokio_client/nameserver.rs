@@ -271,7 +271,7 @@ impl Drop for DrainingEndpointGuard {
 
 impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
     /// Records request completion only while the selected endpoint lease is current.
-    pub(super) fn record_nameserver_outcome(
+    pub(super) fn record_nameserver_latency_or_error(
         &self,
         addr: Option<&CheetahString>,
         lease: Option<&EndpointLease>,
