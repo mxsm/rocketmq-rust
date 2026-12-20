@@ -73,8 +73,14 @@ fn validate_identity(header: &Header) -> Result<(), Error> {
     Ok(())
 }
 
+/// The masters belong to a segment. They can differ after a restart.
+struct Segment {
+    file: File,
+    header: Header,
+}
+
 struct Frame {
-    file: usize,
+    segment: usize,
     offset: u64,
     size: u64,
     start: i64,
@@ -92,8 +98,10 @@ fn last_read(sample: &Sample) -> i64 {
 }
 
 pub(in crate::next) struct Archive {
+    /// The first segment's header. Every segment shares its context, cluster,
+    /// targets and interval, but not its masters. See `segment_header`.
     pub(in crate::next) header: Header,
-    files: Vec<File>,
+    segments: Vec<Segment>,
     frames: Vec<Frame>,
 }
 
@@ -107,9 +115,8 @@ impl Archive {
     }
 
     fn open_source(path: &Path, mode: Source) -> Result<Self, Error> {
-        let mut files = Vec::new();
+        let mut segments: Vec<Segment> = Vec::new();
         let mut frames: Vec<Frame> = Vec::new();
-        let mut first: Option<Header> = None;
         let mut remaining = incident::MAX_BYTES;
         let mut add = |source: File, expected: Option<i64>| -> Result<(), Error> {
             let size = source.metadata().map_err(|_| IO_ERROR)?.len();
@@ -125,7 +132,7 @@ impl Archive {
                     return Err(INVALID);
                 }
                 frames.push(Frame {
-                    file: files.len(),
+                    segment: segments.len(),
                     offset,
                     size,
                     start: sample.t,
@@ -134,15 +141,11 @@ impl Archive {
                 Ok(())
             })?;
             if let Some(header) = found {
-                if let Some(ref series) = first {
-                    if !series.same_series(&header) {
-                        return Err(Error::Unavailable("Incompatible recording segments."));
-                    }
-                } else {
-                    validate_identity(&header)?;
-                    first = Some(header);
+                validate_identity(&header)?;
+                if segments.last().is_some_and(|prior| !prior.header.continued_by(&header)) {
+                    return Err(Error::Unavailable("Incompatible recording segments."));
                 }
-                files.push(source);
+                segments.push(Segment { file: source, header });
             }
             Ok(())
         };
@@ -168,8 +171,8 @@ impl Archive {
             return Err(EMPTY);
         }
         Ok(Self {
-            header: first.ok_or(EMPTY)?,
-            files,
+            header: segments.first().ok_or(EMPTY)?.header.clone(),
+            segments,
             frames,
         })
     }
@@ -204,9 +207,18 @@ impl Archive {
         self.frames.get(index).map(|frame| frame.start).ok_or(INVALID)
     }
 
+    /// The header, and so the masters, that this round was recorded with.
+    pub(super) fn segment_header(&self, index: usize) -> Result<&Header, Error> {
+        let frame = self.frames.get(index).ok_or(INVALID)?;
+        self.segments
+            .get(frame.segment)
+            .map(|segment| &segment.header)
+            .ok_or(INVALID)
+    }
+
     pub(in crate::next) fn round(&mut self, index: usize) -> Result<RecordedReads, Error> {
         let last = self.frames.get(index).ok_or(INVALID)?.last;
-        let mut reads = RecordedReads::new(self.header.clone(), last);
+        let mut reads = RecordedReads::new(self.segment_header(index)?.clone(), last);
         reads.include(self.sample(index)?)?;
         Ok(reads)
     }
@@ -231,10 +243,10 @@ impl Archive {
 
     pub(super) fn sample(&mut self, index: usize) -> Result<Sample, Error> {
         let frame = self.frames.get(index).ok_or(INVALID)?;
-        let file = self.files.get_mut(frame.file).ok_or(INVALID)?;
+        let Segment { file, header } = self.segments.get_mut(frame.segment).ok_or(INVALID)?;
         file.seek(SeekFrom::Start(frame.offset)).map_err(|_| IO_ERROR)?;
         let mut reader = BufReader::new(file.take(frame.size));
-        let (sample, size) = read_round(&mut reader, &self.header)?.ok_or(INVALID)?;
+        let (sample, size) = read_round(&mut reader, header)?.ok_or(INVALID)?;
         if size != frame.size || sample.t != frame.start || last_read(&sample) != frame.last {
             return Err(INVALID);
         }
@@ -245,14 +257,25 @@ impl Archive {
         let first = self.frames.first().ok_or(EMPTY)?.start;
         let last = self.frames.last().ok_or(EMPTY)?.last;
         let cutoff = time.resolve(first, last)?;
-        let mut reads = RecordedReads::new(self.header.clone(), cutoff);
         let age = self.header.interval_ms.saturating_mul(2);
-        for i in 0..self.frames.len() {
-            let frame = &self.frames[i];
+        let mut recent = Vec::new();
+        for (i, frame) in self.frames.iter().enumerate() {
             if frame.start > cutoff {
                 break;
             }
             if frame.last >= cutoff || cutoff.abs_diff(frame.last) <= age {
+                recent.push(i);
+            }
+        }
+        // One answer comes from one set of masters. After a restart with new
+        // pins, the earlier rounds describe different endpoints.
+        let header = match recent.last() {
+            Some(&latest) => self.segment_header(latest)?.clone(),
+            None => self.header.clone(),
+        };
+        let mut reads = RecordedReads::new(header, cutoff);
+        for i in recent {
+            if self.segment_header(i)?.masters == reads.header.masters {
                 reads.include(self.sample(i)?)?;
             }
         }

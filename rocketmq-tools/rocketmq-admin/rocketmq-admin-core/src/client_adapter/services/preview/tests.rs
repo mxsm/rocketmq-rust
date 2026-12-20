@@ -345,7 +345,7 @@ fn topic_preview_never_treats_a_failed_read_or_different_topic_as_missing() {
 }
 
 #[test]
-fn update_preview_rejects_missing_masters_instead_of_skipping_them() {
+fn update_preview_names_brokers_without_a_master_and_shared_state_rejects_them() {
     let mut info = Recorder::new().cluster.unwrap();
     assert_eq!(preview_cluster_masters(&info, "East").unwrap(), [MASTER]);
     let replica_only = BrokerData::new(
@@ -364,6 +364,9 @@ fn update_preview_rejects_missing_masters_instead_of_skipping_them() {
         .as_mut()
         .unwrap()
         .insert("B".into(), replica_only);
+    let masters = registered_cluster_masters(&info, "East").unwrap();
+    assert_eq!(masters.addresses, [MASTER]);
+    assert_eq!(masters.without_master, ["B"]);
     assert!(preview_cluster_masters(&info, "East").is_err());
     assert!(preview_cluster_masters(&info, "West").is_err());
 
@@ -373,7 +376,14 @@ fn update_preview_rejects_missing_masters_instead_of_skipping_them() {
         .unwrap()
         .broker_addrs_mut()
         .insert(0, "BROKER-A:10911".into());
+    assert!(registered_cluster_masters(&info, "East").is_err());
     assert!(preview_cluster_masters(&info, "East").is_err());
+    let brokers = info.broker_addr_table.as_mut().unwrap();
+    for broker in brokers.values_mut() {
+        broker.broker_addrs_mut().remove(&0);
+        broker.broker_addrs_mut().entry(1).or_insert("replica-a:10911".into());
+    }
+    assert!(registered_cluster_masters(&info, "East").is_err());
 }
 
 #[tokio::test]

@@ -167,7 +167,7 @@ impl LocalResponseReceiver {
     pub(crate) async fn receive(mut self) -> Result<RemotingResponse, ResponseCompletionResult> {
         if let Some(stop) = current_stop(&self.control) {
             self.slot.finish_external(stop);
-            return Err(stop.into_outcome());
+            return Err(stop.into_completion_result());
         }
 
         let result = tokio::select! {
@@ -175,7 +175,7 @@ impl LocalResponseReceiver {
             () = self.control.cancelled() => {
                 let stop = current_stop(&self.control).unwrap_or(ResponseStop::Cancelled);
                 self.slot.finish_external(stop);
-                return Err(stop.into_outcome());
+                return Err(stop.into_completion_result());
             }
             result = &mut self.receiver => result,
         };
@@ -321,7 +321,7 @@ async fn send_deferred_network(
     let request_id = bound.request_id();
     if let Some(stop) = current_stop(context.control()) {
         response_claim.finish(stop.terminal());
-        return Ok(stop.into_outcome());
+        return Ok(stop.into_completion_result());
     }
 
     let mut connection = session.connection();
@@ -344,7 +344,7 @@ async fn send_deferred_network(
     debug_assert_eq!(metadata.request_id(), request_id);
     if let Some(stop) = current_stop(context.control()) {
         response_claim.finish(stop.terminal());
-        return Ok(stop.into_outcome());
+        return Ok(stop.into_completion_result());
     }
 
     let send = connection
@@ -390,7 +390,7 @@ async fn send_network_response(
     let request_id = bound.request_id();
     if let Some(stop) = current_stop(context.control()) {
         claim.finish(stop.terminal());
-        return Ok(stop.into_outcome());
+        return Ok(stop.into_completion_result());
     }
 
     let mut connection = session.connection();
@@ -413,7 +413,7 @@ async fn send_network_response(
     debug_assert_eq!(metadata.request_id(), request_id);
     if let Some(stop) = current_stop(context.control()) {
         claim.finish(stop.terminal());
-        return Ok(stop.into_outcome());
+        return Ok(stop.into_completion_result());
     }
 
     match connection.send_prepared_response(prepared, context.control()).await {
@@ -472,7 +472,7 @@ enum ResponseStop {
 }
 
 impl ResponseStop {
-    fn into_outcome(self) -> ResponseCompletionResult {
+    fn into_completion_result(self) -> ResponseCompletionResult {
         match self {
             Self::Cancelled => ResponseCompletionResult::Cancelled,
             Self::SessionClosed => ResponseCompletionResult::SessionClosed,
@@ -688,7 +688,7 @@ impl ResponseCompletionSlot {
                     primary_session_closed: false,
                     claimant_stop: None,
                 };
-                (stop.into_outcome(), true)
+                (stop.into_completion_result(), true)
             }
             ResponseCompletionState::Terminal {
                 state,
@@ -696,7 +696,7 @@ impl ResponseCompletionSlot {
                 claimant_stop,
             } => {
                 if let Some(external_stop) = claimant_stop.take() {
-                    (external_stop.into_outcome(), true)
+                    (external_stop.into_completion_result(), true)
                 } else if *primary_session_closed {
                     *primary_session_closed = false;
                     (ResponseCompletionResult::SessionClosed, true)
@@ -710,7 +710,7 @@ impl ResponseCompletionSlot {
                     primary_session_closed: false,
                     claimant_stop: None,
                 };
-                (stop.into_outcome(), true)
+                (stop.into_completion_result(), true)
             }
         };
         drop(state);
@@ -762,7 +762,7 @@ impl ResponseCompletionSlot {
                 claimant_stop,
             } => {
                 if let Some(stop) = claimant_stop.take() {
-                    (Err(stop.into_outcome()), true)
+                    (Err(stop.into_completion_result()), true)
                 } else if *primary_session_closed {
                     *primary_session_closed = false;
                     (Err(ResponseCompletionResult::SessionClosed), true)
@@ -826,7 +826,7 @@ impl ResponseClaim {
     fn finish_stop(mut self, stop: ResponseStop) -> ResponseCompletionResult {
         self.slot
             .take()
-            .map_or_else(|| stop.into_outcome(), |slot| slot.finish_claim_stop(stop))
+            .map_or_else(|| stop.into_completion_result(), |slot| slot.finish_claim_stop(stop))
     }
 
     fn commit_local_handoff(

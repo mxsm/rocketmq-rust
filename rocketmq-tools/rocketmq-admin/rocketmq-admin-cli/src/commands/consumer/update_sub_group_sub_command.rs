@@ -312,6 +312,7 @@ impl CommandExecute for UpdateSubGroupSubCommand {
             &client_runtime,
             "updateSubGroup",
             preview.brokers(),
+            preview.without_master(),
             self.skip_confirm,
             |current, resets| self.compare(current, &config, resets),
         )

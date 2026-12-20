@@ -96,7 +96,8 @@ rocketmq-rs mqadmin-rs help consumerProgress
 `mqadmin-rs` 前缀。例如，`rocketmq-rs consumerProgress` 会在连接集群前以 64 退出。
 错误信息给出兼容写法，有对应新语法时也用占位符展示建议写法。程序不会自动执行建议。
 
-Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`。将归档解压到空目录，
+Linux 归档通过硬链接提供 `rocketmq-rs` 和 `mqadmin-rs`，并包含预演所需的
+独立程序 `rocketmq-lab`。将归档解压到空目录，
 在该目录执行 `./install.sh "$HOME/.local/bin"`。安装脚本保留已有文件。
 如果 PATH 中已有 `rocketmq-rs`，脚本会提示并跳过该名称。Cargo 默认安装两个二进制。
 如果已有另一个同名程序，可以执行 `cargo install rocketmq-admin-cli --bin rocketmq-admin-cli`。
@@ -294,8 +295,9 @@ rocketmq-rs why east-test:broker/broker-a --fail-on cause --output json
 不适用的规则会略过。证据完整时退出 0，部分结果退出 70，加上 `--allow-unknown` 后退出 0。
 若使用 `--fail-on cause`，查出根因时优先退出 1。
 
-使用 `-n` 在线诊断时可以识别主节点缺失。录制需要完整的主节点清单。
-录制期间若固定的节点地址发生变化，CLI 会停止录制并丢弃该轮。
+使用 `-n` 在线诊断时可以识别主节点缺失。开始录制时需要完整的主节点清单。
+录制期间主节点消失或换了地址，录制会继续。使用 `-n` 录制时，回放会报告缺失的主节点。
+使用已登记环境时，`why` 会提示主节点清单与登记内容不符，与在线诊断的结果一致。
 旧录制可能缺少所需的查询，回放时不会连接集群补查。
 
 ```bash
@@ -348,6 +350,11 @@ rocketmq-rs record group/order-service -n 127.0.0.1:9876 --once -o sample.rmqrec
 按 Ctrl+C 停止，退出码为 130。只录一轮时使用 `--once`。
 同一目录只允许一个写入进程。
 
+录制始终使用启动时查到的主节点地址，不会连接其他地址。登记的主节点变化时，
+CLI 打印一次 `WARNING` 并列出 Broker 名。要跟随新地址，用同一目录重新执行原命令。
+使用已登记环境时，请先更新其中的主节点地址。
+每次重启都从新的分段开始，回放使用所读分段中记录的地址。
+
 默认每 10 秒采样一次，保留 2 小时。时长使用正整数，单位为 `s`、`m` 或 `h`。
 慢轮次会跳过错过的采样点。多个对象共用一个集群和每轮的 `--max-calls` 预算，
 默认 200 次。超过 `--max-size` 时会提前整段删除旧数据。默认上限为 `1GiB`，
@@ -390,6 +397,8 @@ rocketmq-rs record pack flight.rmqrec -o incident.rmqrec --from 10:30 --to 10:45
 
 `record pack` 从录制目录中选取完整轮次，写成单个私有 v1 文件。原目录继续轮转时，
 已打包的文件保持不变。每次打包请指定新路径，命令不会覆盖已有文件。
+一个文件只能包含一组主节点地址。所选范围内地址有变化时，CLI 会拒绝打包，
+并给出分成两个文件所需的起止时刻。
 
 可选的 `--from` 和 `--to` 按每轮采样时刻筛选，包含两个端点。支持本机时区的
 `HH:MM` 或 `HH:MM:SS`、带时区偏移的完整时间戳，也可以用 `-10m` 等负时长
@@ -427,6 +436,9 @@ rocketmq-rs diff group/order-service/config --from context:east-test --to prod: 
 
 相同退出 0，有差异退出 1。任一侧存在未知值时，`diff` 会提示 `cannot compare`
 并退出 70，即使其他字段已有明确差异。该命令不接受 `--allow-unknown`。
+
+对象只在一侧存在时，首行为 `exists`，两侧分别是 `true` 和 `false`，退出码为 1。
+两侧都确认对象不存在时退出 70，请核对名称。
 
 ### 预览配置变更
 
@@ -478,9 +490,10 @@ Broker 地址只选中该主节点。预览 N 台 Broker 时，身份核对和�
 两种方式都只从已登记的源环境读取配置，写入只发生在本地临时集群。
 由于需要本地写入，`ROCKETMQ_ADMIN_CEILING=read` 会阻止这两种操作。
 
-独立的 `rocketmq-lab` 包在同一进程中启动真实的 NameServer 和 Broker，
-仅监听回环地址。在工作区根目录构建两个包，将可信的 `rocketmq-lab`
-可执行文件和 `rocketmq-rs` 放在同一目录。
+独立的 `rocketmq-lab` 程序在同一进程中启动真实的 NameServer 和 Broker，
+仅监听回环地址。Linux 归档已包含该程序，`install.sh` 会把它和 `rocketmq-rs`
+装到同一目录。`cargo install` 不会安装它。从源码构建时，在工作区根目录构建两个包，
+并把两个可执行文件放在一起。
 
 ```bash
 cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins
@@ -526,6 +539,8 @@ rocketmq-rs get lab:group/orders --context-file "$LAB_CONTEXT"
 - lab 仅复制支持的 Topic 和消费组配置。源环境的消息、消费位点和凭据不会复制到本地。
 - 预演顺序消息配置时，lab 可以更新本地 NameServer 的顺序消息配置表。
   在线上执行变更时，源环境的 NameServer 必须已有匹配的配置。
+  预演会读取源环境的对应条目，不做修改。条目不匹配时，输出末尾显示 `BLOCKED`，
+  JSON 中 `data.orderEntry.matches` 为 `false`。本地结果仍然有效，退出码仍为 0。
 - Broker 配置预演覆盖上表中的六个字段。预演消费模式时，指定消费组并用 `--topic` 选择 Topic。
 - 位点预演要求读写队列数相同，且在 1 到 16 之间。每个队列都使用本地测试消息，
   初始消费位点为 1。请选择过去的时间。对于 16 个队列的 Topic，可指定 `--max-calls 400`，
@@ -819,6 +834,7 @@ rocketmq-rs rm east-test:topic/OrdersCopy --output json
 `rocketmq-admin-cli-<version>-<host>.tar.gz`。请使用支持保留硬链接的工具解压。
 
 Admin CLI 发行归档包含 `bin/rocketmq-admin-cli` 和它的硬链接 `bin/mqadmin-rs`。
+`bin/rocketmq-lab` 是独立程序。
 这样就可以和 Java 的 `mqadmin` 共用 PATH。自行改名为 `mqadmin` 也能启用扁平写法，
 使用前请确认脚本实际调用的是哪个程序。
 
@@ -1321,6 +1337,11 @@ Rust 调用方直接构造 `Commands::Find` 或 `Commands::Explain` 时需从 `r
 写入前，CLI 逐台检查目标 Broker，在标准错误中列出未指定且会变化的字段。
 读取失败时会提示当前值未知，未指定的字段将使用默认值。新建对象时不警告。
 检查不会锁定配置，其他人仍可同时修改。
+
+使用 `-c` 时，CLI 更新集群中所有已登记的主节点。如果某台 Broker 没有主节点，
+CLI 用 `WARNING` 列出它的名称，并照常更新其余 Broker。主节点恢复后请重新执行命令。
+`updateTopic -o true` 遇到这种情况会在写入前停止，因为 NameServer 的顺序消息配置
+需要每台 Broker 的条目。
 
 出现警告且标准输入和标准错误都是终端时，按回车取消，输入 `yes` 继续。
 `-y` / `--yes` 跳过确认，仍显示警告。任一流被重定向时，命令无需确认便会执行，

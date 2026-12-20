@@ -95,7 +95,7 @@ enum Progress {
 /// Keep only calls inside the time window. The invocation's clock is the
 /// recorded round start, distinct from the individual RPC start timestamps.
 pub(in crate::next) struct RecordedReads {
-    header: Header,
+    pub(in crate::next) header: Header,
     at: i64,
     observed: Option<i64>,
     index: HashMap<String, HashMap<Value, Vec<Entry>>>,
@@ -221,7 +221,7 @@ impl RecordedReads {
             health: if self.header.environment.is_some() {
                 HealthInventory::Registered
             } else {
-                HealthInventory::Observed(None)
+                HealthInventory::Observed
             },
             source: Source::Recording,
             remaining: max_calls,

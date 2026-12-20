@@ -87,7 +87,7 @@ pub(super) enum DeferredResponseAttempt {
 }
 
 impl DeferredResponseAttempt {
-    const fn public_outcome(self) -> DeferredResponseResult {
+    const fn into_public_result(self) -> DeferredResponseResult {
         match self {
             Self::Completed(receipt) => DeferredResponseResult::Completed(receipt),
             Self::AlreadyCompleted { .. } => DeferredResponseResult::AlreadyCompleted,
@@ -342,7 +342,7 @@ impl DeferredResponder {
     ) -> Result<DeferredResponseResult, crate::error::TransportError> {
         self.respond_internal(response)
             .await
-            .map(DeferredResponseAttempt::public_outcome)
+            .map(DeferredResponseAttempt::into_public_result)
     }
 
     pub(super) async fn respond_internal(
@@ -420,7 +420,7 @@ impl DeferredResponder {
                         ),
                     }
                 }
-                Ok(deferred_response_outcome(response_outcome))
+                Ok(deferred_attempt_from_completion(response_outcome))
             }
             Err(error) => {
                 let progress = error.write_progress();
@@ -516,8 +516,8 @@ const fn response_completion_progress(outcome: ResponseCompletionResult) -> Writ
     }
 }
 
-const fn deferred_response_outcome(outcome: ResponseCompletionResult) -> DeferredResponseAttempt {
-    match outcome {
+const fn deferred_attempt_from_completion(completion: ResponseCompletionResult) -> DeferredResponseAttempt {
+    match completion {
         ResponseCompletionResult::Completed(receipt) => DeferredResponseAttempt::Completed(receipt),
         ResponseCompletionResult::AlreadyCompleted(state) => {
             DeferredResponseAttempt::AlreadyCompleted { state, reason: None }

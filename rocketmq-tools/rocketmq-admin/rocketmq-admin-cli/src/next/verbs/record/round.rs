@@ -131,11 +131,12 @@ async fn list<R: Reads + ?Sized>(
     discard(ls::run(reads, scope, kind, &plan, group).await)
 }
 
-// A failed read is evidence. Retain it and let the remaining verbs collect
-// independent evidence. Invalid plans and exhausted budgets still stop us.
+// A failed read is evidence, and so is an inventory that no longer matches
+// the pins. Retain it and let the remaining verbs collect independent
+// evidence. Invalid plans and exhausted budgets still stop us.
 fn discard(result: Result<Report, Error>) -> Result<(), Error> {
     match result {
-        Ok(_) | Err(Error::Unavailable(_) | Error::Missing(_)) => Ok(()),
+        Ok(_) | Err(Error::Unavailable(_) | Error::Missing(_) | Error::InventoryChanged) => Ok(()),
         Err(error) => Err(error),
     }
 }

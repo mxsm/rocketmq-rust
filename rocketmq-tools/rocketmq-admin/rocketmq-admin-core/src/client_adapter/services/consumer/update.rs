@@ -22,7 +22,9 @@ use rocketmq_protocol::protocol::subscription::subscription_group_config::Subscr
 
 use super::{admin_builder_with_credentials, ConsumerOperationResult, ConsumerService, UpdateSubscriptionGroupRequest};
 use crate::client_adapter::services::broker::BrokerTarget;
-use crate::client_adapter::services::preview::{lookup_subscription_group, preview_cluster_masters, read_brokers};
+use crate::client_adapter::services::preview::{
+    lookup_subscription_group, read_brokers, registered_cluster_masters, ClusterMasters,
+};
 use crate::client_adapter::services::BrokerPreview;
 use crate::core::security::AdminCredentials;
 use crate::IntoCanonicalError;
@@ -32,6 +34,7 @@ use crate::IntoCanonicalError;
 pub struct SubscriptionGroupUpdatePreview {
     request: UpdateSubscriptionGroupRequest,
     brokers: Vec<BrokerPreview<SubscriptionGroupConfig>>,
+    without_master: Vec<String>,
 }
 
 impl ConsumerService {
@@ -59,24 +62,37 @@ async fn preview(
     admin: &DefaultMQAdminExt,
     request: UpdateSubscriptionGroupRequest,
 ) -> Result<SubscriptionGroupUpdatePreview> {
-    let addresses = match request.target() {
-        BrokerTarget::BrokerAddr(addr) => vec![addr.clone()],
+    let targets = match request.target() {
+        BrokerTarget::BrokerAddr(addr) => ClusterMasters {
+            addresses: vec![addr.clone()],
+            without_master: Vec::new(),
+        },
         BrokerTarget::ClusterName(cluster) => {
             let info = admin
                 .examine_broker_cluster_info()
                 .await
                 .map_err(IntoCanonicalError::into_canonical_error)?;
-            preview_cluster_masters(&info, cluster)?
+            registered_cluster_masters(&info, cluster)?
         }
     };
     let group = request.config().group_name();
-    let brokers = read_brokers(&addresses, |addr| lookup_subscription_group(admin, addr, group)).await;
-    Ok(SubscriptionGroupUpdatePreview { request, brokers })
+    let brokers = read_brokers(&targets.addresses, |addr| lookup_subscription_group(admin, addr, group)).await;
+    Ok(SubscriptionGroupUpdatePreview {
+        request,
+        brokers,
+        without_master: targets.without_master,
+    })
 }
 
 impl SubscriptionGroupUpdatePreview {
     pub fn brokers(&self) -> &[BrokerPreview<SubscriptionGroupConfig>] {
         &self.brokers
+    }
+
+    /// Brokers of the selected cluster that the update leaves unchanged,
+    /// because none of their registered instances is a master.
+    pub fn without_master(&self) -> &[String] {
+        &self.without_master
     }
 
     /// Replace the configuration on exactly the previewed targets, including

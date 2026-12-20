@@ -42,7 +42,7 @@ cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- mqadmin-rs help consumerPro
 
 Tasks such as `diagnose lag` and `watch lag` keep their output and exit codes. Use the `mqadmin-rs` prefix for existing domain or flat commands. Omitting it in `rocketmq-rs consumerProgress` returns 64 without a connection. The diagnostic shows the compatible invocation and suggested syntax with placeholders.
 
-Extract the Linux archive into an empty directory. Run `./install.sh "$HOME/.local/bin"` there to install the commands. The installer leaves an existing `rocketmq-rs` on PATH untouched and prints a hint.
+Extract the Linux archive into an empty directory. Run `./install.sh "$HOME/.local/bin"` there to install the commands and the `rocketmq-lab` worker for rehearsals. The installer leaves an existing `rocketmq-rs` on PATH untouched and prints a hint.
 
 ### Read an object address
 
@@ -392,8 +392,10 @@ report exits 0. A partial report exits 70, or 0 with `--allow-unknown`.
 With `--fail-on cause`, a confirmed cause takes precedence and returns 1.
 
 Live diagnosis with `-n` can identify a missing master. Recording needs
-the master inventory. If the pins change during a capture, the CLI stops
-before saving that round. Older recordings may lack the required reads.
+the master inventory when it starts. If a master disappears or moves during
+a capture, recording continues. With `-n`, a replay then reports the missing
+master. With a named context, `why` reports that the inventory does not match
+the context, as it does live. Older recordings may lack the required reads.
 Replay never contacts the cluster to fill gaps.
 
 ```bash
@@ -519,6 +521,13 @@ creates a private directory and prints the first sample's size and projected
 hourly load. It then runs in the foreground until Ctrl+C (exit 130).
 Use `--once` to stop after one sample. One writer owns a directory at a time.
 
+A capture keeps the master addresses it found at the start and never contacts
+others. When the registered masters change, the CLI prints one `WARNING` with
+the Broker names. To follow the new addresses, restart the same command with
+the same directory. For a named context, update its masters first. Each restart
+begins a new segment, and replay uses the addresses recorded in the segment it
+reads.
+
 The interval defaults to 10 seconds and retention to two hours. Use positive
 whole durations in `s`, `m` or `h`. Slow rounds skip ticks. All targets share one
 cluster and the same `--max-calls` budget per round (default 200). The CLI drops
@@ -615,7 +624,8 @@ rocketmq-rs record pack flight.rmqrec -o incident.rmqrec --from 10:30 --to 10:45
 `record pack` copies complete rounds from a recording directory into a
 single private v1 file. The file stays fixed as the source directory
 rotates. Choose a new output path each time. The CLI refuses to overwrite
-an existing file.
+an existing file. One file holds one set of master addresses. If they changed
+within the range, the CLI prints the two bounds to use for separate files.
 
 Optional `--from` and `--to` bounds include both endpoints and apply to
 the round's sample time. Use local `HH:MM` or `HH:MM:SS`, a full timestamp
@@ -670,6 +680,10 @@ observations. A gap in the evidence leaves the timing unknown.
 Exit 0 means the observations match. Exit 1 means they differ. If either
 side has an unknown value, `diff` reports `cannot compare` and exits 70 even
 when other fields differ. It does not accept `--allow-unknown`.
+
+If the object exists on one side only, the first row is `exists` with `true`
+and `false`, and `diff` exits 1. If both sides confirm that it is missing,
+`diff` exits 70. Check the name in that case.
 
 ### Review a change plan
 
@@ -761,9 +775,10 @@ running for inspection. Both read a registered source context and write
 only to a disposable local cluster. `ROCKETMQ_ADMIN_CEILING=read` blocks both
 commands because they write locally.
 
-The separate `rocketmq-lab` package runs a real NameServer and Broker in one
-process on loopback. Build both packages from the workspace root and keep
-the trusted `rocketmq-lab` executable beside `rocketmq-rs`.
+The separate `rocketmq-lab` worker runs a real NameServer and Broker in one
+process on loopback. The Linux archive contains it and `install.sh` places it
+beside `rocketmq-rs`. Cargo does not install it. From source, build both
+packages in the workspace root and keep the two executables together.
 
 ```bash
 cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins
@@ -811,6 +826,9 @@ Press Ctrl+C in the first terminal to stop the lab and remove its files.
   imports source messages, consumer offsets or credentials.
 - The worker can update the local NameServer order map for ordered Topics.
   For a live change, the source NameServer entries must already match.
+  The rehearsal reads the source entry without changing it. If it differs,
+  the output ends with `BLOCKED`, and `data.orderEntry.matches` is `false` in
+  JSON. The local result remains valid and the exit code is still 0.
 - Broker configuration rehearsals cover the six fields listed above.
   For consume mode, select a group and supply its Topic with `--topic`.
 - Offset rehearsals require equal read and write queue counts from 1 to 16.
