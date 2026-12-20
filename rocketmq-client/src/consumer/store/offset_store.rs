@@ -119,8 +119,9 @@ impl OffsetStore {
         }
     }
 
-    /// Asynchronously updates the stored offset for the given queue and prevents further
-    /// updates until the freeze is lifted.
+    /// The local and broker stores set the in-memory offset for this queue and freeze the entry.
+    /// Subsequent `update_offset` calls leave the entry unchanged for either value of `increase_only`.
+    /// Another `update_and_freeze_offset` call can replace the offset and leaves the entry frozen.
     pub async fn update_and_freeze_offset(&self, mq: &MessageQueue, offset: i64) {
         match self {
             Self::Remote(store) => store.update_and_freeze_offset(mq, offset).await,
@@ -314,8 +315,9 @@ pub(crate) trait OffsetStoreTrait {
     /// greater than the currently stored value.
     async fn update_offset(&self, mq: &MessageQueue, offset: i64, increase_only: bool);
 
-    /// Asynchronously updates the stored offset for the given queue and prevents further
-    /// updates until the freeze is lifted.
+    /// The local and broker stores set the in-memory offset for this queue and freeze the entry.
+    /// Subsequent `update_offset` calls leave the entry unchanged for either value of `increase_only`.
+    /// Another `update_and_freeze_offset` call can replace the offset and leaves the entry frozen.
     async fn update_and_freeze_offset(&self, mq: &MessageQueue, offset: i64);
 
     /// Asynchronously reads the current offset for the given queue according to the
