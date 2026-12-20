@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **refactor(transport):** Name the `EmbeddedResponseAction` carried into `finish_resolved` `resolved_action` in the embedded dispatcher, so the decision is not confused with the later `ResponseCompletionResult` ([#15039](https://github.com/mxsm/rocketmq-rust/issues/15039)).
 - **docs(namesrv):** Correct the `KVConfigManager::put_kv_config` Rustdoc: on success the durable generation covers the update, but a timeout after submission can return while the write is still pending and may become durable later ([#15228](https://github.com/mxsm/rocketmq-rust/issues/15228)).
 - **docs(store-local):** Correct the `ReplicationStateRoot::maybe_shrink_sync_state_set` Rustdoc: the local broker is exempt from the timeout, other members need a recent recorded catch-up time, and a later check that matches the committed set clears a pending proposal without a Controller update ([#15229](https://github.com/mxsm/rocketmq-rust/issues/15229)).
 - **docs(store-local):** Document how `ConsumeQueueTimeBoundary::Upper` behaves for each queue type: a single queue returns the last offset at or before the target time (or zero), while a batch queue returns the last qualifying batch base offset in the first file at or after the target ([#15223](https://github.com/mxsm/rocketmq-rust/issues/15223)).
