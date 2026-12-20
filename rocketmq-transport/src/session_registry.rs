@@ -208,8 +208,8 @@ enum ServerCommandDisposition {
     },
 }
 
-fn server_command_disposition(outcome: CommandWriteResult) -> ServerCommandDisposition {
-    match outcome {
+fn server_command_disposition(write_result: CommandWriteResult) -> ServerCommandDisposition {
+    match write_result {
         CommandWriteResult::Written => ServerCommandDisposition::Written,
         CommandWriteResult::QueueSaturated => ServerCommandDisposition::QueueSaturated,
         CommandWriteResult::DeadlineExpired => ServerCommandDisposition::DeadlineExpired,
@@ -567,23 +567,23 @@ impl ServerRequestSender {
         let mut connection = self.session.connection();
         let mut fail_closed = ServerRequestFailClosedGuard::new(self);
         fail_closed.arm();
-        let write_outcome = connection
+        let write_result = connection
             .write_command_with_deadline(command, deadline, "server-request")
             .await;
         drop(outbound_lease);
-        match server_command_disposition(write_outcome) {
+        match server_command_disposition(write_result) {
             ServerCommandDisposition::Written => {}
             normal @ (ServerCommandDisposition::QueueSaturated
             | ServerCommandDisposition::DeadlineExpired
             | ServerCommandDisposition::SessionClosed) => {
-                let outcome = match normal {
+                let request_result = match normal {
                     ServerCommandDisposition::QueueSaturated => ServerRequestResult::QueueSaturated,
                     ServerCommandDisposition::DeadlineExpired => ServerRequestResult::DeadlineExpired,
                     ServerCommandDisposition::SessionClosed => ServerRequestResult::SessionClosed,
                     _ => unreachable!("normal server-request dispositions are exhaustive"),
                 };
                 fail_closed.complete();
-                return Ok(outcome);
+                return Ok(request_result);
             }
             ServerCommandDisposition::EncodingFailed(source) => {
                 fail_closed.complete();
