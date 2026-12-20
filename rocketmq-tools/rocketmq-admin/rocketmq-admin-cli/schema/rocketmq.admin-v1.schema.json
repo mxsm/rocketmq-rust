@@ -360,6 +360,16 @@
         { "additionalProperties": false, "properties": { "log-level": { "enum": ["info", "debug"] } } }
       ]
     },
+    "labOrderEntry": {
+      "description": "The source Broker's queue count in the NameServer order map. A live change is refused unless it matches.",
+      "type": "object", "additionalProperties": false,
+      "required": ["current", "required", "matches"],
+      "properties": {
+        "current": { "type": ["integer", "null"], "minimum": 1 },
+        "required": { "type": ["integer", "null"], "minimum": 1, "maximum": 128 },
+        "matches": { "type": "boolean" }
+      }
+    },
     "labResult": {
       "$ref": "#/$defs/registeredWrite",
       "properties": {
@@ -394,7 +404,8 @@
             "synthetic": { "type": "boolean" },
             "logger": { "$ref": "#/$defs/logModule" },
             "ttlSeconds": { "type": "integer", "minimum": 60, "maximum": 900 },
-            "topic": { "$ref": "#/$defs/previewText" }
+            "topic": { "$ref": "#/$defs/previewText" },
+            "orderEntry": { "$ref": "#/$defs/labOrderEntry" }
           },
           "dependentRequired": { "logger": ["ttlSeconds"], "ttlSeconds": ["logger"] },
           "if": { "properties": { "before": { "const": null } } },

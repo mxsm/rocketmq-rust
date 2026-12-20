@@ -146,11 +146,12 @@ def launch(cluster, args, source):
                 pass
 
 
-def rehearse(cluster, args, source):
+def rehearse(cluster, args, source, order=None):
     with launch(cluster, (*args, "--rehearse"), source) as lab:
         check(lab.data["rehearsed"] is True, "Missing rehearsal marker")
         if args[2].startswith("offset="):
             check(lab.data["synthetic"] is True, "Synthetic positions were not disclosed")
+        check(lab.data.get("orderEntry") == order, f"Wrong source order entry {lab.data.get('orderEntry')}")
         lab.finish()
         check(not any(cluster.pool.glob("lab-*")), "One-shot lab left files behind")
         startup = lab.ready - lab.started

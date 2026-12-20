@@ -201,10 +201,14 @@ class PreviewSchemaTests(unittest.TestCase):
              "before": {"log-level": "info"}, "after": {"log-level": "debug"}},
             {"object": "broker/broker-a/config", "before": {"broker-permission": 6},
              "after": {"broker-permission": 4}, "advisory": True},
+            {"before": {"order": False}, "after": {"order": True},
+             "orderEntry": {"current": None, "required": 8, "matches": False}},
         ):
             VALIDATOR.validate(envelope | {"data": change | patch})
         for patch in ({"rehearsed": False}, {"before": None}, {"before": {"secret": "value"}}, {"after": {"16": "1"}},
-                      {"after": {"0": 4}}, {"after": {"log-level": "trace"}}, {"after": None}):
+                      {"after": {"0": 4}}, {"after": {"log-level": "trace"}}, {"after": None},
+                      {"orderEntry": None}, {"orderEntry": {"current": 4, "required": 8}},
+                      {"orderEntry": {"current": 4, "required": 8, "matches": False, "broker-b": 4}}):
             self.assertFalse(VALIDATOR.is_valid(envelope | {"data": change | patch}))
         for result, wrong_verb, field_name in ((lab, "set", "contextFile"), (envelope | {"data": change}, "lab", "before")):
             self.assertFalse(VALIDATOR.is_valid(result | {"scope": {}}))

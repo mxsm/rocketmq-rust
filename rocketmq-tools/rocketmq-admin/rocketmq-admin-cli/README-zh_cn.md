@@ -526,6 +526,8 @@ rocketmq-rs get lab:group/orders --context-file "$LAB_CONTEXT"
 - lab 仅复制支持的 Topic 和消费组配置。源环境的消息、消费位点和凭据不会复制到本地。
 - 预演顺序消息配置时，lab 可以更新本地 NameServer 的顺序消息配置表。
   在线上执行变更时，源环境的 NameServer 必须已有匹配的配置。
+  预演会读取源环境的对应条目，不做修改。条目不匹配时，输出末尾显示 `BLOCKED`，
+  JSON 中 `data.orderEntry.matches` 为 `false`。本地结果仍然有效，退出码仍为 0。
 - Broker 配置预演覆盖上表中的六个字段。预演消费模式时，指定消费组并用 `--topic` 选择 Topic。
 - 位点预演要求读写队列数相同，且在 1 到 16 之间。每个队列都使用本地测试消息，
   初始消费位点为 1。请选择过去的时间。对于 16 个队列的 Topic，可指定 `--max-calls 400`，
