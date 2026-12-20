@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use bitvec::prelude::BitVec;
@@ -71,7 +72,7 @@ impl Serialize for SerializableBitVec {
             for i in self.0.iter_ones() {
                 bytes[i / 8] |= 1 << (i % 8);
             }
-            return serializer.serialize_str(&STANDARD.encode(bytes));
+            return serializer.collect_str(&Base64Display::new(&bytes, &STANDARD));
         }
         let slice = bytemuck::cast_slice(self.0.as_raw_slice());
         serializer.serialize_bytes(slice)
