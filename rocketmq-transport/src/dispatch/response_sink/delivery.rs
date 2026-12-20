@@ -315,7 +315,7 @@ async fn send_deferred_network(
     };
     let response_claim = match context.slot().claim().await {
         Ok(claim) => claim,
-        Err(outcome) => return Ok(outcome),
+        Err(existing_completion) => return Ok(existing_completion),
     };
     let deferred_drop = deferred_claim.observe_transport_drop(context.transport_drop_handle());
     let request_id = bound.request_id();
@@ -385,7 +385,7 @@ async fn send_network_response(
     };
     let claim = match context.slot().claim().await {
         Ok(claim) => claim,
-        Err(outcome) => return Ok(outcome),
+        Err(existing_completion) => return Ok(existing_completion),
     };
     let request_id = bound.request_id();
     if let Some(stop) = current_stop(context.control()) {
@@ -442,7 +442,7 @@ async fn send_local_response(
     let state = Arc::clone(&sink.state);
     let claim = match state.slot.claim().await {
         Ok(claim) => claim,
-        Err(outcome) => return Ok(outcome),
+        Err(existing_completion) => return Ok(existing_completion),
     };
     #[cfg(test)]
     if let Some((checked, resume)) = &state.handoff_gate {
