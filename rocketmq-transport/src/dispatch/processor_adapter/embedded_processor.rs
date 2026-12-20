@@ -74,7 +74,7 @@ where
             None => Ok(self.processor.process(request).await),
         };
         match processed {
-            Ok(Ok(outcome)) => Ok(InternalProcessorCandidate::success(outcome)),
+            Ok(Ok(handler_action)) => Ok(InternalProcessorCandidate::success(handler_action)),
             Ok(Err(error)) => {
                 let context = error.context();
                 let view = PublicErrorView::try_new(error.descriptor(), context)
