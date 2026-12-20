@@ -492,7 +492,7 @@ impl RequestObservation {
         self.inner.telemetry.record_response(metadata);
         self.inner.span.record(
             "outcome",
-            rejection.map_or_else(|| observation_outcome_label(metadata.event()), |_| "rejected"),
+            rejection.map_or_else(|| span_label_for_response_event(metadata.event()), |_| "rejected"),
         );
         if let Some(body_kind) = metadata.body_kind() {
             self.inner.span.record("response_body_kind", body_kind.as_str());
@@ -578,8 +578,8 @@ fn retained_bytes_delta(retained_bytes: usize) -> i64 {
     retained_bytes.min(i64::MAX as usize) as i64
 }
 
-const fn observation_outcome_label(outcome: ResponseLifecycleEvent) -> &'static str {
-    match outcome {
+const fn span_label_for_response_event(event: ResponseLifecycleEvent) -> &'static str {
+    match event {
         ResponseLifecycleEvent::DeliveryCompleted(_) => "written",
         ResponseLifecycleEvent::Oneway => "oneway",
         ResponseLifecycleEvent::ProtocolNoResponse => "protocol_no_response",
