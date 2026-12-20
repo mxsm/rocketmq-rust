@@ -247,7 +247,7 @@ where
                     observation.clone(),
                 )
                 .await
-                .map(BoundaryResponseAttempt::dispatch_outcome);
+                .map(BoundaryResponseAttempt::into_dispatch_submission_result);
             }
             if !matches!(
                 authorized_session.boundary.security.authorize_for_dispatch(
@@ -270,7 +270,7 @@ where
                     observation.clone(),
                 )
                 .await
-                .map(BoundaryResponseAttempt::dispatch_outcome);
+                .map(BoundaryResponseAttempt::into_dispatch_submission_result);
             }
 
             let admitted_dispatcher = Arc::clone(self);
@@ -349,7 +349,7 @@ where
                         observation.clone(),
                     )
                     .await
-                    .map(BoundaryResponseAttempt::dispatch_outcome)
+                    .map(BoundaryResponseAttempt::into_dispatch_submission_result)
                 }
                 Ok(SessionDispatchAttempt::AdmissionRejected {
                     rejection: _,
@@ -680,7 +680,7 @@ enum BoundaryResponseAttempt {
 }
 
 impl BoundaryResponseAttempt {
-    const fn dispatch_outcome(self) -> DispatchSubmissionResult {
+    const fn into_dispatch_submission_result(self) -> DispatchSubmissionResult {
         match self {
             Self::Delivered => DispatchSubmissionResult::Rejected,
             Self::CloseSession => DispatchSubmissionResult::CloseSession,

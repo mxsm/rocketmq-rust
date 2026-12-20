@@ -638,7 +638,7 @@ where
         let mut removed_cause = None;
         let mut removed_ticket = None;
         let mut removed_ticket_resolution = None;
-        let outcome = {
+        let claim_decision = {
             let mut state = self.state.lock();
             if state.lifecycle != RegistryLifecycle::Open {
                 return ClaimStart::Rejected(DeferredClaimRejection::ParentCancelled);
@@ -770,7 +770,7 @@ where
             let _ = entry.terminalize_response(&cause);
         }
         drop(removed);
-        outcome
+        claim_decision
     }
 
     pub(super) fn remove_claim_marker(&self, id: DeferredId, session_id: SessionId, marker: *const ClaimMarker<R>) {
