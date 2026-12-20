@@ -161,6 +161,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(model):** `KeyBuilder::parse_group` returns a topic without the retry prefix unchanged instead of panicking on short input or dropping its first seven bytes.
 - **fix(store):** Deserialize `maxHaTransferByteInSecond` with its production default of 100 MiB per second instead of the topic queue lock count, so a configuration that omits the field no longer throttles HA transfers to 32 bytes per second.
 - **fix(filter):** `BloomFilter::is_hit_bytes` returns an error instead of panicking when a bit position is negative or at least the filter's bit count ([#15167](https://github.com/mxsm/rocketmq-rust/pull/15167)).
 - **fix(model):** Reject blank names and values in `Message::put_user_property` so a blank update preserves the previous value ([#15291](https://github.com/mxsm/rocketmq-rust/issues/15291)).
