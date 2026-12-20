@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(proxy):** Explain that `effective_settings` returns an unchanged clone of the client settings, including its retry policy, when `pub_sub` is absent ([#15204](https://github.com/mxsm/rocketmq-rust/issues/15204)).
 - **refactor(transport):** Rename the `ResponseAction` parameters in `RemotingRequest::resolve_response_action` and `InlineResponseSlot::resolve` from `outcome` to `response_action`, so the unvalidated handler choice is not named like the final delivery status ([#15232](https://github.com/mxsm/rocketmq-rust/issues/15232)).
 - **docs(client):** Correct the `MQHelper::reset_offset_by_timestamp_with_client_runtime` Rustdoc: the helper requests a lower-bound timestamp lookup for each subscription queue of the topic and updates the consume offset only when the returned offset is nonnegative, so a negative result leaves that queue unchanged ([#15118](https://github.com/mxsm/rocketmq-rust/issues/15118)).
 - **docs(store):** Describe `ConsumeQueueTrait::get_max_offset_in_queue` as the exclusive upper bound of the queue's logical offsets: for a nonempty queue, the last logical message offset is one less than the returned value ([#15120](https://github.com/mxsm/rocketmq-rust/issues/15120)).
