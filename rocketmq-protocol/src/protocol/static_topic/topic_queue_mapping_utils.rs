@@ -151,13 +151,10 @@ impl TopicQueueMappingUtils {
     pub fn get_mapping_detail_from_config(
         configs: Vec<TopicConfigAndQueueMapping>,
     ) -> Result<Vec<TopicQueueMappingDetail>> {
-        let mut detail_list = vec![];
-        for config_mapping in &configs {
-            if let Some(detail) = &config_mapping.topic_queue_mapping_detail {
-                detail_list.push(detail.clone());
-            }
-        }
-        Ok(detail_list)
+        Ok(configs
+            .into_iter()
+            .filter_map(|config| config.topic_queue_mapping_detail)
+            .collect())
     }
     pub fn check_name_epoch_num_consistence(
         topic: &CheetahString,
