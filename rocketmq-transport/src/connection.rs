@@ -170,7 +170,7 @@ pub(crate) enum RequestEnqueueResult {
 
 /// Classifies a writer failure reported for a request the way an awaited send classifies it.
 pub(crate) fn request_write_failure(failure: WriterFailure, deadline: RequestDeadline) -> CommandWriteResult {
-    classify_writer_failure(failure, Some(deadline)).into_command_outcome()
+    classify_writer_failure(failure, Some(deadline)).into_command_write_result()
 }
 
 /// The queued writer of one session.
@@ -286,7 +286,7 @@ impl SendFailure {
         }
     }
 
-    fn into_command_outcome(self) -> CommandWriteResult {
+    fn into_command_write_result(self) -> CommandWriteResult {
         match self {
             Self::DeadlineExceeded { .. } => CommandWriteResult::DeadlineExpired,
             Self::SessionClosed => CommandWriteResult::SessionClosed,
@@ -1563,7 +1563,7 @@ impl Connection {
             target,
         )
         .await
-        .map_or_else(SendFailure::into_command_outcome, |_| CommandWriteResult::Written)
+        .map_or_else(SendFailure::into_command_write_result, |_| CommandWriteResult::Written)
     }
 
     /// Sends a RocketMQ command whose body is a validated, leased file region.
