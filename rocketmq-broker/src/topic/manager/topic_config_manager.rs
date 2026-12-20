@@ -897,7 +897,7 @@ impl TopicConfigManager {
             Ok(final_attributes) => topic_config.attributes = final_attributes,
             Err(error) => {
                 error!("Failed to alter current attributes: {:?}", error);
-                topic_config.attributes = Default::default();
+                topic_config.attributes = current_attributes;
             }
         }
     }
@@ -1656,6 +1656,24 @@ mod tests {
         assert!(Arc::ptr_eq(&second.topic_config, &second_reader));
         assert_eq!(manager.data_version(), second.data_version);
         assert_eq!(second.data_version.counter(), 2);
+    }
+
+    #[test]
+    fn invalid_attribute_update_preserves_existing_topic_attributes() {
+        let (_temp_dir, manager) = test_topic_config_manager();
+        let topic = CheetahString::from_static_str("FifoTopic");
+        let mut initial = TopicConfig::with_queues(topic.clone(), 2, 2);
+        initial.attributes.insert("message.type".into(), "FIFO".into());
+        manager.put_topic_config(initial.clone());
+
+        let mut update = TopicConfig::with_queues(topic.clone(), 2, 2);
+        update.attributes.insert("+reserve.time".into(), "invalid".into());
+        manager.update_topic_config(update, 0);
+
+        assert_eq!(
+            manager.select_topic_config(&topic).unwrap().attributes,
+            initial.attributes
+        );
     }
 
     #[test]
