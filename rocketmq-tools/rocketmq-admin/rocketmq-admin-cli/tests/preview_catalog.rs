@@ -442,7 +442,10 @@ fn list_columns_match_catalog_for_every_advertised_kind() {
     assert_eq!(named(groups, "owner")["cost"], "B*O + C");
     assert_eq!(named(&data["columns"]["queues"], "growth")["cost"], "B + B");
     assert_eq!(data["inventory"]["groups"]["plain"][0]["cost"], "B");
-    assert_eq!(data["inventory"]["groups"]["filtered"][0]["cost"], "1");
+    assert_eq!(
+        data["inventory"]["groups"]["filtered"],
+        data["inventory"]["groups"]["plain"]
+    );
 }
 
 #[test]

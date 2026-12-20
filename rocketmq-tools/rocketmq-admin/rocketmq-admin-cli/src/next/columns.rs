@@ -195,12 +195,13 @@ impl Kind {
         }
     }
 
-    pub(super) fn inventory_for(self, filtered: bool) -> &'static [Read] {
+    /// The candidates are the same with and without a filter. Otherwise a
+    /// condition could silently skip an object that the plain list shows.
+    pub(super) fn inventory(self) -> &'static [Read] {
         match self {
-            // A plain group listing includes configured groups that have never
-            // connected and therefore have no retry topic yet.
-            Self::Groups if !filtered => &[Read::GroupConfig],
-            Self::Groups => &[Read::GroupInventory],
+            // Use the Broker tables. A retry topic can be missing for a group
+            // that has never connected.
+            Self::Groups => &[Read::GroupConfig],
             Self::Clients => &[Read::GroupInventory, Read::ClientConnections],
             Self::Topics => &[Read::TopicInventory],
             Self::Queues => &[Read::GroupInventory, Read::QueueProgress],
@@ -221,12 +222,8 @@ impl Kind {
             );
         }
         let _ = writeln!(text, "{UNITS}. Shared reads count once.");
-        let plain = self.inventory_for(false);
-        let filtered = self.inventory_for(true);
-        let _ = write!(text, "Inventory: {}", calls(plain));
-        if plain != filtered {
-            let _ = write!(text, " (plain), {} (with --where)", calls(filtered));
-        } else if self == Self::Queues {
+        let _ = write!(text, "Inventory: {}", calls(self.inventory()));
+        if self == Self::Queues {
             text.push_str(" (includes queue progress for one group)");
         } else if self == Self::Clients {
             text.push_str(" (includes connections for one group)");

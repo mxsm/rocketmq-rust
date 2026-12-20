@@ -229,11 +229,12 @@ rocketmq-rs refs east-test:topic/OrderCreated
 rocketmq-rs refs east-test:group/order-service
 ```
 
-Plain `ls groups`, `get group/NAME` and `refs group/NAME` read the complete
-group table once per master. This includes groups that have never connected
-and avoids a lookup that can create a missing group. Filtered listings start
-from retry Topics in the selected cluster. Filters on group configuration
-also include groups found in the master tables.
+`ls groups` with or without `--where`, `get group/NAME` and `refs group/NAME`
+read the complete group table once per master. This includes groups that have
+never connected and avoids a lookup that can create a missing group.
+The `lag` column adds up the masters. A master with no committed offsets for
+the group adds nothing. With no offsets on any master, `lag` is `NULL`, which
+`lag IS NULL` matches. If a master does not answer, the total is `UNKNOWN`.
 For a scoped queue or client list, an inventory miss costs one extra
 table read per master, within the same call budget.
 

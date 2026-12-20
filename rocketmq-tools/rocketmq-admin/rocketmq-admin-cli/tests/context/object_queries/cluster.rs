@@ -336,10 +336,15 @@ expected_masters = {{ {masters} }}
                 return message(self.addresses[0]);
             }
             201 => {
-                let groups = if self.case == Case::GroupOnlyOnA && index == 1 {
-                    json!({})
-                } else {
-                    json!({"orders":group,"fresh":{"groupName":"fresh","consumeEnable":false,"retryMaxTimes":7}})
+                let groups = match self.case {
+                    Case::GroupOnlyOnA if index == 1 => json!({}),
+                    Case::ManyGroups => self
+                        .groups
+                        .iter()
+                        .map(|name| (name.clone(), json!({"groupName":name,"consumeEnable":true})))
+                        .collect::<serde_json::Map<_, _>>()
+                        .into(),
+                    _ => json!({"orders":group,"fresh":{"groupName":"fresh","consumeEnable":false,"retryMaxTimes":7}}),
                 };
                 json!({"subscriptionGroupTable":groups,"forbiddenTable":{},"dataVersion":version})
             }
