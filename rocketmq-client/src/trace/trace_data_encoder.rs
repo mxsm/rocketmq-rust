@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+use std::fmt::Write;
+
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_enum::MessageType;
 use rocketmq_model::common::message::MessageConst;
@@ -117,22 +119,13 @@ impl TraceDataEncoder {
         let mut sb = String::with_capacity(256);
 
         match ctx.trace_type? {
-            TraceType::Pub => {
-                Self::encode_pub_context(ctx, &trace_beans[0], &mut sb);
-            }
-            TraceType::SubBefore => {
-                Self::encode_sub_before_context(ctx, trace_beans, &mut sb);
-            }
-            TraceType::SubAfter => {
-                Self::encode_sub_after_context(ctx, trace_beans, &mut sb);
-            }
-            TraceType::EndTransaction => {
-                Self::encode_end_transaction_context(ctx, &trace_beans[0], &mut sb);
-            }
-            TraceType::Recall => {
-                Self::encode_recall_context(ctx, &trace_beans[0], &mut sb);
-            }
+            TraceType::Pub => Self::encode_pub_context(ctx, &trace_beans[0], &mut sb),
+            TraceType::SubBefore => Self::encode_sub_before_context(ctx, trace_beans, &mut sb),
+            TraceType::SubAfter => Self::encode_sub_after_context(ctx, trace_beans, &mut sb),
+            TraceType::EndTransaction => Self::encode_end_transaction_context(ctx, &trace_beans[0], &mut sb),
+            TraceType::Recall => Self::encode_recall_context(ctx, &trace_beans[0], &mut sb),
         }
+        .ok()?;
 
         let records = rocketmq_protocol::trace::decode_records(&sb);
         transfer_bean.set_trans_data(rocketmq_protocol::trace::encode_records(&records));
@@ -359,10 +352,10 @@ impl TraceDataEncoder {
     // ==================== Encoder Helper Methods ====================
 
     #[inline]
-    fn encode_pub_context(ctx: &TraceContext, bean: &TraceBean, sb: &mut String) {
+    fn encode_pub_context(ctx: &TraceContext, bean: &TraceBean, sb: &mut String) -> std::fmt::Result {
         sb.push_str("Pub");
         sb.push(TraceConstants::CONTENT_SPLITOR);
-        sb.push_str(&ctx.time_stamp.to_string());
+        write!(sb, "{}", ctx.time_stamp)?;
         sb.push(TraceConstants::CONTENT_SPLITOR);
         sb.push_str(&ctx.region_id);
         sb.push(TraceConstants::CONTENT_SPLITOR);
@@ -378,13 +371,13 @@ impl TraceDataEncoder {
         sb.push(TraceConstants::CONTENT_SPLITOR);
         sb.push_str(&bean.store_host);
         sb.push(TraceConstants::CONTENT_SPLITOR);
-        sb.push_str(&bean.body_length.to_string());
+        write!(sb, "{}", bean.body_length)?;
         sb.push(TraceConstants::CONTENT_SPLITOR);
-        sb.push_str(&ctx.cost_time.to_string());
+        write!(sb, "{}", ctx.cost_time)?;
         sb.push(TraceConstants::CONTENT_SPLITOR);
 
         if let Some(msg_type) = &bean.msg_type {
-            sb.push_str(&Self::message_type_to_ordinal(*msg_type).to_string());
+            write!(sb, "{}", Self::message_type_to_ordinal(*msg_type))?;
         } else {
             sb.push('0');
         }
@@ -395,14 +388,15 @@ impl TraceDataEncoder {
         sb.push(TraceConstants::CONTENT_SPLITOR);
         sb.push_str(&bean.client_host);
         sb.push(TraceConstants::FIELD_SPLITOR);
+        Ok(())
     }
 
     #[inline]
-    fn encode_sub_before_context(ctx: &TraceContext, beans: &[TraceBean], sb: &mut String) {
+    fn encode_sub_before_context(ctx: &TraceContext, beans: &[TraceBean], sb: &mut String) -> std::fmt::Result {
         for bean in beans {
             sb.push_str("SubBefore");
             sb.push(TraceConstants::CONTENT_SPLITOR);
-            sb.push_str(&ctx.time_stamp.to_string());
+            write!(sb, "{}", ctx.time_stamp)?;
             sb.push(TraceConstants::CONTENT_SPLITOR);
             sb.push_str(&ctx.region_id);
             sb.push(TraceConstants::CONTENT_SPLITOR);
@@ -412,15 +406,16 @@ impl TraceDataEncoder {
             sb.push(TraceConstants::CONTENT_SPLITOR);
             sb.push_str(&bean.msg_id);
             sb.push(TraceConstants::CONTENT_SPLITOR);
-            sb.push_str(&bean.retry_times.to_string());
+            write!(sb, "{}", bean.retry_times)?;
             sb.push(TraceConstants::CONTENT_SPLITOR);
             sb.push_str(&bean.keys);
             sb.push(TraceConstants::FIELD_SPLITOR);
         }
+        Ok(())
     }
 
     #[inline]
-    fn encode_sub_after_context(ctx: &TraceContext, beans: &[TraceBean], sb: &mut String) {
+    fn encode_sub_after_context(ctx: &TraceContext, beans: &[TraceBean], sb: &mut String) -> std::fmt::Result {
         for bean in beans {
             sb.push_str("SubAfter");
             sb.push(TraceConstants::CONTENT_SPLITOR);
@@ -428,30 +423,31 @@ impl TraceDataEncoder {
             sb.push(TraceConstants::CONTENT_SPLITOR);
             sb.push_str(&bean.msg_id);
             sb.push(TraceConstants::CONTENT_SPLITOR);
-            sb.push_str(&ctx.cost_time.to_string());
+            write!(sb, "{}", ctx.cost_time)?;
             sb.push(TraceConstants::CONTENT_SPLITOR);
             sb.push_str(if ctx.is_success { "true" } else { "false" });
             sb.push(TraceConstants::CONTENT_SPLITOR);
             sb.push_str(&bean.keys);
             sb.push(TraceConstants::CONTENT_SPLITOR);
-            sb.push_str(&ctx.context_code.to_string());
+            write!(sb, "{}", ctx.context_code)?;
             sb.push(TraceConstants::CONTENT_SPLITOR);
 
             // Only add timestamp and group name if not CLOUD access channel
             if !matches!(ctx.access_channel, Some(AccessChannel::Cloud)) {
-                sb.push_str(&ctx.time_stamp.to_string());
+                write!(sb, "{}", ctx.time_stamp)?;
                 sb.push(TraceConstants::CONTENT_SPLITOR);
                 sb.push_str(&ctx.group_name);
             }
             sb.push(TraceConstants::FIELD_SPLITOR);
         }
+        Ok(())
     }
 
     #[inline]
-    fn encode_end_transaction_context(ctx: &TraceContext, bean: &TraceBean, sb: &mut String) {
+    fn encode_end_transaction_context(ctx: &TraceContext, bean: &TraceBean, sb: &mut String) -> std::fmt::Result {
         sb.push_str("EndTransaction");
         sb.push(TraceConstants::CONTENT_SPLITOR);
-        sb.push_str(&ctx.time_stamp.to_string());
+        write!(sb, "{}", ctx.time_stamp)?;
         sb.push(TraceConstants::CONTENT_SPLITOR);
         sb.push_str(&ctx.region_id);
         sb.push(TraceConstants::CONTENT_SPLITOR);
@@ -469,7 +465,7 @@ impl TraceDataEncoder {
         sb.push(TraceConstants::CONTENT_SPLITOR);
 
         if let Some(msg_type) = &bean.msg_type {
-            sb.push_str(&Self::message_type_to_ordinal(*msg_type).to_string());
+            write!(sb, "{}", Self::message_type_to_ordinal(*msg_type))?;
         } else {
             sb.push('0');
         }
@@ -481,18 +477,19 @@ impl TraceDataEncoder {
         sb.push(TraceConstants::CONTENT_SPLITOR);
 
         if let Some(ref state) = bean.transaction_state {
-            sb.push_str(&state.to_string());
+            write!(sb, "{state}")?;
         }
         sb.push(TraceConstants::CONTENT_SPLITOR);
         sb.push_str(if bean.from_transaction_check { "true" } else { "false" });
         sb.push(TraceConstants::FIELD_SPLITOR);
+        Ok(())
     }
 
     #[inline]
-    fn encode_recall_context(ctx: &TraceContext, bean: &TraceBean, sb: &mut String) {
+    fn encode_recall_context(ctx: &TraceContext, bean: &TraceBean, sb: &mut String) -> std::fmt::Result {
         sb.push_str("Recall");
         sb.push(TraceConstants::CONTENT_SPLITOR);
-        sb.push_str(&ctx.time_stamp.to_string());
+        write!(sb, "{}", ctx.time_stamp)?;
         sb.push(TraceConstants::CONTENT_SPLITOR);
         sb.push_str(&ctx.region_id);
         sb.push(TraceConstants::CONTENT_SPLITOR);
@@ -504,6 +501,7 @@ impl TraceDataEncoder {
         sb.push(TraceConstants::CONTENT_SPLITOR);
         sb.push_str(if ctx.is_success { "true" } else { "false" });
         sb.push(TraceConstants::FIELD_SPLITOR);
+        Ok(())
     }
 
     // ==================== Utility Methods ====================
