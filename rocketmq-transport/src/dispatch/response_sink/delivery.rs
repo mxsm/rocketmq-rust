@@ -460,7 +460,7 @@ async fn send_local_response(
             request_id,
             ResponseDisposition::InProcessAccepted,
         ))),
-        Err(outcome) => Ok(outcome),
+        Err(handoff_completion) => Ok(handoff_completion),
     }
 }
 
