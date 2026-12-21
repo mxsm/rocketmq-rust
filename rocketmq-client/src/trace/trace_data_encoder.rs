@@ -75,45 +75,24 @@ impl TraceDataEncoder {
         let estimated_size = trace_data.matches(TraceConstants::FIELD_SPLITOR).count();
         let mut res_list = Vec::with_capacity(estimated_size.max(1));
 
-        // Split by field separator
+        let mut fields = Vec::new();
         for context_str in trace_data.split(TraceConstants::FIELD_SPLITOR) {
             if context_str.is_empty() {
                 continue;
             }
 
-            let line: Vec<&str> = context_str.split(TraceConstants::CONTENT_SPLITOR).collect();
-            if line.is_empty() {
-                continue;
-            }
-
-            // Match trace type and parse accordingly
-            match line[0] {
-                "Pub" => {
-                    if let Some(ctx) = Self::decode_pub_context(&line) {
-                        res_list.push(ctx);
-                    }
-                }
-                "SubBefore" => {
-                    if let Some(ctx) = Self::decode_sub_before_context(&line) {
-                        res_list.push(ctx);
-                    }
-                }
-                "SubAfter" => {
-                    if let Some(ctx) = Self::decode_sub_after_context(&line) {
-                        res_list.push(ctx);
-                    }
-                }
-                "EndTransaction" => {
-                    if let Some(ctx) = Self::decode_end_transaction_context(&line) {
-                        res_list.push(ctx);
-                    }
-                }
-                "Recall" => {
-                    if let Some(ctx) = Self::decode_recall_context(&line) {
-                        res_list.push(ctx);
-                    }
-                }
-                _ => {} // Unknown trace type, skip
+            fields.clear();
+            fields.extend(context_str.split(TraceConstants::CONTENT_SPLITOR));
+            let context = match fields[0] {
+                "Pub" => Self::decode_pub_context(&fields),
+                "SubBefore" => Self::decode_sub_before_context(&fields),
+                "SubAfter" => Self::decode_sub_after_context(&fields),
+                "EndTransaction" => Self::decode_end_transaction_context(&fields),
+                "Recall" => Self::decode_recall_context(&fields),
+                _ => None,
+            };
+            if let Some(context) = context {
+                res_list.push(context);
             }
         }
 
