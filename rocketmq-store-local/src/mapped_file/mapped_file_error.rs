@@ -243,7 +243,9 @@ impl MappedFileFailure {
     ///
     /// # Returns
     ///
-    /// A new `MappedFileFailure::OutOfBounds` variant
+    /// `MappedFileFailure::Violation` containing a
+    /// `MappedFileViolation::OutOfBounds` with the supplied `offset`, `size`
+    /// and `file_size`.
     #[inline]
     pub fn out_of_bounds(offset: usize, size: usize, file_size: u64) -> Self {
         Self::Violation(MappedFileViolation::out_of_bounds(offset, size, file_size))
