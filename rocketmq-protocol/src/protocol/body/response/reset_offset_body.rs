@@ -44,15 +44,17 @@ impl ResetOffsetBody {
     }
 
     pub fn encode_java_compatible(&self) -> rocketmq_error::Result<Vec<u8>> {
-        Ok(self.to_java_compatible_json()?.into_bytes())
+        let mut body = Vec::with_capacity(128);
+        body.extend_from_slice(b"{\"offsetTable\":{");
+        append_offset_map(&mut body, &self.offset_table)?;
+        body.extend_from_slice(b"}}");
+        body.shrink_to_fit();
+        Ok(body)
     }
 
     pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
-        let mut body = String::new();
-        body.push_str("{\"offsetTable\":{");
-        append_offset_map(&mut body, &self.offset_table)?;
-        body.push_str("}}");
-        Ok(body)
+        String::from_utf8(self.encode_java_compatible()?)
+            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
     }
 
     pub fn decode(body: &[u8]) -> Option<Self> {

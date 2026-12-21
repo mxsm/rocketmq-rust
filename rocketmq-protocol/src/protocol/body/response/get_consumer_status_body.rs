@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json_any_key::*;
 
 use crate::protocol::admin::consume_stats::normalize_queue_table_keys;
+use crate::protocol::admin::consume_stats::write_json;
 use crate::protocol::body::response::append_offset_map;
 use crate::protocol::RemotingDeserializable;
 
@@ -51,30 +52,29 @@ impl GetConsumerStatusBody {
     }
 
     pub fn encode_java_compatible(&self) -> rocketmq_error::Result<Vec<u8>> {
-        Ok(self.to_java_compatible_json()?.into_bytes())
-    }
-
-    pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
-        let mut body = String::new();
-        body.push_str("{\"messageQueueTable\":{");
+        let mut body = Vec::with_capacity(128);
+        body.extend_from_slice(b"{\"messageQueueTable\":{");
         append_offset_map(&mut body, &self.message_queue_table)?;
-        body.push_str("},\"consumerTable\":{");
+        body.extend_from_slice(b"},\"consumerTable\":{");
 
         for (index, (client_id, offsets)) in self.consumer_table.iter().enumerate() {
             if index > 0 {
-                body.push(',');
+                body.push(b',');
             }
-            body.push_str(
-                &serde_json::to_string(client_id.as_str())
-                    .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-            );
-            body.push_str(":{");
+            write_json(&mut body, client_id)?;
+            body.extend_from_slice(b":{");
             append_offset_map(&mut body, offsets)?;
-            body.push('}');
+            body.push(b'}');
         }
 
-        body.push_str("}}");
+        body.extend_from_slice(b"}}");
+        body.shrink_to_fit();
         Ok(body)
+    }
+
+    pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
+        String::from_utf8(self.encode_java_compatible()?)
+            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
     }
 
     pub fn decode(body: &[u8]) -> Option<Self> {
