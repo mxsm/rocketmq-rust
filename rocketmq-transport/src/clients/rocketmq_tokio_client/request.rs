@@ -33,10 +33,10 @@ use crate::error::TransportError;
 use crate::error_helpers::client_not_started;
 use crate::error_helpers::connection_failed_without_source_for_remote;
 use crate::error_helpers::TransportStage;
-use crate::request_outcome::OutboundRequestContract;
-use crate::request_outcome::OutboundRequestRejection;
-use crate::request_outcome::OutboundRequestResult;
-use crate::request_outcome::OutboundRequestStage;
+use crate::outbound_request::OutboundRequestContract;
+use crate::outbound_request::OutboundRequestRejection;
+use crate::outbound_request::OutboundRequestResult;
+use crate::outbound_request::OutboundRequestStage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 
@@ -367,7 +367,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
                 apply_final_hooks(response, remote_address)
             }
             Ok(OutboundRequestResult::Rejected(rejection)) => {
-                if rejection.reason() == crate::request_outcome::OutboundRequestRejectionReason::DeadlineExpired
+                if rejection.reason() == crate::outbound_request::OutboundRequestRejectionReason::DeadlineExpired
                     && matches!(
                         rejection.stage(),
                         OutboundRequestStage::Writing | OutboundRequestStage::AwaitingResponse
