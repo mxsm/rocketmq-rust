@@ -22,7 +22,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json_any_key::*;
 
-use crate::protocol::admin::consume_stats::append_message_queue_object_key;
 use crate::protocol::admin::consume_stats::normalize_queue_table_keys;
 use crate::protocol::body::consume_status::ConsumeStatus;
 use crate::protocol::body::pop_process_queue_info::PopProcessQueueInfo;
@@ -84,44 +83,30 @@ impl ConsumerRunningInfo {
     }
 
     pub fn encode_java_compatible(&self) -> Result<Vec<u8>> {
-        Ok(self.to_java_compatible_json()?.into_bytes())
+        let mut body = Vec::with_capacity(128);
+        body.extend_from_slice(b"{\"properties\":");
+        write_json(&mut body, &self.properties)?;
+        body.extend_from_slice(b",\"subscriptionSet\":");
+        write_json(&mut body, &self.subscription_set)?;
+        body.extend_from_slice(b",\"mqTable\":{");
+        append_queue_map(&mut body, &self.mq_table)?;
+        body.extend_from_slice(b"},\"mqPopTable\":{");
+        append_queue_map(&mut body, &self.mq_pop_table)?;
+        body.extend_from_slice(b"},\"statusTable\":");
+        write_json(&mut body, &self.status_table)?;
+        body.extend_from_slice(b",\"userConsumerInfo\":");
+        write_json(&mut body, &self.user_consumer_info)?;
+        if let Some(jstack) = &self.jstack {
+            body.extend_from_slice(b",\"jstack\":");
+            write_json(&mut body, jstack)?;
+        }
+        body.push(b'}');
+        Ok(body)
     }
 
     pub fn to_java_compatible_json(&self) -> Result<String> {
-        let mut body = String::new();
-        body.push_str("{\"properties\":");
-        body.push_str(
-            &serde_json::to_string(&self.properties)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push_str(",\"subscriptionSet\":");
-        body.push_str(
-            &serde_json::to_string(&self.subscription_set)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push_str(",\"mqTable\":{");
-        append_process_queue_map(&mut body, &self.mq_table)?;
-        body.push_str("},\"mqPopTable\":{");
-        append_pop_process_queue_map(&mut body, &self.mq_pop_table)?;
-        body.push_str("},\"statusTable\":");
-        body.push_str(
-            &serde_json::to_string(&self.status_table)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push_str(",\"userConsumerInfo\":");
-        body.push_str(
-            &serde_json::to_string(&self.user_consumer_info)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        if let Some(jstack) = &self.jstack {
-            body.push_str(",\"jstack\":");
-            body.push_str(
-                &serde_json::to_string(jstack)
-                    .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-            );
-        }
-        body.push('}');
-        Ok(body)
+        String::from_utf8(self.encode_java_compatible()?)
+            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
     }
 
     pub fn decode(body: &[u8]) -> Result<Self> {
@@ -181,35 +166,19 @@ fn java_consume_type_name(consume_type: ConsumeType) -> &'static str {
     }
 }
 
-fn append_process_queue_map(output: &mut String, table: &BTreeMap<MessageQueue, ProcessQueueInfo>) -> Result<()> {
-    for (index, (queue, info)) in table.iter().enumerate() {
-        if index > 0 {
-            output.push(',');
-        }
-        append_message_queue_object_key(output, queue)?;
-        output.push(':');
-        output.push_str(
-            &serde_json::to_string(info)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-    }
-    Ok(())
+fn write_json(output: &mut Vec<u8>, value: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(output, value).map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
 }
 
-fn append_pop_process_queue_map(
-    output: &mut String,
-    table: &BTreeMap<MessageQueue, PopProcessQueueInfo>,
-) -> Result<()> {
+fn append_queue_map<T: Serialize>(output: &mut Vec<u8>, table: &BTreeMap<MessageQueue, T>) -> Result<()> {
     for (index, (queue, info)) in table.iter().enumerate() {
         if index > 0 {
-            output.push(',');
+            output.push(b',');
         }
-        append_message_queue_object_key(output, queue)?;
-        output.push(':');
-        output.push_str(
-            &serde_json::to_string(info)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
+        // Java expects the queue object itself as the map key.
+        write_json(output, queue)?;
+        output.push(b':');
+        write_json(output, info)?;
     }
     Ok(())
 }
