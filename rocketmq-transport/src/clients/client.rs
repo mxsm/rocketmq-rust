@@ -787,7 +787,9 @@ impl<PR> TransportSession<PR> {
         {
             RequestEnqueueResult::Queued(progress) => Some(progress),
             RequestEnqueueResult::Settled(CommandWriteResult::Written) => None,
-            RequestEnqueueResult::Settled(outcome) => return classify_request_write_failure(outcome, deadline),
+            RequestEnqueueResult::Settled(write_result) => {
+                return classify_request_write_failure(write_result, deadline)
+            }
         };
 
         match deadline.timeout(rx).await {
@@ -1586,12 +1588,12 @@ mod lifecycle_tests {
 /// write, or failed by the writer. The write may have started before it failed, so a failure
 /// carrying `WriteProgress::PossiblyPartial` may have reached the peer.
 fn classify_request_write_failure(
-    outcome: CommandWriteResult,
+    write_result: CommandWriteResult,
     deadline: RequestDeadline,
 ) -> Result<OutboundRequestResult, TransportError> {
     const REMOTE_ADDR_PRESENT: bool = true;
     let rejected = |rejection| Ok(OutboundRequestResult::Rejected(rejection));
-    match outcome {
+    match write_result {
         // Callers handle `Written` before this point, and a writer failure never classifies as
         // written; it is reported like an expired deadline rather than trusted as a send.
         CommandWriteResult::Written | CommandWriteResult::DeadlineExpired => {
