@@ -2004,7 +2004,9 @@ impl MappedFileQueue {
     /// * `return_first_on_not_found` - Return first file if offset not found
     ///
     /// # Returns
-    /// The mapped file containing the offset, or None
+    /// Returns the file containing `offset`. If no file contains it and
+    /// `return_first_on_not_found` is true, returns the first file in the queue.
+    /// Returns `None` for an empty queue or a miss with fallback disabled.
     pub fn find_mapped_file_by_offset(
         &self,
         offset: i64,
