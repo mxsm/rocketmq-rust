@@ -1727,6 +1727,31 @@ fn compression_below_threshold_does_not_access_compressor() {
 }
 
 #[test]
+fn send_plan_recognizes_prepared_transactions_regardless_of_case() {
+    let producer = running_producer_without_client();
+    let runtime = producer.runtime_snapshot();
+    for (value, prepared) in [
+        ("true", true),
+        ("TrUe", true),
+        ("TRUE", true),
+        ("false", false),
+        ("1", false),
+    ] {
+        let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TRANSACTION_PREPARED, value)
+            .unwrap();
+        let plan = producer.prepare_plan(&mut Outgoing::Single(message), &runtime).unwrap();
+        assert_eq!(
+            plan.sys_flag & MessageSysFlag::TRANSACTION_PREPARED_TYPE != 0,
+            prepared,
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn retry_headers_share_wire_fields_and_compress_only_once() {
     static COMPRESSOR: CountingCompressor = CountingCompressor {
         calls: AtomicUsize::new(0),
