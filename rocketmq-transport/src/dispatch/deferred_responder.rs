@@ -411,12 +411,12 @@ impl DeferredResponder {
                             write_started.elapsed(),
                             Ok(receipt),
                         ),
-                        outcome => observation.complete_reply(
+                        completion_without_receipt => observation.complete_reply(
                             crate::runtime::processor::ResponseObservationMode::Deferred,
                             response_code,
                             body_kind,
                             write_started.elapsed(),
-                            Err((Some(outcome), Some(progress))),
+                            Err((Some(completion_without_receipt), Some(progress))),
                         ),
                     }
                 }
