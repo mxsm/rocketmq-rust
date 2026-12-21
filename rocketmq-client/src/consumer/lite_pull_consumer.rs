@@ -786,7 +786,10 @@ pub trait ConsumerOffsetControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the consumer is not in the running state.
+    /// `DefaultLitePullConsumer` returns an initialization error if its internal consumer is
+    /// unavailable. If that consumer exists but is not running, it logs the invalid state and
+    /// returns `Ok(())` without updating offsets. While running, it logs individual queue
+    /// errors and continues.
     ///
     /// [`commit`]: ConsumerOffsetControl::commit
     async fn commit_all(&self) -> crate::ClientResult<()>;
