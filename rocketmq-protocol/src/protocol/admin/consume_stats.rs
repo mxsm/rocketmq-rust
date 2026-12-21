@@ -256,7 +256,7 @@ impl ConsumeStats {
     }
 }
 
-pub(super) fn write_json(body: &mut Vec<u8>, value: &impl Serialize) -> rocketmq_error::Result<()> {
+pub(in crate::protocol) fn write_json(body: &mut Vec<u8>, value: &impl Serialize) -> rocketmq_error::Result<()> {
     serde_json::to_writer(body, value).map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
 }
 
@@ -312,14 +312,6 @@ pub(crate) fn normalize_queue_table_keys(input: &str, queue_tables: &[&str], cli
         }
     }
     output
-}
-
-pub(crate) fn append_message_queue_object_key(output: &mut String, queue: &MessageQueue) -> rocketmq_error::Result<()> {
-    output.push_str(
-        &serde_json::to_string(queue)
-            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-    );
-    Ok(())
 }
 
 fn append_object_key_map_body(

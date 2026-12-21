@@ -16,21 +16,23 @@ use std::collections::HashMap;
 
 use rocketmq_model::message::MessageQueue;
 
-use crate::protocol::admin::consume_stats::append_message_queue_object_key;
+use crate::protocol::admin::consume_stats::write_json;
 
 pub mod get_consumer_status_body;
 pub mod lock_batch_response_body;
 pub mod reset_offset_body;
 
-fn append_offset_map(output: &mut String, offsets: &HashMap<MessageQueue, i64>) -> rocketmq_error::Result<()> {
+fn append_offset_map(output: &mut Vec<u8>, offsets: &HashMap<MessageQueue, i64>) -> rocketmq_error::Result<()> {
+    // Reserve space for a typical queue object and its signed offset.
+    output.reserve(offsets.len().saturating_mul(80));
     let mut buffer = itoa::Buffer::new();
     for (index, (queue, offset)) in offsets.iter().enumerate() {
         if index > 0 {
-            output.push(',');
+            output.push(b',');
         }
-        append_message_queue_object_key(output, queue)?;
-        output.push(':');
-        output.push_str(buffer.format(*offset));
+        write_json(output, queue)?;
+        output.push(b':');
+        output.extend_from_slice(buffer.format(*offset).as_bytes());
     }
     Ok(())
 }
