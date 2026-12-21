@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::consume_stats::normalize_nonstandard_offset_table_keys;
+use super::consume_stats::write_json;
 use super::consume_stats::ConsumeStats;
 use crate::protocol::RemotingDeserializable;
 
@@ -39,53 +40,45 @@ pub struct ConsumeStatsList {
 
 impl ConsumeStatsList {
     pub fn encode_java_compatible(&self) -> rocketmq_error::Result<Vec<u8>> {
-        Ok(self.to_java_compatible_json()?.into_bytes())
-    }
-
-    pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
-        let mut body = String::new();
-        body.push_str("{\"consumeStatsList\":[");
-
+        let mut body = Vec::with_capacity(128);
+        body.extend_from_slice(b"{\"consumeStatsList\":[");
         for (list_index, group_map) in self.consume_stats_list.iter().enumerate() {
             if list_index > 0 {
-                body.push(',');
+                body.push(b',');
             }
-            body.push('{');
+            body.push(b'{');
             for (group_index, (group, stats_list)) in group_map.iter().enumerate() {
                 if group_index > 0 {
-                    body.push(',');
+                    body.push(b',');
                 }
-                body.push_str(
-                    &serde_json::to_string(group)
-                        .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-                );
-                body.push(':');
-                body.push('[');
+                write_json(&mut body, group)?;
+                body.extend_from_slice(b":[");
                 for (stats_index, stats) in stats_list.iter().enumerate() {
                     if stats_index > 0 {
-                        body.push(',');
+                        body.push(b',');
                     }
                     stats.append_java_compatible_json(&mut body)?;
                 }
-                body.push(']');
+                body.push(b']');
             }
-            body.push('}');
+            body.push(b'}');
         }
 
-        body.push_str("],\"brokerAddr\":");
-        match &self.broker_addr {
-            Some(broker_addr) => body.push_str(
-                &serde_json::to_string(broker_addr)
-                    .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-            ),
-            None => body.push_str("null"),
-        }
-        body.push_str(",\"totalDiff\":");
-        body.push_str(&self.total_diff.to_string());
-        body.push_str(",\"totalInflightDiff\":");
-        body.push_str(&self.total_inflight_diff.to_string());
-        body.push('}');
+        body.extend_from_slice(b"],\"brokerAddr\":");
+        write_json(&mut body, &self.broker_addr)?;
+        body.extend_from_slice(b",\"totalDiff\":");
+        write_json(&mut body, &self.total_diff)?;
+        body.extend_from_slice(b",\"totalInflightDiff\":");
+        write_json(&mut body, &self.total_inflight_diff)?;
+        body.push(b'}');
+        // The broker converts the finished response to Bytes, which can reuse an exact-size buffer.
+        body.shrink_to_fit();
         Ok(body)
+    }
+
+    pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
+        String::from_utf8(self.encode_java_compatible()?)
+            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
     }
 
     pub fn decode(body: &[u8]) -> rocketmq_error::Result<Self> {
