@@ -393,9 +393,9 @@ impl DeferredResponder {
         })?;
         let result = sink.send_deferred_response(bound, &mut claim).await;
         match result {
-            Ok(response_outcome) => {
-                let progress = response_completion_progress(response_outcome);
-                let claim_result = match response_outcome {
+            Ok(delivery_completion) => {
+                let progress = response_completion_progress(delivery_completion);
+                let claim_result = match delivery_completion {
                     ResponseCompletionResult::Completed(_) => claim.complete(),
                     _ => claim.fail(progress),
                 };
@@ -403,7 +403,7 @@ impl DeferredResponder {
                     return Ok(prior_completion);
                 }
                 if let Some(observation) = &self.observation {
-                    match response_outcome {
+                    match delivery_completion {
                         ResponseCompletionResult::Completed(receipt) => observation.complete_reply(
                             crate::runtime::processor::ResponseObservationMode::Deferred,
                             response_code,
@@ -420,7 +420,7 @@ impl DeferredResponder {
                         ),
                     }
                 }
-                Ok(deferred_attempt_from_completion(response_outcome))
+                Ok(deferred_attempt_from_completion(delivery_completion))
             }
             Err(error) => {
                 let progress = error.write_progress();
