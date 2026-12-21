@@ -170,7 +170,10 @@ impl BlockingDrainLease {
         self.executor.spawn_io_until(name, deadline, operation)
     }
 
-    /// Returns the number of submissions that this lease can still admit.
+    /// Returns the number of unused submissions on this lease.
+    ///
+    /// A positive count does not guarantee admission. The lease deadline or
+    /// an earlier shutdown deadline for the scope can still prevent submission.
     #[must_use]
     pub fn remaining_operations(&self) -> usize {
         let BlockingAdmission::Drain(state) = &self.executor.admission else {
