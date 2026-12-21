@@ -1962,11 +1962,11 @@ async fn real_tcp_disconnect_cleans_deferred_state_before_drain_and_preserves_ot
     }
 
     first_client.shutdown().await.expect("half-close first client");
-    let ticket_outcome = tokio::time::timeout(Duration::from_secs(1), &mut precommit_ticket)
+    let precommit_claim_result = tokio::time::timeout(Duration::from_secs(1), &mut precommit_ticket)
         .await
         .expect("disconnect cleanup precedes executor drain")
         .expect("disconnect cleanup remains operationally healthy");
-    assert!(matches!(ticket_outcome, DeferredClaimResult::SessionClosed));
+    assert!(matches!(precommit_claim_result, DeferredClaimResult::SessionClosed));
     assert_eq!(registry.test_index_counts(), (1, 1, 1));
     assert_eq!(registry.test_session_member_count(running.session_id), 0);
     assert_eq!(registry.test_session_member_count(other.session_id), 1);
@@ -1981,7 +1981,7 @@ async fn real_tcp_disconnect_cleans_deferred_state_before_drain_and_preserves_ot
 
     let held_handler_called = Arc::new(AtomicUsize::new(0));
     let handler_called = Arc::clone(&held_handler_called);
-    let held_outcome = held_claim
+    let held_resume_result = held_claim
         .resume(DeferredResumeRetainedSize::new(0), move |_, _| async move {
             handler_called.fetch_add(1, Ordering::SeqCst);
             Ok(
@@ -1993,17 +1993,17 @@ async fn real_tcp_disconnect_cleans_deferred_state_before_drain_and_preserves_ot
         })
         .await
         .expect("new resume submission remains operationally healthy after begin-close");
-    assert_eq!(held_outcome, DeferredResumeResult::SessionClosed);
+    assert_eq!(held_resume_result, DeferredResumeResult::SessionClosed);
     assert_eq!(held_handler_called.load(Ordering::SeqCst), 0);
     assert_eq!(deferred_admission.snapshot().waiting_count(), 1);
 
     release_precommit.notify_one();
     release_resume.notify_one();
-    let running_outcome = tokio::time::timeout(Duration::from_secs(1), &mut running_resume)
+    let running_resume_result = tokio::time::timeout(Duration::from_secs(1), &mut running_resume)
         .await
         .expect("accepted resume drains")
         .expect("accepted resume remains operationally healthy after close");
-    assert_eq!(running_outcome, DeferredResumeResult::SessionClosed);
+    assert_eq!(running_resume_result, DeferredResumeResult::SessionClosed);
     let eof = tokio::time::timeout(Duration::from_secs(1), first_client.receive_command())
         .await
         .expect("first session retires after drain");
