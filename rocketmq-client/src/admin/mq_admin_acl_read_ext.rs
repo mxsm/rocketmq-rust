@@ -30,8 +30,9 @@ pub struct AclUserRead {
 /// Additive capability for listing the ACL users one already resolved Broker
 /// holds. Address resolution remains the responsibility of a trusted adapter.
 ///
-/// A Broker answers with the password of every user. It is dropped here and
-/// never crosses this trait's result boundary.
+/// Broker user records may include a password. For each record with a nonempty
+/// username, the default implementation returns only the username, user type
+/// and status. The result never includes a password.
 #[allow(async_fn_in_trait)]
 pub trait MQAdminAclReadExt: Send {
     /// Lists the ACL users of one exact Broker, without their passwords.

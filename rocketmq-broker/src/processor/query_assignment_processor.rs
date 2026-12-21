@@ -68,6 +68,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::debug;
 use tracing::info;
 use tracing::warn;
 
@@ -126,7 +127,7 @@ impl QueryAssignmentProcessor {
         peer_label: &str,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("QueryAssignmentProcessor received request code: {:?}", request_code);
+        debug!("QueryAssignmentProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::QueryAssignment
             | RequestCode::SetMessageRequestMode
@@ -395,8 +396,9 @@ impl QueryAssignmentProcessor {
     /// Performs load balancing to allocate message queues to consumers.
     ///
     /// This function handles both broadcasting and clustering message models.
-    /// For broadcasting, it returns all message queues. For clustering, it uses
-    /// the specified load balancing strategy to allocate message queues to consumers.
+    /// For broadcasting, it returns all message queues. Clustering returns the
+    /// available queues directly when server-side load balancing is disabled.
+    /// Otherwise it uses the configured allocation mode.
     ///
     /// # Arguments
     ///
@@ -413,8 +415,9 @@ impl QueryAssignmentProcessor {
     ///
     /// # Returns
     ///
-    /// An `Option<HashSet<MessageQueue>>` containing the allocated message queues, or `None` if no
-    /// queues are allocated.
+    /// Returns `Some(queues)` for a successful assignment, even if the set is empty.
+    /// Missing route data, an empty consumer list during balancing, an unsupported
+    /// strategy or an allocation error can yield `None`.
     async fn do_load_balance(
         &self,
         topic: &CheetahString,

@@ -18,6 +18,9 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::Arc;
 
+use crate::index::codec::IndexFlushPoint;
+use crate::index::codec::IndexHeaderRecord;
+
 /// Number of attempts retained by the legacy index-file creation policy.
 pub const MAX_TRY_INDEX_FILE_CREATE: usize = 3;
 
@@ -255,6 +258,24 @@ pub const fn should_remove_unsafe_index_file(last_exit_ok: bool, end_timestamp: 
     !last_exit_ok && end_timestamp > checkpoint
 }
 
+/// Returns whether `point` describes an earlier flushed state of the file whose header is
+/// `current`, so that the file can be cut back to it.
+///
+/// The point must hold entries, belong to the same file (the same first entry), and lie within the
+/// file and its capacity of `index_num` entries.
+pub fn index_flush_point_fits(point: &IndexFlushPoint, current: &IndexHeaderRecord, index_num: usize) -> bool {
+    let flushed = &point.header;
+    flushed.index_count > 1
+        && i64::from(flushed.index_count) <= index_num as i64
+        && flushed.index_count <= current.index_count
+        && flushed.begin_phy_offset == current.begin_phy_offset
+        && flushed.begin_timestamp == current.begin_timestamp
+        && flushed.end_phy_offset <= current.end_phy_offset
+        && flushed.hash_slot_count <= current.hash_slot_count
+        && flushed.hash_slot_count >= 0
+        && point.safe_offset >= flushed.end_phy_offset
+}
+
 /// Reuse-or-create decision for the current tail file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexFileCreationSeed<F> {
@@ -425,10 +446,7 @@ pub fn has_indexable_keys(unique_key: Option<&str>, keys: &str, tags: Option<&st
 /// Builds `topic#key` or `topic#indexType#key` into a reusable buffer.
 pub fn build_index_key_into<'a>(buffer: &'a mut String, topic: &str, key: &str, index_type: Option<&str>) -> &'a str {
     buffer.clear();
-    let required_len = index_key_len(topic, key, index_type);
-    if buffer.capacity() < required_len {
-        buffer.reserve(required_len - buffer.capacity());
-    }
+    buffer.reserve(index_key_len(topic, key, index_type));
     buffer.push_str(topic);
     buffer.push('#');
     if let Some(index_type) = index_type {
@@ -456,20 +474,4 @@ pub fn build_index_key_with_type(topic: &str, key: &str, index_type: &str) -> St
 /// Exact capacity required by one rendered index key.
 pub fn index_key_len(topic: &str, key: &str, index_type: Option<&str>) -> usize {
     topic.len() + key.len() + 1 + index_type.map_or(0, |index_type| index_type.len() + 1)
-}
-
-/// Maximum reusable buffer capacity needed by all keys in one dispatch request.
-pub fn index_build_key_capacity(
-    topic: &str,
-    unique_key: Option<&str>,
-    keys: &str,
-    tags: Option<&str>,
-    key_separator: &str,
-    unique_type: &str,
-    tag_type: &str,
-) -> usize {
-    let normal_key_len = keys.split(key_separator).map(str::len).max().unwrap_or_default();
-    let unique_key_len = unique_key.map_or(0, |key| key.len() + unique_type.len() + 1);
-    let tag_key_len = tags.map_or(0, |key| key.len() + tag_type.len() + 1);
-    topic.len() + normal_key_len.max(unique_key_len).max(tag_key_len) + 1
 }

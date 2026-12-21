@@ -169,8 +169,11 @@ impl std::error::Error for EvaluationError {}
 ///
 /// # Examples
 ///
-/// ```ignore
-/// use rocketmq_filter::expression::{Expression, Value, EvaluationContext};
+/// ```
+/// use std::fmt;
+/// use rocketmq_filter::expression::{
+///     EmptyEvaluationContext, EvaluationContext, EvaluationError, Expression, Value,
+/// };
 ///
 /// struct ConstantExpression(Value);
 ///
@@ -185,6 +188,9 @@ impl std::error::Error for EvaluationError {}
 ///         write!(f, "{}", self.0)
 ///     }
 /// }
+///
+/// let expr = ConstantExpression(Value::Boolean(true));
+/// assert_eq!(expr.evaluate(&EmptyEvaluationContext), Ok(Value::Boolean(true)));
 /// ```
 pub trait Expression: Send + Sync + fmt::Display {
     /// Evaluates the expression within the given context.

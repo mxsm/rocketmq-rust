@@ -19,12 +19,15 @@ use cheetah_string::CheetahString;
 use rocketmq_model::message::MessageQueue;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
+use rocketmq_protocol::protocol::admin::consume_stats_list::ConsumeStatsList;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
+use rocketmq_protocol::protocol::header::get_consume_stats_in_broker_header::GetConsumeStatsInBrokerHeader;
 use rocketmq_protocol::protocol::header::get_consume_stats_request_header::GetConsumeStatsRequestHeader;
 use rocketmq_protocol::protocol::header::query_consumer_offset_request_header::QueryConsumerOffsetRequestHeader;
 use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::{
     OffsetPlanObservation, OFFSET_PLAN_PROOF,
 };
+use rocketmq_transport::api::TransportContractViolation;
 
 use super::default_mq_admin_ext::DefaultMQAdminExt;
 use super::mq_admin_read_ext::MQAdminReadExt;
@@ -116,6 +119,46 @@ impl MQAdminConsumerObservationReadExt for DefaultMQAdminExt {
 
 // Additive methods leave the existing observation trait and its implementors unchanged.
 impl DefaultMQAdminExt {
+    /// Request 317 for all groups and topics on one exact Broker, without a route lookup.
+    /// Only an unsupported request or an oversized frame returns `Ok(None)`. The caller
+    /// can then decide whether its budget permits individual group reads.
+    ///
+    /// # Errors
+    /// Rejects an empty endpoint, VIP redirection, or any other session, RPC or decoding failure.
+    pub async fn fetch_consume_stats_in_broker_at(
+        &self,
+        endpoint: &str,
+    ) -> crate::ClientResult<Option<ConsumeStatsList>> {
+        if self.client_config().is_vip_channel_enabled() || endpoint.trim().is_empty() {
+            return Err(ClientError::response_process_failed(
+                "fetch_consume_stats_in_broker",
+                "an exact target is required",
+            ));
+        }
+        let result = self
+            .inner()
+            .mq_client_api()?
+            .fetch_consume_stats_in_broker(
+                &endpoint.into(),
+                GetConsumeStatsInBrokerHeader { is_order: false },
+                self.inner().remoting_timeout_millis()?,
+            )
+            .await;
+        match result {
+            Ok(stats) => Ok(Some(stats)),
+            Err(error)
+                if broker_response_is(&error, ResponseCode::RequestCodeNotSupported)
+                    || matches!(
+                        error.source_ref::<TransportContractViolation>(),
+                        Some(TransportContractViolation::InboundFrameTooLarge { .. })
+                    ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Uncached 106 against one configured NameServer. The body is limited to 1 MiB.
     ///
     /// # Errors

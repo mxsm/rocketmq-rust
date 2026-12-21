@@ -254,9 +254,12 @@ impl ServiceLifecycleConfig {
     ///
     /// # Errors
     ///
-    /// Returns a configuration runtime failure for a malformed address, non-UTF-8 input,
-    /// zero timeout, a liveness window shorter than two progress intervals, or a
-    /// drain method list other than `POST` or `GET,POST`.
+    /// Returns a configuration error for non-Unicode input, an invalid probe address,
+    /// or a duration outside its allowed range of whole seconds. The shutdown timeout
+    /// must be 1 to 300 seconds and the liveness window 2 to 300 seconds, inclusive.
+    /// A configured drain method list must pass [`DrainRequestMethods::parse`].
+    /// It requires `POST`, permits `GET` once alongside it, and ignores case, order
+    /// and surrounding whitespace. Duplicate methods are rejected.
     pub fn from_env(service_name: impl Into<Arc<str>>) -> RuntimeResult<Self> {
         let probe_bind_addr = optional_env(HEALTH_BIND_ADDR_ENV)?
             .map(|raw| parse_socket_addr(HEALTH_BIND_ADDR_ENV, &raw))
@@ -656,7 +659,11 @@ impl ServiceLifecycle {
         Duration::from_millis(now.saturating_sub(last))
     }
 
-    /// Marks startup dependencies ready without allowing a drain request to be reversed.
+    /// Moves the service lifecycle from `Starting` to `Ready`.
+    /// Calling this method again in `Ready` succeeds. A drain request cannot be reversed.
+    ///
+    /// Dependency readiness and maintenance suspension still affect [`Self::is_ready`], which
+    /// can return `false` after this method succeeds.
     ///
     /// # Errors
     ///
@@ -742,7 +749,8 @@ impl ServiceLifecycle {
         }
     }
 
-    /// Records the first shutdown request and returns its immutable deadline.
+    /// Records and returns the first [`ShutdownRequest`]. Later calls return
+    /// that same request with its original reason and deadline.
     ///
     /// Repeated pre-stop or signal delivery is idempotent and cannot extend the budget.
     pub fn request_shutdown(&self, reason: ShutdownReason) -> ShutdownRequest {

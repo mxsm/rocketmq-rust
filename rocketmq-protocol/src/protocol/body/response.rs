@@ -12,6 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
+
+use rocketmq_model::message::MessageQueue;
+
+use crate::protocol::admin::consume_stats::append_message_queue_object_key;
+
 pub mod get_consumer_status_body;
 pub mod lock_batch_response_body;
 pub mod reset_offset_body;
+
+fn append_offset_map(output: &mut String, offsets: &HashMap<MessageQueue, i64>) -> rocketmq_error::Result<()> {
+    let mut buffer = itoa::Buffer::new();
+    for (index, (queue, offset)) in offsets.iter().enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        append_message_queue_object_key(output, queue)?;
+        output.push(':');
+        output.push_str(buffer.format(*offset));
+    }
+    Ok(())
+}

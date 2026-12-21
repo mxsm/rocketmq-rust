@@ -143,7 +143,10 @@ where
     ConsumeQueueDispatchResult::Exhausted { attempts: max_attempts }
 }
 
-/// Runs the lock-free lookup, out-of-lock construction, and atomic publication sequence.
+/// Returns the value from `find` on a hit, skipping `create` and `publish`.
+/// On a miss, calls `create` once and returns the result of `publish`
+/// on that candidate. The caller and callbacks control locking and
+/// publication semantics.
 pub fn find_or_create_consume_queue<T, Find, Create, Publish>(mut find: Find, create: Create, publish: Publish) -> T
 where
     Find: FnMut() -> Option<T>,

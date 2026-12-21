@@ -19,7 +19,7 @@ pub fn to_lmq_name(parent_topic: &str, lite_topic: &str) -> Option<String> {
     if parent_topic.is_empty() || lite_topic.is_empty() {
         return None;
     }
-    Some(format!("{}{}${}", LITE_TOPIC_PREFIX, parent_topic, lite_topic))
+    Some([LITE_TOPIC_PREFIX, parent_topic, "$", lite_topic].concat())
 }
 
 pub fn is_lite_topic_queue(lmq_name: &str) -> bool {

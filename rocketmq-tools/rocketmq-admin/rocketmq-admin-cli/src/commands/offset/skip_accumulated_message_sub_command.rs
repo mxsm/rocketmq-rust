@@ -17,6 +17,7 @@ use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::confirm_or_proceed;
 use rocketmq_admin_core::client_adapter::services::offset::OffsetService;
 use rocketmq_admin_core::client_adapter::services::offset::SkipAccumulatedMessageRequest;
 use rocketmq_admin_core::client_adapter::services::offset::SkipAccumulatedMessageResult;
@@ -67,8 +68,24 @@ impl CommandExecute for SkipAccumulatedMessageSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let request = self.request()?;
+        let scope = super::consumer_scope(
+            request.group().as_str(),
+            request.topic().as_str(),
+            request.cluster().map(|name| name.as_str()),
+        );
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Skip accumulated messages for",
+            scope,
+            self.common_args.skip_confirm,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result = OffsetService::skip_accumulated_message_by_request_with_credentials(
-            self.request()?,
+            request,
             credentials,
             client_runtime.clone(),
         )

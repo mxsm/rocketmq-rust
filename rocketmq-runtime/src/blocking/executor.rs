@@ -33,6 +33,10 @@ use super::admission::GlobalBlockingBudget;
 use super::admission::GlobalBlockingPermit;
 use super::diagnostics::BlockingTaskMeta;
 use super::diagnostics::BlockingTaskTable;
+use super::listener_pool::ListenerCall;
+use super::listener_pool::ListenerPool;
+use super::listener_pool::ListenerPoolConfig;
+use super::listener_pool::Rejection;
 use super::BlockingExecutorSnapshot;
 use super::BlockingKind;
 use super::BlockingLane;
@@ -57,6 +61,11 @@ use crate::task_group::TaskGroupLifecycleState;
 /// or timeout after execution begins leaves the admission permit inside the
 /// actual blocking closure, so capacity is released only when that closure
 /// exits.
+///
+/// The consume listener lane of a runtime owner runs [`Self::spawn`] and its
+/// variants on resident threads instead: calls queue in one bounded queue and
+/// are counted, not listed, in diagnostics. A call cancelled while queued does
+/// not run, but keeps its queue place until a thread reaches it.
 #[derive(Debug, Clone)]
 pub struct BlockingExecutor {
     runtime: RuntimeHandle,
@@ -69,6 +78,8 @@ pub struct BlockingExecutor {
     rejected: Arc<AtomicU64>,
     admission: BlockingAdmission,
     isolated: Option<Arc<IsolatedLifecycle>>,
+    // Set only on the consume listener lane of a root context.
+    listener_pool: Option<ListenerPool>,
 }
 
 #[derive(Debug, Default)]
@@ -409,6 +420,50 @@ impl BlockingExecutor {
         Ok(Self::new_with_budget(policy, lane, budget, runtime))
     }
 
+    /// Creates the consume listener lane, which runs calls on its own resident threads.
+    pub(crate) fn new_listener_lane(
+        policy: BlockingPoolPolicy,
+        runtime: RuntimeHandle,
+        threads: ListenerThreads,
+    ) -> Result<Self, RuntimeContractViolation> {
+        policy.validate()?;
+        let pool = ListenerPool::new(
+            runtime.clone(),
+            ListenerPoolConfig {
+                thread_name: policy.name.clone(),
+                stack_size: threads.stack_size,
+                max_threads: policy.max_concurrency,
+                max_queue: policy.max_queue_depth,
+                keep_alive: threads.keep_alive,
+                warn_after: policy.warn_after,
+            },
+        );
+        let budget = GlobalBlockingBudget::dedicated(BlockingLane::ConsumeListener, policy.max_concurrency);
+        let mut executor = Self::new_with_budget(policy, BlockingLane::ConsumeListener, budget, runtime);
+        executor.listener_pool = Some(pool);
+        Ok(executor)
+    }
+
+    /// Stops the resident listener threads from taking calls, fails the queued
+    /// ones, and waits until no listener runs or `deadline` passes.
+    pub(crate) async fn close_listener_threads_until(&self, deadline: ShutdownDeadline) {
+        if let Some(pool) = &self.listener_pool {
+            if !pool.close_until(deadline.instant()).await {
+                tracing::warn!(
+                    running = pool.running(),
+                    "consume listeners still running at the shutdown deadline"
+                );
+            }
+        }
+    }
+
+    /// Stops the resident listener threads from taking calls without waiting.
+    pub(crate) fn close_listener_threads(&self) {
+        if let Some(pool) = &self.listener_pool {
+            pool.close();
+        }
+    }
+
     fn new_with_budget(
         policy: BlockingPoolPolicy,
         lane: BlockingLane,
@@ -427,6 +482,7 @@ impl BlockingExecutor {
             rejected: Arc::new(AtomicU64::new(0)),
             admission: BlockingAdmission::Unscoped,
             isolated: None,
+            listener_pool: None,
         }
     }
 
@@ -608,7 +664,7 @@ impl BlockingExecutor {
         // A synchronous boundary keeps F out of every admission/wait future.
         // One closure allocation also avoids a size-dependent public future
         // layout: an enum containing an inline F would still be as large as F.
-        self.spawn_inner(name.into(), kind, None, Box::new(operation))
+        self.spawn_routed(self.route(name, operation), kind, None)
     }
 
     /// Runs blocking work with one absolute deadline for admission and waiting.
@@ -626,7 +682,97 @@ impl BlockingExecutor {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.spawn_inner(name.into(), kind, Some(deadline), Box::new(operation))
+        self.spawn_routed(self.route(name, operation), kind, Some(deadline))
+    }
+
+    /// Boxes `operation` for the lane that runs it. Listener calls skip the
+    /// task name, which only the task table uses.
+    fn route<F, R>(&self, name: impl Into<Arc<str>>, operation: F) -> Routed<Box<F>, R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        match &self.listener_pool {
+            Some(_) => Routed::Listener(ListenerCall::new(operation)),
+            None => Routed::Shared(name.into(), Box::new(operation)),
+        }
+    }
+
+    async fn spawn_routed<G, R>(
+        &self,
+        routed: Routed<G, R>,
+        kind: BlockingKind,
+        deadline: Option<ShutdownDeadline>,
+    ) -> RuntimeResult<R>
+    where
+        G: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        match (routed, &self.listener_pool) {
+            (Routed::Listener(call), Some(pool)) => self.run_listener(pool, call, kind, deadline).await,
+            (Routed::Shared(name, operation), _) => self.spawn_inner(name, kind, deadline, operation).await,
+            (Routed::Listener(_), None) => {
+                Err(RuntimeError::internal_failure(crate::RuntimeOperation::RunBlockingTask))
+            }
+        }
+    }
+
+    /// Queues one call for the resident listener threads and waits for its result.
+    ///
+    /// Admission follows the shared lanes: the scope must be open, the queue
+    /// has `max_queue_depth` places, and a call still queued after
+    /// `queue_timeout` is failed when a thread takes it. The caller waits at
+    /// most `queue_timeout + task_timeout` from submission, or until its own
+    /// deadline; the listener runs to completion either way.
+    async fn run_listener<R>(
+        &self,
+        pool: &ListenerPool,
+        call: ListenerCall<R>,
+        kind: BlockingKind,
+        deadline: Option<ShutdownDeadline>,
+    ) -> RuntimeResult<R>
+    where
+        R: Send + 'static,
+    {
+        if kind == BlockingKind::LongRunning {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            return Err(RuntimeError::unsupported(crate::RuntimeOperation::BlockingExecutorKind));
+        }
+        let admission_deadline = self.admission.effective_deadline(deadline);
+        if admission_deadline.is_some_and(ShutdownDeadline::is_expired) {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            return Err(RuntimeError::timed_out(crate::RuntimeOperation::BlockingQueueAdmission));
+        }
+        let drain_reservation = self.admission.reserve().map_err(|failure| {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            failure.into_error()
+        })?;
+        let submitted_at = Instant::now();
+        let operation_deadline = admission_deadline.map_or_else(
+            || {
+                submitted_at
+                    .checked_add(self.policy.queue_timeout.saturating_add(self.policy.task_timeout))
+                    .unwrap_or(submitted_at)
+            },
+            ShutdownDeadline::instant,
+        );
+        let queue_deadline = phase_deadline(submitted_at, self.policy.queue_timeout, operation_deadline);
+        let ListenerCall { job, result } = call;
+        if let Err((_job, rejection)) = pool.submit(submitted_at, queue_deadline, job) {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            return Err(match rejection {
+                Rejection::Closed => AdmissionFailure::ScopeClosed,
+                Rejection::QueueFull => AdmissionFailure::QueueCapacityExhausted,
+            }
+            .into_error());
+        }
+        drain_reservation.committed();
+        match tokio::time::timeout_at(tokio::time::Instant::from_std(operation_deadline), result).await {
+            Ok(Ok(outcome)) => outcome,
+            // Every dispatch path sends a result; a dropped sender means the call was lost.
+            Ok(Err(_dropped)) => Err(RuntimeError::internal_failure(crate::RuntimeOperation::RunBlockingTask)),
+            Err(_elapsed) => Err(RuntimeError::timed_out(crate::RuntimeOperation::BlockingTask)),
+        }
     }
 
     async fn spawn_inner<F, R>(
@@ -881,6 +1027,16 @@ impl BlockingExecutor {
     pub(crate) fn aggregate(&self) -> super::BlockingExecutorAggregate {
         let mut aggregate =
             super::BlockingExecutorAggregate::new(self.lane, self.policy.max_concurrency, self.policy.max_queue_depth);
+        if let Some(pool) = &self.listener_pool {
+            let (queued, oldest_queue_wait) = pool.queued();
+            aggregate.queued = queued;
+            aggregate.running = pool.running();
+            aggregate.blocking_still_running = aggregate.running;
+            if queued + aggregate.running > 0 {
+                aggregate.task_kinds[0] = (BlockingKind::ShortIo, queued + aggregate.running, oldest_queue_wait);
+            }
+            return aggregate;
+        }
         let now = Instant::now();
         for entry in self.tasks.iter() {
             let task = entry.value();
@@ -899,8 +1055,13 @@ impl BlockingExecutor {
         aggregate
     }
 
-    /// Returns the snapshot, including task names and individual elapsed times.
+    /// Returns lane counters and details for tracked tasks, including names and elapsed times.
+    /// The runtime owner's consume listener lane reports calls through counters and leaves
+    /// `tasks` empty even when calls are queued or running.
     pub fn snapshot(&self) -> BlockingExecutorSnapshot {
+        if let Some(pool) = &self.listener_pool {
+            return self.listener_snapshot(pool);
+        }
         let tasks = self
             .tasks
             .iter()
@@ -947,8 +1108,37 @@ impl BlockingExecutor {
         }
     }
 
+    /// Reports the resident listener threads through counters; their calls have no task entries.
+    fn listener_snapshot(&self, pool: &ListenerPool) -> BlockingExecutorSnapshot {
+        let (queued, oldest_queue_wait) = pool.queued();
+        let running = pool.running();
+        let capacity = self.policy.max_concurrency;
+        BlockingExecutorSnapshot {
+            name: self.policy.name.clone(),
+            lane: self.lane,
+            max_concurrency: capacity,
+            max_queue_depth: self.policy.max_queue_depth,
+            global_capacity: capacity,
+            global_running: running,
+            global_available: capacity.saturating_sub(running),
+            lane_reserved: capacity,
+            lane_running: running,
+            lane_borrowed: 0,
+            queued,
+            running,
+            timed_out_still_running: 0,
+            blocking_still_running: running,
+            rejected: self.rejected.load(Ordering::Relaxed),
+            oldest_queue_wait,
+            tasks: Vec::new(),
+        }
+    }
+
     /// Returns the blocking still running.
     pub fn blocking_still_running(&self) -> usize {
+        if let Some(pool) = &self.listener_pool {
+            return pool.running();
+        }
         self.tasks
             .iter()
             .filter(|entry| {
@@ -959,6 +1149,29 @@ impl BlockingExecutor {
             })
             .count()
     }
+}
+
+/// Thread settings of the resident consume listener threads, from the runtime configuration.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ListenerThreads {
+    pub(crate) keep_alive: Duration,
+    pub(crate) stack_size: Option<usize>,
+}
+
+impl Default for ListenerThreads {
+    /// The defaults of [`RuntimeConfig`](crate::RuntimeConfig), for a context that borrows a runtime.
+    fn default() -> Self {
+        Self {
+            keep_alive: Duration::from_secs(30),
+            stack_size: None,
+        }
+    }
+}
+
+/// A boxed call, prepared for the lane that runs it.
+enum Routed<G, R> {
+    Listener(ListenerCall<R>),
+    Shared(Arc<str>, G),
 }
 
 impl BlockingAdmission {

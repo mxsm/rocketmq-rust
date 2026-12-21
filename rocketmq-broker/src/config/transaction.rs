@@ -363,6 +363,14 @@ mod tests {
         .expect_err("a known non-reviewed property must require restart");
         assert!(matches!(restart, BrokerConfigError::RestartRequired { .. }));
 
+        let runtime = ConfigUpdateTransaction::from_broker_patch(
+            ConfigGeneration::INITIAL,
+            &current,
+            &properties(&[("runtimeEventInterval", "255")]),
+        )
+        .expect_err("the runtime is built once at startup");
+        assert!(matches!(runtime, BrokerConfigError::RestartRequired { .. }));
+
         let unsupported = ConfigUpdateTransaction::from_broker_patch(
             ConfigGeneration::INITIAL,
             &current,

@@ -36,6 +36,7 @@ use futures_util::StreamExt;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::metrics::store::StoreMetricsRecorder;
@@ -3369,9 +3370,13 @@ impl TimerMessageStore {
             return None;
         }
         if let TimerWriteTarget::Real { topic, queue_id } = target {
+            let keeps_deliver_time = keeps_deliver_time(&topic);
             inner.message_mut().set_topic(topic);
             inner.metadata_mut().queue_id = queue_id.unwrap_or_default();
             let properties = inner.message_mut().properties_mut();
+            if !keeps_deliver_time {
+                properties.remove(MessageConst::PROPERTY_TIMER_DELIVER_MS);
+            }
             for property in [
                 MessageConst::PROPERTY_REAL_TOPIC,
                 MessageConst::PROPERTY_REAL_QUEUE_ID,
@@ -3379,7 +3384,6 @@ impl TimerMessageStore {
                 MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
                 MessageConst::PROPERTY_TIMER_DELAY_SEC,
                 MessageConst::PROPERTY_TIMER_DELAY_MS,
-                MessageConst::PROPERTY_TIMER_DELIVER_MS,
                 MessageConst::PROPERTY_TIMER_ENQUEUE_MS,
                 MessageConst::PROPERTY_TIMER_DEQUEUE_MS,
                 MessageConst::PROPERTY_TIMER_ROLL_TIMES,
@@ -3619,6 +3623,13 @@ fn observe_backlog_message(backlog: &mut TimerBacklogMetrics, message: &StoredMe
     backlog.observe(topic, deliver_time_ms, now_ms, is_delete_timer_message(message));
 }
 
+/// Whether a timer delivered to `topic` keeps `TIMER_DELIVER_MS`. The Broker reads the delivery
+/// times of the POP revive records to tell how far a revive queue has advanced, and redelivers no
+/// unacknowledged message without them.
+pub(crate) fn keeps_deliver_time(topic: &str) -> bool {
+    PopAckConstants::is_start_with_revive_prefix(topic)
+}
+
 fn real_write_target(message: &StoredMessage) -> Result<TimerWriteTarget, InvalidRealTarget> {
     let topic = message
         .properties
@@ -3795,6 +3806,7 @@ mod tests {
     use rocketmq_model::common::config::TopicConfig;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
+    use rocketmq_model::common::pop_ack_constants::PopAckConstants;
     use rocketmq_model::message::StoredMessage;
     use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
     use tempfile::tempdir;
@@ -5795,6 +5807,33 @@ mod tests {
         assert_eq!(decoded.len(), properties.iter().count());
         for (key, value) in properties.iter() {
             assert_eq!(decoded.get(key).map(CheetahString::as_str), Some(value));
+        }
+    }
+
+    #[test]
+    fn only_a_delivered_revive_record_keeps_its_deliver_time() {
+        let revive_topic = PopAckConstants::build_cluster_revive_topic("test");
+        for (real_topic, deliver_time) in [(revive_topic.as_str(), Some("4321")), ("real_topic", None)] {
+            let mut stored = stored_timer_message();
+            for (key, value) in [
+                (MessageConst::PROPERTY_REAL_TOPIC, real_topic),
+                (MessageConst::PROPERTY_TIMER_DELIVER_MS, "4321"),
+            ] {
+                stored.properties.set(key, value).unwrap();
+            }
+
+            let message = TimerMessageStore::convert_timer_message(stored, false).expect("convertible");
+
+            assert_eq!(message.topic().as_str(), real_topic);
+            assert_eq!(
+                message.message().property(MessageConst::PROPERTY_TIMER_DELIVER_MS),
+                deliver_time
+            );
+            assert!(message
+                .message()
+                .property(MessageConst::PROPERTY_TIMER_OUT_MS)
+                .is_none());
+            assert_encoded_properties_match(&message);
         }
     }
 

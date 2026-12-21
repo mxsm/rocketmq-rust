@@ -16,6 +16,7 @@ pub mod stats_type;
 mod store_stats;
 
 pub use store_stats::StoreStatsState;
+pub use store_stats::TopicPutCounters;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallSnapshot {

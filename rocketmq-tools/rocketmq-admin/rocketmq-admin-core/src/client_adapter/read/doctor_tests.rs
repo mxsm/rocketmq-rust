@@ -90,6 +90,12 @@ impl PassiveReads for Source {
     }
 }
 
+fn replace(info: &mut ClusterInfo, name: &str, addresses: &[(u64, &str)]) {
+    let table = info.broker_addr_table.as_mut().unwrap();
+    let addresses = addresses.iter().map(|&(id, address)| (id, address.into())).collect();
+    table.get_mut(name).unwrap().set_broker_addrs(addresses);
+}
+
 impl Source {
     async fn run(&mut self) -> DoctorReport {
         check(self, &request(), Instant::now() + DEADLINE, std::future::pending())
@@ -237,6 +243,46 @@ async fn identity_mismatch_missing_master_or_reused_endpoint_prevents_followup_r
         }
         assert!(!report.complete());
     }
+}
+
+#[test]
+fn a_missing_master_is_named_and_every_other_pin_is_still_verified() {
+    let observe = |change: fn(&mut ClusterInfo)| {
+        let mut info = Source::default().cluster.unwrap();
+        change(&mut info);
+        let mut results = DoctorReport::new(&request()).masters;
+        registered_masters(&request(), &info, &mut results)
+    };
+    assert_eq!(observe(|_| {}), Ok(BTreeSet::new()));
+    // The replica stays registered, or the whole Broker has expired.
+    assert_eq!(
+        observe(|info| replace(info, "a", &[(1, "replica:10911")])),
+        Ok(BTreeSet::from(["a".into()]))
+    );
+    assert_eq!(
+        observe(|info| {
+            info.broker_addr_table.as_mut().unwrap().remove("a");
+            let clusters = info.cluster_addr_table.as_mut().unwrap();
+            clusters.get_mut("east").unwrap().remove("a");
+        }),
+        Ok(BTreeSet::from(["a".into()]))
+    );
+    // A restarted master can come back as a replica on its own pinned address.
+    assert_eq!(
+        observe(|info| replace(info, "a", &[(1, "alpha:10911")])),
+        Ok(BTreeSet::from(["a".into()]))
+    );
+    assert_eq!(
+        observe(|info| {
+            replace(info, "a", &[(1, "replica:10911")]);
+            replace(info, "b", &[(0, "unknown:10911")]);
+        }),
+        Err(DoctorStatus::UnexpectedMaster)
+    );
+    assert_eq!(
+        observe(|info| replace(info, "a", &[(1, "beta:10911")])),
+        Err(DoctorStatus::Duplicate)
+    );
 }
 
 #[tokio::test]

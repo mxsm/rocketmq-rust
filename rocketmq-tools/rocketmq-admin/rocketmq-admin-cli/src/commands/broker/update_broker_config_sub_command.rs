@@ -40,8 +40,23 @@ pub struct UpdateBrokerConfigSubCommand {
     #[arg(short = 'b', long = "brokerAddr", help = "Update which broker")]
     broker_addr: Option<String>,
 
-    #[arg(short = 'c', long = "clusterName", help = "Update all brokers in cluster")]
+    #[arg(
+        short = 'c',
+        long = "clusterName",
+        help = "Update the master of each broker group in the cluster"
+    )]
     cluster_name: Option<String>,
+
+    #[arg(
+        short = 'a',
+        long = "updateAllBroker",
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = false,
+        help = "Include replicas with -c. With -b, update only the specified broker"
+    )]
+    update_all_brokers: bool,
 
     #[arg(
         short = 'k',
@@ -168,7 +183,15 @@ impl CommandExecute for UpdateBrokerConfigSubCommand {
         let read_runtime = client_runtime.clone();
         self.execute_with(
             |request| async move {
-                if self.dry_run {
+                // Validate every selected node, including the live plan shown before confirmation.
+                if self.cluster_name.is_some() && !self.update_all_brokers {
+                    BrokerService::preview_broker_config_update_on_masters_with_credentials(
+                        request,
+                        read_credentials,
+                        read_runtime,
+                    )
+                    .await
+                } else if self.dry_run || self.cluster_name.is_some() {
                     BrokerService::preview_broker_config_update_by_request_with_credentials(
                         request,
                         read_credentials,
@@ -464,6 +487,7 @@ mod tests {
         let cmd = UpdateBrokerConfigSubCommand {
             broker_addr: Some("127.0.0.1:10911".to_string()),
             cluster_name: None,
+            update_all_brokers: false,
             key: None,
             value: None,
             properties: vec!["invalid_property".to_string()],
@@ -481,6 +505,7 @@ mod tests {
         let cmd = UpdateBrokerConfigSubCommand {
             broker_addr: Some("127.0.0.1:10911".to_string()),
             cluster_name: None,
+            update_all_brokers: false,
             key: None,
             value: None,
             properties: vec![

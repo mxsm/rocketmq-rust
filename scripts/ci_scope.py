@@ -50,6 +50,8 @@ def classify(paths: list[str], members: tuple[str, ...], *, full: bool = False) 
     member_manifest = any(path.endswith("/Cargo.toml") and under(path, members) for path in code)
     feature_config = global_config or member_manifest
     root_workflow = ".github/workflows/rocketmq-rust-ci.yaml" in paths
+    # The Admin CLI and TUI compile a shared test module outside either crate.
+    rust_roots = (*members, "rocketmq-tools/rocketmq-admin/tests")
 
     return {
         "full_features": full or feature_config,
@@ -64,7 +66,7 @@ def classify(paths: list[str], members: tuple[str, ...], *, full: bool = False) 
             "scripts/tests/test_pr_metadata.cjs",
         } for path in paths),
         "rust": full or global_config or root_workflow
-        or any(path in {"rustfmt.toml", ".clippy.toml"} or under(path, members) for path in code),
+        or any(path in {"rustfmt.toml", ".clippy.toml"} or under(path, rust_roots) for path in code),
         "observability": full or feature_config or any(
             under(path, ("rocketmq-observability", "rocketmq-runtime", "rocketmq-error", "rocketmq-model"))
             or (path.startswith("rocketmq-broker/") and "observability" in path)

@@ -17,6 +17,8 @@ use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 use rocketmq_admin_core::client_adapter::services::topic::TopicService;
 use rocketmq_admin_core::core::topic::DeleteTopicRequest;
 use rocketmq_admin_core::core::topic::DeleteTopicResult;
@@ -70,9 +72,23 @@ impl CommandExecute for DeleteTopicSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> rocketmq_error::Result<()> {
+        let request = self.request()?;
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Delete topic",
+            format!(
+                "{} from every Broker of {}",
+                prompt_label(request.topic().as_str()),
+                prompt_label(request.cluster_name().as_str())
+            ),
+            self.common_args.skip_confirm,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result =
-            TopicService::delete_topic_by_request_with_credentials(self.request()?, credentials, client_runtime)
-                .await?;
+            TopicService::delete_topic_by_request_with_credentials(request, credentials, client_runtime).await?;
         Self::print_result(result)
     }
 }

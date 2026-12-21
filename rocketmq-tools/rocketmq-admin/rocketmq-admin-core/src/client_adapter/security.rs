@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod aggregate_permissions;
+pub(crate) use aggregate_permissions::record_aggregate_size;
+pub use aggregate_permissions::with_aggregate_permission_check;
+
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::AclClientRPCHook;
 use rocketmq_client_rust::AuthAdmin as _;
@@ -49,7 +53,7 @@ fn admin_acl_rpc_hook(
 pub(crate) fn rpc_hook_from_credentials(
     credentials: &AdminCredentials,
 ) -> std::sync::Arc<dyn rocketmq_transport::api::RPCHook> {
-    std::sync::Arc::new(admin_acl_rpc_hook(
+    aggregate_permissions::observe_signer(admin_acl_rpc_hook(
         credentials.access_key(),
         credentials.secret_key(),
         credentials.security_token(),

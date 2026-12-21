@@ -1,0 +1,32 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "ls",
+  "status": "partial",
+  "exitCode": 70,
+  "scope": { "context": "east-test", "cluster": "EastTestCluster", "registered": true },
+  "coverage": { "expectedSources": null, "observedSources": null, "truncated": false },
+  "data": {
+    "rows": [
+      {
+        "address": "group/Orders",
+        "fields": { "lag": null },
+        "unknown": ["lag"],
+        "different": false
+      }
+    ],
+    "matched": 0,
+    "unmatched": 0
+  },
+  "failures": [],
+  "warnings": [],
+  "unknown": [
+    { "subject": "group/Orders", "reason": "Missing fields: lag" }
+  ],
+  "next": [
+    {
+      "argv": ["rocketmq-rs", "get", "group/Orders", "--context", "east-test"],
+      "effect": "read",
+      "why": "Inspect the object."
+    }
+  ]
+}

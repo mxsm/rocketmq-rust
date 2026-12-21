@@ -6,19 +6,17 @@
   "required": ["schema", "operation", "status", "scope", "coverage", "data", "warnings", "failures"],
   "properties": {
     "schema": { "const": "rocketmq.admin/v1" },
-    "operation": { "enum": ["find", "explain", "context.show", "doctor", "plan.offset", "inspect.message", "diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] },
-    "status": { "type": "string" },
-    "scope": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "cluster": { "type": "string", "pattern": "^cluster-[0-9a-f]{64}$" },
-        "command": { "$ref": "#/$defs/name" },
-        "context": { "$ref": "#/$defs/name" },
-        "group": { "$ref": "#/$defs/name" },
-        "topic": { "$ref": "#/$defs/name" }
-      }
+    "operation": {
+      "anyOf": [
+        { "enum": ["find", "explain", "context.show", "doctor", "plan.offset", "inspect.message", "diagnose.lag", "watch.lag", "snapshot.diff", "snapshot.replay"] },
+        { "$ref": "#/$defs/previewOperation" }
+      ]
     },
+    "status": { "type": "string" },
+    "scope": { "type": "object" },
+    "unknown": { "type": "array", "items": { "$ref": "#/$defs/previewUnknown" } },
+    "next": { "type": "array", "items": { "$ref": "#/$defs/previewAction" } },
+    "error": { "$ref": "#/$defs/previewText" },
     "coverage": {
       "type": "object",
       "additionalProperties": false,
@@ -58,11 +56,33 @@
     { "properties": { "status": { "const": "invalid" }, "exitCode": { "const": 64 } } },
     { "properties": { "status": { "const": "not_found" }, "exitCode": { "const": 66 } } },
     { "properties": { "status": { "enum": ["failed", "partial"] }, "exitCode": { "const": 70 } } },
+    { "properties": {
+      "operation": { "enum": ["set", "undo"] }, "status": { "const": "partial" }, "exitCode": { "const": 75 },
+      "data": { "required": ["operationId", "queues"] }
+    } },
+    { "properties": { "operation": { "$ref": "#/$defs/previewOperation" }, "status": { "const": "partial" }, "exitCode": { "const": 0 } } },
+    { "properties": { "operation": { "const": "diff" }, "status": { "const": "complete" }, "exitCode": { "const": 1 } } },
+    {
+      "properties": {
+        "operation": { "const": "why" }, "status": { "enum": ["complete", "partial"] }, "exitCode": { "const": 1 },
+        "data": { "properties": { "causes": { "minItems": 1 } } }
+      }
+    },
     { "properties": { "status": { "const": "timeout" }, "exitCode": { "const": 75 } } },
     { "properties": { "status": { "const": "denied" }, "exitCode": { "const": 77 } } },
     { "properties": { "status": { "const": "cancelled" }, "exitCode": { "const": 130 } } }
   ],
   "allOf": [
+    {
+      "if": { "properties": { "operation": { "$ref": "#/$defs/previewOperation" } } },
+      "then": { "$ref": "#/$defs/previewResult" },
+      "else": {
+        "properties": {
+          "scope": { "$ref": "#/$defs/taskScope" },
+          "unknown": false, "next": false, "error": false
+        }
+      }
+    },
     {
       "if": { "anyOf": [{ "required": ["event"] }, { "required": ["seq"] }, { "required": ["round"] }] },
       "then": { "required": ["event", "seq", "round"], "properties": { "operation": { "const": "watch.lag" } } }
@@ -152,7 +172,10 @@
         } } } },
         "else": { "properties": { "data": { "properties": { "windowIds": { "maxItems": 1 }, "timeBasis": { "const": "monotonic" } } } } }
       },
-      "else": { "properties": { "scope": { "not": { "required": ["cluster"] } } } }
+      "else": {
+        "if": { "not": { "properties": { "operation": { "$ref": "#/$defs/previewOperation" } } } },
+        "then": { "properties": { "scope": { "not": { "required": ["cluster"] } } } }
+      }
     },
     {
       "if": { "properties": { "operation": { "enum": ["diagnose.lag", "snapshot.diff", "snapshot.replay"] } } },
@@ -160,6 +183,1577 @@
     }
   ],
   "$defs": {
+    "taskScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cluster": { "type": "string", "pattern": "^cluster-[0-9a-f]{64}$" },
+        "command": { "$ref": "#/$defs/name" },
+        "context": { "$ref": "#/$defs/name" },
+        "group": { "$ref": "#/$defs/name" },
+        "topic": { "$ref": "#/$defs/name" }
+      }
+    },
+    "previewOperation": { "enum": ["ls", "get", "set", "lab", "new", "rm", "run", "undo", "refs", "why", "diff", "tail", "wait", "watch", "catalog", "show-target", "preview"] },
+    "previewText": { "type": "string", "minLength": 1 },
+    "previewTimestamp": {
+      "type": "string", "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "previewScope": {
+      "$ref": "#/$defs/previewQueryScope",
+      "properties": { "recordedAt": false }
+    },
+    "previewQueryScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["context", "cluster", "registered"],
+      "properties": {
+        "context": { "type": ["string", "null"], "minLength": 1 },
+        "cluster": { "$ref": "#/$defs/previewText" },
+        "recordedAt": { "$ref": "#/$defs/previewTimestamp" },
+        "registered": { "type": "boolean" }
+      },
+      "if": { "properties": { "registered": { "const": true } } },
+      "then": { "properties": { "context": { "type": "string" } } },
+      "else": { "properties": { "context": { "type": "null" } } }
+    },
+    "previewUnknown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subject", "reason"],
+      "properties": {
+        "subject": { "$ref": "#/$defs/previewText" },
+        "reason": { "$ref": "#/$defs/previewText" }
+      }
+    },
+    "previewAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argv", "effect", "why"],
+      "properties": {
+        "argv": {
+          "type": "array", "minItems": 3,
+          "prefixItems": [{ "const": "rocketmq-rs" }],
+          "items": { "$ref": "#/$defs/previewText", "not": { "pattern": "^--apply(?:=|$)" } }
+        },
+        "effect": { "enum": ["read", "preview"] },
+        "why": { "$ref": "#/$defs/previewText" }
+      },
+      "if": { "properties": { "effect": { "const": "preview" } } },
+      "then": { "properties": { "argv": {
+        "prefixItems": [true, { "const": "undo" }, { "pattern": "^op/[0-9a-f]{8}$" }],
+        "oneOf": [
+          { "maxItems": 3 },
+          { "minItems": 4, "maxItems": 4, "prefixItems": [true, true, true, { "pattern": "^--context-file=.+" }] },
+          { "minItems": 5, "maxItems": 5, "prefixItems": [true, true, true, { "const": "--context-file" }] }
+        ]
+      } } },
+      "else": { "properties": { "argv": {
+        "prefixItems": [true, { "enum": ["ls", "get", "refs", "why", "diff", "wait"] }]
+      } } }
+    },
+    "queryActions": {
+      "items": { "properties": { "argv": {
+        "prefixItems": [true, { "enum": ["ls", "get", "refs", "why"] }]
+      } } }
+    },
+    "previewCell": { "type": ["string", "number", "boolean", "null", "array"], "items": { "type": "string" } },
+    "previewRowList": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address", "fields", "different"],
+        "properties": {
+          "address": { "$ref": "#/$defs/previewText" },
+          "broker": { "$ref": "#/$defs/previewText" },
+          "different": { "type": "boolean" },
+          "unknown": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
+          "fields": {
+            "type": "object",
+            "additionalProperties": { "$ref": "#/$defs/previewCell" }
+          }
+        }
+      }
+    },
+    "previewRows": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rows", "matched", "unmatched"],
+      "properties": {
+        "matched": { "type": "integer", "minimum": 0 },
+        "unmatched": { "type": "integer", "minimum": 0 },
+        "rows": { "$ref": "#/$defs/previewRowList" }
+      }
+    },
+    "previewDiffRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "before", "after", "status"],
+      "properties": {
+        "field": { "$ref": "#/$defs/previewText" },
+        "broker": { "$ref": "#/$defs/previewText" },
+        "before": { "$ref": "#/$defs/previewCell" },
+        "after": { "$ref": "#/$defs/previewCell" },
+        "status": { "enum": ["same", "changed", "unknown"] },
+        "added": { "type": "array", "items": { "type": "string" } },
+        "removed": { "type": "array", "items": { "type": "string" } },
+        "between": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "to"],
+          "properties": {
+            "from": { "$ref": "#/$defs/previewTimestamp" },
+            "to": { "$ref": "#/$defs/previewTimestamp" }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "enum": ["same", "unknown"] } } },
+      "then": { "properties": { "added": false, "removed": false, "between": false } }
+    },
+    "registeredWrite": {
+      "properties": {
+        "scope": { "$ref": "#/$defs/previewScope", "properties": { "registered": { "const": true } } },
+        "next": { "maxItems": 0 }
+      }
+    },
+    "changeDigest": { "type": "string", "pattern": "^[0-9a-f]{6}$" },
+    "brokerSubset": {
+      "type": "object", "maxProperties": 64,
+      "propertyNames": { "$ref": "#/$defs/previewText" }
+    },
+    "brokerMap": { "$ref": "#/$defs/brokerSubset", "minProperties": 1 },
+    "previewSetValue": {
+      "anyOf": [
+        { "type": ["integer", "boolean"] },
+        { "enum": ["normal", "fifo", "delay", "transaction", "unspecified", "pull", "pop"] }
+      ]
+    },
+    "topicField": { "enum": ["read-queues", "write-queues", "perm", "order", "message-type"] },
+    "groupField": { "enum": [
+      "consume-enable", "consume-from-min-enable", "consume-broadcast-enable", "consume-message-orderly",
+      "retry-queues", "retry-max-times", "broker-id", "which-broker-when-consume-slowly",
+      "notify-consumer-ids-changed-enable", "group-sys-flag", "consume-timeout-minutes"
+    ] },
+    "setField": { "anyOf": [
+      { "$ref": "#/$defs/topicField" }, { "$ref": "#/$defs/groupField" },
+      { "enum": [
+        "auto-create-topic-enable", "auto-create-subscription-group", "broker-permission",
+        "default-topic-queues", "message-index-enable", "trace-topic-enable", "mode", "pop-share-queue-num"
+      ] }
+    ] },
+    "labData": {
+      "type": "object",
+      "required": ["sourceBroker", "limits", "advisory"],
+      "properties": {
+        "sourceBroker": { "$ref": "#/$defs/previewText" },
+        "limits": { "$ref": "#/$defs/previewText" },
+        "advisory": { "type": "boolean" }
+      }
+    },
+    "labFields": {
+      "type": "object", "minProperties": 1,
+      "oneOf": [
+        { "propertyNames": { "$ref": "#/$defs/setField" }, "additionalProperties": { "$ref": "#/$defs/previewSetValue" } },
+        { "propertyNames": { "pattern": "^([0-9]|1[0-5])$" }, "additionalProperties": { "$ref": "#/$defs/planOffset" } },
+        { "additionalProperties": false, "properties": { "log-level": { "enum": ["info", "debug"] } } }
+      ]
+    },
+    "labOrderEntry": {
+      "description": "The source Broker's queue count in the NameServer order map. A live change is refused unless it matches.",
+      "type": "object", "additionalProperties": false,
+      "required": ["current", "required", "matches"],
+      "properties": {
+        "current": { "type": ["integer", "null"], "minimum": 1 },
+        "required": { "type": ["integer", "null"], "minimum": 1, "maximum": 128 },
+        "matches": { "type": "boolean" }
+      }
+    },
+    "labResult": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "enum": ["lab", "set"] },
+        "status": { "const": "complete" }, "exitCode": { "const": 0 }
+      },
+      "if": { "properties": { "operation": { "const": "lab" } } },
+      "then": { "properties": {
+        "data": {
+          "$ref": "#/$defs/labData", "unevaluatedProperties": false,
+          "required": ["contextFile", "context", "objects", "ready"],
+          "properties": {
+            "contextFile": { "$ref": "#/$defs/previewText" },
+            "context": { "const": "lab" },
+            "objects": {
+              "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^(topic|group)/[^/]+$" }
+            },
+            "ready": { "const": true }
+          }
+        }
+      } },
+      "else": { "properties": {
+        "data": {
+          "$ref": "#/$defs/labData", "unevaluatedProperties": false,
+          "required": ["rehearsed", "object", "before", "after"],
+          "properties": {
+            "rehearsed": { "const": true },
+            "object": { "type": "string", "pattern": "^((topic|group)/[^/]+|broker/[^/]+(/config)?)$" },
+            "before": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/labFields" }] },
+            "after": { "$ref": "#/$defs/labFields" },
+            "synthetic": { "type": "boolean" },
+            "logger": { "$ref": "#/$defs/logModule" },
+            "ttlSeconds": { "type": "integer", "minimum": 60, "maximum": 900 },
+            "topic": { "$ref": "#/$defs/previewText" },
+            "orderEntry": { "$ref": "#/$defs/labOrderEntry" }
+          },
+          "dependentRequired": { "logger": ["ttlSeconds"], "ttlSeconds": ["logger"] },
+          "if": { "properties": { "before": { "const": null } } },
+          "then": {
+            "required": ["topic"],
+            "properties": { "object": { "pattern": "^group/" }, "after": { "required": ["mode"] } }
+          }
+        }
+      } }
+    },
+    "previewSetBroker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields", "blocked"],
+      "properties": {
+        "fields": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/setField" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["current", "target"],
+            "properties": {
+              "current": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/previewSetValue" }] },
+              "target": { "$ref": "#/$defs/previewSetValue" }
+            }
+          }
+        },
+        "blocked": { "enum": [
+          null, "unsupported_broker", "unsupported_topic_type", "static_topic", "missing_object",
+          "missing_mode", "denied", "timeout", "unavailable"
+        ] }
+      }
+    },
+    "setRuntimeScope": {
+      "if": { "properties": { "object": { "pattern": "^broker/" } } },
+      "then": {
+        "$comment": "Older preview-only v1 plans always have applyAvailable=false and omit runtimeOnly.",
+        "if": { "properties": { "applyAvailable": { "const": true } } },
+        "then": { "required": ["runtimeOnly"] }
+      },
+      "else": { "properties": { "runtimeOnly": false } }
+    },
+    "previewSet": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "const": "set" },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "$ref": "#/$defs/setRuntimeScope",
+          "required": ["object", "topic", "digest", "brokers", "blocked", "unsupportedFields", "undo", "legacyCommand", "applyAvailable"],
+          "properties": {
+            "object": { "type": "string", "pattern": "^((topic|group)/[^/]+|broker/[^/]+/config)$" },
+            "topic": { "type": ["string", "null"], "minLength": 1 },
+            "digest": { "$ref": "#/$defs/changeDigest" },
+            "brokers": {
+              "$ref": "#/$defs/brokerMap",
+              "additionalProperties": { "$ref": "#/$defs/previewSetBroker" }
+            },
+            "blocked": { "type": "boolean" },
+            "unsupportedFields": { "type": "boolean" },
+            "undo": { "enum": ["reversible", "conditional", "unavailable"] },
+            "legacyCommand": { "enum": [
+              null, "updateTopic", "updateTopicPerm", "updateStaticTopic", "updateSubGroup", "updateBrokerConfig", "setConsumeMode"
+            ] },
+            "runtimeOnly": { "const": true },
+            "applyAvailable": { "type": "boolean" }
+          },
+          "if": { "properties": { "blocked": { "const": false } } },
+          "then": {
+            "properties": {
+              "unsupportedFields": { "const": false }, "legacyCommand": { "const": null },
+              "brokers": { "additionalProperties": { "properties": {
+                "blocked": { "const": null }, "fields": { "minProperties": 1 }
+              } } }
+            }
+          },
+          "else": { "properties": { "undo": { "const": "unavailable" }, "applyAvailable": { "const": false } } }
+        }
+      },
+      "if": { "properties": { "data": { "properties": {
+        "brokers": { "additionalProperties": { "properties": {
+          "blocked": { "not": { "enum": ["denied", "timeout", "unavailable"] } }
+        } } }
+      } } } },
+      "then": { "properties": { "status": { "const": "complete" }, "exitCode": { "const": 0 } } },
+      "else": { "properties": { "status": { "const": "partial" }, "exitCode": { "const": 70 } } }
+    },
+    "undoComparison": {
+      "type": "object", "additionalProperties": false,
+      "required": ["before", "after", "current", "decision"],
+      "properties": {
+        "before": { "$ref": "#/$defs/previewSetValue" },
+        "after": { "$ref": "#/$defs/previewSetValue" },
+        "current": true,
+        "decision": { "enum": ["restore", "skip", "conflict", "unknown"] }
+      },
+      "if": { "properties": { "decision": { "const": "unknown" } } },
+      "then": { "properties": { "current": { "type": "null" } } },
+      "else": { "properties": { "current": { "$ref": "#/$defs/previewSetValue" } } }
+    },
+    "undoQueues": {
+      "type": "object", "additionalProperties": false,
+      "required": ["start", "end", "unread"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "end": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "unread": { "type": ["integer", "null"], "minimum": 0, "maximum": 18446744073709551615 }
+      }
+    },
+    "undoExecutable": {
+      "properties": { "brokers": { "minProperties": 1 } },
+      "allOf": [
+        {
+          "if": { "properties": { "step": { "type": "integer" } } },
+          "then": { "properties": { "object": { "pattern": "^topic/" }, "queues": { "minProperties": 1 } } }
+        },
+        {
+          "if": { "properties": { "step": { "const": 1 } } },
+          "then": { "properties": { "brokers": { "additionalProperties": {
+            "properties": { "fields": { "propertyNames": { "const": "write-queues" } } }
+          } } } },
+          "else": { "properties": { "queues": { "additionalProperties": {
+            "properties": { "unread": { "const": 0 } }
+          } } } }
+        }
+      ]
+    },
+    "previewUndo": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "const": "undo" },
+        "data": {
+          "type": "object", "additionalProperties": false,
+          "$ref": "#/$defs/setRuntimeScope",
+          "required": [
+            "object", "topic", "digest", "brokers", "undo", "legacyCommand", "blocked", "applyAvailable",
+            "source", "step", "comparisons", "excluded", "queues", "reason"
+          ],
+          "properties": {
+            "object": { "$ref": "#/$defs/previewSet/properties/data/properties/object" },
+            "topic": { "$ref": "#/$defs/previewSet/properties/data/properties/topic" },
+            "digest": { "$ref": "#/$defs/changeDigest" },
+            "brokers": {
+              "$ref": "#/$defs/brokerSubset",
+              "additionalProperties": { "$ref": "#/$defs/previewSetBroker" }
+            },
+            "undo": { "$ref": "#/$defs/previewSet/properties/data/properties/undo" },
+            "legacyCommand": { "$ref": "#/$defs/previewSet/properties/data/properties/legacyCommand" },
+            "runtimeOnly": { "const": true },
+            "blocked": { "type": "boolean" },
+            "applyAvailable": { "type": "boolean" },
+            "source": { "type": "string", "pattern": "^[0-9a-f]{8}$", "maxLength": 8 },
+            "step": { "enum": [null, 1, 3] },
+            "comparisons": {
+              "$ref": "#/$defs/brokerSubset",
+              "additionalProperties": {
+                "type": "object", "propertyNames": { "$ref": "#/$defs/setField" },
+                "additionalProperties": { "$ref": "#/$defs/undoComparison" }
+              }
+            },
+            "excluded": {
+              "$ref": "#/$defs/brokerSubset",
+              "additionalProperties": { "enum": ["unchanged", "failed", "not_attempted", "unknown"] }
+            },
+            "queues": { "$ref": "#/$defs/brokerSubset", "additionalProperties": { "$ref": "#/$defs/undoQueues" } },
+            "reason": { "type": ["string", "null"], "minLength": 1 }
+          },
+          "if": { "properties": { "blocked": { "const": true } } },
+          "then": { "properties": { "applyAvailable": { "const": false } } },
+          "else": {
+            "properties": {
+              "legacyCommand": { "const": null },
+              "brokers": { "additionalProperties": { "properties": {
+                "blocked": { "const": null }, "fields": { "minProperties": 1 }
+              } } },
+              "comparisons": { "additionalProperties": { "additionalProperties": {
+                "properties": { "decision": { "enum": ["restore", "skip"] } }
+              } } }
+            },
+            "if": { "properties": { "applyAvailable": { "const": true } } },
+            "then": { "$ref": "#/$defs/undoExecutable" }
+          }
+        }
+      },
+      "if": { "properties": { "data": { "properties": {
+        "comparisons": { "additionalProperties": { "additionalProperties": {
+          "properties": { "decision": { "not": { "const": "unknown" } } }
+        } } },
+        "queues": { "additionalProperties": { "properties": { "unread": { "type": "integer" } } } }
+      } } } },
+      "then": { "properties": { "status": { "const": "complete" }, "exitCode": { "const": 0 } } },
+      "else": { "properties": {
+        "status": { "const": "partial" }, "exitCode": { "const": 70 },
+        "data": { "properties": { "blocked": { "const": true } } }
+      } }
+    },
+    "setNames": {
+      "type": "array", "uniqueItems": true, "maxItems": 64, "items": { "$ref": "#/$defs/previewText" }
+    },
+    "executionFields": {
+      "required": ["operationId", "brokers", "changed", "unchanged", "uncertain", "stopped", "receiptSaved", "shutdownClean"],
+      "properties": {
+        "operationId": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+        "brokers": {
+          "$ref": "#/$defs/brokerMap",
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "required": ["outcome", "version"],
+            "properties": {
+              "outcome": { "enum": ["verified", "unchanged", "failed", "unknown", "not_attempted"] },
+              "version": { "type": ["integer", "null"], "minimum": 0 }
+            }
+          }
+        },
+        "changed": { "$ref": "#/$defs/setNames" },
+        "unchanged": { "$ref": "#/$defs/setNames" },
+        "uncertain": { "$ref": "#/$defs/setNames" },
+        "stopped": { "type": ["string", "null"], "minLength": 1 },
+        "receiptSaved": { "type": "boolean" },
+        "shutdownClean": { "type": "boolean" }
+      }
+    },
+    "executionComplete": {
+      "properties": {
+        "uncertain": { "maxItems": 0 }, "stopped": { "const": null },
+        "receiptSaved": { "const": true }, "shutdownClean": { "const": true },
+        "brokers": { "additionalProperties": { "properties": { "outcome": { "enum": ["verified", "unchanged"] } } } }
+      }
+    },
+    "executionKnown": {
+      "properties": { "brokers": {
+        "additionalProperties": { "properties": { "outcome": { "not": { "const": "unknown" } } } }
+      } }
+    },
+    "setExecution": {
+      "allOf": [{
+        "if": { "properties": { "next": { "minItems": 1 } } },
+        "then": { "properties": {
+          "operation": { "const": "undo" }, "status": { "const": "complete" },
+          "data": { "properties": {
+            "changed": { "minItems": 1 }, "object": { "pattern": "^group/" }
+          } },
+          "next": { "maxItems": 1, "items": { "properties": { "argv": {
+            "minItems": 9,
+            "prefixItems": [
+              true, { "const": "wait" }, { "pattern": "^[^:]+:group/" }, { "const": "--until" },
+              { "const": "lag < 100" }, { "const": "--hold" }, { "const": "2m" },
+              { "const": "--timeout" }, { "const": "15m" }
+            ]
+          } } } }
+        } }
+      }],
+      "properties": {
+        "operation": { "enum": ["set", "undo"] },
+        "scope": { "$ref": "#/$defs/registeredWrite/properties/scope" },
+        "data": {
+          "type": "object",
+          "required": ["object", "digest"],
+          "properties": {
+            "object": { "$ref": "#/$defs/previewSet/properties/data/properties/object" },
+            "digest": { "$ref": "#/$defs/changeDigest" }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "const": "cancelled" } } },
+      "then": { "properties": { "data": { "maxProperties": 2 }, "unknown": { "maxItems": 0 }, "exitCode": { "const": 130 } } },
+      "else": {
+        "properties": {
+          "status": { "enum": ["complete", "partial"] },
+          "data": {
+            "allOf": [{ "$ref": "#/$defs/setRuntimeScope" }, { "$ref": "#/$defs/executionFields" }],
+            "unevaluatedProperties": false,
+            "required": ["topic", "undo", "undoCommand"],
+            "properties": {
+              "object": true, "digest": true,
+              "topic": { "$ref": "#/$defs/previewSet/properties/data/properties/topic" },
+              "runtimeOnly": { "const": true },
+              "undo": { "$ref": "#/$defs/previewSet/properties/data/properties/undo" },
+              "undoCommand": { "type": ["string", "null"], "pattern": "^rocketmq-rs undo op/[0-9a-f]{1,8}$" }
+            },
+            "if": { "anyOf": [
+              { "properties": { "undo": { "const": "unavailable" } } },
+              { "properties": { "receiptSaved": { "const": false } } },
+              { "properties": { "changed": { "maxItems": 0 } } }
+            ] },
+            "then": { "properties": { "undoCommand": { "const": null } } }
+          }
+        },
+        "if": { "properties": { "status": { "const": "complete" } } },
+        "then": {
+          "properties": {
+            "exitCode": { "const": 0 },
+            "data": { "$ref": "#/$defs/executionComplete" }
+          }
+        },
+        "else": {
+          "properties": {
+            "exitCode": { "const": 70 },
+            "data": { "anyOf": [
+              { "properties": { "stopped": { "type": "string" } } },
+              { "properties": { "receiptSaved": { "const": false } } },
+              { "properties": { "shutdownClean": { "const": false } } }
+            ] }
+          },
+          "if": { "properties": { "data": { "$ref": "#/$defs/executionKnown" } } },
+          "then": { "properties": {
+            "unknown": { "maxItems": 0 }, "data": { "properties": { "uncertain": { "maxItems": 0 } } }
+          } },
+          "else": { "properties": {
+            "unknown": { "minItems": 1 }, "data": { "properties": { "uncertain": { "minItems": 1 } } }
+          } }
+        }
+      }
+    },
+    "logModule": {
+      "type": "string", "maxLength": 128,
+      "pattern": "^rocketmq_broker(::[a-z_][a-z_0-9]*)+$",
+      "not": { "pattern": "message|body|security|auth|acl|secret|payload|store" }
+    },
+    "logLevelChange": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "const": "set" },
+        "data": {
+          "type": "object",
+          "required": ["object", "digest"],
+          "properties": {
+            "object": { "type": "string", "pattern": "^broker/[a-zA-Z0-9_.-]{1,100}$" },
+            "digest": { "$ref": "#/$defs/changeDigest" }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "const": "cancelled" } } },
+      "then": { "properties": { "data": { "maxProperties": 2 }, "unknown": { "maxItems": 0 } } },
+      "else": {
+        "properties": {
+          "data": {
+            "required": ["field", "logger", "current", "level", "ttlSeconds", "undo", "notice", "reason"],
+            "properties": {
+              "field": { "const": "log-level" },
+              "logger": { "$ref": "#/$defs/logModule" },
+              "current": { "enum": [null, "info", "debug"] },
+              "level": { "enum": ["info", "debug"] },
+              "ttlSeconds": { "type": "integer", "minimum": 60, "maximum": 900 },
+              "undo": { "const": "unavailable" },
+              "notice": { "$ref": "#/$defs/previewText" },
+              "reason": { "type": ["string", "null"], "minLength": 1 }
+            }
+          }
+        },
+        "if": { "properties": { "data": { "required": ["applyAvailable"] } } },
+        "then": {
+          "properties": {
+            "status": { "const": "complete" }, "exitCode": { "const": 0 },
+            "data": {
+              "additionalProperties": false,
+              "properties": {
+                "object": true, "field": true, "logger": true, "current": true, "level": true, "ttlSeconds": true,
+                "digest": true, "undo": true, "notice": true, "reason": true, "applyAvailable": { "type": "boolean" }
+              },
+              "if": { "properties": { "applyAvailable": { "const": true } } },
+              "then": { "properties": { "reason": { "const": null } } },
+              "else": { "properties": { "reason": { "type": "string" } } }
+            }
+          }
+        },
+        "else": { "$ref": "#/$defs/logLevelReceipt" }
+      }
+    },
+    "logLevelReceipt": {
+      "properties": {
+        "data": {
+          "required": ["operationId", "result", "expiresAtMillis", "receiptSaved", "shutdownClean"],
+          "additionalProperties": false,
+          "properties": {
+            "object": true, "field": true, "logger": true, "current": true, "level": true, "ttlSeconds": true,
+            "digest": true, "undo": true, "notice": true, "reason": true,
+            "operationId": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+            "result": { "enum": ["verified", "unknown", "failed", "not attempted"] },
+            "expiresAtMillis": true, "receiptSaved": { "type": "boolean" }, "shutdownClean": { "type": "boolean" }
+          },
+          "if": { "properties": { "result": { "const": "verified" } } },
+          "then": { "properties": {
+            "expiresAtMillis": { "type": "string", "pattern": "^[1-9][0-9]{0,14}$" }, "reason": { "const": null }
+          } },
+          "else": { "properties": { "expiresAtMillis": { "const": null }, "reason": { "type": "string" } } }
+        }
+      },
+      "oneOf": [
+        { "properties": {
+          "status": { "const": "complete" }, "exitCode": { "const": 0 },
+          "data": { "properties": {
+            "result": { "const": "verified" }, "receiptSaved": { "const": true }, "shutdownClean": { "const": true }
+          } }
+        } },
+        { "properties": {
+          "status": { "const": "denied" }, "exitCode": { "const": 77 },
+          "data": { "properties": { "result": { "enum": ["failed", "not attempted"] } } }
+        } },
+        { "properties": {
+          "status": { "const": "partial" }, "exitCode": { "const": 70 },
+          "data": { "anyOf": [
+            { "properties": { "result": { "not": { "const": "verified" } } } },
+            { "properties": { "receiptSaved": { "const": false } } },
+            { "properties": { "shutdownClean": { "const": false } } }
+          ] }
+        } }
+      ],
+      "if": { "properties": { "data": { "properties": { "result": { "const": "unknown" } } } } },
+      "then": { "properties": { "unknown": { "minItems": 1, "maxItems": 1 } } },
+      "else": { "properties": { "unknown": { "maxItems": 0 } } }
+    },
+    "offsetChange": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "operation": { "enum": ["set", "undo"] },
+        "data": {
+          "type": "object", "required": ["object", "topic", "source", "digest"],
+          "properties": {
+            "object": { "type": "string", "pattern": "^group/[A-Za-z0-9._%-]{1,127}$" },
+            "topic": { "$ref": "#/$defs/name" }
+          }
+        }
+      },
+      "if": { "properties": { "operation": { "const": "set" } } },
+      "then": { "properties": { "data": { "properties": {
+        "source": { "const": null }, "preview": { "$ref": "#/$defs/offsetPlan" },
+        "consequences": { "items": { "properties": { "effect": { "enum": ["replay", "unchanged"] } } } }
+      } } } },
+      "else": { "properties": { "data": { "properties": {
+        "source": { "$ref": "#/$defs/offsetOperationId" }, "preview": { "const": null }
+      } } } },
+      "oneOf": [
+        { "$ref": "#/$defs/offsetChangePreview" },
+        { "$ref": "#/$defs/offsetExecution" }
+      ]
+    },
+    "offsetOperationId": { "type": "string", "pattern": "^[0-9a-f]{8}$", "maxLength": 8 },
+    "offsetChangePreview": {
+      "properties": {
+        "data": {
+          "additionalProperties": false,
+          "required": ["blocked", "reason", "applyAvailable", "preview", "consequences"],
+          "dependentSchemas": {
+            "legacyCommand": {
+              "properties": {
+                "blocked": { "const": true },
+                "preview": {
+                  "type": "object",
+                  "properties": {
+                    "queues": { "contains": { "properties": {
+                      "blocker": { "enum": ["missing_proof", "unsupported_conditional"] }
+                    } } }
+                  }
+                }
+              }
+            }
+          },
+          "properties": {
+            "legacyCommand": { "const": "resetOffsetByTime" },
+            "object": true, "topic": true, "source": true, "digest": true, "preview": true,
+            "blocked": { "type": "boolean" }, "reason": true, "applyAvailable": { "type": "boolean" },
+            "consequences": {
+              "type": "array", "maxItems": 1000,
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["broker", "queueId", "from", "to", "effect"],
+                "properties": {
+                  "broker": { "$ref": "#/$defs/name" }, "queueId": { "$ref": "#/$defs/planQueue/properties/queueId" },
+                  "from": { "$ref": "#/$defs/planOffset" }, "to": { "$ref": "#/$defs/planOffset" },
+                  "effect": { "enum": ["replay", "skip", "unchanged"] }
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "data": { "properties": { "blocked": { "const": true } } } } },
+      "then": { "properties": {
+        "status": { "const": "partial" }, "exitCode": { "const": 70 },
+        "data": { "properties": {
+          "reason": { "$ref": "#/$defs/previewText" }, "digest": { "const": null }, "applyAvailable": { "const": false }
+        } }
+      } },
+      "else": { "properties": {
+        "status": { "const": "complete" }, "exitCode": { "const": 0 },
+        "data": { "properties": {
+          "reason": { "const": null }, "digest": { "$ref": "#/$defs/changeDigest" },
+          "preview": { "properties": { "eligible": { "const": true } } }
+        } }
+      } }
+    },
+    "offsetReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["broker", "queueId", "expectedOffset", "plannedOffset", "observedOffset", "applied", "status"],
+      "properties": {
+        "broker": { "$ref": "#/$defs/name" }, "queueId": { "$ref": "#/$defs/planQueue/properties/queueId" },
+        "expectedOffset": { "$ref": "#/$defs/planOffset" }, "plannedOffset": { "$ref": "#/$defs/planOffset" },
+        "observedOffset": { "oneOf": [{ "enum": [null, "-1"] }, { "$ref": "#/$defs/planOffset" }] },
+        "applied": true, "status": true
+      },
+      "oneOf": [
+        { "properties": { "status": { "enum": ["unchanged", "conflict"] }, "applied": { "const": false } } },
+        { "properties": { "status": { "const": "not_sent" }, "applied": { "const": false }, "observedOffset": { "const": null } } },
+        { "properties": { "status": { "const": "verified" }, "applied": { "const": true }, "observedOffset": { "$ref": "#/$defs/planOffset" } } },
+        { "properties": { "status": { "const": "unverified" }, "applied": { "const": true } } },
+        { "properties": { "status": { "const": "unknown" }, "applied": { "const": null } } }
+      ]
+    },
+    "offsetExecution": {
+      "properties": {
+        "data": {
+          "additionalProperties": false,
+          "required": ["operationId", "receiptSaved", "shutdownClean", "stopped", "queues"],
+          "properties": {
+            "object": true, "topic": true, "source": true, "digest": { "$ref": "#/$defs/changeDigest" },
+            "operationId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/offsetOperationId" }] },
+            "receiptSaved": { "type": "boolean" }, "shutdownClean": { "type": "boolean" },
+            "stopped": { "type": ["string", "null"], "minLength": 1 },
+            "queues": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/offsetReceipt" } }
+          },
+          "if": { "properties": { "operationId": { "const": null } } },
+          "then": { "properties": {
+            "receiptSaved": { "const": false }, "queues": { "items": { "properties": { "status": { "const": "unchanged" } } } }
+          } }
+        }
+      },
+      "if": { "properties": { "data": { "properties": {
+        "queues": { "contains": { "properties": { "status": { "const": "unknown" } } } }
+      } } } },
+      "then": { "properties": {
+        "status": { "const": "partial" }, "exitCode": { "const": 75 }, "unknown": { "minItems": 1 }
+      } },
+      "else": {
+        "oneOf": [
+          { "properties": {
+            "status": { "const": "complete" }, "exitCode": { "const": 0 },
+            "data": {
+              "properties": {
+                "stopped": { "const": null }, "shutdownClean": { "const": true },
+                "queues": { "items": { "properties": { "status": { "enum": ["verified", "unchanged"] } } } }
+              },
+              "if": { "properties": { "operationId": { "type": "string" } } },
+              "then": { "properties": { "receiptSaved": { "const": true } } }
+            }
+          } },
+          { "properties": {
+            "status": { "const": "partial" }, "exitCode": { "const": 70 },
+            "data": { "anyOf": [
+              { "properties": { "stopped": { "type": "string" } } },
+              { "properties": { "operationId": { "type": "string" }, "receiptSaved": { "const": false } } },
+              { "properties": { "shutdownClean": { "const": false } } }
+            ] }
+          } },
+          { "properties": {
+            "status": { "const": "cancelled" }, "exitCode": { "const": 130 },
+            "data": { "properties": { "queues": {
+              "contains": { "properties": { "status": { "const": "not_sent" } } },
+              "items": { "properties": { "status": { "enum": ["verified", "unchanged", "not_sent"] } } }
+            } } }
+          } }
+        ]
+      }
+    },
+    "legacyGuide": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": {
+        "status": { "const": "complete" },
+        "data": {
+          "type": "object", "additionalProperties": false,
+          "required": ["object", "digest", "undo", "blocked", "applyAvailable", "legacyCommand"],
+          "properties": {
+            "object": true, "legacyCommand": true, "digest": { "$ref": "#/$defs/changeDigest" },
+            "undo": { "const": "unavailable" }, "blocked": { "const": true }, "applyAvailable": { "const": false }
+          }
+        }
+      },
+      "oneOf": [
+        { "properties": { "operation": { "const": "new" }, "data": { "oneOf": [
+          { "properties": { "object": { "const": "user" }, "legacyCommand": { "enum": ["createUser", "copyUser"] } } },
+          { "properties": { "object": { "const": "acl" }, "legacyCommand": { "enum": ["createAcl", "copyAcl"] } } }
+        ] } } },
+        { "properties": { "operation": { "const": "rm" }, "data": { "oneOf": [
+          { "properties": { "object": { "const": "user" }, "legacyCommand": { "const": "deleteUser" } } },
+          { "properties": { "object": { "const": "acl" }, "legacyCommand": { "const": "deleteAcl" } } },
+          { "properties": { "object": { "const": "ns" }, "legacyCommand": { "const": "deleteKvConfig" } } },
+          { "properties": { "object": { "const": "broker" }, "legacyCommand": { "const": "removeColdDataFlowCtrGroupConfig" } } }
+        ] } } },
+        { "properties": { "operation": { "const": "set" }, "data": { "oneOf": [
+          { "properties": { "object": { "const": "user" }, "legacyCommand": { "const": "updateUser" } } },
+          { "properties": { "object": { "const": "acl" }, "legacyCommand": { "const": "updateAcl" } } },
+          { "properties": { "object": { "const": "controller" }, "legacyCommand": { "const": "updateControllerConfig" } } },
+          { "properties": { "object": { "const": "ns" }, "legacyCommand": { "enum": ["updateNamesrvConfig", "updateKvConfig"] } } },
+          { "properties": { "object": { "const": "topic" }, "legacyCommand": { "const": "updateOrderConf" } } },
+          { "properties": { "object": { "const": "broker" }, "legacyCommand": { "enum": ["addWritePerm", "wipeWritePerm"] } } }
+        ] } } },
+        { "properties": { "operation": { "const": "run" }, "data": { "oneOf": [
+          { "properties": { "object": { "const": "controller" }, "legacyCommand": { "const": "cleanBrokerMetadata" } } },
+          { "properties": { "object": { "const": "broker" }, "legacyCommand": { "const": "electMaster" } } }
+        ] } } }
+      ]
+    },
+    "changeObject": { "type": "string", "pattern": "^(topic|group)/[^/]+$" },
+    "basicChange": {
+      "properties": { "object": { "$ref": "#/$defs/changeObject" } },
+      "if": { "properties": { "object": { "pattern": "^topic/" } } },
+      "then": { "properties": {
+        "action": { "properties": { "like": { "pattern": "^[^:/]+:topic/[^/]+$" } } },
+        "legacyCommand": { "enum": [null, "updateTopic", "deleteTopic"] },
+        "usage": { "required": ["producers"] },
+        "brokers": { "additionalProperties": { "properties": { "fields": { "propertyNames": { "$ref": "#/$defs/topicField" } } } } }
+      } },
+      "else": { "properties": {
+        "action": { "properties": { "like": { "pattern": "^[^:/]+:group/[^/]+$" } } },
+        "legacyCommand": { "enum": [null, "updateSubGroup", "deleteSubGroup"] },
+        "usage": { "properties": { "producers": false } },
+        "brokers": { "additionalProperties": { "properties": { "fields": { "propertyNames": { "$ref": "#/$defs/groupField" } } } } }
+      } }
+    },
+    "newItem": {
+      "$ref": "#/$defs/basicChange",
+      "properties": {
+        "action": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "like"],
+          "properties": {
+            "kind": { "const": "new" },
+            "like": { "type": ["string", "null"] }
+          }
+        },
+        "usage": { "const": null }, "reason": { "const": null },
+        "legacyCommand": { "enum": [null, "updateTopic", "updateSubGroup"] },
+        "brokers": { "additionalProperties": { "properties": { "fields": {
+          "additionalProperties": { "properties": { "current": { "const": null }, "target": { "$ref": "#/$defs/previewSetValue" } } }
+        } } } }
+      }
+    },
+    "removalUsage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["groups", "lastWrite", "recentWrite", "unknown"],
+      "properties": {
+        "groups": {
+          "type": "object", "propertyNames": { "$ref": "#/$defs/previewText" },
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["clients", "online"],
+            "properties": {
+              "clients": { "type": ["integer", "null"], "minimum": 0 },
+              "online": { "type": ["boolean", "null"] },
+              "lastCommit": { "type": "integer", "minimum": 1 }
+            }
+          }
+        },
+        "producers": { "const": "unknown" },
+        "lastWrite": { "type": ["integer", "null"], "minimum": 1 },
+        "recentWrite": { "type": "boolean" }, "unknown": { "type": "boolean" }
+      }
+    },
+    "rmItem": {
+      "$ref": "#/$defs/basicChange",
+      "properties": {
+        "items": false,
+        "action": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "evenIfInUse"],
+          "properties": { "kind": { "const": "rm" }, "evenIfInUse": { "type": "boolean" } }
+        },
+        "legacyCommand": { "enum": [null, "deleteTopic", "deleteSubGroup"] },
+        "brokers": { "additionalProperties": { "properties": { "fields": {
+          "additionalProperties": { "properties": { "current": { "$ref": "#/$defs/previewSetValue" }, "target": { "const": null } } }
+        } } } }
+      },
+      "if": { "properties": { "legacyCommand": { "const": null } } },
+      "then": { "properties": { "usage": { "$ref": "#/$defs/removalUsage" } } }
+    },
+    "oneOff": {
+      "type": "object", "required": ["name"], "unevaluatedProperties": false,
+      "oneOf": [
+        { "properties": { "name": { "enum": ["clean-topics", "clean-log"] } } },
+        { "required": ["topic"], "properties": {
+          "name": { "const": "clean-cq" }, "topic": { "type": ["string", "null"], "minLength": 1 }
+        } },
+        { "required": ["offset"], "properties": {
+          "name": { "const": "reset-flush-offset" }, "offset": { "type": "integer", "minimum": 0 }
+        } },
+        { "required": ["role"], "properties": { "name": { "const": "switch-timer" }, "role": { "enum": ["F", "R"] } } },
+        { "required": ["topic", "group", "allClients"], "properties": {
+          "name": { "const": "lite-dispatch" }, "allClients": { "type": "boolean" }, "topic": { "$ref": "#/$defs/previewText" }, "group": { "$ref": "#/$defs/previewText" }
+        } },
+        { "required": ["bytes", "queue"], "properties": {
+          "name": { "const": "send" }, "bytes": { "type": "integer", "minimum": 1, "maximum": 4194304 },
+          "queue": { "type": ["integer", "null"], "minimum": 0 }
+        } },
+        { "required": ["group"], "properties": { "name": { "const": "deliver" }, "group": { "$ref": "#/$defs/previewText" } } },
+        { "required": ["count", "size"], "properties": {
+          "name": { "const": "send-check" }, "count": { "type": "integer", "minimum": 1, "maximum": 1000 },
+          "size": { "type": "integer", "minimum": 1, "maximum": 1048576 }
+        } }
+      ]
+    },
+    "runItem": {
+      "properties": {
+        "items": false, "object": { "type": "string" },
+        "action": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "operation"],
+          "properties": { "kind": { "const": "run" }, "operation": { "$ref": "#/$defs/oneOff" } }
+        },
+        "usage": { "const": null }, "reason": { "const": null },
+        "legacyCommand": { "enum": [
+          null, "cleanExpiredCQ", "cleanUnusedTopic", "deleteExpiredCommitLog", "switchTimerEngine", "resetMasterFlushOffset",
+          "triggerLiteDispatch", "queryMsgByUniqueKey", "sendMessage", "checkMsgSendRT", "sendMsgStatus", "clusterRT"
+        ] },
+        "brokers": { "additionalProperties": { "properties": { "fields": { "const": {} }, "version": { "const": null } } } }
+      },
+      "oneOf": [
+        { "properties": {
+          "object": { "pattern": "^topic/[^/]+$" },
+          "action": { "properties": { "operation": { "properties": {
+            "name": { "enum": ["send", "deliver", "send-check"] }, "count": { "minimum": 2 }
+          } } } }
+        } },
+        { "properties": {
+          "object": { "pattern": "^cluster/[^/]+$" },
+          "action": { "properties": { "operation": { "properties": { "name": { "const": "send-check" } } } } }
+        } },
+        { "properties": {
+          "object": { "pattern": "^broker/[^/:]+(:0)?$" }, "brokers": { "maxProperties": 1 },
+          "action": { "properties": { "operation": { "properties": {
+            "name": { "enum": ["clean-cq", "clean-topics", "clean-log", "switch-timer", "lite-dispatch", "send-check"] }
+          } } } }
+        } },
+        { "properties": {
+          "object": { "pattern": "^broker/[^/:]+:[1-9][0-9]*$" }, "brokers": { "maxProperties": 1 },
+          "action": { "properties": { "operation": { "properties": { "name": { "const": "reset-flush-offset" } } } } }
+        } }
+      ]
+    },
+    "changePreview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["object", "action", "digest", "brokers", "usage", "undo", "blocked", "reason", "legacyCommand", "notice", "applyAvailable"],
+      "properties": {
+        "object": true, "action": true, "usage": true, "legacyCommand": true,
+        "digest": { "$ref": "#/$defs/changeDigest" }, "undo": { "const": "unavailable" },
+        "notice": { "$ref": "#/$defs/previewText" }, "reason": { "type": ["string", "null"], "minLength": 1 },
+        "blocked": { "type": "boolean" }, "applyAvailable": { "type": "boolean" },
+        "brokers": {
+          "$ref": "#/$defs/brokerMap",
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["fields", "blocked"],
+            "properties": {
+              "blocked": { "enum": [null, "unsupported_broker"] },
+              "fields": {
+                "type": "object",
+                "additionalProperties": { "type": "object", "required": ["current", "target"], "maxProperties": 2 }
+              }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "legacyCommand": { "type": "string" } } },
+      "then": { "properties": {
+        "blocked": { "const": true }, "applyAvailable": { "const": false }, "reason": { "const": null }, "usage": { "const": null },
+        "brokers": { "additionalProperties": { "const": { "fields": {}, "blocked": "unsupported_broker" } } }
+      } },
+      "else": {
+        "properties": { "brokers": { "additionalProperties": { "properties": { "blocked": { "const": null } } } } },
+        "if": { "properties": { "blocked": { "const": true } } },
+        "then": { "properties": {
+          "reason": { "type": "string" }, "applyAvailable": { "const": false },
+          "action": { "properties": { "evenIfInUse": { "const": false } } }
+        } },
+        "else": { "properties": { "reason": { "const": null } } },
+        "allOf": [{
+          "if": { "properties": { "action": { "properties": { "kind": { "enum": ["new", "rm"] } } } } },
+          "then": { "properties": { "brokers": { "additionalProperties": { "properties": { "fields": { "minProperties": 1 } } } } } }
+        }]
+      }
+    },
+    "batchPreview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["digest", "items", "blocked", "applyAvailable", "undo"],
+      "properties": {
+        "digest": { "$ref": "#/$defs/changeDigest" }, "undo": { "const": "unavailable" },
+        "blocked": { "type": "boolean" }, "applyAvailable": { "type": "boolean" },
+        "items": { "type": "array", "minItems": 2, "maxItems": 64, "items": { "$ref": "#/$defs/changePreview" } }
+      },
+      "if": { "properties": { "blocked": { "const": true } } },
+      "then": { "properties": {
+        "applyAvailable": { "const": false }, "items": { "contains": { "properties": { "blocked": { "const": true } } } }
+      } },
+      "else": {
+        "properties": { "items": { "items": { "properties": { "blocked": { "const": false } } } } },
+        "if": { "properties": { "applyAvailable": { "const": true } } },
+        "then": { "properties": { "items": { "items": { "properties": { "applyAvailable": { "const": true } } } } } },
+        "else": { "properties": { "items": { "items": { "properties": { "applyAvailable": { "const": false } } } } } }
+      }
+    },
+    "changeReceipt": {
+      "type": "object", "$ref": "#/$defs/executionFields", "unevaluatedProperties": false,
+      "required": ["object", "action", "digest", "undo"],
+      "properties": {
+        "object": true, "action": true, "digest": { "$ref": "#/$defs/changeDigest" }, "undo": { "const": "unavailable" }
+      },
+      "if": { "$ref": "#/$defs/executionKnown" },
+      "then": { "properties": { "uncertain": { "maxItems": 0 } } },
+      "else": { "properties": { "uncertain": { "minItems": 1 } } }
+    },
+    "batchReceipt": {
+      "type": "object", "additionalProperties": false, "required": ["digest", "items", "skipped", "undo"],
+      "properties": {
+        "digest": { "$ref": "#/$defs/changeDigest" }, "undo": { "const": "unavailable" },
+        "items": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/changeReceipt" } },
+        "skipped": { "type": "array", "uniqueItems": true, "maxItems": 63, "items": { "$ref": "#/$defs/changeObject" } }
+      },
+      "if": { "properties": { "skipped": { "maxItems": 0 } } },
+      "then": { "properties": { "items": { "minItems": 2 } } }
+    },
+    "changeComplete": {
+      "$ref": "#/$defs/executionComplete",
+      "properties": { "changed": { "minItems": 1 } },
+      "not": { "required": ["brokers"], "properties": {
+        "brokers": { "additionalProperties": { "properties": { "outcome": { "const": "unchanged" } } } }
+      } }
+    },
+    "changeExecution": {
+      "properties": { "data": { "oneOf": [{ "$ref": "#/$defs/changeReceipt" }, { "$ref": "#/$defs/batchReceipt" }] } },
+      "if": { "properties": { "data": {
+        "$ref": "#/$defs/changeComplete",
+        "properties": { "items": { "items": { "$ref": "#/$defs/changeComplete" } }, "skipped": { "maxItems": 0 } }
+      } } },
+      "then": { "properties": { "status": { "const": "complete" }, "exitCode": { "const": 0 } } },
+      "else": {
+        "properties": { "status": { "const": "partial" }, "exitCode": { "const": 70 } },
+        "if": { "properties": { "data": {
+          "$ref": "#/$defs/executionKnown", "properties": { "items": { "items": { "$ref": "#/$defs/executionKnown" } } }
+        } } },
+        "then": { "properties": { "unknown": { "maxItems": 0 } } },
+        "else": { "properties": { "unknown": { "minItems": 1 } } }
+      }
+    },
+    "changeResult": {
+      "$ref": "#/$defs/registeredWrite",
+      "properties": { "operation": { "enum": ["new", "rm", "run"] }, "data": { "type": "object" } },
+      "if": { "properties": { "status": { "const": "cancelled" } } },
+      "then": { "properties": {
+        "unknown": { "maxItems": 0 },
+        "data": { "required": ["digest"], "maxProperties": 1, "properties": { "digest": { "$ref": "#/$defs/changeDigest" } } }
+      } },
+      "else": {
+        "oneOf": [
+          { "properties": { "operation": { "const": "new" }, "data": {
+            "$ref": "#/$defs/newItem", "properties": { "items": { "items": { "$ref": "#/$defs/newItem" } } }
+          } } },
+          { "properties": { "operation": { "const": "rm" }, "data": { "$ref": "#/$defs/rmItem" } } },
+          { "properties": { "operation": { "const": "run" }, "data": { "$ref": "#/$defs/runItem" } } }
+        ],
+        "if": { "properties": { "data": { "required": ["blocked"] } } },
+        "then": { "properties": {
+          "status": { "const": "complete" },
+          "data": { "oneOf": [{ "$ref": "#/$defs/changePreview" }, { "$ref": "#/$defs/batchPreview" }] }
+        } },
+        "else": { "$ref": "#/$defs/changeExecution" }
+      }
+    },
+    "previewDiff": {
+      "allOf": [{
+        "if": { "properties": { "next": { "minItems": 1 } } },
+        "then": { "properties": {
+          "status": { "const": "complete" }, "exitCode": { "const": 1 },
+          "scope": { "properties": {
+            "from": { "required": ["recordedAt"], "properties": { "registered": { "const": true } } },
+            "to": { "properties": { "recordedAt": false, "registered": { "const": true } } }
+          } },
+          "data": { "properties": { "rows": { "contains": {
+            "required": ["broker"],
+            "properties": { "field": { "const": "consume_enabled" }, "status": { "const": "changed" },
+              "before": { "const": true }, "after": { "const": false } }
+          } } } }
+        } }
+      }],
+      "properties": {
+        "operation": { "const": "diff" },
+        "next": { "maxItems": 1, "items": { "properties": { "argv": {
+          "minItems": 5,
+          "prefixItems": [true, { "const": "ls" }, { "const": "ops" }, { "const": "--on" }, { "pattern": "^[^:]+:group/" }]
+        } } } },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["from", "to"],
+          "properties": {
+            "from": { "$ref": "#/$defs/previewQueryScope" },
+            "to": { "$ref": "#/$defs/previewQueryScope" }
+          }
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["address", "rows"],
+          "properties": {
+            "address": { "$ref": "#/$defs/previewText" },
+            "rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/previewDiffRow" } }
+          }
+        }
+      },
+      "if": { "properties": { "data": { "properties": {
+        "rows": { "contains": { "properties": { "status": { "const": "unknown" } } } }
+      } } } },
+      "then": { "properties": { "status": { "const": "partial" }, "exitCode": { "const": 70 } } },
+      "else": {
+        "properties": { "status": { "const": "complete" } },
+        "if": { "properties": { "data": { "properties": {
+          "rows": { "contains": { "properties": { "status": { "const": "changed" } } } }
+        } } } },
+        "then": { "properties": { "exitCode": { "const": 1 } } },
+        "else": { "properties": { "exitCode": { "const": 0 } } }
+      }
+    },
+    "previewPoll": {
+      "properties": {
+        "operation": { "enum": ["wait", "watch"] },
+        "next": { "maxItems": 0 },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rows", "sample", "elapsedMs"],
+          "properties": {
+            "rows": { "$ref": "#/$defs/previewRowList" },
+            "sample": { "type": "integer", "minimum": 0 },
+            "elapsedMs": { "type": "integer", "minimum": 0 },
+            "condition": { "enum": ["true", "false", "unknown"] },
+            "heldMs": { "type": "integer", "minimum": 0 }
+          }
+        }
+      },
+      "if": { "properties": { "operation": { "const": "wait" } } },
+      "then": {
+        "properties": {
+          "data": {
+            "required": ["condition", "heldMs"],
+            "allOf": [
+              {
+                "if": { "properties": { "condition": { "enum": ["true", "false"] } } },
+                "then": { "properties": { "sample": { "minimum": 1 } } }
+              },
+              {
+                "if": { "properties": { "condition": { "enum": ["false", "unknown"] } } },
+                "then": { "properties": { "heldMs": { "const": 0 } } }
+              }
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "status": { "enum": ["complete", "partial"] },
+          "data": { "properties": { "sample": { "minimum": 1 }, "condition": false, "heldMs": false } }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "status": { "const": "complete" }, "scope": { "$ref": "#/$defs/previewScope" },
+            "data": { "properties": { "condition": { "const": "true" } } }
+          }
+        },
+        {
+          "properties": {
+            "status": { "const": "timeout" }, "scope": { "$ref": "#/$defs/previewScope" },
+            "data": { "properties": { "condition": { "enum": ["true", "false"] } } }
+          }
+        },
+        {
+          "properties": {
+            "status": { "const": "partial" }, "exitCode": { "const": 70 },
+            "scope": { "oneOf": [{ "$ref": "#/$defs/previewScope" }, { "const": {} }] },
+            "data": { "properties": { "condition": { "const": "unknown" } } }
+          }
+        },
+        {
+          "properties": {
+            "status": { "const": "cancelled" },
+            "scope": { "oneOf": [{ "$ref": "#/$defs/previewScope" }, { "const": {} }] }
+          }
+        }
+      ]
+    },
+    "whyFinding": {
+      "type": "object",
+      "required": ["rule", "reason", "evidence"],
+      "properties": {
+        "rule": { "$ref": "#/$defs/previewText" },
+        "reason": { "$ref": "#/$defs/previewText" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/previewText" } }
+      }
+    },
+    "whyCause": {
+      "$ref": "#/$defs/whyFinding",
+      "unevaluatedProperties": false,
+      "required": ["topic", "explains"],
+      "properties": {
+        "topic": { "type": ["string", "null"], "minLength": 1 },
+        "explains": { "type": "array", "items": { "$ref": "#/$defs/whyFinding", "unevaluatedProperties": false } }
+      }
+    },
+    "whyComparison": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["topic", "rule", "metric", "actual", "condition", "threshold", "unit"],
+      "properties": {
+        "topic": { "type": ["string", "null"], "minLength": 1 },
+        "rule": { "$ref": "#/$defs/previewText" },
+        "metric": { "$ref": "#/$defs/previewText" },
+        "condition": { "enum": ["==", ">=", "<=", "<"] },
+        "unit": { "enum": ["count", "messages", "bytes", "ms", "messages/s", "share", "flag"] }
+      },
+      "if": { "properties": { "unit": { "const": "flag" } } },
+      "then": { "properties": { "actual": { "type": "boolean" }, "threshold": { "type": "boolean" } } },
+      "else": { "properties": { "actual": { "type": "number" }, "threshold": { "type": "number" } } }
+    },
+    "previewWhy": {
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["causes", "ruledOut", "ruledOutTotal"],
+      "oneOf": [
+        {
+          "required": ["group", "topics", "skipped", "possibleAutoDisable"],
+          "properties": {
+            "group": { "$ref": "#/$defs/previewText" },
+            "topics": { "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } },
+            "skipped": { "type": "array", "items": { "$ref": "#/$defs/previewText" } },
+            "possibleAutoDisable": { "type": "array", "items": { "$ref": "#/$defs/previewText" } }
+          }
+        },
+        {
+          "required": ["broker"],
+          "properties": { "broker": { "$ref": "#/$defs/previewText" } }
+        },
+        {
+          "required": ["cluster"],
+          "properties": { "cluster": { "$ref": "#/$defs/previewText" } }
+        },
+        {
+          "required": ["group", "message"],
+          "properties": {
+            "group": { "$ref": "#/$defs/previewText" },
+            "message": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["topic", "queueId", "offset"],
+              "properties": {
+                "topic": { "$ref": "#/$defs/previewText" },
+                "queueId": { "type": "integer", "minimum": 0 },
+                "offset": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "causes": { "type": "array", "items": { "$ref": "#/$defs/whyCause" } },
+        "ruledOut": { "type": "array", "items": { "$ref": "#/$defs/whyComparison" } },
+        "ruledOutTotal": { "type": "integer", "minimum": 0 },
+        "replicasNotChecked": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/previewText" } }
+      }
+    },
+    "previewReads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "cost"],
+        "properties": {
+          "method": { "$ref": "#/$defs/previewText" },
+          "cost": { "$ref": "#/$defs/previewText" }
+        }
+      }
+    },
+    "previewColumns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type", "cost", "reads"],
+        "properties": {
+          "name": { "$ref": "#/$defs/previewText" },
+          "type": { "enum": ["string", "number", "integer", "boolean"] },
+          "cost": { "$ref": "#/$defs/previewText" },
+          "reads": { "$ref": "#/$defs/previewReads" }
+        }
+      }
+    },
+    "previewArguments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "flags", "required", "takesValue", "values"],
+        "properties": {
+          "name": { "$ref": "#/$defs/previewText" },
+          "flags": { "type": "array", "items": { "$ref": "#/$defs/previewText" } },
+          "required": { "type": "boolean" },
+          "takesValue": { "type": "boolean" },
+          "values": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "previewVerbs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "effect", "arguments", "subcommands"],
+        "properties": {
+          "name": { "$ref": "#/$defs/previewText" },
+          "effect": { "enum": ["read", "write", "local", "compatibility"] },
+          "arguments": { "$ref": "#/$defs/previewArguments" },
+          "subcommands": { "$ref": "#/$defs/previewVerbs" }
+        }
+      }
+    },
+    "previewCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verbs", "arguments", "columns", "inventory", "units", "exitCodes", "defaultMaxCalls"],
+      "properties": {
+        "verbs": { "$ref": "#/$defs/previewVerbs" },
+        "arguments": { "$ref": "#/$defs/previewArguments" },
+        "columns": { "type": "object", "additionalProperties": { "$ref": "#/$defs/previewColumns" } },
+        "inventory": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["plain", "filtered"],
+            "properties": {
+              "plain": { "$ref": "#/$defs/previewReads" },
+              "filtered": { "$ref": "#/$defs/previewReads" }
+            }
+          }
+        },
+        "units": { "$ref": "#/$defs/previewText" },
+        "exitCodes": { "type": "object", "propertyNames": { "pattern": "^[0-9]+$" }, "additionalProperties": { "$ref": "#/$defs/previewText" } },
+        "defaultMaxCalls": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "previewResult": {
+      "required": ["unknown", "next"],
+      "properties": { "warnings": { "maxItems": 0 } },
+      "if": { "properties": { "status": { "enum": ["complete", "local", "partial", "timeout", "cancelled"] } } },
+      "then": {
+        "properties": { "error": false, "failures": { "maxItems": 0 } },
+        "if": {
+          "properties": { "status": { "const": "partial" } },
+          "not": { "properties": {
+            "operation": { "enum": ["set", "new", "rm", "run", "undo"] },
+            "data": { "anyOf": [{ "required": ["operationId"] }, { "required": ["skipped"] }] }
+          } }
+        },
+        "then": { "properties": { "unknown": { "minItems": 1 } } },
+        "else": {
+          "if": { "properties": { "status": { "enum": ["complete", "local", "timeout"] } } },
+          "then": {
+            "properties": {
+              "unknown": { "maxItems": 0 },
+              "data": { "properties": { "rows": { "items": { "properties": { "unknown": false } } } } }
+            }
+          }
+        },
+        "oneOf": [
+          { "$ref": "#/$defs/previewPoll" },
+          { "$ref": "#/$defs/previewDiff" },
+          { "$ref": "#/$defs/labResult" },
+          { "$ref": "#/$defs/previewSet" },
+          { "$ref": "#/$defs/previewUndo" },
+          { "$ref": "#/$defs/setExecution" },
+          { "$ref": "#/$defs/logLevelChange" },
+          { "$ref": "#/$defs/offsetChange" },
+          { "$ref": "#/$defs/legacyGuide" },
+          { "$ref": "#/$defs/changeResult" },
+          {
+            "properties": {
+              "operation": { "const": "tail" },
+              "status": { "const": "complete" },
+              "exitCode": { "const": 0 },
+              "scope": { "$ref": "#/$defs/previewScope" },
+              "data": {
+                "$ref": "#/$defs/previewRows",
+                "properties": { "rows": { "maxItems": 32 } }
+              },
+              "next": { "maxItems": 0 }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "enum": ["ls", "get", "refs"] },
+              "next": { "$ref": "#/$defs/queryActions" },
+              "status": { "enum": ["complete", "partial"] },
+              "scope": { "$ref": "#/$defs/previewQueryScope" },
+              "data": { "$ref": "#/$defs/previewRows" }
+            }
+          },
+          {
+            "if": { "properties": { "next": { "contains": { "properties": {
+              "argv": { "prefixItems": [true, { "const": "diff" }] }
+            } } } } },
+            "then": { "properties": {
+              "status": { "const": "complete" },
+              "scope": { "properties": { "registered": { "const": true }, "recordedAt": false } },
+              "data": { "required": ["topics"], "properties": { "causes": {
+                "minItems": 1, "prefixItems": [{ "properties": { "rule": { "const": "consumption_disabled" } } }]
+              } } },
+              "next": { "items": { "properties": { "argv": {
+                "minItems": 5,
+                "prefixItems": [true, true, { "pattern": "^group/" }, { "const": "--from" }, { "pattern": "^flight[.]rmqrec@.+" }]
+              } } } }
+            } },
+            "properties": {
+              "operation": { "const": "why" },
+              "status": { "enum": ["complete", "partial"] },
+              "scope": { "$ref": "#/$defs/previewQueryScope" },
+              "data": { "$ref": "#/$defs/previewWhy" },
+              "next": {
+                "minItems": 1, "maxItems": 1,
+                "items": { "properties": { "argv": {
+                  "prefixItems": [true, { "enum": ["ls", "get", "refs", "why", "diff"] }]
+                } } }
+              }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "show-target" }, "status": { "const": "complete" },
+              "next": { "$ref": "#/$defs/queryActions" },
+              "scope": { "$ref": "#/$defs/previewScope" }, "data": { "const": {} }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "catalog" }, "status": { "const": "local" },
+              "next": { "$ref": "#/$defs/queryActions" },
+              "scope": { "const": {} }, "data": { "$ref": "#/$defs/previewCatalog" }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "run" }, "status": { "const": "local" },
+              "scope": { "const": {} }, "next": { "maxItems": 0 },
+              "data": {
+                "type": "object", "additionalProperties": false, "required": ["removed", "keepDays"],
+                "properties": {
+                  "removed": { "type": "integer", "minimum": 0 },
+                  "keepDays": { "type": "integer", "minimum": 1 }
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "next": { "minItems": 1 } } },
+            "then": { "properties": { "data": { "properties": {
+              "matched": { "minimum": 1 },
+              "rows": { "minItems": 1, "prefixItems": [{ "properties": { "fields": { "properties": {
+                "object": { "pattern": "^group/" }, "result": { "const": "verified" },
+                "change": { "pattern": "^consume-enable=false on " }
+              } } } }] }
+            } } } },
+            "properties": {
+              "operation": { "const": "ls" }, "status": { "const": "local" },
+              "scope": { "const": {} },
+              "next": { "maxItems": 1, "items": { "properties": { "effect": { "const": "preview" } } } },
+              "data": {
+                "$ref": "#/$defs/previewRows",
+                "properties": {
+                  "rows": { "items": {
+                    "properties": {
+                      "address": { "pattern": "^op/[0-9a-f]{1,8}$" },
+                      "fields": {
+                        "required": ["context", "cluster", "object", "started", "brokers", "change", "result", "note"],
+                        "properties": {
+                          "context": { "$ref": "#/$defs/previewText" },
+                          "cluster": { "$ref": "#/$defs/previewText" },
+                          "object": { "$ref": "#/$defs/previewText" },
+                          "started": { "$ref": "#/$defs/previewTimestamp" },
+                          "brokers": { "type": "integer", "minimum": 1, "maximum": 64 },
+                          "change": { "$ref": "#/$defs/previewText" },
+                          "result": { "enum": ["result unknown", "verified", "unchanged", "failed", "not attempted", "unknown", "partial", "restored automatically"] },
+                          "note": { "type": "string" }
+                        },
+                        "if": { "anyOf": [
+                          { "required": ["field"], "properties": { "field": { "const": "log-level" } } },
+                          { "properties": { "result": { "const": "restored automatically" } } }
+                        ] },
+                        "then": {
+                          "required": ["field", "runtime_only", "logger", "before", "level", "ttl_seconds"],
+                          "properties": {
+                            "field": { "const": "log-level" }, "runtime_only": { "const": true },
+                            "object": { "pattern": "^broker/[a-zA-Z0-9_.-]{1,100}$" }, "brokers": { "const": 1 },
+                            "logger": { "$ref": "#/$defs/logModule" }, "before": { "enum": [null, "info", "debug"] },
+                            "level": { "enum": ["info", "debug"] },
+                            "ttl_seconds": { "type": "integer", "minimum": 60, "maximum": 900 }
+                          },
+                          "if": { "properties": { "result": { "enum": ["verified", "restored automatically"] } } },
+                          "then": {
+                            "required": ["expires_at", "expires_at_millis"],
+                            "properties": {
+                              "expires_at": { "$ref": "#/$defs/previewTimestamp" },
+                              "expires_at_millis": { "type": "integer", "minimum": 1, "maximum": 253402300799999 }
+                            }
+                          },
+                          "else": { "properties": { "expires_at": false, "expires_at_millis": false } }
+                        }
+                      }
+                    }
+                  } }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "operation": { "const": "ls" }, "status": { "const": "local" },
+              "scope": { "const": {} },
+              "next": { "$ref": "#/$defs/queryActions" },
+              "data": {
+                "maxProperties": 1,
+                "oneOf": [
+                  { "required": ["columns"], "properties": { "columns": { "$ref": "#/$defs/previewColumns" } } },
+                  { "required": ["plan"], "properties": { "plan": { "$ref": "#/$defs/previewText" } } }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "else": {
+        "required": ["error"],
+        "if": { "properties": { "status": { "const": "denied" }, "data": { "type": "object" } } },
+        "then": { "$ref": "#/$defs/logLevelChange" },
+        "else": { "properties": { "scope": { "const": {} }, "data": { "const": null } } },
+        "properties": {
+          "status": { "enum": ["invalid", "not_found", "failed", "denied"] },
+          "unknown": { "maxItems": 0 }, "next": { "maxItems": 0 },
+          "failures": {
+            "minItems": 1, "maxItems": 1,
+            "items": { "properties": { "target": { "const": "rocketmq-rs" }, "retryable": { "const": false } } }
+          }
+        }
+      }
+    },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
     "planInteger": {
       "description": "A signed i64 decimal. Negative offset evidence is never eligible.",

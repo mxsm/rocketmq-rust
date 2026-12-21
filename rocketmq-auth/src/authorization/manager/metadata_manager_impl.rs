@@ -188,15 +188,12 @@ impl AuthorizationMetadataManagerImpl {
         Ok(manager)
     }
 
-    /// Shutdown the manager and release resources.
+    /// Shuts down the registry owned by a manager created with `from_config`.
+    /// Managers created with `new` or `with_registry` leave shutdown to the owner
+    /// of the supplied providers or registry.
     ///
-    /// This method:
-    /// - Calls shutdown on authentication provider (if present)
-    /// - Calls shutdown on authorization provider
-    /// - Flushes pending operations
-    /// - Releases system resources
-    ///
-    /// This method is idempotent (safe to call multiple times).
+    /// The manager uses a five-second deadline and logs a warning if shutdown
+    /// returns an error.
     ///
     /// # Examples
     ///
@@ -225,7 +222,7 @@ impl AuthorizationMetadataManagerImpl {
     ///
     /// This method performs the following steps:
     /// 1. **Validate** ACL structure (subject, policies, entries, resources, actions)
-    /// 2. **Initialize** default policy types (sets CUSTOM if not specified)
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. **Verify subject exists** (for USER type, via authentication provider)
     /// 4. **Check for existing ACL**:
     ///    - If exists: merge policies and update
@@ -289,7 +286,7 @@ impl AuthorizationMetadataManagerImpl {
     ///
     /// This method:
     /// 1. Validates the ACL structure
-    /// 2. Initializes default policy types
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. Verifies the subject exists
     /// 4. Merges with existing ACL or creates new if not found
     ///
@@ -306,10 +303,20 @@ impl AuthorizationMetadataManagerImpl {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let mut acl = manager.get_acl(&user).await?.unwrap();
-    /// acl.add_policy(new_policy);
-    /// manager.update_acl(acl).await?;
+    /// ```rust
+    /// use rocketmq_auth::{AuthServiceResult, AuthorizationMetadataManagerImpl, Policy, User};
+    ///
+    /// async fn apply_policy(
+    ///     manager: &AuthorizationMetadataManagerImpl,
+    ///     user: &User,
+    ///     policy: Policy,
+    /// ) -> AuthServiceResult<()> {
+    ///     if let Some(mut acl) = manager.get_acl(user).await? {
+    ///         acl.update_policy(policy);
+    ///         manager.update_acl(acl).await?;
+    ///     }
+    ///     Ok(())
+    /// }
     /// ```
     pub async fn update_acl(&self, mut acl: Acl) -> AuthServiceResult<()> {
         // Step 1: Validate ACL

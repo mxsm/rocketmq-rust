@@ -12,28 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A plan observes the same committed table used by conditional reset.
-//! It does not start a mutation session or accept any form of approval.
-mod output;
-pub(crate) use output::PlanOutput;
-
+//! CLI options and optional local publication of an eligible review.
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::Utc;
 use clap::{Args, Subcommand};
 use futures::FutureExt;
-use regex::Regex;
-use rocketmq_admin_core::core::supervised_mutation::OffsetResetPreviewRequest;
+pub(crate) use rocketmq_admin_core::diagnostics::PlanOutput;
+use rocketmq_admin_core::diagnostics::{OffsetPlan, SavedReview};
 use rocketmq_admin_core::read_client_adapter::ClientRuntime;
-use rocketmq_admin_core::read_client_adapter::offset_plan::validate_rewind_scope;
 use tokio::time::Instant;
 
 use super::context::{ContextArgs, Selected};
 use super::diagnose::{Stop, wait_for_stop};
 use super::snapshot::{Destination, SaveFailure, guarded_save};
-use super::task::{Operation, Report, Status};
+use super::task::{Data, Operation, Report, Status};
 
 #[derive(Subcommand)]
 pub enum PlanCommands {
@@ -62,38 +56,20 @@ pub struct PlanOffsetArgs {
     save: Option<PathBuf>,
 }
 
-fn parse_time(text: &str) -> Option<(i64, String)> {
-    // chrono also accepts a space, leap seconds and precision beyond the
-    // wire millisecond. Reject those and RFC 3339's unknown -00:00 zone.
-    let grammar = Regex::new(
-        r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-5][0-9](?:\.[0-9]{1,3})?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})$",
-    )
-    .ok()?;
-    if text.len() > 29 || text.ends_with("-00:00") || !grammar.is_match(text) {
-        return None;
-    }
-    let instant = DateTime::parse_from_rfc3339(text).ok()?.with_timezone(&Utc);
-    let ms = instant.timestamp_millis();
-    let utc = instant.to_rfc3339_opts(SecondsFormat::Millis, true);
-    (ms >= 0 && utc.len() == 24).then_some((ms, utc))
-}
-
 pub(crate) struct PlanTask {
     selected: Selected,
-    request: OffsetResetPreviewRequest,
-    original: String,
-    utc: String,
+    plan: OffsetPlan,
     save: Option<Arc<Destination>>,
 }
 
 impl PlanTask {
     pub(super) fn prepare(selected: Selected, args: PlanOffsetArgs) -> Result<Self, (Status, &'static str)> {
-        let cluster = selected.request.cluster();
+        let cluster = selected.target.request().cluster();
         if args.expected_cluster.as_deref().is_some_and(|v| v != cluster) {
             return Err((Status::Invalid, "expected_cluster"));
         }
-        validate_rewind_scope(cluster, &args.group, &args.topic).map_err(|_| (Status::Invalid, "options"))?;
-        let (timestamp, utc) = parse_time(&args.rewind_to).ok_or((Status::Invalid, "rewind_time"))?;
+        let plan = OffsetPlan::try_new(cluster, &args.group, &args.topic, &args.rewind_to)
+            .map_err(|error| (Status::Invalid, error.field().unwrap_or("options")))?;
         let save = args
             .save
             .as_deref()
@@ -101,20 +77,7 @@ impl PlanTask {
             .transpose()
             .map_err(|_| (Status::Failed, "review_save"))?
             .map(Arc::new);
-        let request = OffsetResetPreviewRequest {
-            cluster: cluster.to_owned(),
-            consumer_group: args.group,
-            topic: args.topic,
-            timestamp,
-            force: false,
-        };
-        Ok(Self {
-            selected,
-            request,
-            original: args.rewind_to,
-            utc,
-            save,
-        })
+        Ok(Self { selected, plan, save })
     }
 
     pub(super) async fn run(
@@ -122,53 +85,35 @@ impl PlanTask {
         runtime: Arc<ClientRuntime>,
         cancel: impl Future<Output = ()> + Send + 'static,
     ) -> Report {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // One stop signal covers the reads, shutdown and publication.
+        let deadline = Instant::now() + self.plan.timeout();
         let stop = wait_for_stop(cancel, deadline).shared();
-        let stopped = |reason: Stop| {
-            let mut report = Report::failure(Operation::PlanOffset, reason.status(), "stop");
-            report.output_closed = matches!(reason, Stop::Closed);
-            report
-        };
-        if let Some(reason) = stop.clone().now_or_never() {
-            return stopped(reason);
-        }
-        let mut open = std::pin::pin!(self.selected.open(runtime.clone()));
-        let mut session = tokio::select! {
-            biased;
-            reason = stop.clone() => {
-                // Finish taking ownership of in-progress SDK startup before closing.
-                if let Ok((mut session, _)) = open.await {
-                    session.shutdown().await;
-                }
-                return stopped(reason);
-            }
-            opened = &mut open => match opened {
-                Ok((session, _)) => session,
-                Err((_, status, stage)) => return Report::failure(Operation::PlanOffset, status, stage),
-            }
-        };
-        let result = session
-            .preview_rewind(&self.selected.request, &self.request, stop.clone().map(drop))
+        let (result, review) = self
+            .plan
+            .observe_with_capture(
+                &self.selected.diagnostics(),
+                runtime.clone(),
+                stop.clone(),
+                |preview, output| {
+                    self.save
+                        .as_ref()
+                        .map(|_| {
+                            preview.review(
+                                self.selected.target.name(),
+                                &output.rewind_to,
+                                &output.utc,
+                                Utc::now().timestamp_millis(),
+                            )
+                        })
+                        .transpose()
+                },
+            )
             .await;
-        session.shutdown().await;
-        if let Some(reason) = stop.clone().now_or_never() {
-            return stopped(reason);
-        }
-        let preview = match result {
-            Ok(preview) => preview,
-            Err(error) => return output::failure(error),
+        let mut report = Report::diagnostic(Operation::PlanOffset, result);
+        let Data::Plan(output) = &mut report.data else {
+            return report;
         };
-        let mut report = output::report(self, &preview);
-        if let Some(dest) = self.save.clone().filter(|_| preview.eligible()) {
-            let review = match preview.review(
-                &self.selected.name,
-                &self.original,
-                &self.utc,
-                Utc::now().timestamp_millis(),
-            ) {
-                Ok(review) => review,
-                Err(error) => return output::failure(error),
-            };
+        if let (Some(dest), Some(review)) = (self.save.clone(), review) {
             let digest = review.digest;
             let expires = review.expires;
             let result = guarded_save(runtime.service_context().storage_io(), stop, deadline, move |stopped| {
@@ -177,42 +122,26 @@ impl PlanTask {
             })
             .await;
             match result {
-                Ok(id) => output::saved(&mut report, id, digest, expires),
-                Err(SaveFailure::Stopped(reason)) => return stopped(reason),
+                Ok(id) => {
+                    output.saved_review = Some(SavedReview {
+                        review_id: id,
+                        digest,
+                        expires_at_millis: expires.to_string(),
+                    })
+                }
+                Err(SaveFailure::Stopped(reason)) => {
+                    let mut report = Report::failure(Operation::PlanOffset, reason.status(), "stop");
+                    report.output_closed = matches!(reason, Stop::Closed);
+                    return report;
+                }
                 Err(SaveFailure::Io) => {
                     report.status = Status::Failed;
                     report.record("task", "review_save", false);
                 }
             }
-        } else if let Some(reason) = stop.now_or_never() {
-            return stopped(reason);
+        } else if self.save.is_some() && !output.eligible {
+            report.warnings.push("review_not_saved");
         }
         report
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rewind_instant_requires_a_known_zone_and_exact_milliseconds() {
-        let expected = Some((1797040800000, "2026-12-12T02:00:00.000Z".to_owned()));
-        assert_eq!(parse_time("2026-12-12T10:00:00+08:00"), expected);
-        assert_eq!(parse_time("2026-12-12T02:00:00Z"), expected);
-        assert_eq!(parse_time("2026-12-11T21:00:00.123-05:00").unwrap().0, 1797040800123);
-        for invalid in [
-            "now",
-            "1797040800000",
-            "2026-12-12T10:00:00",
-            "2026-12-12T10:00:00-00:00",
-            "2026-12-12 10:00:00Z",
-            "2026-12-12T02:00:00.0001Z",
-            "2026-12-12T02:00:60Z",
-            "2026-02-30T10:00:00Z",
-            "1969-12-31T23:59:59Z",
-            "2026-12-12T02:00:00Z\n",
-        ] {
-            assert!(parse_time(invalid).is_none());
-        }
     }
 }

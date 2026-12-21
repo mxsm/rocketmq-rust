@@ -23,7 +23,12 @@ use tokio::net::TcpListener;
 
 use super::{Fixture, REFERENCES, machine, settings, verify};
 
-async fn serve(listener: &TcpListener, seen: &mut Vec<i32>, signed: bool, reply: impl Fn(i32) -> Option<(i32, Value)>) {
+pub(super) async fn serve(
+    listener: &TcpListener,
+    seen: &mut Vec<i32>,
+    signed: bool,
+    reply: impl Fn(i32) -> Option<(i32, Value)>,
+) {
     loop {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut input = BytesMut::new();

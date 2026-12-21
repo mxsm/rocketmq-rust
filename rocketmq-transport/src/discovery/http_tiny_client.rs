@@ -99,9 +99,10 @@ impl HttpTinyClient {
         get_http_client()
     }
 
-    /// Validate URL format
+    /// Checks that `url` is nonempty and parses with `reqwest::Url::parse`.
     ///
-    /// Ensures the URL is not empty and is a valid HTTP/HTTPS URL
+    /// This check accepts other schemes such as `ftp`. It does not determine whether
+    /// the HTTP client can send a request to the URL.
     fn validate_url(url: &str) -> Result<(), rocketmq_error::SharedError> {
         if url.is_empty() {
             return Err(argument_invalid());

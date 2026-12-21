@@ -22,7 +22,13 @@ use crate::consume_queue::record::CQ_STORE_UNIT_SIZE;
 pub enum ConsumeQueueTimeBoundary {
     /// Return the first queue offset whose timestamp is not less than the target.
     Lower,
-    /// Return the last queue offset whose timestamp is not greater than the target.
+    /// For a single queue, select the last offset at or before the target time,
+    /// or zero if there is no such record.
+    ///
+    /// For a batch queue, find the first file with a timestamp at or after the
+    /// target. Return the last qualifying batch's base offset in that file.
+    /// If none qualifies, return the last base offset seen, or `-1` if no
+    /// record was read.
     Upper,
 }
 
@@ -100,6 +106,9 @@ where
 }
 
 /// Finds the first written record at or beyond the minimum CommitLog offset.
+///
+/// Records are in CommitLog order, so this reads only a few records of the file. A record that
+/// cannot be read ends the search without a match.
 pub fn find_min_offset_record<ReadRecord>(
     read_position: i32,
     min_commit_log_offset: i64,
@@ -108,8 +117,19 @@ pub fn find_min_offset_record<ReadRecord>(
 where
     ReadRecord: FnMut(i32) -> Option<ConsumeQueueRecord>,
 {
-    let mut relative_offset = 0;
-    while relative_offset + CQ_STORE_UNIT_SIZE <= read_position {
+    let records = read_position / CQ_STORE_UNIT_SIZE;
+    let mut low = 0;
+    let mut high = records;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if read_record(middle * CQ_STORE_UNIT_SIZE)?.physical_offset < min_commit_log_offset {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    for index in low..records {
+        let relative_offset = index * CQ_STORE_UNIT_SIZE;
         let record = read_record(relative_offset)?;
         if record.physical_offset >= min_commit_log_offset && record.message_size > 0 {
             return Some(ConsumeQueueMinOffsetMatch {
@@ -117,7 +137,6 @@ where
                 record,
             });
         }
-        relative_offset += CQ_STORE_UNIT_SIZE;
     }
     None
 }

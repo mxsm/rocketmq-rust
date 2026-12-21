@@ -68,6 +68,7 @@ impl TopicMetadataAccumulator {
 #[derive(Default)]
 struct SubscriptionMetadataAccumulator {
     sequence: i32,
+    total: Option<i32>,
     version: Option<DataVersion>,
     groups: HashMap<CheetahString, SubscriptionGroupConfig>,
     forbidden: HashMap<CheetahString, HashMap<CheetahString, i32>>,
@@ -80,6 +81,7 @@ impl SubscriptionMetadataAccumulator {
         if self.version.as_ref().is_some_and(|version| version != &page_version) {
             self.sequence = 0;
             self.version = Some(page_version);
+            self.total = None;
             self.groups.clear();
             self.forbidden.clear();
             return Ok(MetadataPageAction::Restart);
@@ -87,6 +89,15 @@ impl SubscriptionMetadataAccumulator {
         if self.version.is_none() {
             self.version = Some(page_version);
         }
+        // Older Brokers omit the total and return the entire table. Once a
+        // snapshot is paged, losing or changing its count makes it incomplete.
+        if self.total.is_some() && self.total != total {
+            return Err(ClientError::response_process_failed(
+                "getAllSubscriptionGroup",
+                "group count changed within a metadata version",
+            ));
+        }
+        self.total = total;
         let received = i32::try_from(page.subscription_group_table.len()).map_err(|_| {
             ClientError::response_process_failed("getAllSubscriptionGroup", "page entry count exceeds i32")
         })?;
@@ -94,6 +105,12 @@ impl SubscriptionMetadataAccumulator {
             ClientError::response_process_failed("getAllSubscriptionGroup", "metadata sequence overflow")
         })?;
         self.groups.extend(page.subscription_group_table);
+        if self.groups.len() != self.sequence as usize || total.is_some_and(|count| self.sequence > count) {
+            return Err(ClientError::response_process_failed(
+                "getAllSubscriptionGroup",
+                "duplicate groups or too many groups in metadata pages",
+            ));
+        }
         self.forbidden.extend(page.forbidden_table);
         metadata_page_action(self.sequence, received, total, "getAllSubscriptionGroup")
     }
@@ -126,7 +143,9 @@ fn metadata_page_action(
     let Some(total) = total else {
         return Ok(MetadataPageAction::Complete);
     };
-    if sequence >= total.saturating_sub(1) {
+    // Sequence counts entries already read. The advertised total is a
+    // count too, so total - 1 means one entry is still missing.
+    if sequence >= total {
         return Ok(MetadataPageAction::Complete);
     }
     if received == 0 {
@@ -282,7 +301,113 @@ impl MetadataRead {
     }
 }
 
+// SubscriptionGroupConfig supplies creation defaults on decode. For
+// diagnosis we need to distinguish a missing field from an explicit true.
+// Decode only the evidence relevant to the selected group.
+#[cfg(feature = "admin-read")]
+#[derive(serde::Deserialize)]
+struct EnablementPage {
+    #[serde(rename = "subscriptionGroupTable")]
+    groups: HashMap<String, EnablementRow>,
+}
+
+#[cfg(feature = "admin-read")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnablementRow {
+    group_name: String,
+    consume_enable: Option<bool>,
+}
+
+#[cfg(feature = "admin-read")]
+impl EnablementPage {
+    fn observed(&self, group: &str) -> ClientResult<Option<bool>> {
+        if self
+            .groups
+            .iter()
+            .any(|(name, row)| name.is_empty() || row.group_name != *name)
+        {
+            return Err(ClientError::response_process_failed(
+                "getAllSubscriptionGroup",
+                "invalid group identity",
+            ));
+        }
+        self.groups
+            .get(group)
+            .map(|row| {
+                row.consume_enable.ok_or_else(|| {
+                    ClientError::response_process_failed("getAllSubscriptionGroup", "missing consumeEnable")
+                })
+            })
+            .transpose()
+    }
+}
+
 impl MQClientAPIImpl {
+    /// A planned bulk read reserves exactly one call. A legacy Broker omits
+    /// the total, while a paginating Broker can report a larger table.
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn single_topic_table(
+        &self,
+        addr: &CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<HashMap<CheetahString, TopicConfig>> {
+        let read = MetadataRead::new(MetadataKind::Topics, self, timeout_millis)?;
+        let request = self.create_request_command(
+            RequestCode::GetAllTopicConfig,
+            topic_metadata_request_header(&TopicMetadataAccumulator::default(), read.page_size)?,
+        );
+        let (total, body) = read.fetch(self, addr, request).await?;
+        let mut page = TopicConfigSerializeWrapper::decode(&body)?;
+        let table = page.take_topic_config_table().ok_or_else(|| {
+            ClientError::response_process_failed(read.kind.operation(), "missing topic configuration table")
+        })?;
+        read.check_complete(total, table.len())?;
+        Ok(table)
+    }
+
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn single_subscription_table(
+        &self,
+        addr: &CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<HashMap<CheetahString, SubscriptionGroupConfig>> {
+        let (read, total, body) = self.subscription_page(addr, timeout_millis).await?;
+        let table = SubscriptionGroupWrapper::decode(&body)?.subscription_group_table;
+        read.check_complete(total, table.len())?;
+        Ok(table)
+    }
+
+    #[cfg(feature = "admin-read")]
+    async fn subscription_page(
+        &self,
+        addr: &CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<(MetadataRead, Option<i32>, Bytes)> {
+        let read = MetadataRead::new(MetadataKind::Subscriptions, self, timeout_millis)?;
+        let request = self.create_request_command(
+            RequestCode::GetAllSubscriptionGroupConfig,
+            subscription_metadata_request_header(&SubscriptionMetadataAccumulator::default(), read.page_size)?,
+        );
+        let (total, body) = read.fetch(self, addr, request).await?;
+        Ok((read, total, body))
+    }
+
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn group_enablement(
+        &self,
+        addr: &CheetahString,
+        group: &str,
+        timeout_millis: u64,
+    ) -> ClientResult<Option<bool>> {
+        let (read, total, body) = self.subscription_page(addr, timeout_millis).await?;
+        let page: EnablementPage = serde_json::from_slice(&body).map_err(|_| {
+            ClientError::response_process_failed(read.kind.operation(), "invalid group configuration table")
+        })?;
+        read.check_complete(total, page.groups.len())?;
+        page.observed(group)
+    }
+
     pub(crate) async fn get_all_topic_config(
         &self,
         addr: &CheetahString,
@@ -326,9 +451,72 @@ impl MQClientAPIImpl {
     }
 }
 
+#[cfg(feature = "admin-read")]
+impl MetadataRead {
+    fn check_complete(&self, total: Option<i32>, received: usize) -> ClientResult<()> {
+        if total.is_some_and(|count| usize::try_from(count) != Ok(received)) {
+            return Err(ClientError::response_process_failed(
+                self.kind.operation(),
+                "incomplete metadata table in a single-request read",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod metadata_pagination_tests {
     use super::*;
+
+    #[cfg(feature = "admin-read")]
+    #[test]
+    fn group_enablement_distinguishes_absent_unmeasured_and_observed() {
+        let page: EnablementPage = serde_json::from_value(serde_json::json!({
+            "subscriptionGroupTable": {
+                "a": {"groupName": "a", "consumeEnable": true},
+                "b": {"groupName": "b", "consumeEnable": false},
+                "c": {"groupName": "c"},
+                "d": {"groupName": "d", "consumeEnable": null}
+            }
+        }))
+        .unwrap();
+        assert_eq!(page.observed("a").unwrap(), Some(true));
+        assert_eq!(page.observed("b").unwrap(), Some(false));
+        assert!(page.observed("c").is_err());
+        assert!(page.observed("d").is_err());
+        assert_eq!(page.observed("absent").unwrap(), None);
+    }
+
+    #[cfg(feature = "admin-read")]
+    #[test]
+    fn group_enablement_never_uses_a_mismatched_identity() {
+        let page: EnablementPage = serde_json::from_value(serde_json::json!({
+            "subscriptionGroupTable": {"a": {"groupName": "different", "consumeEnable": false}}
+        }))
+        .unwrap();
+        let error = page.observed("a").unwrap_err();
+        assert!(!error.to_string().contains("different"));
+        assert!(page.observed("different").is_err());
+    }
+
+    #[cfg(feature = "admin-read")]
+    #[test]
+    fn a_single_request_only_accepts_complete_or_legacy_tables() {
+        for kind in [MetadataKind::Topics, MetadataKind::Subscriptions] {
+            let read = MetadataRead {
+                kind,
+                started: Instant::now(),
+                timeout_millis: 1_000,
+                page_size: 2,
+            };
+            assert!(read.check_complete(None, 2).is_ok());
+            assert!(read.check_complete(Some(0), 0).is_ok());
+            assert!(read.check_complete(Some(2), 2).is_ok());
+            assert!(read.check_complete(Some(3), 2).is_err());
+            assert!(read.check_complete(Some(1), 2).is_err());
+            assert!(read.check_complete(Some(-1), 0).is_err());
+        }
+    }
 
     #[test]
     fn metadata_response_validation_preserves_legacy_bodies_and_rejects_incomplete_pages() {
@@ -406,14 +594,12 @@ mod metadata_pagination_tests {
         let mut paged = TopicMetadataAccumulator::default();
         assert_eq!(
             paged
-                .merge(topic_page(&version, &["a", "b"]), Some(4))
+                .merge(topic_page(&version, &["a", "b", "c"]), Some(4))
                 .expect("first page"),
             MetadataPageAction::Continue
         );
         assert_eq!(
-            paged
-                .merge(topic_page(&version, &["c", "d"]), Some(4))
-                .expect("second page"),
+            paged.merge(topic_page(&version, &["d"]), Some(4)).expect("second page"),
             MetadataPageAction::Complete
         );
         assert_eq!(paged.finish().topic_config_table().map(HashMap::len), Some(4));
@@ -425,6 +611,54 @@ mod metadata_pagination_tests {
                 .expect("legacy response"),
             MetadataPageAction::Complete
         );
+    }
+
+    #[test]
+    fn a_single_remaining_group_requires_one_more_page() {
+        let version = DataVersion::with_values(1, 2, 3);
+        let mut groups = SubscriptionMetadataAccumulator::default();
+        assert_eq!(
+            groups.merge(group_page(&version, &["a"]), Some(2)).unwrap(),
+            MetadataPageAction::Continue
+        );
+        assert_eq!(subscription_metadata_request_header(&groups, 1).unwrap().group_seq, 1);
+        assert_eq!(
+            groups.merge(group_page(&version, &["b"]), Some(2)).unwrap(),
+            MetadataPageAction::Complete
+        );
+        assert_eq!(groups.finish().subscription_group_table.len(), 2);
+
+        for (names, total) in [(&[][..], None), (&["a"][..], None), (&[][..], Some(0))] {
+            let mut legacy = SubscriptionMetadataAccumulator::default();
+            assert_eq!(
+                legacy.merge(group_page(&version, names), total).unwrap(),
+                MetadataPageAction::Complete
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_or_inconsistent_group_pages_cannot_prove_absence() {
+        let version = DataVersion::with_values(1, 2, 3);
+        assert!(SubscriptionMetadataAccumulator::default()
+            .merge(group_page(&version, &[]), Some(1))
+            .is_err());
+        assert!(SubscriptionMetadataAccumulator::default()
+            .merge(group_page(&version, &["a"]), Some(0))
+            .is_err());
+        for (names, total) in [
+            (&[][..], Some(3)),
+            (&["a"][..], Some(3)),
+            (&["b"][..], Some(2)),
+            (&["b"][..], None),
+        ] {
+            let mut groups = SubscriptionMetadataAccumulator::default();
+            assert_eq!(
+                groups.merge(group_page(&version, &["a"]), Some(3)).unwrap(),
+                MetadataPageAction::Continue
+            );
+            assert!(groups.merge(group_page(&version, names), total).is_err());
+        }
     }
 
     #[test]

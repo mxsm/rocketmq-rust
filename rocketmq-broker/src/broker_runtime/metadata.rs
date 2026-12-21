@@ -48,6 +48,7 @@ impl BrokerRuntime {
     /// A loader that reports `false` produces an error naming that component.
     pub(super) async fn initialize_metadata(&self) -> Result<(), BrokerStartupError> {
         info!("======Starting initialize metadata========");
+        let started = std::time::Instant::now();
         if let Some(Err(error)) = self.composition.state.metadata_io.as_ref() {
             return Err(BrokerStartupError::initialization_source(
                 "metadata_io_actor",
@@ -63,7 +64,8 @@ impl BrokerRuntime {
                 return Err(BrokerStartupError::initialization_source("topic_config", error));
             }
         }
-        for (component, loaded) in [
+        let topic_config_ms = started.elapsed().as_millis();
+        let loaded_components = [
             (
                 "topic_queue_mapping",
                 self.composition.state.topic_queue_mapping_manager().load(),
@@ -84,7 +86,13 @@ impl BrokerRuntime {
                 "consumer_order_info",
                 self.composition.state.consumer_order_info_manager().load(),
             ),
-        ] {
+        ];
+        info!(
+            "broker metadata load cost: {} ms, topicConfig: {} ms",
+            started.elapsed().as_millis(),
+            topic_config_ms
+        );
+        for (component, loaded) in loaded_components {
             if !loaded {
                 return Err(BrokerStartupError::metadata_load(component));
             }

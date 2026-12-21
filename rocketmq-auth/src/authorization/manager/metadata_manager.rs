@@ -185,10 +185,11 @@ impl AuthorizationMetadataManager {
     ///
     /// This method:
     /// 1. Validates the ACL structure
-    /// 2. Initializes default policy types
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. Verifies the subject exists (if authentication provider is available)
-    /// 4. Checks if ACL already exists
-    /// 5. Creates or updates the ACL
+    /// 4. Looks up the ACL for the subject.
+    /// 5. Creates the ACL if it is missing. For an existing ACL, merges the supplied
+    ///    policies by type and passes the updated ACL to the provider.
     ///
     /// # Arguments
     ///
@@ -198,7 +199,6 @@ impl AuthorizationMetadataManager {
     ///
     /// - `AuthFailureKind::NotFound` if subject doesn't exist
     /// - `AuthFailureKind::InvalidInput` if ACL validation fails
-    /// - `AuthFailureKind::InvalidInput` if ACL already exists (and merge fails)
     /// - `AuthFailureKind::Unavailable` if
     ///   storage operation fails
     ///
@@ -248,7 +248,7 @@ impl AuthorizationMetadataManager {
     ///
     /// This method:
     /// 1. Validates the ACL structure
-    /// 2. Initializes default policy types
+    /// 2. Preserves the policy type supplied by each `Policy`.
     /// 3. Verifies the subject exists
     /// 4. Creates the ACL if it doesn't exist, or merges with existing ACL
     ///
@@ -265,10 +265,20 @@ impl AuthorizationMetadataManager {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let mut acl = manager.get_acl(&user).await?.unwrap();
-    /// acl.add_policy(new_policy);
-    /// manager.update_acl(acl).await?;
+    /// ```rust
+    /// use rocketmq_auth::{AuthServiceResult, AuthorizationMetadataManager, Policy, User};
+    ///
+    /// async fn apply_policy(
+    ///     manager: &AuthorizationMetadataManager,
+    ///     user: &User,
+    ///     policy: Policy,
+    /// ) -> AuthServiceResult<()> {
+    ///     if let Some(mut acl) = manager.get_acl(user).await? {
+    ///         acl.update_policy(policy);
+    ///         manager.update_acl(acl).await?;
+    ///     }
+    ///     Ok(())
+    /// }
     /// ```
     pub async fn update_acl(&self, mut acl: Acl) -> AuthServiceResult<()> {
         // 1. Validate ACL
@@ -524,11 +534,12 @@ impl AuthorizationMetadataManager {
         Ok(())
     }
 
-    /// Validate policy entry structure.
+    /// Checks that the policy entry has at least one action.
     ///
-    /// Checks:
-    /// - Resources list is not empty
-    /// - Actions list is not empty
+    /// # Errors
+    ///
+    /// Returns an error of kind `AuthFailureKind::InvalidInput` when the action
+    /// list is empty.
     fn validate_policy_entry(&self, entry: &PolicyEntry) -> AuthServiceResult<()> {
         // PolicyEntry has a single resource (not a list)
         // Validate actions list is not empty

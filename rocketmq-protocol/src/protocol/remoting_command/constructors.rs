@@ -28,8 +28,9 @@ use crate::protocol::LanguageCode;
 impl RemotingCommand {
     /// Constructs a command from defaults resolved by the owning facade.
     ///
-    /// The protocol crate deliberately does not read process environment or configuration files.
-    /// Legacy facades resolve those sources and pass the resulting wire values here.
+    /// This constructor uses the supplied version and serialization type
+    /// directly, without reading the environment. The protocol compatibility
+    /// helpers can resolve environment settings before construction.
     pub fn with_resolved_defaults(version: i32, serialize_type: SerializeType) -> Self {
         let opaque = next_request_id();
         RemotingCommand {

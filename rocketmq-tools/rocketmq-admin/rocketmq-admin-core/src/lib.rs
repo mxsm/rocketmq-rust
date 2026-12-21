@@ -23,6 +23,17 @@
 
 pub mod core;
 
+#[cfg(feature = "named-context")]
+pub mod diagnostics;
+#[cfg(feature = "named-context")]
+pub mod named_context;
+#[cfg(feature = "named-context")]
+pub mod private_file;
+
+#[cfg(any(feature = "read-client-adapter", feature = "mutation-client-adapter"))]
+#[path = "client_adapter/transport.rs"]
+mod admin_transport;
+
 #[cfg(any(feature = "read-client-adapter", feature = "mutation-client-adapter"))]
 #[path = "client_adapter/error_conversion.rs"]
 mod error_conversion;
@@ -74,6 +85,10 @@ mod acl_users;
 #[cfg(feature = "read-client-adapter")]
 #[path = "client_adapter/consumer_observation.rs"]
 mod consumer_observation;
+
+#[cfg(all(test, feature = "read-client-adapter"))]
+#[path = "client_adapter/test_server.rs"]
+mod test_server;
 
 #[cfg(feature = "read-client-adapter")]
 #[path = "client_adapter/consumer_runtime.rs"]

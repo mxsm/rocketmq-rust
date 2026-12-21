@@ -627,6 +627,7 @@ impl LocalFileMessageStore {
                 consume_queue_store.clone(),
                 store_checkpoint,
             ),
+            flush_index_service: FlushIndexService::new(runtime_scope.clone()),
             scheduled_task_shutdown: CancellationToken::new(),
             scheduled_task_group: None,
             scheduled_tasks: None,

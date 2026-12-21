@@ -293,11 +293,15 @@ pub trait MessageRecall {
 /// Transactional send capability implemented only by transaction producers.
 #[allow(async_fn_in_trait)]
 pub trait TransactionSend {
-    /// Sends a prepared message and executes the configured transaction listener.
+    /// Sends a prepared message. `TransactionMQProducer` runs the local listener
+    /// only for `SendOk`. A caught listener panic yields `LocalTransactionState::Unknown`.
+    /// If `end_transaction` fails, the producer logs a warning and still returns
+    /// the send result and local transaction state.
     ///
     /// # Errors
     ///
-    /// Returns the existing transaction listener, send, or end-transaction error.
+    /// Returns an error if producer setup, validation, the prepared send or
+    /// processing the send response fails.
     async fn send_transaction<T>(
         &mut self,
         request: TransactionSendRequest<T>,

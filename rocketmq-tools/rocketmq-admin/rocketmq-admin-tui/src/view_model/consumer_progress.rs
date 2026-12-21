@@ -15,6 +15,8 @@
 //! Keep the raw table and its typed queue data in the same DTO order.
 
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerGroupProgressResult;
+#[cfg(feature = "agent-control")]
+use rocketmq_admin_core::client_adapter::services::consumer::ScopedConsumerProgressRow;
 
 use super::TableViewModel;
 
@@ -22,6 +24,7 @@ use super::TableViewModel;
 pub(crate) struct QueueMetrics {
     pub(crate) consumer_group: String,
     pub(crate) rows: Vec<QueueMetric>,
+    show_client_ip: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,15 +33,41 @@ pub(crate) struct QueueMetric {
     pub(crate) topic: String,
     pub(crate) broker_name: String,
     pub(crate) queue_id: i32,
-    pub(crate) broker_offset: i64,
-    pub(crate) consumer_offset: i64,
+    pub(crate) broker_offset: Option<i64>,
+    pub(crate) consumer_offset: Option<i64>,
     pub(crate) client_ip: Option<String>,
-    pub(crate) diff: i64,
-    pub(crate) inflight: i64,
+    pub(crate) diff: Option<i64>,
+    pub(crate) inflight: Option<i64>,
     pub(crate) last_timestamp: i64,
 }
 
 impl QueueMetrics {
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn scoped(consumer_group: &str, rows: &[ScopedConsumerProgressRow]) -> Self {
+        use rocketmq_tui_protocol::display_name;
+
+        Self {
+            consumer_group: display_name(consumer_group),
+            show_client_ip: false,
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(row_index, row)| QueueMetric {
+                    row_index,
+                    topic: display_name(&row.topic),
+                    broker_name: display_name(&row.broker_name),
+                    queue_id: row.queue_id,
+                    broker_offset: row.broker_offset,
+                    consumer_offset: row.consumer_offset,
+                    client_ip: None,
+                    diff: row.diff(),
+                    inflight: row.inflight(),
+                    last_timestamp: row.last_timestamp,
+                })
+                .collect(),
+        }
+    }
+
     pub(crate) fn matches_rows(&self, count: usize) -> bool {
         self.rows.len() == count && self.rows.iter().enumerate().all(|(index, row)| row.row_index == index)
     }
@@ -55,6 +84,38 @@ impl QueueMetrics {
                 .saturating_add(row.client_ip.as_ref().map_or(0, String::capacity))
         })
     }
+
+    pub(crate) fn into_table(self, title: String) -> TableViewModel {
+        let sample = |value: Option<i64>| value.map_or_else(|| "—".to_owned(), |v| v.to_string());
+        let mut headers = vec!["Topic", "Broker", "Queue ID", "Broker Offset", "Consumer Offset"];
+        if self.show_client_ip {
+            headers.push("Client IP");
+        }
+        headers.extend(["Diff", "Inflight", "Last Timestamp"]);
+
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let mut cells = Vec::with_capacity(headers.len());
+            cells.extend([
+                row.topic.clone(),
+                row.broker_name.clone(),
+                row.queue_id.to_string(),
+                sample(row.broker_offset),
+                sample(row.consumer_offset),
+            ]);
+            if self.show_client_ip {
+                cells.push(row.client_ip.clone().unwrap_or_default());
+            }
+            cells.extend([sample(row.diff), sample(row.inflight), row.last_timestamp.to_string()]);
+            rows.push(cells);
+        }
+        TableViewModel {
+            title,
+            headers: headers.into_iter().map(str::to_owned).collect(),
+            rows,
+            metrics: (!self.consumer_group.trim().is_empty()).then(|| super::TableMetrics::Queues(Box::new(self))),
+        }
+    }
 }
 
 impl TableViewModel {
@@ -63,61 +124,29 @@ impl TableViewModel {
         consumer_group: Option<String>,
         progress: &ConsumerGroupProgressResult,
     ) -> Self {
-        let mut headers = vec!["Topic", "Broker", "Queue ID", "Broker Offset", "Consumer Offset"];
-        if progress.show_client_ip {
-            headers.push("Client IP");
-        }
-        headers.extend(["Diff", "Inflight", "Last Timestamp"]);
-
-        let mut rows = Vec::with_capacity(progress.rows.len());
-        let mut queue_metrics = consumer_group
-            .filter(|name| !name.trim().is_empty())
-            .map(|consumer_group| {
-                Box::new(QueueMetrics {
-                    consumer_group,
-                    rows: Vec::with_capacity(progress.rows.len()),
-                })
-            });
-        for (row_index, row) in progress.rows.iter().enumerate() {
-            let mut cells = Vec::with_capacity(headers.len());
-            cells.extend([
-                row.topic.to_string(),
-                row.broker_name.to_string(),
-                row.queue_id.to_string(),
-                row.broker_offset.to_string(),
-                row.consumer_offset.to_string(),
-            ]);
-            if progress.show_client_ip {
-                cells.push(row.client_ip.clone().unwrap_or_default());
-            }
-            cells.extend([
-                row.diff.to_string(),
-                row.inflight.to_string(),
-                row.last_timestamp.to_string(),
-            ]);
-            rows.push(cells);
-
-            if let Some(metrics) = &mut queue_metrics {
-                metrics.rows.push(QueueMetric {
+        // Operator results already carry signed measurements. Preserve them verbatim.
+        QueueMetrics {
+            consumer_group: consumer_group.unwrap_or_default(),
+            show_client_ip: progress.show_client_ip,
+            rows: progress
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(row_index, row)| QueueMetric {
                     row_index,
                     topic: row.topic.to_string(),
                     broker_name: row.broker_name.to_string(),
                     queue_id: row.queue_id,
-                    broker_offset: row.broker_offset,
-                    consumer_offset: row.consumer_offset,
+                    broker_offset: Some(row.broker_offset),
+                    consumer_offset: Some(row.consumer_offset),
                     client_ip: row.client_ip.as_ref().filter(|_| progress.show_client_ip).cloned(),
-                    diff: row.diff,
-                    inflight: row.inflight,
+                    diff: Some(row.diff),
+                    inflight: Some(row.inflight),
                     last_timestamp: row.last_timestamp,
-                });
-            }
+                })
+                .collect(),
         }
-        Self {
-            title,
-            headers: headers.into_iter().map(str::to_owned).collect(),
-            rows,
-            metrics: queue_metrics.map(super::TableMetrics::Queues),
-        }
+        .into_table(title)
     }
 }
 

@@ -315,6 +315,8 @@ pub enum RuntimeContractPolicy {
     ThreadNameNotBlank,
     /// The configured runtime thread-stack size must be positive.
     ThreadStackSizePositive,
+    /// The configured scheduler event interval must be positive.
+    EventIntervalPositive,
     /// The blocking lane concurrency must be positive.
     BlockingMaxConcurrencyPositive,
     /// The blocking lane queue depth must be positive.
@@ -353,6 +355,7 @@ impl RuntimeContractPolicy {
             Self::MaxBlockingThreadsPositive => "max-blocking-threads-positive",
             Self::ThreadNameNotBlank => "thread-name-not-blank",
             Self::ThreadStackSizePositive => "thread-stack-size-positive",
+            Self::EventIntervalPositive => "event-interval-positive",
             Self::BlockingMaxConcurrencyPositive => "blocking-max-concurrency-positive",
             Self::BlockingMaxQueueDepthPositive => "blocking-max-queue-depth-positive",
             Self::BlockingTimeoutRepresentable => "blocking-timeout-representable",
@@ -775,6 +778,25 @@ impl RuntimeError {
         )
     }
 
+    /// Creates the failure of a task whose closure panicked, as [`Self::join`] reports a panicked
+    /// Tokio task, keeping the panic message when it is a string.
+    #[must_use]
+    #[track_caller]
+    pub(crate) fn task_panicked(operation: RuntimeOperation, payload: &(dyn std::any::Any + Send)) -> Self {
+        let message = payload
+            .downcast_ref::<&'static str>()
+            .map(|message| (*message).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".to_string());
+        Self::caused_by(
+            &rocketmq_error::RUNTIME_TASK_JOIN_FAILED,
+            RuntimeErrorKind::Internal,
+            operation,
+            "task",
+            TaskPanicked(message),
+        )
+    }
+
     /// Creates an internal runtime failure while retaining a typed source.
     #[must_use]
     #[track_caller]
@@ -845,6 +867,18 @@ impl From<std::io::Error> for RuntimeError {
         Self::io(RuntimeOperation::ReadFile, source)
     }
 }
+
+/// The panic of a task closure, kept as the source of its failure.
+#[derive(Debug)]
+struct TaskPanicked(String);
+
+impl fmt::Display for TaskPanicked {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "task panicked: {}", self.0)
+    }
+}
+
+impl Error for TaskPanicked {}
 
 #[cfg(test)]
 mod tests {

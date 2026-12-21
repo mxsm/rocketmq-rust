@@ -77,6 +77,60 @@ pub struct ListBrokersResult {
     pub brokers: Vec<BrokerSummary>,
 }
 
+/// Only fields explicitly reported by a pinned Broker. A missing observation
+/// remains distinct from a healthy Broker with a zero disk usage ratio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrokerRuntimeRow {
+    pub broker_name: String,
+    pub disk: Option<StoreUsageRatio>,
+    pub version: Option<String>,
+    pub role: Option<String>,
+}
+
+/// Membership of one logical Broker as advertised by one NameServer observation.
+/// A group of replicas without an ID-zero master is valid diagnostic evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthBroker {
+    pub broker_name: String,
+    pub broker_addrs: BTreeMap<u64, String>,
+}
+
+/// A single endpoint explicitly authorized by the caller for this observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthInstance {
+    pub broker_name: String,
+    pub broker_id: u64,
+    pub broker_addr: String,
+}
+
+/// The summary and diagnostic measurements from the same runtime response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthRuntime {
+    /// A legacy reply may omit this field. Only an explicit false proves inactivity.
+    pub broker_active: Option<bool>,
+    /// The reported Broker version description, if present and safe to display.
+    /// Earlier v1 recordings contain no version measurement.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_health_version"
+    )]
+    pub version: Option<String>,
+    pub diagnostics: super::diagnosis::broker::Diagnostics,
+}
+
+pub(crate) fn valid_broker_version(value: &str) -> bool {
+    (1..=128).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn deserialize_health_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let version = Option::<String>::deserialize(deserializer)?;
+    if version.as_deref().is_some_and(|value| !valid_broker_version(value)) {
+        return Err(serde::de::Error::custom("invalid recorded Broker version"));
+    }
+    Ok(version)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeBrokerRuntimeRequest {
     pub cluster: String,
@@ -726,8 +780,74 @@ pub trait BrokerAdmin: Send {
     }
 }
 
+fn unavailable_health_read<T: 'static>(operation: &'static str) -> AdminFuture<'static, T> {
+    Box::pin(async move {
+        Err(crate::core::AdminError::operation_failed(
+            operation,
+            "Broker health reads are unavailable",
+        ))
+    })
+}
+
 /// Read-only broker administration capability.
 pub trait BrokerQueryAdmin: Send {
+    /// Discover all registered instances in the requested cluster in one read.
+    fn query_health_inventory<'a>(&'a mut self, _cluster: &'a str) -> AdminFuture<'a, Vec<HealthBroker>> {
+        unavailable_health_read("query_health_inventory")
+    }
+
+    /// Fetch one pinned instance's runtime table exactly once.
+    fn query_health_runtime<'a>(&'a mut self, _instance: &'a HealthInstance) -> AdminFuture<'a, HealthRuntime> {
+        unavailable_health_read("query_health_runtime")
+    }
+
+    /// Read only the allowlisted settings compared by the health rules.
+    fn query_health_config<'a>(
+        &'a mut self,
+        _instance: &'a HealthInstance,
+    ) -> AdminFuture<'a, super::diagnosis::broker::Config> {
+        unavailable_health_read("query_health_config")
+    }
+
+    /// Read the pinned master once, matching connections to the supplied inventory.
+    fn query_health_ha<'a>(
+        &'a mut self,
+        _cluster: &'a str,
+        _broker: &'a HealthBroker,
+    ) -> AdminFuture<'a, super::infrastructure_observation::BrokerHaObservation> {
+        unavailable_health_read("query_health_ha")
+    }
+
+    /// Read the slow-consumer protection flag once per pinned master. A reply
+    /// without the setting maps to `None`. Failed Brokers have no entry.
+    ///
+    /// # Errors
+    /// Fails on invalid targets, an unsupported adapter or no successful source.
+    fn query_slow_consumer_protection_pinned<'a>(
+        &'a mut self,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<BTreeMap<String, Option<bool>>>> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "query_slow_consumer_protection_pinned",
+                "pinned slow-consumer protection reads are unavailable",
+            ))
+        })
+    }
+
+    /// Read each pinned master exactly once, without resolving new endpoints.
+    fn query_broker_runtime_pinned<'a>(
+        &'a mut self,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<Vec<BrokerRuntimeRow>>> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "query_broker_runtime_pinned",
+                "pinned Broker runtime reads are unavailable",
+            ))
+        })
+    }
+
     fn list_brokers<'a>(&'a mut self, request: &'a ListBrokersRequest) -> AdminFuture<'a, ListBrokersResult>;
 
     /// Evidence-aware sibling of [`Self::list_brokers`].
@@ -997,17 +1117,9 @@ fn broker_logger(logger: impl Into<String>) -> AdminResult<String> {
     }
 }
 
-fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult<String> {
+pub(super) fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult<String> {
     let broker_name = required("broker_name", broker_name)?;
-    if broker_name.len() > 100
-        || broker_name.parse::<std::net::IpAddr>().is_ok()
-        || broker_name.parse::<std::net::SocketAddr>().is_ok()
-        || broker_name.contains([':', '/', '\\', '@', '=', '&', '?'])
-        || broker_name.chars().any(char::is_control)
-        || !broker_name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
-    {
+    if !is_logical_broker_name(&broker_name) {
         Err(crate::core::AdminError::invalid_argument(
             "broker_name",
             "must be a logical Broker identifier of at most 100 bytes",
@@ -1015,6 +1127,39 @@ fn logical_broker_name(broker_name: impl Into<String>) -> AdminResult<String> {
     } else {
         Ok(broker_name)
     }
+}
+
+/// Validate a logical Broker identifier exactly as it will be used in a
+/// targeted query. Endpoints and empty names are never inventory selectors.
+pub fn is_logical_broker_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name.parse::<std::net::IpAddr>().is_err()
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.'))
+}
+
+/// Validate a bounded, one-to-one mapping of logical Brokers to master endpoints.
+/// Callers supply trusted pins for the selected cluster. The check only verifies
+/// syntax and uniqueness and never resolves a hostname.
+///
+/// # Errors
+/// Rejects empty or oversized inventories, invalid names or endpoints, and
+/// aliases of the same canonical endpoint.
+pub fn validate_pinned_masters(masters: &BTreeMap<String, String>) -> AdminResult<()> {
+    let invalid = || crate::core::AdminError::invalid_argument("masters", "invalid or duplicate Broker target");
+    if !(1..=super::infrastructure_observation::MAX_HA_BROKER_TARGETS).contains(&masters.len()) {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, endpoint) in masters {
+        let canonical = canonical_remoting_endpoint(endpoint).ok_or_else(invalid)?;
+        if logical_broker_name(name)? != *name || !seen.insert(canonical) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 /// Returns whether a value is one bounded RocketMQ remoting `host:port` endpoint.
@@ -1354,7 +1499,7 @@ fn parse_background_index(runtime: &KVTable) -> Option<BackgroundIndexRebuildDia
     Some(BackgroundIndexRebuildDiagnostics {
         state: runtime_value(runtime, "backgroundIndexRebuildState")?.to_owned(),
         effective_enabled: runtime_bool(runtime, "backgroundIndexRebuildEffectiveEnable")?,
-        gray_mode: runtime_bool(runtime, "backgroundIndexRebuildGrayMode")?,
+        gray_mode: background_index_gray_mode(runtime_value(runtime, "backgroundIndexRebuildGrayMode")?)?,
         current_safe_offset: runtime_i64(runtime, "backgroundIndexRebuildCurrentSafeOffset")?,
         target_offset: runtime_i64(runtime, "backgroundIndexRebuildTargetOffset")?,
         backlog_bytes: runtime_i64(runtime, "backgroundIndexRebuildBacklogBytes")?,
@@ -1365,13 +1510,23 @@ fn parse_background_index(runtime: &KVTable) -> Option<BackgroundIndexRebuildDia
     })
 }
 
+/// The store reports the mode by name, not as a flag.
+#[cfg(any(feature = "read-client-adapter", test))]
+fn background_index_gray_mode(mode: &str) -> Option<bool> {
+    match mode {
+        "balanced_gray" | "fast_gray" | "true" => Some(true),
+        "index_disabled" | "disabled" | "strict_blocked" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(any(feature = "read-client-adapter", test))]
 fn runtime_value<'a>(runtime: &'a KVTable, key: &str) -> Option<&'a str> {
     runtime.table.get(&CheetahString::from(key)).map(CheetahString::as_str)
 }
 
 #[cfg(any(feature = "read-client-adapter", test))]
-fn runtime_bool(runtime: &KVTable, key: &str) -> Option<bool> {
+pub(crate) fn runtime_bool(runtime: &KVTable, key: &str) -> Option<bool> {
     match runtime_value(runtime, key)? {
         "true" => Some(true),
         "false" => Some(false),
@@ -1399,6 +1554,39 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn health_runtime_preserves_v1_shape_and_rejects_unsafe_recorded_versions() {
+        let mut recorded = serde_json::json!({
+            "broker_active": true,
+            "diagnostics": {
+                "broker_id": 0,
+                "readiness": null,
+                "store_health": null,
+                "failed_phase_count": null,
+                "index_rebuild_failed": null
+            }
+        });
+        let legacy = serde_json::from_value::<HealthRuntime>(recorded.clone()).unwrap();
+        assert_eq!(legacy.version, None);
+        assert_eq!(serde_json::to_value(legacy).unwrap(), recorded);
+
+        recorded["version"] = "V5_3_1_SNAPSHOT".into();
+        let current = serde_json::from_value::<HealthRuntime>(recorded.clone()).unwrap();
+        assert_eq!(current.version.as_deref(), Some("V5_3_1_SNAPSHOT"));
+        assert_eq!(serde_json::to_value(current).unwrap(), recorded);
+        for invalid in [
+            "",
+            "v5\nprivate",
+            "host:10911",
+            "https://user:pass@host",
+            &"v".repeat(129),
+        ] {
+            recorded["version"] = invalid.into();
+            let error = serde_json::from_value::<HealthRuntime>(recorded.clone()).unwrap_err();
+            assert_eq!(error.to_string(), "invalid recorded Broker version");
+        }
+    }
 
     #[test]
     fn diagnostics_projection_accepts_the_current_broker_contract_and_uses_safe_fields_only() {
@@ -1534,6 +1722,20 @@ mod tests {
         ] {
             assert!(QueryBrokerLogFilterStateTargetRequest::try_new("DefaultCluster", "broker-a", invalid).is_err());
         }
+    }
+
+    #[test]
+    fn pinned_masters_reject_aliases_before_dispatch() {
+        let mut masters = BTreeMap::new();
+        assert!(validate_pinned_masters(&masters).is_err());
+        masters.insert("alpha".to_owned(), "broker.internal:10911".to_owned());
+        validate_pinned_masters(&masters).unwrap();
+        masters.insert("beta".to_owned(), "BROKER.internal:010911".to_owned());
+        assert!(validate_pinned_masters(&masters).is_err());
+        masters.insert("beta".to_owned(), "[2001:db8::1]:10911".to_owned());
+        validate_pinned_masters(&masters).unwrap();
+        masters.insert("10.0.0.1".to_owned(), "broker3.internal:10911".to_owned());
+        assert!(validate_pinned_masters(&masters).is_err());
     }
 
     #[test]

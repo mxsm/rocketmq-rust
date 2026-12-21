@@ -22,9 +22,17 @@ use std::sync::atomic::Ordering;
 
 use crate::utils::store_util::ensure_dir_ok;
 use memmap2::MmapMut;
+use rocketmq_store_local::index::codec::IndexFlushPoint;
+use rocketmq_store_local::index::codec::INDEX_FLUSH_POINT_SIZE;
 use tracing::info;
 
 use crate::log_file::mapped_file::default_mapped_file_impl::OS_PAGE_SIZE;
+
+/// Position of the index flush point record in the checkpoint page.
+///
+/// Java 5.5.0 and older Rust versions read and write only the first 48 bytes, so they keep the
+/// record and ignore it.
+const INDEX_FLUSH_POINT_POSITION: usize = 48;
 
 pub struct StoreCheckpoint {
     file: File,
@@ -35,6 +43,7 @@ pub struct StoreCheckpoint {
     master_flushed_offset: AtomicU64,
     confirm_phy_offset: AtomicU64,
     index_safe_phy_offset: AtomicU64,
+    index_flush_point: parking_lot::Mutex<Option<IndexFlushPoint>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +82,9 @@ impl StoreCheckpoint {
             let master_flushed_offset = read_checkpoint_u64(&mmap, 24, "masterFlushedOffset")?;
             let confirm_phy_offset = read_checkpoint_u64(&mmap, 32, "confirmPhyOffset")?;
             let index_safe_phy_offset = read_checkpoint_u64(&mmap, 40, "indexSafePhyOffset")?;
+            let index_flush_point = mmap
+                .get(INDEX_FLUSH_POINT_POSITION..INDEX_FLUSH_POINT_POSITION + INDEX_FLUSH_POINT_SIZE)
+                .and_then(IndexFlushPoint::decode);
 
             info!("store checkpoint file exists, {}", checkpoint_path.display());
             info!("physicMsgTimestamp: {}", physic_msg_timestamp);
@@ -81,6 +93,7 @@ impl StoreCheckpoint {
             info!("masterFlushedOffset: {}", master_flushed_offset);
             info!("confirmPhyOffset: {}", confirm_phy_offset);
             info!("indexSafePhyOffset: {}", index_safe_phy_offset);
+            info!("indexFlushPoint: {:?}", index_flush_point);
 
             Ok(Self {
                 file,
@@ -91,6 +104,7 @@ impl StoreCheckpoint {
                 master_flushed_offset: AtomicU64::new(master_flushed_offset),
                 confirm_phy_offset: AtomicU64::new(confirm_phy_offset),
                 index_safe_phy_offset: AtomicU64::new(index_safe_phy_offset),
+                index_flush_point: parking_lot::Mutex::new(index_flush_point),
             })
         } else {
             //info!("store checkpoint file not exists, {}", path.as_ref());
@@ -103,6 +117,7 @@ impl StoreCheckpoint {
                 master_flushed_offset: AtomicU64::new(0),
                 confirm_phy_offset: AtomicU64::new(0),
                 index_safe_phy_offset: AtomicU64::new(0),
+                index_flush_point: parking_lot::Mutex::new(None),
             })
         }
     }
@@ -128,6 +143,11 @@ impl StoreCheckpoint {
         mmap[24..32].copy_from_slice(&self.master_flushed_offset.load(Ordering::Relaxed).to_be_bytes());
         mmap[32..40].copy_from_slice(&self.confirm_phy_offset.load(Ordering::Relaxed).to_be_bytes());
         mmap[40..48].copy_from_slice(&self.index_safe_phy_offset.load(Ordering::Relaxed).to_be_bytes());
+        // Without a record the bytes stay as they are, so a record this version cannot read survives.
+        if let Some(index_flush_point) = *self.index_flush_point.lock() {
+            mmap[INDEX_FLUSH_POINT_POSITION..INDEX_FLUSH_POINT_POSITION + INDEX_FLUSH_POINT_SIZE]
+                .copy_from_slice(&index_flush_point.encode());
+        }
         mmap.flush()?;
         Ok(())
     }
@@ -150,6 +170,26 @@ impl StoreCheckpoint {
     #[inline]
     pub fn set_index_msg_timestamp(&self, index_msg_timestamp: u64) {
         self.index_msg_timestamp.store(index_msg_timestamp, Ordering::Relaxed);
+    }
+
+    /// Raises the index timestamp to `index_msg_timestamp` and never lowers it, so that flushes of
+    /// full index files that finish out of order keep the newest one.
+    #[inline]
+    pub fn advance_index_msg_timestamp(&self, index_msg_timestamp: u64) {
+        self.index_msg_timestamp
+            .fetch_max(index_msg_timestamp, Ordering::Relaxed);
+    }
+
+    /// Returns the last flushed state of the newest index file, if one was recorded.
+    #[inline]
+    pub fn index_flush_point(&self) -> Option<IndexFlushPoint> {
+        *self.index_flush_point.lock()
+    }
+
+    /// Replaces the index flush point. It reaches the disk with the next [`Self::flush`].
+    #[inline]
+    pub fn set_index_flush_point(&self, index_flush_point: IndexFlushPoint) {
+        *self.index_flush_point.lock() = Some(index_flush_point);
     }
 
     #[inline]
@@ -266,5 +306,99 @@ mod tests {
 
         let reloaded = StoreCheckpoint::new(&checkpoint_path).unwrap();
         assert_eq!(reloaded.index_safe_phy_offset(), 2048);
+    }
+
+    fn index_flush_point() -> IndexFlushPoint {
+        IndexFlushPoint {
+            header: rocketmq_store_local::index::codec::IndexHeaderRecord {
+                begin_timestamp: 1_700_000_000_000,
+                end_timestamp: 1_700_000_005_000,
+                begin_phy_offset: 0,
+                end_phy_offset: 4096,
+                hash_slot_count: 7,
+                index_count: 12,
+            },
+            safe_offset: 5000,
+        }
+    }
+
+    #[test]
+    fn index_flush_point_follows_the_48_bytes_java_and_older_versions_use() {
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_path = temp_dir.path().join("checkpoint");
+        let checkpoint = StoreCheckpoint::new(&checkpoint_path).unwrap();
+        checkpoint.set_physic_msg_timestamp(1);
+        checkpoint.set_logics_msg_timestamp(2);
+        checkpoint.set_index_msg_timestamp(3);
+        checkpoint.set_master_flushed_offset(4);
+        checkpoint.set_confirm_phy_offset(5);
+        checkpoint.set_index_safe_phy_offset(6);
+        checkpoint.set_index_flush_point(index_flush_point());
+        checkpoint.flush().unwrap();
+        drop(checkpoint);
+
+        let bytes = std::fs::read(&checkpoint_path).unwrap();
+        assert_eq!(bytes.len(), OS_PAGE_SIZE as usize);
+        for (field, value) in (1..=6_u64).enumerate() {
+            assert_eq!(bytes[field * 8..field * 8 + 8], value.to_be_bytes());
+        }
+        assert_eq!(bytes[48..104], index_flush_point().encode());
+        assert!(bytes[104..].iter().all(|byte| *byte == 0));
+
+        let reloaded = StoreCheckpoint::new(&checkpoint_path).unwrap();
+        assert_eq!(reloaded.index_flush_point(), Some(index_flush_point()));
+    }
+
+    #[test]
+    fn index_flush_point_survives_a_version_that_writes_only_the_first_48_bytes() {
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_path = temp_dir.path().join("checkpoint");
+        let checkpoint = StoreCheckpoint::new(&checkpoint_path).unwrap();
+        checkpoint.set_index_flush_point(index_flush_point());
+        checkpoint.flush().unwrap();
+        drop(checkpoint);
+
+        // Java 5.5.0 and older Rust versions rewrite bytes 0 to 48 only.
+        let mut bytes = std::fs::read(&checkpoint_path).unwrap();
+        bytes[..48].fill(0x11);
+        std::fs::write(&checkpoint_path, &bytes).unwrap();
+        let reloaded = StoreCheckpoint::new(&checkpoint_path).unwrap();
+        assert_eq!(reloaded.index_flush_point(), Some(index_flush_point()));
+        assert_eq!(reloaded.index_msg_timestamp(), 0x1111_1111_1111_1111);
+        drop(reloaded);
+
+        // A flush without a record keeps the bytes it cannot read.
+        bytes[48..104].copy_from_slice(&[0x22; 56]);
+        std::fs::write(&checkpoint_path, &bytes).unwrap();
+        let unreadable = StoreCheckpoint::new(&checkpoint_path).unwrap();
+        assert_eq!(unreadable.index_flush_point(), None);
+        unreadable.flush().unwrap();
+        drop(unreadable);
+        assert_eq!(std::fs::read(&checkpoint_path).unwrap()[48..104], [0x22; 56]);
+    }
+
+    #[test]
+    fn a_checkpoint_without_a_flush_point_has_none() {
+        let temp_dir = tempdir().unwrap();
+        let checkpoint_path = temp_dir.path().join("checkpoint");
+        let mut bytes = vec![0_u8; OS_PAGE_SIZE as usize];
+        bytes[16..24].copy_from_slice(&42_u64.to_be_bytes());
+        std::fs::write(&checkpoint_path, &bytes).unwrap();
+
+        let checkpoint = StoreCheckpoint::new(&checkpoint_path).unwrap();
+
+        assert_eq!(checkpoint.index_msg_timestamp(), 42);
+        assert_eq!(checkpoint.index_flush_point(), None);
+    }
+
+    #[test]
+    fn index_msg_timestamp_only_advances() {
+        let temp_dir = tempdir().unwrap();
+        let checkpoint = StoreCheckpoint::new(temp_dir.path().join("checkpoint")).unwrap();
+
+        checkpoint.advance_index_msg_timestamp(20);
+        checkpoint.advance_index_msg_timestamp(10);
+
+        assert_eq!(checkpoint.index_msg_timestamp(), 20);
     }
 }

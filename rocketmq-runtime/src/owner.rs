@@ -14,6 +14,7 @@
 
 use std::future::Future;
 
+use crate::blocking::ListenerThreads;
 use crate::config::RuntimeConfig;
 use crate::diagnostics::RuntimeDiagnostics;
 use crate::error::RuntimeError;
@@ -148,22 +149,7 @@ impl RuntimeOwner {
         let resources =
             RuntimeResources::from_memory_budget_with_metadata_capacity(memory_budget, metadata_target_capacity.get());
 
-        let mut builder = tokio::runtime::Builder::new_multi_thread();
-        builder
-            .worker_threads(config.worker_threads)
-            .max_blocking_threads(config.tokio_blocking_threads())
-            .thread_name(config.thread_name.clone())
-            .thread_keep_alive(config.thread_keep_alive);
-        if let Some(thread_stack_size) = config.thread_stack_size {
-            builder.thread_stack_size(thread_stack_size);
-        }
-        if config.enable_io {
-            builder.enable_io();
-        }
-        if config.enable_time {
-            builder.enable_time();
-        }
-
+        let mut builder = tokio_builder(&config);
         let runtime = build_tokio_runtime(&mut builder)?;
         let runtime_handle = RuntimeHandle::new(runtime.handle().clone());
         let diagnostics = RuntimeDiagnostics::new();
@@ -172,6 +158,10 @@ impl RuntimeOwner {
             runtime_handle,
             config.blocking_lane_policies.clone(),
             config.max_blocking_threads,
+            ListenerThreads {
+                keep_alive: config.thread_keep_alive,
+                stack_size: config.thread_stack_size,
+            },
             diagnostics,
             resources.clone(),
         );
@@ -276,6 +266,32 @@ impl RuntimeOwner {
     }
 }
 
+/// Translates a validated configuration into a multi-thread Tokio builder.
+///
+/// Optional settings left as `None` are not passed to Tokio, so its own
+/// defaults apply.
+fn tokio_builder(config: &RuntimeConfig) -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
+        .worker_threads(config.worker_threads)
+        .max_blocking_threads(config.tokio_blocking_threads())
+        .thread_name(config.thread_name.clone())
+        .thread_keep_alive(config.thread_keep_alive);
+    if let Some(thread_stack_size) = config.thread_stack_size {
+        builder.thread_stack_size(thread_stack_size);
+    }
+    if let Some(event_interval) = config.event_interval {
+        builder.event_interval(event_interval);
+    }
+    if config.enable_io {
+        builder.enable_io();
+    }
+    if config.enable_time {
+        builder.enable_time();
+    }
+    builder
+}
+
 fn build_tokio_runtime(builder: &mut tokio::runtime::Builder) -> RuntimeResult<tokio::runtime::Runtime> {
     builder
         .build()
@@ -304,12 +320,14 @@ impl RuntimeOwner {
     /// budget without consuming or destroying the owned Tokio runtime.
     pub async fn shutdown_tasks_until(&self, deadline: ShutdownDeadline) -> ShutdownReport {
         let mut report = self.root_context.task_group().shutdown_until(deadline).await;
+        self.root_context.close_listener_threads_until(deadline).await;
         self.root_context.merge_blocking_into(&mut report);
         report
     }
 
     fn shutdown_tasks_now(&self) -> ShutdownReport {
         let mut report = self.root_context.task_group().shutdown_now();
+        self.root_context.close_listener_threads();
         self.root_context.merge_blocking_into(&mut report);
         report
     }
@@ -353,6 +371,52 @@ mod tests {
         let runtime = build_tokio_runtime(&mut builder).expect("valid Tokio builder should start");
 
         runtime.block_on(async {});
+    }
+
+    #[test]
+    fn plan_rejects_a_zero_event_interval() {
+        let invalid = RuntimeConfig {
+            event_interval: Some(0),
+            ..RuntimeConfig::default()
+        };
+
+        assert!(matches!(
+            RuntimeOwner::plan(invalid),
+            Err(crate::RuntimeContractViolation::InvalidConfiguration {
+                policy: crate::RuntimeContractPolicy::EventIntervalPositive,
+            })
+        ));
+    }
+
+    // Tokio exposes no getter for the event interval, but its setter panics
+    // on zero. Skipping validation makes that panic prove the configured
+    // value is passed to `Builder::event_interval`.
+    #[test]
+    #[should_panic(expected = "event_interval must be greater than 0")]
+    fn the_configured_event_interval_reaches_the_tokio_builder() {
+        let unvalidated = RuntimeConfig {
+            event_interval: Some(0),
+            ..RuntimeConfig::default()
+        };
+
+        let _builder = tokio_builder(&unvalidated);
+    }
+
+    #[test]
+    fn a_runtime_with_a_configured_event_interval_runs_tasks() {
+        let owner = RuntimeOwner::plan(RuntimeConfig {
+            worker_threads: 2,
+            event_interval: Some(127),
+            ..RuntimeConfig::default()
+        })
+        .expect("a positive event interval is valid")
+        .with_memory_limit(ProcessMemoryLimit::configured(4 * 1024 * 1024).expect("test limit is valid"))
+        .build()
+        .expect("runtime owner");
+
+        assert_eq!(owner.config().event_interval, Some(127));
+        let answer = owner.block_on(async { tokio::spawn(async { 42 }).await.expect("the spawned task completes") });
+        assert_eq!(answer, 42);
     }
 
     #[test]

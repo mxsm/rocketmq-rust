@@ -17,8 +17,12 @@ use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerOperationResult;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerService;
+use rocketmq_admin_core::client_adapter::services::broker::BrokerTarget;
 use rocketmq_admin_core::client_adapter::services::broker::ColdDataFlowCtrGroupConfigRemoveRequest;
 
 #[derive(Debug, Clone, Parser)]
@@ -40,6 +44,9 @@ pub struct RemoveColdDataFlowCtrGroupConfigSubCommand {
         help = "the consumer group will remove from the config"
     )]
     consumer_group: String,
+
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl RemoveColdDataFlowCtrGroupConfigSubCommand {
@@ -73,8 +80,23 @@ impl CommandExecute for RemoveColdDataFlowCtrGroupConfigSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let request = self.request()?;
+        let scope = match request.target() {
+            BrokerTarget::BrokerAddr(addr) => format!("Broker {}", prompt_label(addr.as_str())),
+            BrokerTarget::ClusterName(cluster) => format!("every master Broker of {}", prompt_label(cluster.as_str())),
+        };
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Remove the cold data flow limit for consumer group",
+            format!("{} on {scope}", prompt_label(request.consumer_group().as_str())),
+            self.confirmation.yes,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result = BrokerService::remove_cold_data_flow_ctr_group_config_by_request_with_credentials(
-            self.request()?,
+            request,
             credentials,
             client_runtime,
         )

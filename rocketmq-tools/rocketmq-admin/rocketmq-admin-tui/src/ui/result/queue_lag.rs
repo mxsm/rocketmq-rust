@@ -66,7 +66,8 @@ pub(super) fn paint(
     let mut maximum = 0;
     let mut peak = None;
     for (i, &row) in visible.iter().enumerate() {
-        let value = rows[row].diff.max(0) as u64;
+        let Some(diff) = rows[row].diff else { continue };
+        let value = diff.max(0) as u64;
         if value > maximum {
             maximum = value;
             peak = Some(i);
@@ -101,8 +102,12 @@ pub(super) fn paint(
                 },
             );
         }
-        let units = bar_units(row.diff, maximum, plot.height);
-        bar(buffer, slot, units, peak == Some(i));
+        if let Some(diff) = row.diff {
+            bar(buffer, slot, bar_units(diff, maximum, plot.height), peak == Some(i));
+        } else {
+            // A measured zero leaves an empty slot. Mark a missing sample explicitly.
+            widgets::put(buffer, center, plot.bottom() - 1, "—", theme::bold(theme::WARNING), 1);
+        }
         if peak == Some(i) {
             let value = maximum.to_string();
             let left_space = value.len() as u16 + 2 > plot.right() - center;
@@ -159,8 +164,11 @@ fn header(buffer: &mut Buffer, area: Rect, snapshot: &QueueSnapshot, cursor: usi
     widgets::put_line(buffer, x, y, &line, width);
     widgets::put_line_right(buffer, x, x + width, y, &Line::styled(range, theme::muted()));
 
-    let value = format!("  Q{:02}   Diff {}", row.queue_id, row.diff);
-    let broker = truncate(&row.broker_name, usize::from(width) - value.len() - 2);
+    let value = match row.diff {
+        Some(diff) => format!("  Q{:02}   Diff {diff}", row.queue_id),
+        None => format!("  Q{:02}   Diff —", row.queue_id),
+    };
+    let broker = truncate(&row.broker_name, usize::from(width) - display_width(&value) - 2);
     let line = Line::from(vec![
         Span::styled("▸ ", theme::accent()),
         Span::styled(broker, theme::bright()),

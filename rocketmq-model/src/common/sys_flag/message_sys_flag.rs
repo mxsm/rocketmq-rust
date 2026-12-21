@@ -19,7 +19,7 @@ use rocketmq_error::Result;
 ///
 /// | bit    | 7 | 6 | 5         | 4        | 3           | 2                | 1                | 0                |
 /// |--------|---|---|-----------|----------|-------------|------------------|------------------|------------------|
-/// | byte 1 |   |   | STOREHOST | BORNHOST | TRANSACTION | TRANSACTION      | MULTI_TAGS       | COMPRESSED       |
+/// | byte 1 | `INNER_BATCH_FLAG` | `NEED_UNWRAP_FLAG` | STOREHOST | BORNHOST | TRANSACTION | TRANSACTION | MULTI_TAGS | COMPRESSED |
 /// | byte 2 |   |   |           |          |             | COMPRESSION_TYPE | COMPRESSION_TYPE | COMPRESSION_TYPE |
 /// | byte 3 |   |   |           |          |             |                  |                  |                  |
 /// | byte 4 |   |   |           |          |             |                  |                  |

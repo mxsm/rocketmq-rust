@@ -18,14 +18,18 @@
 
 mod action;
 mod admin_facade;
+#[cfg(any(test, feature = "agent-control"))]
+mod agent;
 mod commands;
 mod errors;
 mod event;
+mod inspection;
 mod monitoring;
 mod motion;
 mod progress;
 mod result_view;
 mod rocketmq_tui_app;
+mod startup;
 mod state;
 mod terminal;
 #[cfg(test)]
@@ -35,6 +39,7 @@ mod text_input;
 mod ui;
 mod view_model;
 
+use crate::admin_facade::TuiAdminFacade;
 use crate::rocketmq_tui_app::RocketmqTuiApp;
 
 use anyhow::Context;
@@ -54,6 +59,10 @@ use rocketmq_runtime::RuntimeOwner;
 const RUNTIME_THREAD_STACK_SIZE: usize = 16 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
+    let Some(startup) = startup::Startup::load(std::env::args_os().skip(1))? else {
+        println!("{}", startup::USAGE);
+        return Ok(());
+    };
     let owner = RuntimeOwner::plan(admin_tui_runtime_config())
         .expect("admin TUI runtime profile is internally valid")
         .build()
@@ -65,7 +74,26 @@ fn main() -> anyhow::Result<()> {
     )
     .context("failed to initialize rocketmq-admin-tui client runtime")?;
     let run_result = owner.block_on(async {
-        let run_result = run(client_runtime.clone()).await;
+        #[cfg(feature = "agent-control")]
+        let (alias, proposal_trial) = (startup.agent_session().map(str::to_owned), startup.proposal_trial());
+        let run_result = match startup.connect(client_runtime.clone()).await {
+            Ok(facade) => {
+                #[cfg(not(feature = "agent-control"))]
+                let ui = run(facade);
+                #[cfg(feature = "agent-control")]
+                let context = facade.context_name().map(str::to_owned);
+                #[cfg(feature = "agent-control")]
+                let ui = agent::transport::with_session(
+                    alias.as_deref(),
+                    context.as_deref(),
+                    proposal_trial,
+                    client_runtime.service_context(),
+                    |session| run(facade, session),
+                );
+                ui.await
+            }
+            Err(error) => Err(error.into()),
+        };
         let report = client_runtime.shutdown().await;
         if !report.is_healthy() {
             tracing::warn!(
@@ -100,10 +128,16 @@ fn admin_tui_runtime_config() -> RuntimeConfig {
     config
 }
 
-async fn run(client_runtime: std::sync::Arc<ClientRuntime>) -> anyhow::Result<()> {
+async fn run(
+    facade: TuiAdminFacade,
+    #[cfg(feature = "agent-control")] session: Option<agent::transport::Window>,
+) -> anyhow::Result<()> {
     let terminal = terminal::enter()?;
     let local = tokio::task::LocalSet::new();
-    let result = local.run_until(RocketmqTuiApp::new(client_runtime).run(terminal)).await;
+    let app = RocketmqTuiApp::with_admin_facade(facade);
+    #[cfg(feature = "agent-control")]
+    let app = app.with_agent(session);
+    let result = local.run_until(app.run(terminal)).await;
     terminal::leave()?;
     result
 }

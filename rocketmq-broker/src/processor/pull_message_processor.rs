@@ -59,8 +59,8 @@ use rocketmq_transport::api::RpcClientUtils;
 use rocketmq_transport::api::RpcRequest;
 use rocketmq_transport::api::SessionId;
 use rocketmq_transport::api::SessionView;
+use tracing::debug;
 use tracing::error;
-use tracing::info;
 use tracing::warn;
 
 use crate::client::consumer_group_info::ConsumerGroupInfo;
@@ -80,10 +80,12 @@ use crate::processor::pull_message_result_handler::PullMessageResultHandler;
 use crate::processor::pull_message_result_handler::PullResponseContext;
 use crate::processor::response_assembly::BrokerResponseParts;
 
+/// Returns the byte limit for a store read. A pull without a limit of its own sends `i32::MAX`, so
+/// larger values than the store supports are ordinary and only capped here.
 fn store_read_max_msg_bytes(max_msg_bytes: Option<i32>) -> i32 {
     max_msg_bytes
         .filter(|max_msg_bytes| *max_msg_bytes > 0)
-        .unwrap_or(MAX_PULL_MSG_SIZE)
+        .map_or(MAX_PULL_MSG_SIZE, |max_msg_bytes| max_msg_bytes.min(MAX_PULL_MSG_SIZE))
 }
 
 /// Handles pull message requests from consumers.
@@ -143,7 +145,7 @@ where
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let request_code = RequestCode::from(request.original_identity().original_code());
-        info!(?request_code, "PullMessageProcessor received a request");
+        debug!(?request_code, "PullMessageProcessor received a request");
         match request_code {
             RequestCode::PullMessage | RequestCode::LitePullMessage => {
                 self.process_supported(request_code, request).await
@@ -1904,6 +1906,7 @@ mod tests {
         assert_eq!(store_read_max_msg_bytes(Some(0)), MAX_PULL_MSG_SIZE);
         assert_eq!(store_read_max_msg_bytes(Some(-1)), MAX_PULL_MSG_SIZE);
         assert_eq!(store_read_max_msg_bytes(None), MAX_PULL_MSG_SIZE);
+        assert_eq!(store_read_max_msg_bytes(Some(i32::MAX)), MAX_PULL_MSG_SIZE);
     }
 
     #[test]

@@ -766,6 +766,24 @@ impl Drop for LocalFileOffsetStore {
     }
 }
 
+async fn wait_for_periodic_persist(store_path: &Path, mut run_completed: impl FnMut() -> bool) -> bool {
+    const POLL_INTERVAL: Duration = Duration::from_millis(1);
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+    tokio::time::timeout(PROBE_TIMEOUT, async {
+        // The probe writes once. Rename makes the file visible before the parent directory
+        // is synced, and the scheduler counts the run only after the callback returns.
+        while !fs::try_exists(store_path).await.unwrap_or(false) {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        while !run_completed() {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 #[doc(hidden)]
 pub async fn run_local_file_offset_store_lifecycle_probe(
     client_runtime: Arc<ClientRuntime>,
@@ -816,19 +834,15 @@ pub async fn run_local_file_offset_store_lifecycle_probe(
     let mq = MessageQueue::from_parts("local-offset-store-probe-topic", "broker-a", 0);
     store.update_offset(&mq, 66, false).await;
 
-    let mut snapshots = store.periodic_persist_snapshot();
-    for _ in 0..100 {
-        if snapshots
+    let persist_completed = wait_for_periodic_persist(Path::new(&store_path), || {
+        store
+            .periodic_persist_snapshot()
             .iter()
             .any(|snapshot| snapshot.runs > 0 && snapshot.active_runs == 0)
-            && tokio::fs::try_exists(&store_path).await.unwrap_or(false)
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        snapshots = store.periodic_persist_snapshot();
-    }
+    })
+    .await;
 
+    let snapshots = store.periodic_persist_snapshot();
     let scheduled_runs = snapshots.iter().map(|snapshot| snapshot.runs).sum();
     let scheduled_skips = snapshots.iter().map(|snapshot| snapshot.skips).sum();
     let scheduled_overlaps = snapshots.iter().map(|snapshot| snapshot.overlaps).sum();
@@ -840,6 +854,7 @@ pub async fn run_local_file_offset_store_lifecycle_probe(
     let shutdown_elapsed_us = shutdown_started_at.elapsed().as_micros();
     let task_count_after_shutdown = store.persist_task_count();
     let healthy = shutdown_healthy
+        && persist_completed
         && scheduled_runs > 0
         && scheduled_overlaps == 0
         && scheduled_failures == 0
@@ -1103,12 +1118,29 @@ mod tests {
         assert_eq!(snapshot.rejected_count, 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn periodic_persist_waits_for_completion_after_rename() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let completed_at = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
+
+        assert!(super::wait_for_periodic_persist(file.path(), || tokio::time::Instant::now() >= completed_at).await);
+        assert!(tokio::time::Instant::now() >= completed_at);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn visible_offset_file_cannot_mask_a_stalled_run() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        assert!(!super::wait_for_periodic_persist(file.path(), || false).await);
+    }
+
     #[tokio::test]
     async fn local_file_offset_store_lifecycle_probe_reports_clean_shutdown() {
         let probe = super::run_local_file_offset_store_lifecycle_probe(test_runtime()).await;
 
         assert!(probe.healthy, "{probe:?}");
         assert!(probe.persisted_offset_file, "{probe:?}");
+        assert!(probe.scheduled_runs > 0, "{probe:?}");
         assert_eq!(probe.task_count_after_shutdown, 0, "{probe:?}");
         assert_eq!(probe.scheduled_overlaps, 0, "{probe:?}");
         assert_eq!(probe.scheduled_failures, 0, "{probe:?}");

@@ -29,8 +29,9 @@ impl<A> IndexDispatchRoot<A> {
         &self.adapter
     }
 
-    /// Dispatches only when the Store configuration enables message indexing.
-    pub fn dispatch<Request, Build>(&self, enabled: bool, request: &mut Request, build: Build) -> bool
+    /// Dispatches one request, or one batch of them, only when the Store configuration enables
+    /// message indexing.
+    pub fn dispatch<Request: ?Sized, Build>(&self, enabled: bool, request: &mut Request, build: Build) -> bool
     where
         Build: FnOnce(&A, &mut Request),
     {

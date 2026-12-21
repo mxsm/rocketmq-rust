@@ -17,6 +17,8 @@ use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 use rocketmq_admin_core::client_adapter::services::namesrv::KvConfigDeleteRequest;
 use rocketmq_admin_core::client_adapter::services::namesrv::NameServerService;
 
@@ -47,8 +49,22 @@ impl CommandExecute for DeleteKvConfigSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        NameServerService::delete_kv_config_by_request_with_credentials(self.request()?, credentials, client_runtime)
-            .await?;
+        let request = self.request()?;
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Delete key",
+            format!(
+                "{} in namespace {} from the configured NameServers",
+                prompt_label(request.key().as_str()),
+                prompt_label(request.namespace().as_str())
+            ),
+            self.common_args.skip_confirm,
+        )
+        .await?
+        {
+            return Ok(());
+        }
+        NameServerService::delete_kv_config_by_request_with_credentials(request, credentials, client_runtime).await?;
         println!("delete kv config from namespace success.");
         Ok(())
     }

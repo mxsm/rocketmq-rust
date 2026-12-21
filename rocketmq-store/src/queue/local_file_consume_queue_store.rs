@@ -32,7 +32,9 @@ use bytes::BytesMut;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use futures_util::future::join_all;
+use parking_lot::Mutex;
 use parking_lot::RwLock;
+use rayon::prelude::*;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::config::TopicConfig;
@@ -59,10 +61,12 @@ use crate::log_file::mapped_file::default_mapped_file_impl::DefaultMappedFile;
 use crate::queue::batch_consume_queue::BatchConsumeQueue;
 use crate::queue::consume_queue::ConsumeQueueTrait;
 use crate::queue::consume_queue_store::ConsumeQueueStoreTrait;
+use crate::queue::multi_dispatch_utils::check_multi_dispatch_queue;
 use crate::queue::queue_offset_operator::topic_queue_key;
 use crate::queue::queue_offset_operator::QueueOffsetHandle;
 use crate::queue::queue_offset_operator::QueueOffsetOperator;
 use crate::queue::queue_offset_operator::QueueOffsetTable;
+use crate::queue::repeated_build_log::RepeatedBuildLog;
 use crate::queue::single_consume_queue::ConsumeQueue;
 use crate::queue::single_consume_queue::CQ_STORE_UNIT_SIZE;
 use crate::queue::ArcConsumeQueue;
@@ -182,6 +186,9 @@ struct Inner {
     /// Serializes queue admission with destructive work for the same topic. Entries are never
     /// removed, so a topic keeps one fence for the store's lifetime.
     topic_lifecycle_locks: DashMap<CheetahString, Arc<RwLock<()>>>,
+    /// Held while a batch write has several queues locked. Two batches may name the same queues in
+    /// different orders, which could otherwise leave each waiting for the other.
+    batch_write: Mutex<()>,
 }
 
 impl Inner {
@@ -217,6 +224,7 @@ pub(crate) struct ConsumeQueueStoreContext {
     running_flags: Arc<RunningFlags>,
     store_checkpoint: Arc<StoreCheckpoint>,
     allocate_mapped_file_service: AllocateMappedFileService,
+    repeated_builds: Arc<RepeatedBuildLog>,
 }
 
 impl ConsumeQueueStoreContext {
@@ -235,7 +243,12 @@ impl ConsumeQueueStoreContext {
             running_flags,
             store_checkpoint,
             allocate_mapped_file_service,
+            repeated_builds: Arc::default(),
         }
+    }
+
+    pub(crate) fn repeated_builds(&self) -> &RepeatedBuildLog {
+        &self.repeated_builds
     }
 
     pub(crate) fn message_store_config(&self) -> &MessageStoreConfig {
@@ -277,25 +290,6 @@ impl ConsumeQueueLookupHandle {
         Some(ConsumeQueueStoreTrait::find_or_create_consume_queue(
             &store, topic, queue_id,
         ))
-    }
-
-    /// Resolves the offset slot that appends to `topic`/`queue_id` draw from, creating the consume
-    /// queue as the first append to it would.
-    ///
-    /// Returns `None` once the store is gone.
-    pub(crate) fn resolve_queue_offset(&self, topic: &CheetahString, queue_id: i32) -> Option<QueueOffsetHandle> {
-        let inner = self.inner.upgrade()?;
-        let store = ConsumeQueueStore {
-            inner: ConsumeQueueStoreRoot::new(inner),
-        };
-        let consume_queue = ConsumeQueueStoreTrait::find_or_create_consume_queue(&store, topic, queue_id);
-        let table = QueueOffsetTable::of(consume_queue.read().get_cq_type());
-        Some(
-            store
-                .inner
-                .queue_offset_operator
-                .queue_offset_handle_for_queue(table, topic, queue_id),
-        )
     }
 
     pub(crate) fn put_message_position_info_wrapper(&self, request: &DispatchRequest) -> bool {
@@ -507,6 +501,62 @@ impl ConsumeQueueStore {
         operation(consume_queue.as_mut())
     }
 
+    /// Writes the positions of a dispatch batch in order, and resolves and locks each of its queues
+    /// only once.
+    ///
+    /// The order holds across queues as well. After a crash, Reput resumes at the highest CommitLog
+    /// offset that any consume queue holds, so no position may be written before one with a lower
+    /// offset. The write locks are therefore held together instead of writing queue by queue.
+    pub(crate) fn put_message_positions(&self, requests: &[&DispatchRequest]) {
+        // A multi-dispatch message also writes other queues, which this batch may hold locked.
+        let config = self.inner.message_store_config.as_ref();
+        if requests.len() < 2
+            || requests
+                .iter()
+                .any(|request| check_multi_dispatch_queue(config, request))
+        {
+            for request in requests {
+                ConsumeQueueStoreTrait::put_message_position_info_wrapper(self, request);
+            }
+            return;
+        }
+
+        let mut topics: Vec<&CheetahString> = Vec::new();
+        let mut queues: Vec<(&CheetahString, i32)> = Vec::new();
+        let queue_of_request: Vec<usize> = requests
+            .iter()
+            .map(|request| {
+                let queue = (&request.topic, request.queue_id);
+                queues
+                    .iter()
+                    .position(|(topic, queue_id)| *queue_id == queue.1 && *topic == queue.0)
+                    .unwrap_or_else(|| {
+                        if !topics.contains(&queue.0) {
+                            topics.push(queue.0);
+                        }
+                        queues.push(queue);
+                        queues.len() - 1
+                    })
+            })
+            .collect();
+
+        let _batch_write = self.inner.batch_write.lock();
+        // Each fence and queue lock is taken once: a second read of the same fence would deadlock
+        // behind a waiting topic deletion. A deletion holds one topic's fence at a time and never
+        // waits for another topic, so holding several here cannot form a cycle.
+        let fences: Vec<_> = topics.iter().map(|topic| self.topic_lifecycle_lock(topic)).collect();
+        let _active: Vec<_> = fences.iter().map(|fence| fence.read()).collect();
+        // Every queue is resolved before any is locked, because creating one locks the queue table.
+        let queues: Vec<_> = queues
+            .iter()
+            .map(|(topic, queue_id)| self.find_or_create_consume_queue_unfenced(topic, *queue_id))
+            .collect();
+        let mut queues: Vec<_> = queues.iter().map(ArcConsumeQueue::write).collect();
+        for (request, queue) in requests.iter().zip(queue_of_request) {
+            queues[queue].put_message_position_info_wrapper(request);
+        }
+    }
+
     /// Runs topic retirement while excluding queue lookup-and-publication for that topic.
     pub(crate) fn with_topic_closing<R>(&mut self, topic: &CheetahString, operation: impl FnOnce(&mut Self) -> R) -> R {
         let lifecycle = self.topic_lifecycle_lock(topic);
@@ -594,6 +644,24 @@ impl ConsumeQueueStore {
         ConsumeQueueLookupHandle {
             inner: Arc::downgrade(self.inner.adapter()),
         }
+    }
+
+    /// Resolves the offset slot that appends to `topic`/`queue_id` draw from, creating the consume
+    /// queue as the first append to it would.
+    ///
+    /// Later appends take the queue from a cache, which costs one lookup by topic. The first one
+    /// fills the cache under the topic's lifecycle fence, so an entry always has a consume queue,
+    /// and removing that queue retires the entry's slot before the removal returns.
+    pub(crate) fn resolve_queue_offset(&self, topic: &CheetahString, queue_id: i32) -> QueueOffsetHandle {
+        let operator = &self.inner.queue_offset_operator;
+        if let Some(handle) = operator.cached_queue_offset_handle(topic, queue_id) {
+            return handle;
+        }
+        let lifecycle = self.topic_lifecycle_lock(topic);
+        let _active = lifecycle.read();
+        let consume_queue = self.find_or_create_consume_queue_unfenced(topic, queue_id);
+        let table = QueueOffsetTable::of(consume_queue.read().get_cq_type());
+        operator.queue_offset_handle_for_queue(table, topic, queue_id)
     }
 
     /// Assigns `msg` the next offset of the queue that `handle` was resolved for.
@@ -1024,6 +1092,7 @@ impl ConsumeQueueStore {
                 queue_index: DashMap::new(),
                 managed_lifecycle_runtime: RwLock::new(None),
                 topic_lifecycle_locks: DashMap::new(),
+                batch_write: Mutex::new(()),
             })),
         }
     }
@@ -1677,23 +1746,34 @@ impl ConsumeQueueStore {
                 return false;
             }
         }
-        for (topic, queue_id) in queue_identities {
-            let logic = self.create_consume_queue_by_type(&topic, queue_id, cq_type, store_path.into());
-            self.put_consume_queue(topic.clone(), queue_id, logic);
-            if !self.load_logic(&topic, queue_id) {
-                return false;
-            }
+        let store_path = CheetahString::from(store_path);
+        let queues: Vec<_> = queue_identities
+            .into_iter()
+            .map(|(topic, queue_id)| {
+                let queue = self.create_consume_queue_by_type(&topic, queue_id, cq_type, store_path.clone());
+                self.put_consume_queue(topic, queue_id, queue.clone());
+                queue
+            })
+            .collect();
+        let parallelism = self
+            .inner
+            .message_store_config
+            .effective_local_file_consume_queue_recovery_parallelism();
+        if !Self::load_queue_files(&queues, parallelism) {
+            return false;
         }
 
         info!("load {cq_type} all over, OK");
         true
     }
 
-    #[inline]
-    fn load_logic(&mut self, topic: &CheetahString, queue_id: i32) -> bool {
-        let file_queue_life_cycle = self.get_life_cycle(topic, queue_id);
-        let mut file_queue_life_cycle = file_queue_life_cycle.write();
-        file_queue_life_cycle.load()
+    /// Opens and maps the files of all `queues` on at most `parallelism` threads, and returns whether
+    /// every queue loaded. Each queue that fails is logged.
+    fn load_queue_files(queues: &[ArcConsumeQueue], parallelism: usize) -> bool {
+        queues
+            .par_chunks(queues.len().div_ceil(parallelism.max(1)).max(1))
+            .map(|queues| queues.iter().fold(true, |loaded, queue| queue.write().load() & loaded))
+            .reduce(|| true, |left, right| left & right)
     }
 
     #[inline]
@@ -1794,6 +1874,7 @@ impl ConsumeQueueStore {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicI64;
     use std::sync::atomic::AtomicUsize;
@@ -1808,14 +1889,17 @@ mod tests {
     use rocketmq_model::common::attribute::topic_attributes::TopicAttributes;
     use rocketmq_model::common::attribute::Attribute;
     use rocketmq_model::common::config::TopicConfig;
+    use rocketmq_store_local::consume_queue::record::ConsumeQueueRecord;
     use tempfile::tempdir;
 
     use super::*;
+    use crate::base::commit_log_dispatcher::CommitLogDispatcher;
     use crate::base::store_enum::StoreType;
     use crate::base::swappable::Swappable;
     use crate::filter::MessageFilter;
     use crate::message_store::local_file_message_store::LocalFileMessageStore;
     use crate::queue::batch_consume_queue;
+    use crate::queue::build_consume_queue::CommitLogDispatcherBuildConsumeQueue;
     use crate::queue::FileQueueLifeCycle;
 
     #[tokio::test]
@@ -1952,6 +2036,8 @@ mod tests {
         visible_max_physic_offset: AtomicI64,
         destroy_attempts: AtomicUsize,
         destroy_succeeds: AtomicBool,
+        /// Queue ID and CommitLog offset of every position written to any queue of the store.
+        position_log: Arc<Mutex<Vec<(i32, i64)>>>,
     }
 
     impl TrackingQueueState {
@@ -1974,6 +2060,7 @@ mod tests {
                 visible_max_physic_offset: AtomicI64::new(-1),
                 destroy_attempts: AtomicUsize::new(0),
                 destroy_succeeds: AtomicBool::new(true),
+                position_log: Arc::default(),
             }
         }
     }
@@ -2182,7 +2269,10 @@ mod tests {
 
         fn correct_min_offset(&self, _min_commit_log_offset: i64) {}
 
-        fn put_message_position_info_wrapper(&mut self, _request: &DispatchRequest) {}
+        fn put_message_position_info_wrapper(&mut self, request: &DispatchRequest) {
+            let mut positions = self.state.position_log.lock();
+            positions.push((self.queue_id, request.commit_log_offset));
+        }
 
         fn assign_queue_offset(&self, _queue_offset_assigner: &QueueOffsetOperator, _msg: &mut AppendMessage) {}
 
@@ -2212,15 +2302,19 @@ mod tests {
         let mut states = Vec::new();
         let active_recoveries = Arc::new(AtomicUsize::new(0));
         let max_active_recoveries = Arc::new(AtomicUsize::new(0));
+        let position_log = Arc::default();
         for queue_id in 0..queue_count {
             let topic = CheetahString::from_string(format!("TrackingTopic{}", queue_id % 2));
-            let state = Arc::new(TrackingQueueState::new(
-                queue_id,
-                delay,
-                panic_queue_id == Some(queue_id),
-                active_recoveries.clone(),
-                max_active_recoveries.clone(),
-            ));
+            let state = Arc::new(TrackingQueueState {
+                position_log: Arc::clone(&position_log),
+                ..TrackingQueueState::new(
+                    queue_id,
+                    delay,
+                    panic_queue_id == Some(queue_id),
+                    active_recoveries.clone(),
+                    max_active_recoveries.clone(),
+                )
+            });
             let queue: Box<dyn ConsumeQueueTrait> =
                 Box::new(TrackingConsumeQueue::new(topic.clone(), queue_id, state.clone()));
             store.put_consume_queue(topic, queue_id, ArcConsumeQueue::new(queue));
@@ -2493,13 +2587,23 @@ mod tests {
     }
 
     fn consume_queue_load_store(root: &Path, topic: &CheetahString) -> (ConsumeQueueStore, String) {
+        consume_queue_load_store_with(root, std::slice::from_ref(topic), MessageStoreConfig::default())
+    }
+
+    fn consume_queue_load_store_with(
+        root: &Path,
+        topics: &[CheetahString],
+        config: MessageStoreConfig,
+    ) -> (ConsumeQueueStore, String) {
         let message_store_config = Arc::new(MessageStoreConfig {
             store_path_root_dir: root.to_string_lossy().to_string().into(),
-            ..MessageStoreConfig::default()
+            ..config
         });
         let broker_config = Arc::new(StoreRuntimeConfig::default());
         let topic_config_table = Arc::new(DashMap::<CheetahString, Arc<TopicConfig>>::new());
-        topic_config_table.insert(topic.clone(), Arc::new(TopicConfig::new(topic.clone())));
+        for topic in topics {
+            topic_config_table.insert(topic.clone(), Arc::new(TopicConfig::new(topic.clone())));
+        }
         let message_store = LocalFileMessageStore::new(
             message_store_config.clone(),
             rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy::disabled(1)
@@ -2520,6 +2624,86 @@ mod tests {
         );
         store.set_context(message_store.consume_queue_context());
         (store, simple_store_path)
+    }
+
+    #[test]
+    fn parallel_load_matches_sequential_load() {
+        const QUEUES: i32 = 5;
+        const FILE_RECORDS: i32 = 4;
+        let root = tempdir().expect("tempdir");
+        let topics: Vec<_> = (0..4)
+            .map(|index| CheetahString::from_string(format!("LoadTopic{index}")))
+            .collect();
+        let consume_queue_path = root.path().join("consumequeue");
+        // Queue 0 of every topic has no file. The others have 1 to 7 entries in one or two files.
+        for (topic_index, topic) in topics.iter().enumerate() {
+            for queue_id in 0..QUEUES {
+                let queue_path = consume_queue_path.join(topic.as_str()).join(queue_id.to_string());
+                fs::create_dir_all(&queue_path).expect("queue directory");
+                let records = if queue_id == 0 {
+                    0
+                } else {
+                    queue_id + topic_index as i32
+                };
+                for file in 0..(records + FILE_RECORDS - 1) / FILE_RECORDS {
+                    let mut content = Vec::new();
+                    for record in file * FILE_RECORDS..(file + 1) * FILE_RECORDS {
+                        let entry = if record < records {
+                            ConsumeQueueRecord::new(i64::from(record) * 32, 32, 0).encode()
+                        } else {
+                            [0; CQ_STORE_UNIT_SIZE as usize]
+                        };
+                        content.extend_from_slice(&entry);
+                    }
+                    let name = format!("{:020}", file * FILE_RECORDS * CQ_STORE_UNIT_SIZE);
+                    fs::write(queue_path.join(name), content).expect("consume queue file");
+                }
+            }
+        }
+        let load = |parallelism| {
+            let (mut store, path) = consume_queue_load_store_with(
+                root.path(),
+                &topics,
+                MessageStoreConfig {
+                    mapped_file_size_consume_queue: (FILE_RECORDS * CQ_STORE_UNIT_SIZE) as usize,
+                    local_file_consume_queue_recovery_parallelism: parallelism,
+                    ..MessageStoreConfig::default()
+                },
+            );
+            let loaded = store.load_consume_queues(&path, CQType::SimpleCQ);
+            let mut queues = Vec::new();
+            for queue in store.snapshot_consume_queues() {
+                let mut queue = queue.write();
+                let files = queue.get_mapped_file_count();
+                assert!(queue.recover_with_outcome());
+                queues.push((
+                    queue.get_topic().clone(),
+                    queue.get_queue_id(),
+                    files,
+                    queue.get_max_offset_in_queue(),
+                    queue.get_max_physic_offset(),
+                ));
+            }
+            queues.sort();
+            (loaded, queues)
+        };
+
+        let (loaded, sequential) = load(1);
+        assert!(loaded);
+        assert_eq!(sequential.len(), topics.len() * QUEUES as usize);
+        assert_eq!(sequential[4], (topics[0].clone(), 4, 1, 4, 128));
+        assert_eq!(sequential[19], (topics[3].clone(), 4, 2, 7, 224));
+        for parallelism in [2, 3, 0] {
+            assert_eq!(load(parallelism), (true, sequential.clone()));
+        }
+
+        let damaged = consume_queue_path
+            .join(topics[1].as_str())
+            .join("2")
+            .join("0".repeat(20));
+        fs::write(damaged, [1; 7]).expect("damaged consume queue file");
+        assert!(!load(1).0);
+        assert!(!load(0).0);
     }
 
     #[test]
@@ -2548,6 +2732,240 @@ mod tests {
             .find_consume_queue(&topic, 0)
             .expect("the replacement is indexed")
             .ptr_eq(&replacement));
+    }
+
+    /// `count` messages with increasing CommitLog offsets in a fixed pseudo-random order of queues.
+    fn interleaved_requests(topics: &[&str], queues: i32, count: usize) -> Vec<DispatchRequest> {
+        let mut next_offsets = HashMap::<(usize, i32), i64>::new();
+        let mut random = 0x9e37_79b9_u32;
+        (0..count)
+            .map(|index| {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                let topic = random as usize % topics.len();
+                let queue_id = (random >> 8) as i32 % queues;
+                let sys_flag = match random >> 28 {
+                    0 => MessageSysFlag::TRANSACTION_PREPARED_TYPE,
+                    1 => MessageSysFlag::TRANSACTION_ROLLBACK_TYPE,
+                    2 => MessageSysFlag::TRANSACTION_COMMIT_TYPE,
+                    _ => MessageSysFlag::TRANSACTION_NOT_TYPE,
+                };
+                let next = next_offsets.entry((topic, queue_id)).or_default();
+                let consume_queue_offset = *next;
+                let visible = matches!(
+                    sys_flag,
+                    MessageSysFlag::TRANSACTION_NOT_TYPE | MessageSysFlag::TRANSACTION_COMMIT_TYPE
+                );
+                *next += i64::from(visible);
+                DispatchRequest {
+                    topic: CheetahString::from_string(topics[topic].to_owned()),
+                    queue_id,
+                    commit_log_offset: index as i64 * 200,
+                    msg_size: 200,
+                    tags_code: i64::from(random),
+                    store_timestamp: 1_000_000 + index as i64,
+                    consume_queue_offset,
+                    sys_flag,
+                    success: true,
+                    ..DispatchRequest::default()
+                }
+            })
+            .collect()
+    }
+
+    /// The written part of every consume queue file below `root`, by relative path.
+    fn consume_queue_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut directories = vec![root.join("consumequeue")];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory).expect("list a consume queue directory") {
+                let path = entry.expect("consume queue entry").path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else {
+                    let mut contents = fs::read(&path).expect("read a consume queue file");
+                    let written = contents.iter().rposition(|byte| *byte != 0).map_or(0, |last| last + 1);
+                    contents.truncate(written);
+                    files.insert(
+                        path.strip_prefix(root).expect("a path below the root").to_owned(),
+                        contents,
+                    );
+                }
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn a_dispatch_batch_writes_the_files_of_single_dispatches() {
+        let requests = interleaved_requests(&["TopicA", "TopicB"], 3, 400);
+        let files = [false, true].map(|batched| {
+            let root = tempdir().expect("tempdir");
+            let topic = CheetahString::from_static_str("TopicA");
+            let (store, _) = consume_queue_load_store(root.path(), &topic);
+            let dispatcher = CommitLogDispatcherBuildConsumeQueue::new(store.clone());
+            for batch in requests.clone().chunks_mut(32) {
+                if batched {
+                    dispatcher.dispatch_batch(batch);
+                } else {
+                    batch.iter_mut().for_each(|request| dispatcher.dispatch(request));
+                }
+            }
+            consume_queue_files(root.path())
+        });
+
+        assert_eq!(files[0].len(), 6);
+        assert!(files[0].values().all(|contents| !contents.is_empty()));
+        assert!(files[0] == files[1], "consume queue files differ");
+    }
+
+    #[test]
+    fn a_dispatch_batch_keeps_the_commit_log_order_across_queues() {
+        let (store, states) = tracking_store(6, Duration::ZERO, None);
+        let mut requests = interleaved_requests(&["TrackingTopic0", "TrackingTopic1"], 3, 32);
+        // The tracked queue of a topic is the one with the topic's parity.
+        for request in &mut requests {
+            let parity = i32::from(request.topic == "TrackingTopic1");
+            request.queue_id = request.queue_id * 2 + parity;
+            request.sys_flag = MessageSysFlag::TRANSACTION_NOT_TYPE;
+        }
+
+        CommitLogDispatcherBuildConsumeQueue::new(store).dispatch_batch(&mut requests);
+
+        // Reput resumes at the highest offset in any queue, so each prefix of the writes must hold
+        // every message up to its last one.
+        let expected: Vec<_> = requests
+            .iter()
+            .map(|request| (request.queue_id, request.commit_log_offset))
+            .collect();
+        assert_eq!(*states[0].position_log.lock(), expected);
+    }
+
+    #[test]
+    fn readers_see_queues_grow_during_batch_dispatch_and_topic_deletion_waits() {
+        let root = tempdir().expect("tempdir");
+        let topic = CheetahString::from_static_str("TopicA");
+        let deleted = CheetahString::from_static_str("TopicB");
+        let (store, _) = consume_queue_load_store(root.path(), &topic);
+        let mut requests = interleaved_requests(&["TopicA", "TopicB"], 2, 8_000);
+        requests.retain(|request| request.sys_flag == MessageSysFlag::TRANSACTION_NOT_TYPE);
+        let mut next = HashMap::<(CheetahString, i32), i64>::new();
+        for request in &mut requests {
+            let offset = next.entry((request.topic.clone(), request.queue_id)).or_default();
+            request.consume_queue_offset = *offset;
+            *offset += 1;
+        }
+        let expected = next[&(topic.clone(), 0)];
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut last = 0;
+                while !done.load(Ordering::Acquire) {
+                    let current = store
+                        .find_consume_queue(&topic, 0)
+                        .map_or(0, |queue| queue.read().get_max_offset_in_queue());
+                    assert!(current >= last, "{current} follows {last}");
+                    last = current;
+                }
+            });
+            scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    store.clone().with_topic_closing(&deleted, |_| {});
+                }
+            });
+            let dispatcher = CommitLogDispatcherBuildConsumeQueue::new(store.clone());
+            for batch in requests.chunks_mut(32) {
+                dispatcher.dispatch_batch(batch);
+            }
+            done.store(true, Ordering::Release);
+        });
+        let queue = store.find_consume_queue(&topic, 0).expect("a dispatched queue");
+        assert_eq!(queue.read().get_max_offset_in_queue(), expected);
+    }
+
+    /// Destroys every queue of `topic` as a topic deletion does.
+    fn delete_topic(store: &ConsumeQueueStore, topic: &CheetahString) {
+        store.clone().with_topic_closing(topic, |store| {
+            if let Some(queues) = store.find_consume_queue_map(topic) {
+                assert!(store.retire_topic_queue_snapshot(topic, &queues).is_empty());
+            }
+            assert!(store.remove_topic_if_empty(topic));
+        });
+    }
+
+    #[test]
+    fn a_deleted_topic_resolves_new_queues_from_offset_zero() {
+        let root = tempdir().expect("tempdir");
+        let topic = CheetahString::from_static_str("RecreatedTopic");
+        let (store, _) = consume_queue_load_store(root.path(), &topic);
+        for _ in 0..3 {
+            let mut handle = store.resolve_queue_offset(&topic, 1);
+            store.increase_resolved_queue_offset(&mut handle, 1);
+        }
+        let first = store
+            .find_consume_queue(&topic, 1)
+            .expect("the append created the queue");
+        let mut held = store.resolve_queue_offset(&topic, 1);
+        assert_eq!(held.live_slot(&store.inner.queue_offset_operator).next_offset(), 3);
+
+        delete_topic(&store, &topic);
+        assert!(store.find_consume_queue(&topic, 1).is_none());
+
+        let mut handle = store.resolve_queue_offset(&topic, 1);
+        assert_eq!(handle.live_slot(&store.inner.queue_offset_operator).next_offset(), 0);
+        let second = store
+            .find_consume_queue(&topic, 1)
+            .expect("the next append creates it again");
+        assert!(!second.ptr_eq(&first));
+        // A handle held across the deletion moves to the new slot as well.
+        store.increase_resolved_queue_offset(&mut held, 2);
+        assert_eq!(handle.live_slot(&store.inner.queue_offset_operator).next_offset(), 2);
+    }
+
+    /// Appends race with topic deletions. Once a deletion has returned, a resolved queue must have
+    /// a tracked consume queue, and its slot must be the one the offset table holds.
+    #[test]
+    fn resolutions_after_a_concurrent_deletion_use_the_replacement_queue() {
+        let root = tempdir().expect("tempdir");
+        let topic = CheetahString::from_static_str("ChurnTopic");
+        let (store, _) = consume_queue_load_store(root.path(), &topic);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for queue_id in 0..4 {
+                let (store, topic, stop) = (&store, &topic, &stop);
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Acquire) {
+                        let mut handle = store.resolve_queue_offset(topic, queue_id % 2);
+                        store.increase_resolved_queue_offset(&mut handle, 1);
+                    }
+                });
+            }
+            for _ in 0..200 {
+                delete_topic(&store, &topic);
+                // No deletion runs now, so what an append resolves must stay current.
+                let mut handle = store.resolve_queue_offset(&topic, 0);
+                assert!(store.find_consume_queue(&topic, 0).is_some());
+                let before = store
+                    .inner
+                    .queue_offset_operator
+                    .current_queue_offset(&topic_queue_key(&topic, 0));
+                store.increase_resolved_queue_offset(&mut handle, 1);
+                let after = handle.live_slot(&store.inner.queue_offset_operator).next_offset();
+                assert!(after > before, "{after} follows {before}");
+            }
+            stop.store(true, Ordering::Release);
+        });
+        assert_eq!(
+            store
+                .inner
+                .queue_offset_operator
+                .current_queue_offset(&topic_queue_key(&topic, 0)),
+            store
+                .resolve_queue_offset(&topic, 0)
+                .live_slot(&store.inner.queue_offset_operator)
+                .next_offset()
+        );
     }
 
     #[test]

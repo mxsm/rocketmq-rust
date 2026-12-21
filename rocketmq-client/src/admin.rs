@@ -90,6 +90,8 @@ pub use mq_admin_message_index_read_ext::MQAdminMessageIndexReadExt;
 #[cfg(feature = "admin-read")]
 pub use mq_admin_message_index_read_ext::MessageIndexQuery;
 #[cfg(feature = "admin-read")]
+pub use mq_admin_message_index_read_ext::MessageTailRead;
+#[cfg(feature = "admin-read")]
 pub use mq_admin_message_index_read_ext::MessageTraceRead;
 #[cfg(feature = "admin-read")]
 pub use mq_admin_message_index_read_ext::MessageTraceRecordsRead;

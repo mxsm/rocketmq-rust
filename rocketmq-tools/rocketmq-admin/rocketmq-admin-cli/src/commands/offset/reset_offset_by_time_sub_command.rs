@@ -23,9 +23,12 @@ use rocketmq_runtime::common::time_utils::current_millis;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::{confirm_or_proceed, prompt_label};
 use rocketmq_admin_core::client_adapter::services::offset::OffsetService;
+use rocketmq_admin_core::client_adapter::services::offset::QueueResetPosition;
 use rocketmq_admin_core::client_adapter::services::offset::ResetOffsetByTimeRequest;
 use rocketmq_admin_core::client_adapter::services::offset::ResetOffsetByTimeResult;
+use rocketmq_admin_core::client_adapter::services::offset::ResetQueueOffsetRequest;
 
 /// Parse a timestamp string in one of the three supported forms:
 ///   - `"now"`  -> current system time in milliseconds
@@ -43,19 +46,14 @@ fn parse_timestamp(s: &str) -> CanonicalResult<u64> {
         let millis = Local
             .from_local_datetime(&ndt)
             .single()
-            .ok_or_else(|| crate::errors::argument_invalid(format!("Ambiguous local datetime: {s}")))?
+            .ok_or_else(|| crate::errors::argument_invalid("Ambiguous local datetime"))?
             .timestamp_millis();
         if millis < 0 {
-            return Err(crate::errors::argument_invalid(format!(
-                "Parsed timestamp is negative (before epoch): {millis}"
-            )));
+            return Err(crate::errors::argument_invalid("Timestamp precedes the epoch"));
         }
         return Ok(millis as u64);
     }
-    Err(crate::errors::argument_invalid(format!(
-        "Cannot parse timestamp '{}'. Supported formats: 'now', milliseconds (integer), 'yyyy-MM-dd#HH:mm:ss:SSS'",
-        s
-    )))
+    Err(crate::errors::argument_invalid("Unsupported timestamp format"))
 }
 
 fn format_timestamp(ms: u64) -> String {
@@ -79,32 +77,82 @@ pub struct ResetOffsetByTimeSubCommand {
     #[arg(
         short = 's',
         long = "timestamp",
-        required = true,
+        required_unless_present = "offset",
         help = "target timestamp: 'now', milliseconds, or 'yyyy-MM-dd#HH:mm:ss:SSS'"
     )]
-    timestamp: String,
+    timestamp: Option<String>,
+
+    #[arg(
+        short = 'b',
+        long = "broker",
+        requires = "queue",
+        conflicts_with_all = ["cluster", "force"],
+        help = "Broker address for a single queue reset"
+    )]
+    broker: Option<String>,
+
+    #[arg(
+        short = 'q',
+        long = "queue",
+        requires = "broker",
+        value_parser = clap::value_parser!(i32).range(0..),
+        help = "queue ID on the selected Broker"
+    )]
+    queue: Option<i32>,
+
+    #[arg(
+        short = 'o',
+        long = "offset",
+        requires_all = ["broker", "queue"],
+        value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64),
+        help = "set this queue offset directly, skipping the timestamp lookup"
+    )]
+    offset: Option<u64>,
+
+    #[arg(short = 'c', long = "cluster", help = "limit the topic-wide reset to this cluster")]
+    cluster: Option<String>,
+
+    #[arg(
+        short = 'f',
+        long = "force",
+        help = "request a forced topic-wide reset (true or false, default false). Server-side mode may ignore this flag"
+    )]
+    force: Option<bool>,
 }
 
 impl ResetOffsetByTimeSubCommand {
+    fn target_timestamp(&self) -> CanonicalResult<u64> {
+        let timestamp = self
+            .timestamp
+            .as_deref()
+            .ok_or_else(|| crate::errors::argument_invalid("Missing timestamp"))?;
+        parse_timestamp(timestamp)
+    }
+
     fn request(&self) -> CanonicalResult<ResetOffsetByTimeRequest> {
-        let group = self.group.trim();
-        if group.is_empty() {
-            return Err(crate::errors::argument_invalid(
-                "Consumer group name (--group / -g) cannot be empty",
-            ));
-        }
-
-        let topic = self.topic.trim();
-        if topic.is_empty() {
-            return Err(crate::errors::argument_invalid(
-                "Topic name (--topic / -t) cannot be empty",
-            ));
-        }
-
         Ok(
-            ResetOffsetByTimeRequest::try_new(group, topic, parse_timestamp(&self.timestamp)?)?
+            ResetOffsetByTimeRequest::try_new(&self.group, &self.topic, self.target_timestamp()?)?
+                .with_cluster(self.cluster.clone())?
+                .with_force(self.force)
                 .with_optional_namesrv_addr(self.common_args.namesrv_addr.clone()),
         )
+    }
+
+    fn queue_request(&self) -> CanonicalResult<Option<ResetQueueOffsetRequest>> {
+        match (&self.broker, self.queue, self.offset) {
+            (None, None, None) => Ok(None),
+            (Some(broker), Some(queue), offset) if self.cluster.is_none() && self.force.is_none() => {
+                let position = match offset {
+                    Some(offset) => QueueResetPosition::Offset(offset),
+                    None => QueueResetPosition::Timestamp(self.target_timestamp()?),
+                };
+                Ok(Some(
+                    ResetQueueOffsetRequest::try_new(&self.group, &self.topic, broker, queue, position)?
+                        .with_optional_namesrv_addr(self.common_args.namesrv_addr.clone()),
+                ))
+            }
+            _ => Err(crate::errors::argument_invalid("Invalid queue reset scope")),
+        }
     }
 
     fn print_result(request: &ResetOffsetByTimeRequest, result: ResetOffsetByTimeResult) {
@@ -147,7 +195,9 @@ impl ResetOffsetByTimeSubCommand {
                 println!("  Total Queues: {}", entries.len());
                 println!("  Requested timestamp: {}", format_timestamp(request.timestamp()));
                 println!();
-                println!("Note: With force=false, queues may retain their previous offsets.");
+                if !request.force() {
+                    println!("Note: With force=false, queues may retain their previous offsets.");
+                }
             }
             ResetOffsetByTimeResult::Legacy {
                 rollback_stats,
@@ -206,11 +256,50 @@ impl CommandExecute for ResetOffsetByTimeSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        if let Some(request) = self.queue_request()? {
+            let scope = super::consumer_scope(request.group().as_str(), request.topic().as_str(), None);
+            let broker = prompt_label(request.broker().as_str());
+            let queue = request.queue_id();
+            let position = match request.position() {
+                QueueResetPosition::Offset(offset) => format!("offset {offset}"),
+                QueueResetPosition::Timestamp(timestamp) => format!("timestamp {timestamp}"),
+            };
+            if !confirm_or_proceed(
+                &client_runtime,
+                "Reset",
+                format!("{scope} on Broker {broker}, queue {queue} to {position}"),
+                self.common_args.skip_confirm,
+            )
+            .await?
+            {
+                return Ok(());
+            }
+            let offset =
+                OffsetService::reset_queue_offset_by_request_with_credentials(request, credentials, client_runtime)
+                    .await?;
+            println!("Broker: {broker} Queue: {queue} Reset Offset: {offset}");
+            return Ok(());
+        }
         let request = self.request()?;
+        let mut scope = super::consumer_scope(request.group().as_str(), request.topic().as_str(), None);
+        if let Some(cluster) = request.cluster() {
+            scope.push_str(&format!(" in cluster {}", prompt_label(cluster.as_str())));
+        }
+        let force = if request.force() { " with force=true" } else { "" };
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Reset offsets for",
+            format!("{scope} to timestamp {}{force}", request.timestamp()),
+            self.common_args.skip_confirm,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result = OffsetService::reset_offset_by_time_by_request_with_credentials(
             request.clone(),
             credentials,
-            client_runtime.clone(),
+            client_runtime,
         )
         .await?;
         Self::print_result(&request, result);

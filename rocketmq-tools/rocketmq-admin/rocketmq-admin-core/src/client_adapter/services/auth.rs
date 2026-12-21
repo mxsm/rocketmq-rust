@@ -903,6 +903,7 @@ impl AuthService {
                 let broker_addrs = resolve_master_targets(admin, request.target())
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+                crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
                 let results = futures::future::join_all(broker_addrs.into_iter().map(|broker_addr| async move {
                     admin
                         .get_user(broker_addr.clone(), request.username().clone())
@@ -963,6 +964,7 @@ impl AuthService {
                 let broker_addrs = resolve_master_targets(admin, request.target())
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+                crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
                 let results = futures::future::join_all(broker_addrs.into_iter().map(|broker_addr| {
                     let filter = filter.clone();
                     async move {
@@ -1144,6 +1146,7 @@ impl AuthService {
                 let broker_addrs = resolve_master_targets(admin, request.target())
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+                crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
                 let results = futures::future::join_all(broker_addrs.into_iter().map(|broker_addr| async move {
                     admin
                         .get_acl(broker_addr.clone(), request.subject().clone())
@@ -1204,6 +1207,7 @@ impl AuthService {
                 let broker_addrs = resolve_master_and_slave_targets(admin, request.target())
                     .await
                     .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+                crate::client_adapter::security::record_aggregate_size(broker_addrs.len());
                 let results = futures::future::join_all(broker_addrs.into_iter().map(|broker_addr| {
                     let subject_filter = subject_filter.clone();
                     let resource_filter = resource_filter.clone();

@@ -18,7 +18,7 @@ pub mod properties;
 pub mod view;
 pub use batch::{MessageBatch, Outgoing};
 pub use content::{Message, MessageBuilder, MessageFlag};
-pub use properties::{Properties, PropertyError, SystemKey, UserKey};
+pub use properties::{EncodedProperties, Properties, PropertyError, SystemKey, UserKey};
 pub use view::MessageView;
 
 use std::cmp::Ordering;

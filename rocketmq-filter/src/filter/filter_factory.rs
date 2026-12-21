@@ -199,15 +199,12 @@ impl FilterFactory {
         FILTER_REGISTRY.get(filter_type).map(|entry| Arc::clone(&*entry))
     }
 
-    /// Retrieves the default SQL-92 filter implementation.
-    ///
-    /// This is a convenience method that returns the pre-registered SQL-92 filter.
-    /// It is equivalent to calling `factory.get("SQL92")` but provides a more
-    /// ergonomic API for the common case of SQL filtering.
+    /// Looks up the filter currently registered under `SQL92`.
+    /// Registering another filter with that type replaces the default.
     ///
     /// # Returns
     ///
-    /// An `Arc` to the SQL-92 filter implementation.
+    /// A cloned `Arc` to the current SQL92 filter.
     ///
     /// # Examples
     ///

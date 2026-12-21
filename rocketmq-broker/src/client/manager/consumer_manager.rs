@@ -140,8 +140,9 @@ pub struct ConsumerManager {
     session_registry: Arc<OnceLock<Weak<SessionRegistry>>>,
     /// Consumer-id change notification policy captured for each group registration.
     session_notify_table: Arc<DashMap<(CheetahString, SessionId), bool>>,
-    /// Per-group ordered side-effect queues. Group state transitions enqueue before releasing
-    /// their group guard, and exactly one lock-free callback drainer preserves that order.
+    /// Per-group ordered side-effect queues. Group state transitions enqueue callback batches
+    /// before releasing their group guard. One drainer per group takes the queue mutex to pop
+    /// the oldest batch, then releases it before running the callbacks.
     session_callback_queues: Arc<DashMap<CheetahString, Arc<ConsumerSessionCallbackQueue>>>,
     #[cfg(test)]
     empty_group_barriers: Arc<RwLock<Option<EmptyGroupBarrierPair>>>,
@@ -154,7 +155,7 @@ pub struct ConsumerManager {
     consumer_ids_change_listener_list: Arc<RwLock<Vec<ConsumerListener>>>,
     /// Optional broker statistics manager (set once during initialization)
     broker_stats_manager: Option<Weak<BrokerStatsManager>>,
-    /// Broker configuration (used for enable_fast_channel_event_process flag)
+    /// Optional broker configuration supplied at construction.
     broker_config: Option<Arc<BrokerConfig>>,
     /// Timeout for considering a consumer session expired (in milliseconds).
     channel_expired_timeout: u64,

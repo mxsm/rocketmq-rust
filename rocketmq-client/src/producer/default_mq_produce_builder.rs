@@ -137,10 +137,7 @@ impl DefaultMQProducerBuilder {
 
     #[inline]
     pub fn name_server_addr(mut self, name_server_addr: impl Into<CheetahString>) -> Self {
-        self.client_config.namesrv_addr = Some(name_server_addr.into());
-        self.client_config
-            .namespace_initialized
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.client_config.set_namesrv_addr(name_server_addr.into());
         self
     }
 
@@ -258,8 +255,9 @@ impl DefaultMQProducerBuilder {
         self
     }
 
-    /// Set the maximum timeout per request (milliseconds).
-    /// None means no limit
+    /// Caps the timeout in milliseconds for each send attempt that has a retry remaining.
+    /// The final or only attempt can use the remaining overall send budget.
+    /// Omit this call to use the overall deadline for every attempt.
     #[inline]
     pub fn send_msg_max_timeout_per_request(mut self, timeout: u32) -> Self {
         self.send_msg_max_timeout_per_request = Some(timeout);
@@ -267,7 +265,7 @@ impl DefaultMQProducerBuilder {
     }
 
     /// Set the maximum hold time for message batching (milliseconds).
-    /// None means no delay
+    /// Omit this call to keep the accumulator's current setting. A new accumulator starts at 10 ms.
     #[inline]
     pub fn batch_max_delay_ms(mut self, delay_ms: u32) -> Self {
         self.batch_max_delay_ms = Some(delay_ms);
@@ -275,7 +273,7 @@ impl DefaultMQProducerBuilder {
     }
 
     /// Set the maximum message body size for a single batch (bytes).
-    /// None means no limit
+    /// Omit this call to keep the accumulator's current setting. A new accumulator starts at 32 KiB.
     #[inline]
     pub fn batch_max_bytes(mut self, bytes: u64) -> Self {
         self.batch_max_bytes = Some(bytes);
@@ -283,7 +281,7 @@ impl DefaultMQProducerBuilder {
     }
 
     /// Set the maximum total message body size for the accumulator (bytes).
-    /// None means no limit
+    /// Omit this call to keep the accumulator's current setting. A new accumulator starts at 32 MiB.
     #[inline]
     pub fn total_batch_max_bytes(mut self, bytes: u64) -> Self {
         self.total_batch_max_bytes = Some(bytes);

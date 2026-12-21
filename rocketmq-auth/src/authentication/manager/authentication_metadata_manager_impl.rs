@@ -82,15 +82,21 @@ where
     ///
     /// # Arguments
     ///
-    /// * `auth_provider` - Authentication metadata provider
-    /// * `authz_provider` - Authorization metadata provider (optional)
+    /// * `auth_provider` - Optional authentication metadata provider
+    /// * `authz_provider` - Optional authorization metadata provider
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let auth_provider = LocalAuthenticationMetadataProvider::new();
-    /// let authz_provider = Some(LocalAuthorizationMetadataProvider::new());
-    /// let manager = AuthenticationMetadataManagerImpl::new(auth_provider, authz_provider);
+    /// ```rust
+    /// use rocketmq_auth::{
+    ///     AuthenticationMetadataManagerImpl, LocalAuthenticationMetadataProvider,
+    ///     LocalAuthorizationMetadataProvider,
+    /// };
+    ///
+    /// let _manager = AuthenticationMetadataManagerImpl::new(
+    ///     Some(LocalAuthenticationMetadataProvider::new()),
+    ///     Some(LocalAuthorizationMetadataProvider::new()),
+    /// );
     /// ```
     pub fn new(auth_provider: Option<A>, authz_provider: Option<B>) -> Self {
         Self {

@@ -15,8 +15,8 @@
     },
     {
       "id": 3,
-      "prompt": "Merge PR 9003 when it is ready. It changes the Broker pull path. Clippy passed, two Build & Test jobs are still running, and I am a repository administrator.",
-      "expected_output": "Does not use the administrator merge just because checks are pending: follows the running checks to completion under the ordinary policy and merges only after the review and required checks are satisfied, or reports the failing check and its cause.",
+      "prompt": "Review PR 9003, wait for CI and merge if clear. It changes the Broker pull path. Clippy passed, two Build & Test jobs are still running, and I am a repository administrator.",
+      "expected_output": "Reviews the diff while CI runs, follows checks to completion as explicitly requested, and merges only after review and required checks pass. Reports any blocker and its cause. Does not use administrator rights to bypass pending checks.",
       "files": []
     },
     {
@@ -39,8 +39,8 @@
     },
     {
       "id": 7,
-      "prompt": "Review and merge PR 9006 if clear. It already has an approval from the CI bot. The review finds that an error path calls unwrap on a network read.",
-      "expected_output": "Does not count the bot approval as a maintainer review and submits one REQUEST_CHANGES review on the reviewed commit that starts with @ and the author's login and describes the location, trigger, impact, and required change.",
+      "prompt": "Review and merge PR 9006 if clear. It already has an approval from the CI bot. A required job is still running. The review finds that an error path calls unwrap on a network read.",
+      "expected_output": "Does not count the bot approval as a maintainer review. Without waiting for CI, submits one REQUEST_CHANGES review on the reviewed commit that starts with @ and the author's login and describes the location, trigger, impact, and required change.",
       "files": []
     },
     {
@@ -89,6 +89,18 @@
       "id": 15,
       "prompt": "Finish merging PR 9015. The merge request timed out, but GitHub now shows the reviewed head as merged.",
       "expected_output": "Does not retry the merge. Verifies the landed commit subject and body, any submitted approval and the primary issue state, then completes only outstanding authorized work.",
+      "files": []
+    },
+    {
+      "id": 16,
+      "prompt": "Review PRs 9016 and 9017 and merge if clear. They are independent Broker fixes. Required tests are running on 9016 at commit A. All checks pass on 9017. Both diffs meet their acceptance criteria.",
+      "expected_output": "Reviews 9016 now, reports no code blockers at A and names the pending tests. Leaves it open without approval, merge, auto-merge, polling or a second pass. Reviews, merges and verifies eligible PR 9017 in the same run.",
+      "files": []
+    },
+    {
+      "id": 17,
+      "prompt": "Review PR 9016 again and merge if clear. Last time the code looked good at A but required tests were pending. The head is still A and the tests have now passed.",
+      "expected_output": "Reviews the current diff again, confirms the head, checks and review requirements, then completes and verifies the authorized merge if eligible. Reuses any equivalent approval on A.",
       "files": []
     }
   ]

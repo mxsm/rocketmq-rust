@@ -24,6 +24,7 @@
 mod admission;
 mod diagnostics;
 mod executor;
+mod listener_pool;
 mod policy;
 
 pub use diagnostics::BlockingExecutorSnapshot;
@@ -42,3 +43,4 @@ pub(crate) use admission::GlobalBlockingBudget;
 pub(crate) use diagnostics::BlockingExecutorAggregate;
 pub(crate) use diagnostics::BlockingTaskTable;
 pub(crate) use diagnostics::IsolatedBlockingTables;
+pub(crate) use executor::ListenerThreads;

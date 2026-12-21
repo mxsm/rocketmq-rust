@@ -12,30 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Two read-only snapshots on a single authenticated, pinned session.
-mod output;
+//! CLI options and the optional local snapshot handoff.
 mod pipe;
 
-use std::future::poll_fn;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use futures::FutureExt;
-use futures::future::Shared;
-use rocketmq_admin_core::core::consumer_observation::{
-    MAX_CONSUMER_PROGRESS_ROWS, QueueSample, QueueSampleRequest, SampleFailureKind, SampleStage, SampleState,
-};
-use rocketmq_admin_core::read_client_adapter::{ClientRuntime, ReadAdminSession};
-use tokio::time::{Instant, sleep_until};
+pub(crate) use rocketmq_admin_core::diagnostics::LagOutput;
+use rocketmq_admin_core::diagnostics::{self, LagPlan};
+pub(super) use rocketmq_admin_core::diagnostics::{Row, Stop, terminal_status};
+use rocketmq_admin_core::read_client_adapter::ClientRuntime;
+use tokio::time::Instant;
 
 use super::context::{ContextArgs, Selected};
-use super::snapshot::{Pending, Save};
+use super::snapshot::Save;
 use super::task::{Operation, Report, Status};
-pub(crate) use output::LagOutput;
-pub(super) use output::{Row, decimal, lag_report, record_round};
-use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub enum DiagnoseCommands {
@@ -77,53 +71,24 @@ pub(super) fn parse_interval(value: &str) -> Result<Duration, &'static str> {
 
 pub(crate) struct LagTask {
     selected: Selected,
-    request: QueueSampleRequest,
-    interval: Duration,
+    plan: LagPlan,
     save: Option<Box<Save>>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Stop {
-    Interrupt,
-    Deadline,
-    Closed,
-}
-
-impl Stop {
-    pub(super) fn status(self) -> Status {
-        match self {
-            Self::Interrupt => Status::Cancelled,
-            Self::Deadline => Status::Timeout,
-            Self::Closed => Status::Failed,
-        }
-    }
-
-    fn report(self) -> Report {
-        let mut report = Report::failure(Operation::DiagnoseLag, self.status(), "sample");
-        report.output_closed = matches!(self, Self::Closed);
-        report
-    }
 }
 
 impl LagTask {
     pub(super) fn prepare(selected: Selected, args: LagArgs) -> Result<Self, (Status, &'static str)> {
-        let request = QueueSampleRequest::try_new(
-            selected.request.cluster(),
+        let plan = LagPlan::try_new(
+            selected.target.request().cluster(),
             &args.group,
             &args.topic,
-            MAX_CONSUMER_PROGRESS_ROWS,
+            args.interval,
         )
         .map_err(|_| (Status::Invalid, "options"))?;
-        if args.save.is_some() && selected.references_env(super::snapshot::KEY_ENV) {
+        if args.save.is_some() && selected.target.references_env(super::snapshot::KEY_ENV) {
             return Err((Status::Invalid, "snapshot_key"));
         }
         let save = args.save.as_deref().map(Save::prepare).transpose()?.map(Box::new);
-        Ok(Self {
-            selected,
-            request,
-            save,
-            interval: args.interval,
-        })
+        Ok(Self { selected, plan, save })
     }
 
     pub(super) async fn run(
@@ -131,166 +96,35 @@ impl LagTask {
         runtime: Arc<ClientRuntime>,
         cancel: impl Future<Output = ()> + Send + 'static,
     ) -> Report {
-        // One signal registration spans startup, both bounded reads, the wait and publication.
-        // A shared future caches the winner even when the sampler consumes it.
-        let deadline = Instant::now() + self.interval + Duration::from_secs(16);
+        // Keep a single stop signal through both sampling and atomic publication.
+        let deadline = Instant::now() + self.plan.timeout();
         let stop = wait_for_stop(cancel, deadline).shared();
-        if let Some(reason) = stop.clone().now_or_never() {
-            return reason.report();
-        }
-
-        let mut open = std::pin::pin!(self.selected.open(runtime.clone()));
-        let opened = tokio::select! {
-            biased;
-            reason = stop.clone() => {
-                // Starting the SDK is not cancellation-safe. Finish establishing
-                // ownership, then close without sending a sample request.
-                if let Ok((mut session, _)) = open.await {
-                    session.shutdown().await;
-                }
-                return reason.report();
-            }
-            result = &mut open => result,
-        };
-        let (mut session, _) = match opened {
-            Ok(opened) => opened,
-            Err((_, status, stage)) => return Report::failure(Operation::DiagnoseLag, status, stage),
-        };
-        let (mut report, pending) = self.observe(&mut session, stop.clone()).await;
-        session.shutdown().await;
-        // An RPC timeout can still yield a useful handoff. Only the command
-        // stop signal revokes publication while the session drains.
-        if let Some(reason) = stop.clone().now_or_never() {
-            report.status = reason.status();
-            report.output_closed = matches!(reason, Stop::Closed);
-        } else if let Some(pending) = pending {
+        let (result, pending) = self
+            .plan
+            .observe_with_capture(
+                &self.selected.diagnostics(),
+                runtime.clone(),
+                stop.clone(),
+                self.save.as_ref().map(|save| &save.mapping),
+                |first, latest, routes| self.save.as_ref()?.stage(first, latest, routes),
+            )
+            .await;
+        let mut report = Report::diagnostic(Operation::DiagnoseLag, result);
+        if let Some(pending) = pending {
             pending
                 .publish(&mut report, runtime.service_context().storage_io(), stop, deadline)
                 .await;
         }
         report
     }
-
-    async fn observe(
-        &self,
-        session: &mut ReadAdminSession,
-        stop: Shared<impl Future<Output = Stop>>,
-    ) -> (Report, Option<Box<Pending>>) {
-        if let Some(reason) = stop.clone().now_or_never() {
-            return (reason.report(), None);
-        }
-        let mut first = None;
-        loop {
-            let cancelled = stop.clone().map(drop);
-            let result = if let Some(save) = &self.save {
-                session
-                    .sample_queues_for_snapshot(&self.selected.request, &self.request, &save.mapping, cancelled)
-                    .await
-            } else {
-                session
-                    .sample_queues(&self.selected.request, &self.request, cancelled)
-                    .await
-                    .map(|sample| (sample, None))
-            };
-            let Ok((sample, route)) = result else {
-                return (Report::failure(Operation::DiagnoseLag, Status::Failed, "session"), None);
-            };
-            let stopped = stop.clone().now_or_never();
-            let terminal = stopped.map(Stop::status).or_else(|| terminal_status(&sample));
-            if terminal.is_some() || first.is_some() {
-                let mut report = self.report(first.as_ref().map(|(s, _)| s), &sample, terminal);
-                let pending = match (&self.save, first, stopped) {
-                    (Some(save), Some((previous, first_route)), None) => {
-                        save.stage(&previous, &sample, [first_route, route])
-                    }
-                    _ => None,
-                };
-                report.output_closed = matches!(stopped, Some(Stop::Closed));
-                return (report, pending);
-            }
-            let due = Instant::from_std(sample.started_at) + self.interval;
-            let stopped = tokio::select! {
-                biased;
-                reason = stop.clone() => Some(reason),
-                _ = sleep_until(due) => stop.clone().now_or_never(),
-            };
-            if let Some(reason) = stopped {
-                let mut report = self.report(None, &sample, Some(reason.status()));
-                report.output_closed = matches!(reason, Stop::Closed);
-                return (report, None);
-            }
-            first = Some((sample, route));
-        }
-    }
 }
 
-// The sampler polls cancellation before each RPC. Check all three conditions
-// on every poll, including polls driven by an immediately available reply.
-// The timer only wakes an idle task while it is awaiting a reply or interval.
-pub(super) async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: Instant) -> Stop {
-    let mut cancel = std::pin::pin!(cancel);
-    loop {
-        let next = deadline.min(Instant::now() + Duration::from_millis(50));
-        let mut wake = std::pin::pin!(sleep_until(next));
-        let reason = poll_fn(|cx| {
-            if cancel.as_mut().poll(cx).is_ready() {
-                Poll::Ready(Some(Stop::Interrupt))
-            } else if Instant::now() >= deadline {
-                Poll::Ready(Some(Stop::Deadline))
-            } else if pipe::is_closed() {
-                Poll::Ready(Some(Stop::Closed))
-            } else {
-                wake.as_mut().poll(cx).map(|()| None)
-            }
-        })
-        .await;
-        if let Some(reason) = reason {
-            return reason;
-        }
-    }
+pub(crate) async fn wait_for_stop(cancel: impl Future<Output = ()>, deadline: Instant) -> Stop {
+    diagnostics::wait_for_stop(cancel, deadline, output_closed).await
 }
 
 pub(super) fn output_closed() -> bool {
     pipe::is_closed()
-}
-
-pub(super) fn terminal_status(sample: &QueueSample) -> Option<Status> {
-    use SampleFailureKind as Kind;
-    if sample.state == SampleState::Cancelled {
-        return Some(Status::Cancelled);
-    }
-    if sample.failures.iter().any(|f| f.kind == Kind::Denied) {
-        return Some(Status::Denied);
-    }
-    if sample
-        .failures
-        .iter()
-        .any(|f| f.stage == SampleStage::TopicRoute && f.kind == Kind::MissingRoute)
-    {
-        return Some(Status::NotFound);
-    }
-    // The sampler caps details independently of the total. An omitted
-    // failure could be a denial. Do not infer its type or repeat the read.
-    if sample.failures.iter().any(|f| f.kind == Kind::Mismatch) {
-        return Some(Status::Failed);
-    }
-    if sample.failure_count > sample.failures.len() {
-        return Some(if sample.state == SampleState::Partial {
-            Status::Partial
-        } else {
-            Status::Failed
-        });
-    }
-    if sample.state == SampleState::Failed {
-        return Some(
-            if !sample.failures.is_empty() && sample.failures.iter().all(|f| f.kind == Kind::Timeout) {
-                Status::Timeout
-            } else {
-                Status::Failed
-            },
-        );
-    }
-    None
 }
 
 #[cfg(test)]

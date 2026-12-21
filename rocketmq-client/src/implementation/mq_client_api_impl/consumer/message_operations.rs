@@ -255,6 +255,19 @@ impl MQClientAPIImpl {
         boundary_type: BoundaryType,
         timeout_millis: u64,
     ) -> crate::ClientResult<i64> {
+        self.search_offset_by_timestamp_with_lo(addr, message_queue, timestamp, boundary_type, timeout_millis, None)
+            .await
+    }
+
+    pub(crate) async fn search_offset_by_timestamp_with_lo(
+        &self,
+        addr: &str,
+        message_queue: &MessageQueue,
+        timestamp: i64,
+        boundary_type: BoundaryType,
+        timeout_millis: u64,
+        lo: Option<bool>,
+    ) -> crate::ClientResult<i64> {
         let request_header = SearchOffsetRequestHeader {
             topic: message_queue.topic().clone(),
             lite_topic: None,
@@ -266,7 +279,7 @@ impl MQClientAPIImpl {
                     broker_name: Some(message_queue.broker_name().clone()),
                     ..Default::default()
                 }),
-                lo: None,
+                lo,
             }),
         };
         let request = self.create_request_command(RequestCode::SearchOffsetByTimestamp, request_header);
@@ -725,30 +738,7 @@ impl MQClientAPIImpl {
                         .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                         .unwrap_or_default();
                     if mix_all::is_lmq(Some(topic.as_str())) && message.reconsume_times() == 0 && !dispatch.is_empty() {
-                        let queues: Vec<&str> = dispatch.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                        let data = message
-                            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
-                            .unwrap_or_default();
-                        let queue_offsets: Vec<&str> = data.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                        let Some(position) = queues.iter().position(|&q| q == topic.as_str()) else {
-                            warn!(
-                                "LMQ dispatch queue does not contain topic={}, dispatch={}",
-                                topic, dispatch
-                            );
-                            continue;
-                        };
-                        let Some(offset_value) = queue_offsets.get(position) else {
-                            warn!(
-                                "LMQ queue offset is missing for topic={}, dispatch={}, offsets={}",
-                                topic, dispatch, data
-                            );
-                            continue;
-                        };
-                        let Ok(offset) = offset_value.parse::<i64>() else {
-                            warn!(
-                                "LMQ queue offset is invalid for topic={}, offset={}",
-                                topic, offset_value
-                            );
+                        let Some(offset) = Self::lmq_dispatch_offset(topic.as_str(), dispatch, message) else {
                             continue;
                         };
                         ExtraInfoUtil::write_start_offset_info_map_key(

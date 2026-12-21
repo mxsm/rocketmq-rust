@@ -73,26 +73,32 @@ impl NameServerAddressUtils {
     }
 
     pub fn validate_instance_endpoint(endpoint: &str) -> bool {
-        let endpoint_without_scheme = if let Some((scheme, rest)) = endpoint.split_once("://") {
-            if scheme.is_empty() || !scheme.chars().all(is_word_char) {
-                return false;
+        if let Some(index) = endpoint.find("://") {
+            let scheme = &endpoint[..index];
+            if !scheme.is_empty()
+                && scheme.chars().all(is_word_char)
+                && Self::matches_instance_endpoint(&endpoint[index + 3..])
+            {
+                return true;
             }
-            rest
-        } else {
-            endpoint
-        };
+        }
+        Self::matches_instance_endpoint(endpoint)
+    }
 
-        let Some(instance_part) = endpoint_without_scheme.strip_prefix(INSTANCE_PREFIX) else {
+    fn matches_instance_endpoint(endpoint: &str) -> bool {
+        let Some(instance_part) = endpoint.strip_prefix(INSTANCE_PREFIX) else {
             return false;
         };
-        let word_prefix_len = instance_part
-            .find(|value: char| !is_word_char(value))
-            .unwrap_or(instance_part.len());
-        let word_prefix = &instance_part[..word_prefix_len];
-        let Some(separator_index) = word_prefix.find('_') else {
+        let Some(dot_index) = instance_part.find('.') else {
             return false;
         };
-        separator_index > 0 && separator_index + 1 < word_prefix.len()
+        let word_prefix = &instance_part[..dot_index];
+        if !word_prefix.chars().all(is_word_char) {
+            return false;
+        }
+        word_prefix
+            .char_indices()
+            .any(|(index, value)| value == '_' && index > 0 && index + 1 < word_prefix.len())
     }
 
     pub fn parse_instance_id_from_endpoint(endpoint: &str) -> Option<String> {
@@ -100,7 +106,7 @@ impl NameServerAddressUtils {
             None
         } else {
             let start = endpoint.rfind('/').map_or(0, |index| index + 1);
-            let dot_pos = endpoint.find('.').unwrap_or(endpoint.len());
+            let dot_pos = endpoint.find('.')?;
             endpoint.get(start..dot_pos).map(str::to_owned)
         }
     }
@@ -121,19 +127,28 @@ mod tests {
 
     #[test]
     fn validate_instance_endpoint_matches_java_prefix_shape() {
-        assert!(NameServerAddressUtils::validate_instance_endpoint("MQ_INST_abc_def"));
+        assert!(NameServerAddressUtils::validate_instance_endpoint(
+            "MQ_INST_abc_def.example.com"
+        ));
         assert!(NameServerAddressUtils::validate_instance_endpoint(
             "http://MQ_INST_abc_def.example.com"
         ));
         assert!(NameServerAddressUtils::validate_instance_endpoint(
+            "ons://MQ_INST_abc_def.example.com"
+        ));
+        assert!(!NameServerAddressUtils::validate_instance_endpoint("MQ_INST_abc_def"));
+        assert!(!NameServerAddressUtils::validate_instance_endpoint(
             "ons://MQ_INST_abc_def"
+        ));
+        assert!(!NameServerAddressUtils::validate_instance_endpoint(
+            "MQ_INST_abc_def-extra.example.com"
         ));
         assert!(!NameServerAddressUtils::validate_instance_endpoint("http://invalid"));
         assert!(!NameServerAddressUtils::validate_instance_endpoint(
             "http://MQ_INST_abc_"
         ));
         assert!(!NameServerAddressUtils::validate_instance_endpoint(
-            "bad-scheme://MQ_INST_abc_def"
+            "bad-scheme://MQ_INST_abc_def.example.com"
         ));
     }
 
@@ -146,6 +161,10 @@ mod tests {
         assert_eq!(
             NameServerAddressUtils::parse_instance_id_from_endpoint("http://MQ_INST_abc_def.example.com").as_deref(),
             Some("MQ_INST_abc_def")
+        );
+        assert_eq!(
+            NameServerAddressUtils::parse_instance_id_from_endpoint("MQ_INST_abc_def"),
+            None
         );
         assert_eq!(NameServerAddressUtils::parse_instance_id_from_endpoint(""), None);
     }

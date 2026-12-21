@@ -35,8 +35,6 @@ use crate::service::diagnosis_collector::QueueLagBreakdown;
 use crate::service::diagnosis_evidence::ConsumerGroupState;
 use crate::service::diagnosis_evidence::TopicActivity;
 use crate::service::diagnosis_rules::conclusion;
-use crate::service::diagnosis_rules::severity;
-use crate::service::diagnosis_rules::table;
 use crate::service::diagnosis_rules::ConsumerLagPolicy;
 use crate::service::diagnosis_rules::Finding;
 use crate::service::diagnosis_service;
@@ -49,6 +47,7 @@ use crate::tools::consumer_tools::QueueLag;
 use crate::tools::diagnosis_tools::DiagnoseConsumerGroupArgs;
 use crate::tools::executor::NotFoundEntity;
 use crate::tools::executor::ToolFailure;
+use rocketmq_admin_core::core::diagnosis;
 
 pub(crate) const CONSUMER_GROUP_EVIDENCE_VERSION: &str = "rocketmq-mcp.evidence.consumer-group.v1";
 pub(crate) const CONSUMER_GROUP_RULES_VERSION: &str = "rocketmq-mcp.rules.consumer-group.v1";
@@ -197,32 +196,25 @@ pub(crate) fn evaluate(
     let snapshot = evidence.snapshot(args);
     let progress = evidence.progress.as_ref().ok();
     let figures = progress.map(ConsumerProgressSummary::figures);
-    let input = table::RuleInput {
-        lag: figures.unwrap_or(LagFigures::UNOBSERVED),
-        route: None,
-        group: evidence.group.as_ref().ok(),
-        topic_config: None,
-        retry: evidence.retry.as_ref().ok(),
-        dead_letter: evidence.dead_letter.as_ref().ok(),
-        thresholds: &thresholds,
-    };
-    let mut findings = table::evaluate(&input);
-    if input.has_backlog() {
-        findings.extend(
+    let mut assessment: Assessment = diagnosis::assess_group(
+        figures,
+        evidence.group.as_ref().ok(),
+        evidence.retry.as_ref().ok(),
+        evidence.dead_letter.as_ref().ok(),
+        &thresholds,
+    )
+    .into();
+    if assessment.backlog {
+        assessment.findings.extend(
             progress
                 .and_then(lag_concentrated_on_topic)
                 .map(|finding| ("lag_concentrated_on_topic", finding)),
         );
         // The sort is stable, so equally confident conclusions keep the order they fired in.
-        findings.sort_by(|left, right| right.1.confidence.total_cmp(&left.1.confidence));
+        assessment
+            .findings
+            .sort_by(|left, right| right.1.confidence.total_cmp(&left.1.confidence));
     }
-    let assessment = Assessment {
-        severity: figures.map_or(Severity::Unknown, |figures| {
-            severity::grade(figures, &thresholds, input.consumption_stopped())
-        }),
-        backlog: input.has_backlog(),
-        findings,
-    };
     let mut report = diagnosis_service::build_lag_report(LagReport {
         report_type: "consumer_group",
         rules_version: CONSUMER_GROUP_RULES_VERSION,
@@ -250,8 +242,8 @@ pub(crate) fn evaluate(
 /// One Topic holds most of the backlog of a group that consumes several.
 fn lag_concentrated_on_topic(progress: &ConsumerProgressSummary) -> Option<Finding> {
     let top = progress.topics.first()?;
-    let share = table::share(top.lag, progress.total_lag);
-    if progress.topic_count < 2 || share < table::CONCENTRATION_RATIO {
+    let share = diagnosis::share(top.lag, progress.total_lag);
+    if progress.topic_count < 2 || share < diagnosis::CONCENTRATION_RATIO {
         return None;
     }
     Some(Finding {
@@ -330,6 +322,7 @@ fn report_absent_group(
 pub(crate) mod fixtures {
     use super::*;
     use crate::service::diagnosis_collector::fixtures as lag;
+    use crate::service::diagnosis_evidence::TopicActivityExt;
 
     pub(crate) fn args() -> DiagnoseConsumerGroupArgs {
         DiagnoseConsumerGroupArgs {
@@ -362,9 +355,9 @@ pub(crate) mod fixtures {
             total_lag: queues.iter().map(|queue| queue.lag).sum(),
             consume_tps,
             inflight_total: queues.iter().map(|queue| queue.inflight).sum(),
-            delay: ConsumeDelay::measure(&queues, lag::now_millis()),
+            delay: crate::service::diagnosis_collector::measure_delay(&queues, lag::now_millis()),
             topics: TopicLag::worst(&queues),
-            queues: QueueLagBreakdown::from_queues(queues),
+            queues: crate::service::diagnosis_collector::lag_breakdown(queues),
             truncated: false,
             generated_at: lag::NOW.to_string(),
         }

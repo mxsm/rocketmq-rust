@@ -33,6 +33,8 @@ use crate::protocol::body::topic_info_wrapper::topic_config_wrapper::BrokerTopic
 use crate::protocol::body::topic_info_wrapper::topic_config_wrapper::RegistrationQueueConfig;
 #[cfg(test)]
 use crate::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
+use crate::protocol::fastjson::decode_with_numeric_keys;
+use crate::protocol::fastjson::quote_unquoted_numeric_object_keys;
 use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use crate::protocol::DataVersion;
 use crate::protocol::RemotingDeserializable;
@@ -277,7 +279,7 @@ impl<T: serde::de::DeserializeOwned + From<TopicConfig> + Default> BrokerRegistr
         compressed: bool,
         broker_version: RocketMqVersion,
         limits: RegisterBrokerDecodeLimits,
-        decode_json: impl FnOnce(&[u8], usize) -> serde_json::Result<Self>,
+        decode_json: impl Fn(&[u8], usize) -> serde_json::Result<Self>,
     ) -> rocketmq_error::Result<Self> {
         if bytes.len() > limits.max_wire_bytes {
             return Err(invalid_registration(format!(
@@ -295,7 +297,16 @@ impl<T: serde::de::DeserializeOwned + From<TopicConfig> + Default> BrokerRegistr
             let hint = (bytes.len() / 192).min(limits.max_topic_count).min(32 * 1024);
             let body = crate::protocol::body::topic_info_wrapper::topic_config_wrapper::with_registration_topic_hint(
                 hint,
-                || decode_json(bytes, hint),
+                || {
+                    // Java Fastjson can emit unquoted queue IDs in a static topic's currIdMap.
+                    decode_json(bytes, hint).or_else(|error| {
+                        std::str::from_utf8(bytes)
+                            .ok()
+                            .and_then(quote_unquoted_numeric_object_keys)
+                            .and_then(|json| decode_json(json.as_bytes(), hint).ok())
+                            .ok_or(error)
+                    })
+                },
             )
             .map_err(|source| {
                 error!("Failed to decode RegisterBrokerBody: {:?}", source);
@@ -383,7 +394,8 @@ impl<T: serde::de::DeserializeOwned + From<TopicConfig> + Default> BrokerRegistr
 
             for i in 0..topic_queue_mapping_num {
                 let buffer = read_entry(&mut buf, "queue mapping", limits.max_single_entry_bytes)?;
-                let info = TopicQueueMappingInfo::decode(buffer).map_err(invalid_registration_source)?;
+                let info =
+                    decode_with_numeric_keys::<TopicQueueMappingInfo>(buffer).map_err(invalid_registration_source)?;
                 let Some(topic) = info.topic.clone().filter(|topic| !topic.is_empty()) else {
                     return Err(invalid_registration(format!("queue mapping {i} has no topic name")));
                 };

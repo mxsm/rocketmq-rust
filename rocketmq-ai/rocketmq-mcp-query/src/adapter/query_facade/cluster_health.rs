@@ -31,9 +31,7 @@ use crate::model::contract::QueryResult;
 use crate::model::contract::QuerySource;
 use crate::model::diagnosis::DiagnosisReport;
 use crate::service::cluster_health;
-use crate::service::cluster_health::BrokerInventory;
 use crate::service::cluster_health::ClusterHealthEvidence;
-use crate::service::cluster_health::ReplicationSummary;
 use crate::tools::diagnosis_tools::GetClusterHealthArgs;
 use crate::tools::executor::ToolFailure;
 use crate::tools::executor::ToolRejection;
@@ -91,7 +89,7 @@ where
         &cluster.name,
         session.broker_rows().await,
     )
-    .map(|rows| BrokerInventory::from_rows(&cluster.name, &rows.data, observed_at()));
+    .map(|rows| cluster_health::broker_inventory(&cluster.name, rows.data, observed_at()));
     // No Broker name selects every master the cluster has registered.
     let replication = note(
         &mut completeness,
@@ -99,12 +97,7 @@ where
         &cluster.name,
         budget.read(session.ha_status(&[], false, &[])).await,
     )
-    .map(|ha| {
-        let mut summary = ReplicationSummary::from_ha(&ha.data, inventory.as_ref().ok(), observed_at());
-        // The source names the physical cluster; the report names the configured one.
-        summary.cluster.clone_from(&cluster.name);
-        summary
-    });
+    .map(|ha| cluster_health::replication_summary(&cluster.name, ha.data, inventory.as_ref().ok(), observed_at()));
 
     let report = cluster_health::evaluate(&args, ClusterHealthEvidence { inventory, replication }, &policy_profile);
     Ok(wrap_report(completeness, report))

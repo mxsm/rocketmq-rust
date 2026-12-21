@@ -33,17 +33,19 @@ use crate::commands::CommandExecute;
 use crate::commands::Commands;
 use crate::commands::Dispatch;
 
+pub(crate) mod flat;
 mod powershell;
 mod process;
-
-const ACL_ACCESS_KEY_ENV: &str = "ROCKETMQ_ACL_ACCESS_KEY";
-const ACL_SECRET_KEY_ENV: &str = "ROCKETMQ_ACL_SECRET_KEY";
-const ACL_SECURITY_TOKEN_ENV: &str = "ROCKETMQ_ACL_SECURITY_TOKEN";
+pub(crate) use process::{interrupt, with_change_client, with_local_runtime, with_preview_client};
 
 #[derive(Parser)]
 #[command(name = "rocketmq-admin-cli")]
 #[command(about = "Rocketmq Rust admin commands", long_about = None, author="mxsm")]
 pub struct RocketMQCli {
+    /// Default NameServer list for cluster commands. Separate addresses with semicolons.
+    #[arg(short = 'n', long = "namesrvAddr", global = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    namesrv_addr: Option<String>,
+
     #[arg(long, global = true, help = "Include controlled diagnostic fields in error output")]
     verbose: bool,
 
@@ -66,7 +68,11 @@ impl RocketMQCli {
     /// Returns Clap's structured parse error for invalid arguments and display
     /// outcomes such as help or version output.
     pub fn try_parse_from_java_compatible_args() -> Result<Self, clap::Error> {
-        Self::try_parse_from(normalize_java_compatible_args(std::env::args_os()))
+        Self::parse_args(std::env::args_os())
+    }
+
+    pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Self, clap::Error> {
+        Self::try_parse_from(normalize_java_compatible_args(args))
     }
 
     fn verbosity(&self) -> CliVerbosity {
@@ -78,12 +84,15 @@ impl RocketMQCli {
     }
 
     fn dispatch(&self) -> CanonicalResult<Dispatch<'_>> {
+        // Tasks use local data or a named context with pinned endpoints.
+        // Preserve their output format and reject conflicting global options
+        // before loading the context or opening a client.
+        if (self.completion.is_some() || self.namesrv_addr.is_some())
+            && let Some(task) = self.commands.as_ref().and_then(Commands::task)
+        {
+            return Ok(Dispatch::Task(task.conflicting_options()));
+        }
         if let Some(shell) = &self.completion {
-            // A task owns stdout once parsed. Reject mixed requests without
-            // loading a context, opening a client or printing a shell script.
-            if let Some(task) = self.commands.as_ref().and_then(Commands::task) {
-                return Ok(Dispatch::Task(task.conflicting_options()));
-            }
             generate_completion(shell)?;
             return Ok(Dispatch::Complete);
         }
@@ -108,7 +117,13 @@ impl RocketMQCli {
                     .finish_embedded(&client_runtime, options, self.verbosity())
                     .await;
             }
-            Ok(Dispatch::Remote(commands)) => execute_remote(commands, client_runtime).await,
+            Ok(Dispatch::Remote(commands)) => {
+                let runtime = match &self.namesrv_addr {
+                    Some(addr) => client_runtime.with_default_namesrv_addr(addr.clone()),
+                    None => client_runtime,
+                };
+                execute_remote(commands, runtime).await
+            }
         };
         self.exit_code(result)
     }
@@ -159,59 +174,69 @@ pub(crate) fn write_local_output(bytes: &[u8]) -> CanonicalResult<()> {
 }
 
 async fn execute_remote(commands: &Commands, runtime: Arc<ClientRuntime>) -> CanonicalResult<()> {
-    commands.execute(credentials_from_environment()?, runtime).await
-}
-
-fn credentials_from_environment() -> CanonicalResult<Option<AdminCredentials>> {
-    credentials_from_values(
-        read_optional_env(ACL_ACCESS_KEY_ENV)?,
-        read_optional_env(ACL_SECRET_KEY_ENV)?,
-        read_optional_env(ACL_SECURITY_TOKEN_ENV)?,
-    )
-}
-
-fn read_optional_env(name: &'static str) -> CanonicalResult<Option<String>> {
-    match std::env::var(name) {
-        Ok(value) => Ok(non_blank(value)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(crate::errors::argument_invalid(format!(
-            "{name} must contain valid Unicode"
-        ))),
-    }
-}
-
-fn credentials_from_values(
-    access_key: Option<String>,
-    secret_key: Option<String>,
-    security_token: Option<String>,
-) -> CanonicalResult<Option<AdminCredentials>> {
-    let access_key = access_key.and_then(non_blank);
-    let secret_key = secret_key.and_then(non_blank);
-    let security_token = security_token.and_then(non_blank);
-    match (access_key, secret_key, security_token) {
-        (None, None, None) => Ok(None),
-        (Some(access_key), Some(secret_key), security_token) => {
-            AdminCredentials::try_new(access_key, secret_key, security_token)
-                .map(Some)
-                .map_err(|error| error.into_error())
-        }
-        _ => Err(crate::errors::argument_invalid(
-            "ROCKETMQ_ACL_ACCESS_KEY and ROCKETMQ_ACL_SECRET_KEY must be supplied together; the security token is \
-             optional",
-        )),
-    }
-}
-
-fn non_blank(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    let credentials = AdminCredentials::from_environment().map_err(|error| error.into_error())?;
+    commands.execute(credentials, runtime).await
 }
 
 /// Writes the single canonical CLI projection and returns its process exit code.
 pub fn render_cli_error(error: &CanonicalError, verbosity: CliVerbosity) -> i32 {
     let output = CliErrorView::from_error(error).output(verbosity);
-    let _ = writeln!(std::io::stderr().lock(), "{}", output.stderr());
+    let diagnostic = crate::commands::group_state::diagnostic(error);
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "{}",
+        diagnostic.as_deref().unwrap_or(output.stderr())
+    );
     output.exit_code().as_i32()
+}
+
+// Older native lookups used -c for a small fixed set of character sets.
+// Never reinterpret a write's scope, an explicit --cluster or the Java entry.
+fn preserve_native_message_charset(options: &mut [OsString]) {
+    // Accept attached values on the original short options. Be conservative
+    // about grouped flags (e.g. -ys) since they can enable delivery.
+    if options.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        // An LMQ needs -c for parent selection even for a topic named ASCII.
+        let topic = arg
+            .strip_prefix("--topic=")
+            .or_else(|| arg.strip_prefix("-t"))
+            .unwrap_or(arg);
+        if rocketmq_model::common::mix_all::is_lmq(Some(topic.trim_start_matches('=').trim())) {
+            return true;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            return !matches!(
+                long.split('=').next(),
+                Some("topic" | "printBody" | "messageId" | "msgId" | "timeout" | "namesrvAddr" | "yes" | "verbose")
+            );
+        }
+        arg.starts_with('-')
+            && arg != "-y"
+            && !matches!(arg.as_bytes().get(1), Some(b'c' | b't' | b'p' | b'i' | b'T' | b'n'))
+    }) {
+        return;
+    }
+    for i in 0..options.len() {
+        let Some(suffix) = options[i].to_str().and_then(|arg| arg.strip_prefix("-c")) else {
+            continue;
+        };
+        let value = if suffix.is_empty() {
+            options.get(i + 1).and_then(|value| value.to_str())
+        } else {
+            Some(suffix.trim_start_matches('='))
+        };
+        if let Some(label) = value
+            && ["UTF-8", "UTF8", "ASCII", "ISO-8859-1", "latin1", "latin-1"]
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(label))
+        {
+            options[i] = if suffix.is_empty() {
+                "--charset".into()
+            } else {
+                format!("--charset={label}").into()
+            };
+        }
+    }
 }
 
 fn normalize_java_compatible_args<I>(args: I) -> Vec<OsString>
@@ -229,13 +254,25 @@ where
         })
         .collect();
 
+    let native = flat::command_index(&args).is_none();
+    flat::expand(&mut args);
+
+    let Some(group) = flat::operand_index(&args, 1) else {
+        return args;
+    };
+    let Some(index) = flat::operand_index(&args, group + 1) else {
+        return args;
+    };
+    if args[group] != "message" {
+        return args;
+    }
+    if native && args[index] == "queryMsgById" {
+        preserve_native_message_charset(&mut args[index + 1..]);
+    }
+
     // Clap needs an equals sign for optional values to keep grouped short flags such as -pdf.
     // Accept the Java command's space-separated boolean values at the process boundary.
-    let mut path = args.iter().enumerate().skip(1).filter(|(_, arg)| *arg != "--verbose");
-    if let (Some((_, group)), Some((index, command))) = (path.next(), path.next())
-        && group == "message"
-        && command == "printMsgByQueue"
-    {
+    if args[index] == "printMsgByQueue" {
         let mut options = args.split_off(index + 1).into_iter().peekable();
         while let Some(mut option) = options.next() {
             if matches!(
@@ -255,12 +292,56 @@ where
 #[cfg(test)]
 mod tests {
     use super::RocketMQCli;
-    use super::credentials_from_values;
     use super::normalize_java_compatible_args;
     use clap::CommandFactory;
     use clap::Parser;
     use rocketmq_error::CliExitCode;
     use std::ffi::OsString;
+
+    #[test]
+    fn native_charset_shorthand_never_changes_java_or_delivery_scope() {
+        let args = |name: &str, options: &[&str]| {
+            normalize_java_compatible_args(
+                [name, "message", "queryMsgById", "-t", "Orders"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII"])[5], "--charset");
+        assert_eq!(args("rocketmq-admin-cli", &["-clatin1"])[5], "--charset=latin1");
+        assert_eq!(args("mqadmin-rs", &["-c", "ASCII"])[5], "-c");
+        for prefix in [
+            ["-n", "127.0.0.1:9876", "message"],
+            ["message", "--namesrvAddr", "127.0.0.1:9876"],
+        ] {
+            let normalized = normalize_java_compatible_args(
+                std::iter::once("rocketmq-admin-cli")
+                    .chain(prefix)
+                    .chain(["queryMsgById", "-c", "ASCII"])
+                    .map(OsString::from),
+            );
+            assert_eq!(normalized[5], "--charset");
+        }
+
+        for attached in [
+            "-iAC11000100002A9F0000000000000001",
+            "-tOrders",
+            "-pfalse",
+            "-T1000",
+            "-n127.0.0.1:9876",
+        ] {
+            assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", attached])[5], "--charset");
+        }
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", "-ystrue"])[5], "-c");
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", "-s", "true"])[5], "-c");
+        assert_eq!(
+            args("rocketmq-admin-cli", &["-c", "ASCII", "-g", "orders", "-d", "client"])[5],
+            "-c"
+        );
+        assert_eq!(args("rocketmq-admin-cli", &["-c", "ASCII", "-f", "UTF-8"])[5], "-c");
+        assert_eq!(args("rocketmq-admin-cli", &["--cluster", "ASCII"])[5], "--cluster");
+    }
 
     #[test]
     fn normalizes_java_multi_character_short_broker_name_option() {
@@ -273,6 +354,44 @@ mod tests {
         ]);
 
         assert_eq!(args[3], OsString::from("--brokerName"));
+    }
+
+    #[test]
+    fn global_nameserver_preserves_java_print_by_queue_boolean_values() {
+        for prefix in [
+            &["-n", "localhost:9876", "message"][..],
+            &["message", "--namesrvAddr", "localhost:9876"],
+            &["--namesrvAddr=localhost:9876", "--verbose", "message"],
+            &["message", "-nlocalhost:9876"],
+        ] {
+            let args = std::iter::once("rocketmq-admin-cli")
+                .chain(prefix.iter().copied())
+                .chain([
+                    "printMsgByQueue",
+                    "-t",
+                    "orders",
+                    "-a",
+                    "broker-a",
+                    "-i",
+                    "0",
+                    "-p",
+                    "false",
+                    "-d",
+                    "true",
+                ])
+                .map(OsString::from);
+            let matches = RocketMQCli::command()
+                .try_get_matches_from(normalize_java_compatible_args(args))
+                .unwrap();
+            let options = matches
+                .subcommand_matches("message")
+                .unwrap()
+                .subcommand_matches("printMsgByQueue")
+                .unwrap();
+            assert_eq!(options.get_one::<String>("namesrv_addr").unwrap(), "localhost:9876");
+            assert!(!options.get_flag("print_msg"));
+            assert!(options.get_flag("print_body"));
+        }
     }
 
     #[test]
@@ -434,30 +553,5 @@ mod tests {
             cli.handle(crate::commands::test_client_runtime()).await,
             CliExitCode::USAGE.as_i32()
         );
-    }
-
-    #[test]
-    fn acl_environment_is_optional_and_requires_complete_credentials() {
-        assert!(credentials_from_values(None, None, None).unwrap().is_none());
-        assert!(credentials_from_values(Some("access".into()), None, None).is_err());
-        assert!(credentials_from_values(None, Some("secret".into()), None).is_err());
-        assert!(credentials_from_values(None, None, Some("token".into())).is_err());
-        assert!(credentials_from_values(Some(" ".into()), Some("secret".into()), None).is_err());
-    }
-
-    #[test]
-    fn acl_environment_builds_redacted_admin_credentials() {
-        let credentials = credentials_from_values(
-            Some(" access-value-42 ".into()),
-            Some(" secret-value-42 ".into()),
-            Some(" token-value-42 ".into()),
-        )
-        .unwrap();
-
-        let debug = format!("{:?}", credentials.expect("credentials"));
-        assert!(!debug.contains("access-value-42"));
-        assert!(!debug.contains("secret-value-42"));
-        assert!(!debug.contains("token-value-42"));
-        assert!(debug.contains("<redacted>"));
     }
 }

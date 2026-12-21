@@ -49,6 +49,11 @@ pub struct PopCheckPoint {
     pub retry_topic_version: Option<i32>,
     #[serde(rename = "rg", default, skip_serializing_if = "Option::is_none")]
     pub retry_policy_generation: Option<u64>,
+    /// A negative acknowledgement that does not count as a consumption attempt: the revived message
+    /// keeps its reconsume times. RocketMQ Java writes this field as `sp`; it is written here only when
+    /// set, and checkpoints without it read as `false`.
+    #[serde(rename = "sp", default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspend: bool,
 }
 
 impl PopCheckPoint {
@@ -224,7 +229,7 @@ impl Display for PopCheckPoint {
             f,
             "PopCheckPoint [start_offset={}, pop_time={}, invisible_time={}, bit_map={}, num={}, queue_id={}, \
              topic={}, cid={}, revive_offset={}, queue_offset_diff={:?}, broker_name={}, re_put_times={}, \
-             retry_topic_version={:?}, retry_policy_generation={:?}]",
+             retry_topic_version={:?}, retry_policy_generation={:?}, suspend={}]",
             self.start_offset,
             self.pop_time,
             self.invisible_time,
@@ -238,7 +243,8 @@ impl Display for PopCheckPoint {
             self.broker_name.as_deref().unwrap_or("None"),
             self.re_put_times.as_deref().unwrap_or("None"),
             self.retry_topic_version,
-            self.retry_policy_generation
+            self.retry_policy_generation,
+            self.suspend
         )
     }
 }
@@ -266,6 +272,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         checkpoint.add_diff(5);
         assert_eq!(checkpoint.queue_offset_diff, vec![5]);
@@ -288,6 +295,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         assert_eq!(checkpoint.index_of_ack(12), 2);
     }
@@ -309,6 +317,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         assert_eq!(checkpoint.index_of_ack(5), -1);
     }
@@ -330,6 +339,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         assert_eq!(checkpoint.ack_offset_by_index(2), 12);
     }
@@ -351,6 +361,7 @@ mod tests {
             re_put_times: Some(CheetahString::from("5")),
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         assert_eq!(checkpoint.parse_re_put_times(), 5);
     }
@@ -372,6 +383,7 @@ mod tests {
             re_put_times: Some(CheetahString::from("invalid")),
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         assert_eq!(checkpoint.parse_re_put_times(), i32::MAX);
     }
@@ -393,6 +405,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         assert_eq!(checkpoint.parse_re_put_times(), 0);
     }
@@ -414,6 +427,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         let p2 = PopCheckPoint {
             start_offset: 20,
@@ -439,6 +453,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         let p2 = PopCheckPoint {
             start_offset: 20,
@@ -464,6 +479,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         let p2 = PopCheckPoint {
             start_offset: 10,
@@ -489,6 +505,7 @@ mod tests {
             re_put_times: Some(CheetahString::from("test_reput")),
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         let serialized = serde_json::to_string(&p).unwrap();
         let deserialized: PopCheckPoint = serde_json::from_str(&serialized).unwrap();
@@ -520,6 +537,7 @@ mod tests {
         let deserialized: PopCheckPoint = serde_json::from_str(data).unwrap();
         assert_eq!(deserialized.broker_name, None);
         assert_eq!(deserialized.re_put_times, None);
+        assert!(!deserialized.suspend);
     }
 
     #[test]
@@ -539,12 +557,34 @@ mod tests {
             re_put_times: Some(CheetahString::from("test_reput")),
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
         let display = format!("{}", p);
         let expected = "PopCheckPoint [start_offset=10, pop_time=20, invisible_time=30, bit_map=40, num=50, \
                         queue_id=60, topic=test_topic, cid=test_cid, revive_offset=70, queue_offset_diff=[1, 2, 3], \
                         broker_name=test_broker, re_put_times=test_reput, retry_topic_version=None, \
-                        retry_policy_generation=None]";
+                        retry_policy_generation=None, suspend=false]";
         assert_eq!(display, expected);
+    }
+
+    #[test]
+    fn suspend_uses_the_java_field_name_and_is_written_only_when_set() {
+        let mut point = PopCheckPoint {
+            topic: CheetahString::from("test_topic"),
+            cid: CheetahString::from("test_cid"),
+            ..Default::default()
+        };
+        assert!(!serde_json::to_string(&point).unwrap().contains("\"sp\""));
+
+        point.suspend = true;
+        let encoded = serde_json::to_string(&point).unwrap();
+        assert!(encoded.contains("\"sp\":true"));
+        assert!(serde_json::from_str::<PopCheckPoint>(&encoded).unwrap().suspend);
+
+        // RocketMQ Java writes the field even when it is false.
+        let java = r#"{"bm":0,"c":"test_cid","d":[0],"it":30000,"n":1,"pt":1700000000000,"q":0,"ro":0,"so":7,"sp":true,"t":"test_topic"}"#;
+        assert!(serde_json::from_str::<PopCheckPoint>(java).unwrap().suspend);
+        let java = java.replace("\"sp\":true", "\"sp\":false");
+        assert!(!serde_json::from_str::<PopCheckPoint>(&java).unwrap().suspend);
     }
 }

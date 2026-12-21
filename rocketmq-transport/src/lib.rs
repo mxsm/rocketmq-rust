@@ -51,13 +51,13 @@ mod hook_registry;
 #[cfg(all(target_os = "linux", feature = "linux-sendfile"))]
 mod linux;
 mod net;
+mod outbound_request;
 pub mod prelude;
 mod proxy_protocol;
 mod public_api;
 mod remoting;
 mod remoting_server;
 mod request_ordering;
-mod request_outcome;
 mod request_processor;
 mod rpc;
 mod runtime;

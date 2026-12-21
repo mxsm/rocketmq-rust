@@ -16,6 +16,9 @@ use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerService;
 use rocketmq_admin_core::client_adapter::services::broker::ResetMasterFlushOffsetRequest;
 
@@ -26,6 +29,9 @@ pub struct ResetMasterFlushOffsetSubCommand {
 
     #[arg(short = 'o', long = "offset", required = false, help = "the offset to reset at")]
     offset: Option<i64>,
+
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl ResetMasterFlushOffsetSubCommand {
@@ -41,6 +47,20 @@ impl CommandExecute for ResetMasterFlushOffsetSubCommand {
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
         let request = self.request()?;
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Reset the master flush offset to",
+            format!(
+                "{} on Broker {}",
+                request.master_flush_offset(),
+                prompt_label(request.broker_addr().as_str())
+            ),
+            self.confirmation.yes,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         BrokerService::reset_master_flush_offset_by_request_with_credentials(
             request.clone(),
             credentials,

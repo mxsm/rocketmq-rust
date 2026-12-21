@@ -14,6 +14,8 @@
 
 //! Result pane: tables, documents, the running view, and the getting-started guide.
 
+#[cfg(feature = "agent-control")]
+mod agent;
 mod broker_map;
 mod queue_lag;
 pub(super) mod trends;
@@ -32,7 +34,8 @@ use super::widgets;
 use super::Ctx;
 use super::HitTarget;
 use super::ViewCache;
-use crate::result_view::BrokerMap;
+use crate::result_view::lacks_target_check;
+use crate::result_view::Chart;
 use crate::result_view::ChartData;
 use crate::result_view::Grid;
 use crate::result_view::LineKind;
@@ -48,6 +51,7 @@ use crate::state::Pane;
 use crate::text::display_width;
 use crate::text::slice_columns;
 use crate::text::truncate;
+use crate::view_model::TopicUpdateStatus;
 
 /// Ticks the border keeps the outcome color after a command finished.
 const FLASH_TICKS: u64 = 36;
@@ -74,6 +78,10 @@ pub(super) struct ResultLayout {
 }
 
 impl ResultLayout {
+    fn visible_chart(self, result: &ResultView) -> Option<&Chart> {
+        result.chart().filter(|_| !self.chart.is_empty())
+    }
+
     pub(super) fn prepare_trends(&mut self, state: &mut AppState, wide: bool) -> Option<usize> {
         let total = state.lag_history()?.series().len();
         let layout = trends::Layout::new(self.area, wide)?;
@@ -152,7 +160,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
     let motion = state.motion();
     let focused = state.focus == FocusArea::Result;
     let running = state.execution.phase() == ExecutionPhase::Running;
-    let result = state.result().filter(|_| !running);
+    let result = state.displayed_result();
 
     let mut border = ctx.pane_border(Pane::Result);
     if running {
@@ -173,15 +181,38 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 
     if let (Some(layout), Some(history)) = (layout.trends, state.monitoring.as_ref()) {
         trends::paint(frame, ctx, layout, history, view);
+        #[cfg(feature = "agent-control")]
+        if state.overlay() == crate::state::Overlay::None {
+            view.drawn_query = state.agent_snapshot().map(|snapshot| crate::agent::admission::Drawn {
+                snapshot: snapshot.clone(),
+                view: rocketmq_tui_protocol::View::LagHistory,
+            });
+        }
         return;
     }
-    let mut title = vec![widgets::pane_title(result.map_or("Result", ResultView::title), focused)];
+    let caption = result.map_or("Result", ResultView::title);
+    #[cfg(feature = "agent-control")]
+    let agent = state
+        .agent_result_details()
+        .map(|(command, cluster)| (format!("Agent · {command}"), cluster));
+    #[cfg(feature = "agent-control")]
+    let caption = agent.as_ref().map_or(caption, |(owner, _)| owner.as_str());
+    let mut title = vec![widgets::pane_title(caption, focused)];
     if state.result_zoom {
         title.push(Span::styled("zoomed ", theme::faint()));
     }
     let mut title = Line::from(title);
     let available = usize::from(layout.area.width).saturating_sub(title.width() + 8);
     let status = status(ctx, available);
+    #[cfg(feature = "agent-control")]
+    if let Some((_, cluster)) = agent {
+        // A clipped cluster name could identify a different target.
+        let target = Span::styled(format!("· {} ", cluster.escape_debug()), theme::muted());
+        let reserved = title.width() + status.as_ref().map_or(0, Line::width) + 4;
+        if reserved + target.width() <= usize::from(layout.area.width) {
+            title.spans.insert(1, target);
+        }
+    }
     if let Some(status) = status.as_ref().filter(|_| state.monitoring.is_some()) {
         let room = usize::from(layout.area.width).saturating_sub(status.width() + 4);
         if title.width() > room {
@@ -192,14 +223,38 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
     if let Some(status) = status {
         block = block.title_top(status.right_aligned());
     }
+    let warning = target_warning(state);
+    #[cfg(feature = "agent-control")]
+    let warning = warning.or_else(|| agent::footer(layout, result?.agent_snapshot.as_ref()?));
+    let unknown = result.is_some_and(|view| view.topic_update == Some(TopicUpdateStatus::Unknown));
+    let reserved = warning.is_some() || unknown;
+    let mut footer = warning.unwrap_or_default();
+    if unknown {
+        // Keep the recovery instruction visible after toasts expire and when
+        // the row with the unconfirmed write has scrolled out of view.
+        let available = usize::from(layout.area.width).saturating_sub(footer.width() + 2);
+        let advice = " Check current state first. Do not retry. ";
+        let compact = if available >= advice.len() {
+            advice
+        } else {
+            " Check first. No retry. "
+        };
+        footer.push_span(Span::styled(compact, theme::bold(theme::WARNING)));
+    }
     if let Some(result) = result {
         if matches!(result.body(), ResultBody::Lines(_)) {
             let wrap = if result.wraps() { " wrap on " } else { " wrap off " };
-            block = block.title_bottom(Line::from(Span::styled(wrap, theme::faint())));
+            footer.push_span(Span::styled(wrap, theme::faint()));
         }
-        if let Some(position) = position(result, layout) {
+        // Keep the warning legible even when the grid position spans most of a narrow pane.
+        if let Some(position) = position(result, layout)
+            .filter(|position| !reserved || footer.width() + position.width() + 2 <= usize::from(layout.area.width))
+        {
             block = block.title_bottom(position.right_aligned());
         }
+    }
+    if !footer.spans.is_empty() {
+        block = block.title_bottom(footer);
     }
     frame.render_widget(block, layout.area);
     view.register(layout.area, HitTarget::Result);
@@ -209,11 +264,17 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
 
     let buffer = frame.buffer_mut();
     match result {
-        _ if running => paint_running(buffer, ctx, layout.rows),
+        None if running => paint_running(buffer, ctx, layout.rows),
         None => paint_guide(buffer, ctx, layout.rows),
         Some(result) => {
             match result.body() {
-                ResultBody::Grid(grid) => paint_grid(buffer, ctx, layout, result, grid, view),
+                ResultBody::Grid(grid) => {
+                    paint_grid(buffer, ctx, layout, result, grid, view);
+                    #[cfg(feature = "agent-control")]
+                    if !layout.body.is_empty() && state.overlay() == crate::state::Overlay::None {
+                        view.drawn_query = agent::drawn(layout, result);
+                    }
+                }
                 ResultBody::Lines(_) => paint_lines(buffer, ctx, layout.body, result),
             }
             let track = layout.scrollbar;
@@ -229,6 +290,30 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, layout: ResultLayout, view
             );
         }
     }
+}
+
+/// Use the request that produced the pane, even if the operator has moved the selection.
+fn target_warning(state: &AppState) -> Option<Line<'static>> {
+    state.context_name.as_ref()?;
+    // Manual consumer and topic commands can still use unscoped APIs.
+    #[cfg(feature = "agent-control")]
+    if matches!(
+        state.agent_result_details(),
+        Some((
+            "consumer.progress" | crate::monitoring::COMMAND | "topic.route" | "topic.cluster",
+            _
+        ))
+    ) {
+        return None;
+    }
+    let unverified = match &state.execution {
+        CommandExecutionState::Running {
+            execution_id,
+            command_id,
+        } => state.reviewed_execution != Some(*execution_id) && lacks_target_check(command_id),
+        _ => state.result().is_some_and(|result| result.unverified_target),
+    };
+    unverified.then(|| Line::styled(" Target unverified ", theme::bold(theme::WARNING)))
 }
 
 /// Builds the outcome marker shown in the top border.
@@ -247,6 +332,10 @@ fn status(ctx: &Ctx<'_>, available: usize) -> Option<Line<'static>> {
             duration.unwrap_or_else(|| "done".to_string()),
             theme::SUCCESS,
         ),
+        // The table title already identifies the exact batch status.
+        ExecutionPhase::Failed if state.displayed_result().is_some_and(|view| view.topic_update.is_some()) => {
+            return None
+        }
         ExecutionPhase::Failed => (theme::GLYPH_FAIL, "failed".to_string(), theme::DANGER),
         ExecutionPhase::Cancelled => (theme::GLYPH_STOP, "cancelled".to_string(), theme::WARNING),
     };
@@ -282,7 +371,7 @@ fn position(result: &ResultView, layout: ResultLayout) -> Option<Line<'static>> 
     }
     let text = match result.body() {
         ResultBody::Grid(grid) => {
-            if let Some(map) = visible_map(layout, result) {
+            if let Some(ChartData::Brokers(map)) = layout.visible_chart(result).map(|chart| &chart.data) {
                 let columns = if map.first_column == 0 {
                     String::new()
                 } else {
@@ -325,13 +414,6 @@ fn revealed_rows(ctx: &Ctx<'_>) -> usize {
         .map_or(usize::MAX, |age| (age as usize + 1) * REVEAL_ROWS_PER_TICK)
 }
 
-fn visible_map(layout: ResultLayout, result: &ResultView) -> Option<&BrokerMap> {
-    match &result.chart()?.data {
-        ChartData::Brokers(map) if !layout.chart.is_empty() => Some(map),
-        _ => None,
-    }
-}
-
 fn paint_grid(
     buffer: &mut Buffer,
     ctx: &Ctx<'_>,
@@ -342,7 +424,7 @@ fn paint_grid(
 ) {
     let body = layout.body;
     let mut brokers = None;
-    if let Some(chart) = result.chart().filter(|_| !layout.chart.is_empty()) {
+    if let Some(chart) = layout.visible_chart(result) {
         let execution_id = chart.execution_id;
         let cursor = result.cursor();
         match &chart.data {
@@ -772,7 +854,11 @@ fn paint_guide(buffer: &mut Buffer, ctx: &Ctx<'_>, inner: Rect) {
         ])
     };
     let steps = [
-        ("Set the NameServer address", "n"),
+        if state.context_name.is_some() {
+            ("NameServer fixed by context", "n")
+        } else {
+            ("Set the NameServer address", "n")
+        },
         ("Pick a command", "/"),
         ("Fill in the parameters and run", "Enter"),
     ];
@@ -819,6 +905,53 @@ fn paint_guide(buffer: &mut Buffer, ctx: &Ctx<'_>, inner: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "agent-control")]
+    #[test]
+    fn agent_headers_use_the_executed_command_and_only_show_complete_cluster_names() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        use crate::test_support::screen;
+        use crate::view_model::CommandResultViewModel;
+
+        let mut state = AppState::new(None);
+        state.toggle_motion();
+        state.set_search("topic.route".into());
+        state.set_focus(FocusArea::Args);
+        for (width, height) in [(80, 24), (160, 48)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut view = ViewCache::default();
+            let mut draw = |state: &mut AppState| {
+                terminal
+                    .draw(|frame| crate::ui::render(frame, state, &mut view))
+                    .unwrap();
+                screen(terminal.backend().buffer())
+            };
+            for cluster in ["east".to_string(), "very-long-".repeat(12)] {
+                state.begin_agent_result(cluster.clone().try_into().unwrap());
+                state.execution = CommandExecutionState::Running {
+                    execution_id: 1,
+                    command_id: "cluster.list".into(),
+                };
+                let text = draw(&mut state);
+                assert!(text.contains("Agent · cluster.list"), "{text}");
+                assert_eq!(text.contains("· east"), cluster == "east", "{text}");
+                assert!(!text.contains("very-long-"), "{text}");
+                state.set_result(
+                    CommandResultViewModel::error("Failed", "no response"),
+                    ResultTone::Failure,
+                );
+                state.execution = CommandExecutionState::Failed {
+                    execution_id: 1,
+                    command_id: "cluster.list".into(),
+                };
+                assert!(draw(&mut state).contains("Agent · cluster.list"));
+                state.restore_user_result();
+                assert!(!draw(&mut state).contains("Agent ·"));
+            }
+        }
+    }
 
     fn plain(line: &Line<'_>) -> String {
         line.spans.iter().map(|span| span.content.as_ref()).collect()

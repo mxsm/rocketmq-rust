@@ -33,6 +33,7 @@ pub enum CommandCategory {
     Message,
     Export,
     StaticTopic,
+    Diagnostics,
 }
 
 impl CommandCategory {
@@ -55,6 +56,7 @@ impl CommandCategory {
             Self::Message => "Message",
             Self::Export => "Export",
             Self::StaticTopic => "Static Topic",
+            Self::Diagnostics => "Diagnostics",
         }
     }
 }
@@ -217,11 +219,30 @@ impl CommandSpec {
     }
 }
 
+/// These tools operate entirely on local input and never contact a server.
+pub(crate) fn is_local_command(id: &str) -> bool {
+    matches!(
+        id,
+        "message.decode_id" | "message.dump_compaction_log" | "export.metadata_rocksdb"
+    )
+}
+
+pub(crate) fn is_diagnostic(id: &str) -> bool {
+    matches!(
+        id,
+        "doctor" | "diagnose.lag" | "watch.lag" | "plan.offset" | "inspect.message"
+    )
+}
+
 mod catalog;
 mod executor;
+mod output;
 
 pub use catalog::command_catalog;
-pub use executor::execute_command_with_progress;
+#[cfg(feature = "agent-control")]
+pub(crate) use executor::execute_agent_query;
+pub(crate) use executor::execute_command_with_progress;
+pub(crate) use output::CommandOutput;
 
 #[cfg(test)]
 mod tests;

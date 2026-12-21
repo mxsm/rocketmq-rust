@@ -305,7 +305,9 @@ impl KVConfigManager {
 
     /// Adds or updates a key-value configuration.
     ///
-    /// The mutation returns only after its generation is durable.
+    /// On success, the durable generation covers this update. If the deadline
+    /// expires after submission, the call can return a timeout while the write
+    /// is still pending. The write may become durable later.
     ///
     /// # Arguments
     ///
@@ -509,8 +511,8 @@ impl KVConfigManager {
     ///
     /// # Returns
     ///
-    /// - `Some(Vec<u8>)` - Encoded KV table if namespace exists
-    /// - `None` - If namespace doesn't exist
+    /// - `Some(bytes)` if the namespace exists and its `KVTable` encodes successfully.
+    /// - `None` if the namespace is missing or encoding fails. Encoding failures are logged.
     pub fn get_kv_list_by_namespace(&self, namespace: &Namespace) -> Option<Vec<u8>> {
         self.config_table.get(namespace).and_then(|kv_table| {
             let table = KVTable {

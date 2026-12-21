@@ -28,7 +28,7 @@ pub const MAX_ENTRYPOINT_BLOCKING_THREADS: usize = 512;
 /// its shutdown deadline from the lifecycle configuration instead.
 pub(crate) const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Thread, driver and shutdown policy for one owned Tokio runtime.
+/// Thread, driver, scheduler and shutdown policy for one owned Tokio runtime.
 ///
 /// [`Default`] uses the available CPU parallelism, falling back to four
 /// workers. [`Self::for_parallelism`] derives a saturating, capped blocking
@@ -70,6 +70,14 @@ pub struct RuntimeConfig {
     pub enable_io: bool,
     /// Enables Tokio's timer driver; enabled in the default profile.
     pub enable_time: bool,
+    /// Number of scheduler ticks between a worker's checks for I/O and timer
+    /// events; `None` retains Tokio's default of 61.
+    ///
+    /// A worker counts one tick per task it polls. A larger value checks less
+    /// often, which saves the driver's system calls when many short tasks are
+    /// ready, while new events may wait behind more tasks. A configured value
+    /// must be positive.
+    pub event_interval: Option<u32>,
 }
 
 impl RuntimeConfig {
@@ -95,6 +103,7 @@ impl RuntimeConfig {
             blocking_lane_policies,
             enable_io: true,
             enable_time: true,
+            event_interval: None,
         }
     }
 
@@ -130,15 +139,14 @@ impl RuntimeConfig {
         (self.max_blocking_threads / 8).max(2)
     }
 
-    /// Size of the Tokio blocking pool: the managed capacity, the consume
-    /// listener lane's own capacity, and [`Self::blocking_thread_headroom`].
+    /// Size of the Tokio blocking pool: the managed capacity and
+    /// [`Self::blocking_thread_headroom`].
     ///
-    /// Tokio starts blocking threads on demand and retires idle ones after
-    /// [`Self::thread_keep_alive`], so a process without consumers does not
-    /// keep the listener threads alive.
+    /// The consume listener lane runs on its own resident threads, which, like
+    /// Tokio's blocking threads, start on demand and retire after
+    /// [`Self::thread_keep_alive`] without work.
     pub fn tokio_blocking_threads(&self) -> usize {
         self.max_blocking_threads
-            .saturating_add(self.blocking_lane_policies.consume_listener.max_concurrency)
             .saturating_add(self.blocking_thread_headroom())
     }
 
@@ -202,6 +210,11 @@ impl RuntimeConfig {
                 policy: RuntimeContractPolicy::ThreadStackSizePositive,
             });
         }
+        if matches!(self.event_interval, Some(0)) {
+            return Err(RuntimeContractViolation::InvalidConfiguration {
+                policy: RuntimeContractPolicy::EventIntervalPositive,
+            });
+        }
         self.blocking_lane_policies
             .validate_for_global_capacity(self.max_blocking_threads)?;
         Ok(())
@@ -235,11 +248,11 @@ mod tests {
         assert_eq!(capped.max_blocking_threads, MAX_ENTRYPOINT_BLOCKING_THREADS);
         assert_eq!(
             RuntimeConfig::for_parallelism("headroom-test", 32).tokio_blocking_threads(),
-            128 + 64 + 16
+            128 + 16
         );
         let single_cpu = RuntimeConfig::for_parallelism("single-cpu-test", 1);
         assert_eq!(single_cpu.blocking_lane_policies.consume_listener.max_concurrency, 64);
-        assert_eq!(single_cpu.tokio_blocking_threads(), 4 + 64 + 2);
+        assert_eq!(single_cpu.tokio_blocking_threads(), 4 + 2);
     }
 
     #[test]
@@ -248,7 +261,7 @@ mod tests {
             .with_max_blocking_threads(6)
             .expect("explicit safe limit");
         assert_eq!(config.max_blocking_threads, 6);
-        assert_eq!(config.tokio_blocking_threads(), 6 + 64 + 2);
+        assert_eq!(config.tokio_blocking_threads(), 6 + 2);
         assert_eq!(
             config.blocking_lane_policies.consume_listener.max_concurrency, 64,
             "an explicit managed limit leaves the listener lane's own capacity alone"
@@ -261,6 +274,42 @@ mod tests {
             assert!(RuntimeConfig::for_parallelism("invalid-override", 4)
                 .with_max_blocking_threads(invalid)
                 .is_err());
+        }
+    }
+
+    #[test]
+    fn server_profiles_keep_tokio_default_event_interval() {
+        for config in [
+            RuntimeConfig::default(),
+            RuntimeConfig::broker_default(),
+            RuntimeConfig::namesrv_default(),
+            RuntimeConfig::proxy_default(),
+            RuntimeConfig::controller_default(),
+        ] {
+            assert_eq!(config.event_interval, None, "{} profile", config.thread_name);
+        }
+    }
+
+    #[test]
+    fn event_interval_must_be_positive_when_set() {
+        let zero = RuntimeConfig {
+            event_interval: Some(0),
+            ..RuntimeConfig::broker_default()
+        };
+        assert!(matches!(
+            zero.validate(),
+            Err(RuntimeContractViolation::InvalidConfiguration {
+                policy: RuntimeContractPolicy::EventIntervalPositive,
+            })
+        ));
+
+        for valid in [1, 61, 127, 511, u32::MAX] {
+            RuntimeConfig {
+                event_interval: Some(valid),
+                ..RuntimeConfig::broker_default()
+            }
+            .validate()
+            .expect("a positive event interval is valid");
         }
     }
 }

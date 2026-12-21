@@ -15,6 +15,7 @@
 
 [package]
 name                   = "rocketmq-admin-cli"
+default-run            = "rocketmq-admin-cli"
 version.workspace      = true
 authors.workspace      = true
 edition                = "2024"
@@ -33,15 +34,18 @@ tls = ["rocketmq-admin-core/tls"]
 [dependencies]
 rocketmq-admin-core = { workspace = true, features = [
   "client-adapter",
+  "named-context",
   "rocksdb-export",
 ] }
 rocketmq-error      = { workspace = true }
+rocketmq-filter     = { workspace = true }
 rocketmq-model      = { workspace = true }
 rocketmq-protocol   = { workspace = true }
 rocketmq-runtime    = { workspace = true }
 
 uuid = { workspace = true }
 zeroize = { workspace = true }
+aho-corasick = "1.1"
 bytes = { workspace = true }
 cheetah-string = { workspace = true }
 chrono = "0.4"
@@ -56,13 +60,20 @@ regex = "1.12.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = "0.9"
+sha2 = "0.11"
+strsim = "0.11"
 tabled = { version = "0.22.0", features = ["derive"] }
 tokio = { workspace = true }
 tracing = { workspace = true }
-toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["event", "fs", "process"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))'.dev-dependencies]
+rustix = { version = "1.1", features = ["pty"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -80,3 +91,7 @@ windows-sys = { workspace = true, features = [
 [[bin]]
 name = "rocketmq-admin-cli"
 path = "src/main.rs"
+
+[[bin]]
+name = "rocketmq-rs"
+path = "src/bin/rocketmq_rs.rs"

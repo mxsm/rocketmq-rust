@@ -51,7 +51,7 @@ use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
-use tracing::info;
+use tracing::debug;
 use tracing::warn;
 
 use crate::broker::broker_runtime_config_state::BrokerPermissionState;
@@ -266,7 +266,7 @@ where
         remote_address: std::net::SocketAddr,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("RecallMessageProcessor received request code: {:?}", request_code);
+        debug!("RecallMessageProcessor received request code: {:?}", request_code);
 
         match request_code {
             RequestCode::RecallMessage => {

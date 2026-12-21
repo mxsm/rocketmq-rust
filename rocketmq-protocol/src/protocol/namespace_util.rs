@@ -29,22 +29,20 @@ impl NamespaceUtil {
             return resource_with_namespace.to_string();
         }
 
-        let mut string_builder = String::new();
-        if NamespaceUtil::is_retry_topic(resource_with_namespace) {
-            string_builder.push_str(mix_all::RETRY_GROUP_TOPIC_PREFIX);
-        }
-        if NamespaceUtil::is_dlq_topic(resource_with_namespace) {
-            string_builder.push_str(mix_all::DLQ_GROUP_TOPIC_PREFIX);
-        }
-
-        if let Some((_, resource)) = Self::without_retry_and_dlq(resource_with_namespace)
+        let Some((_, resource)) = Self::without_retry_and_dlq(resource_with_namespace)
             .split_once(Self::NAMESPACE_SEPARATOR)
             .filter(|(namespace, _)| !namespace.is_empty())
-        {
-            return string_builder + resource;
-        }
+        else {
+            return resource_with_namespace.to_string();
+        };
 
-        resource_with_namespace.to_string()
+        if Self::is_retry_topic(resource_with_namespace) {
+            mix_all::get_retry_topic(resource)
+        } else if Self::is_dlq_topic(resource_with_namespace) {
+            mix_all::get_dlq_topic(resource)
+        } else {
+            resource.to_string()
+        }
     }
 
     pub fn without_namespace_with_namespace(resource_with_namespace: &str, namespace: &str) -> String {

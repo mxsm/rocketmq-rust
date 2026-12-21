@@ -31,8 +31,8 @@ use crate::read_client_adapter::DoctorRequest;
 #[derive(Hash)]
 pub(crate) struct Queues {
     pub read: u32,
-    write: u32,
-    permissions: u32,
+    pub write: u32,
+    pub permissions: u32,
     flags: u32,
 }
 

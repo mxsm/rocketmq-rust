@@ -114,10 +114,7 @@ impl DefaultMQPushConsumerBuilder {
     }
     #[inline]
     pub fn name_server_addr(mut self, name_server_addr: impl Into<CheetahString>) -> Self {
-        self.client_config.namesrv_addr = Some(name_server_addr.into());
-        self.client_config
-            .namespace_initialized
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.client_config.set_namesrv_addr(name_server_addr.into());
         self
     }
 

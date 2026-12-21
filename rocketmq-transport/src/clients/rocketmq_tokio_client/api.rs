@@ -30,7 +30,7 @@ use crate::clients::nameserver_endpoint::NameServerEndpoint;
 use crate::codec::remoting_command_codec::FrameLimits;
 use crate::deadline::RequestDeadline;
 use crate::error::TransportError;
-use crate::request_outcome::OutboundRequestResult;
+use crate::outbound_request::OutboundRequestResult;
 use crate::request_processor::default_request_processor::DefaultRequestProcessor;
 use crate::runtime::config::client_config::TransportClientConfig;
 use crate::runtime::processor::RequestProcessor;
@@ -171,9 +171,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error when the canonical transport cannot complete its
-    /// lifecycle transition. Timeout and aborted work remain available in the
-    /// returned report when shutdown itself completes successfully.
+    /// This wrapper currently returns the transport's shutdown report in `Ok`
+    /// even when work times out. Check [`ClientShutdownReport::is_healthy`] and
+    /// inspect the task and connection reports for details.
     pub async fn shutdown_until(
         &self,
         deadline: ShutdownDeadline,
@@ -457,7 +457,9 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
     ///
     /// * `addr` - Target address (None = use nameserver)
     /// * `request` - Command to send
-    /// * `timeout_millis` - Max wait time for response
+    /// * `timeout_millis` - Total request budget in milliseconds, starting before connection
+    ///   setup. Sending the request and waiting for the response share that deadline.
+    ///   The client checks it again after the response hooks run.
     ///
     /// # Examples
     ///

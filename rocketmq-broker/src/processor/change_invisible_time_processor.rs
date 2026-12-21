@@ -47,6 +47,7 @@ use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
+use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -296,7 +297,7 @@ where
         request_source: &str,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("ChangeInvisibleTimeProcessor received request code: {:?}", request_code);
+        debug!("ChangeInvisibleTimeProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::ChangeMessageInvisibleTime => self.process_command_inner(request, request_source).await,
             _ => {
@@ -537,6 +538,8 @@ where
             topic: request_header.topic.clone(),
             queue_id,
             broker_name: Some(broker_name),
+            // As in RocketMQ Java: the revived message then keeps its reconsume times.
+            suspend: request_header.suspend,
             ..Default::default()
         };
 

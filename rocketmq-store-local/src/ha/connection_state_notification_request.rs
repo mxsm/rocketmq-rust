@@ -76,12 +76,13 @@ impl HAConnectionStateNotificationRequest {
         self.notify_when_shutdown
     }
 
-    /// Complete the request with the given result
-    ///
-    /// This will send the notification to the waiting receiver.
+    /// Attempts to send `result` to the waiting receiver.
+    /// The first attempt consumes the sender even if the send fails.
     ///
     /// # Returns
-    /// `true` if the notification was successfully sent, `false` if the receiver was dropped
+    ///
+    /// Returns `true` if the send succeeds. Returns `false` if the receiver is closed
+    /// or a previous call has already taken the sender.
     pub async fn complete(&self, result: bool) -> bool {
         let mut sender_guard = self.notification_sender.lock().await;
         if let Some(sender) = sender_guard.take() {

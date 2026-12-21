@@ -25,6 +25,7 @@ use crate::queue::consume_queue::ConsumeQueueTrait;
 use crate::queue::consume_queue_ext::ConsumeQueueExt;
 use crate::queue::file_queue_life_cycle::FileQueueLifeCycle;
 
+mod append_handle_cache;
 mod batch_consume_queue;
 pub mod build_consume_queue;
 pub mod consume_queue;
@@ -33,6 +34,7 @@ pub mod consume_queue_store;
 mod file_queue_life_cycle;
 pub mod local_file_consume_queue_store;
 mod queue_offset_operator;
+mod repeated_build_log;
 pub mod single_consume_queue;
 
 #[cfg(feature = "rocksdb_store")]

@@ -13,6 +13,9 @@
 // limitations under the License.
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 use clap::ArgGroup;
 use clap::Parser;
 use rocketmq_admin_core::client_adapter::services::auth::AuthService;
@@ -48,6 +51,8 @@ pub struct DeleteUserSubCommand {
         help = "the username of user to delete"
     )]
     username: String,
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl CommandExecute for DeleteUserSubCommand {
@@ -61,6 +66,20 @@ impl CommandExecute for DeleteUserSubCommand {
             self.cluster_name.clone(),
             self.username.clone(),
         )?;
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Delete user",
+            format!(
+                "{} and its ACL from {}",
+                prompt_label(request.username().as_str()),
+                super::deletion_scope(request.target())
+            ),
+            self.confirmation.yes,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result =
             AuthService::delete_user_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
         for broker_addr in result.broker_addrs {

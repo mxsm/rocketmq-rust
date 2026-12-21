@@ -170,7 +170,7 @@ pub(crate) enum RequestEnqueueResult {
 
 /// Classifies a writer failure reported for a request the way an awaited send classifies it.
 pub(crate) fn request_write_failure(failure: WriterFailure, deadline: RequestDeadline) -> CommandWriteResult {
-    classify_writer_failure(failure, Some(deadline)).into_command_outcome()
+    classify_writer_failure(failure, Some(deadline)).into_command_write_result()
 }
 
 /// The queued writer of one session.
@@ -286,7 +286,7 @@ impl SendFailure {
         }
     }
 
-    fn into_command_outcome(self) -> CommandWriteResult {
+    fn into_command_write_result(self) -> CommandWriteResult {
         match self {
             Self::DeadlineExceeded { .. } => CommandWriteResult::DeadlineExpired,
             Self::SessionClosed => CommandWriteResult::SessionClosed,
@@ -963,13 +963,14 @@ impl Connection {
 
     /// Receives the next `RemotingCommand` from the peer.
     ///
-    /// Blocks until a complete frame is available or the stream ends.
+    /// With a read half, awaits the next command, a read or decode error,
+    /// or the end of the stream. A queued response handle has no read half.
     ///
     /// # Returns
     ///
-    /// - `Some(Ok(command))`: Successfully received and decoded a command
-    /// - `Some(Err(e))`: Decoding error occurred
-    /// - `None`: Stream ended (peer closed connection)
+    /// - `Some(Ok(command))` on successful decoding.
+    /// - `Some(Err(e))` on a read or decode error.
+    /// - `None` at end of stream, or immediately if the handle has no read half.
     ///
     /// # Example
     ///
@@ -977,10 +978,10 @@ impl Connection {
     /// while let Some(result) = connection.receive_command().await {
     ///     match result {
     ///         Ok(cmd) => handle_command(cmd),
-    ///         Err(e) => eprintln!("Decode error: {}", e),
+    ///         Err(e) => eprintln!("Receive error: {}", e),
     ///     }
     /// }
-    /// // Connection closed
+    /// // No more commands can be read from this handle.
     /// ```
     pub async fn receive_command(&mut self) -> Option<Result<RemotingCommand, rocketmq_error::SharedError>> {
         match self.inbound.as_mut() {
@@ -1176,10 +1177,10 @@ impl Connection {
                 signal.notify_one();
             }
             let mut result = result;
-            let outcome = if let Some(control) = control {
+            let completion_recv_result = if let Some(control) = control {
                 tokio::select! {
                     biased;
-                    outcome = &mut result => outcome,
+                    completion_recv_result = &mut result => completion_recv_result,
                     () = wait_for_control_stop(control, stop_policy) => {
                         let reason = current_request_stop(control, stop_policy)
                             .unwrap_or(QueuedWriteCancellation::Request);
@@ -1194,7 +1195,7 @@ impl Connection {
                 }
             } else if let Some(deadline) = deadline {
                 match deadline.timeout(&mut result).await {
-                    Ok(outcome) => outcome,
+                    Ok(completion_recv_result) => completion_recv_result,
                     Err(_) => {
                         if progress.cancel_before_start() {
                             if let Some(drop_guard) = in_flight_drop.take() {
@@ -1210,7 +1211,7 @@ impl Connection {
             } else {
                 result.await
             };
-            let outcome = outcome.map_err(|_| {
+            let completion_recv_result = completion_recv_result.map_err(|_| {
                 if let Some(reason) = progress.cancellation_reason() {
                     return stop_failure(reason, deadline);
                 }
@@ -1224,8 +1225,8 @@ impl Connection {
             if let Some(drop_guard) = in_flight_drop.take() {
                 drop_guard.complete();
             }
-            let outcome = outcome?;
-            return outcome.map_err(|failure| classify_writer_failure(failure, deadline));
+            let write_result = completion_recv_result?;
+            return write_result.map_err(|failure| classify_writer_failure(failure, deadline));
         }
         if self.state() == ConnectionState::Closed {
             return Err(SendFailure::SessionClosed);
@@ -1385,7 +1386,6 @@ impl Connection {
     ///
     /// Encodes the command into immutable prefix/header/body segments, then flushes it to the
     /// negotiated plaintext or TLS writer.
-    /// **Automatically marks connection as Degraded on I/O errors.**
     ///
     /// # Arguments
     ///
@@ -1394,17 +1394,17 @@ impl Connection {
     /// # Returns
     ///
     /// - `Ok(())`: Command successfully sent
-    /// - `Err(e)`: Network I/O error occurred (connection marked as Degraded)
+    /// - `Err(e)`: Encoding, frame-limit validation, writer admission or the write itself failed
     ///
     /// # State Management
     ///
-    /// On error, this method:
-    /// 1. Marks connection as `Degraded` via watch channel
-    /// 2. Broadcasts state change to all subscribers
-    /// 3. Returns the error to caller
+    /// Encoding or frame validation can fail before any bytes are written.
+    /// These failures leave the connection state unchanged. A closed session
+    /// or a full writer queue can also reject the command.
+    /// On a direct write failure, a possibly partial write or a poisoned writer
+    /// causes the connection to transition through `Degraded` to `Closed`.
     ///
-    /// **No need to explicitly check `is_healthy()` before calling** - just
-    /// handle the `Result` and the connection state is automatically managed.
+    /// Handle the returned `Result`; use `state()` or `is_healthy()` to observe the connection state.
     ///
     /// # Lifecycle
     ///
@@ -1463,10 +1463,7 @@ impl Connection {
         guard: &PendingRequestGuard,
     ) -> RequestEnqueueResult {
         if self.queued_writer().is_none() {
-            return RequestEnqueueResult::Settled(
-                self.send_command_outcome_with_deadline(command, deadline, "request")
-                    .await,
-            );
+            return RequestEnqueueResult::Settled(self.write_command_with_deadline(command, deadline, "request").await);
         }
         let settled = RequestEnqueueResult::Settled;
         if deadline.is_expired() {
@@ -1534,7 +1531,7 @@ impl Connection {
         }
     }
 
-    pub(crate) async fn send_command_outcome_with_deadline(
+    pub(crate) async fn write_command_with_deadline(
         &mut self,
         command: RemotingCommand,
         deadline: RequestDeadline,
@@ -1566,7 +1563,7 @@ impl Connection {
             target,
         )
         .await
-        .map_or_else(SendFailure::into_command_outcome, |_| CommandWriteResult::Written)
+        .map_or_else(SendFailure::into_command_write_result, |_| CommandWriteResult::Written)
     }
 
     /// Sends a RocketMQ command whose body is a validated, leased file region.
@@ -1668,7 +1665,6 @@ impl Connection {
     ///
     /// Similar to `send_command`, but borrows the command mutably instead of
     /// consuming it. Use when the caller needs to retain ownership.
-    /// **Automatically marks connection as Degraded on I/O errors.**
     ///
     /// # Arguments
     ///
@@ -1677,12 +1673,14 @@ impl Connection {
     /// # Returns
     ///
     /// - `Ok(())`: Command successfully sent
-    /// - `Err(e)`: Network I/O error occurred (connection marked as Degraded)
+    /// - `Err(e)` if encoding, frame validation, writer admission or writing fails.
     ///
     /// # Note
     ///
-    /// This method may consume the command's body (`take_body()`), modifying
-    /// the original command.
+    /// Encoding and frame validation run on a clone. If either fails, the caller's
+    /// command retains its body. After encoding succeeds, this method takes the
+    /// body from the caller's command before submitting the frame. A later error
+    /// leaves the command without a body.
     pub async fn send_command_ref(&mut self, command: &mut RemotingCommand) -> Result<(), rocketmq_error::SharedError> {
         let class = self
             .response_class()
@@ -1696,7 +1694,8 @@ impl Connection {
 
     /// Sends multiple `RemotingCommand`s under one ordered writer-queue admission.
     ///
-    /// **Automatically marks connection as Degraded on I/O errors.**
+    /// An empty batch succeeds without writing. All frames are encoded and checked
+    /// before the batch is submitted to the writer.
     ///
     /// Each command remains an independently delimited immutable frame. This preserves plaintext
     /// vectored writes and TLS per-frame aggregation while avoiding a second full-batch copy.
@@ -1705,10 +1704,11 @@ impl Connection {
     ///
     /// * `commands` - Vector of commands to send (consumed for zero-copy)
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(())`: All commands sent successfully
-    /// - `Err(e)`: Network I/O error (connection marked as Degraded)
+    /// Encoding, frame-limit or total-length errors prevent submission of the entire
+    /// batch. Writer admission can also fail. Once writing starts, an error can occur
+    /// after some bytes have been written.
     ///
     /// # Example
     ///
@@ -1734,16 +1734,17 @@ impl Connection {
     ///
     /// Bypasses command encoding but validates the serialized prefix, header, body, and complete
     /// wire length against the connection-owned profile before writing.
-    /// **Automatically marks connection as Degraded on I/O errors.**
     ///
     /// # Arguments
     ///
     /// * `bytes` - The bytes to send (reference-counted, zero-copy)
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(())`: Bytes successfully sent
-    /// - `Err(e)`: Network I/O error occurred (connection marked as Degraded)
+    /// Invalid frames and frames that exceed the connection's limits are rejected
+    /// before writer submission. A validation failure leaves the connection state
+    /// unchanged. A closed session, a full writer queue, or an I/O failure can
+    /// also cause an error.
     ///
     /// # Performance
     ///

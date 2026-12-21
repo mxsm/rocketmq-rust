@@ -117,8 +117,8 @@ impl EmbeddedTerminalReceiver {
                 .await
                 .unwrap_or(Ok(EmbeddedDispatchResult::CompletionClosed));
         };
-        if let Some(outcome) = receiver_stop(control, self.original_one_way) {
-            let _ = self.terminal.complete(Ok(outcome));
+        if let Some(stop_result) = receiver_stop(control, self.original_one_way) {
+            let _ = self.terminal.complete(Ok(stop_result));
             return (&mut self.receiver)
                 .await
                 .unwrap_or(Ok(EmbeddedDispatchResult::CompletionClosed));
@@ -133,9 +133,9 @@ impl EmbeddedTerminalReceiver {
         tokio::select! {
             biased;
             () = external_stop => {
-                let outcome = receiver_stop(control, self.original_one_way)
+                let stop_result = receiver_stop(control, self.original_one_way)
                     .unwrap_or(EmbeddedDispatchResult::Cancelled);
-                let _ = self.terminal.complete(Ok(outcome));
+                let _ = self.terminal.complete(Ok(stop_result));
                 (&mut self.receiver).await.unwrap_or(Ok(EmbeddedDispatchResult::CompletionClosed))
             },
             result = &mut self.receiver => result.unwrap_or(Ok(EmbeddedDispatchResult::CompletionClosed)),

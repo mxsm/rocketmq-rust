@@ -67,11 +67,10 @@ pub struct ConsumeMessageConcurrentlyService {
     pub(crate) consumer_config: Arc<ConsumerConfig>,
     pub(crate) consumer_group: CheetahString,
     pub(crate) message_listener: ArcMessageListenerConcurrently,
-    /// Semaphore used for two purposes:
-    ///   1. Backpressure: limits the number of concurrently executing consume tasks to the
-    ///      Java-equivalent core pool size. New tasks that cannot acquire a permit are retried
-    ///      after 5 s.
-    ///   2. Permit ownership: each tracked consume task holds a permit until its future exits.
+    /// Limits concurrent consume attempts using permits based on the core pool size.
+    /// Workers wait for a permit or shutdown. Each worker releases its permit
+    /// when the attempt finishes, before scheduling any local retry.
+    /// The five-second delay applies to messages left for retry after result processing.
     consume_semaphore: Arc<Semaphore>,
     max_concurrency: Arc<AtomicUsize>,
     /// Token cancelled by `shutdown()` to prevent new task submissions.
@@ -696,15 +695,7 @@ impl ConsumeRequest {
             self.process_queue
                 .mark_messages_consuming(&self.msgs, start_timestamp)
                 .await;
-            let start_ts = CheetahString::from_string(start_timestamp.to_string());
-            for msg in self.msgs.iter_mut() {
-                if let Err(error) = Arc::make_mut(msg)
-                    .properties
-                    .set(rocketmq_model::message::SystemKey::ConsumeStartTimestamp, &start_ts)
-                {
-                    tracing::warn!(%error, "could not attach local consume start time");
-                }
-            }
+            attach_consume_start_time(&mut self.msgs, start_timestamp);
 
             if has_hook {
                 consume_message_context = Some(
@@ -862,6 +853,22 @@ impl ConsumeRequest {
             }
         }
         None
+    }
+}
+
+/// Writes the local consume start time into each message's properties, as the Java client does.
+///
+/// Messages shared with the process queue are copied on write, so the listener sees the property
+/// while the queued copies keep their original properties.
+pub(crate) fn attach_consume_start_time(msgs: &mut [Arc<StoredMessage>], start_timestamp: u64) {
+    let start_ts = CheetahString::from_string(start_timestamp.to_string());
+    for msg in msgs.iter_mut() {
+        if let Err(error) = Arc::make_mut(msg)
+            .properties
+            .set(rocketmq_model::message::SystemKey::ConsumeStartTimestamp, &start_ts)
+        {
+            tracing::warn!(%error, "could not attach local consume start time");
+        }
     }
 }
 

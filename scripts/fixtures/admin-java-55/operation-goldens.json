@@ -2358,7 +2358,8 @@
       "cli_command_id": "offset.resetOffsetByTime",
       "java_request_codes": [],
       "typed_request": [
-        "ResetOffsetByTimeRequest"
+        "ResetOffsetByTimeRequest",
+        "ResetQueueOffsetRequest"
       ],
       "typed_response": [
         "LocalResult",

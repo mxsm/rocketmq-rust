@@ -167,8 +167,7 @@ impl DefaultMQProducerImpl {
         }
         if message
             .property(MessageConst::PROPERTY_TRANSACTION_PREPARED)
-            .and_then(|value| value.parse().ok())
-            == Some(true)
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
         {
             sys_flag |= MessageSysFlag::TRANSACTION_PREPARED_TYPE;
         }

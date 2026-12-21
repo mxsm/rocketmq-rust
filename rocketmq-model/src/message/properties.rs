@@ -14,9 +14,11 @@
 
 //! RocketMQ message properties in wire order with Java's last-value-wins semantics.
 
+mod encoded;
 mod index;
 mod system_key;
 mod well_known;
+pub use encoded::EncodedProperties;
 pub use system_key::SystemKey;
 #[cfg(test)]
 mod tests;
@@ -126,7 +128,10 @@ impl WireText {
 }
 
 /// Received wire text and subsequent edits. At most 65,535 encoded bytes are addressable.
-/// Invalid received entries survive untouched forwarding but do not appear in reads.
+/// Entries without a name/value separator or with an empty name or value stay in
+/// untouched wire text but are skipped on reads. A second name/value separator
+/// remains readable in the value. [`Self::validate_outgoing`] rejects it in a
+/// visible user property.
 /// Later duplicates win; newly set entries follow the surviving received entries.
 #[derive(Clone, Default)]
 pub struct Properties {

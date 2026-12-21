@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::sync::atomic::AtomicBool;
@@ -24,7 +25,6 @@ use crate::ClientResult;
 use futures::StreamExt;
 use rocketmq_runtime::ChildServiceContext;
 use tokio::sync::mpsc;
-use tokio::sync::Mutex;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -73,11 +73,71 @@ impl<T> fmt::Debug for ConsumeScheduleError<T> {
     }
 }
 
+/// Items waiting for a worker, in arrival order.
+///
+/// Each queued item adds one permit to `available`, and a worker that acquires a permit takes one
+/// item. Workers wait on the semaphore independently: a woken worker takes its item without waiting
+/// for any other worker to run, so several idle workers can start at once.
+struct ReadyQueue<T> {
+    items: parking_lot::Mutex<ReadyItems<T>>,
+    available: Semaphore,
+}
+
+struct ReadyItems<T> {
+    queue: VecDeque<ScheduledItem<T>>,
+    closed: bool,
+}
+
+impl<T> ReadyQueue<T> {
+    fn new() -> Self {
+        Self {
+            items: parking_lot::Mutex::new(ReadyItems {
+                queue: VecDeque::new(),
+                closed: false,
+            }),
+            available: Semaphore::new(0),
+        }
+    }
+
+    /// Queues `item`, or returns it when the queue is closed.
+    fn push(&self, item: ScheduledItem<T>) -> Result<(), ScheduledItem<T>> {
+        {
+            let mut items = self.items.lock();
+            if items.closed {
+                return Err(item);
+            }
+            items.queue.push_back(item);
+        }
+        self.available.add_permits(1);
+        Ok(())
+    }
+
+    /// Waits for the next item; `None` once the queue is closed.
+    ///
+    /// Cancel safe: a permit that a dropped call had been granted goes back to the semaphore.
+    async fn pop(&self) -> Option<ScheduledItem<T>> {
+        let permit = self.available.acquire().await.ok()?;
+        // The permit stands for an item that is already queued, so it is not given back.
+        permit.forget();
+        self.items.lock().queue.pop_front()
+    }
+
+    /// Rejects later items, wakes waiting workers and drops the queued items.
+    fn close(&self) {
+        let dropped = {
+            let mut items = self.items.lock();
+            items.closed = true;
+            std::mem::take(&mut items.queue)
+        };
+        self.available.close();
+        drop(dropped);
+    }
+}
+
 /// A lifecycle-owned consume scheduler with a fixed worker set and one shared
 /// delayed-retry queue.
 pub(crate) struct BoundedConsumeScheduler<T> {
-    ready_tx: mpsc::Sender<ScheduledItem<T>>,
-    ready_rx: StdMutex<Option<mpsc::Receiver<ScheduledItem<T>>>>,
+    ready: Arc<ReadyQueue<T>>,
     delayed_tx: mpsc::Sender<DelayedCommand<T>>,
     delayed_rx: StdMutex<Option<mpsc::Receiver<DelayedCommand<T>>>>,
     queued_slots: Arc<Semaphore>,
@@ -99,11 +159,9 @@ where
                 "consume scheduler capacity must be greater than 0"
             ));
         }
-        let (ready_tx, ready_rx) = mpsc::channel(capacity);
         let (delayed_tx, delayed_rx) = mpsc::channel(capacity);
         Ok(Self {
-            ready_tx,
-            ready_rx: StdMutex::new(Some(ready_rx)),
+            ready: Arc::new(ReadyQueue::new()),
             delayed_tx,
             delayed_rx: StdMutex::new(Some(delayed_rx)),
             queued_slots: Arc::new(Semaphore::new(capacity)),
@@ -135,23 +193,16 @@ where
             return Ok(());
         }
 
-        let ready_rx = self
-            .ready_rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| crate::mq_client_err!("consume scheduler ready receiver is unavailable"))?;
         let delayed_rx = self
             .delayed_rx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
             .ok_or_else(|| crate::mq_client_err!("consume scheduler delayed receiver is unavailable"))?;
-        let ready_rx = Arc::new(Mutex::new(ready_rx));
 
         self.spawn_delayed_dispatcher(service_context, delayed_rx)?;
         for _ in 0..worker_count {
-            self.spawn_worker(service_context, Arc::clone(&ready_rx), handler.clone())?;
+            self.spawn_worker(service_context, handler.clone())?;
         }
         Ok(())
     }
@@ -162,7 +213,7 @@ where
         mut delayed_rx: mpsc::Receiver<DelayedCommand<T>>,
     ) -> ClientResult<()> {
         let stopping = self.stopping.clone();
-        let ready_tx = self.ready_tx.clone();
+        let ready = Arc::clone(&self.ready);
         let task = self.tasks.track_future(async move {
             let mut delayed = DelayQueue::new();
             loop {
@@ -183,15 +234,9 @@ where
                     _ = stopping.cancelled() => break,
                     expired = delayed.next() => {
                         if let Some(expired) = expired {
-                            let item = expired.into_inner();
-                            tokio::select! {
-                                biased;
-                                _ = stopping.cancelled() => break,
-                                result = ready_tx.send(item) => {
-                                    if result.is_err() {
-                                        break;
-                                    }
-                                }
+                            // The item kept its admission permit; only shutdown rejects it.
+                            if ready.push(expired.into_inner()).is_err() {
+                                break;
                             }
                         }
                     },
@@ -211,12 +256,7 @@ where
         .map_err(|error| crate::ClientError::service_source("consume_delay_scheduler", error))
     }
 
-    fn spawn_worker<H, F>(
-        &self,
-        service_context: &ChildServiceContext,
-        ready_rx: Arc<Mutex<mpsc::Receiver<ScheduledItem<T>>>>,
-        handler: H,
-    ) -> ClientResult<()>
+    fn spawn_worker<H, F>(&self, service_context: &ChildServiceContext, handler: H) -> ClientResult<()>
     where
         H: Fn(T) -> F + Send + Sync + 'static,
         F: Future<Output = ConsumeDisposition<T>> + Send + 'static,
@@ -224,15 +264,13 @@ where
         let stopping = self.stopping.clone();
         let force_stop = self.force_stop.clone();
         let delayed_tx = self.delayed_tx.clone();
+        let ready = Arc::clone(&self.ready);
         let task = self.tasks.track_future(async move {
             loop {
                 let scheduled = tokio::select! {
                     biased;
                     _ = stopping.cancelled() => break,
-                    item = async {
-                        let mut receiver = ready_rx.lock().await;
-                        receiver.recv().await
-                    } => item,
+                    item = ready.pop() => item,
                 };
                 let Some(scheduled) = scheduled else {
                     break;
@@ -282,8 +320,8 @@ where
             item,
             _queued_permit: permit,
         };
-        self.ready_tx.try_send(scheduled).map_err(|error| ConsumeScheduleError {
-            item: error.into_inner().into_item(),
+        self.ready.push(scheduled).map_err(|rejected| ConsumeScheduleError {
+            item: rejected.into_item(),
         })
     }
 
@@ -300,10 +338,7 @@ where
     pub(crate) async fn shutdown(&self, timeout: Duration) -> bool {
         self.stopping.cancel();
         self.queued_slots.close();
-        self.ready_rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        self.ready.close();
         self.delayed_rx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -548,5 +583,80 @@ mod tests {
             assert_eq!(scheduler.queued(), 0);
             assert_eq!(scheduler.task_count(), 0);
         }
+    }
+
+    fn queued_item(slots: &Arc<Semaphore>, item: usize) -> ScheduledItem<usize> {
+        ScheduledItem {
+            item,
+            _queued_permit: Arc::clone(slots)
+                .try_acquire_owned()
+                .expect("the test admits fewer items than its slots"),
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_workers_take_items_without_waiting_for_each_other() {
+        use futures::FutureExt;
+
+        let queue = ReadyQueue::new();
+        let slots = Arc::new(Semaphore::new(2));
+        let mut first = std::pin::pin!(queue.pop());
+        let mut second = std::pin::pin!(queue.pop());
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(second.as_mut().now_or_never().is_none());
+
+        for item in [1, 2] {
+            assert!(queue.push(queued_item(&slots, item)).is_ok());
+        }
+
+        // The second worker runs before the first one was polled again and still gets an item.
+        let second_item = second
+            .as_mut()
+            .now_or_never()
+            .expect("a woken worker does not wait for an earlier one")
+            .expect("the queue is open")
+            .into_item();
+        let first_item = first
+            .as_mut()
+            .now_or_never()
+            .expect("the first worker has its item too")
+            .expect("the queue is open")
+            .into_item();
+        let mut taken = [first_item, second_item];
+        taken.sort_unstable();
+        assert_eq!(taken, [1, 2]);
+        assert_eq!(
+            slots.available_permits(),
+            2,
+            "taken items release their slots when dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_ready_queue_ends_waiting_workers_and_returns_new_items() {
+        use futures::FutureExt;
+
+        let queue = ReadyQueue::new();
+        let slots = Arc::new(Semaphore::new(2));
+        assert!(queue.push(queued_item(&slots, 1)).is_ok());
+        let mut waiting = std::pin::pin!(async {
+            let first = queue.pop().await;
+            (first, queue.pop().await)
+        });
+        assert!(waiting.as_mut().now_or_never().is_none());
+
+        queue.close();
+
+        let (first, after_close) = waiting
+            .as_mut()
+            .now_or_never()
+            .expect("closing wakes the waiting worker");
+        assert_eq!(first.map(ScheduledItem::into_item), Some(1));
+        assert!(after_close.is_none());
+        let rejected = queue
+            .push(queued_item(&slots, 2))
+            .expect_err("a closed queue rejects new items");
+        assert_eq!(rejected.into_item(), 2);
+        assert_eq!(slots.available_permits(), 2, "dropped items release their slots");
     }
 }

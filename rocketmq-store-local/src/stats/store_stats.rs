@@ -19,6 +19,7 @@ use std::fmt;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -75,13 +76,31 @@ static PUT_MESSAGE_ENTIRE_TIME_BUCKET_BOUNDS: LazyLock<Vec<u64>> = LazyLock::new
 
 type PutMessageDistributeTime = [AtomicU64; PUT_MESSAGE_DISTRIBUTE_BUCKETS];
 
+/// Messages and bytes stored for one topic.
+///
+/// [`StoreStatsState`] keeps one per topic and includes it in its totals. A writer that stores many
+/// messages to a topic can hold on to the topic's counters and skip the lookup by name.
+#[derive(Debug, Default)]
+pub struct TopicPutCounters {
+    times: AtomicU64,
+    size: AtomicU64,
+}
+
+impl TopicPutCounters {
+    /// Counts `messages` stored in `bytes` bytes.
+    #[inline]
+    pub fn record(&self, messages: u64, bytes: u64) {
+        self.times.fetch_add(messages, Ordering::Relaxed);
+        self.size.fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
 /// Runtime-neutral counters and sampling algorithms for the local message store.
 pub struct StoreStatsState {
     put_message_time_buckets: Vec<AtomicU64>,
     last_put_message_time_buckets: Mutex<Vec<u64>>,
     put_message_failed_times: AtomicUsize,
-    put_message_topic_times_total: DashMap<String, AtomicU64>,
-    put_message_topic_size_total: DashMap<String, AtomicU64>,
+    put_message_topics: DashMap<String, Arc<TopicPutCounters>>,
     get_message_times_total_found: AtomicUsize,
     get_message_transferred_msg_count: AtomicUsize,
     get_message_times_total_miss: AtomicUsize,
@@ -119,8 +138,7 @@ impl StoreStatsState {
             put_message_time_buckets: (0..bucket_count).map(|_| AtomicU64::new(0)).collect(),
             last_put_message_time_buckets: Mutex::new(vec![0; bucket_count]),
             put_message_failed_times: AtomicUsize::new(0),
-            put_message_topic_times_total: DashMap::with_capacity(128),
-            put_message_topic_size_total: DashMap::with_capacity(128),
+            put_message_topics: DashMap::with_capacity(128),
             get_message_times_total_found: AtomicUsize::new(0),
             get_message_transferred_msg_count: AtomicUsize::new(0),
             get_message_times_total_miss: AtomicUsize::new(0),
@@ -209,12 +227,20 @@ impl StoreStatsState {
 
     #[inline]
     pub fn add_single_put_message_topic_times_total(&self, topic: &str, delta: usize) {
-        self.add_topic_value(&self.put_message_topic_times_total, topic, delta as u64);
+        self.add_topic_put(topic, delta as u64, 0);
     }
 
     #[inline]
     pub fn add_single_put_message_topic_size_total(&self, topic: &str, delta: usize) {
-        self.add_topic_value(&self.put_message_topic_size_total, topic, delta as u64);
+        self.add_topic_put(topic, 0, delta as u64);
+    }
+
+    /// Returns the put counters of `topic`, registering them on first use.
+    pub fn topic_put_counters(&self, topic: &str) -> Arc<TopicPutCounters> {
+        if let Some(counters) = self.put_message_topics.get(topic) {
+            return Arc::clone(counters.value());
+        }
+        Arc::clone(self.put_message_topics.entry(topic.to_string()).or_default().value())
     }
 
     #[inline]
@@ -434,12 +460,12 @@ impl StoreStatsState {
 
     #[inline]
     pub fn get_put_message_size_total(&self) -> u64 {
-        Self::sum_topic_values(&self.put_message_topic_size_total)
+        self.sum_topic_puts(|counters| &counters.size)
     }
 
     #[inline]
     pub fn get_put_message_times_total(&self) -> u64 {
-        Self::sum_topic_values(&self.put_message_topic_times_total)
+        self.sum_topic_puts(|counters| &counters.times)
     }
 
     #[inline]
@@ -557,22 +583,23 @@ impl StoreStatsState {
     }
 
     #[inline]
-    fn add_topic_value(&self, map: &DashMap<String, AtomicU64>, topic: &str, delta: u64) {
-        if delta == 0 {
+    fn add_topic_put(&self, topic: &str, messages: u64, bytes: u64) {
+        if messages == 0 && bytes == 0 {
             return;
         }
-        if let Some(value) = map.get(topic) {
-            value.fetch_add(delta, Ordering::Relaxed);
+        if let Some(counters) = self.put_message_topics.get(topic) {
+            counters.record(messages, bytes);
             return;
         }
-        map.entry(topic.to_string())
-            .or_insert_with(|| AtomicU64::new(0))
-            .fetch_add(delta, Ordering::Relaxed);
+        self.topic_put_counters(topic).record(messages, bytes);
     }
 
     #[inline]
-    fn sum_topic_values(map: &DashMap<String, AtomicU64>) -> u64 {
-        map.iter().map(|entry| entry.value().load(Ordering::Relaxed)).sum()
+    fn sum_topic_puts(&self, counter: impl Fn(&TopicPutCounters) -> &AtomicU64) -> u64 {
+        self.put_message_topics
+            .iter()
+            .map(|entry| counter(entry.value()).load(Ordering::Relaxed))
+            .sum()
     }
 
     fn tps_from_list(&self, list: &Mutex<VecDeque<CallSnapshot>>, time: usize) -> String {
@@ -685,6 +712,22 @@ mod tests {
 
         assert_eq!(stats.get_put_message_times_total(), 16_000);
         assert_eq!(stats.get_put_message_size_total(), 128_000);
+    }
+
+    #[test]
+    fn held_topic_counters_and_named_updates_share_one_total() {
+        let stats = StoreStatsState::new();
+        stats.add_single_put_message_topic_times_total("topic-a", 1);
+        let held = stats.topic_put_counters("topic-a");
+        held.record(3, 300);
+        stats.topic_put_counters("topic-b").record(5, 500);
+        stats.add_single_put_message_topic_size_total("topic-a", 50);
+        stats.add_single_put_message_topic_size_total("topic-c", 0);
+
+        assert!(Arc::ptr_eq(&held, &stats.topic_put_counters("topic-a")));
+        assert_eq!(stats.get_put_message_times_total(), 9);
+        assert_eq!(stats.get_put_message_size_total(), 850);
+        assert_eq!(stats.put_message_topics.len(), 2, "an empty update registers no topic");
     }
 
     #[test]

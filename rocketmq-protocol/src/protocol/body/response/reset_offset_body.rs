@@ -20,8 +20,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json_any_key::*;
 
-use crate::protocol::admin::consume_stats::append_message_queue_object_key;
 use crate::protocol::admin::consume_stats::normalize_nonstandard_offset_table_keys;
+use crate::protocol::body::response::append_offset_map;
 use crate::protocol::RemotingDeserializable;
 
 /// Response body for reset consumer offset operation.
@@ -50,16 +50,7 @@ impl ResetOffsetBody {
     pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
         let mut body = String::new();
         body.push_str("{\"offsetTable\":{");
-
-        for (index, (queue, offset)) in self.offset_table.iter().enumerate() {
-            if index > 0 {
-                body.push(',');
-            }
-            append_message_queue_object_key(&mut body, queue)?;
-            body.push(':');
-            body.push_str(&offset.to_string());
-        }
-
+        append_offset_map(&mut body, &self.offset_table)?;
         body.push_str("}}");
         Ok(body)
     }

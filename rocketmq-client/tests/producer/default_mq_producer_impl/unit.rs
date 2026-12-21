@@ -234,7 +234,7 @@ fn task_admission_rejects_new_work_after_shutdown_begins() {
         .expect("running producer should begin shutdown");
 
     let error = producer
-        .spawn_tracked_task("rocketmq-client-producer-rejected-test", async {})
+        .spawn_tracked_task(async {})
         .expect_err("stopping producer must reject new tasks");
     assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
 }
@@ -333,23 +333,17 @@ fn request_cause_from_error_uses_typed_error() {
 }
 
 #[test]
-fn spawn_producer_task_uses_injected_service_context() {
+fn producer_tasks_run_on_the_injected_service_context() {
     let (tx, rx) = std::sync::mpsc::channel();
-    let tracker = TaskTracker::new();
-    let shutdown_token = CancellationToken::new();
+    let producer = running_producer_without_client();
 
-    spawn_producer_task(
-        &crate::runtime::test_service_context("producer-task-test"),
-        "rocketmq-client-producer-test",
-        &tracker,
-        &shutdown_token,
-        async move {
+    producer
+        .spawn_tracked_task(async move {
             let current_thread = std::thread::current();
             let thread_name = current_thread.name().unwrap_or_default().to_string();
             tx.send(thread_name).expect("test receiver should still be open");
-        },
-    )
-    .expect("producer task should spawn through the injected runtime");
+        })
+        .expect("producer task should spawn through the injected runtime");
 
     let thread_name = rx
         .recv_timeout(Duration::from_secs(1))
@@ -382,33 +376,8 @@ async fn execute_async_message_send_uses_injected_client_runtime() {
     assert_eq!(thread_name, "rocketmq-client-unit-test");
 }
 
-#[test]
-fn spawn_producer_task_uses_explicit_client_runtime() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let tracker = TaskTracker::new();
-    let shutdown_token = CancellationToken::new();
-
-    spawn_producer_task(
-        &crate::runtime::test_service_context("producer-explicit-runtime-test"),
-        "rocketmq-client-producer-test",
-        &tracker,
-        &shutdown_token,
-        async move {
-            let current_thread = std::thread::current();
-            let thread_name = current_thread.name().unwrap_or_default().to_string();
-            tx.send(thread_name).expect("test receiver should still be open");
-        },
-    )
-    .expect("producer task should spawn on configured runtime");
-
-    let thread_name = rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("configured producer task should complete");
-    assert_eq!(thread_name, "rocketmq-client-unit-test");
-}
-
 #[tokio::test]
-async fn tracked_producer_task_cancellation_stops_pending_task() {
+async fn cancelling_producer_tasks_stops_a_pending_task() {
     struct DropFlag(Arc<AtomicBool>);
 
     impl Drop for DropFlag {
@@ -417,44 +386,229 @@ async fn tracked_producer_task_cancellation_stops_pending_task() {
         }
     }
 
-    let tracker = TaskTracker::new();
-    let shutdown_token = CancellationToken::new();
-    let started = Arc::new(AtomicBool::new(false));
+    let producer = running_producer_without_client();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let dropped = Arc::new(AtomicBool::new(false));
-    let started_in_task = started.clone();
     let dropped_in_task = dropped.clone();
 
-    spawn_producer_task(
-        &crate::runtime::test_service_context("producer-tracked-task-test"),
-        "rocketmq-client-producer-tracked-test",
-        &tracker,
-        &shutdown_token,
-        async move {
+    producer
+        .spawn_tracked_task(async move {
             let _drop_flag = DropFlag(dropped_in_task);
-            started_in_task.store(true, Ordering::Release);
+            let _ = started_tx.send(());
             std::future::pending::<()>().await;
-        },
-    )
-    .expect("producer task should spawn on current Tokio runtime");
+        })
+        .expect("producer task should spawn");
+    tokio::time::timeout(Duration::from_secs(10), started_rx)
+        .await
+        .expect("producer task should start before cancellation")
+        .expect("producer task should report its start");
 
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while !started.load(Ordering::Acquire) {
+    producer
+        .begin_task_shutdown(ProducerState::Running)
+        .expect("running producer should begin shutdown");
+    assert!(
+        !producer
+            .producer_tasks
+            .drain_until(ShutdownDeadline::after(Duration::from_millis(20)))
+            .await,
+        "a pending task outlives the graceful deadline"
+    );
+    assert!(producer.producer_task_shutdown.is_cancelled());
+    assert_eq!(producer.producer_tasks.active(), 0);
+    assert!(dropped.load(Ordering::Acquire));
+}
+
+fn counting_send_callback() -> (ArcSendCallback, Arc<std::sync::Mutex<Vec<Option<ClientError>>>>) {
+    let outcomes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = outcomes.clone();
+    let callback: ArcSendCallback = Arc::new(move |_result: Option<&SendResult>, error: Option<&ClientError>| {
+        recorded
+            .lock()
+            .expect("callback outcomes lock should not be poisoned")
+            .push(error.cloned());
+    });
+    (callback, outcomes)
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_in_flight_async_sends_and_rejects_later_ones() {
+    const SENDS: usize = 16;
+    let producer = running_producer_without_client();
+    producer.set_enable_backpressure_for_async_mode(true);
+    let (callback, outcomes) = counting_send_callback();
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let started = Arc::new(tokio::sync::Semaphore::new(0));
+
+    for _ in 0..SENDS {
+        let release = release.clone();
+        let started = started.clone();
+        let completion = callback.clone();
+        producer
+            .execute_async_message_send(
+                async move {
+                    started.add_permits(1);
+                    release.acquire().await.expect("release semaphore").forget();
+                    completion.on_success(&SendResult::new(SendStatus::SendOk, None, None, None, 0));
+                },
+                Some(callback.clone()),
+                RequestDeadline::from_timeout_millis(1000),
+                8,
+            )
+            .await
+            .expect("running producer should admit the send");
+    }
+    started
+        .acquire_many(SENDS as u32)
+        .await
+        .expect("every send should start")
+        .forget();
+
+    producer
+        .begin_task_shutdown(ProducerState::Running)
+        .expect("running producer should begin shutdown");
+    let shutdown = producer.shutdown_producer_tasks();
+    tokio::pin!(shutdown);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), shutdown.as_mut())
+            .await
+            .is_err(),
+        "shutdown must wait for in-flight sends"
+    );
+    release.add_permits(SENDS);
+    tokio::time::timeout(Duration::from_secs(10), shutdown)
+        .await
+        .expect("shutdown should finish once the sends finish");
+    assert_eq!(producer.producer_tasks.active(), 0);
+
+    let error = producer
+        .execute_async_message_send(
+            async { unreachable!("a send after shutdown must not run") },
+            Some(callback.clone()),
+            RequestDeadline::from_timeout_millis(1000),
+            8,
+        )
+        .await
+        .expect_err("a stopping producer must reject the send");
+    assert_eq!(
+        error.source_ref::<std::io::Error>().expect("retained I/O cause").kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+
+    let outcomes = outcomes.lock().expect("callback outcomes lock should not be poisoned");
+    assert_eq!(outcomes.len(), SENDS + 1, "{outcomes:?}");
+    assert!(outcomes[..SENDS].iter().all(Option::is_none), "{outcomes:?}");
+    assert!(outcomes[SENDS].is_some(), "{outcomes:?}");
+    assert_eq!(producer.semaphore_async_send_num.available_permits(), {
+        producer
+            .runtime_snapshot()
+            .producer_config
+            .back_pressure_for_async_send_num() as usize
+    });
+}
+
+#[tokio::test]
+async fn exhausted_async_backpressure_rejects_through_the_callback_once() {
+    let producer = running_producer_without_client();
+    producer.set_enable_backpressure_for_async_mode(true);
+    producer.set_back_pressure_for_async_send_num(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_NUM);
+    producer.set_back_pressure_for_async_send_size(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_SIZE);
+    let (callback, outcomes) = counting_send_callback();
+
+    let held_num = producer
+        .semaphore_async_send_num
+        .clone()
+        .acquire_many_owned(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_NUM)
+        .await
+        .expect("count permits");
+    producer
+        .execute_async_message_send(
+            async { unreachable!("a send without a count permit must not run") },
+            Some(callback.clone()),
+            RequestDeadline::from_timeout_millis(20),
+            8,
+        )
+        .await
+        .expect("a backpressure timeout is reported to the callback");
+    drop(held_num);
+
+    let held_size = producer
+        .semaphore_async_send_size
+        .clone()
+        .acquire_many_owned(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_SIZE)
+        .await
+        .expect("size permits");
+    producer
+        .execute_async_message_send(
+            async { unreachable!("a send without size permits must not run") },
+            Some(callback.clone()),
+            RequestDeadline::from_timeout_millis(20),
+            8,
+        )
+        .await
+        .expect("a backpressure timeout is reported to the callback");
+    drop(held_size);
+
+    producer
+        .execute_async_message_send(
+            async { unreachable!("a send past its deadline must not run") },
+            Some(callback),
+            RequestDeadline::from_timeout_millis(0),
+            8,
+        )
+        .await
+        .expect("an expired deadline is reported to the callback");
+
+    let outcomes = outcomes.lock().expect("callback outcomes lock should not be poisoned");
+    assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+    // The rejection keeps the Java message out of the error and reports an invalid argument.
+    for outcome in outcomes.iter() {
+        assert_invalid_argument(outcome.as_ref().expect("each rejected send reports an error"));
+    }
+    assert_eq!(
+        producer.semaphore_async_send_num.available_permits(),
+        MIN_BACK_PRESSURE_FOR_ASYNC_SEND_NUM as usize
+    );
+    assert_eq!(
+        producer.semaphore_async_send_size.available_permits(),
+        MIN_BACK_PRESSURE_FOR_ASYNC_SEND_SIZE as usize
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_async_send_does_not_block_shutdown() {
+    let producer = running_producer_without_client();
+    producer.set_enable_backpressure_for_async_mode(true);
+    producer
+        .execute_async_message_send(
+            async { std::panic::panic_any(String::from("async send boom")) },
+            None,
+            RequestDeadline::from_timeout_millis(1000),
+            8,
+        )
+        .await
+        .expect("running producer should admit the send");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while producer.producer_tasks.panicked() == 0 {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("producer task should start before cancellation");
+    .expect("the send should panic");
 
-    tracker.close();
-    assert!(tokio::time::timeout(Duration::from_millis(20), tracker.wait())
+    producer
+        .begin_task_shutdown(ProducerState::Running)
+        .expect("running producer should begin shutdown");
+    tokio::time::timeout(Duration::from_secs(10), producer.shutdown_producer_tasks())
         .await
-        .is_err());
-
-    shutdown_token.cancel();
-    tokio::time::timeout(Duration::from_secs(1), tracker.wait())
-        .await
-        .expect("producer task should stop after cancellation");
-    assert!(dropped.load(Ordering::Acquire));
+        .expect("a panicked send must not block shutdown");
+    assert_eq!(producer.producer_tasks.active(), 0);
+    assert_eq!(
+        producer.semaphore_async_send_num.available_permits(),
+        producer
+            .runtime_snapshot()
+            .producer_config
+            .back_pressure_for_async_send_num() as usize
+    );
 }
 
 struct PanicTransactionListener;
@@ -1570,6 +1724,31 @@ fn compression_below_threshold_does_not_access_compressor() {
     let plan = producer.prepare_plan(&mut Outgoing::Single(msg), &runtime).unwrap();
     assert_eq!(plan.body.as_ref(), &[b'a'; 128]);
     assert_eq!(COUNTING_COMPRESSOR.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn send_plan_recognizes_prepared_transactions_regardless_of_case() {
+    let producer = running_producer_without_client();
+    let runtime = producer.runtime_snapshot();
+    for (value, prepared) in [
+        ("true", true),
+        ("TrUe", true),
+        ("TRUE", true),
+        ("false", false),
+        ("1", false),
+    ] {
+        let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TRANSACTION_PREPARED, value)
+            .unwrap();
+        let plan = producer.prepare_plan(&mut Outgoing::Single(message), &runtime).unwrap();
+        assert_eq!(
+            plan.sys_flag & MessageSysFlag::TRANSACTION_PREPARED_TYPE != 0,
+            prepared,
+            "{value}"
+        );
+    }
 }
 
 #[test]

@@ -216,11 +216,31 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
         .expect("final dequeue timestamp");
     assert!(dequeue_time >= deliver_at_ms);
 
+    // Reput can expose the final message before the completion reconciler has replayed it.
+    // Promotion requires both replay streams to have caught up.
+    let final_end = store.get_max_phy_offset();
+    loop {
+        let runtime = store.get_runtime_info();
+        let cursor = runtime
+            .get("timerExtendedCompletionPhysicalCursor")
+            .and_then(|value| value.parse::<i64>().ok());
+        let lag = runtime.get("timerExtendedMaterializationLag").map(String::as_str);
+        if cursor.is_some_and(|offset| offset >= final_end) && lag == Some("0") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timer replay did not reach {final_end}, completion cursor={cursor:?}, materialization lag={lag:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
     let snapshot = store
         .create_extended_timer_snapshot()
         .expect("create consistent Extended snapshot")
         .expect("snapshot is promotable");
     snapshot.validate().expect("validate Extended snapshot manifest");
+    assert_eq!(snapshot.completion_physical_cursor, final_end);
     let installed_generation = store
         .get_runtime_info()
         .get("timerExtendedInstalledSnapshotGeneration")
@@ -231,9 +251,10 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
         .release_extended_timer_snapshot(&snapshot)
         .expect("release replicated snapshot pin");
 
-    store
+    let demotion_accepted = store
         .sync_broker_role_with_term(BrokerRole::Slave, 10)
         .expect("persist demotion fence");
+    assert!(demotion_accepted, "store rejected demotion");
     assert_eq!(
         store
             .get_runtime_info()
@@ -241,9 +262,10 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
             .map(String::as_str),
         Some("false")
     );
-    store
+    let promotion_accepted = store
         .sync_broker_role_with_term(BrokerRole::SyncMaster, 11)
-        .expect("promote a snapshot-backed caught-up member");
+        .expect("persist promotion epoch");
+    assert!(promotion_accepted, "store rejected promotion of a caught-up member");
     let promoted = store.get_runtime_info();
     assert_eq!(
         promoted.get("timerExtendedAdmissionActive").map(String::as_str),

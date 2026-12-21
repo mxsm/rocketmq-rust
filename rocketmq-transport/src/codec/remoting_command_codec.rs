@@ -118,8 +118,9 @@ impl FrameLimits {
 
     /// Validates that this profile is representable and safe to allocate.
     ///
-    /// Public fields remain available for source compatibility; every codec and connection entry
-    /// point calls this method before using a caller-constructed value.
+    /// Call `validate()` on a struct literal or use `try_new()` to check limits at
+    /// construction. `RemotingCommandCodec::with_limits` stores the supplied limits.
+    /// The codec validates them when encoding or decoding a frame.
     pub fn validate(self) -> Result<(), rocketmq_error::SharedError> {
         if !(Self::MIN_FRAME_BYTES..=Self::MAX_PROTOCOL_FRAME_BYTES).contains(&self.max_frame_bytes) {
             return Err(argument_invalid());
@@ -407,9 +408,13 @@ impl RemotingCommandCodec {
             .flatten()
             .unwrap_or(usize::MAX);
         if total > 0 && total_wire_bytes > self.limits.max_frame_bytes {
-            return Err(crate::error_helpers::decoding_error(
-                total_wire_bytes,
-                self.limits.max_frame_bytes,
+            return Err(crate::error_helpers::serialization_failed_caused_by(
+                "decode",
+                "binary",
+                crate::contract::TransportContractViolation::InboundFrameTooLarge {
+                    actual: total_wire_bytes as u64,
+                    maximum: self.limits.max_frame_bytes as u64,
+                },
             ));
         }
         if src.len() < 8 {
@@ -453,12 +458,12 @@ impl Encoder<RemotingCommand> for RemotingCommandCodec {
     ///
     /// # Returns
     ///
-    /// * `Result<(), Self::Error>` - Returns `Ok(())` if the encoding is successful, otherwise
-    ///   returns an `Err` with a `RemotingError`.
+    /// Returns `Ok(())` after appending a complete frame to `dst`.
     ///
     /// # Errors
     ///
-    /// This function will return an error if the encoding process fails.
+    /// Returns a `TransportError` if the limits are invalid, encoding fails or the
+    /// frame exceeds a configured limit. On error, `dst` remains unchanged.
     fn encode(&mut self, item: RemotingCommand, dst: &mut BytesMut) -> Result<(), Self::Error> {
         self.limits
             .encode_command(item)

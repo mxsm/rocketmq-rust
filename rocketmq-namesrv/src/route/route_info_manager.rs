@@ -1806,10 +1806,13 @@ impl RouteInfoManager {
     /// This method loads one immutable snapshot. Source tables are consulted only
     /// by the serialized write model when publishing a replacement snapshot.
     pub fn pickup_topic_route_data(&self, topic: &str) -> RouteResult<TopicRouteLookupStatus<TopicRouteData>> {
-        self.load_topic_route_view(topic).map(|lookup_status| match lookup_status {
-            TopicRouteLookupStatus::Found(view) => TopicRouteLookupStatus::Found(view.route_data().as_ref().clone()),
-            TopicRouteLookupStatus::NotFound => TopicRouteLookupStatus::NotFound,
-        })
+        self.load_topic_route_view(topic)
+            .map(|lookup_status| match lookup_status {
+                TopicRouteLookupStatus::Found(view) => {
+                    TopicRouteLookupStatus::Found(view.route_data().as_ref().clone())
+                }
+                TopicRouteLookupStatus::NotFound => TopicRouteLookupStatus::NotFound,
+            })
     }
 
     pub(crate) fn load_topic_route_view(&self, topic: &str) -> RouteResult<TopicRouteLookupStatus<TopicRouteView>> {
@@ -2683,7 +2686,7 @@ mod tests {
         manager.delete_topic(deleted.clone(), Some(cluster_name.clone()));
         assert!(!manager.topic_queue_table.contains_queue(&deleted, &broker_name));
 
-        let outcome = {
+        let apply_result = {
             let route_mutation = manager.route_mutations.begin_mutation();
             manager
                 .apply_broker_registration(
@@ -2695,7 +2698,7 @@ mod tests {
                 )
                 .expect("unchanged registration should apply")
         };
-        let BrokerRegistrationApplyResult::Applied(applied) = outcome else {
+        let BrokerRegistrationApplyResult::Applied(applied) = apply_result else {
             panic!("an unchanged registration is not refused");
         };
         assert!(

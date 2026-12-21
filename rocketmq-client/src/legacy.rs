@@ -407,7 +407,9 @@ impl PullTaskContext {
 pub struct MQHelper;
 
 impl MQHelper {
-    /// Resets every queue offset for a topic to the position nearest the timestamp.
+    /// Requests a lower-bound timestamp lookup for each subscription queue of
+    /// the topic. Updates the consume offset only when the returned offset is
+    /// nonnegative. A negative result leaves that queue unchanged.
     ///
     /// The temporary Classic Pull consumer persists updated offsets during its bounded shutdown.
     ///

@@ -134,7 +134,7 @@ fn broker_container_commands_are_excluded_from_help_and_completion() {
 
     assert_eq!(output.status.code(), Some(64));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr, "ERROR core.argument.invalid: Argument is invalid\n");
+    assert!(stderr.starts_with("ERROR core.argument.invalid: unknown subcommand at argument 1"));
     assert!(!stderr.contains("container"));
 
     let completion = Command::new(env!("CARGO_BIN_EXE_rocketmq-admin-cli"))
@@ -161,9 +161,63 @@ fn invalid_arguments_use_catalog_exit_and_safe_default_stderr() {
     assert_eq!(output.status.code(), Some(64));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "ERROR core.argument.invalid: Argument is invalid\n"
+        "ERROR core.argument.invalid: unknown option at argument 1\n"
     );
     assert!(!String::from_utf8_lossy(&output.stderr).contains("plain-text"));
+}
+
+#[test]
+fn parse_errors_name_only_definition_owned_arguments_and_suggestions() {
+    for (args, expected) in [
+        (
+            &["topic", "updateTopic", "-p", "secret-marker"][..],
+            "--perm must be one of 2, 4, 6",
+        ),
+        (
+            &["topic", "updateTopic", "-r", "secret-marker"],
+            "invalid value for --readQueueNums",
+        ),
+        (
+            &["topic", "updateTopic", "--topci=secret-marker"],
+            "unknown option at argument 3. Did you mean --topic?",
+        ),
+        (
+            &["topic", "updateTopic", "-t", "secret-marker", "--secret-marker"],
+            "unknown option at argument 5",
+        ),
+        (
+            &["topic", "updatTopic", "--secret-marker"],
+            "unknown subcommand at argument 2. Did you mean updateTopic?",
+        ),
+        (
+            &["topic", "updateTopic", "-Zsecret-marker"],
+            "unknown option at argument 3",
+        ),
+        (&["topic", "updateTopic", "-bn"], "unknown option at argument 3"),
+        (&["topic", "secret-marker"], "unknown subcommand at argument 2"),
+        (
+            &["topic", "updateTopic", "--secret-marker=\r\nsecond-line"],
+            "unknown option at argument 3",
+        ),
+    ] {
+        for verbose in [false, true] {
+            let mut cli = Command::new(env!("CARGO_BIN_EXE_rocketmq-admin-cli"));
+            cli.args(args);
+            if verbose {
+                cli.arg("--verbose");
+            }
+            let output = cli.output().unwrap();
+            assert_eq!(output.status.code(), Some(64));
+            assert!(output.stdout.is_empty());
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.starts_with("ERROR core.argument.invalid: "), "{stderr}");
+            assert!(stderr.contains(expected), "{stderr}");
+            assert_eq!(stderr.lines().count(), 1);
+            for raw in ["secret-marker", "updatTopic", "topci", "second-line", "\r"] {
+                assert!(!stderr.contains(raw), "{stderr}");
+            }
+        }
+    }
 }
 
 #[test]

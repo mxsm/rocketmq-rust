@@ -13,27 +13,47 @@
 // limitations under the License.
 
 use std::future::Future;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tokio::sync::Semaphore;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use tokio::sync::TryAcquireError;
 
 /// Bounded owner for every user callback invoked by one client API instance.
+///
+/// A callback runs on the task that calls [`execute`](Self::execute) once it holds one of the
+/// executor's permits. Closing the executor rejects callbacks that have not started; shutdown
+/// waits for the running ones.
 #[derive(Clone)]
 pub(super) struct ClientCallbackExecutor {
-    permits: Arc<Semaphore>,
-    tasks: TaskTracker,
-    shutdown: CancellationToken,
+    inner: Arc<ExecutorInner>,
+}
+
+struct ExecutorInner {
+    permits: Semaphore,
+    // Set by `close` before it closes `permits`, and read after a callback is counted in
+    // `active` (both sequentially consistent): a callback that a shutdown waiter does not see
+    // sees the executor closed and backs out.
+    closed: AtomicBool,
+    // Callbacks admitted and not finished.
+    active: AtomicUsize,
+    // Notified when `active` drops to zero after the executor closed.
+    idle: Notify,
 }
 
 impl ClientCallbackExecutor {
     pub(super) fn new(limit: usize) -> Self {
         Self {
-            permits: Arc::new(Semaphore::new(limit.max(1))),
-            tasks: TaskTracker::new(),
-            shutdown: CancellationToken::new(),
+            inner: Arc::new(ExecutorInner {
+                permits: Semaphore::new(limit.max(1)),
+                closed: AtomicBool::new(false),
+                active: AtomicUsize::new(0),
+                idle: Notify::new(),
+            }),
         }
     }
 
@@ -41,30 +61,103 @@ impl ClientCallbackExecutor {
     where
         F: Future<Output = T>,
     {
-        if self.shutdown.is_cancelled() {
+        let inner = &*self.inner;
+        if inner.closed.load(Ordering::Acquire) {
             return None;
         }
-        let permit = tokio::select! {
-            biased;
-            _ = self.shutdown.cancelled() => return None,
-            permit = self.permits.clone().acquire_owned() => permit.ok()?,
+        let permit = match inner.permits.try_acquire() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) => return None,
+            // Closing the executor closes the semaphore, which ends this wait.
+            Err(TryAcquireError::NoPermits) => inner.permits.acquire().await.ok()?,
         };
-        if self.shutdown.is_cancelled() {
-            return None;
-        }
-        let output = self.tasks.track_future(callback).await;
+        let active = ActiveCallback::enter(inner)?;
+        let output = callback.await;
+        drop(active);
         drop(permit);
         Some(output)
     }
 
     pub(super) fn close(&self) {
-        self.shutdown.cancel();
-        self.tasks.close();
+        self.inner.closed.store(true, Ordering::SeqCst);
+        self.inner.permits.close();
     }
 
     pub(super) async fn shutdown(&self, timeout: Duration) -> bool {
         self.close();
-        tokio::time::timeout(timeout, self.tasks.wait()).await.is_ok()
+        tokio::time::timeout(timeout, self.wait_idle()).await.is_ok()
+    }
+
+    async fn wait_idle(&self) {
+        loop {
+            // Enabled before the count is read, so a callback that finishes in between is not
+            // missed.
+            let notified = self.inner.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inner.active.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// One running callback's place in [`ExecutorInner::active`], left when dropped, also on a panic.
+struct ActiveCallback<'a> {
+    inner: &'a ExecutorInner,
+}
+
+impl<'a> ActiveCallback<'a> {
+    fn enter(inner: &'a ExecutorInner) -> Option<Self> {
+        inner.active.fetch_add(1, Ordering::SeqCst);
+        let active = Self { inner };
+        if inner.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(active)
+    }
+}
+
+impl Drop for ActiveCallback<'_> {
+    fn drop(&mut self) {
+        if self.inner.active.fetch_sub(1, Ordering::SeqCst) == 1 && self.inner.closed.load(Ordering::SeqCst) {
+            self.inner.idle.notify_waiters();
+        }
+    }
+}
+
+/// Benchmark access to the callback executor that async send completions run on.
+///
+/// Only the client benchmarks and tests use this; it adds no behaviour of its own.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct CallbackExecutorBenchProbe {
+    executor: ClientCallbackExecutor,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl CallbackExecutorBenchProbe {
+    /// Creates an executor that runs at most `limit` callbacks at once, like
+    /// `ClientConfig::client_callback_executor_threads`.
+    pub fn new(limit: usize) -> Self {
+        Self {
+            executor: ClientCallbackExecutor::new(limit),
+        }
+    }
+
+    /// Runs `callback` through the executor; `None` means the executor was shut down.
+    pub async fn execute<F, T>(&self, callback: F) -> Option<T>
+    where
+        F: Future<Output = T>,
+    {
+        self.executor.execute(callback).await
+    }
+
+    /// Stops admitting callbacks and waits up to `timeout` for the running ones.
+    pub async fn shutdown(&self, timeout: Duration) -> bool {
+        self.executor.shutdown(timeout).await
     }
 }
 

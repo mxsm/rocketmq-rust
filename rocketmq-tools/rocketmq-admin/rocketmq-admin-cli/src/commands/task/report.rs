@@ -14,10 +14,12 @@
 
 //! The wire model admits only reviewed, owned results. Neither configuration
 //! input, command-line strings nor error objects are part of the envelope.
-use std::collections::BTreeMap;
 
 use rocketmq_admin_core::core::query::MAX_ADMIN_SOURCE_FAILURES;
-use rocketmq_admin_core::read_client_adapter::DoctorStatus;
+use rocketmq_admin_core::diagnostics;
+pub(crate) use rocketmq_admin_core::diagnostics::{
+    ContextReport, Coverage, DoctorOutput, Failure, Scope, Setup, Status,
+};
 use rocketmq_error::{CliExitCode, Error};
 use serde::Serialize;
 
@@ -43,25 +45,13 @@ pub(crate) enum Operation {
     WatchLag,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
-    Local,
-    Complete,
-    SnapshotOnly,
-    Planned,
-    Blocked,
-    Partial,
-    Invalid,
-    NotFound,
-    Failed,
-    Timeout,
-    Denied,
-    Cancelled,
+pub(crate) trait StatusExt {
+    fn exit(self) -> i32;
+    fn error(self) -> Option<Error>;
 }
 
-impl Status {
-    pub(crate) fn exit(self) -> i32 {
+impl StatusExt for Status {
+    fn exit(self) -> i32 {
         match self {
             Self::Local | Self::Complete | Self::SnapshotOnly | Self::Planned => 0,
             Self::Invalid => CliExitCode::USAGE.as_i32(),
@@ -75,7 +65,7 @@ impl Status {
 
     // The legacy CommandExecute trait still returns Result<()>. Only task
     // entry points project cancellation to the shell's interrupt code.
-    pub(crate) fn error(self) -> Option<Error> {
+    fn error(self) -> Option<Error> {
         Some(Error::new(match self {
             Self::Local | Self::Complete | Self::SnapshotOnly | Self::Planned => return None,
             Self::Invalid => &rocketmq_error::CORE_ARGUMENT_INVALID,
@@ -85,38 +75,6 @@ impl Status {
             Self::Denied => &rocketmq_error::AUTH_PERMISSION_DENIED,
         }))
     }
-}
-
-#[derive(Serialize, Default)]
-pub(crate) struct Scope {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cluster: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub group: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub topic: Option<String>,
-}
-
-#[derive(Serialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Coverage {
-    pub expected_sources: Option<usize>,
-    pub observed_sources: Option<usize>,
-    pub truncated: bool,
-}
-
-#[derive(Serialize, Clone)]
-pub(crate) struct Failure {
-    pub target: String,
-    pub stage: &'static str,
-    pub retryable: bool,
-    // Warnings summarize both rounds and are not indexed by failure.
-    #[serde(skip)]
-    pub display_reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -137,6 +95,25 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    pub(crate) fn diagnostic(operation: Operation, result: diagnostics::Report) -> Self {
+        let data = match result.data {
+            diagnostics::Data::Doctor(output) => Data::Doctor(output),
+            diagnostics::Data::Lag(output) => Data::Lag(output),
+            diagnostics::Data::Watch(output) => Data::Watch(output),
+            diagnostics::Data::Plan(output) => Data::Plan(output),
+            diagnostics::Data::Message(output) => Data::Message(output),
+            diagnostics::Data::Empty => Data::Empty,
+        };
+        Self {
+            scope: result.scope,
+            coverage: result.coverage,
+            warnings: result.warnings,
+            failures: result.failures,
+            output_closed: result.output_closed,
+            ..Self::new(operation, result.status, data)
+        }
+    }
+
     pub fn new(operation: Operation, status: Status, data: Data) -> Self {
         Self {
             schema: "rocketmq.admin/v1",
@@ -289,63 +266,120 @@ impl Effect {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ContextReport {
-    pub source: &'static str,
-    pub expected_cluster: String,
-    pub route_topic: String,
-    pub expected_masters: Vec<String>,
-    pub tls: &'static str,
-    pub environment_references_configured: bool,
-    pub request_limit: usize,
-    #[serde(skip)]
-    pub display_source: &'static str,
-    #[serde(skip)]
-    pub nameserver: String,
-}
-
-#[derive(Serialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Setup {
-    Anonymous,
-    ReferencesResolved,
-    MissingCredential,
-    TlsUnavailable,
-    SessionFailed,
-    RuntimeFailed,
-    Cancelled,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DoctorOutput {
-    #[serde(flatten)]
-    pub context: ContextReport,
-    pub setup: Setup,
-    pub identity: DoctorStatus,
-    pub route: DoctorStatus,
-    pub masters: BTreeMap<String, DoctorStatus>,
-    pub attempted: Option<usize>,
-    pub succeeded: Option<usize>,
-    pub deadline_ms: Option<u64>,
-    pub probe_messages_sent: DecimalCount,
-    pub write_access: &'static str,
-}
-
-/// Cumulative values must survive JavaScript's 53-bit integer precision.
-pub(crate) struct DecimalCount(pub u64);
-
-impl Serialize for DecimalCount {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
-    }
-}
+#[cfg(test)]
+#[path = "../../../../tests/diagnostic_evidence.rs"]
+mod diagnostic_evidence;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rocketmq_admin_core::diagnostics::DecimalCount;
     use serde_json::Value;
+
+    #[test]
+    fn the_shared_dataset_reports_the_same_status_values_and_gaps_as_the_tui() {
+        use super::diagnostic_evidence::Shown;
+
+        for case in super::diagnostic_evidence::cases() {
+            let operation = match case.operation {
+                "diagnose.lag" => Operation::DiagnoseLag,
+                "watch.lag" => Operation::WatchLag,
+                "inspect.message" => Operation::InspectMessage,
+                other => panic!("no CLI operation for {other}"),
+            };
+            let report = Report::diagnostic(operation, case.report);
+            let wire: Value = serde_json::from_slice(&report.summary_json().unwrap()).unwrap();
+            for fact in &case.facts {
+                // Outer None: the field is left out. Inner None: it is null.
+                let shown = wire.pointer(fact.cli).map(|field| match field {
+                    Value::Null => None,
+                    Value::String(text) => Some(text.clone()),
+                    Value::Number(_) | Value::Bool(_) => Some(field.to_string()),
+                    other => panic!("{}: {} is not a scalar: {other}", case.operation, fact.cli),
+                });
+                let expected = match fact.shown {
+                    Shown::Value(value) => Some(Some(value.to_owned())),
+                    Shown::Null => Some(None),
+                    Shown::Omitted => None,
+                };
+                assert_eq!(shown, expected, "{}: {}", case.operation, fact.cli);
+            }
+        }
+    }
+
+    #[test]
+    fn watch_summary_preserves_shared_evidence_and_does_not_fill_gaps() {
+        let evidence = diagnostics::Report {
+            status: Status::Partial,
+            scope: Scope {
+                context: Some("staging".into()),
+                group: Some("billing".into()),
+                topic: Some("Orders".into()),
+                ..Default::default()
+            },
+            coverage: Coverage::default(),
+            data: diagnostics::Data::Watch(Box::new(diagnostics::WatchOutput {
+                rounds: 2,
+                interval_seconds: 1,
+                recorded_rounds: 2,
+                missing_rounds: 1,
+                samples: vec![
+                    diagnostics::Sample {
+                        round: 1,
+                        status: diagnostics::SampleStatus::Observed(Status::Partial),
+                        coverage: Coverage {
+                            expected_sources: Some(2),
+                            observed_sources: Some(1),
+                            truncated: false,
+                        },
+                        data: diagnostics::Point {
+                            observed_lag: Some(u128::from(u64::MAX)),
+                            failure_count: 1,
+                            gap: Some("incomplete"),
+                            ..Default::default()
+                        },
+                    },
+                    diagnostics::Sample {
+                        round: 2,
+                        status: diagnostics::SampleStatus::Missing,
+                        coverage: Coverage::default(),
+                        data: diagnostics::Point {
+                            scheduled_ms: 1000,
+                            gap: Some("missed_slot"),
+                            ..Default::default()
+                        },
+                    },
+                ],
+                ..Default::default()
+            })),
+            warnings: vec!["source_timeout", "missed_slot"],
+            failures: vec![Failure {
+                target: "broker-a".into(),
+                stage: "sample",
+                retryable: true,
+                display_reason: Some("local detail"),
+            }],
+            output_closed: false,
+        };
+        let expected = serde_json::to_value(&evidence).unwrap();
+        let report = Report::diagnostic(Operation::WatchLag, evidence);
+        let wire: Value = serde_json::from_slice(&report.summary_json().unwrap()).unwrap();
+        assert_eq!(wire["schema"], "rocketmq.admin/v1");
+        assert_eq!(wire["operation"], "watch.lag");
+        assert_eq!(wire["exitCode"], 70);
+        assert_eq!(wire["seq"], 3);
+        for field in ["status", "scope", "coverage", "data", "warnings", "failures"] {
+            assert_eq!(wire[field], expected[field]);
+        }
+        assert_eq!(
+            wire["data"]["samples"][0]["data"]["observedLag"],
+            "18446744073709551615"
+        );
+        assert_eq!(wire["data"]["samples"][1]["status"], "missing");
+        assert!(wire["data"]["samples"][1]["data"]["totalLag"].is_null());
+        assert!(wire["data"]["lagDelta"].is_null());
+        assert!(!wire.to_string().contains("local detail"));
+    }
 
     #[test]
     fn cumulative_counts_preserve_zero_large_values_and_unknown() {

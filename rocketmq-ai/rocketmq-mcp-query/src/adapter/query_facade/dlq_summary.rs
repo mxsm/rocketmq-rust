@@ -35,6 +35,7 @@ use crate::model::contract::QueryPayload;
 use crate::model::contract::QueryResult;
 use crate::model::contract::QuerySource;
 use crate::service::diagnosis_evidence::TopicActivity;
+use crate::service::diagnosis_evidence::TopicActivityExt;
 use crate::tools::consumer_tools::DlqBrokerSummary;
 use crate::tools::consumer_tools::GetDlqSummaryArgs;
 use crate::tools::consumer_tools::GetDlqSummaryOutput;

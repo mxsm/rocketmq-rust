@@ -87,7 +87,7 @@ pub(super) enum DeferredResponseAttempt {
 }
 
 impl DeferredResponseAttempt {
-    const fn public_outcome(self) -> DeferredResponseResult {
+    const fn into_public_result(self) -> DeferredResponseResult {
         match self {
             Self::Completed(receipt) => DeferredResponseResult::Completed(receipt),
             Self::AlreadyCompleted { .. } => DeferredResponseResult::AlreadyCompleted,
@@ -342,7 +342,7 @@ impl DeferredResponder {
     ) -> Result<DeferredResponseResult, crate::error::TransportError> {
         self.respond_internal(response)
             .await
-            .map(DeferredResponseAttempt::public_outcome)
+            .map(DeferredResponseAttempt::into_public_result)
     }
 
     pub(super) async fn respond_internal(
@@ -371,8 +371,8 @@ impl DeferredResponder {
         let bound = match response.bind(self.original) {
             Ok(bound) => bound,
             Err(source) => {
-                if let Some(outcome) = finish_deferred_claim(claim.fail(WriteProgress::NotStarted))? {
-                    return Ok(outcome);
+                if let Some(prior_completion) = finish_deferred_claim(claim.fail(WriteProgress::NotStarted))? {
+                    return Ok(prior_completion);
                 }
                 if let Some(observation) = &self.observation {
                     observation.complete_failure_without_kind(
@@ -393,17 +393,17 @@ impl DeferredResponder {
         })?;
         let result = sink.send_deferred_response(bound, &mut claim).await;
         match result {
-            Ok(response_outcome) => {
-                let progress = response_completion_progress(response_outcome);
-                let claim_result = match response_outcome {
+            Ok(delivery_completion) => {
+                let progress = response_completion_progress(delivery_completion);
+                let claim_result = match delivery_completion {
                     ResponseCompletionResult::Completed(_) => claim.complete(),
                     _ => claim.fail(progress),
                 };
-                if let Some(outcome) = finish_deferred_claim(claim_result)? {
-                    return Ok(outcome);
+                if let Some(prior_completion) = finish_deferred_claim(claim_result)? {
+                    return Ok(prior_completion);
                 }
                 if let Some(observation) = &self.observation {
-                    match response_outcome {
+                    match delivery_completion {
                         ResponseCompletionResult::Completed(receipt) => observation.complete_reply(
                             crate::runtime::processor::ResponseObservationMode::Deferred,
                             response_code,
@@ -420,12 +420,12 @@ impl DeferredResponder {
                         ),
                     }
                 }
-                Ok(deferred_response_outcome(response_outcome))
+                Ok(deferred_attempt_from_completion(delivery_completion))
             }
             Err(error) => {
                 let progress = error.write_progress();
-                if let Some(outcome) = finish_deferred_claim(claim.fail(progress))? {
-                    return Ok(outcome);
+                if let Some(prior_completion) = finish_deferred_claim(claim.fail(progress))? {
+                    return Ok(prior_completion);
                 }
                 if let Some(observation) = &self.observation {
                     observation.complete_reply(
@@ -516,8 +516,8 @@ const fn response_completion_progress(outcome: ResponseCompletionResult) -> Writ
     }
 }
 
-const fn deferred_response_outcome(outcome: ResponseCompletionResult) -> DeferredResponseAttempt {
-    match outcome {
+const fn deferred_attempt_from_completion(completion: ResponseCompletionResult) -> DeferredResponseAttempt {
+    match completion {
         ResponseCompletionResult::Completed(receipt) => DeferredResponseAttempt::Completed(receipt),
         ResponseCompletionResult::AlreadyCompleted(state) => {
             DeferredResponseAttempt::AlreadyCompleted { state, reason: None }

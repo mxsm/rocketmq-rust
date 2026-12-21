@@ -381,7 +381,7 @@ impl SubscriptionGroupManager {
         let new_attributes = self.request(config);
         let current_attributes = self.current(config.group_name());
         let final_attributes = match AttributeUtil::alter_current_attributes(
-            self.subscription_group_table.contains_key(config.group_name()),
+            !self.subscription_group_table.contains_key(config.group_name()),
             SubscriptionGroupAttributes::all(),
             &current_attributes,
             &new_attributes,
@@ -1570,6 +1570,29 @@ mod tests {
         let config = SubscriptionGroupConfig::default();
         // Should be true after fix (aligns with Java implementation)
         assert!(config.consume_from_min_enable());
+    }
+
+    #[test]
+    fn existing_group_can_remove_one_attribute_and_keep_the_rest() {
+        let config =
+            SubscriptionGroupManagerConfig::from_configs(&BrokerConfig::default(), &MessageStoreConfig::default());
+        let manager = SubscriptionGroupManager::new(config, StateMachineVersionView::default(), None);
+        let group = CheetahString::from_static_str("orders-group");
+        let mut create = SubscriptionGroupConfig::new(group.clone());
+        create.set_attributes(HashMap::from([
+            ("+priority.factor".into(), "42".into()),
+            ("+lite.bind.topic".into(), "orders".into()),
+        ]));
+        assert!(manager.update_subscription_group_config_without_persist(&mut create));
+        assert_eq!(create.attributes()["priority.factor"], "42");
+
+        let mut update = SubscriptionGroupConfig::new(group.clone());
+        update.set_attributes(HashMap::from([("-priority.factor".into(), "".into())]));
+        assert!(manager.update_subscription_group_config_without_persist(&mut update));
+
+        let expected = HashMap::from([("lite.bind.topic".into(), "orders".into())]);
+        assert_eq!(update.attributes(), &expected);
+        assert_eq!(manager.get_group_config(&group).unwrap().attributes(), &expected);
     }
 
     #[test]

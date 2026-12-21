@@ -399,7 +399,10 @@ pub fn decode_batch(input: &Bytes) -> Result<Vec<StoredMessage>, FrameError> {
 ///
 /// # Errors
 ///
-/// Returns the first invalid frame or body-policy error.
+/// Returns `FrameError::InvalidSize` if the initial record-size scan fails,
+/// or `FrameError::Capacity` if reserving space for the result fails.
+/// After these checks, returns the first frame decoding or body-policy
+/// error encountered in input order.
 pub fn decode_batch_with_policy(input: &Bytes, policy: ReadPolicy) -> Result<Vec<StoredMessage>, FrameError> {
     walk_batch(input, InvalidRecord::Fail, |view| view.materialize(policy).map(Some)).map(|batch| batch.messages)
 }
@@ -418,8 +421,10 @@ pub fn decode_batch_filtered(
     walk_batch(input, InvalidRecord::Fail, select_then_read(select)).map(|batch| batch.messages)
 }
 
-/// A complete record that could not be decoded. Its size field was valid, so the records after
-/// it were still located and read.
+/// A complete record that could not be decoded. Its size lets the decoder locate later records.
+/// [`decode_batch_skipping_invalid`] continues decoding after this record.
+/// [`decode_batch_until_invalid`] stops here and counts the remaining records in
+/// [`DecodedBatch::unread`].
 #[derive(Debug)]
 pub struct SkippedRecord {
     /// Position of the record in the input, from zero.
@@ -457,9 +462,10 @@ pub struct DecodedBatch {
     pub unread: usize,
 }
 
-/// Decodes like [`decode_batch_with_policy`], but reports a complete record that fails to decode,
-/// for example a body that cannot be decompressed, in [`DecodedBatch::skipped`] and keeps the others.
-/// Retrying such a record can never succeed, so a consumer must not stop on it.
+/// Decodes complete records using the supplied [`ReadPolicy`]. If a record fails
+/// to decode under that policy, records the failure in [`DecodedBatch::skipped`]
+/// and continues with the next complete record. A body that fails decompression
+/// may still be readable as stored bytes when decompression is disabled.
 ///
 /// # Errors
 ///

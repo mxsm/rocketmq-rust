@@ -842,6 +842,224 @@ async fn abnormal_recovery_truncates_dirty_tail_and_keeps_dispatched_message() {
 }
 
 #[tokio::test]
+async fn clean_restart_recovers_from_the_last_dispatched_segment() {
+    let topic = CheetahString::from_static_str("clean-restart-window-topic");
+    let mut config = phase6_store_config();
+    config.mapped_file_size_commit_log = RECOVERY_SEGMENT_SIZE;
+
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let mut writer = new_test_store(&temp_dir, config.clone());
+    writer.init().await.expect("init writer");
+    for _ in 0..8 {
+        let result = writer
+            .append_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
+            .await;
+        assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        writer.reput_once().await;
+    }
+    let max_phy_offset = writer.get_max_phy_offset();
+    let last_segment = max_phy_offset / RECOVERY_SEGMENT_SIZE as i64;
+    assert!(last_segment >= 3);
+    writer.shutdown().await;
+    drop(writer);
+
+    // A preallocated segment without a message follows the last one.
+    let next_segment = (last_segment + 1) * RECOVERY_SEGMENT_SIZE as i64;
+    let next_file = temp_dir.path().join("commitlog").join(format!("{next_segment:020}"));
+    fs::write(next_file, vec![0_u8; RECOVERY_SEGMENT_SIZE]).expect("create preallocated segment");
+
+    let mut restarted = new_test_store(&temp_dir, config);
+    restarted.init().await.expect("init restarted store");
+    assert!(restarted.load().await, "load after the clean exit");
+    assert_eq!(restarted.get_max_phy_offset(), max_phy_offset);
+    assert_eq!(restarted.get_max_offset_in_queue(&topic, 0), 8);
+    let result = restarted
+        .append_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
+        .await;
+    // The last segment has no room for one more message, so the append rolls to the next one.
+    assert_eq!(
+        result.append_message_result().expect("append result").wrote_offset,
+        next_segment
+    );
+}
+
+#[tokio::test]
+async fn normal_recovery_does_not_read_segments_before_the_covered_offset() {
+    for route in [NormalRecoveryRoute::Standard, NormalRecoveryRoute::Optimized] {
+        let fixture = two_segment_fixture(FirstSegmentShape::Invalid).await;
+        let (_, covered) = run_normal_recovery_with_max_cq(&fixture, route, fixture.second_end).await;
+        assert_eq!(covered.max_phy_offset, fixture.second_end);
+
+        // The covered offset is in a segment without any message.
+        let fixture = two_segment_fixture(FirstSegmentShape::ValidThenBlank).await;
+        let (_, empty) = run_normal_recovery_with_max_cq(&fixture, route, fixture.second_start).await;
+        assert_eq!(empty.max_phy_offset, fixture.second_start);
+    }
+}
+
+#[tokio::test]
+async fn clean_restart_of_an_empty_segment_starts_at_its_beginning() {
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let topic = CheetahString::from_static_str("clean-restart-empty-topic");
+    let commitlog_file = first_commitlog_file(temp_dir.path());
+    fs::create_dir_all(commitlog_file.parent().expect("commitlog directory")).expect("create commitlog directory");
+    fs::write(&commitlog_file, vec![0_u8; 4096]).expect("create empty segment");
+
+    let mut store = new_test_store(&temp_dir, phase6_store_config());
+    store.init().await.expect("init store");
+    assert!(store.load().await, "load an empty CommitLog");
+    assert_eq!(store.get_max_phy_offset(), 0);
+    let result = store
+        .append_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
+        .await;
+    assert_eq!(result.append_message_result().expect("append result").wrote_offset, 0);
+}
+
+fn keyed_message(topic: &CheetahString, index: usize) -> AppendMessage {
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_keys(format!("key-{index}")).expect("valid key");
+    logical.set_body(Some(Bytes::from_static(&FIRST_RECOVERY_BODY)));
+    AppendMessage::from_request(logical, AppendMetadata::default()).unwrap()
+}
+
+async fn indexed_messages(store: &LocalFileMessageStore, topic: &CheetahString, count: usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    for index in 0..count {
+        let key = CheetahString::from_string(format!("key-{index}"));
+        let result = BrokerReadStore::query_message(store, topic, &key, 8, 0, i64::MAX).await;
+        if result.is_some_and(|result| result.message_maped_list.len() == 1) {
+            found.push(index);
+        }
+    }
+    found
+}
+
+/// Copies the files of a running store, which is what a killed process leaves behind.
+fn copy_store_files(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("create target directory");
+    for entry in fs::read_dir(from).expect("read store directory") {
+        let entry = entry.expect("store directory entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("entry type").is_dir() {
+            copy_store_files(&entry.path(), &target);
+        } else if entry.file_name() != "lock" {
+            fs::copy(entry.path(), target).expect("copy store file");
+        }
+    }
+}
+
+#[tokio::test]
+async fn crash_recovery_across_segments_keeps_the_message_index() {
+    const MESSAGES: usize = 8;
+    let topic = CheetahString::from_static_str("crash-recovery-index-topic");
+    let mut config = phase6_store_config();
+    config.mapped_file_size_commit_log = RECOVERY_SEGMENT_SIZE;
+    config.max_hash_slot_num = 64;
+    config.max_index_num = 256;
+
+    let running_dir = TempDir::new().expect("create running store directory");
+    let mut running = new_test_store(&running_dir, config.clone());
+    running.init().await.expect("init running store");
+    for index in 0..MESSAGES {
+        let result = running.append_message(keyed_message(&topic, index)).await;
+        assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        running.reput_once().await;
+    }
+    assert!(running.get_max_phy_offset() > 3 * RECOVERY_SEGMENT_SIZE as i64);
+    let all: Vec<_> = (0..MESSAGES).collect();
+    assert_eq!(indexed_messages(&running, &topic, MESSAGES).await, all);
+
+    let crashed_dir = TempDir::new().expect("create crashed store directory");
+    copy_store_files(running_dir.path(), crashed_dir.path());
+    running.shutdown().await;
+    fs::write(
+        get_abort_file(crashed_dir.path().to_string_lossy().as_ref()),
+        b"crashed",
+    )
+    .expect("create abort file");
+
+    let mut restarted = new_test_store(&crashed_dir, config);
+    restarted.init().await.expect("init restarted store");
+    assert!(restarted.load().await, "load after the crash");
+    assert_eq!(indexed_messages(&restarted, &topic, MESSAGES).await, all);
+
+    // The index also takes the messages that arrive after the restart.
+    let result = restarted.append_message(keyed_message(&topic, MESSAGES)).await;
+    assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+    restarted.reput_once().await;
+    assert_eq!(
+        indexed_messages(&restarted, &topic, MESSAGES + 1).await,
+        (0..=MESSAGES).collect::<Vec<_>>()
+    );
+}
+
+fn index_files(store_root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(store_root.join("index"))
+        .expect("read index directory")
+        .map(|entry| {
+            let entry = entry.expect("index directory entry");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, fs::read(entry.path()).expect("read index file"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn crash_after_an_index_flush_keeps_the_flushed_index_file() {
+    const FLUSHED: usize = 6;
+    const MESSAGES: usize = 12;
+    let topic = CheetahString::from_static_str("crash-index-flush-point-topic");
+    let mut config = phase6_store_config();
+    config.mapped_file_size_commit_log = RECOVERY_SEGMENT_SIZE;
+    config.max_hash_slot_num = 64;
+    config.max_index_num = 256;
+
+    let running_dir = TempDir::new().expect("create running store directory");
+    let mut running = new_test_store(&running_dir, config.clone());
+    running.init().await.expect("init running store");
+    for index in 0..FLUSHED {
+        let result = running.append_message(keyed_message(&topic, index)).await;
+        assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        running.reput_once().await;
+    }
+    let flushed_offset = running.flush_index_point_now().expect("record an index flush point");
+    assert_eq!(flushed_offset, running.get_max_phy_offset());
+    // Nothing new to record until more messages are indexed.
+    assert_eq!(running.flush_index_point_now(), None);
+    for index in FLUSHED..MESSAGES {
+        let result = running.append_message(keyed_message(&topic, index)).await;
+        assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        running.reput_once().await;
+    }
+    assert!(running.get_max_phy_offset() > flushed_offset + RECOVERY_SEGMENT_SIZE as i64);
+
+    let crashed_dir = TempDir::new().expect("create crashed store directory");
+    copy_store_files(running_dir.path(), crashed_dir.path());
+    running.shutdown().await;
+    drop(running);
+    let uncrashed_index = index_files(running_dir.path());
+    assert_eq!(uncrashed_index.len(), 1, "every message fits in one index file");
+    fs::write(
+        get_abort_file(crashed_dir.path().to_string_lossy().as_ref()),
+        b"crashed",
+    )
+    .expect("create abort file");
+
+    let mut restarted = new_test_store(&crashed_dir, config);
+    restarted.init().await.expect("init restarted store");
+    assert!(restarted.load().await, "load after the crash");
+    let all: Vec<_> = (0..MESSAGES).collect();
+    assert_eq!(indexed_messages(&restarted, &topic, MESSAGES).await, all);
+    restarted.shutdown().await;
+    drop(restarted);
+
+    // The flushed index file is kept, not deleted and rebuilt under a new name, and the
+    // rebuilt part matches the index of the store that did not crash byte for byte.
+    assert_eq!(index_files(crashed_dir.path()), uncrashed_index);
+}
+
+#[tokio::test]
 async fn load_clears_stale_consume_queue_when_commitlog_is_missing() {
     let temp_dir = TempDir::new().expect("create temp dir");
     let topic = CheetahString::from_static_str("phase6-missing-commitlog-topic");

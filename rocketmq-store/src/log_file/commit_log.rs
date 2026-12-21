@@ -13,14 +13,18 @@
 // limitations under the License.
 
 mod append_sequencer;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use append_sequencer::record_put_message_stats;
 mod context;
 mod handles;
+mod message_reader;
 
 pub(crate) use context::CommitLogStoreContext;
 pub(crate) use handles::CommitLogCleanupHandle;
 pub(crate) use handles::CommitLogInternalMessageWriteHandle;
 pub(crate) use handles::CommitLogReadHandle;
 pub(crate) use handles::CommitLogReplicaHandle;
+pub(crate) use message_reader::CommitLogMessageReader;
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -145,6 +149,7 @@ use rocketmq_store_local::commit_log::recovery::AbnormalRecoveryDispatchGate;
 use rocketmq_store_local::commit_log::recovery::AbnormalRecoveryPolicy;
 use rocketmq_store_local::commit_log::recovery::AbnormalRecoveryState;
 use rocketmq_store_local::commit_log::recovery::CommitLogRecoveryCompletion;
+use rocketmq_store_local::commit_log::recovery::NormalRecoveryFileWindow;
 use rocketmq_store_local::commit_log::recovery::NormalRecoveryPolicy;
 use rocketmq_store_local::commit_log::recovery::NormalRecoveryState;
 use rocketmq_store_local::commit_log::root::CommitLogRoot;
@@ -1035,33 +1040,16 @@ impl CommitLog {
     }
 
     pub fn get_message(&self, offset: i64, size: i32) -> Option<SelectMappedBufferResult> {
-        self.get_message_with(offset, size, ResidencyCheck::Probe)
+        self.message_reader(ResidencyCheck::Probe).get_message(offset, size)
     }
 
-    pub(crate) fn get_message_with(
-        &self,
-        offset: i64,
-        size: i32,
-        residency: ResidencyCheck,
-    ) -> Option<SelectMappedBufferResult> {
-        let mapped_file_size = self.message_store_config.mapped_file_size_commit_log;
-        let mapped_file = self.mapped_file_queue.find_mapped_file_by_offset(offset, offset == 0);
-        match mapped_file {
-            None => None,
-            Some(mmap_file) => {
-                let pos = offset % mapped_file_size as i64;
-                // CommitLog segments are append-only, so reads borrow committed bytes of the active
-                // segment instead of copying them under its writer lock.
-                let mut select_mapped_buffer_result = mmap_file
-                    .try_select_committed_range(pos as i32, size, residency)
-                    .ok()
-                    .flatten();
-                if let Some(ref mut result) = select_mapped_buffer_result {
-                    result.try_attach_mapped_file(mmap_file);
-                }
-                select_mapped_buffer_result
-            }
-        }
+    /// Returns a reader for the messages of one pull.
+    pub(crate) fn message_reader(&self, residency: ResidencyCheck) -> CommitLogMessageReader<'_> {
+        CommitLogMessageReader::new(
+            &self.mapped_file_queue,
+            self.message_store_config.mapped_file_size_commit_log,
+            residency,
+        )
     }
 
     pub fn set_confirm_offset(&mut self, phy_offset: i64) {
@@ -1267,23 +1255,22 @@ impl CommitLog {
         need_ack_nums
     }
 
-    /// Handles disk flushing and high availability (HA) operations for a message.
-    ///
-    /// This function determines the appropriate actions to take based on the flush disk type
-    /// and whether HA handling is required. It performs disk flushing and HA replication
-    /// either synchronously or asynchronously, depending on the configuration.
+    /// Waits for any required synchronous flush and replica acknowledgments after append.
+    /// In `AsyncFlush` mode, the sequencer has already signaled the flush.
     ///
     /// # Arguments
     ///
-    /// * `put_message_result` - The result of the message put operation, which may be updated based
-    ///   on the outcomes of disk flushing and HA.
-    /// * `msg` - The message being processed.
-    /// * `need_ack_nums` - The number of acknowledgments required for HA.
-    /// * `need_handle_ha` - A boolean indicating whether HA handling is required.
+    /// * `put_message_result` - The result of the completed append.
+    /// * `msg` - The appended message and its flush requirements.
+    /// * `need_ack_nums` - The required number of acknowledgments.
+    /// * `need_handle_ha` - Whether to wait for replica acknowledgments.
+    /// * `requested_lease` - The optional write lease captured for this append.
     ///
     /// # Returns
     ///
-    /// Returns the updated `PutMessageResult` after handling disk flushing and HA.
+    /// Returns the updated put result. A failed final write lease check sets the status
+    /// to `ServiceNotAvailable` and does not roll back the append. An unexpired renewal
+    /// under the same authority passes this check.
     async fn handle_disk_flush_and_ha(
         &self,
         mut put_message_result: PutMessageResult,
@@ -1434,6 +1421,41 @@ impl CommitLog {
         }
     }
 
+    /// Moves the dispatchers over the end of a segment that abnormal recovery has dispatched, as
+    /// the reput service does.
+    ///
+    /// `confirm_limit` is the offset up to which messages were dispatched, if there is one. Messages
+    /// between it and the blank are still missing, so the reput service passes this blank later.
+    fn dispatch_recovered_blank(&self, blank_start_offset: i64, confirm_limit: Option<i64>) {
+        if confirm_limit.is_some_and(|limit| blank_start_offset > limit) {
+            return;
+        }
+        self.dispatcher
+            .dispatch_commit_log_blank(blank_start_offset, self.roll_next_file(blank_start_offset));
+    }
+
+    /// Selects the files that recovery after a clean exit reads. The derived data covers the
+    /// CommitLog up to `covered_offset`.
+    fn plan_normal_recovery(
+        &self,
+        mapped_files: &[Arc<DefaultMappedFile>],
+        covered_offset: i64,
+    ) -> NormalRecoveryFileWindow {
+        let file_start_offsets: Vec<_> = mapped_files
+            .iter()
+            .map(|mapped_file| mapped_file.get_file_from_offset() as i64)
+            .collect();
+        let end_offset = mapped_files.last().map_or(0, |mapped_file| {
+            mapped_file.get_file_from_offset() as i64 + mapped_file.get_file_size() as i64
+        });
+        plan_normal_recovery_file_window(
+            &file_start_offsets,
+            end_offset,
+            self.message_store_config.max_recovery_commit_log_files,
+            covered_offset,
+        )
+    }
+
     /// Optimized normal recovery with batched I/O
     ///
     /// Performance improvements:
@@ -1473,24 +1495,17 @@ impl CommitLog {
             ));
         }
 
-        let recovery_window = plan_normal_recovery_file_window(
-            mapped_files_inner.len(),
-            self.message_store_config.max_recovery_commit_log_files,
-        );
-        let recovery_file_limit = recovery_window.file_count_limit;
+        let recovery_window = self.plan_normal_recovery(&mapped_files_inner, max_phy_offset_of_consume_queue);
         let mut index = recovery_window.start_index;
         info!(
-            "Starting normal recovery from file index {} using up to {} commitlog files (optimized)",
-            index, recovery_file_limit
+            "Starting normal recovery from file index {} of {} using up to {} commitlog files (optimized)",
+            index,
+            mapped_files_inner.len(),
+            recovery_window.file_count_limit
         );
 
-        let initial_offset = match u64::try_from(self.get_confirm_offset().max(0)) {
-            Ok(offset) => offset,
-            Err(error) => {
-                warn!("normal optimized recovery initial offset conversion failed: {error}");
-                return Err(commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error));
-            }
-        };
+        // Without a valid message in the window, the CommitLog ends where the window starts.
+        let initial_offset = mapped_files_inner[index].get_file_from_offset();
         let mut normal_recovery = match NormalRecoveryState::try_new(initial_offset, NormalRecoveryPolicy::Optimized) {
             Some(state) => state,
             None => {
@@ -1645,15 +1660,14 @@ impl CommitLog {
         let mapped_files = self.mapped_file_queue.get_mapped_files();
         let mapped_files_inner = mapped_files;
         if !mapped_files_inner.is_empty() {
-            let recovery_window = plan_normal_recovery_file_window(
-                mapped_files_inner.len(),
-                self.message_store_config.max_recovery_commit_log_files,
-            );
+            let recovery_window = self.plan_normal_recovery(&mapped_files_inner, max_phy_offset_of_consume_queue);
             let recovery_file_limit = recovery_window.file_count_limit;
             let mut index = recovery_window.start_index;
             info!(
-                "Starting normal recovery from file index {} using up to {} commitlog files",
-                index, recovery_file_limit
+                "Starting normal recovery from file index {} of {} using up to {} commitlog files",
+                index,
+                mapped_files_inner.len(),
+                recovery_file_limit
             );
             let initial_offset = match u64::try_from(self.get_confirm_offset().max(0)) {
                 Ok(offset) => offset,
@@ -1947,7 +1961,7 @@ impl CommitLog {
                     let Some((mut msg_bytes, absolute_offset, msg_size)) = iterator.next_message() else {
                         return Ok(AbnormalRecoveryRecord::SourceEnded);
                     };
-                    let dispatch_request = recovery_ctx.process_message(&mut msg_bytes, absolute_offset);
+                    let mut dispatch_request = recovery_ctx.process_message(&mut msg_bytes, absolute_offset);
                     if dispatch_request.success && dispatch_request.msg_size > 0 {
                         let confirm_candidate_end = confirm_candidate_value(abnormal_confirm_candidate_end(
                             dispatch_request.commit_log_offset,
@@ -1972,6 +1986,7 @@ impl CommitLog {
                             record: dispatch_request,
                         })
                     } else if dispatch_request.success && dispatch_request.msg_size == 0 {
+                        dispatch_request.commit_log_offset = process_offset as i64 + absolute_offset as i64;
                         Ok(AbnormalRecoveryRecord::Blank {
                             record: dispatch_request,
                         })
@@ -1999,7 +2014,10 @@ impl CommitLog {
                         }
                         AbnormalRecoveryObservation::SkipMessageDispatch => {}
                         AbnormalRecoveryObservation::Blank => {
-                            self.on_commit_log_dispatch(dispatch_request, do_dispatch, true, true);
+                            self.dispatch_recovered_blank(
+                                dispatch_request.commit_log_offset,
+                                confirm_bounded.then_some(confirm_offset),
+                            );
                         }
                         AbnormalRecoveryObservation::Invalid { relative_start } => {
                             if dispatch_request.msg_size > 0 {
@@ -2164,7 +2182,7 @@ impl CommitLog {
                                 size: input_size,
                             },
                         )?;
-                        let dispatch_request = check_message_and_return_size(
+                        let mut dispatch_request = check_message_and_return_size(
                             &mut msg_bytes,
                             check_crc_on_recover,
                             check_dup_info,
@@ -2197,6 +2215,7 @@ impl CommitLog {
                                 record: dispatch_request,
                             })
                         } else if dispatch_request.success && dispatch_request.msg_size == 0 {
+                            dispatch_request.commit_log_offset = process_offset as i64 + frame_position as i64;
                             Ok(AbnormalRecoveryRecord::Blank {
                                 record: dispatch_request,
                             })
@@ -2214,7 +2233,10 @@ impl CommitLog {
                         }
                         AbnormalRecoveryObservation::SkipMessageDispatch => {}
                         AbnormalRecoveryObservation::Blank => {
-                            self.on_commit_log_dispatch(dispatch_request, do_dispatch, true, true);
+                            self.dispatch_recovered_blank(
+                                dispatch_request.commit_log_offset,
+                                confirm_bounded.then_some(confirm_offset),
+                            );
                         }
                         AbnormalRecoveryObservation::Invalid { relative_start } => {
                             if dispatch_request.msg_size > 0 {

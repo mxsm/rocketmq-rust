@@ -1027,3 +1027,270 @@ fn facade_exposes_phase_one_read_only_service_futures_without_cli_types() {
     std::mem::drop(facade.query_message_by_offset("TopicA", "broker-a", 0, 0, None));
     std::mem::drop(facade.query_message_trace_by_id("C0A8010100002A9F0000000000000064", None, None, None, 32));
 }
+
+#[test]
+fn named_commands_keep_the_selected_nameserver_even_without_an_identity() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    for signed in [false, true] {
+        let identity = AdminCredentials::try_new("canary-access", "canary-secret", None).unwrap();
+        let facade = TuiAdminFacade::new(test_client_runtime())
+            .with_credentials(Some(identity.clone()))
+            .with_context(
+                "east-test".into(),
+                "ns.example.test:9876".into(),
+                signed.then_some(identity.clone()),
+            );
+        let mut command = facade.with_client_runtime(test_client_runtime());
+        command.set_namesrv_addr(Some("unrelated.example.test:9876".into()));
+        command.set_namesrv_addr(None);
+        assert_eq!(command.context_name(), Some("east-test"));
+        assert_eq!(command.namesrv_addr(), Some("ns.example.test:9876"));
+        assert_eq!(command.diagnostic_namesrv().unwrap(), command.namesrv_addr());
+        assert_eq!(command.credentials, signed.then_some(identity));
+        let debug = format!("{command:?}");
+        assert!(!debug.contains("example.test") && !debug.contains("canary-"));
+    }
+}
+
+#[test]
+fn command_scoped_facade_keeps_credentials_without_exposing_them() {
+    let credentials = rocketmq_admin_core::core::security::AdminCredentials::try_new(
+        "canary-access",
+        "canary-secret",
+        Some("canary-token".into()),
+    )
+    .unwrap();
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    assert!(!facade.acl_configured());
+    let facade = facade.with_credentials(Some(credentials.clone()));
+    let command = facade.with_client_runtime(test_client_runtime());
+    assert!(command.acl_configured());
+    assert_eq!(command.credentials.as_ref(), Some(&credentials));
+    assert!(!format!("{facade:?} {command:?} {:?}", command.admin_builder()).contains("canary-"));
+}
+
+#[cfg(feature = "agent-control")]
+#[tokio::test]
+async fn agent_queries_require_the_bound_context_and_never_fall_back_to_discovery() {
+    use rocketmq_admin_core::client_adapter::services::cluster::ClusterService;
+    use rocketmq_admin_core::client_adapter::services::consumer::ScopedConsumerProgressRequest;
+
+    let runtime = test_client_runtime();
+    let facade = TuiAdminFacade::new(runtime.clone());
+    let error = facade.query_agent_cluster_list("East").await.unwrap_err();
+    assert_eq!(error.code(), rocketmq_error::CORE_INTERNAL_FAILURE.code());
+    let request = ScopedConsumerProgressRequest::try_new("orders", None).unwrap();
+    let error = facade.query_agent_consumer_progress(request).await.unwrap_err();
+    assert_eq!(error.code(), rocketmq_error::CORE_INTERNAL_FAILURE.code());
+    let scoped = facade.with_context("east".into(), "ns.example.test:9876".into(), None);
+    let error = scoped.query_agent_cluster_list("West").await.unwrap_err();
+    assert!(ClusterService::is_out_of_scope(&error));
+    assert!(runtime.shutdown().await.is_healthy());
+}
+
+#[test]
+fn signed_user_and_acl_results_remove_passwords_and_current_principal_before_rendering() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+    use rocketmq_protocol::protocol::body::acl_info::AclInfo;
+    use rocketmq_protocol::protocol::body::user_info::UserInfo;
+
+    let mut users = [
+        UserInfo {
+            username: Some("canary-user".into()),
+            password: Some("canary-secret".into()),
+            ..Default::default()
+        },
+        UserInfo {
+            username: Some("reader".into()),
+            password: Some("canary-other".into()),
+            ..Default::default()
+        },
+    ];
+    let mut acls = [AclInfo {
+        subject: Some("User:canary-user".into()),
+        ..Default::default()
+    }];
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    let original = serde_json::to_string(&users).unwrap();
+    facade.redact_users(&mut users);
+    assert_eq!(serde_json::to_string(&users).unwrap(), original);
+
+    let facade = facade.with_credentials(Some(
+        AdminCredentials::try_new("canary-user", "canary-secret", None).unwrap(),
+    ));
+    facade.redact_users(&mut users);
+    facade.redact_principals(acls.iter_mut().filter_map(|acl| acl.subject.as_mut()));
+    let json = serde_json::to_string(&(&users, &acls)).unwrap();
+    assert!(!json.contains("canary-"));
+    assert!(json.contains("reader"));
+    assert!(users.iter().all(|user| user.password.is_none()));
+    assert!(!format!("{users:?} {acls:?}").contains("canary-"));
+}
+
+#[test]
+fn mixed_user_and_acl_copy_results_do_not_reveal_the_signing_identity() {
+    use rocketmq_admin_core::client_adapter::services::auth::{AuthOperationFailure, CopyAclResult, CopyUsersResult};
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    let credentials = AdminCredentials::try_new("canary-user", "canary-secret", None).unwrap();
+    let facade = TuiAdminFacade::new(test_client_runtime()).with_credentials(Some(credentials));
+    let failure = |operation: &str| AuthOperationFailure {
+        broker_addr: "broker-a".into(),
+        error_code: "broker.operation.failed".into(),
+        error: format!("{operation}: timeout"),
+    };
+    let mut users = CopyUsersResult {
+        copied_usernames: vec!["operator".into()],
+        skipped_usernames: vec!["canary-user".into()],
+        failures: vec![failure("copyUser canary-user")],
+    };
+    let mut acls = CopyAclResult {
+        copied_subjects: vec!["User:canary-user".into()],
+        skipped_subjects: vec!["User:operator".into()],
+        failures: vec![failure("copyAcl User:canary-user")],
+    };
+    facade.redact_copy(
+        users.copied_usernames.iter_mut().chain(&mut users.skipped_usernames),
+        &mut users.failures,
+    );
+    facade.redact_copy(
+        acls.copied_subjects.iter_mut().chain(&mut acls.skipped_subjects),
+        &mut acls.failures,
+    );
+    let view = crate::view_model::CommandResultViewModel::auth_copy_users("users", &users);
+    let acl_view = crate::view_model::CommandResultViewModel::auth_copy_acl("acls", &acls);
+    for summary in [&view, &acl_view] {
+        let crate::view_model::CommandResultViewModel::OperationSummary(summary) = summary else {
+            panic!("expected a copy summary");
+        };
+        assert_eq!((summary.success_count, summary.failure_count), (1, 1));
+        assert_eq!(summary.errors, ["broker-a: broker.operation.failed"]);
+    }
+    for result in [
+        format!("{users:?} {view:?}"),
+        format!("{acls:?} {acl_view:?}"),
+        serde_json::to_string(&users).unwrap(),
+        serde_json::to_string(&acls).unwrap(),
+    ] {
+        assert!(!result.contains("canary-"));
+        assert!(result.contains("operator"));
+        assert!(result.contains("broker.operation.failed"));
+    }
+}
+
+#[test]
+fn delete_summary_redacts_only_the_current_principal_in_a_signed_session() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    assert_eq!(facade.principal_label("canary-user"), "canary-user");
+    let credentials = AdminCredentials::try_new("canary-user", "secret", None).unwrap();
+    let signed = facade.with_credentials(Some(credentials));
+    for name in ["canary-user", "User:canary-user", " user:canary-user "] {
+        assert_eq!(signed.principal_label(name), "<redacted>");
+    }
+    assert_eq!(signed.principal_label("User:operator"), "User:operator");
+}
+
+#[test]
+fn signed_diagnostic_producers_require_the_selected_nameserver_before_dispatch() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    let plain = TuiAdminFacade::new(test_client_runtime());
+    let credentials = AdminCredentials::try_new("canary-user", "secret", None).unwrap();
+    let mut signed = plain.clone().with_credentials(Some(credentials));
+    assert!(plain.cluster_send_message_rt_request(2, 16, None).is_ok());
+    assert!(plain.send_message_status_request("broker-a", 16, 2).is_ok());
+    assert!(plain.check_message_send_rt_request("TopicA", 2, 16).is_ok());
+    assert!(signed.cluster_send_message_rt_request(2, 16, None).is_err());
+    assert!(signed.send_message_status_request("broker-a", 16, 2).is_err());
+    assert!(signed.check_message_send_rt_request("TopicA", 2, 16).is_err());
+
+    signed.set_namesrv_addr(Some("  chosen.example.test  ".into()));
+    let mut selected = plain;
+    selected.set_namesrv_addr(Some("chosen.example.test".into()));
+    fn check<T: serde::Serialize + std::fmt::Debug + PartialEq>(signed: T, unsigned: T) {
+        assert_ne!(signed, unsigned);
+        assert_eq!(
+            serde_json::to_value(signed).unwrap(),
+            serde_json::to_value(unsigned).unwrap()
+        );
+    }
+    check(
+        signed.cluster_send_message_rt_request(2, 16, None).unwrap(),
+        selected.cluster_send_message_rt_request(2, 16, None).unwrap(),
+    );
+    check(
+        signed.send_message_status_request("broker-a", 16, 2).unwrap(),
+        selected.send_message_status_request("broker-a", 16, 2).unwrap(),
+    );
+    check(
+        signed.check_message_send_rt_request("TopicA", 2, 16).unwrap(),
+        selected.check_message_send_rt_request("TopicA", 2, 16).unwrap(),
+    );
+}
+
+#[test]
+fn signed_config_results_hide_credentials_and_keep_ordinary_properties() {
+    use rocketmq_admin_core::client_adapter::services::broker::BrokerConfigEntry;
+    use rocketmq_admin_core::core::security::AdminCredentials;
+    use std::collections::HashMap;
+
+    let mut entry = BrokerConfigEntry {
+        key: "initAuthenticationUser".into(),
+        value: "canary-user:canary-secret".into(),
+    };
+    let mut properties = HashMap::from([
+        (
+            "innerClientAuthenticationCredentials".to_string(),
+            "canary-json".to_string(),
+        ),
+        ("tls.server.keyPassword".to_string(), "canary-server".to_string()),
+        ("tls.client.keyPassword".to_string(), "canary-client".to_string()),
+        ("dataReadAheadEnable".to_string(), "true".to_string()),
+    ]);
+    let facade = TuiAdminFacade::new(test_client_runtime());
+    let original = serde_json::to_string(&(&entry, &properties)).unwrap();
+    facade.redact_config_value(entry.key.as_str(), &mut entry.value);
+    facade.redact_config_map(&mut properties);
+    assert_eq!(serde_json::to_string(&(&entry, &properties)).unwrap(), original);
+
+    let facade = facade.with_credentials(Some(
+        AdminCredentials::try_new("canary-user", "canary-secret", None).unwrap(),
+    ));
+    facade.redact_config_value(entry.key.as_str(), &mut entry.value);
+    facade.redact_config_map(&mut properties);
+    assert_eq!(entry.key.as_str(), "initAuthenticationUser");
+    assert_eq!(entry.value.as_str(), "<redacted>");
+    assert_eq!(properties["dataReadAheadEnable"], "true");
+    assert!(!format!("{entry:?} {properties:?}").contains("canary-"));
+    assert!(!serde_json::to_string(&(&entry, &properties))
+        .unwrap()
+        .contains("canary-"));
+}
+
+#[test]
+fn rt_probe_in_a_named_context_targets_only_the_context_cluster() {
+    use rocketmq_admin_core::client_adapter::services::cluster::ClusterService;
+
+    let plain = TuiAdminFacade::new(test_client_runtime());
+    // Without a context the probe keeps the CLI behaviour.
+    assert!(plain
+        .cluster_send_message_rt_request(2, 16, None)
+        .unwrap()
+        .cluster_name()
+        .is_none());
+
+    let scoped = plain.with_context("east".into(), "ns.example.test:9876".into(), None);
+    let filled = scoped.cluster_send_message_rt_request(2, 16, None).unwrap();
+    assert_eq!(filled.cluster_name().map(|name| name.as_str()), Some("East"));
+    let same = scoped
+        .cluster_send_message_rt_request(2, 16, Some("East".into()))
+        .unwrap();
+    assert_eq!(same.cluster_name().map(|name| name.as_str()), Some("East"));
+    let error = scoped
+        .cluster_send_message_rt_request(2, 16, Some("West".into()))
+        .unwrap_err();
+    assert!(ClusterService::is_out_of_scope(&error));
+}

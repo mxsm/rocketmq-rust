@@ -81,7 +81,7 @@ impl MessageAccessor {
     ///
     /// # Returns
     ///
-    /// * `Option<String>` - The transfer flag value if it exists.
+    /// * `Option<CheetahString>` - The transfer flag value if it exists.
     #[inline]
     pub fn get_transfer_flag(msg: &Message) -> Option<CheetahString> {
         msg.get_property(&CheetahString::from_static_str(MessageConst::PROPERTY_TRANSFER_FLAG))
@@ -106,7 +106,7 @@ impl MessageAccessor {
     ///
     /// # Returns
     ///
-    /// * `Option<String>` - The correction flag value if it exists.
+    /// * `Option<CheetahString>` - The correction flag value if it exists.
     #[inline]
     pub fn get_correction_flag(msg: &Message) -> Option<CheetahString> {
         msg.get_property(&CheetahString::from_static_str(MessageConst::PROPERTY_CORRECTION_FLAG))
@@ -131,7 +131,7 @@ impl MessageAccessor {
     ///
     /// # Returns
     ///
-    /// * `Option<String>` - The origin message ID value if it exists.
+    /// * `Option<CheetahString>` - The origin message ID value if it exists.
     #[inline]
     pub fn get_origin_message_id(msg: &Message) -> Option<CheetahString> {
         msg.get_property(&CheetahString::from_static_str(
@@ -158,7 +158,7 @@ impl MessageAccessor {
     ///
     /// # Returns
     ///
-    /// * `Option<String>` - The MQ2 flag value if it exists.
+    /// * `Option<CheetahString>` - The MQ2 flag value if it exists.
     #[inline]
     pub fn get_mq2_flag(msg: &Message) -> Option<CheetahString> {
         msg.get_property(&CheetahString::from_static_str(MessageConst::PROPERTY_MQ2_FLAG))
@@ -183,7 +183,7 @@ impl MessageAccessor {
     ///
     /// # Returns
     ///
-    /// * `Option<String>` - The reconsume time value if it exists.
+    /// * `Option<CheetahString>` - The reconsume time value if it exists.
     #[inline]
     pub fn get_reconsume_time(msg: &Message) -> Option<CheetahString> {
         msg.get_property(&CheetahString::from_static_str(MessageConst::PROPERTY_RECONSUME_TIME))
@@ -208,7 +208,7 @@ impl MessageAccessor {
     ///
     /// # Returns
     ///
-    /// * `Option<String>` - The maximum reconsume times value if it exists.
+    /// * `Option<CheetahString>` - The maximum reconsume times value if it exists.
     #[inline]
     pub fn get_max_reconsume_times(msg: &Message) -> Option<CheetahString> {
         msg.get_property(&CheetahString::from_static_str(

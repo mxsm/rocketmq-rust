@@ -77,7 +77,7 @@ pub(crate) fn broker_response_code(error: &CanonicalError) -> Option<i32> {
 
 // The client can store an RPC status either in broker diagnostics or in a typed
 // exception under CORE_ARGUMENT_INVALID. Broker remarks are never a status signal.
-pub(super) fn mutation_response_code(error: &ClientError) -> Option<ResponseCode> {
+pub(crate) fn mutation_response_code(error: &ClientError) -> Option<ResponseCode> {
     if error.is(&rocketmq_error::AUTH_PERMISSION_DENIED) {
         return Some(ResponseCode::NoPermission);
     }
@@ -194,6 +194,12 @@ pub(crate) fn storage_write_failed_by(
             .with_text(fields::STORE_COMPONENT, component)
             .with_secret_presence(fields::SOURCE_PRESENT),
     )
+}
+
+// The existing CLI descriptor stays stable. A signed caller can still
+// distinguish a denied route lookup from a genuinely missing topic.
+pub(crate) fn topic_route_lookup_failed(cause: ClientError) -> CanonicalError {
+    CanonicalError::caused_by(&rocketmq_error::ROUTE_TOPIC_NOT_FOUND, cause)
 }
 
 pub(crate) fn topic_route_not_found(topic: impl Into<String>) -> CanonicalError {

@@ -82,7 +82,10 @@ impl KeyBuilder {
         if let Some((group, _)) = Self::split_pop_retry_topic_v2(retry_topic) {
             return group.to_owned();
         }
-        retry_topic[RETRY_GROUP_TOPIC_PREFIX.len()..].to_string()
+        retry_topic
+            .strip_prefix(RETRY_GROUP_TOPIC_PREFIX)
+            .unwrap_or(retry_topic)
+            .to_string()
     }
 
     pub fn build_polling_key(topic: &str, cid: &str, queue_id: i32) -> String {
@@ -154,6 +157,13 @@ mod tests {
             "orders"
         );
         assert_eq!(KeyBuilder::parse_group("%RETRY%workers+orders"), "workers");
+    }
+
+    #[test]
+    fn parse_group_keeps_non_retry_topics_intact() {
+        for topic in ["", "abc", "orders-topic"] {
+            assert_eq!(KeyBuilder::parse_group(topic), topic);
+        }
     }
 
     #[test]

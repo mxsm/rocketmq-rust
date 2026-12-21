@@ -26,6 +26,7 @@ from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 SCOPE_PATH = ROOT / "scripts" / "core-release-scope.json"
+EXPECTED_CORE_PACKAGE_COUNT = 30
 CLASSIFICATIONS = frozenset(
     {"registry-publish", "internal-only", "binary-only", "non-publish"}
 )
@@ -278,13 +279,13 @@ def validate_metadata(
         findings=findings,
     )
 
-    if len(core) != 27:
+    if len(core) != EXPECTED_CORE_PACKAGE_COUNT:
         findings.append(
             ScopeFinding(
                 "core",
                 "core-package-count",
                 "scripts/core-release-scope.json",
-                f"expected=27 actual={len(core)}",
+                f"expected={EXPECTED_CORE_PACKAGE_COUNT} actual={len(core)}",
             )
         )
     if core_names & excluded_names or core_paths & excluded_paths:

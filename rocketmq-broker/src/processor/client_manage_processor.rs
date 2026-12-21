@@ -46,7 +46,6 @@ use rocketmq_transport::api::SessionCloseReason;
 use rocketmq_transport::api::SessionId;
 use rocketmq_transport::api::SessionView;
 use tracing::debug;
-use tracing::info;
 use tracing::warn;
 
 use crate::client::client_session_info::ClientSessionInfo;
@@ -158,7 +157,7 @@ where
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_code = RequestCode::from(request.code());
-        info!("ClientManageProcessor received request code: {:?}", request_code);
+        debug!("ClientManageProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::HeartBeat => {
                 let heartbeat = decode_heartbeat(request)?;

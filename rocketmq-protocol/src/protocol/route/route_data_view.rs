@@ -29,7 +29,7 @@ pub struct BrokerData {
     broker_addrs: HashMap<u64 /* broker id */, CheetahString /* broker ip */>,
     #[serde(rename = "zoneName")]
     zone_name: Option<CheetahString>,
-    #[serde(rename = "enableActingMaster")]
+    #[serde(rename = "enableActingMaster", default)]
     enable_acting_master: bool,
 }
 

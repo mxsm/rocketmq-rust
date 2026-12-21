@@ -18,6 +18,7 @@
 //! still require Client SDK types. Backend-neutral contracts remain in
 //! [`crate::core`].
 
+pub use crate::admin_transport::with_verified_tls;
 pub use rocketmq_error::Error;
 pub use rocketmq_error::Result;
 
@@ -33,12 +34,14 @@ pub mod controller;
 pub mod error_view;
 pub(crate) mod errors;
 pub mod export_data;
+pub mod group_state;
 pub mod ha;
 pub mod lite;
 pub mod message;
 pub(crate) mod mq_admin_utils;
 pub mod namesrv;
 pub mod offset;
+pub mod operator;
 mod preview;
 pub mod producer;
 pub mod queue;
@@ -50,3 +53,4 @@ pub mod topic;
 pub use self::error_view::stable_error_code;
 pub use self::error_view::stable_error_message;
 pub use self::error_view::AdminErrorView;
+pub use self::preview::current::{BrokerPreview, CurrentConfig};

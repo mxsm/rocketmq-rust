@@ -38,7 +38,7 @@ pub struct VirtualNode<T: Node> {
 
 impl<T: Node> VirtualNode<T> {
     pub fn new(physical_node: T, replica_index: i32) -> Self {
-        let key = format!("{}-{replica_index}", physical_node.get_key());
+        let key = [physical_node.get_key(), "-", itoa::Buffer::new().format(replica_index)].concat();
         Self {
             physical_node,
             replica_index,
@@ -86,7 +86,10 @@ impl HashFunction for MD5Hash {
     }
 }
 
-/// Consistent hash ring with a fixed number of virtual nodes per physical node.
+/// A consistent hash ring that supports different virtual node counts per physical node.
+///
+/// Constructors take a common initial count. Calling `try_add_node` with an
+/// existing physical node requests additional virtual nodes for that node.
 #[derive(Clone)]
 pub struct ConsistentHashRouter<T: Node + Clone> {
     ring: BTreeMap<i64, VirtualNode<T>>,

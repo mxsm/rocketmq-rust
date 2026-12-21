@@ -259,6 +259,14 @@ pub(in crate::commands) fn explain(domain: &str, command: &str, flags: Option<&s
     } else {
         let effect = match entry.path.as_str() {
             _ if has("help") => Effect::new("LOCAL", "Display help only."),
+            "message.queryMsgById" if has("consumer_group") || has("client_id") => Effect::new(
+                "DIRECT DELIVERY",
+                "With both -g and -d, deliver each selected message to the named push client.",
+            ),
+            "message.queryMsgById" if has("send_message") || has("unit_name") => Effect::new(
+                "READ / WRITE",
+                "With -s true, resend each message to its topic. -u selects the producer unit.",
+            ),
             "message.queryMsgById" => Effect::new(
                 "READ",
                 "Prints message bodies by default. --printBody depends on its boolean value.",
@@ -337,7 +345,7 @@ pub(in crate::commands) fn explain(domain: &str, command: &str, flags: Option<&s
                     )
                 }
             }
-            "export.rocksDBConfigToJson" if has("nameserver_addr") || has("broker_addr") => {
+            "export.rocksDBConfigToJson" if has("namesrv_addr") || has("broker_addr") => {
                 let remote = Effect::new("EXPORT", "Nonblank -n (requires -c) or -b selects broker export.");
                 if has("config_path") {
                     inspection.effects.push(remote);

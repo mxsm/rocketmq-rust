@@ -84,7 +84,8 @@ impl CriticalFailure {
         self.task_kind
     }
 
-    /// Returns the process-lifetime sequence of this failure.
+    /// Returns the sequence number assigned by the recording [`CriticalFailureState`].
+    /// Each new state starts at 1 and shares its sequence with its clones.
     #[must_use]
     pub const fn sequence(self) -> u64 {
         self.sequence
@@ -190,7 +191,8 @@ impl CriticalFailureState {
         self.inner.pending.lock().take()
     }
 
-    /// Returns how many failures were recorded in this process.
+    /// Returns the number of failures recorded through this state and its clones,
+    /// including failures that have already been handled.
     #[must_use]
     pub fn occurrences(&self) -> u64 {
         self.inner.occurrences.load(Ordering::Acquire)
@@ -209,8 +211,9 @@ impl CriticalFailureState {
 
     /// Subscribes to bounded failure notifications.
     ///
-    /// The subscription is a signal, not the record: when the channel is full the
-    /// notification is dropped and [`Self::pending`] still reports the failure.
+    /// If the channel is full, the new notification is dropped. [`Self::pending`] retains
+    /// the first unhandled failure, which may be an earlier one. [`Self::occurrences`]
+    /// counts every recorded failure, including those whose notifications were dropped.
     ///
     /// # Errors
     ///

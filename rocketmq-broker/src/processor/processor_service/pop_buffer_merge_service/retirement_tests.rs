@@ -213,7 +213,7 @@ impl Fixture {
         assert!(store.flush() >= appended);
     }
 
-    fn appended_messages(&mut self, begin: i64) -> Vec<StoredMessage> {
+    pub(crate) fn appended_messages(&mut self, begin: i64) -> Vec<StoredMessage> {
         let store = self.broker.runtime_state_mut().message_store().unwrap();
         let end = store.get_max_phy_offset();
         let mut cursor = begin;

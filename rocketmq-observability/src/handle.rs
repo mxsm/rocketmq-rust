@@ -67,7 +67,9 @@ pub enum TelemetryState {
     Active = 0,
     /// Shutdown has closed new telemetry admission while owned providers drain.
     Closing = 1,
-    /// Provider shutdown is complete; all handle operations are no-ops.
+    /// The handle no longer accepts telemetry records. A no-op handle is always
+    /// closed. This state alone does not guarantee that providers flushed or
+    /// shut down successfully.
     Closed = 2,
 }
 

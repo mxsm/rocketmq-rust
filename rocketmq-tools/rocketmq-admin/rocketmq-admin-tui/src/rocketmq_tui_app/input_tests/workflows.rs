@@ -15,6 +15,7 @@
 //! End-to-end input sequences against the normal result and confirmation renderers.
 
 use super::*;
+use crate::commands::RiskLevel;
 use crate::result_view::ChartData;
 use crate::test_support;
 use crate::test_support::screen;
@@ -211,7 +212,7 @@ fn consumer_progress_stays_bound_to_the_execution_when_selection_changes() {
         assert_eq!(row.topic, "OrderCreated");
         assert_eq!(row.broker_name, broker);
         assert_eq!(row.queue_id, 4);
-        assert_eq!(row.diff, diff);
+        assert_eq!(row.diff, Some(diff));
         assert_eq!(grid.cell(index, 5), diff.to_string());
     }
 
@@ -294,6 +295,50 @@ fn clearing_monitoring_results_removes_the_selected_event_and_its_hit_region() {
     press(&mut app, KeyCode::Enter);
     assert!(app.state.result().is_none());
     assert_eq!(app.state.overlay(), Overlay::None);
+}
+
+#[test]
+fn cluster_rt_shows_the_count_per_broker_and_cancels_before_dispatch() {
+    fn review_and_cancel(app: &mut RocketmqTuiApp, amount: &str) {
+        ctrl(app, 'r');
+        assert!(matches!(
+            &app.state.execution,
+            CommandExecutionState::Confirming { expected, .. } if expected == "confirm"
+        ));
+        let dialog = draw_sized(app, 48, 24);
+        locate(&dialog, "Confirm command");
+        locate(&dialog, &format!("Messages per broker  {amount}"));
+        assert!(app.command_tasks.is_empty());
+
+        press(app, KeyCode::Esc);
+        assert!(matches!(app.state.execution, CommandExecutionState::Cancelled { .. }));
+        assert!(app.running_task.is_none());
+        assert!(app.command_tasks.is_empty());
+    }
+
+    let mut app = app();
+    app.state.toggle_motion();
+    select(&mut app, "cluster.send_message_rt");
+    assert_eq!(app.state.selected_command().risk_level, RiskLevel::Mutating);
+    review_and_cancel(&mut app, "2");
+    let padded = "00000000000000000007";
+    app.state.form.set_value("amount", padded.into());
+    review_and_cancel(&mut app, "7");
+    assert_eq!(app.state.form.raw_value("amount"), Some(padded));
+
+    // In a named context the facade fills in the context's cluster.
+    let dialog = draw_confirm(&mut app, 80);
+    assert!(dialog.contains("(empty)") && !dialog.contains("(this context's cluster)"));
+    app.state.context_name = Some("east".into());
+    let dialog = draw_confirm(&mut app, 80);
+    assert!(dialog.contains("(this context's cluster)"));
+}
+
+fn draw_confirm(app: &mut RocketmqTuiApp, width: u16) -> String {
+    ctrl(app, 'r');
+    let dialog = screen(draw_sized(app, width, 24).backend().buffer());
+    press(app, KeyCode::Esc);
+    dialog
 }
 
 #[test]

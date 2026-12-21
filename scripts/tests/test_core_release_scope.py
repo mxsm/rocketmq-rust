@@ -92,7 +92,7 @@ print(json.dumps([finding.as_dict() for finding in findings]))
         self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
         return json.loads(completed.stdout)
 
-    def test_live_guard_matches_the_27_package_workspace_scope(self) -> None:
+    def test_live_guard_matches_the_workspace_scope(self) -> None:
         completed = subprocess.run(
             [sys.executable, str(SCRIPTS / "core_release_guard.py")],
             cwd=ROOT,
@@ -102,13 +102,17 @@ print(json.dumps([finding.as_dict() for finding in findings]))
         )
 
         self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
-        self.assertIn("CORE_RELEASE_SCOPE_OK packages=27 workspace_exclusions=2", completed.stdout)
+        self.assertIn("CORE_RELEASE_SCOPE_OK packages=30 workspace_exclusions=2", completed.stdout)
 
     def test_public_helpers_expose_core_and_excluded_projects(self) -> None:
         code = """
 import core_release_scope as scope
 loaded = scope.load_scope()
-assert len(scope.core_packages(loaded)) == 27
+published = {item['name'] for item in scope.core_packages(loaded) if item['classification'] == 'registry-publish'}
+assert {'rocketmq-tui-protocol', 'rocketmq-tui-transport'} <= published
+assert 'rocketmq-lab' not in published
+assert any(item['name'] == 'rocketmq-lab' and item['classification'] == 'binary-only'
+           for item in scope.core_packages(loaded))
 assert {item['name'] for item in scope.excluded_projects(loaded)} >= {
     'rocketmq-dashboard-common', 'rocketmq-dashboard-storage', 'rocketmq-mcp', 'rocketmq-sre'
 }

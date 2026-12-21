@@ -175,6 +175,21 @@ name    = "commit_log_performance"
 harness = false
 
 [[bench]]
+name    = "store_append_path"
+harness = false
+required-features = ["test-support"]
+
+[[bench]]
+name    = "reput_dispatch"
+harness = false
+required-features = ["test-support"]
+
+[[bench]]
+name    = "store_read_path"
+harness = false
+required-features = ["test-support"]
+
+[[bench]]
 name    = "store_stats_service"
 harness = false
 

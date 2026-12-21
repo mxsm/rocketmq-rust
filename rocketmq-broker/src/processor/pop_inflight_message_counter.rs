@@ -476,6 +476,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
 
         counter.decrement_in_flight_message_num_checkpoint(&old_checkpoint);
@@ -573,6 +574,7 @@ mod tests {
             re_put_times: None,
             retry_topic_version: None,
             retry_policy_generation: None,
+            suspend: false,
         };
 
         counter.increment_in_flight_message_num(&topic, &group, 1, 5);

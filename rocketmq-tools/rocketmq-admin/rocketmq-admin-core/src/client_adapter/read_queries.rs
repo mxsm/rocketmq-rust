@@ -288,7 +288,7 @@ fn topic_producer_targets(
     cluster_master_targets(cluster_info, cluster, &requested, source)
 }
 
-fn decode_message_endpoint(message_id: &str) -> AdminResult<SocketAddr> {
+pub(crate) fn decode_message_endpoint(message_id: &str) -> AdminResult<SocketAddr> {
     MessageDecoder::decode_message_id(message_id)
         .map(|decoded| decoded.address)
         .map_err(|_| AdminError::invalid_argument("message_id", "must be a valid offset message identifier"))

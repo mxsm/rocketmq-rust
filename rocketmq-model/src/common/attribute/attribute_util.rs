@@ -14,7 +14,6 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::string::ToString;
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
@@ -55,9 +54,12 @@ impl AttributeUtil {
         // Process new attribute operations
         for (key, value) in new_attributes {
             let real_key = Self::real_key(key)?;
+            Self::validate(real_key)?;
+            if !keys.insert(real_key) {
+                return Err(ModelContractViolation::AttributeOperationSetContainsDuplicateKey);
+            }
 
-            Self::validate(&real_key)?;
-            Self::duplication_check(&mut keys, &real_key)?;
+            let real_key = CheetahString::from_slice(real_key);
 
             if create {
                 if key.starts_with('+') {
@@ -112,14 +114,6 @@ impl AttributeUtil {
         Ok(final_attributes)
     }
 
-    /// Check for key duplication in the operation set
-    fn duplication_check(keys: &mut HashSet<String>, key: &str) -> Result<(), ModelContractViolation> {
-        if !keys.insert(key.to_string()) {
-            return Err(ModelContractViolation::AttributeOperationSetContainsDuplicateKey);
-        }
-        Ok(())
-    }
-
     /// Validate attribute key format
     fn validate(kv_attribute: &str) -> Result<(), ModelContractViolation> {
         if kv_attribute.is_empty() {
@@ -165,7 +159,7 @@ impl AttributeUtil {
     }
 
     /// Extract the real key by removing the prefix (+ or -)
-    fn real_key(key: &str) -> Result<CheetahString, ModelContractViolation> {
+    fn real_key(key: &str) -> Result<&str, ModelContractViolation> {
         if key.len() < 2 {
             return Err(ModelContractViolation::AttributeOperationKeyIsInvalid);
         }
@@ -176,7 +170,7 @@ impl AttributeUtil {
         if real_key.is_empty() {
             return Err(ModelContractViolation::AttributeOperationKeyIsInvalid);
         }
-        Ok(real_key.to_string().into())
+        Ok(real_key)
     }
 }
 

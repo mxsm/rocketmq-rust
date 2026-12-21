@@ -1113,6 +1113,7 @@ impl ExportService {
         };
         let config_type_names = request.config_type_names();
 
+        crate::client_adapter::security::record_aggregate_size(targets.len());
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
             let (exported, error) = match admin
@@ -1182,6 +1183,7 @@ impl ExportService {
             }
         };
 
+        crate::client_adapter::security::record_aggregate_size(targets.len());
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
             let (exported, error) = if request.dry_run() {
@@ -1342,7 +1344,11 @@ fn resolve_export_pop_record_targets_from_cluster_info(
             continue;
         };
 
-        for broker_addr in broker_data.broker_addrs().values() {
+        for (&id, broker_addr) in broker_data.broker_addrs() {
+            // Operator batches approve only the displayed pinned masters.
+            if super::operator::active() && id != mix_all::MASTER_ID {
+                continue;
+            }
             targets.push(ExportPopRecordBrokerTarget {
                 broker_name: broker_name.to_string(),
                 broker_addr: broker_addr.to_string(),

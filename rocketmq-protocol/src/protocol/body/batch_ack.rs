@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use bitvec::prelude::BitVec;
@@ -64,6 +65,15 @@ impl Serialize for SerializableBitVec {
     where
         S: Serializer,
     {
+        if serializer.is_human_readable() {
+            // Java BitSet.toByteArray() uses little-endian bytes without trailing zeros.
+            let len = self.0.last_one().map_or(0, |i| i / 8 + 1);
+            let mut bytes = vec![0u8; len];
+            for i in self.0.iter_ones() {
+                bytes[i / 8] |= 1 << (i % 8);
+            }
+            return serializer.collect_str(&Base64Display::new(&bytes, &STANDARD));
+        }
         let slice = bytemuck::cast_slice(self.0.as_raw_slice());
         serializer.serialize_bytes(slice)
     }
@@ -106,7 +116,7 @@ impl<'de> Visitor<'de> for BitmapVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-        // The Rust serializer writes complete native-endian words.
+        // Legacy Rust JSON and binary formats use complete native-endian words.
         let bytes = Vec::<u8>::deserialize(SeqAccessDeserializer::new(seq))?;
         let (chunks, tail) = bytes.as_chunks::<8>();
         if !tail.is_empty() {
@@ -124,7 +134,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_java_batch_ack_bitmap_across_words() {
+    fn round_trip_java_batch_ack_bitmap_across_words() {
         use crate::protocol::body::batch_ack_message_request_body::BatchAckMessageRequestBody;
         use crate::protocol::RemotingDeserializable;
 
@@ -134,6 +144,7 @@ mod tests {
         let ack = &decoded.acks[0];
         let offsets: Vec<_> = ack.bit_set.0.iter_ones().map(|i| ack.start_offset + i as i64).collect();
         assert_eq!(offsets, [101, 105, 108, 164]);
+        assert_eq!(serde_json::to_value(&decoded).unwrap()["acks"][0]["b"], "IgEAAAAAAAAB");
     }
 
     #[test]
@@ -142,13 +153,17 @@ mod tests {
         assert_eq!(short.0.iter_ones().collect::<Vec<_>>(), [0, 2, 7]);
         let empty: SerializableBitVec = serde_json::from_str(r#""""#).unwrap();
         assert!(empty.0.is_empty());
+        let zero = SerializableBitVec(BitVec::from_element(0));
+        assert_eq!(serde_json::to_value(zero).unwrap(), "");
+        let legacy: SerializableBitVec = serde_json::from_value(serde_json::json!(5u64.to_ne_bytes())).unwrap();
+        assert_eq!(legacy.0.iter_ones().collect::<Vec<_>>(), [0, 2]);
         assert!(serde_json::from_str::<SerializableBitVec>(r#""!""#).is_err());
         assert!(serde_json::from_str::<SerializableBitVec>("[1]").is_err());
     }
 
     #[test]
     fn serde_round_trip_preserves_the_batch_ack() {
-        let bit_set = BitVec::from_vec(vec![0u64; 8]);
+        let bit_set = BitVec::from_vec(vec![0u64, 1]);
         let batch_ack = BatchAck {
             consumer_group: CheetahString::from_static_str("group1"),
             topic: CheetahString::from_static_str("topic1"),

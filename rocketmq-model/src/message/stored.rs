@@ -156,7 +156,8 @@ impl StoredMessage {
         format_offset_msg_id(self.meta.store_host, self.meta.commit_log_offset)
     }
 
-    /// Returns the producer's unique ID, or the physical ID when the property is absent.
+    /// Returns this message's last visible `UNIQ_KEY`, falling back to its
+    /// physical offset ID when the property is absent.
     pub fn client_msg_id(&self) -> ClientMsgId<'_> {
         match self.properties.get(SystemKey::UniqueClientMsgId) {
             Some(id) => ClientMsgId::Uniq(id),

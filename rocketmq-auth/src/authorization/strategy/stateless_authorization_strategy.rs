@@ -14,9 +14,10 @@
 
 //! Stateless authorization strategy implementation.
 //!
-//! This strategy performs authorization evaluation on every request without caching,
-//! making it suitable for scenarios where authorization policies change frequently
-//! or where memory constraints are important.
+//! This strategy keeps no authorization decision cache. After admission, the base
+//! strategy allows requests when authorization is disabled or the RPC code is
+//! whitelisted. Otherwise it calls the configured provider. Policy freshness
+//! depends on the provider and its metadata source.
 
 use std::any::Any;
 
@@ -32,13 +33,14 @@ use crate::AuthServiceResult;
 
 /// Stateless authorization strategy.
 ///
-/// This strategy delegates all authorization decisions directly to the underlying
-/// provider without any caching. Each request is fully evaluated, ensuring that
-/// the most up-to-date policies are always applied.
+/// This strategy keeps no authorization decision cache. After admission,
+/// the base strategy allows requests when authorization is disabled or
+/// the RPC code is whitelisted. Otherwise it calls the configured provider.
+/// Policy freshness depends on the provider and its metadata source.
 ///
 /// # Use Cases
 ///
-/// - High-security environments where real-time policy enforcement is critical
+/// - Deployments where the provider's metadata source is the authority for policies
 /// - Systems with frequently changing authorization policies
 /// - Deployments with limited memory resources
 /// - Scenarios where authorization overhead is acceptable
@@ -46,8 +48,7 @@ use crate::AuthServiceResult;
 /// # Trade-offs
 ///
 /// **Advantages:**
-/// - Always uses the latest policies
-/// - No cache consistency issues
+/// - No decision cache to keep consistent
 /// - Lower memory footprint
 /// - Simpler implementation
 ///
@@ -65,7 +66,7 @@ use crate::AuthServiceResult;
 /// let config = AuthConfig::default();
 /// let strategy = StatelessAuthorizationStrategy::new(config, None)?;
 ///
-/// // Each evaluation queries the provider directly
+/// // Evaluate without reusing a decision from this strategy.
 /// let context = DefaultAuthorizationContext::of(subject, resource, action, ip);
 /// match strategy.evaluate(&context).await? {
 ///     AuthorizationDecision::Allow => proceed(),
@@ -117,8 +118,10 @@ impl StatelessAuthorizationStrategy {
 impl AuthorizationStrategy for StatelessAuthorizationStrategy {
     /// Evaluates authorization for the given context without caching.
     ///
-    /// This method delegates directly to the base `do_evaluate` method,
-    /// ensuring every request is fully evaluated.
+    /// This method delegates to the base `do_evaluate` method. The base
+    /// strategy allows the request when authorization is disabled or the RPC
+    /// code is whitelisted, and otherwise calls the configured provider.
+    /// No decision is cached by this strategy.
     ///
     /// # Arguments
     ///

@@ -124,7 +124,7 @@ pub(crate) struct KvCommitReceipt {
 #[derive(Clone, Debug)]
 enum KvCommitError {
     Metadata(RuntimeError),
-    CommitOutcomeUnknown(RuntimeError),
+    DurabilityUnconfirmed(RuntimeError),
     MetadataTargetConflict,
     Serialization(SharedError),
     WorkerStopped,
@@ -134,7 +134,7 @@ impl KvCommitError {
     fn into_error(self) -> SharedError {
         match self {
             Self::Metadata(error) => crate::runtime_error(error),
-            Self::CommitOutcomeUnknown(error) => crate::runtime_error(error),
+            Self::DurabilityUnconfirmed(error) => crate::runtime_error(error),
             Self::MetadataTargetConflict => crate::namesrv_error::storage_write(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 "metadata resource target conflict",
@@ -532,7 +532,7 @@ async fn process_batch(
             }) => {
                 inner.reconciliation_required.store(true, Ordering::Release);
                 metrics.record_kv_persist(persist_started.elapsed(), false, batch_size);
-                finish_batch_with_error(inner, batch, KvCommitError::CommitOutcomeUnknown(error));
+                finish_batch_with_error(inner, batch, KvCommitError::DurabilityUnconfirmed(error));
                 record_kv_snapshot(metrics, inner);
                 return;
             }
@@ -547,7 +547,7 @@ async fn process_batch(
                 finish_batch_with_error(
                     inner,
                     batch,
-                    KvCommitError::CommitOutcomeUnknown(RuntimeError::timed_out(
+                    KvCommitError::DurabilityUnconfirmed(RuntimeError::timed_out(
                         RuntimeOperation::WaitForDurableMetadata,
                     )),
                 );
@@ -822,7 +822,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_commit_outcome_blocks_further_kv_mutations() {
+    async fn parent_directory_sync_failure_blocks_new_kv_mutations() {
         let table = Arc::new(ConfigTable::new());
         let file_system = Arc::new(RecordingFileSystem::default());
         file_system.fail.store(true, Ordering::Release);
@@ -999,7 +999,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn observation_timeout_after_a_durable_commit_still_requires_reconciliation() {
+    async fn observation_timeout_before_durable_commit_requires_reconciliation() {
         let table = Arc::new(ConfigTable::new());
         let file_system = Arc::new(GatedFileSystem::default());
         let _release_on_failure = ReleaseGateOnDrop(file_system.clone());

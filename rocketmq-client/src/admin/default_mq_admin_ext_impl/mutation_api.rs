@@ -170,9 +170,27 @@ impl crate::admin::DefaultMQAdminExt {
         timestamp: u64,
         force: bool,
     ) -> Result<HashMap<MessageQueue, u64>, ConsumerOffsetResetError> {
+        self.reset_consumer_offset_checked_in_cluster(None, topic, consumer_group, timestamp, force)
+            .await
+    }
+
+    /// Validate the complete topic route and dispatch only to the selected cluster.
+    /// Passing `None` selects every master, as in [`Self::reset_consumer_offset_checked`].
+    ///
+    /// # Errors
+    /// A missing cluster, missing topic or inconsistent route fails resolution before
+    /// dispatch. Broker errors may follow writes to earlier targets.
+    pub async fn reset_consumer_offset_checked_in_cluster(
+        &self,
+        cluster: Option<&CheetahString>,
+        topic: CheetahString,
+        consumer_group: CheetahString,
+        timestamp: u64,
+        force: bool,
+    ) -> Result<HashMap<MessageQueue, u64>, ConsumerOffsetResetError> {
         let admin = self.inner();
         let (header, targets) = admin
-            .resolve_checked_reset(topic, consumer_group, timestamp, force)
+            .resolve_checked_reset(cluster, topic, consumer_group, timestamp, force)
             .await?;
         admin
             .dispatch_offset_reset(header, targets.iter().map(|(master, _)| master))
@@ -194,9 +212,29 @@ impl crate::admin::DefaultMQAdminExt {
         timestamp: u64,
         force: bool,
     ) -> Result<Vec<RollbackStats>, ConsumerOffsetResetError> {
+        self.reset_consumer_offset_legacy_checked_in_cluster(None, topic, consumer_group, timestamp, force)
+            .await
+    }
+
+    /// Refresh and validate the route, retaining the cluster restriction on a legacy reset.
+    /// Passing `None` selects every master, as in [`Self::reset_consumer_offset_legacy_checked`].
+    ///
+    /// # Errors
+    /// Resolution fails before dispatch for an absent cluster, a missing or invalid
+    /// route, or a selected master with no readable queue. A broker error can occur
+    /// after another master has already applied the reset.
+    #[cfg(feature = "admin-full")]
+    pub async fn reset_consumer_offset_legacy_checked_in_cluster(
+        &self,
+        cluster: Option<&CheetahString>,
+        topic: CheetahString,
+        consumer_group: CheetahString,
+        timestamp: u64,
+        force: bool,
+    ) -> Result<Vec<RollbackStats>, ConsumerOffsetResetError> {
         let admin = self.inner();
         let (header, targets) = admin
-            .resolve_checked_reset(topic, consumer_group, timestamp, force)
+            .resolve_checked_reset(cluster, topic, consumer_group, timestamp, force)
             .await?;
         if targets.iter().any(|(_, queue)| queue.read_queue_nums() == 0) {
             return Err(inconsistent_reset_route());
@@ -243,7 +281,7 @@ fn reset_endpoint_key(address: &str) -> Option<String> {
     crate::config_support::name_server_target::normalize_authority(address).ok()
 }
 
-fn checked_reset_targets(route: TopicRouteData) -> Option<ResetTargets> {
+fn checked_reset_targets(route: TopicRouteData, cluster: Option<&CheetahString>) -> Option<ResetTargets> {
     if route.broker_datas.is_empty() || route.broker_datas.len() != route.queue_datas.len() {
         return None;
     }
@@ -270,7 +308,14 @@ fn checked_reset_targets(route: TopicRouteData) -> Option<ResetTargets> {
                 return None;
             }
         }
-        targets.push((master, queue));
+        // Validate every owner and replica before filtering. A replica in a
+        // different cluster must not alias the selected master's address.
+        if cluster.is_some() && broker.cluster().trim().is_empty() {
+            return None;
+        }
+        if cluster.is_none_or(|selected| broker.cluster() == selected) {
+            targets.push((master, queue));
+        }
     }
     Some(targets)
 }
@@ -289,6 +334,7 @@ fn reset_masters<'a>(
 impl DefaultMQAdminExtImpl {
     async fn resolve_checked_reset(
         &self,
+        cluster: Option<&CheetahString>,
         topic: CheetahString,
         group: CheetahString,
         timestamp: u64,
@@ -300,7 +346,12 @@ impl DefaultMQAdminExtImpl {
             .map_err(ConsumerOffsetResetError::Resolution)?;
         let route =
             route.ok_or_else(|| ConsumerOffsetResetError::Resolution(ClientError::route_not_found(&header.topic)))?;
-        let targets = checked_reset_targets(route).ok_or_else(inconsistent_reset_route)?;
+        let targets = checked_reset_targets(route, cluster).ok_or_else(inconsistent_reset_route)?;
+        if targets.is_empty() {
+            return Err(ConsumerOffsetResetError::Resolution(ClientError::from_error(
+                rocketmq_error::Error::new(&rocketmq_error::ROUTE_CLUSTER_NOT_FOUND),
+            )));
+        }
         Ok((header, targets))
     }
 
@@ -2485,6 +2536,52 @@ mod detailed_offset_tests {
             actual,
             HashSet::from([("east", b"one".as_slice()), ("west", b"two".as_slice())])
         );
+    }
+
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
+    async fn topic_stats_sum_put_tps_across_routed_brokers() {
+        use crate::admin::TopicAdmin;
+        use rocketmq_protocol::protocol::admin::topic_stats_table::TopicStatsTable;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+
+        let east = ProductionAdminHarness::new("stats-east").await;
+        let west = ProductionAdminHarness::new("stats-west").await;
+        east.client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .update_name_server_address_list_sync(east.broker_addr.as_str());
+
+        let mut route = TopicRouteData::default();
+        for (name, harness, tps) in [("east", &east, 1.5), ("west", &west, 2.25)] {
+            route.broker_datas.push(BrokerData::new(
+                "cluster".into(),
+                name.into(),
+                HashMap::from([(0, harness.broker_addr.clone())]),
+                None,
+            ));
+            let mut stats = TopicStatsTable::new();
+            stats.set_topic_put_tps(tps);
+            stats
+                .get_offset_table_mut()
+                .insert(MessageQueue::from_parts("orders", name, 0), TopicOffset::new());
+            harness.ledger.push(
+                RequestCode::GetTopicStatsInfo,
+                RemotingCommand::create_success_response_command().set_body(stats.encode().unwrap()),
+            );
+        }
+        east.ledger.push(
+            RequestCode::GetRouteinfoByTopic,
+            RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+        );
+
+        let stats = east.facade.examine_topic_stats("orders".into(), None).await;
+        west.shutdown().await;
+        east.shutdown().await;
+
+        let stats = stats.unwrap();
+        assert_eq!(stats.get_offset_table().len(), 2);
+        assert_eq!(stats.get_topic_put_tps(), 3.75);
     }
 
     #[cfg(feature = "admin-full")]

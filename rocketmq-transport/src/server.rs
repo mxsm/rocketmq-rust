@@ -380,7 +380,7 @@ impl SessionCloseReport {
                 active_resume_tasks = self.executor.active_resume_tasks,
                 remaining_inline_tasks = self.executor.remaining_inline_tasks,
                 remaining_resume_tasks = self.executor.remaining_resume_tasks,
-                cleanup_outcome = ?self.deferred_cleanup.outcome,
+                cleanup_outcome = ?self.deferred_cleanup.close_status,
                 registered_waiters = self.deferred_cleanup.registered_waiters,
                 removed_waiters = self.deferred_cleanup.removed_waiters,
                 cleanup_panicked_targets = self.deferred_cleanup.panicked_targets,
@@ -402,7 +402,7 @@ impl SessionCloseReport {
                 active_resume_tasks = self.executor.active_resume_tasks,
                 remaining_inline_tasks = self.executor.remaining_inline_tasks,
                 remaining_resume_tasks = self.executor.remaining_resume_tasks,
-                cleanup_outcome = ?self.deferred_cleanup.outcome,
+                cleanup_outcome = ?self.deferred_cleanup.close_status,
                 registered_waiters = self.deferred_cleanup.registered_waiters,
                 removed_waiters = self.deferred_cleanup.removed_waiters,
                 cleanup_panicked_targets = self.deferred_cleanup.panicked_targets,
@@ -754,11 +754,11 @@ impl SessionHandle {
     }
 
     pub(crate) fn request_close(&self, cause: SessionCloseCause) -> (bool, SessionCloseCause) {
-        let outcome = self.send.server_outbound.close(cause);
+        let (initiated, winning_cause) = self.send.server_outbound.close(cause);
         let _ = self.send.session_closed_tx.send(true);
         self.send.reader_cancellation.cancel();
         self.send.request_stop.token().cancel();
-        outcome
+        (initiated, winning_cause)
     }
 
     pub(crate) fn acquire_server_outbound(&self) -> Result<ServerOutboundLease<'_>, rocketmq_error::SharedError> {
@@ -895,6 +895,8 @@ pub(crate) trait AuthorizedFrameRoute: Sync + 'static {
 
     async fn response(&self, state: &Self::SessionState, session: SessionHandle, command: RemotingCommand);
 
+    fn read_failed(&self, _state: &Self::SessionState, _session: &SessionHandle, _error: SharedError) {}
+
     #[allow(clippy::too_many_arguments)]
     async fn request(
         &self,
@@ -967,7 +969,7 @@ where
             )
             .await
         {
-            Ok(outcome) => outcome.keeps_session_open(),
+            Ok(dispatch_submission) => dispatch_submission.keeps_session_open(),
             Err(_) => false,
         }
     }
@@ -1641,7 +1643,11 @@ async fn run_authorized_framed_session_with_request_sequence<R>(
             };
             let decoded = match next {
                 Ok(Some(Ok(decoded))) => decoded,
-                Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+                Ok(Some(Err(error))) => {
+                    route.read_failed(&route_state, &session, error.into_shared_error());
+                    break;
+                }
+                Ok(None) | Err(_) => break,
             };
             read_turn.record(decoded.retained_frame_bytes);
             let received_at = std::time::Instant::now();

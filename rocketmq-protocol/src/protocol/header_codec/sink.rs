@@ -94,9 +94,9 @@ impl HeaderFieldKey {
 
 /// A statically dispatched destination for typed header fields.
 ///
-/// This trait is sealed. Protocol-owned implementations preserve identical
-/// field semantics while allowing LLVM to specialize map and future binary
-/// writes without a trait object in the per-field path.
+/// This sealed trait has three implementations. [`MapSink`] writes to a header
+/// map, [`JsonSink`] writes JSON fields, and [`BinarySink`] writes ROCKETMQ
+/// binary extension fields. Static dispatch avoids a trait object per field.
 pub trait EncodeSink: Sealed {
     /// Writes one canonical field.
     ///
@@ -239,9 +239,10 @@ impl EncodeSink for JsonSink<'_> {
 /// An [`EncodeSink`] that writes canonical extension fields directly to a
 /// ROCKETMQ binary payload.
 ///
-/// Each field uses a big-endian `u16` key length followed by a big-endian
-/// signed Java `int` value length. Scalar values are appended through
-/// [`HeaderValue::write_ascii`] without allocating an intermediate string.
+/// Each field contains a big-endian `u16` key byte length, the UTF-8 key
+/// bytes, a big-endian `i32` value byte length, and the encoded value bytes.
+/// `write` appends the value with [`HeaderValue::write_ascii`].
+/// `write_field` passes a prepared key prefix to `HeaderValue::write_binary_pair`.
 pub struct BinarySink<'a> {
     out: &'a mut BytesMut,
 }

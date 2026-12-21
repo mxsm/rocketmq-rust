@@ -20,13 +20,17 @@ use std::collections::HashSet;
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::{BrokerAdmin, ClientResult, DefaultMQAdminExt, RouteAdmin, TopicAdmin};
 use rocketmq_error::Result;
+use rocketmq_model::common::config::TopicConfig;
+use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 
+pub(super) use self::current::{lookup_subscription_group, read_brokers, CurrentConfig};
 use super::errors;
 use super::resolver::BrokerAddressResolver;
 
+pub(super) mod current;
 #[cfg(test)]
 mod tests;
 
@@ -136,4 +140,63 @@ pub(super) fn validate_route(topic: &str, route: &TopicRouteData) -> Result<()> 
         ));
     }
     Ok(())
+}
+
+/// The masters registered in one cluster, and the Brokers that have none.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ClusterMasters {
+    pub(super) addresses: Vec<CheetahString>,
+    pub(super) without_master: Vec<String>,
+}
+
+/// Losing one master must not block an update on the others. The caller has
+/// to show the Brokers that it leaves out.
+pub(super) fn registered_cluster_masters(info: &ClusterInfo, cluster: &str) -> Result<ClusterMasters> {
+    validate_cluster(info, Some(cluster))?;
+    let mut addresses = BrokerAddressResolver::fetch_master_addr_by_cluster_name(info, cluster)?;
+    if addresses.is_empty() {
+        return Err(errors::broker_metadata_unavailable("missing master"));
+    }
+    let mut endpoints = HashSet::new();
+    for addr in &addresses {
+        let key =
+            super::cluster::endpoint_key(addr).ok_or_else(|| errors::broker_metadata_unavailable("invalid master"))?;
+        if !endpoints.insert(key) {
+            return Err(errors::broker_metadata_unavailable("duplicate master"));
+        }
+    }
+    addresses.sort_unstable();
+    let members = info.cluster_addr_table.as_ref().and_then(|table| table.get(cluster));
+    let mut without_master: Vec<_> = members
+        .into_iter()
+        .flatten()
+        .filter(|name| BrokerAddressResolver::fetch_master_addr_by_broker_name(info, name).is_err())
+        .map(ToString::to_string)
+        .collect();
+    without_master.sort_unstable();
+    Ok(ClusterMasters {
+        addresses,
+        without_master,
+    })
+}
+
+/// A partial master list is unsafe when the change also replaces shared
+/// state, such as the whole NameServer order map of an ordered topic.
+pub(super) fn preview_cluster_masters(info: &ClusterInfo, cluster: &str) -> Result<Vec<CheetahString>> {
+    let masters = registered_cluster_masters(info, cluster)?;
+    if masters.without_master.is_empty() {
+        Ok(masters.addresses)
+    } else {
+        Err(errors::broker_metadata_unavailable("missing master"))
+    }
+}
+
+pub(super) fn current_topic(result: ClientResult<TopicConfig>, topic: &CheetahString) -> CurrentConfig<TopicConfig> {
+    match result {
+        Ok(config) if config.topic_name.as_ref() == Some(topic) => CurrentConfig::Present(config),
+        Err(error) if errors::mutation_response_code(&error) == Some(ResponseCode::TopicNotExist) => {
+            CurrentConfig::Missing
+        }
+        Ok(_) | Err(_) => CurrentConfig::Unknown,
+    }
 }

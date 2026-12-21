@@ -24,6 +24,7 @@ use flate2::Compression;
 use rocketmq_model::version::RocketMqVersion;
 use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerBody;
 use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerDecodeLimits;
+use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RouteRegistrationBody;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
@@ -198,6 +199,48 @@ fn accepts_valid_compressed_registration() {
     .expect("valid compressed registration should decode");
 
     assert_eq!(decoded.filter_server_list, body.filter_server_list);
+}
+
+#[test]
+fn accepts_java_static_queue_ids_in_json_registration() {
+    let wire = Bytes::from_static(
+        br#"{
+            "filterServerList":[],
+            "topicConfigSerializeWrapper":{
+                "dataVersion":{"counter":1,"stateVersion":0,"timestamp":42},
+                "mappingDataVersion":{"counter":2,"stateVersion":0,"timestamp":42},
+                "topicConfigTable":{},"topicQueueMappingDetailMap":{},
+                "topicQueueMappingInfoMap":{"Orders":{"topic":"Orders","bname":"broker-a",
+                    "totalQueues":4,"epoch":7,"dirty":false,"currIdMap":{3:1}}}
+            }
+        }"#,
+    );
+    assert_java_static_mapping(&wire, false);
+}
+
+#[test]
+fn accepts_java_static_queue_ids_in_compressed_registration() {
+    let mapping = br#"{"topic":"Orders","bname":"broker-a","totalQueues":4,"epoch":7,"dirty":false,"currIdMap":{3:1}}"#;
+    let mut payload = payload_with_data_version();
+    payload.put_i32(0);
+    payload.put_i32(2);
+    payload.extend_from_slice(b"[]");
+    payload.put_i32(1);
+    payload.put_i32(i32::try_from(mapping.len()).unwrap());
+    payload.extend_from_slice(mapping);
+    assert_java_static_mapping(&compress(&payload), true);
+}
+
+fn assert_java_static_mapping(wire: &Bytes, compressed: bool) {
+    let version = RocketMqVersion::V5_5_1;
+    let routes = RouteRegistrationBody::decode_with_limits(wire, compressed, version, Default::default()).unwrap();
+    let full = RegisterBrokerBody::decode(wire, compressed, version).unwrap();
+    let mappings = routes.topic_config_serialize_wrapper().topic_queue_mapping_info_map();
+    assert_eq!(mappings["Orders"].curr_id_map.as_ref().unwrap()[&3], 1);
+    assert_eq!(
+        mappings,
+        full.topic_config_serialize_wrapper().topic_queue_mapping_info_map()
+    );
 }
 
 #[test]

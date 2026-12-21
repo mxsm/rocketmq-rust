@@ -64,7 +64,59 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "attributes",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "readQueueNums",
+          "takes_value": true
+        },
+        {
+          "short": "w",
+          "long": "writeQueueNums",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "perm",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "order",
+          "takes_value": true
+        },
+        {
+          "short": "u",
+          "long": "unit",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "hasUnitSub",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.updateTopicList",
@@ -112,7 +164,30 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true,
+          "cli_option": "--broker-addr",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true,
+          "cli_option": "--cluster",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        },
+        {
+          "short": "f",
+          "long": "filename",
+          "takes_value": true,
+          "cli_option": "--file",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.deleteTopic",
@@ -160,7 +235,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.updateSubGroup",
@@ -207,7 +294,79 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "groupName",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "consumeEnable",
+          "takes_value": true
+        },
+        {
+          "short": "m",
+          "long": "consumeFromMinEnable",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "consumeBroadcastEnable",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "consumeMessageOrderly",
+          "takes_value": true
+        },
+        {
+          "short": "q",
+          "long": "retryQueueNums",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "retryMaxTimes",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "groupRetryPolicy",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "brokerId",
+          "takes_value": true
+        },
+        {
+          "short": "w",
+          "long": "whichBrokerWhenConsumeSlowly",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "notifyConsumerIdsChanged",
+          "takes_value": true
+        },
+        {
+          "short": null,
+          "long": "attributes",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.updateSubGroupList",
@@ -254,7 +413,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "filename",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.setConsumeMode",
@@ -301,7 +477,39 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topicName",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "groupName",
+          "takes_value": true
+        },
+        {
+          "short": "m",
+          "long": "mode",
+          "takes_value": true
+        },
+        {
+          "short": "q",
+          "long": "popShareQueueNum",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.deleteSubGroup",
@@ -348,7 +556,32 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "groupName",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "removeOffset",
+          "takes_value": true,
+          "cli_takes_value": false,
+          "cli_option": "--removeOffset",
+          "compatibility_note": "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.updateBrokerConfig",
@@ -362,7 +595,9 @@
       "exclusion_reason": null,
       "rust_admin_core_methods": [
         "BrokerService::apply_broker_config_update_plan_by_request_with_credentials",
-        "BrokerService::build_broker_config_update_plan_by_request_with_credentials"
+        "BrokerService::build_broker_config_update_plan_by_request_with_credentials",
+        "BrokerService::preview_broker_config_update_by_request_with_credentials",
+        "BrokerService::preview_broker_config_update_on_masters_with_credentials"
       ],
       "cli_command_id": "broker.updateBrokerConfig",
       "tui_command_id": null,
@@ -397,7 +632,34 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "updateAllBroker",
+          "takes_value": true
+        },
+        {
+          "short": "k",
+          "long": "key",
+          "takes_value": true
+        },
+        {
+          "short": "v",
+          "long": "value",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.updateTopicPerm",
@@ -445,7 +707,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "perm",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.topicRoute",
@@ -493,7 +777,22 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "l",
+          "long": "list",
+          "takes_value": false,
+          "cli_takes_value": true,
+          "cli_option": "--listFormat",
+          "compatibility_note": "Rust takes an explicit true or false value for this display option."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.topicStatus",
@@ -541,7 +840,21 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true,
+          "cli_option": "--clusterName",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.topicClusterList",
@@ -589,7 +902,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.container.addBroker",
@@ -605,7 +925,19 @@
       "cli_command_id": null,
       "tui_command_id": null,
       "status": "excluded",
-      "status_reason": "BrokerContainer is outside the RocketMQ-rust 1.0 core release scope."
+      "status_reason": "BrokerContainer is outside the RocketMQ-rust 1.0 core release scope.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "brokerContainerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerConfigPath",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.container.removeBroker",
@@ -621,7 +953,19 @@
       "cli_command_id": null,
       "tui_command_id": null,
       "status": "excluded",
-      "status_reason": "BrokerContainer is outside the RocketMQ-rust 1.0 core release scope."
+      "status_reason": "BrokerContainer is outside the RocketMQ-rust 1.0 core release scope.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "brokerContainerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerIdentity",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.resetMasterFlushOffset",
@@ -668,7 +1012,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "offset",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.brokerStatus",
@@ -715,7 +1071,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.queryMsgById",
@@ -728,6 +1096,7 @@
       "classification": "active",
       "exclusion_reason": null,
       "rust_admin_core_methods": [
+        "MessageService::deliver_message_by_id_with_credentials",
         "MessageService::query_message_by_id_by_request_with_credentials"
       ],
       "cli_command_id": "message.queryMsgById",
@@ -749,7 +1118,19 @@
       ],
       "expected_side_effects": {
         "class": "read-only-query",
-        "description": "Reads administrative state without intentionally mutating remote RocketMQ resources."
+        "description": "The default lookup reads a message without sending it.",
+        "option_effects": [
+          {
+            "when": "-g GROUP -d CLIENT",
+            "class": "message-io",
+            "description": "Deliver to the specified client."
+          },
+          {
+            "when": "-s true",
+            "class": "message-io",
+            "description": "Resend the message."
+          }
+        ]
       },
       "error_mapping": {
         "success": "CLI exit 0",
@@ -762,7 +1143,49 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "msgId",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "consumerGroup",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "clientId",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "sendMessage",
+          "takes_value": true
+        },
+        {
+          "short": "u",
+          "long": "unitName",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "bodyFormat",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.queryMsgByKey",
@@ -809,7 +1232,49 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "k",
+          "long": "msgKey",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "beginTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "endTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "m",
+          "long": "maxNum",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "keyType",
+          "takes_value": true
+        },
+        {
+          "short": "l",
+          "long": "lastKey",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.queryMsgByUniqueKey",
@@ -857,7 +1322,49 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "i",
+          "long": "msgId",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "consumerGroup",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "clientId",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "showAll",
+          "takes_value": false
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "startTime",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "endTime",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.queryMsgByOffset",
@@ -904,7 +1411,39 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "queueId",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "offset",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "bodyFormat",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "routeTopic",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.queryMsgTraceById",
@@ -951,7 +1490,34 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "i",
+          "long": "msgId",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "traceTopic",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "beginTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "endTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "maxNum",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.printMsg",
@@ -998,7 +1564,44 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "charsetName",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subExpression",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "beginTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "endTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "printBody",
+          "takes_value": true
+        },
+        {
+          "short": "l",
+          "long": "lmqParentTopic",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.printMsgByQueue",
@@ -1045,7 +1648,61 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "brokerName",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "queueId",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "charsetName",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subExpression",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "beginTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "endTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "print msg",
+          "takes_value": true,
+          "cli_option": "--print",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        },
+        {
+          "short": "d",
+          "long": "printBody",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "calculate",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.sendMsgStatus",
@@ -1093,7 +1750,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "messageSize",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "count",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.brokerConsumeStats",
@@ -1140,7 +1814,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "timeoutMillis",
+          "takes_value": true
+        },
+        {
+          "short": "l",
+          "long": "level",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "order",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.connection.producerConnection",
@@ -1187,7 +1883,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "g",
+          "long": "producerGroup",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.connection.consumerConnection",
@@ -1234,7 +1942,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "g",
+          "long": "consumerGroup",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.consumerProgress",
@@ -1281,7 +2001,32 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "g",
+          "long": "groupName",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topicName",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "showClientIP",
+          "takes_value": true,
+          "cli_takes_value": false,
+          "cli_option": "--showClientIP",
+          "compatibility_note": "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.consumerStatus",
@@ -1328,7 +2073,32 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "g",
+          "long": "consumerGroup",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "clientId",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "jstack",
+          "takes_value": false,
+          "cli_takes_value": true,
+          "cli_option": "--jstack",
+          "compatibility_note": "Rust takes an explicit true or false value for this display option."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.offset.cloneGroupOffset",
@@ -1375,7 +2145,32 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "s",
+          "long": "srcGroup",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "destGroup",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "offline",
+          "takes_value": true,
+          "cli_takes_value": false,
+          "cli_option": "--offline",
+          "compatibility_note": "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.producer.producer",
@@ -1423,7 +2218,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "broker",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.cluster.clusterList",
@@ -1471,7 +2273,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "m",
+          "long": "moreStats",
+          "takes_value": false
+        },
+        {
+          "short": "i",
+          "long": "interval",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.topicList",
@@ -1519,7 +2338,17 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterModel",
+          "takes_value": false,
+          "cli_takes_value": true,
+          "cli_option": "--clusterName",
+          "compatibility_note": "Rust filters by a specific cluster name. The Java all-cluster display switch is unavailable."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.nameserver.updateKvConfig",
@@ -1566,7 +2395,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "s",
+          "long": "namespace",
+          "takes_value": true
+        },
+        {
+          "short": "k",
+          "long": "key",
+          "takes_value": true
+        },
+        {
+          "short": "v",
+          "long": "value",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.nameserver.deleteKvConfig",
@@ -1613,7 +2459,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "s",
+          "long": "namespace",
+          "takes_value": true
+        },
+        {
+          "short": "k",
+          "long": "key",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.nameserver.wipeWritePerm",
@@ -1660,7 +2518,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.nameserver.addWritePerm",
@@ -1707,7 +2572,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.offset.resetOffsetByTime",
@@ -1720,7 +2592,8 @@
       "classification": "active",
       "exclusion_reason": null,
       "rust_admin_core_methods": [
-        "OffsetService::reset_offset_by_time_by_request_with_credentials"
+        "OffsetService::reset_offset_by_time_by_request_with_credentials",
+        "OffsetService::reset_queue_offset_by_request_with_credentials"
       ],
       "cli_command_id": "offset.resetOffsetByTime",
       "tui_command_id": null,
@@ -1734,7 +2607,8 @@
         "permission": "command-specific resource permission"
       },
       "typed_request": [
-        "ResetOffsetByTimeRequest"
+        "ResetOffsetByTimeRequest",
+        "ResetQueueOffsetRequest"
       ],
       "typed_response": [
         "LocalResult",
@@ -1755,7 +2629,49 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "g",
+          "long": "group",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "timestamp",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "force",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "broker",
+          "takes_value": true
+        },
+        {
+          "short": "q",
+          "long": "queue",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "offset",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.offset.skipAccumulatedMessage",
@@ -1802,7 +2718,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "g",
+          "long": "group",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "force",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.updateOrderConf",
@@ -1850,7 +2788,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "v",
+          "long": "orderConf",
+          "takes_value": true
+        },
+        {
+          "short": "m",
+          "long": "method",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.cleanExpiredCQ",
@@ -1897,7 +2852,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.deleteExpiredCommitLog",
@@ -1944,7 +2911,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "n",
+          "long": "namesrvAddr",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.cleanUnusedTopic",
@@ -1991,7 +2975,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.startMonitoring",
@@ -2038,7 +3034,8 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": []
     },
     {
       "operation_id": "mqadmin.stats.statsAll",
@@ -2086,7 +3083,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "activeTopic",
+          "takes_value": false
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.allocateMQ",
@@ -2134,7 +3143,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "ipList",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.checkMsgSendRT",
@@ -2181,7 +3202,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "amount",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "size",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.cluster.clusterRT",
@@ -2229,7 +3267,44 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "amount",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "size",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "print log",
+          "takes_value": true,
+          "cli_takes_value": false,
+          "cli_option": "--printLog",
+          "compatibility_note": "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+        },
+        {
+          "short": "m",
+          "long": "machine room",
+          "takes_value": true,
+          "cli_option": "--machineRoom",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        },
+        {
+          "short": "i",
+          "long": "interval",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.nameserver.getNamesrvConfig",
@@ -2276,7 +3351,8 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": []
     },
     {
       "operation_id": "mqadmin.nameserver.updateNamesrvConfig",
@@ -2323,7 +3399,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "k",
+          "long": "key",
+          "takes_value": true
+        },
+        {
+          "short": "v",
+          "long": "value",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.getBrokerConfig",
@@ -2370,7 +3458,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.consumer.getConsumerConfig",
@@ -2417,7 +3517,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "g",
+          "long": "groupName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.queue.queryCq",
@@ -2464,7 +3571,39 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "q",
+          "long": "queue",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "index",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "count",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "broker",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "consumer",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.sendMessage",
@@ -2511,7 +3650,47 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "body",
+          "takes_value": true
+        },
+        {
+          "short": "k",
+          "long": "key",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "tags",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "broker",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "qid",
+          "takes_value": true
+        },
+        {
+          "short": "m",
+          "long": "msgTraceEnable",
+          "takes_value": true,
+          "cli_takes_value": false,
+          "cli_option": "--msgTraceEnable",
+          "compatibility_note": "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.consumeMessage",
@@ -2558,7 +3737,49 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "queueId",
+          "takes_value": true
+        },
+        {
+          "short": "o",
+          "long": "offset",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "consumerGroup",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "beginTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "endTimestamp",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "MessageNumber",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.updateStaticTopic",
@@ -2608,7 +3829,49 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusters",
+          "takes_value": true,
+          "cli_option": "--clusterName",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        },
+        {
+          "short": "b",
+          "long": "brokers",
+          "takes_value": true,
+          "cli_option": "--brokerAddr",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "qn",
+          "long": "totalQueueNum",
+          "takes_value": true,
+          "cli_option": "--totalQueueNum",
+          "compatibility_note": "Use the long name because Rust short options have one character."
+        },
+        {
+          "short": "mf",
+          "long": "mapFile",
+          "takes_value": true,
+          "cli_option": "--mapFile",
+          "compatibility_note": "Use the long name because Rust short options have one character."
+        },
+        {
+          "short": "fr",
+          "long": "forceReplace",
+          "takes_value": true,
+          "cli_option": "--forceReplace",
+          "compatibility_note": "Use the long name because Rust short options have one character."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.topic.remappingStaticTopic",
@@ -2658,7 +3921,38 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusters",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokers",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "mf",
+          "long": "mapFile",
+          "takes_value": true,
+          "cli_option": "--mapFile",
+          "compatibility_note": "Use the long name because Rust short options have one character."
+        },
+        {
+          "short": "fr",
+          "long": "forceReplace",
+          "takes_value": true,
+          "cli_option": "--forceReplace",
+          "compatibility_note": "Use the long name because Rust short options have one character."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.export.exportMetadata",
@@ -2707,7 +4001,39 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "filePath",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": false
+        },
+        {
+          "short": "g",
+          "long": "subscriptionGroup",
+          "takes_value": false
+        },
+        {
+          "short": "s",
+          "long": "specialTopic",
+          "takes_value": false
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.export.exportConfigs",
@@ -2756,7 +4082,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "filePath",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.export.exportMetrics",
@@ -2805,7 +4143,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "filePath",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.export.exportMetadataInRocksDB",
@@ -2854,7 +4204,27 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "p",
+          "long": "path",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "configType",
+          "takes_value": true
+        },
+        {
+          "short": "j",
+          "long": "jsonEnable",
+          "takes_value": true,
+          "cli_takes_value": false,
+          "cli_option": "--jsonEnable",
+          "compatibility_note": "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.export.exportPopRecord",
@@ -2903,7 +4273,27 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "dryRun",
+          "takes_value": true,
+          "cli_takes_value": false,
+          "cli_option": "--dryRun",
+          "compatibility_note": "Rust uses a switch. Pass the flag alone to enable it and omit it to disable it."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.ha.haStatus",
@@ -2951,7 +4341,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "interval",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.ha.getSyncStateSet",
@@ -2999,7 +4406,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "controllerAddress",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "interval",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.getBrokerEpoch",
@@ -3046,7 +4475,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "interval",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.controller.getControllerMetaData",
@@ -3093,7 +4539,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "controllerAddress",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.controller.getControllerConfig",
@@ -3140,7 +4593,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "controllerAddress",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.controller.updateControllerConfig",
@@ -3187,7 +4647,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "controllerAddress",
+          "takes_value": true
+        },
+        {
+          "short": "k",
+          "long": "key",
+          "takes_value": true
+        },
+        {
+          "short": "v",
+          "long": "value",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.controller.electMaster",
@@ -3234,7 +4711,31 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "controllerAddress",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerId",
+          "takes_value": true
+        },
+        {
+          "short": "bn",
+          "long": "brokerName",
+          "takes_value": true,
+          "cli_option": "--brokerName",
+          "compatibility_note": "The Rust CLI expands -bn to --brokerName before parsing."
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.controller.cleanBrokerMetadata",
@@ -3281,7 +4782,36 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "a",
+          "long": "controllerAddress",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerControllerIdsToClean",
+          "takes_value": true
+        },
+        {
+          "short": "bn",
+          "long": "brokerName",
+          "takes_value": true,
+          "cli_option": "--brokerName",
+          "compatibility_note": "The Rust CLI expands -bn to --brokerName before parsing."
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "l",
+          "long": "cleanLivingBroker",
+          "takes_value": false
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.message.dumpCompactionLog",
@@ -3328,7 +4858,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "f",
+          "long": "file",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.getColdDataFlowCtrInfo",
@@ -3375,7 +4912,19 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.updateColdDataFlowCtrGroupConfig",
@@ -3422,7 +4971,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "consumerGroup",
+          "takes_value": true
+        },
+        {
+          "short": "v",
+          "long": "threshold",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.removeColdDataFlowCtrGroupConfig",
@@ -3469,7 +5040,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "consumerGroup",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.setCommitLogReadAheadMode",
@@ -3516,7 +5104,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "m",
+          "long": "commitLogReadAheadMode",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.createUser",
@@ -3563,7 +5168,34 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "u",
+          "long": "username",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "password",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "userType",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.updateUser",
@@ -3610,7 +5242,39 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "u",
+          "long": "username",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "password",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "userType",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "userStatus",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.deleteUser",
@@ -3657,7 +5321,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "u",
+          "long": "username",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.getUser",
@@ -3704,7 +5385,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "u",
+          "long": "username",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.listUser",
@@ -3751,7 +5449,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "f",
+          "long": "filter",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.copyUser",
@@ -3798,7 +5513,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "f",
+          "long": "fromBroker",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "toBroker",
+          "takes_value": true
+        },
+        {
+          "short": "u",
+          "long": "usernames",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.createAcl",
@@ -3845,7 +5577,44 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subject",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "resources",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "actions",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "sourceIp",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "decision",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.updateAcl",
@@ -3892,7 +5661,44 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subject",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "resources",
+          "takes_value": true
+        },
+        {
+          "short": "a",
+          "long": "actions",
+          "takes_value": true
+        },
+        {
+          "short": "d",
+          "long": "decision",
+          "takes_value": true
+        },
+        {
+          "short": "i",
+          "long": "sourceIp",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.deleteAcl",
@@ -3939,7 +5745,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subject",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "resources",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.getAcl",
@@ -3986,7 +5814,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subject",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.listAcl",
@@ -4033,7 +5878,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subject",
+          "takes_value": true
+        },
+        {
+          "short": "r",
+          "long": "resource",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.auth.copyAcl",
@@ -4080,7 +5947,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "f",
+          "long": "fromBroker",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "toBroker",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "subjects",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.export.rocksDBConfigToJson",
@@ -4134,7 +6018,44 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "t",
+          "long": "configType",
+          "takes_value": true
+        },
+        {
+          "short": "p",
+          "long": "configPath",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "exportFile",
+          "takes_value": true
+        },
+        {
+          "short": "j",
+          "long": "jsonEnable",
+          "takes_value": true
+        },
+        {
+          "short": "n",
+          "long": "nameserverAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.queue.checkRocksdbCqWriteProgress",
@@ -4181,7 +6102,31 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true
+        },
+        {
+          "short": "n",
+          "long": "nameserverAddr",
+          "takes_value": true
+        },
+        {
+          "short": "t",
+          "long": "topic",
+          "takes_value": true
+        },
+        {
+          "short": "cf",
+          "long": "checkFrom",
+          "takes_value": true,
+          "cli_option": "--checkFrom",
+          "compatibility_note": "Use the long name because Rust short options have one character."
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.broker.switchTimerEngine",
@@ -4228,7 +6173,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clusterName",
+          "takes_value": true
+        },
+        {
+          "short": "e",
+          "long": "engineType",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.lite.getBrokerLiteInfo",
@@ -4276,7 +6238,26 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "b",
+          "long": "brokerAddr",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "cluster",
+          "takes_value": true,
+          "cli_option": "--clusterName",
+          "compatibility_note": "The short name works in both CLIs. Rust retains its original long name."
+        },
+        {
+          "short": "d",
+          "long": "showDetail",
+          "takes_value": false
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.lite.getParentTopicInfo",
@@ -4324,7 +6305,14 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "p",
+          "long": "parentTopic",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.lite.getLiteTopicInfo",
@@ -4372,7 +6360,24 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "p",
+          "long": "parentTopic",
+          "takes_value": true
+        },
+        {
+          "short": "l",
+          "long": "liteTopic",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "showClientId",
+          "takes_value": false
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.lite.getLiteClientInfo",
@@ -4420,7 +6425,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "p",
+          "long": "parentTopic",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "group",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clientId",
+          "takes_value": true
+        },
+        {
+          "short": "s",
+          "long": "showDetail",
+          "takes_value": false
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.lite.getLiteGroupInfo",
@@ -4468,7 +6495,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "p",
+          "long": "parentTopic",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "group",
+          "takes_value": true
+        },
+        {
+          "short": "l",
+          "long": "liteTopic",
+          "takes_value": true
+        },
+        {
+          "short": "k",
+          "long": "topK",
+          "takes_value": true
+        }
+      ]
     },
     {
       "operation_id": "mqadmin.lite.triggerLiteDispatch",
@@ -4516,7 +6565,29 @@
         "cargo test -p rocketmq-admin-cli --test operation_exit_codes"
       ],
       "status": "alternative-equivalent",
-      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure."
+      "status_reason": "Typed Rust Admin Core and CLI route provide the Java user capability with Rust-native structure.",
+      "java_options": [
+        {
+          "short": "p",
+          "long": "parentTopic",
+          "takes_value": true
+        },
+        {
+          "short": "g",
+          "long": "group",
+          "takes_value": true
+        },
+        {
+          "short": "c",
+          "long": "clientId",
+          "takes_value": true
+        },
+        {
+          "short": "b",
+          "long": "brokerName",
+          "takes_value": true
+        }
+      ]
     }
   ]
 }

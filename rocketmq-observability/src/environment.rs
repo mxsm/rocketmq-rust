@@ -33,9 +33,10 @@ pub enum StandardOtlpEnvironmentStatus {
 ///
 /// # Errors
 ///
-/// Returns [`ObservabilityError`] when a configured endpoint or protocol is not
-/// valid UTF-8, when the protocol is missing, or when it is not exactly `grpc`. Error text names
-/// only the invalid variable and never includes its value.
+/// Returns [`ObservabilityError`] if the endpoint is invalid UTF-8. A missing or blank
+/// endpoint returns [`StandardOtlpEnvironmentStatus::Unchanged`] without validating the
+/// protocol. For a nonblank endpoint, a missing protocol, invalid UTF-8 in the protocol,
+/// or any value other than exactly `grpc` results in an error. Errors omit the supplied values.
 pub fn apply_standard_otlp_environment(
     config: &mut TelemetryBootstrapConfig,
 ) -> Result<StandardOtlpEnvironmentStatus, ObservabilityError> {

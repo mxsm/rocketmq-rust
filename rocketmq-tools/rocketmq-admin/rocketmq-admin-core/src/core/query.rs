@@ -205,7 +205,7 @@ impl<T> AdminQueryResult<T> {
     }
 }
 
-fn sanitize_logical_target(target: &str) -> String {
+pub(super) fn sanitize_logical_target(target: &str) -> String {
     const UNKNOWN_TARGET: &str = "unknown";
     const MAX_TARGET_BYTES: usize = 128;
 

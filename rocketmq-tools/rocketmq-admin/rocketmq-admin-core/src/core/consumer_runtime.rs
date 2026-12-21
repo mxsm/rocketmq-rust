@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Typed, address-free contract for the running state one consumer client reports.
+//! Typed contract for the running state one consumer client reports.
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -128,6 +130,21 @@ pub struct ConsumerClientRuntime {
 /// A Broker the client is connected to relays the request, so the client answers for itself. The
 /// thread dump of the client is never requested.
 pub trait ConsumerRuntimeQueryAdmin: Send {
+    /// Relay through exactly the named master in the supplied inventory.
+    /// This read neither discovers targets nor retries through other Brokers.
+    fn query_consumer_client_runtime_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryConsumerClientRuntimeRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, ConsumerClientRuntime> {
+        Box::pin(async {
+            Err(crate::core::AdminError::unavailable(
+                "query_consumer_client_runtime_pinned",
+                "Pinned client reports are unavailable",
+            ))
+        })
+    }
+
     fn query_consumer_client_runtime<'a>(
         &'a mut self,
         request: &'a QueryConsumerClientRuntimeRequest,

@@ -12,13 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The diagnosis of the path a message takes from a Topic to a Consumer Group.
-//!
-//! It asks, in the order a message travels: can producers write to the Topic, can consumers read
-//! it, is the group there and allowed to consume, has it made progress on the Topic, and does it
-//! keep up. With a message identifier it also says where that message stands. The diagnosis never
-//! reads or reports a message body, and it names a message by its pseudonym only.
+//! MCP presentation of the path from a Topic to a Consumer Group.
+//! Keep the caller's aliases and observation timestamps in the snapshot.
+//! The shared rules receive message measurements without identifiers.
 
+mod advice;
+
+use rocketmq_admin_core::core::diagnosis::delivery::evidence_id::{
+    CONSUMER_GROUP, CONSUMER_LAG, MESSAGE_METADATA, TOPIC_ROUTE, TOPIC_STATS,
+};
+use rocketmq_admin_core::core::diagnosis::delivery::{
+    self, Advice, MessagePosition, MessageRead, QueueOffsets, MESSAGE_DELIVERY_RULES_VERSION,
+};
+use rocketmq_admin_core::core::diagnosis::health::{Gap, Outcome};
+use rocketmq_admin_core::core::diagnosis::MissingTarget;
 use serde::Serialize;
 use serde_json::json;
 use serde_json::Value;
@@ -30,27 +37,14 @@ use crate::model::diagnosis::DiagnosisReport;
 use crate::model::diagnosis::EvidenceKind;
 use crate::model::diagnosis::EvidenceSnapshot;
 use crate::model::diagnosis::MetricWatchItem;
-use crate::model::diagnosis::Recommendation;
+use crate::model::diagnosis::RootCauseCandidate;
 use crate::model::diagnosis::Severity;
-use crate::service::diagnosis_collector::evidence_id::CONSUMER_GROUP;
-use crate::service::diagnosis_collector::evidence_id::CONSUMER_LAG;
-use crate::service::diagnosis_collector::evidence_id::TOPIC_ROUTE;
+use crate::service::diagnosis_collector::gap_reason;
 use crate::service::diagnosis_collector::ConsumerLagSummary;
 use crate::service::diagnosis_collector::TopicRouteSummary;
-use crate::service::diagnosis_evidence::duration_text;
-use crate::service::diagnosis_evidence::elapsed_millis;
-use crate::service::diagnosis_evidence::permits_read;
-use crate::service::diagnosis_evidence::permits_write;
 use crate::service::diagnosis_evidence::ConsumerGroupState;
 use crate::service::diagnosis_evidence::TopicActivity;
-use crate::service::diagnosis_evidence::DEAD_LETTER_TOPIC_PREFIX;
-use crate::service::diagnosis_evidence::LISTED_BROKER_LIMIT;
-use crate::service::diagnosis_evidence::RETRY_TOPIC_PREFIX;
-use crate::service::diagnosis_rules::conclusion;
-use crate::service::diagnosis_rules::severity;
 use crate::service::diagnosis_rules::ConsumerLagPolicy;
-use crate::service::diagnosis_rules::Finding;
-use crate::service::diagnosis_rules::Thresholds;
 use crate::service::diagnosis_service;
 use crate::service::diagnosis_service::HealthFinding;
 use crate::service::diagnosis_service::HealthReport;
@@ -61,10 +55,6 @@ use crate::tools::executor::ToolFailure;
 use crate::tools::message_tools::MessageMetadataOutput;
 
 pub(crate) const MESSAGE_DELIVERY_EVIDENCE_VERSION: &str = "rocketmq-mcp.evidence.message-delivery.v1";
-pub(crate) const MESSAGE_DELIVERY_RULES_VERSION: &str = "rocketmq-mcp.rules.message-delivery.v1";
-
-const TOPIC_STATS: &str = "topic_stats";
-const MESSAGE_METADATA: &str = "message_metadata";
 
 /// What a delivery diagnosis is about. The message is named by its pseudonym: the identifier the
 /// caller sent never reaches a report.
@@ -89,53 +79,18 @@ impl DeliveryTarget {
             "message_alias": self.message_alias,
         })
     }
-
-    /// The Topic that holds the messages the group failed to consume.
-    fn retry_topic(&self) -> String {
-        format!("{RETRY_TOPIC_PREFIX}{}", self.consumer_group)
-    }
-
-    /// The Topic that holds the messages the group gave up on.
-    fn dead_letter_topic(&self) -> String {
-        format!("{DEAD_LETTER_TOPIC_PREFIX}{}", self.consumer_group)
-    }
 }
 
-/// Where a message stands relative to the offset of a Consumer Group on its queue.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum MessagePosition {
-    /// The offset of the group is past the message.
-    Consumed,
-    /// The offset of the group has not reached the message.
-    Waiting,
-    /// The offsets of the group do not settle it.
-    Undetermined,
-}
-
-impl MessagePosition {
-    /// Compares a message with the offsets of a group on the Topic of the message.
-    ///
-    /// A message names its queue by number but not by Broker, and every Broker that hosts the
-    /// Topic has a queue with that number. A queue that ends at or before the offset of the
-    /// message cannot hold it. The position is stated when the queues that can hold it agree.
-    pub(crate) fn of(queue_id: i32, queue_offset: i64, queues: &[QueueLag]) -> Self {
-        let (consumed, waiting) = queues
-            .iter()
-            .filter(|queue| queue.queue_id == queue_id && queue_offset < queue.broker_offset)
-            .fold((0_usize, 0_usize), |(consumed, waiting), queue| {
-                if queue_offset < queue.consumer_offset {
-                    (consumed + 1, waiting)
-                } else {
-                    (consumed, waiting + 1)
-                }
-            });
-        match (consumed, waiting) {
-            (1.., 0) => Self::Consumed,
-            (0, 1..) => Self::Waiting,
-            _ => Self::Undetermined,
-        }
-    }
+fn queue_position(queue_id: i32, queue_offset: i64, queues: &[QueueLag]) -> MessagePosition {
+    MessagePosition::of(
+        queue_id,
+        queue_offset,
+        queues.iter().map(|queue| QueueOffsets {
+            queue_id: queue.queue_id,
+            broker_offset: queue.broker_offset,
+            consumer_offset: queue.consumer_offset,
+        }),
+    )
 }
 
 /// One message as a lookup found it, without its body and under its pseudonyms.
@@ -172,16 +127,13 @@ impl MessageObservation {
         now_millis: i64,
     ) -> Self {
         let position = (metadata.topic == diagnosed_topic).then(|| match group_queues {
-            Some(queues) => MessagePosition::of(metadata.queue_id, metadata.queue_offset, queues),
+            Some(queues) => queue_position(metadata.queue_id, metadata.queue_offset, queues),
             None => MessagePosition::Undetermined,
         });
-        // A message without a store time reports the Unix epoch, which is not one.
-        let stored_age_ms = metadata
-            .stored_at
-            .as_deref()
-            .and_then(millis_from_observed_at)
-            .filter(|stored| *stored > 0)
-            .map(|stored| elapsed_millis(stored, now_millis));
+        let stored_age_ms = delivery::stored_age_ms(
+            metadata.stored_at.as_deref().and_then(millis_from_observed_at),
+            now_millis,
+        );
         Self {
             message_alias: metadata.message_alias,
             unique_message_alias: metadata.unique_message_alias,
@@ -269,102 +221,48 @@ impl MessageDeliveryEvidence {
             items,
         )
     }
+}
 
-    /// The targets that a completed lookup established do not exist, the Topic first.
-    fn absent_targets(&self) -> Vec<AbsentTarget> {
-        let absent = |error: Option<&ToolFailure>| error.and_then(ToolFailure::not_found_entity);
-        let mut targets = Vec::new();
-        if absent(self.route.as_ref().err()) == Some(NotFoundEntity::Topic) {
-            targets.push(AbsentTarget {
-                entity: NotFoundEntity::Topic,
-                evidence: TOPIC_ROUTE,
-                source_tool: "rocketmq_get_topic_route",
-            });
+fn gap(source: &'static str, error: &ToolFailure) -> Gap {
+    Gap {
+        source,
+        reason: gap_reason(error),
+        coverage: Default::default(),
+    }
+}
+
+impl From<MessageDeliveryEvidence> for delivery::Evidence {
+    fn from(source: MessageDeliveryEvidence) -> Self {
+        let message = match source.message {
+            None => MessageRead::NotRequested,
+            Some(Err(error)) if error.not_found_entity() == Some(NotFoundEntity::Message) => MessageRead::NotFound,
+            Some(Err(error)) => MessageRead::Failed(gap(MESSAGE_METADATA, &error)),
+            Some(Ok(message)) => MessageRead::Found(delivery::Message {
+                topic: message.topic,
+                queue_id: message.queue_id,
+                queue_offset: message.queue_offset,
+                stored_age_ms: message.stored_age_ms,
+                reconsume_times: message.reconsume_times,
+                position: message.position,
+            }),
+        };
+        let gaps = delivery::Gaps {
+            route: source.route.as_ref().err().map(|error| gap(TOPIC_ROUTE, error)),
+            group: source.group.as_ref().err().map(|error| gap(CONSUMER_GROUP, error)),
+            lag: source.lag.as_ref().err().map(|error| gap(CONSUMER_LAG, error)),
+            activity: source.activity.as_ref().err().map(|error| gap(TOPIC_STATS, error)),
+            ..delivery::Gaps::default()
+        };
+        Self {
+            route: source.route.ok(),
+            group: source.group.ok(),
+            lag: source.lag.ok(),
+            activity: source.activity.ok(),
+            message,
+            gaps,
         }
-        if absent(self.group.as_ref().err()) == Some(NotFoundEntity::ConsumerGroup) {
-            targets.push(AbsentTarget {
-                entity: NotFoundEntity::ConsumerGroup,
-                evidence: CONSUMER_GROUP,
-                source_tool: "rocketmq_get_consumer_group_details",
-            });
-        }
-        targets
     }
 }
-
-/// A target of the diagnosis that does not exist, and the evidence that says so.
-struct AbsentTarget {
-    entity: NotFoundEntity,
-    evidence: &'static str,
-    source_tool: &'static str,
-}
-
-/// What the rules read: the evidence that was collected.
-struct RuleInput<'a> {
-    target: &'a DeliveryTarget,
-    route: Option<&'a TopicRouteSummary>,
-    group: Option<&'a ConsumerGroupState>,
-    lag: Option<&'a ConsumerLagSummary>,
-    activity: Option<&'a TopicActivity>,
-    message: Option<&'a Result<MessageObservation, ToolFailure>>,
-    thresholds: &'a Thresholds,
-}
-
-impl<'a> RuleInput<'a> {
-    /// The Brokers whose route row fails `permits`, by name, and how many Brokers host the Topic.
-    /// `None` when every Broker passes.
-    fn denied(&self, permits: fn(u32) -> bool) -> Option<(Vec<&'a str>, usize)> {
-        let route = self.route?;
-        let denied = route
-            .queues
-            .iter()
-            .filter(|queue| !permits(queue.perm))
-            .map(|queue| queue.broker_name.as_str())
-            .collect::<Vec<_>>();
-        (!denied.is_empty()).then_some((denied, route.queues.len()))
-    }
-
-    /// Whether the evidence establishes that the group cannot consume the Topic at all.
-    fn consumption_stopped(&self) -> bool {
-        self.group
-            .is_some_and(|group| group.no_consumer_online() || group.consumption_disabled_everywhere())
-            || self
-                .denied(permits_read)
-                .is_some_and(|(denied, hosting)| denied.len() == hosting)
-    }
-
-    /// The message, when the lookup found it on `topic`.
-    fn message_on(&self, topic: &str) -> Option<&'a MessageObservation> {
-        self.message?.as_ref().ok().filter(|message| message.topic == topic)
-    }
-
-    /// The message, when the lookup found it on the diagnosed Topic at `position`.
-    fn message_at(&self, position: MessagePosition) -> Option<&'a MessageObservation> {
-        self.message_on(&self.target.topic)
-            .filter(|message| message.position == Some(position))
-    }
-}
-
-type Rule = fn(&RuleInput<'_>) -> Option<HealthFinding>;
-
-/// The rule table, in the order a message travels. The identifier of a rule is the `rule_id` of
-/// the finding it returns; it is part of the report contract and never changes once released.
-const RULES: &[Rule] = &[
-    write_permission_missing,
-    read_permission_missing,
-    no_online_consumer,
-    consumption_disabled,
-    group_without_progress,
-    consumer_backlog,
-    topic_has_no_messages,
-    message_not_found,
-    message_dead_lettered,
-    message_waiting_for_retry,
-    message_on_other_topic,
-    message_waiting,
-    message_delivered,
-    message_position_undetermined,
-];
 
 /// Evaluates the rules on `evidence` and writes the report.
 ///
@@ -378,17 +276,29 @@ pub(crate) fn evaluate(
 ) -> DiagnosisReport {
     let thresholds = policy.thresholds_for(Some(&target.topic), &target.consumer_group);
     let snapshot = evidence.snapshot(target);
-    let input = RuleInput {
-        target,
-        route: evidence.route.as_ref().ok(),
-        group: evidence.group.as_ref().ok(),
-        lag: evidence.lag.as_ref().ok(),
-        activity: evidence.activity.as_ref().ok(),
-        message: evidence.message.as_ref(),
-        thresholds: &thresholds,
+    let requested_message = evidence.message.is_some();
+    let input = delivery::Evidence::from(evidence);
+    let subject = delivery::Target {
+        topic: Some(&target.topic),
+        consumer_group: &target.consumer_group,
     };
-    let findings = RULES.iter().filter_map(|rule| rule(&input)).collect::<Vec<_>>();
-    let unobserved = match (findings.is_empty(), input.route, input.group, input.lag) {
+    let mut absent = Vec::new();
+    let mut findings = Vec::new();
+    for assessment in delivery::assess(&subject, &input, &thresholds) {
+        let Outcome::Holds(result) = assessment.outcome else {
+            continue;
+        };
+        // Confirmed absent targets lead the MCP report even when a higher-severity
+        // finding fired on the part of the delivery path that was observed.
+        let advice = result.advice;
+        let finding = HealthFinding::from_core(assessment.rule_id, result);
+        match advice {
+            Advice::TopicNotFound => absent.push((MissingTarget::Topic, finding)),
+            Advice::GroupNotFound => absent.push((MissingTarget::ConsumerGroup, finding)),
+            _ => findings.push(finding),
+        }
+    }
+    let unobserved = match (findings.is_empty(), &input.route, &input.group, &input.lag) {
         (false, ..) => None,
         (true, None, ..) => Some("Topic route"),
         (true, Some(_), None, None) => Some("Consumer Group"),
@@ -396,11 +306,7 @@ pub(crate) fn evaluate(
     };
     // What each item adds to the confidence, in thousandths. A message that was not asked about
     // is not missing, so the route carries its share.
-    let (route_weight, message_weight) = if evidence.message.is_some() {
-        (400, 50)
-    } else {
-        (450, 0)
-    };
+    let (route_weight, message_weight) = if requested_message { (400, 50) } else { (450, 0) };
     let weights = [
         (TOPIC_ROUTE, route_weight),
         (CONSUMER_GROUP, 250),
@@ -444,17 +350,14 @@ pub(crate) fn evaluate(
     if let Some(unobserved) = unobserved {
         report.summary = format!("{subject} is Unknown because {unobserved} evidence is missing.");
     }
-    let absent = evidence.absent_targets();
-    if !absent.is_empty() {
-        report_absent_targets(target, &absent, &mut report);
-    }
+    report_absent_targets(target, absent, &mut report);
     report
 }
 
 /// What a report without a finding says: only what the collected evidence showed.
-fn healthy_summary(input: &RuleInput<'_>) -> String {
+fn healthy_summary(input: &delivery::Evidence) -> String {
     let mut parts = vec!["the topic can be written and read on every Broker that hosts it"];
-    if input.group.is_some_and(|group| group.online_broker_count > 0) {
+    if input.group.as_ref().is_some_and(|group| group.online_broker_count > 0) {
         parts.push("consumers of the group are online");
     }
     if input.lag.is_some() {
@@ -463,493 +366,49 @@ fn healthy_summary(input: &RuleInput<'_>) -> String {
     format!("{}.", parts.join(", "))
 }
 
-/// Leads the report with the definite conclusion: a target does not exist.
-///
-/// What the rules found on the rest of the path stays in the report, after that conclusion.
-fn report_absent_targets(target: &DeliveryTarget, absent: &[AbsentTarget], report: &mut DiagnosisReport) {
-    const ABSENT_TARGET_CONFIDENCE: f32 = 0.90;
-
-    let name = |entity: NotFoundEntity| match entity {
-        NotFoundEntity::Topic => target.topic.as_str(),
-        _ => target.consumer_group.as_str(),
+/// Render the MCP Tool names and keep the remaining findings in severity order.
+fn report_absent_targets(
+    target: &DeliveryTarget,
+    absent: Vec<(MissingTarget, HealthFinding)>,
+    report: &mut DiagnosisReport,
+) {
+    let Some((first, primary)) = absent.first() else {
+        return;
     };
     report.severity = Severity::Unknown;
     report.summary = format!(
         "{} is Unknown because the {} does not exist in the selected cluster.",
         target.subject(),
-        absent[0].entity.label()
+        NotFoundEntity::from(*first).label()
     );
-    report.confidence = ABSENT_TARGET_CONFIDENCE;
+    report.confidence = primary.finding.confidence;
     report.confidence_band = ConfidenceBand::High;
     if report.root_causes.is_empty() {
-        // Only the step for a report without a finding is listed, and it does not apply.
+        // The generic recommendation for a report without a finding does not apply.
         report.recommendations.clear();
     }
-    let mut root_causes = absent
-        .iter()
-        .map(|missing| {
-            diagnosis_service::conclude(
-                conclusion::TARGET_NOT_FOUND,
-                missing.evidence,
-                &format!("The {} does not exist in the selected cluster", missing.entity.label()),
-                ABSENT_TARGET_CONFIDENCE,
-                &format!(
-                    "{} reported that {} {} was not found.",
-                    missing.source_tool,
-                    missing.entity.label(),
-                    name(missing.entity)
-                ),
-            )
-        })
-        .collect::<Vec<_>>();
-    root_causes.append(&mut report.root_causes);
-    report.root_causes = root_causes;
-    let mut recommendations = absent
-        .iter()
-        .map(|missing| Recommendation {
-            action: missing.entity.suggestion().to_string(),
-            priority: "high".to_string(),
-            rationale: format!(
-                "The {} was not found, so nothing can be delivered.",
-                missing.entity.label()
-            ),
-            risk: "None. Listing names is read-only.".to_string(),
-            verification: "Run the diagnosis again with the confirmed name.".to_string(),
-        })
-        .collect::<Vec<_>>();
-    recommendations.append(&mut report.recommendations);
-    report.recommendations = recommendations;
-}
-
-fn finding(
-    rule_id: &'static str,
-    severity: Severity,
-    area: &str,
-    evidence_refs: &[&'static str],
-    cause: &str,
-    reasoning: String,
-    recommendation: Recommendation,
-) -> HealthFinding {
-    HealthFinding {
-        rule_id,
-        severity,
-        area: area.to_string(),
-        finding: Finding {
-            cause: cause.to_string(),
-            // A rule reads a state the cluster reports about itself, so what fires is established.
-            confidence: 0.90,
-            reasoning,
-            evidence_refs: evidence_refs.to_vec(),
-            stops_consumption: false,
-            recommendation,
-        },
-    }
-}
-
-fn recommend(action: &str, priority: &str, rationale: &str, risk: &str, verification: &str) -> Recommendation {
-    Recommendation {
-        action: action.to_string(),
-        priority: priority.to_string(),
-        rationale: rationale.to_string(),
-        risk: risk.to_string(),
-        verification: verification.to_string(),
-    }
-}
-
-/// Writes up to [`LISTED_BROKER_LIMIT`] names and says how many more there are.
-fn names(all: &[&str]) -> String {
-    let listed = all.iter().take(LISTED_BROKER_LIMIT).copied().collect::<Vec<_>>();
-    match all.len() - listed.len() {
-        0 => listed.join(", "),
-        omitted => format!("{} and {omitted} more", listed.join(", ")),
-    }
-}
-
-fn write_permission_missing(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let (denied, hosting) = input.denied(permits_write)?;
-    let everywhere = denied.len() == hosting;
-    Some(finding(
-        "write_permission_missing",
-        if everywhere { Severity::Critical } else { Severity::High },
-        "produce",
-        &[TOPIC_ROUTE],
-        if everywhere {
-            "No Broker that hosts the topic accepts writes"
-        } else {
-            "Not every Broker that hosts the topic accepts writes"
-        },
-        format!(
-            "Writes are denied on {} of {hosting} Brokers that host the topic: {}.",
-            denied.len(),
-            names(&denied)
-        ),
-        recommend(
-            "Restore the write permission where it was not removed on purpose. Plan a Topic permission change with \
-             a dry run of rocketmq_upsert_topic on the control MCP server; a Broker permission is part of the Broker \
-             configuration.",
-            "high",
-            "A producer cannot send to a queue that denies writes, so fewer or no messages reach the topic.",
-            "Write permission is removed on purpose while a Broker is drained.",
-            "rocketmq_get_topic_route reports a writable permission on every Broker.",
-        ),
-    ))
-}
-
-fn read_permission_missing(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let (denied, hosting) = input.denied(permits_read)?;
-    let everywhere = denied.len() == hosting;
-    Some(finding(
-        "read_permission_missing",
-        if everywhere { Severity::Critical } else { Severity::High },
-        "consume",
-        &[TOPIC_ROUTE],
-        if everywhere {
-            "No Broker that hosts the topic serves reads"
-        } else {
-            "Not every Broker that hosts the topic serves reads"
-        },
-        format!(
-            "Reads are denied on {} of {hosting} Brokers that host the topic: {}.",
-            denied.len(),
-            names(&denied)
-        ),
-        recommend(
-            "Restore the read permission where it was not removed on purpose. Plan a Topic permission change with a \
-             dry run of rocketmq_upsert_topic on the control MCP server; a Broker permission is part of the Broker \
-             configuration.",
-            "high",
-            "Consumers cannot fetch from a queue that denies reads, so its messages wait.",
-            "Read permission is sometimes removed on purpose while a Broker is taken out of service.",
-            "rocketmq_get_topic_route reports a readable permission on every Broker.",
-        ),
-    ))
-}
-
-fn no_online_consumer(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let group = input.group?;
-    group.no_consumer_online().then(|| {
-        finding(
-            "no_online_consumer",
-            Severity::Critical,
-            "consume",
-            &[CONSUMER_GROUP],
-            "No consumer of the group is online",
-            format!(
-                "All {} Brokers that hold the configuration of the group report no connected consumer.",
-                group.configured_broker_count
-            ),
-            recommend(
-                "Start the consumers of the group, or find out why they cannot connect.",
-                "high",
-                "Nothing consumes for this group, so no message of the topic is delivered to it.",
-                "Consumers that start on a large backlog fetch at full speed; watch Broker latency.",
-                "rocketmq_list_consumer_connections lists the consumers.",
-            ),
-        )
-    })
-}
-
-fn consumption_disabled(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let group = input.group?;
-    (group.consume_disabled_broker_count > 0).then(|| {
-        finding(
-            "consumption_disabled",
-            if group.consumption_disabled_everywhere() {
-                Severity::Critical
-            } else {
-                Severity::High
+    for (kind, missing) in absent.into_iter().rev() {
+        let (tool, name) = match kind {
+            MissingTarget::Topic => ("rocketmq_get_topic_route", &target.topic),
+            MissingTarget::ConsumerGroup => ("rocketmq_get_consumer_group_details", &target.consumer_group),
+        };
+        let label = NotFoundEntity::from(kind).label();
+        report.root_causes.insert(
+            0,
+            RootCauseCandidate {
+                rule_id: missing.rule_id.to_string(),
+                cause: format!("The {label} does not exist in the selected cluster"),
+                confidence: missing.finding.confidence,
+                reasoning: format!("{tool} reported that {label} {name} was not found."),
+                evidence_refs: missing.finding.evidence_refs.into_iter().map(str::to_string).collect(),
             },
-            "consume",
-            &[CONSUMER_GROUP],
-            "Consumption is disabled for the group",
-            format!(
-                "consume_enable is false on {} of {} Brokers that hold the configuration of the group, among them {}.",
-                group.consume_disabled_broker_count,
-                group.configured_broker_count,
-                group.consume_disabled_brokers.join(", ")
-            ),
-            recommend(
-                "Find out why consumption was disabled. To enable it again, plan the change with a dry run of \
-                 rocketmq_upsert_consumer_group on the control MCP server.",
-                "high",
-                "A Broker refuses to serve a group whose consumption is disabled.",
-                "Consumption may have been disabled on purpose, for example to stop a faulty consumer.",
-                "rocketmq_get_consumer_group_details reports consume_enable=true.",
-            ),
-        )
-    })
-}
-
-fn group_without_progress(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let lag = input.lag?;
-    (lag.queues.queue_count == 0).then(|| {
-        finding(
-            "group_without_progress",
-            Severity::High,
-            "consume",
-            &[CONSUMER_LAG],
-            "The group has no consume progress on the topic",
-            format!(
-                "No Broker holds an offset of group {} for topic {}: the group is not subscribed to the topic, or \
-                 it has not consumed from it yet.",
-                input.target.consumer_group, input.target.topic
-            ),
-            recommend(
-                "Check the subscription of the consumers: the topic name, and that they run the code that subscribes \
-                 to it.",
-                "high",
-                "A group that never consumed a topic receives nothing from it until a consumer subscribes.",
-                "A new group starts at the newest or the oldest message, depending on how its consumers are set up.",
-                "rocketmq_get_consumer_lag lists queues for the group and the topic.",
-            ),
-        )
-    })
-}
-
-fn consumer_backlog(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let lag = input.lag?;
-    let severity = severity::grade(lag.figures(), input.thresholds, input.consumption_stopped());
-    if matches!(severity, Severity::Healthy | Severity::Unknown) {
-        return None;
-    }
-    let delay = lag
-        .delay
-        .consume_delay_ms
-        .map(|delay| format!(", and the group is {} behind production", duration_text(delay)))
-        .unwrap_or_default();
-    Some(finding(
-        "consumer_backlog",
-        severity,
-        "consume",
-        &[CONSUMER_LAG],
-        "The group is behind on the topic",
-        format!(
-            "total_lag={} is above the threshold of {}{delay}.",
-            lag.total_lag, input.thresholds.lag
-        ),
-        recommend(
-            "Run rocketmq_diagnose_consumer_lag for this topic and group; it explains the backlog.",
-            "medium",
-            "A message waits behind the backlog before it is delivered.",
-            "None. The diagnosis is read-only.",
-            "The lag diagnosis reports a backlog within the threshold.",
-        ),
-    ))
-}
-
-fn topic_has_no_messages(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let activity = input.activity?;
-    (activity.exists && activity.message_count == 0).then(|| {
-        finding(
-            "topic_has_no_messages",
-            Severity::Low,
-            "produce",
-            &[TOPIC_STATS],
-            "The topic holds no messages",
-            format!(
-                "No queue of topic {} holds a message: nothing was produced to it, or everything expired.",
-                input.target.topic
-            ),
-            recommend(
-                "Check that the producers send to this topic name and that their sends succeed.",
-                "low",
-                "There is nothing to deliver until a message is stored.",
-                "None. Checking is read-only.",
-                "rocketmq_get_topic_stats reports a message count above zero.",
-            ),
-        )
-    })
-}
-
-fn message_not_found(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let failure = input.message?.as_ref().err()?;
-    (failure.not_found_entity() == Some(NotFoundEntity::Message)).then(|| {
-        finding(
-            "message_not_found",
-            Severity::Medium,
-            "message",
-            &[MESSAGE_METADATA],
-            "The message was not found",
-            "No Broker of the cluster holds a message with the given identifier.".to_string(),
-            recommend(
-                "Verify the message identifier and the cluster. A message is removed once its retention time passed.",
-                "medium",
-                "A message that is not stored cannot be delivered.",
-                "None. Checking is read-only.",
-                "rocketmq_get_message_metadata finds the message.",
-            ),
-        )
-    })
-}
-
-/// How many consumption attempts the Broker counts for a message, as a sentence that follows another.
-fn failed_attempts(message: &MessageObservation) -> String {
-    match message.reconsume_times {
-        ..=0 => String::new(),
-        1 => " The Broker counts 1 failed consumption attempt for it.".to_string(),
-        attempts => format!(" The Broker counts {attempts} failed consumption attempts for it."),
+        );
+        report.recommendations.insert(0, missing.finding.recommendation);
     }
 }
 
-fn message_dead_lettered(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let dead_letter_topic = input.target.dead_letter_topic();
-    let message = input.message_on(&dead_letter_topic)?;
-    Some(finding(
-        "message_dead_lettered",
-        Severity::High,
-        "message",
-        &[MESSAGE_METADATA],
-        "The group gave up on the message",
-        format!(
-            "The message is on {dead_letter_topic}, the dead-letter topic of the group: its consumption failed until \
-             the retries were exhausted, and it is not delivered again.{}",
-            failed_attempts(message)
-        ),
-        recommend(
-            "Find the consumption error for this message in the consumer logs, and fix its cause before the message \
-             is sent again.",
-            "high",
-            "A dead-lettered message stays on the dead-letter topic until someone handles it.",
-            "A message that is sent again before its cause is fixed is dead-lettered again.",
-            "rocketmq_diagnose_consumer_group reports no growing dead-letter topic.",
-        ),
-    ))
-}
-
-fn message_waiting_for_retry(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let retry_topic = input.target.retry_topic();
-    let message = input.message_on(&retry_topic)?;
-    Some(finding(
-        "message_waiting_for_retry",
-        Severity::Medium,
-        "message",
-        &[MESSAGE_METADATA],
-        "The message is retried after a failed consumption",
-        format!(
-            "The message is on {retry_topic}, the retry topic of the group: a consumer of the group failed to \
-             consume it or did not answer in time.{}",
-            failed_attempts(message)
-        ),
-        recommend(
-            "Find the consumption error for this message in the consumer logs.",
-            "medium",
-            "A message is retried with growing delays and dead-lettered once the retries are exhausted.",
-            "None. Reading logs is read-only.",
-            "rocketmq_diagnose_consumer_group reports no growing retry topic.",
-        ),
-    ))
-}
-
-fn message_on_other_topic(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let message = input.message?.as_ref().ok()?;
-    let related = [
-        input.target.topic.clone(),
-        input.target.retry_topic(),
-        input.target.dead_letter_topic(),
-    ];
-    (!related.contains(&message.topic)).then(|| {
-        finding(
-            "message_on_other_topic",
-            Severity::Low,
-            "message",
-            &[MESSAGE_METADATA],
-            "The message belongs to another topic",
-            format!(
-                "The message is stored on topic {}, not on topic {}.",
-                message.topic, input.target.topic
-            ),
-            recommend(
-                "Run the diagnosis again with the topic the message is stored on.",
-                "low",
-                "The offsets of the group on this topic say nothing about a message of another topic. A delayed \
-                 message stays on a system topic until it is due.",
-                "None. The diagnosis is read-only.",
-                "The diagnosis of that topic states where the message stands.",
-            ),
-        )
-    })
-}
-
-fn message_waiting(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let message = input.message_at(MessagePosition::Waiting)?;
-    let overdue = message
-        .stored_age_ms
-        .is_some_and(|age| age >= input.thresholds.consume_delay_ms);
-    let stored = message
-        .stored_age_ms
-        .map(|age| format!(" It was stored {} ago.", duration_text(age)))
-        .unwrap_or_default();
-    Some(finding(
-        "message_waiting",
-        if overdue { Severity::Medium } else { Severity::Low },
-        "message",
-        &[MESSAGE_METADATA, CONSUMER_LAG],
-        "The group has not consumed the message yet",
-        format!(
-            "The message is at offset {} of queue {}, and the offset of the group on that queue has not passed \
-             it.{stored}",
-            message.queue_offset, message.queue_id
-        ),
-        recommend(
-            "Run rocketmq_diagnose_consumer_lag for this topic and group to see why the group has not reached the \
-             message.",
-            "medium",
-            "The message is delivered once the group reaches its offset.",
-            "None. The diagnosis is read-only.",
-            "The next diagnosis reports that the group consumed past the message.",
-        ),
-    ))
-}
-
-fn message_delivered(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let message = input.message_at(MessagePosition::Consumed)?;
-    Some(finding(
-        "message_delivered",
-        Severity::Healthy,
-        "message",
-        &[MESSAGE_METADATA, CONSUMER_LAG],
-        "The group consumed past the message",
-        format!(
-            "The message is at offset {} of queue {}, and the offset of the group on that queue is past it: the \
-             message was delivered to a consumer of the group, or the subscription of the group filtered it out.",
-            message.queue_offset, message.queue_id
-        ),
-        recommend(
-            "If the application did not process the message, check the tag or SQL filter of its subscription and \
-             look for the message in the consumer logs.",
-            "low",
-            "The cluster did its part; what happened to the message next is in the consumer.",
-            "None. Checking is read-only.",
-            "The consumer logs show the message, or the filter explains why it was skipped.",
-        ),
-    ))
-}
-
-fn message_position_undetermined(input: &RuleInput<'_>) -> Option<HealthFinding> {
-    let message = input.message_at(MessagePosition::Undetermined)?;
-    Some(finding(
-        "message_position_undetermined",
-        Severity::Unknown,
-        "message",
-        &[MESSAGE_METADATA, CONSUMER_LAG],
-        "Where the message stands could not be determined",
-        format!(
-            "The message is at offset {offset} of queue {queue}, and the offsets of the group do not settle whether \
-             it passed that offset: they were not read from every Broker, no queue {queue} of the group reaches the \
-             offset, or Brokers that host a queue {queue} disagree.",
-            offset = message.queue_offset,
-            queue = message.queue_id
-        ),
-        recommend(
-            "Run the diagnosis again. If the position stays undetermined, compare the offset of the message with \
-             the offsets rocketmq_get_consumer_lag lists for the queue on each Broker.",
-            "low",
-            "A message names its queue by number, and every Broker that hosts the topic has a queue with that number.",
-            "None. Both are read-only.",
-            "The diagnosis reports that the group consumed past the message, or that the message waits.",
-        ),
-    ))
-}
+#[cfg(test)]
+mod golden;
 
 #[cfg(test)]
 mod tests {
@@ -961,7 +420,7 @@ mod tests {
 
     const ALIAS: &str = "message-00000000000000000000000000000001";
 
-    fn target(message_alias: Option<&str>) -> DeliveryTarget {
+    pub(super) fn target(message_alias: Option<&str>) -> DeliveryTarget {
         DeliveryTarget {
             cluster: "local-dev".to_string(),
             topic: "orders".to_string(),
@@ -971,7 +430,7 @@ mod tests {
     }
 
     /// Complete evidence of an open path: writable and readable, consumers online, a small lag.
-    fn evidence() -> MessageDeliveryEvidence {
+    pub(super) fn evidence() -> MessageDeliveryEvidence {
         MessageDeliveryEvidence {
             route: Ok(lag::route(&[("broker-a", 6), ("broker-b", 6)])),
             group: Ok(lag::group(&[("broker-a", true), ("broker-b", true)])),
@@ -985,7 +444,7 @@ mod tests {
     }
 
     /// A queue of `broker_name` that ends at `broker_offset`, which the group read to `consumer_offset`.
-    fn offsets(broker_name: &str, queue_id: i32, broker_offset: i64, consumer_offset: i64) -> QueueLag {
+    pub(super) fn offsets(broker_name: &str, queue_id: i32, broker_offset: i64, consumer_offset: i64) -> QueueLag {
         QueueLag {
             broker_offset,
             consumer_offset,
@@ -995,7 +454,7 @@ mod tests {
     }
 
     /// The metadata of a message at offset 42 of queue 0, stored a minute ago.
-    fn metadata(topic: &str) -> MessageMetadataOutput {
+    pub(super) fn metadata(topic: &str) -> MessageMetadataOutput {
         MessageMetadataOutput {
             cluster: "local-dev".to_string(),
             message_alias: ALIAS.to_string(),
@@ -1014,14 +473,14 @@ mod tests {
     }
 
     /// A message of the diagnosed Topic at `position`.
-    fn message(position: MessagePosition) -> MessageObservation {
+    pub(super) fn message(position: MessagePosition) -> MessageObservation {
         MessageObservation {
             position: Some(position),
             ..MessageObservation::observe(metadata("orders"), "orders", None, lag::now_millis())
         }
     }
 
-    fn diagnose(evidence: MessageDeliveryEvidence) -> DiagnosisReport {
+    pub(super) fn diagnose(evidence: MessageDeliveryEvidence) -> DiagnosisReport {
         let alias = evidence.message.as_ref().map(|_| ALIAS);
         evaluate(&target(alias), evidence, &ConsumerLagPolicy::default())
     }
@@ -1178,7 +637,7 @@ mod tests {
 
     #[test]
     fn a_message_position_is_stated_when_the_queues_that_can_hold_the_message_agree() {
-        let position = |queues: &[QueueLag]| MessagePosition::of(0, 42, queues);
+        let position = |queues: &[QueueLag]| queue_position(0, 42, queues);
 
         assert_eq!(position(&[offsets("broker-a", 0, 100, 43)]), MessagePosition::Consumed);
         // The offset of a group is the next one it reads, so it has not read the message at it.
@@ -1235,6 +694,16 @@ mod tests {
             MessageObservation::observe(never_stored, "orders", Some(&queues), now).stored_age_ms,
             None
         );
+    }
+
+    #[test]
+    fn message_position_uses_queues_beyond_the_lag_summary_limit() {
+        let mut queues = (0..11)
+            .map(|index| offsets(&format!("broker-{index:02}"), 0, 100, 90))
+            .collect::<Vec<_>>();
+        queues.push(offsets("broker-11", 0, 43, 42));
+        let observed = MessageObservation::observe(metadata("orders"), "orders", Some(&queues), lag::now_millis());
+        assert_eq!(observed.position, Some(MessagePosition::Undetermined));
     }
 
     #[test]

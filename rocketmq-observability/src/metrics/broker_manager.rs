@@ -22,7 +22,7 @@
 //! - Broker stats (processor watermark, topic count, consumer group count)
 //! - Request metrics (messages in/out, throughput, message size)
 //! - Connection metrics (producer/consumer connections)
-//! - Lag metrics (consumer lag, inflight messages, queueing latency)
+//! - Consumer lag in messages by topic and consumer group (`otel-metrics` feature)
 //! - Transaction metrics (commit/rollback counts, half messages)
 //!
 //! ## Design Philosophy
@@ -281,7 +281,7 @@ impl Default for BrokerMetricsSamplingConfig {
 /// - Broker stats gauges (processor watermark, topic/consumer group counts)
 /// - Request metrics (messages in/out, throughput, message size)
 /// - Connection metrics (producer/consumer connections)
-/// - Lag metrics (consumer lag, inflight, queueing latency)
+/// - Consumer lag in messages by topic and consumer group (`otel-metrics` feature)
 /// - Transaction metrics (commit/rollback, half messages)
 pub struct BrokerMetricsManager {
     // Request metrics - Counters

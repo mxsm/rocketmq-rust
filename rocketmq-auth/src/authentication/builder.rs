@@ -69,9 +69,12 @@ pub trait AuthenticationContextBuilder<Context> {
     ///
     /// # Errors
     ///
-    /// - Missing or invalid DateTime header
-    /// - Malformed Authorization header
-    /// - Invalid credential format
+    /// With a nonempty `authorization` header, `DefaultAuthenticationContextBuilder` returns
+    /// `Unauthenticated` if `x-mq-date-time` is unavailable or the authorization
+    /// scheme lacks a separating space. An invalid hex signature yields `InvalidInput`.
+    /// It skips fragments without `=` and keeps the date text even if it cannot
+    /// parse a timestamp. Missing or empty authorization yields a context without
+    /// credentials.
     #[cfg(feature = "grpc")]
     fn build_from_grpc(
         &self,

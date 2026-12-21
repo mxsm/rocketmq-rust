@@ -79,11 +79,9 @@ impl CommitLogDispatcher for CommitLogDispatcherBuildIndex {
             .adapter()
             .index_runtime
             .with_dispatch_admission(&mut |enabled| {
-                for request in dispatch_requests.iter_mut() {
-                    self.root.dispatch(enabled, request, |adapter, request| {
-                        adapter.index_service.build_index(request);
-                    });
-                }
+                self.root.dispatch(enabled, dispatch_requests, |adapter, requests| {
+                    adapter.index_service.build_index_batch(requests);
+                });
             });
     }
 

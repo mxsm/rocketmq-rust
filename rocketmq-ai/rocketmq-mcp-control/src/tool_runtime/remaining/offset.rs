@@ -101,7 +101,9 @@ fn offset_executed(
             planned: Some(target.planned_offset),
             delta: deltas.get(&(target.broker_name.clone(), target.queue_id)).copied(),
             after: target.observed_offset,
-            applied: target.applied,
+            // The v1 Control response means the write was acknowledged.
+            // A missing reply still carries the original failure and retryability.
+            applied: target.applied.unwrap_or(false),
             changed: target.changed,
             failure: target.failure.map(map_failure),
             retryable: target.retryable,
@@ -190,5 +192,59 @@ fn offset_failure_target(failure: &admin::MutationTargetFailure) -> tools::Offse
         changed: false,
         failure: Some(map_failure(failure.code)),
         retryable: failure.retryable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_offset_reply_keeps_the_v1_failure_and_boolean_acknowledgement() {
+        let args = tools::ResetConsumerOffsetArgs {
+            schema_version: crate::model::MUTATION_ARGUMENTS_SCHEMA_VERSION.to_owned(),
+            cluster: "EastTestCluster".to_owned(),
+            topic: "InvoiceIssued".to_owned(),
+            consumer_group: "invoice-worker".to_owned(),
+            timestamp: "2026-12-10T00:00:00Z".to_owned(),
+            force: false,
+            dry_run: false,
+            confirm: true,
+            reason: Some("operator review".into()),
+            request_key: None,
+            expected_plan_digest: None,
+        };
+        let before = vec![admin::OffsetResetPreviewRow {
+            broker_name: "broker-a".into(),
+            queue_id: 0,
+            current_offset: 9,
+            planned_offset: 4,
+            delta: -5,
+            changed: true,
+        }];
+        let outcome = admin::OffsetResetReport {
+            targets: vec![admin::OffsetResetTargetReport {
+                broker_name: "broker-a".into(),
+                queue_id: 0,
+                expected_offset: 9,
+                planned_offset: 4,
+                observed_offset: None,
+                applied: None,
+                changed: false,
+                failure: Some(admin::MutationFailureCode::Unavailable),
+                retryable: true,
+            }],
+            failures: Vec::new(),
+        };
+        let result = offset_executed(&args, args.validate(true, false).unwrap(), before, outcome);
+        assert_eq!(result.status, tools::MutationStatus::Failed);
+        assert_eq!(result.targets[0].failure, Some(tools::FailureCode::Unavailable));
+        let value = serde_json::to_value(result).unwrap();
+        assert_eq!(value["schema_version"], tools::MUTATION_RESULT_SCHEMA_VERSION);
+        let queue = &value["targets"][0];
+        assert_eq!(queue["applied"], false);
+        assert_eq!(queue["changed"], false);
+        assert_eq!(queue["retryable"], true);
+        assert_eq!(queue.get("after"), Some(&serde_json::Value::Null));
     }
 }

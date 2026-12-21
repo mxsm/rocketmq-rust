@@ -15,9 +15,11 @@
 #![recursion_limit = "256"]
 
 pub mod commands;
+pub mod entry;
 pub(crate) mod errors;
 pub mod formatters;
-mod private_file;
+mod next;
+use rocketmq_admin_core::private_file;
 pub mod rocketmq_cli;
 pub mod ui;
 pub mod validators;

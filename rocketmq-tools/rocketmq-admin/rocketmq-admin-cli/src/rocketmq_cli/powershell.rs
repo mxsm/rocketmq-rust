@@ -30,9 +30,13 @@ pub(super) fn generate(root: &mut Command, out: &mut impl Write) -> io::Result<(
     $path = ''
     $prefix = ''
     $inPath = $true
+    $skipAddress = $false
     foreach ($token in ($commandAst.CommandElements | Select-Object -Skip 1)) {
         if ($token.Extent.EndOffset -gt ($cursorPosition - $wordToComplete.Length)) { break }
         $previous = $token.Extent.Text
+        if ($skipAddress) { $skipAddress = $false; continue }
+        if ($previous -cin '-n','--namesrvAddr') { $skipAddress = $true; continue }
+        if ($previous -cmatch '^(--namesrvAddr=|-n.)') { continue }
         if ($previous -ceq '--verbose') { continue }
         if ($previous.StartsWith('-') -or $path -cin 'find','explain') { $inPath = $false }
         if ($inPath) { $path = "$path $previous".Trim() }
@@ -110,7 +114,7 @@ fn values(path: &str, arg: &Arg) -> Vec<String> {
     // Custom parsers do not expose their finite choices to Clap.
     let custom: &[&str] = match (path, arg.get_long()) {
         ("", Some("generate-completion")) => &["bash", "zsh", "fish", "powershell"],
-        ("message queryMsgById", Some("charset")) => &["UTF-8", "ASCII", "ISO-8859-1"],
+        ("message queryMsgById", Some("charset" | "bodyFormat")) => &["UTF-8", "ASCII", "ISO-8859-1", "GBK"],
         ("consumer setConsumeMode", Some("mode")) => &["PULL", "POP"],
         ("message printMsg" | "message printMessage" | "message printMsgByQueue", Some("charsetName")) => {
             &["UTF-8", "GBK", "ISO-8859-1", "ASCII"]

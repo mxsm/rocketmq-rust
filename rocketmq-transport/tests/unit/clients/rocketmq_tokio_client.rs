@@ -28,9 +28,9 @@ use tokio::net::TcpListener;
 use super::*;
 use crate::connection::Connection;
 use crate::deadline::RequestDeadline;
-use crate::request_outcome::OutboundRequestRejectionReason;
-use crate::request_outcome::OutboundRequestResult;
-use crate::request_outcome::OutboundRequestStage;
+use crate::outbound_request::OutboundRequestRejectionReason;
+use crate::outbound_request::OutboundRequestResult;
+use crate::outbound_request::OutboundRequestStage;
 use crate::request_processor::default_request_processor::DefaultRequestProcessor;
 use crate::runtime::config::client_config::TransportClientConfig;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -509,7 +509,7 @@ async fn stale_nameserver_request_outcome_cannot_mutate_a_readded_generation() {
         .nameserver_health
         .owns_latency_for_test(&identity, &readded_lease));
 
-    client.record_nameserver_outcome(Some(&identity), Some(&stale_lease), Duration::from_millis(1), false);
+    client.record_nameserver_latency_or_error(Some(&identity), Some(&stale_lease), Duration::from_millis(1), false);
 
     assert_eq!(client.nameserver_health.latency_error_count_for_test(&identity), 0);
     assert!(client

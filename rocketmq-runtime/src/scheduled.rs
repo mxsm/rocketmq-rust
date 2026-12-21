@@ -126,9 +126,10 @@ pub enum ScheduledTaskRegistrationStatus {
 
 /// Name, cadence and run limit of one schedule.
 ///
-/// The mode chosen by the constructor is the only input that decides how
-/// runs are timed and whether they may overlap. The policy passed at
-/// registration must agree with it.
+/// The mode selects fixed delay or fixed rate and determines whether runs may overlap.
+/// `initial_delay` sets the first due time and `period` sets the delay or tick interval.
+/// The execution policy must match the mode. For fixed-rate schedules it controls
+/// missed ticks and, when overlap is allowed, limits concurrent runs.
 #[derive(Debug, Clone)]
 pub struct ScheduledTaskConfig {
     /// The name value.

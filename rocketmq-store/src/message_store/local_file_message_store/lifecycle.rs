@@ -16,8 +16,10 @@ use super::*;
 use rocketmq_runtime::ScheduledExecutionPolicy;
 
 mod flush_consume_queue;
+mod flush_index;
 
 pub(super) use flush_consume_queue::FlushConsumeQueueService;
+pub(super) use flush_index::FlushIndexService;
 
 fn lifecycle_invalid(operation: StoreOperation, detail: impl Into<String>) -> StoreError {
     StoreError::new(&rocketmq_error::STORAGE_INTERNAL_FAILURE, operation).with_detail(detail)
@@ -442,6 +444,8 @@ impl LocalFileMessageStore {
             );
             return false;
         }
+        let load_started = Instant::now();
+        let mut phase_ms = LoadPhaseMillis::default();
         let managed = self.store_root_mode == StoreRootMode::Managed;
         let last_exit_ok = match self.is_temp_file_exist() {
             Ok(present) => !present,
@@ -465,12 +469,17 @@ impl LocalFileMessageStore {
             }
         } else {
             //load Commit log-- init commit mapped file queue
+            let phase_started = Instant::now();
             let loaded_commit_log = self.commit_log.load();
+            phase_ms.commit_log = elapsed_millis(phase_started);
             if !loaded_commit_log {
                 return false;
             }
             // load Consume Queue-- init Consume log mapped file queue
-            loaded_commit_log && self.consume_queue_store.load()
+            let phase_started = Instant::now();
+            let loaded_consume_queue = self.consume_queue_store.load();
+            phase_ms.consume_queue = elapsed_millis(phase_started);
+            loaded_consume_queue
         };
 
         if self.message_store_config.enable_compaction {
@@ -492,7 +501,9 @@ impl LocalFileMessageStore {
             };
             self.master_flushed_offset = Arc::new(AtomicI64::new(checkpoint.master_flushed_offset() as i64));
             self.set_confirm_offset(checkpoint.confirm_phy_offset() as i64);
+            let phase_started = Instant::now();
             result = self.index_service.load(last_exit_ok);
+            phase_ms.index = elapsed_millis(phase_started);
             if !result {
                 error!("index service load failed; aborting message store recovery");
                 return false;
@@ -508,7 +519,10 @@ impl LocalFileMessageStore {
             }
 
             //recover commit log and consume queue
-            if !self.recover(last_exit_ok).await {
+            let phase_started = Instant::now();
+            let recovered = self.recover(last_exit_ok).await;
+            phase_ms.recover = elapsed_millis(phase_started);
+            if !recovered {
                 error!("message store recovery cleanup failed; aborting load");
                 return false;
             }
@@ -521,6 +535,7 @@ impl LocalFileMessageStore {
             );
         }
 
+        let phase_started = Instant::now();
         if result {
             if let Some(timer_message_store) = self.timer_message_store.as_ref() {
                 result &= timer_message_store.load();
@@ -550,9 +565,23 @@ impl LocalFileMessageStore {
             }
         }
 
+        phase_ms.timer = elapsed_millis(phase_started);
+
         let max_offset = self.get_max_phy_offset();
         self.set_broker_init_max_offset(max_offset);
         info!("load over, and the max phy offset = {}", max_offset);
+        info!(
+            "message store load cost: {} ms, loadCommitLog: {} ms, loadConsumeQueue: {} ms, loadIndex: {} ms, \
+             recover: {} ms, loadTimer: {} ms, lastExit: {}, result: {}",
+            elapsed_millis(load_started),
+            phase_ms.commit_log,
+            phase_ms.consume_queue,
+            phase_ms.index,
+            phase_ms.recover,
+            phase_ms.timer,
+            if last_exit_ok { "normal" } else { "abnormal" },
+            result
+        );
 
         if !result {
             // self.allocate_mapped_file_service.shutdown();
@@ -626,6 +655,11 @@ impl LocalFileMessageStore {
             );
             self.do_recheck_reput_offset_from_dispatchers();
             self.flush_consume_queue_service.start();
+            self.flush_index_service.start(
+                self.message_store_config.flush_interval_index,
+                self.index_service.clone(),
+                self.commit_log.read_handle(),
+            );
             self.commit_log.start();
             self.background_index_rebuild_service.start(
                 &self.runtime_scope,
@@ -857,6 +891,13 @@ impl LocalFileMessageStore {
             self.consume_queue_store.shutdown();
 
             // dispatch-related services must be shut down after reputMessageService
+            self.flush_index_service.shutdown().await;
+            // The CommitLog is flushed and Reput has stopped: record where the index ends, so that
+            // a crash after the next start keeps it.
+            let outcome = self
+                .index_service
+                .flush_index_point(self.commit_log.get_flushed_where());
+            info!(?outcome, "final index flush point");
             self.index_service.shutdown();
 
             if let Some(compaction_service) = self.compaction_service.as_mut() {
@@ -1036,4 +1077,18 @@ impl LocalFileMessageStore {
         warn!("message store explicit destroy is write-disabled until all Store namespaces support durable retirement");
         false
     }
+}
+
+/// Wall time of each step of [`LocalFileMessageStore::load_store`], for the startup log line.
+#[derive(Default)]
+struct LoadPhaseMillis {
+    commit_log: u128,
+    consume_queue: u128,
+    index: u128,
+    recover: u128,
+    timer: u128,
+}
+
+fn elapsed_millis(started: Instant) -> u128 {
+    started.elapsed().as_millis()
 }

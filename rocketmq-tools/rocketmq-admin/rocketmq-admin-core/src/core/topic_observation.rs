@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Typed, address-free Topic observation contracts.
+//! Typed Topic observations. Pinned requests take trusted master addresses
+//! as input only. Ordinary requests and all results use logical identifiers.
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -119,6 +122,43 @@ pub struct QueryTopicConfigResult {
     pub inconsistent_fields: Vec<TopicConfigDifferenceField>,
 }
 
+impl QueryTopicConfigResult {
+    /// Compare the same semantic fields for routed and pinned reads. A
+    /// different metadata version alone is not a configuration difference.
+    pub fn from_brokers(topic: String, mut brokers: Vec<TopicConfigObservationRow>) -> Self {
+        brokers.sort_by(|left, right| left.broker_name.cmp(&right.broker_name));
+        let inconsistent_fields = topic_config_differences(&brokers);
+        Self {
+            topic,
+            brokers,
+            inconsistent_fields,
+        }
+    }
+}
+
+fn topic_config_differences(rows: &[TopicConfigObservationRow]) -> Vec<TopicConfigDifferenceField> {
+    let Some(baseline) = rows.first() else {
+        return Vec::new();
+    };
+    let mut differences = Vec::new();
+    if rows.iter().any(|row| row.read_queue_nums != baseline.read_queue_nums) {
+        differences.push(TopicConfigDifferenceField::ReadQueueNums);
+    }
+    if rows.iter().any(|row| row.write_queue_nums != baseline.write_queue_nums) {
+        differences.push(TopicConfigDifferenceField::WriteQueueNums);
+    }
+    if rows.iter().any(|row| row.perm != baseline.perm) {
+        differences.push(TopicConfigDifferenceField::Perm);
+    }
+    if rows.iter().any(|row| row.order != baseline.order) {
+        differences.push(TopicConfigDifferenceField::Order);
+    }
+    if rows.iter().any(|row| row.message_type != baseline.message_type) {
+        differences.push(TopicConfigDifferenceField::MessageType);
+    }
+    differences
+}
+
 /// Maximum Consumer Group names retained by one Topic subscriber observation.
 pub const MAX_TOPIC_SUBSCRIBER_GROUPS: usize = 10_000;
 /// Stable warning emitted when Consumer Group names are omitted by the retained-name cap.
@@ -153,6 +193,20 @@ pub struct QueryTopicSubscribersResult {
 /// The answer joins what every selected-cluster master of the Topic route records, because one
 /// Broker knows only the groups it has seen. A Broker that fails is reported as a source failure.
 pub trait TopicSubscriberQueryAdmin: Send {
+    /// Query a preselected inventory, with one request per master and no discovery.
+    fn query_topic_subscribers_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryTopicSubscribersRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryTopicSubscribersResult>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_topic_subscribers_pinned",
+                "pinned Topic subscriber reads are unavailable",
+            ))
+        })
+    }
+
     fn query_topic_subscribers<'a>(
         &'a mut self,
         request: &'a QueryTopicSubscribersRequest,
@@ -161,6 +215,20 @@ pub trait TopicSubscriberQueryAdmin: Send {
 
 /// Evidence-aware read-only Topic observations.
 pub trait TopicObservationQueryAdmin: Send {
+    /// Sample queue offsets once at each pinned master without route lookups.
+    fn query_topic_stats_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryTopicStatsRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryTopicStatsResult>> {
+        Box::pin(async {
+            Err(AdminError::operation_failed(
+                "query_topic_stats_pinned",
+                "pinned Topic stats reads are unavailable",
+            ))
+        })
+    }
+
     fn query_topic_stats<'a>(
         &'a mut self,
         request: &'a QueryTopicStatsRequest,

@@ -14,6 +14,11 @@
 
 //! Layers above the panes: help, confirmation, row details, and notifications.
 
+#[cfg(feature = "agent-control")]
+mod proposal;
+
+#[cfg(feature = "agent-control")]
+pub(super) use proposal::paint_proposal;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
 use ratatui::layout::Rect;
@@ -33,8 +38,10 @@ use super::ViewCache;
 use super::FOOTER_HEIGHT;
 use super::MIN_HEIGHT;
 use super::MIN_WIDTH;
+use crate::commands::ArgKind;
 use crate::commands::RiskLevel;
 use crate::motion::progress;
+use crate::state::ChangePreview;
 use crate::state::CommandExecutionState;
 use crate::state::InputTarget;
 use crate::state::Overlay;
@@ -42,6 +49,7 @@ use crate::state::Toast;
 use crate::state::ToastLevel;
 use crate::text::char_width;
 use crate::text::display_width;
+use crate::text::escape_line;
 use crate::text::truncate;
 use crate::text::wrap;
 
@@ -52,8 +60,6 @@ const BACKDROP: f32 = 0.6;
 const HELP_COLUMN_WIDTH: u16 = 46;
 const HELP_KEY_WIDTH: usize = 16;
 const CONFIRM_WIDTH: u16 = 68;
-/// Parameters listed in the confirmation before the rest is summarized.
-const CONFIRM_PARAMETERS: usize = 8;
 const DETAIL_MAX_WIDTH: u16 = 104;
 const TOAST_ENTER_TICKS: u64 = 8;
 const TOAST_EXIT_TICKS: u64 = 12;
@@ -62,6 +68,7 @@ type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
 
 const RISK_SECTION: &str = "Risk levels";
 const CUE_SECTION: &str = "Pulse markers";
+const PANE_KEYS: &str = "n  p  r";
 
 const HELP: [HelpSection; 8] = [
     (
@@ -72,7 +79,7 @@ const HELP: [HelpSection; 8] = [
             ("PgUp  PgDn", "move a page"),
             ("Home End  g G", "first or last"),
             ("/  Ctrl+F", "search commands"),
-            ("n  p  r", "NameServer, form, result"),
+            (PANE_KEYS, "NameServer, form, result"),
             ("Esc", "back, clear, or cancel"),
         ],
     ),
@@ -172,7 +179,7 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
 }
 
 /// Returns a centered rectangle that grows to `width` by `height` as `opening` reaches one.
-fn modal(area: Rect, width: u16, height: u16, opening: f32) -> Rect {
+pub(super) fn modal(area: Rect, width: u16, height: u16, opening: f32) -> Rect {
     let scale = 0.8 + 0.2 * opening.clamp(0.0, 1.0);
     let fit = |wanted: u16, available: u16, margin: u16| {
         let full = wanted.min(available.saturating_sub(margin)).max(1);
@@ -189,7 +196,7 @@ fn modal(area: Rect, width: u16, height: u16, opening: f32) -> Rect {
 }
 
 /// Clears `rect`, frames it, and returns the padded content area.
-fn open(
+pub(super) fn open(
     frame: &mut Frame,
     rect: Rect,
     border: Color,
@@ -211,7 +218,7 @@ fn open(
     }
 }
 
-fn close_hint() -> Line<'static> {
+pub(super) fn close_hint() -> Line<'static> {
     Line::from(vec![
         Span::raw(" "),
         widgets::keycap("Esc"),
@@ -219,7 +226,7 @@ fn close_hint() -> Line<'static> {
     ])
 }
 
-fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
+fn help_column(sections: &[HelpSection], named_context: bool) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for (title, keys) in sections {
         if !lines.is_empty() {
@@ -227,6 +234,11 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(Span::styled(*title, theme::accent())));
         for (index, (key, action)) in keys.iter().enumerate() {
+            let action = if named_context && *key == PANE_KEYS {
+                "server info, form, result"
+            } else {
+                *action
+            };
             let key_style = match (*title, index) {
                 (RISK_SECTION, 0) => theme::bold(theme::risk_color(RiskLevel::Safe)),
                 (RISK_SECTION, 1) => theme::bold(theme::risk_color(RiskLevel::Mutating)),
@@ -238,7 +250,7 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
             };
             lines.push(Line::from(vec![
                 Span::styled(format!("{key:<HELP_KEY_WIDTH$}"), key_style),
-                Span::styled(*action, theme::muted()),
+                Span::styled(action, theme::muted()),
             ]));
         }
     }
@@ -247,10 +259,32 @@ fn help_column(sections: &[HelpSection]) -> Vec<Line<'static>> {
 
 fn paint_help(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, view: &mut ViewCache) {
     let two_columns = area.width >= 2 * HELP_COLUMN_WIDTH + 10;
+    let column = |sections| help_column(sections, ctx.state.context_name.is_some());
     let columns = if two_columns {
-        vec![help_column(&HELP[..4]), help_column(&HELP[4..])]
+        vec![column(&HELP[..4]), column(&HELP[4..])]
     } else {
-        vec![help_column(&HELP)]
+        vec![column(&HELP)]
+    };
+    #[cfg(feature = "agent-control")]
+    let columns = {
+        let mut columns = columns;
+        if ctx.state.agent.is_some() {
+            let shortcuts: HelpSection = (
+                "Agent control",
+                &[
+                    ("F6", "review pairing or scan"),
+                    ("P", "toggle proposals at pairing"),
+                    ("F12", "review proposals"),
+                    ("F7  F9", "approve or reject a scan"),
+                    ("F8", "disconnect the agent"),
+                    ("F10", "restore result and pause"),
+                    ("F4", "allow new agent queries"),
+                ],
+            );
+            columns[0].push(Line::default());
+            columns[0].extend(column(&[shortcuts]));
+        }
+        columns
     };
     let total = columns.iter().map(Vec::len).max().unwrap_or(0);
 
@@ -295,11 +329,27 @@ fn paint_help(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, view: 
     );
 }
 
+/// Wrap only the value. Continuation lines stay under it, so an embedded newline
+/// cannot be mistaken for a separate field or instruction.
+fn push_wrapped(rows: &mut Vec<Line<'static>>, width: usize, label: Span<'static>, value: &str, style: Style) {
+    let value = escape_line(value);
+    let indent = label.width();
+    let mut prefix = Some(label);
+    wrap(&value, width.saturating_sub(indent), |start, end| {
+        rows.push(Line::from(vec![
+            prefix.take().unwrap_or_else(|| Span::raw(" ".repeat(indent))),
+            Span::styled(value[start..end].to_owned(), style),
+        ]));
+    });
+}
+
 fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, view: &mut ViewCache) {
     let state = ctx.state;
     let motion = state.motion();
     let CommandExecutionState::Confirming {
-        command_id, expected, ..
+        execution_id,
+        command_id,
+        expected,
     } = &state.execution
     else {
         return;
@@ -311,32 +361,92 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
         .unwrap_or_else(|| state.selected_command());
     let color = theme::risk_color(command.risk_level);
 
-    let parameters = command
+    let width = usize::from(modal(area, CONFIRM_WIDTH, 1, opening).width.saturating_sub(4));
+    let label_width = command
         .args
         .iter()
-        .filter_map(|arg| {
-            let value = state.form.raw_value(arg.name)?.trim();
-            (!value.is_empty()).then(|| {
-                let shown = if arg.is_secret() {
-                    theme::GLYPH_MASK.repeat(value.chars().count())
+        .map(|arg| display_width(arg.label))
+        .max()
+        .unwrap_or(0);
+    let mut parameters = Vec::new();
+    match &state.change_preview {
+        ChangePreview::Direct => {}
+        ChangePreview::Loading => parameters.push(Line::styled("Reading broker state…", theme::muted())),
+        ChangePreview::Failed(message) => push_wrapped(
+            &mut parameters,
+            width,
+            Span::raw(""),
+            message,
+            theme::colored(theme::DANGER),
+        ),
+        ChangePreview::Unsupported(reason) => {
+            push_wrapped(
+                &mut parameters,
+                width,
+                Span::raw(""),
+                "No before/after comparison",
+                theme::bold(theme::WARNING),
+            );
+            push_wrapped(
+                &mut parameters,
+                width,
+                Span::raw(""),
+                reason,
+                theme::colored(theme::WARNING),
+            );
+        }
+        ChangePreview::Ready(lines) => {
+            for line in lines {
+                let style = if line.contains(" -> ") {
+                    theme::text()
                 } else {
-                    value.to_string()
+                    theme::bold(color)
                 };
-                (arg.label, shown)
-            })
-        })
-        .collect::<Vec<_>>();
-    let listed = parameters.len().min(CONFIRM_PARAMETERS);
-    let overflow = parameters.len() - listed;
-    // Title, id, gap, parameters and their gap, prompt, input, verdict, gap, keys.
-    let height = 8 + listed + usize::from(overflow > 0) + usize::from(listed > 0);
+                push_wrapped(&mut parameters, width, Span::raw(""), line, style);
+            }
+            parameters.push(Line::styled("Form parameters", theme::muted()));
+        }
+    }
+    for arg in &command.args {
+        let value = state.form.raw_value(arg.name).unwrap_or_default().trim();
+        // The facade fills this in from the context. Say where the probe goes.
+        let context_cluster =
+            command.id == "cluster.send_message_rt" && arg.name == "cluster_name" && state.context_name.is_some();
+        let shown = if value.is_empty() && context_cluster {
+            "(this context's cluster)".to_owned()
+        } else if value.is_empty() {
+            "(empty)".to_owned()
+        } else if arg.is_secret() {
+            theme::GLYPH_MASK.repeat(value.chars().count())
+        } else if matches!(arg.kind, ArgKind::Number { .. }) {
+            // Leading zeros can push the actual count out of a narrow dialog.
+            value
+                .parse::<i64>()
+                .map_or_else(|_| value.to_string(), |n| n.to_string())
+        } else {
+            value.to_string()
+        };
+        push_wrapped(
+            &mut parameters,
+            width,
+            Span::styled(format!("{:<label_width$}  ", arg.label), theme::muted()),
+            &shown,
+            if value.is_empty() {
+                theme::faint()
+            } else {
+                theme::text()
+            },
+        );
+    }
+    // Keep the prompt and input fixed while the user pages through every parameter.
+    let height = parameters.len().min(usize::from(u16::MAX) - 11) as u16 + 11;
 
     let heading = if command.risk_level == RiskLevel::Dangerous {
         "Confirm dangerous command"
     } else {
         "Confirm command"
     };
-    let rect = modal(area, CONFIRM_WIDTH, height as u16 + 2, opening);
+    let rect = modal(area, CONFIRM_WIDTH, height, opening);
     let content = open(
         frame,
         rect,
@@ -373,35 +483,58 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
     if title_row < bottom {
         widgets::put_line_right(buffer, content.x, content.right(), title_row, &badge);
     }
-    emit(buffer, Line::from(Span::styled(command.id, theme::faint())));
-    emit(buffer, Line::default());
+    let mut id = Line::from(Span::styled(command.id, theme::faint()));
+    if matches!(state.change_preview, ChangePreview::Ready(_)) {
+        id.push_span(Span::styled(" · Current -> proposed", theme::bright()));
+    } else if command.id == "topic.update" || matches!(state.change_preview, ChangePreview::Unsupported(_)) {
+        id.push_span(Span::styled(" · No before/after diff", theme::colored(theme::WARNING)));
+    }
+    emit(buffer, id);
 
-    let label_width = parameters
-        .iter()
-        .take(listed)
-        .map(|(label, _)| display_width(label))
-        .max()
-        .unwrap_or(0);
-    for (label, value) in parameters.iter().take(listed) {
-        let value_width = usize::from(width).saturating_sub(label_width + 2);
-        emit(
-            buffer,
-            Line::from(vec![
-                Span::styled(format!("{label:<label_width$}  "), theme::muted()),
-                Span::styled(truncate(value, value_width).into_owned(), theme::text()),
-            ]),
-        );
+    let spaced = usize::from(content.height) >= parameters.len() + 9;
+    if spaced {
+        emit(buffer, Line::default());
     }
-    if overflow > 0 {
-        emit(
-            buffer,
-            Line::from(Span::styled(format!("and {overflow} more"), theme::faint())),
-        );
+    let visible = usize::from(content.height.saturating_sub(if spaced { 9 } else { 6 }));
+    view.overlay_rows = visible;
+    view.overlay_max_scroll = parameters.len().saturating_sub(visible);
+    let scroll = state.overlay_scroll.min(view.overlay_max_scroll);
+    widgets::scrollbar(
+        buffer,
+        rect.right() - 1,
+        content.y + 2 + u16::from(spaced),
+        visible as u16,
+        parameters.len(),
+        visible,
+        scroll,
+        color,
+    );
+    for line in parameters.into_iter().skip(scroll).take(visible) {
+        emit(buffer, line);
     }
-    if listed > 0 {
+    if spaced {
         emit(buffer, Line::default());
     }
 
+    if state.change_preview.blocked() {
+        let notice = if matches!(state.change_preview, ChangePreview::Loading) {
+            "Preflight in progress"
+        } else {
+            "Execution blocked · nothing submitted"
+        };
+        emit(buffer, Line::styled(notice, theme::bold(theme::WARNING)));
+        emit(
+            buffer,
+            Line::from(vec![
+                widgets::keycap("Esc"),
+                Span::styled(" back to form", theme::muted()),
+            ]),
+        );
+        return;
+    }
+    if visible > 0 && matches!(state.change_preview, ChangePreview::Ready(_)) {
+        view.visible_change = Some(*execution_id);
+    }
     emit(buffer, prompt_line(ctx, expected, color));
 
     let input_row = emit(buffer, Line::default());
@@ -449,16 +582,19 @@ fn paint_confirm(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, opening: f32, vie
         ))
     };
     emit(buffer, verdict);
-    emit(buffer, Line::default());
-    emit(
-        buffer,
-        Line::from(vec![
-            widgets::keycap("Enter"),
-            Span::styled(" confirm   ", theme::muted()),
-            widgets::keycap("Esc"),
-            Span::styled(" cancel", theme::muted()),
-        ]),
-    );
+    if spaced {
+        emit(buffer, Line::default());
+    }
+    let mut actions = Line::from(vec![
+        widgets::keycap("Enter"),
+        Span::styled(" confirm  ", theme::muted()),
+        widgets::keycap("Esc"),
+        Span::styled(" cancel  ", theme::muted()),
+    ]);
+    if view.overlay_max_scroll > 0 {
+        actions.push_span(widgets::keycap("PgUp/Dn"));
+    }
+    emit(buffer, actions);
 
     if let Some(cursor) = cursor {
         frame.set_cursor_position(cursor);
@@ -663,7 +799,58 @@ pub(super) fn paint_too_small(frame: &mut Frame, area: Rect) {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
     use super::*;
+    use crate::state::AppState;
+    use crate::ui::render;
+
+    #[test]
+    fn manual_confirmation_pages_through_every_parameter_without_scrolling_the_prompt() {
+        let mut state = AppState::new(None);
+        state.set_search("topic.update".to_owned());
+        state.form.set_value("topic", format!("{}Tail", "T".repeat(82)));
+        state.form.set_value("target", "east".to_owned());
+        state.execution = CommandExecutionState::Confirming {
+            execution_id: 1,
+            command_id: "topic.update".to_owned(),
+            expected: "confirm".to_owned(),
+        };
+        for _ in 0..90 {
+            state.advance_animation();
+            state.touch();
+        }
+        let mut view = ViewCache::default();
+        let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
+        let mut seen = String::new();
+        loop {
+            terminal.draw(|frame| render(frame, &mut state, &mut view)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut dialog = String::new();
+            for y in 0..buffer.area.height {
+                for x in 0..buffer.area.width {
+                    if view.target_at(x, y) == Some(HitTarget::Overlay) {
+                        dialog.push_str(buffer[(x, y)].symbol());
+                    }
+                }
+            }
+            assert!(dialog.contains("No before/after diff"));
+            assert!(dialog.contains("Type confirm to execute"));
+            assert!(dialog.contains("PgUp/Dn"));
+            seen.push_str(&dialog);
+            if state.overlay_scroll >= view.overlay_max_scroll {
+                break;
+            }
+            state.overlay_scroll += 1;
+        }
+        assert!(view.overlay_max_scroll > 0);
+        assert!(seen.contains("Tail"));
+        assert!(state.selected_command().args.len() > 8);
+        for arg in &state.selected_command().args {
+            assert!(seen.contains(arg.label), "missing {}", arg.label);
+        }
+    }
 
     #[test]
     fn modal_grows_to_its_full_size_and_stays_centered() {

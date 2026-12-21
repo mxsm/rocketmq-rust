@@ -19,6 +19,10 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
+mod private;
+use private::OpenMode;
+pub(crate) use private::PrivateDir;
+
 pub(super) const LIMIT: usize = 8 * 1024 * 1024;
 pub(in crate::commands) struct Destination {
     dir: platform::Directory,
@@ -49,20 +53,37 @@ impl Destination {
         if bytes.len() > LIMIT {
             return Err(invalid());
         }
+        self.publish_stream(
+            |file| file.write_all(bytes),
+            |_| {
+                if stopped() {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn publish_stream<E>(
+        &self,
+        write: impl FnOnce(&mut File) -> Result<(), E>,
+        verify: impl FnOnce(&OsStr) -> Result<(), E>,
+        map_io: fn(io::Error) -> E,
+    ) -> Result<(), E> {
         let name = OsString::from(format!(".rmq-{}.tmp", uuid::Uuid::new_v4().simple()));
-        let mut file = self.dir.create(&name)?;
+        let mut file = self.dir.create(&name).map_err(map_io)?;
         let cleanup = Temporary {
             dir: &self.dir,
             name: &name,
         };
         // Always close first, including the error path on Windows.
-        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        let written = write(&mut file).and_then(|()| file.sync_all().map_err(map_io));
         drop(file);
         written?;
-        if stopped() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        self.dir.publish(&name, &self.name)?;
+        verify(&name)?;
+        self.dir.publish(&name, &self.name).map_err(map_io)?;
         drop(cleanup);
         Ok(())
     }
@@ -79,6 +100,28 @@ impl Drop for Temporary<'_> {
     }
 }
 
+/// Validate the synced private stream before making it visible, without
+/// buffering a whole recording or applying the single-snapshot size cap.
+pub(crate) fn write_private_stream<E>(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), E>,
+    verify: impl FnOnce(File) -> Result<(), E>,
+    map_io: fn(io::Error) -> E,
+) -> Result<(), E> {
+    let output = Destination::prepare(path).map_err(map_io)?;
+    output.publish_stream(
+        write,
+        |name| verify(output.dir.open_private(name).map_err(map_io)?),
+        map_io,
+    )
+}
+
+/// Open an existing private stream without applying the snapshot size cap.
+pub(crate) fn open_private_stream(path: &Path) -> io::Result<File> {
+    let location = Destination::locate(path)?;
+    location.dir.open_private(&location.name)
+}
+
 pub(super) fn load(path: &Path) -> io::Result<String> {
     let location = Destination::locate(path)?;
     crate::private_file::read_limited(location.dir.open_file(&location.name)?, LIMIT)
@@ -87,10 +130,29 @@ pub(super) fn load(path: &Path) -> io::Result<String> {
 #[cfg(unix)]
 mod platform {
     use super::*;
-    use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, statat, unlinkat};
+    use rustix::fs::{AtFlags, Dir, Mode, OFlags, linkat, mkdirat, open, openat, statat, unlinkat};
+    use rustix::process::{geteuid, getuid};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Component;
 
     pub(super) struct Directory(File);
+
+    fn check_owner(metadata: &std::fs::Metadata) -> io::Result<()> {
+        if getuid() != geteuid() || metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+
+    fn private_file(file: File) -> io::Result<File> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(invalid());
+        }
+        check_owner(&metadata)?;
+        Ok(file)
+    }
 
     impl Directory {
         pub(super) fn open(path: &Path) -> io::Result<Self> {
@@ -104,6 +166,50 @@ mod platform {
                 fd = openat(&fd, part.as_os_str(), flags, Mode::empty())?;
             }
             Ok(Self(File::from(fd)))
+        }
+
+        pub(super) fn private_child(self, name: &OsStr, mode: OpenMode) -> io::Result<Self> {
+            if matches!(mode, OpenMode::Create | OpenMode::CreateDurable) {
+                match mkdirat(&self.0, name, Mode::RWXU) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let directory = File::from(openat(&self.0, name, flags, Mode::empty())?);
+            check_owner(&directory.metadata()?)?;
+            if matches!(mode, OpenMode::CreateDurable) {
+                // A concurrent writer may have created it but not yet synced the parent.
+                self.0.sync_all()?;
+            }
+            Ok(Self(directory))
+        }
+
+        pub(super) fn names(&self, limit: usize) -> io::Result<Vec<OsString>> {
+            let mut names = Vec::new();
+            for entry in Dir::read_from(&self.0)? {
+                let entry = entry?;
+                let name = entry.file_name().to_bytes();
+                if !matches!(name, b"." | b"..") {
+                    if names.len() == limit {
+                        return Err(invalid());
+                    }
+                    names.push(OsStr::from_bytes(name).to_owned());
+                }
+            }
+            Ok(names)
+        }
+
+        pub(super) fn open_private(&self, name: &OsStr) -> io::Result<File> {
+            private_file(self.open_file(name)?)
+        }
+
+        pub(super) fn create_private(&self, name: &OsStr) -> io::Result<File> {
+            private_file(self.create(name)?)
+        }
+
+        pub(super) fn remove(&self, name: &OsStr) -> io::Result<()> {
+            Ok(unlinkat(&self.0, name, AtFlags::empty())?)
         }
 
         pub(super) fn require_absent(&self, name: &OsStr) -> io::Result<()> {
@@ -140,8 +246,35 @@ mod platform {
             Ok(linkat(&self.0, stage, &self.0, name, AtFlags::empty())?)
         }
 
+        pub(super) fn publish_durable(&self, stage: &OsStr, name: &OsStr) -> io::Result<()> {
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "android",
+                target_vendor = "apple",
+                target_os = "redox"
+            ))]
+            rustix::fs::renameat_with(&self.0, stage, &self.0, name, rustix::fs::RenameFlags::NOREPLACE)?;
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "android",
+                target_vendor = "apple",
+                target_os = "redox"
+            )))]
+            {
+                // Use an exclusive link on platforms without rename-no-replace.
+                // Fail closed if the temporary name cannot be removed.
+                self.publish(stage, name)?;
+                self.remove(stage)?;
+            }
+            self.sync()
+        }
+
+        pub(super) fn sync(&self) -> io::Result<()> {
+            self.0.sync_all()
+        }
+
         pub(super) fn cleanup(&self, name: &OsStr) {
-            let _ = unlinkat(&self.0, name, AtFlags::empty());
+            let _ = self.remove(name);
         }
     }
 }
@@ -149,20 +282,24 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use crate::private_file::windows::{create_private, open_disk};
+    use crate::private_file::windows::{
+        create_private, create_private_directory, create_private_stream, open_disk, verify_private,
+    };
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
     use std::path::{Component, PathBuf, Prefix};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+        GetFileInformationByHandle, READ_CONTROL,
     };
 
     pub(super) struct Directory {
         path: PathBuf,
-        _parents: Vec<File>,
+        parents: Vec<File>,
     }
 
-    fn normal(name: &OsStr) -> bool {
+    pub(super) fn normal(name: &OsStr) -> bool {
         let Some(text) = name.to_str() else { return false };
         let device = text
             .split('.')
@@ -180,6 +317,21 @@ mod platform {
                 .strip_prefix("COM")
                 .or_else(|| device.strip_prefix("LPT"))
                 .is_some_and(|suffix| suffix.chars().count() == 1 && "0123456789¹²³".contains(suffix))
+    }
+
+    fn protected_file(file: File) -> io::Result<File> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The file handle remains live and info is writable for the call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if !file.metadata()?.is_file()
+            || info.nNumberOfLinks != 1
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(invalid());
+        }
+        verify_private(file)
     }
 
     impl Directory {
@@ -226,10 +378,59 @@ mod platform {
                 }
                 parents.push(dir);
             }
-            Ok(Self {
-                path: parent,
-                _parents: parents,
-            })
+            Ok(Self { path: parent, parents })
+        }
+
+        pub(super) fn private_child(mut self, name: &OsStr, mode: OpenMode) -> io::Result<Self> {
+            self.path.push(name);
+            if matches!(mode, OpenMode::Create | OpenMode::CreateDurable) {
+                match create_private_directory(&self.path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let directory = File::options()
+                .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&self.path)?;
+            let metadata = directory.metadata()?;
+            if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(invalid());
+            }
+            self.parents.push(verify_private(directory)?);
+            Ok(self)
+        }
+
+        pub(super) fn names(&self, limit: usize) -> io::Result<Vec<OsString>> {
+            std::fs::read_dir(&self.path)?
+                .enumerate()
+                .map(|(i, entry)| {
+                    if i == limit {
+                        Err(invalid())
+                    } else {
+                        entry.map(|item| item.file_name())
+                    }
+                })
+                .collect()
+        }
+
+        pub(super) fn open_private(&self, name: &OsStr) -> io::Result<File> {
+            let file = File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?;
+            protected_file(file)
+        }
+
+        pub(super) fn create_private(&self, name: &OsStr) -> io::Result<File> {
+            protected_file(create_private_stream(&self.path.join(name))?)
+        }
+
+        pub(super) fn remove(&self, name: &OsStr) -> io::Result<()> {
+            std::fs::remove_file(self.path.join(name))
         }
 
         pub(super) fn require_absent(&self, name: &OsStr) -> io::Result<()> {
@@ -248,8 +449,29 @@ mod platform {
         pub(super) fn publish(&self, stage: &OsStr, name: &OsStr) -> io::Result<()> {
             std::fs::hard_link(self.path.join(stage), self.path.join(name))
         }
+        pub(super) fn publish_durable(&self, stage: &OsStr, name: &OsStr) -> io::Result<()> {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+            let wide = |child: &OsStr| {
+                self.path
+                    .join(child)
+                    .as_os_str()
+                    .encode_wide()
+                    .chain([0])
+                    .collect::<Vec<u16>>()
+            };
+            let source = wide(stage);
+            let target = wide(name);
+            // SAFETY: Both validated, NUL-terminated paths are live throughout
+            // the same-directory move. No replace or copy flag is supplied.
+            if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
         pub(super) fn cleanup(&self, name: &OsStr) {
-            let _ = std::fs::remove_file(self.path.join(name));
+            let _ = self.remove(name);
         }
     }
 }
@@ -259,6 +481,21 @@ mod platform {
     use super::*;
     pub(super) struct Directory;
     impl Directory {
+        pub(super) fn private_child(self, _: &OsStr, _: OpenMode) -> io::Result<Self> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        pub(super) fn names(&self, _: usize) -> io::Result<Vec<OsString>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        pub(super) fn open_private(&self, _: &OsStr) -> io::Result<File> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        pub(super) fn create_private(&self, _: &OsStr) -> io::Result<File> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        pub(super) fn remove(&self, _: &OsStr) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
         pub(super) fn open(_: &Path) -> io::Result<Self> {
             Err(io::ErrorKind::Unsupported.into())
         }
@@ -274,9 +511,15 @@ mod platform {
         pub(super) fn publish(&self, _: &OsStr, _: &OsStr) -> io::Result<()> {
             Err(invalid())
         }
+        pub(super) fn publish_durable(&self, _: &OsStr, _: &OsStr) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
         pub(super) fn cleanup(&self, _: &OsStr) {}
     }
 }
+
+#[cfg(test)]
+mod private_tests;
 
 #[cfg(test)]
 mod tests {
