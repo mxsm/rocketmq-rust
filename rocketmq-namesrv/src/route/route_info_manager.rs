@@ -1806,10 +1806,13 @@ impl RouteInfoManager {
     /// This method loads one immutable snapshot. Source tables are consulted only
     /// by the serialized write model when publishing a replacement snapshot.
     pub fn pickup_topic_route_data(&self, topic: &str) -> RouteResult<TopicRouteLookupStatus<TopicRouteData>> {
-        self.load_topic_route_view(topic).map(|outcome| match outcome {
-            TopicRouteLookupStatus::Found(view) => TopicRouteLookupStatus::Found(view.route_data().as_ref().clone()),
-            TopicRouteLookupStatus::NotFound => TopicRouteLookupStatus::NotFound,
-        })
+        self.load_topic_route_view(topic)
+            .map(|lookup_status| match lookup_status {
+                TopicRouteLookupStatus::Found(view) => {
+                    TopicRouteLookupStatus::Found(view.route_data().as_ref().clone())
+                }
+                TopicRouteLookupStatus::NotFound => TopicRouteLookupStatus::NotFound,
+            })
     }
 
     pub(crate) fn load_topic_route_view(&self, topic: &str) -> RouteResult<TopicRouteLookupStatus<TopicRouteView>> {
