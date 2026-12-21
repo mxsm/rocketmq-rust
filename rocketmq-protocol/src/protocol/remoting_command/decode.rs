@@ -126,11 +126,7 @@ impl RemotingCommand {
                 if let Some(cmd) = try_decode_json_header_bytes(frame.slice(header_start..header_end)) {
                     cmd
                 } else {
-                    // Unsupported JSON shapes retain the Serde/SIMD
-                    // compatibility path. Copying is confined to this cold
-                    // fallback after consuming the complete frame.
-                    let mut header_data = BytesMut::from(&frame[header_start..header_end]);
-                    Self::decode_json_header_fallback(&mut header_data, header_length)?
+                    Self::decode_json_header_fallback(&frame[header_start..header_end])?
                 }
             }
         };
@@ -143,14 +139,11 @@ impl RemotingCommand {
 
     #[cold]
     #[inline(never)]
-    fn decode_json_header_fallback(
-        src: &mut BytesMut,
-        _header_length: usize,
-    ) -> rocketmq_error::Result<RemotingCommand> {
+    fn decode_json_header_fallback(src: &[u8]) -> rocketmq_error::Result<RemotingCommand> {
         #[cfg(feature = "simd")]
         {
-            let mut slice = src.split_to(_header_length).to_vec();
-            simd_json::from_slice::<RemotingCommand>(&mut slice)
+            // Only the SIMD parser needs a mutable copy of the shared frame header.
+            simd_json::from_slice::<RemotingCommand>(&mut src.to_vec())
                 .map_err(|error| crate::error::serialization_source("decode", "json", error))
         }
 
@@ -173,7 +166,10 @@ impl RemotingCommand {
                 if let Some(cmd) = try_decode_json_header(src, header_length) {
                     return Ok(Some(cmd.set_serialize_type(SerializeType::JSON)));
                 }
-                let cmd = Self::decode_json_header_fallback(src, header_length)?;
+                // The standalone SIMD fallback consumes the header, while Serde borrows the buffer.
+                #[cfg(feature = "simd")]
+                let src = &src.split_to(header_length);
+                let cmd = Self::decode_json_header_fallback(src)?;
                 Ok(Some(cmd.set_serialize_type(SerializeType::JSON)))
             }
             SerializeType::ROCKETMQ => {
