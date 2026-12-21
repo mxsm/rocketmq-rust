@@ -67,19 +67,31 @@ pub struct QueryMsgTraceByIdSubCommand {
 }
 
 impl QueryMsgTraceByIdSubCommand {
-    fn print_message_trace(trace_views: Vec<MessageTraceView>) {
-        let mut pub_traces: Vec<&MessageTraceView> = Vec::new();
-        let mut consumer_trace_map: HashMap<String, Vec<&MessageTraceView>> = HashMap::new();
+    fn group_traces(
+        trace_views: &[MessageTraceView],
+    ) -> (Vec<&MessageTraceView>, HashMap<&str, Vec<&MessageTraceView>>) {
+        let mut pub_traces = Vec::new();
+        let mut consumer_trace_map: HashMap<&str, Vec<&MessageTraceView>> = HashMap::new();
 
-        for trace in &trace_views {
+        for trace in trace_views {
             if trace.msg_type == "Pub" {
                 pub_traces.push(trace);
-            } else {
+            } else if trace.msg_type == "SubAfter" {
                 consumer_trace_map
-                    .entry(trace.group_name.clone())
+                    .entry(trace.group_name.as_str())
                     .or_default()
                     .push(trace);
             }
+        }
+
+        (pub_traces, consumer_trace_map)
+    }
+
+    fn print_message_trace(trace_views: Vec<MessageTraceView>) {
+        let (mut pub_traces, consumer_trace_map) = Self::group_traces(&trace_views);
+        if pub_traces.is_empty() && consumer_trace_map.is_empty() {
+            println!("No trace information found for message ID.");
+            return;
         }
 
         pub_traces.sort_by_key(|t| t.time_stamp);
@@ -106,7 +118,7 @@ impl QueryMsgTraceByIdSubCommand {
         }
 
         let mut sorted_groups: Vec<_> = consumer_trace_map.into_iter().collect();
-        sorted_groups.sort_by(|(a, _), (b, _)| a.cmp(b));
+        sorted_groups.sort_by_key(|(group, _)| *group);
 
         for (consumer_group, mut traces) in sorted_groups {
             traces.sort_by_key(|t| t.time_stamp);
@@ -129,10 +141,6 @@ impl QueryMsgTraceByIdSubCommand {
                 );
             }
             println!();
-        }
-
-        if trace_views.is_empty() {
-            println!("No trace information found for message ID.");
         }
     }
 }
@@ -244,8 +252,8 @@ mod tests {
     }
 
     #[test]
-    fn test_print_message_trace_mixed() {
-        let traces = vec![
+    fn trace_summary_only_groups_publishes_and_completed_consumes() {
+        let mut traces = vec![
             MessageTraceView {
                 msg_type: "Pub".to_string(),
                 group_name: "producer-group".to_string(),
@@ -264,7 +272,7 @@ mod tests {
                 client_host: "192.168.1.200".to_string(),
                 time_stamp: 1708337448123,
                 cost_time: 0,
-                status: "success".to_string(),
+                status: "failed".to_string(),
                 topic: Some("test-topic".to_string()),
                 tags: Some("tag1".to_string()),
                 keys: Some("key1".to_string()),
@@ -283,7 +291,22 @@ mod tests {
                 store_host: Some("192.168.1.10:10911".to_string()),
             },
         ];
-        QueryMsgTraceByIdSubCommand::print_message_trace(traces);
+        for kind in ["EndTransaction", "Recall"] {
+            let mut trace = traces[0].clone();
+            trace.msg_type = kind.to_string();
+            traces.push(trace);
+        }
+
+        let (published, consumed) = QueryMsgTraceByIdSubCommand::group_traces(&traces[3..]);
+        assert!(published.is_empty() && consumed.is_empty());
+
+        let (published, consumed) = QueryMsgTraceByIdSubCommand::group_traces(&traces);
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].msg_type, "Pub");
+        assert_eq!(consumed.len(), 1);
+        let group = &consumed["consumer-group-1"];
+        assert_eq!(group.len(), 1);
+        assert_eq!(group[0].msg_type, "SubAfter");
     }
 
     #[test]
@@ -302,7 +325,7 @@ mod tests {
                 store_host: Some("192.168.1.10:10911".to_string()),
             },
             MessageTraceView {
-                msg_type: "SubBefore".to_string(),
+                msg_type: "SubAfter".to_string(),
                 group_name: "consumer-group-a".to_string(),
                 client_host: "192.168.1.201".to_string(),
                 time_stamp: 1708337448123,
@@ -314,7 +337,7 @@ mod tests {
                 store_host: Some("192.168.1.10:10911".to_string()),
             },
             MessageTraceView {
-                msg_type: "SubBefore".to_string(),
+                msg_type: "SubAfter".to_string(),
                 group_name: "consumer-group-b".to_string(),
                 client_host: "192.168.1.202".to_string(),
                 time_stamp: 1708337448223,
@@ -345,7 +368,7 @@ mod tests {
                 store_host: Some("192.168.1.10:10911".to_string()),
             },
             MessageTraceView {
-                msg_type: "SubBefore".to_string(),
+                msg_type: "SubAfter".to_string(),
                 group_name: "consumer-group".to_string(),
                 client_host: "192.168.1.200".to_string(),
                 time_stamp: 1708337448123,
