@@ -180,6 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(store):** Deserialize `maxHaTransferByteInSecond` with its production default of 100 MiB per second instead of the topic queue lock count, so a configuration that omits the field no longer throttles HA transfers to 32 bytes per second.
 - **fix(filter):** `BloomFilter::is_hit_bytes` returns an error instead of panicking when a bit position is negative or at least the filter's bit count ([#15167](https://github.com/mxsm/rocketmq-rust/pull/15167)).
 - **fix(model):** Reject blank names and values in `Message::put_user_property` so a blank update preserves the previous value ([#15291](https://github.com/mxsm/rocketmq-rust/issues/15291)).
+- **fix(model):** Allow retry and DLQ topics up to 255 bytes in `TopicValidator::validate_topic` while keeping the 127-byte limit for ordinary topics ([#15458](https://github.com/mxsm/rocketmq-rust/issues/15458)).
 - **fix(model):** Read properties separated by a lone carriage return so a comment or value no longer swallows the next setting ([#15264](https://github.com/mxsm/rocketmq-rust/issues/15264)).
 - **fix(model):** Keep escaped `=` and `:` in property keys so distinct configuration entries no longer overwrite each other ([#15171](https://github.com/mxsm/rocketmq-rust/issues/15171)).
 - **fix(client, broker):** Recognize mixed-case `true` values in `TRAN_MSG` so prepared messages skip automatic batching, carry the transaction flag and reach the half topic ([#15423](https://github.com/mxsm/rocketmq-rust/issues/15423)).

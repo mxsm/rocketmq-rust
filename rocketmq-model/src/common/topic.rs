@@ -23,7 +23,11 @@ use std::sync::RwLock;
 
 use cheetah_string::CheetahString;
 
+use crate::topic::DLQ_GROUP_TOPIC_PREFIX;
+use crate::topic::RETRY_GROUP_TOPIC_PREFIX;
+
 pub const TOPIC_MAX_LENGTH: usize = 127;
+const RETRY_OR_DLQ_TOPIC_MAX_LENGTH: usize = 255;
 
 /// Pre-computed valid character bitmap for topic/group name validation
 /// Allows: 0-9, a-z, A-Z, %, -, _, |
@@ -181,7 +185,7 @@ impl TopicValidator {
     /// # Rules
     /// - Cannot be blank
     /// - Must contain only: 0-9, a-z, A-Z, %, -, _, |
-    /// - Length must not exceed TOPIC_MAX_LENGTH (127)
+    /// - Length is limited to 127 bytes, or 255 bytes for retry and DLQ topics.
     #[inline]
     pub fn validate_topic(topic: &str) -> ValidateTopicResult {
         // Fast path: check length first (cheaper than trim)
@@ -193,12 +197,20 @@ impl TopicValidator {
                     remark: CheetahString::from_static_str(REMARK),
                 };
             }
-            return ValidateTopicResult {
-                valid: false,
-                remark: CheetahString::from(format!(
-                    "The specified topic is longer than topic max length {TOPIC_MAX_LENGTH}."
-                )),
+            let max_length = if topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) || topic.starts_with(DLQ_GROUP_TOPIC_PREFIX)
+            {
+                RETRY_OR_DLQ_TOPIC_MAX_LENGTH
+            } else {
+                TOPIC_MAX_LENGTH
             };
+            if topic.len() > max_length {
+                return ValidateTopicResult {
+                    valid: false,
+                    remark: CheetahString::from(format!(
+                        "The specified topic is longer than topic max length {max_length}."
+                    )),
+                };
+            }
         }
 
         if Self::is_topic_or_group_illegal(topic) {
@@ -300,6 +312,21 @@ mod tests {
             result.remark(),
             "The specified topic contains illegal characters, allowing only ^[%|a-zA-Z0-9_-]+$"
         );
+    }
+
+    #[test]
+    fn validate_topic_allows_long_retry_and_dlq_names_only() {
+        use crate::common::key_builder::KeyBuilder;
+
+        let retry = KeyBuilder::build_pop_retry_topic_v1(&"t".repeat(60), &"g".repeat(60));
+        assert!(TopicValidator::validate_topic(&retry).valid());
+        for prefix in ["%RETRY%", "%DLQ%"] {
+            let topic = format!("{prefix}{}", "a".repeat(255 - prefix.len()));
+            assert!(TopicValidator::validate_topic(&topic).valid());
+            assert!(!TopicValidator::validate_topic(&format!("{topic}x")).valid());
+        }
+        assert!(!TopicValidator::validate_topic(&format!("{retry}@")).valid());
+        assert!(TopicValidator::validate_topic(&"a".repeat(127)).valid());
     }
 
     #[test]
