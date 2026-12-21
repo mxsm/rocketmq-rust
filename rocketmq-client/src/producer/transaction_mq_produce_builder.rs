@@ -140,10 +140,7 @@ impl TransactionMQProducerBuilder {
 
     pub fn name_server_addr(mut self, name_server_addr: impl Into<CheetahString>) -> Self {
         if let Some(client_config) = self.client_config.as_mut() {
-            client_config.namesrv_addr = Some(name_server_addr.into());
-            client_config
-                .namespace_initialized
-                .store(false, std::sync::atomic::Ordering::Release);
+            client_config.set_namesrv_addr(name_server_addr.into());
         }
         self
     }
