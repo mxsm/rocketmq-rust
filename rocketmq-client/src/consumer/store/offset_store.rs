@@ -88,10 +88,15 @@ impl OffsetStore {
 
     /// Asynchronously loads persisted offsets from the underlying storage backend.
     ///
+    /// The remote store succeeds without fetching offsets. The local store
+    /// tries the backup if the primary file is unreadable, empty or malformed.
+    /// A decoded snapshot replaces the in-memory offsets. If the backup is
+    /// missing, unreadable or empty, loading succeeds and leaves them unchanged.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the underlying storage backend fails to read or deserialize
-    /// the persisted offset data.
+    /// The local store returns an error if it falls back to a nonempty
+    /// backup string that cannot be decoded as an offset snapshot.
     pub async fn load(&self) -> crate::ClientResult<()> {
         match self {
             Self::Remote(store) => store.load().await,
@@ -114,8 +119,9 @@ impl OffsetStore {
         }
     }
 
-    /// Asynchronously updates the stored offset for the given queue and prevents further
-    /// updates until the freeze is lifted.
+    /// The local and broker stores set the in-memory offset for this queue and freeze the entry.
+    /// Subsequent `update_offset` calls leave the entry unchanged for either value of `increase_only`.
+    /// Another `update_and_freeze_offset` call can replace the offset and leaves the entry frozen.
     pub async fn update_and_freeze_offset(&self, mq: &MessageQueue, offset: i64) {
         match self {
             Self::Remote(store) => store.update_and_freeze_offset(mq, offset).await,
@@ -183,13 +189,14 @@ impl OffsetStore {
         }
     }
 
-    /// Asynchronously pushes the given offset for the specified queue to the broker.
-    ///
-    /// When `is_oneway` is `true`, the request is sent without waiting for an acknowledgement.
+    /// The remote store submits the offset to the broker. With `is_oneway` set,
+    /// it sends the request without waiting for an acknowledgement.
+    /// The local file store returns `Ok(())` without sending or persisting anything.
     ///
     /// # Errors
     ///
-    /// Returns an error if the broker is unreachable or rejects the offset commit request.
+    /// The remote store can fail to find the broker, access the client API or send
+    /// the request. Only the acknowledged path can report a broker rejection.
     pub async fn update_consume_offset_to_broker(
         &self,
         mq: &MessageQueue,
@@ -291,10 +298,15 @@ impl TestOffsetStore {
 pub(crate) trait OffsetStoreTrait {
     /// Asynchronously loads persisted offsets from the underlying storage.
     ///
+    /// The remote store succeeds without fetching offsets. The local store
+    /// tries the backup if the primary file is unreadable, empty or malformed.
+    /// A decoded snapshot replaces the in-memory offsets. If the backup is
+    /// missing, unreadable or empty, loading succeeds and leaves them unchanged.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the underlying storage backend fails to read or deserialize
-    /// the persisted offset data.
+    /// The local store returns an error if it falls back to a nonempty
+    /// backup string that cannot be decoded as an offset snapshot.
     async fn load(&self) -> crate::ClientResult<()>;
 
     /// Asynchronously updates the stored offset for the given queue.
@@ -303,8 +315,9 @@ pub(crate) trait OffsetStoreTrait {
     /// greater than the currently stored value.
     async fn update_offset(&self, mq: &MessageQueue, offset: i64, increase_only: bool);
 
-    /// Asynchronously updates the stored offset for the given queue and prevents further
-    /// updates until the freeze is lifted.
+    /// The local and broker stores set the in-memory offset for this queue and freeze the entry.
+    /// Subsequent `update_offset` calls leave the entry unchanged for either value of `increase_only`.
+    /// Another `update_and_freeze_offset` call can replace the offset and leaves the entry frozen.
     async fn update_and_freeze_offset(&self, mq: &MessageQueue, offset: i64);
 
     /// Asynchronously reads the current offset for the given queue according to the
@@ -328,13 +341,14 @@ pub(crate) trait OffsetStoreTrait {
     /// Asynchronously returns a snapshot of the offset table filtered by the given topic.
     async fn clone_offset_table(&self, topic: &str) -> HashMap<MessageQueue, i64>;
 
-    /// Asynchronously pushes the given offset for the specified queue to the broker.
-    ///
-    /// When `is_oneway` is `true`, the request is sent without waiting for an acknowledgement.
+    /// The remote store submits the offset to the broker. With `is_oneway` set,
+    /// it sends the request without waiting for an acknowledgement.
+    /// The local file store returns `Ok(())` without sending or persisting anything.
     ///
     /// # Errors
     ///
-    /// Returns an error if the broker is unreachable or rejects the offset commit request.
+    /// The remote store can fail to find the broker, access the client API or send
+    /// the request. Only the acknowledged path can report a broker rejection.
     async fn update_consume_offset_to_broker(
         &self,
         mq: &MessageQueue,

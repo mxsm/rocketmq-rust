@@ -606,8 +606,14 @@ def check_required_mapping_adapters() -> list[Finding]:
             "crate::errors::argument_invalid",
         ],
         ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "main.rs": [
+            "rocketmq_admin_cli::entry::main()",
+        ],
+        ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "bin" / "rocketmq_rs.rs": [
+            "rocketmq_admin_cli::entry::main()",
+        ],
+        ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "entry.rs": [
             "render_cli_error(&error, verbosity)",
-            "verbosity_requested()",
+            "verbosity_requested(&args)",
         ],
         ROOT
         / "rocketmq-tools"
@@ -849,6 +855,9 @@ def check_cli_boundary() -> list[Finding]:
     paths = [
         ROOT / "rocketmq-error" / "src" / "cli.rs",
         ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "main.rs",
+        ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "bin" / "rocketmq_rs.rs",
+        ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "entry.rs",
+        ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "entry" / "preview.rs",
         ROOT / "rocketmq-tools" / "rocketmq-admin" / "rocketmq-admin-cli" / "src" / "rocketmq_cli.rs",
         ROOT / "rocketmq-tools" / "rocketmq-store-inspect" / "src" / "bin" / "rocketmq_cli.rs",
     ]

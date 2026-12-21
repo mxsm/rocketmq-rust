@@ -14,6 +14,8 @@
 
 //! Read-only producer and consumer client-connection contracts.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -102,6 +104,16 @@ pub struct QueryConsumerConnectionsResult {
     pub truncated: bool,
 }
 
+/// Connection evidence from a bounded set of exact masters. Each client
+/// appears once and lists every Broker that can relay a running-info read.
+/// Only Topic names are retained from subscriptions, never their expressions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedConsumerConnections {
+    pub brokers_by_client: BTreeMap<String, BTreeSet<String>>,
+    pub subscriptions: BTreeSet<String>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProducerConnectionObservation {
     pub producer_group: String,
@@ -154,6 +166,22 @@ pub struct QueryTopicProducerConnectionsResult {
 /// Producer and consumer connection queries available to read-only
 /// integrations. The contract deliberately contains no mutation operations.
 pub trait ClientConnectionQueryAdmin: Send {
+    /// One connection read per selected master, without topology discovery.
+    /// A confirmed offline group contributes a successful empty observation.
+    /// An adapter without this capability must not silently rediscover targets.
+    fn query_consumer_connections_pinned<'a>(
+        &'a mut self,
+        _request: &'a QueryConsumerConnectionsRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, AdminQueryResult<PinnedConsumerConnections>> {
+        Box::pin(async {
+            Err(AdminError::unavailable(
+                "query_consumer_connections_pinned",
+                "Pinned connection reads are unavailable",
+            ))
+        })
+    }
+
     fn query_consumer_connections<'a>(
         &'a mut self,
         request: &'a QueryConsumerConnectionsRequest,

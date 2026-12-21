@@ -37,10 +37,12 @@ use crate::model::contract::QueryPayload;
 use crate::model::contract::QueryResult;
 use crate::model::contract::QuerySource;
 use crate::model::diagnosis::DiagnosisReport;
-use crate::service::diagnosis_collector::ConsumerLagEvidence;
 use crate::service::diagnosis_collector::ConsumerLagSummary;
+use crate::service::diagnosis_collector::LagSources;
 use crate::service::diagnosis_evidence::ConsumerGroupState;
+use crate::service::diagnosis_evidence::ConsumerGroupStateExt;
 use crate::service::diagnosis_evidence::TopicConfigSummary;
+use crate::service::diagnosis_evidence::TopicConfigSummaryExt;
 use crate::service::diagnosis_rules;
 use crate::service::diagnosis_rules::ConsumerLagPolicy;
 use crate::tools::diagnosis_tools::DiagnoseConsumerLagArgs;
@@ -157,7 +159,7 @@ where
 
     let report = diagnosis_rules::evaluate(
         &args,
-        ConsumerLagEvidence {
+        LagSources {
             lag,
             route,
             broker,

@@ -4968,13 +4968,14 @@ async fn phase5_admin_config_runtime_stats_and_empty_connection_queries_are_comp
     topic_stats_request.make_custom_header_to_net();
     let topic_stats_response = process_broker_request(&processor, &mut topic_stats_request).await;
     assert_eq!(ResponseCode::from(topic_stats_response.code()), ResponseCode::Success);
-    let topic_stats: TopicStatsTable = serde_json::from_slice(
-        topic_stats_response
-            .body()
-            .expect("GetTopicStatsInfo should include a body")
-            .as_ref(),
-    )
-    .expect("topic stats body should decode");
+    let topic_stats_body = topic_stats_response
+        .body()
+        .expect("GetTopicStatsInfo should include a body");
+    // RocketMQ Java tools read the queues of `offsetTable` as object keys.
+    assert!(std::str::from_utf8(topic_stats_body.as_ref())
+        .expect("topic stats body is UTF-8")
+        .starts_with(r#"{"offsetTable":{{"topic":"#));
+    let topic_stats = TopicStatsTable::decode(topic_stats_body.as_ref()).expect("topic stats body should decode");
     assert_eq!(topic_stats.get_offset_table().len(), 2);
 
     let consume_stats_header = GetConsumeStatsRequestHeader {
@@ -5703,27 +5704,31 @@ async fn get_lite_client_info_returns_topics_for_bound_client() {
     let (processor, _) = runtime
         .init_processor_checked()
         .expect("initialize canonical processors");
-    let header = GetLiteClientInfoRequestHeader {
-        parent_topic: Some(CheetahString::from_static_str("parent-topic")),
-        group: Some(CheetahString::from_static_str("group-a")),
-        client_id: Some(CheetahString::from_static_str("client-1")),
-        max_count: 32,
-    };
-    let mut request = RemotingCommand::create_request_command(RequestCode::GetLiteClientInfo, header);
-    request.make_custom_header_to_net();
-    let mut response = dispatch_broker_request(&processor, &mut request)
-        .await
-        .expect("processor dispatch should succeed")
-        .expect("lite manager should return a response");
+    let query = async |max_count| {
+        let header = GetLiteClientInfoRequestHeader {
+            parent_topic: Some(CheetahString::from_static_str("parent-topic")),
+            group: Some(CheetahString::from_static_str("group-a")),
+            client_id: Some(CheetahString::from_static_str("client-1")),
+            max_count,
+        };
+        let mut request = RemotingCommand::create_request_command(RequestCode::GetLiteClientInfo, header);
+        request.make_custom_header_to_net();
+        let mut response = dispatch_broker_request(&processor, &mut request)
+            .await
+            .expect("processor dispatch should succeed")
+            .expect("lite manager should return a response");
 
-    assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
-    let body = GetLiteClientInfoResponseBody::decode(
-        response
-            .take_body()
-            .expect("GetLiteClientInfo response should contain a body")
-            .as_ref(),
-    )
-    .expect("decode lite client info response body");
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        GetLiteClientInfoResponseBody::decode(
+            response
+                .take_body()
+                .expect("GetLiteClientInfo response should contain a body")
+                .as_ref(),
+        )
+        .expect("decode lite client info response body")
+    };
+
+    let body = query(32).await;
     assert_eq!(
         body.parent_topic(),
         Some(&CheetahString::from_static_str("parent-topic"))
@@ -5739,6 +5744,13 @@ async fn get_lite_client_info_returns_topics_for_bound_client() {
             CheetahString::from_static_str("child-a"),
             CheetahString::from_static_str("child-b"),
         ])
+    );
+
+    let limited = query(1).await;
+    assert_eq!(limited.lite_topic_count(), 2);
+    assert_eq!(
+        limited.lite_topic_set(),
+        &HashSet::from([CheetahString::from_static_str("child-a")])
     );
 
     let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());

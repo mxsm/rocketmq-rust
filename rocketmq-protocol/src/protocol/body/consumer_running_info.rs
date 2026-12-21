@@ -22,7 +22,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json_any_key::*;
 
-use crate::protocol::admin::consume_stats::append_message_queue_object_key;
 use crate::protocol::admin::consume_stats::normalize_queue_table_keys;
 use crate::protocol::body::consume_status::ConsumeStatus;
 use crate::protocol::body::pop_process_queue_info::PopProcessQueueInfo;
@@ -84,44 +83,30 @@ impl ConsumerRunningInfo {
     }
 
     pub fn encode_java_compatible(&self) -> Result<Vec<u8>> {
-        Ok(self.to_java_compatible_json()?.into_bytes())
+        let mut body = Vec::with_capacity(128);
+        body.extend_from_slice(b"{\"properties\":");
+        write_json(&mut body, &self.properties)?;
+        body.extend_from_slice(b",\"subscriptionSet\":");
+        write_json(&mut body, &self.subscription_set)?;
+        body.extend_from_slice(b",\"mqTable\":{");
+        append_queue_map(&mut body, &self.mq_table)?;
+        body.extend_from_slice(b"},\"mqPopTable\":{");
+        append_queue_map(&mut body, &self.mq_pop_table)?;
+        body.extend_from_slice(b"},\"statusTable\":");
+        write_json(&mut body, &self.status_table)?;
+        body.extend_from_slice(b",\"userConsumerInfo\":");
+        write_json(&mut body, &self.user_consumer_info)?;
+        if let Some(jstack) = &self.jstack {
+            body.extend_from_slice(b",\"jstack\":");
+            write_json(&mut body, jstack)?;
+        }
+        body.push(b'}');
+        Ok(body)
     }
 
     pub fn to_java_compatible_json(&self) -> Result<String> {
-        let mut body = String::new();
-        body.push_str("{\"properties\":");
-        body.push_str(
-            &serde_json::to_string(&self.properties)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push_str(",\"subscriptionSet\":");
-        body.push_str(
-            &serde_json::to_string(&self.subscription_set)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push_str(",\"mqTable\":{");
-        append_process_queue_map(&mut body, &self.mq_table)?;
-        body.push_str("},\"mqPopTable\":{");
-        append_pop_process_queue_map(&mut body, &self.mq_pop_table)?;
-        body.push_str("},\"statusTable\":");
-        body.push_str(
-            &serde_json::to_string(&self.status_table)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push_str(",\"userConsumerInfo\":");
-        body.push_str(
-            &serde_json::to_string(&self.user_consumer_info)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        if let Some(jstack) = &self.jstack {
-            body.push_str(",\"jstack\":");
-            body.push_str(
-                &serde_json::to_string(jstack)
-                    .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-            );
-        }
-        body.push('}');
-        Ok(body)
+        String::from_utf8(self.encode_java_compatible()?)
+            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
     }
 
     pub fn decode(body: &[u8]) -> Result<Self> {
@@ -181,104 +166,96 @@ fn java_consume_type_name(consume_type: ConsumeType) -> &'static str {
     }
 }
 
-fn append_process_queue_map(output: &mut String, table: &BTreeMap<MessageQueue, ProcessQueueInfo>) -> Result<()> {
-    for (index, (queue, info)) in table.iter().enumerate() {
-        if index > 0 {
-            output.push(',');
-        }
-        append_message_queue_object_key(output, queue)?;
-        output.push(':');
-        output.push_str(
-            &serde_json::to_string(info)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-    }
-    Ok(())
+fn write_json(output: &mut Vec<u8>, value: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(output, value).map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
 }
 
-fn append_pop_process_queue_map(
-    output: &mut String,
-    table: &BTreeMap<MessageQueue, PopProcessQueueInfo>,
-) -> Result<()> {
+fn append_queue_map<T: Serialize>(output: &mut Vec<u8>, table: &BTreeMap<MessageQueue, T>) -> Result<()> {
     for (index, (queue, info)) in table.iter().enumerate() {
         if index > 0 {
-            output.push(',');
+            output.push(b',');
         }
-        append_message_queue_object_key(output, queue)?;
-        output.push(':');
-        output.push_str(
-            &serde_json::to_string(info)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
+        // Java expects the queue object itself as the map key.
+        write_json(output, queue)?;
+        output.push(b':');
+        write_json(output, info)?;
     }
     Ok(())
 }
 
 impl Display for ConsumerRunningInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut sb = String::new();
-        sb.push_str("\n\n#Consumer Subscription#\n");
-        let mut i = 0;
-        for subscription in &self.subscription_set {
-            i += 1;
-            let item = format!(
-                "{} Topic: {} ClassFilter: {} SubExpression: {}\n",
-                i, subscription.topic, subscription.class_filter_mode, subscription.sub_string
-            );
-
-            sb.push_str(&item);
-        }
-        sb.push_str("\n\n#Consumer Offset#\n");
-        sb.push_str("#Topic #Broker Name #QID #Consumer Offset\n");
-
-        for (k, v) in &self.mq_table {
-            let item = format!(
-                "{}  {}  {}  {}\n",
-                k.topic_str(),
-                k.broker_name(),
-                k.queue_id(),
-                v.commit_offset
-            );
-
-            sb.push_str(&item);
+        f.write_str("\n\n#Consumer Subscription#\n")?;
+        for (index, subscription) in self.subscription_set.iter().enumerate() {
+            writeln!(
+                f,
+                "{} Topic: {} ClassFilter: {} SubExpression: {}",
+                index + 1,
+                subscription.topic,
+                subscription.class_filter_mode,
+                subscription.sub_string
+            )?;
         }
 
-        sb.push_str("\n\n#Consumer MQ Detail#\n");
-        sb.push_str("#Topic #Broker Name #QID #ProcessQueueInfo\n");
-
-        for (k, v) in &self.mq_table {
-            let item = format!("{}  {}  {}  {}\n", k.topic_str(), k.broker_name(), k.queue_id(), v);
-
-            sb.push_str(&item);
+        f.write_str("\n\n#Consumer Offset#\n")?;
+        f.write_str("#Topic #Broker Name #QID #Consumer Offset\n")?;
+        for (queue, info) in &self.mq_table {
+            writeln!(
+                f,
+                "{}  {}  {}  {}",
+                queue.topic_str(),
+                queue.broker_name(),
+                queue.queue_id(),
+                info.commit_offset
+            )?;
         }
 
-        sb.push_str("\n\n#Consumer Pop Detail#\n");
-        sb.push_str("#Topic #Broker Name #QID #ProcessQueueInfo\n");
-        for (k, v) in &self.mq_pop_table {
-            let item = format!("{}  {}  {}  {}\n", k.topic_str(), k.broker_name(), k.queue_id(), v);
-
-            sb.push_str(&item);
+        f.write_str("\n\n#Consumer MQ Detail#\n")?;
+        f.write_str("#Topic #Broker Name #QID #ProcessQueueInfo\n")?;
+        for (queue, info) in &self.mq_table {
+            writeln!(
+                f,
+                "{}  {}  {}  {info}",
+                queue.topic_str(),
+                queue.broker_name(),
+                queue.queue_id()
+            )?;
         }
-        sb.push_str("\n\n#Consumer RT&TPS#\n");
-        sb.push_str(
+
+        f.write_str("\n\n#Consumer Pop Detail#\n")?;
+        f.write_str("#Topic #Broker Name #QID #ProcessQueueInfo\n")?;
+        for (queue, info) in &self.mq_pop_table {
+            writeln!(
+                f,
+                "{}  {}  {}  {info}",
+                queue.topic_str(),
+                queue.broker_name(),
+                queue.queue_id()
+            )?;
+        }
+
+        f.write_str("\n\n#Consumer RT&TPS#\n")?;
+        f.write_str(
             "#Topic #Pull RT #Pull TPS #Consume RT #ConsumeOK TPS #ConsumeFailed TPS #ConsumeFailedMsgsInHour\n",
-        );
-
-        for (k, v) in &self.status_table {
-            let item = format!(
-                "{} {} {} {} {} {} {}\n",
-                k, v.pull_rt, v.pull_tps, v.consume_rt, v.consume_ok_tps, v.consume_failed_tps, v.consume_failed_msgs
-            );
-
-            sb.push_str(&item);
+        )?;
+        for (topic, status) in &self.status_table {
+            writeln!(
+                f,
+                "{topic} {} {} {} {} {} {}",
+                status.pull_rt,
+                status.pull_tps,
+                status.consume_rt,
+                status.consume_ok_tps,
+                status.consume_failed_tps,
+                status.consume_failed_msgs
+            )?;
         }
 
-        sb.push_str("\n\n#User Consume Info#\n");
-        for (k, v) in &self.user_consumer_info {
-            let item = format!("{}: {}\n", k, v);
-            sb.push_str(&item);
+        f.write_str("\n\n#User Consume Info#\n")?;
+        for (key, value) in &self.user_consumer_info {
+            writeln!(f, "{key}: {value}")?;
         }
-        f.write_str(&sb)
+        Ok(())
     }
 }
 
@@ -584,12 +561,15 @@ mod tests {
         let encoded_text = std::str::from_utf8(&encoded).expect("encoded body should be utf8");
         assert!(encoded_text.contains("\"mqTable\":{{\"topic\":\"topic\""));
 
-        let java_body = encoded_text.replace("cachedMsgSizeInMib", "cachedMsgSizeInMiB");
-        let java_info = ConsumerRunningInfo::decode(java_body.as_bytes()).expect("decode Java queue statistics");
-        assert_eq!(java_info.mq_table[&mq].cached_msg_size_in_mib, 1);
+        assert!(encoded_text.contains("\"cachedMsgSizeInMiB\":1"));
+
+        let legacy_body = encoded_text.replace("cachedMsgSizeInMiB", "cachedMsgSizeInMib");
+        let legacy_info = ConsumerRunningInfo::decode(legacy_body.as_bytes()).expect("decode legacy queue statistics");
+        assert_eq!(legacy_info.mq_table[&mq].cached_msg_size_in_mib, 1);
 
         let decoded = ConsumerRunningInfo::decode(&encoded).expect("consumer running info should decode");
         assert_eq!(decoded.mq_table.get(&mq).map(|item| item.commit_offset), Some(100));
+        assert_eq!(decoded.mq_table[&mq].cached_msg_size_in_mib, 1);
         assert_eq!(decoded.mq_pop_table.get(&mq).map(|item| item.wait_ack_count()), Some(2));
         assert_eq!(
             decoded

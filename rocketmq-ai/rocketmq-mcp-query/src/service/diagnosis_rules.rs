@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::config::DiagnosisConfig;
+#[cfg(test)]
 use crate::config::DiagnosisOverride;
 use crate::model::diagnosis::ConfidenceBand;
 use crate::model::diagnosis::DiagnosisReport;
@@ -21,49 +22,28 @@ use crate::model::diagnosis::Recommendation;
 use crate::model::diagnosis::RootCauseCandidate;
 use crate::model::diagnosis::Severity;
 use crate::service::diagnosis_collector::evidence_id;
-use crate::service::diagnosis_collector::ConsumerLagEvidence;
 use crate::service::diagnosis_collector::LagFigures;
+use crate::service::diagnosis_collector::LagSources;
 use crate::service::diagnosis_service;
 use crate::service::diagnosis_service::Assessment;
 use crate::service::diagnosis_service::LagReport;
 use crate::service::diagnosis_service::LagSubject;
 use crate::tools::diagnosis_tools::DiagnoseConsumerLagArgs;
 use crate::tools::executor::NotFoundEntity;
+#[cfg(test)]
 use crate::tools::executor::ToolFailure;
 
-pub(crate) mod severity;
-pub(crate) mod table;
+mod advice;
+#[cfg(test)]
+mod golden;
+#[cfg(test)]
+mod rule_tests;
+#[cfg(test)]
+mod severity_tests;
 
-pub(crate) use table::conclusion;
-pub(crate) use table::Finding;
-
-pub(crate) const CONSUMER_LAG_RULES_VERSION: &str = "rocketmq-mcp.rules.consumer-lag.v3";
-
-/// The thresholds one diagnosis is evaluated against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Thresholds {
-    /// Backlog, in messages, up to which the group is healthy.
-    pub lag: i64,
-    /// Consume delay from which a backlog counts as delayed.
-    pub consume_delay_ms: u64,
-    /// In-flight messages from which a POP group holds too many unacknowledged.
-    pub pop_inflight: i64,
-    /// How recently a retry or dead-letter Topic must have received a message to count as growing.
-    pub retry_activity_window_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConsumerLagPolicy {
-    pub profile: String,
-    defaults: Thresholds,
-    overrides: Vec<DiagnosisOverride>,
-}
-
-impl Default for ConsumerLagPolicy {
-    fn default() -> Self {
-        Self::from(&DiagnosisConfig::default())
-    }
-}
+pub(crate) use rocketmq_admin_core::core::diagnosis::conclusion;
+use rocketmq_admin_core::core::diagnosis::{self, MissingTarget};
+pub(crate) use rocketmq_admin_core::core::diagnosis::{ConsumerLagPolicy, Thresholds, CONSUMER_LAG_RULES_VERSION};
 
 impl From<&DiagnosisConfig> for ConsumerLagPolicy {
     fn from(config: &DiagnosisConfig) -> Self {
@@ -80,40 +60,6 @@ impl From<&DiagnosisConfig> for ConsumerLagPolicy {
     }
 }
 
-impl ConsumerLagPolicy {
-    /// The thresholds for one Consumer Group, on one Topic or, with `topic` set to `None`, across
-    /// every Topic it consumes.
-    ///
-    /// Every override that selects the target applies, the least specific first: one that names
-    /// only the Topic, then one that names only the group, then one that names both. A later
-    /// override replaces only the thresholds it sets. An override that names a Topic never
-    /// applies to a diagnosis across Topics.
-    pub(crate) fn thresholds_for(&self, topic: Option<&str>, consumer_group: &str) -> Thresholds {
-        let mut matching = self
-            .overrides
-            .iter()
-            .filter(|entry| {
-                entry.topic.as_deref().is_none_or(|name| Some(name) == topic)
-                    && entry
-                        .consumer_group
-                        .as_deref()
-                        .is_none_or(|name| name == consumer_group)
-            })
-            .collect::<Vec<_>>();
-        matching.sort_by_key(|entry| (entry.consumer_group.is_some(), entry.topic.is_some()));
-        matching
-            .into_iter()
-            .fold(self.defaults, |thresholds, entry| Thresholds {
-                lag: entry.consumer_lag_threshold.unwrap_or(thresholds.lag),
-                consume_delay_ms: entry.consume_delay_threshold_ms.unwrap_or(thresholds.consume_delay_ms),
-                pop_inflight: entry.pop_inflight_threshold.unwrap_or(thresholds.pop_inflight),
-                retry_activity_window_ms: entry
-                    .retry_activity_window_ms
-                    .unwrap_or(thresholds.retry_activity_window_ms),
-            })
-    }
-}
-
 /// Evaluates the rules on `evidence` and writes the report.
 ///
 /// Missing evidence never fails a diagnosis. Without consumer lag the severity is unknown and no
@@ -121,12 +67,13 @@ impl ConsumerLagPolicy {
 /// which evidence is missing.
 pub(crate) fn evaluate(
     args: &DiagnoseConsumerLagArgs,
-    evidence: ConsumerLagEvidence,
+    evidence: LagSources,
     policy: &ConsumerLagPolicy,
 ) -> DiagnosisReport {
     let thresholds = policy.thresholds_for(Some(&args.topic), &args.consumer_group);
     let snapshot = evidence.snapshot(args);
-    let assessment = assess(&evidence, &thresholds);
+    let observations = evidence.evidence();
+    let assessment = diagnosis::assess(&observations, &thresholds).into();
     let mut report = consumer_lag_report(
         args,
         &policy.profile,
@@ -135,7 +82,7 @@ pub(crate) fn evaluate(
         evidence.lag.as_ref().ok().map(|lag| lag.figures()),
         assessment,
     );
-    let absent_targets = absent_targets(&evidence);
+    let absent_targets = observations.missing_targets();
     if !absent_targets.is_empty() {
         report_absent_targets(args, &absent_targets, &mut report);
     }
@@ -181,109 +128,129 @@ pub(crate) fn consumer_lag_report(
     })
 }
 
-/// Grades the backlog and collects what the rules conclude about it.
-fn assess(evidence: &ConsumerLagEvidence, thresholds: &Thresholds) -> Assessment {
-    let Some(input) = table::RuleInput::new(evidence, thresholds) else {
-        return Assessment {
-            severity: Severity::Unknown,
-            backlog: false,
-            findings: Vec::new(),
-        };
-    };
-    Assessment {
-        severity: severity::grade(input.lag, thresholds, input.consumption_stopped()),
-        backlog: input.has_backlog(),
-        findings: table::evaluate(&input),
-    }
+/// What a rule concluded.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Finding {
+    pub cause: String,
+    pub confidence: f32,
+    pub reasoning: String,
+    /// The evidence items the conclusion rests on.
+    pub evidence_refs: Vec<&'static str>,
+    /// Whether the condition stops the group from consuming at all.
+    pub stops_consumption: bool,
+    pub recommendation: Recommendation,
 }
 
-/// A diagnosis target that a completed lookup established does not exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AbsentTarget {
-    entity: NotFoundEntity,
-    /// The evidence item that recorded the missing target.
-    evidence_id: &'static str,
-    source_tool: &'static str,
-}
-
-/// Collects the Topic and Consumer Group lookups that reported `not_found`.
-///
-/// A missing Topic is listed first because it also explains a missing lag result.
-fn absent_targets(evidence: &ConsumerLagEvidence) -> Vec<AbsentTarget> {
-    let lookups = [
-        (
-            evidence_id::TOPIC_ROUTE,
-            "rocketmq_get_topic_route",
-            evidence.route.as_ref().err(),
-        ),
-        (
-            evidence_id::CONSUMER_LAG,
-            "rocketmq_get_consumer_lag",
-            evidence.lag.as_ref().err(),
-        ),
-    ];
-    let mut targets = Vec::<AbsentTarget>::new();
-    for (evidence_id, source_tool, error) in lookups {
-        let Some(entity @ (NotFoundEntity::Topic | NotFoundEntity::ConsumerGroup)) =
-            error.and_then(ToolFailure::not_found_entity)
-        else {
-            continue;
-        };
-        if targets.iter().all(|target| target.entity != entity) {
-            targets.push(AbsentTarget {
-                entity,
-                evidence_id,
-                source_tool,
-            });
+impl From<diagnosis::Finding> for Finding {
+    fn from(finding: diagnosis::Finding) -> Self {
+        Self {
+            cause: finding.cause,
+            confidence: finding.confidence,
+            reasoning: finding.reasoning,
+            evidence_refs: finding.evidence_refs,
+            stops_consumption: finding.stops_consumption,
+            recommendation: finding.advice.into(),
         }
     }
-    targets
+}
+
+impl From<diagnosis::Severity> for Severity {
+    fn from(severity: diagnosis::Severity) -> Self {
+        match severity {
+            diagnosis::Severity::Healthy => Self::Healthy,
+            diagnosis::Severity::Low => Self::Low,
+            diagnosis::Severity::Medium => Self::Medium,
+            diagnosis::Severity::High => Self::High,
+            diagnosis::Severity::Critical => Self::Critical,
+            diagnosis::Severity::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<diagnosis::Assessment> for Assessment {
+    fn from(assessment: diagnosis::Assessment) -> Self {
+        Self {
+            severity: assessment.severity.into(),
+            backlog: assessment.backlog,
+            findings: assessment
+                .findings
+                .into_iter()
+                .map(|(id, finding)| (id, finding.into()))
+                .collect(),
+        }
+    }
+}
+
+impl From<MissingTarget> for NotFoundEntity {
+    fn from(target: MissingTarget) -> Self {
+        match target {
+            MissingTarget::Topic => Self::Topic,
+            MissingTarget::ConsumerGroup => Self::ConsumerGroup,
+        }
+    }
 }
 
 /// Replaces the "evidence is missing, collect it again" conclusion with the definite one:
 /// the target does not exist, so there is no backlog to analyze and retrying cannot help.
-fn report_absent_targets(args: &DiagnoseConsumerLagArgs, targets: &[AbsentTarget], report: &mut DiagnosisReport) {
+fn report_absent_targets(
+    args: &DiagnoseConsumerLagArgs,
+    targets: &[(MissingTarget, diagnosis::EvidenceSource)],
+    report: &mut DiagnosisReport,
+) {
     const ABSENT_TARGET_CONFIDENCE: f32 = 0.90;
 
-    let name = |entity: NotFoundEntity| match entity {
-        NotFoundEntity::Topic => args.topic.as_str(),
-        _ => args.consumer_group.as_str(),
+    let name = |target| match target {
+        MissingTarget::Topic => args.topic.as_str(),
+        MissingTarget::ConsumerGroup => args.consumer_group.as_str(),
     };
     report.summary = format!(
         "Consumer lag diagnosis for group {} on topic {} is Unknown because the {} does not exist in the selected \
          cluster.",
         args.consumer_group,
         args.topic,
-        targets[0].entity.label()
+        NotFoundEntity::from(targets[0].0).label()
     );
     report.confidence = ABSENT_TARGET_CONFIDENCE;
     report.confidence_band = ConfidenceBand::High;
     report.root_causes = targets
         .iter()
-        .map(|target| RootCauseCandidate {
-            rule_id: conclusion::TARGET_NOT_FOUND.to_string(),
-            cause: format!("The {} does not exist in the selected cluster", target.entity.label()),
-            confidence: ABSENT_TARGET_CONFIDENCE,
-            evidence_refs: vec![target.evidence_id.to_string()],
-            reasoning: format!(
-                "{} reported that {} {} was not found.",
-                target.source_tool,
-                target.entity.label(),
-                name(target.entity)
-            ),
+        .map(|&(target, source)| {
+            let entity = NotFoundEntity::from(target);
+            let source_tool = report
+                .evidence_snapshot
+                .items
+                .iter()
+                .find(|item| item.id == source.id())
+                .map(|item| item.source_tool.as_str())
+                .unwrap_or(source.id());
+            RootCauseCandidate {
+                rule_id: conclusion::TARGET_NOT_FOUND.to_string(),
+                cause: format!("The {} does not exist in the selected cluster", entity.label()),
+                confidence: ABSENT_TARGET_CONFIDENCE,
+                evidence_refs: vec![source.id().to_string()],
+                reasoning: format!(
+                    "{} reported that {} {} was not found.",
+                    source_tool,
+                    entity.label(),
+                    name(target)
+                ),
+            }
         })
         .collect();
     report.recommendations = targets
         .iter()
-        .map(|target| Recommendation {
-            action: target.entity.suggestion().to_string(),
-            priority: "high".to_string(),
-            rationale: format!(
-                "The {} was not found, so there is no backlog to analyze.",
-                target.entity.label()
-            ),
-            risk: "None. Listing names is read-only.".to_string(),
-            verification: "Run the diagnosis again with the confirmed name.".to_string(),
+        .map(|&(target, _)| {
+            let entity = NotFoundEntity::from(target);
+            Recommendation {
+                action: entity.suggestion().to_string(),
+                priority: "high".to_string(),
+                rationale: format!(
+                    "The {} was not found, so there is no backlog to analyze.",
+                    entity.label()
+                ),
+                risk: "None. Listing names is read-only.".to_string(),
+                verification: "Run the diagnosis again with the confirmed name.".to_string(),
+            }
         })
         .collect();
 }
@@ -297,7 +264,7 @@ mod tests {
     use crate::service::diagnosis_collector::fixtures::queue_behind;
     use crate::tools::executor::ToolRejection;
 
-    fn diagnose(evidence: ConsumerLagEvidence) -> DiagnosisReport {
+    fn diagnose(evidence: LagSources) -> DiagnosisReport {
         evaluate(&fixtures::args(), evidence, &ConsumerLagPolicy::default())
     }
 
@@ -315,7 +282,7 @@ mod tests {
 
     #[test]
     fn unavailable_evidence_produces_partial_unknown_without_root_causes() {
-        let report = diagnose(ConsumerLagEvidence {
+        let report = diagnose(LagSources {
             lag: Err(ToolFailure::Rejected(ToolRejection::TimedOut { timeout_ms: 5_000 })),
             route: fixtures::unavailable(),
             broker: None,

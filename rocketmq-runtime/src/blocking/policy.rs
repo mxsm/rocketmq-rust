@@ -93,10 +93,9 @@ pub enum BlockingLane {
     CpuCrypto,
     /// User consume listeners, which may block for a whole consume timeout.
     ///
-    /// Unlike the other lanes this one does not draw from the global blocking
-    /// budget: it has a capacity of its own, and the Tokio blocking pool is
-    /// sized to hold it as well, so a slow listener cannot take slots that
-    /// storage or metadata I/O count on, and they cannot starve listeners.
+    /// This lane has its own concurrency budget and runs listener calls on
+    /// dedicated threads outside Tokio's blocking pool. These threads enter
+    /// the owning runtime so listeners can access its Tokio context.
     ConsumeListener,
 }
 

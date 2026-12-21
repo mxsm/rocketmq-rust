@@ -27,10 +27,9 @@ use std::time::Instant;
 
 use crossterm::event::EventStream;
 use ratatui::DefaultTerminal;
+use rocketmq_admin_core::client_adapter::services::topic::{TopicUpdateReport, TopicUpdateTracker};
 use rocketmq_admin_core::client_adapter::ClientRuntime;
-use rocketmq_admin_core::client_adapter::ClientRuntimeConfig;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_runtime::ScopeId;
 use rocketmq_runtime::TaskKind;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -39,8 +38,10 @@ use tokio::task::JoinSet;
 use tokio_stream::StreamExt;
 
 use crate::action::Action;
+use crate::action::CommandFailure;
 use crate::admin_facade::TuiAdminFacade;
-use crate::commands::execute_command_with_progress;
+#[cfg(feature = "agent-control")]
+use crate::agent::admission::Outcome;
 use crate::monitoring;
 use crate::motion::FRAMES_PER_SECOND;
 use crate::progress::CommandProgress;
@@ -54,13 +55,26 @@ use crate::state::ToastLevel;
 use crate::ui::ColorDepth;
 use crate::ui::ViewCache;
 use crate::view_model::CommandResultViewModel;
+use crate::view_model::TopicUpdateStatus;
+
+#[cfg(feature = "agent-control")]
+mod admission;
+mod execution;
+mod supervised;
+use supervised::change_label;
 
 pub struct RocketmqTuiApp {
+    confirmation: Option<execution::CommandRequest>,
+    review: Option<supervised::Review>,
+    #[cfg(feature = "agent-control")]
+    agent: admission::Controller,
     admin_facade: TuiAdminFacade,
     should_quit: bool,
     state: AppState,
     action_tx: mpsc::Sender<QueuedAction>,
     action_rx: mpsc::Receiver<QueuedAction>,
+    inspection_tx: mpsc::Sender<crate::inspection::Picker>,
+    inspection_rx: mpsc::Receiver<crate::inspection::Picker>,
     action_queue_diagnostics: Arc<ActionQueueDiagnostics>,
     running_task: Option<RunningCommandTask>,
     monitoring: Option<monitoring::Reader>,
@@ -121,8 +135,10 @@ pub struct ActionQueueSnapshot {
 /// command still drains the client scope the command used.
 struct RunningCommandTask {
     execution_id: u64,
-    /// Nothing is ever sent: the command's task observes this sender being dropped.
-    _stop_on_drop: oneshot::Sender<()>,
+    topic_update: Option<TopicUpdateTracker>,
+    // Ordinary commands stop on drop. A supervised commit closes its write
+    // gate via the tracker and lets its worker finish the session shutdown.
+    _stop_on_drop: Option<oneshot::Sender<()>>,
 }
 
 /// Marks a command whose future panicked while it was polled.
@@ -159,19 +175,29 @@ impl<F: Future> Future for ContainPanic<F> {
 }
 
 impl RocketmqTuiApp {
+    #[cfg(test)]
     pub fn new(client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>) -> Self {
         Self::with_admin_facade(TuiAdminFacade::new(client_runtime))
     }
 
     pub fn with_admin_facade(admin_facade: TuiAdminFacade) -> Self {
         let (action_tx, action_rx) = mpsc::channel(ACTION_QUEUE_CAPACITY);
-        let state = AppState::new(admin_facade.namesrv_addr());
+        let (inspection_tx, inspection_rx) = mpsc::channel(1);
+        let mut state = AppState::new(admin_facade.namesrv_addr());
+        state.context_name = admin_facade.context_name().map(str::to_owned);
+        state.acl_configured = admin_facade.acl_configured();
         Self {
             admin_facade,
+            confirmation: None,
+            review: None,
+            #[cfg(feature = "agent-control")]
+            agent: admission::Controller::default(),
             should_quit: false,
             state,
             action_tx,
             action_rx,
+            inspection_tx,
+            inspection_rx,
             action_queue_diagnostics: Arc::new(ActionQueueDiagnostics::default()),
             running_task: None,
             monitoring: None,
@@ -192,6 +218,12 @@ impl RocketmqTuiApp {
     }
 
     pub fn quit(&mut self) {
+        #[cfg(feature = "agent-control")]
+        if let Some(panel) = &self.state.agent {
+            panel.disable();
+            self.check_agent_lifetime();
+        }
+        self.discard_confirmation();
         self.abort_running_task();
         self.should_quit = true;
     }
@@ -286,6 +318,11 @@ fn try_send_progress(
 impl RocketmqTuiApp {
     pub async fn run(mut self, mut terminal: DefaultTerminal) -> anyhow::Result<()> {
         let result = self.run_events(&mut terminal).await;
+        #[cfg(feature = "agent-control")]
+        if let Some(panel) = &self.state.agent {
+            panel.disable();
+            self.check_agent_lifetime();
+        }
         self.shutdown_commands().await;
         result
     }
@@ -296,16 +333,31 @@ impl RocketmqTuiApp {
         self.view.icons = crate::terminal::BrokerIcons::detect();
         let mut events = EventStream::new();
         while !self.should_quit() {
+            #[cfg(feature = "agent-control")]
+            let incoming = self.agent.inbox.recv();
+            #[cfg(not(feature = "agent-control"))]
+            let incoming = std::future::pending::<Option<()>>();
             tokio::select! {
+                Some(_request) = incoming => {
+                    #[cfg(feature = "agent-control")]
+                    self.receive_agent(_request, |app| app.draw_frame(terminal))?;
+                },
                 _ = interval.tick() => {
                     if crate::terminal::recover_if_disturbed(terminal, self.state.mouse_capture())? {
                         self.view.icons.invalidate();
                         self.redraw = true;
                     }
+                    #[cfg(feature = "agent-control")]
+                    self.refresh_agent();
+                    self.refresh_review();
                     self.refresh_monitoring();
+                    if self.state.inspection.as_ref().is_some_and(|p| p.closed()) {
+                        self.state.inspection = None;
+                        self.redraw = true;
+                    }
                     self.state.advance_animation();
                     if self.take_frame_due() {
-                        crate::terminal::draw(terminal, &mut self.view, |frame, view| crate::ui::render(frame, &mut self.state, view))?;
+                        self.draw_frame(terminal)?;
                     }
                 },
                 Some(Ok(event)) = events.next() => {
@@ -314,6 +366,9 @@ impl RocketmqTuiApp {
                     if let Some(enabled) = self.pending_mouse_capture.take() {
                         crate::terminal::set_mouse_capture(terminal.backend_mut(), enabled)?;
                     }
+                },
+                Some(picker) = self.inspection_rx.recv() => {
+                    self.show_candidates(picker);
                 },
                 Some(queued) = self.action_rx.recv() => {
                     self.action_queue_diagnostics.dequeue(queued.id);
@@ -341,6 +396,15 @@ impl RocketmqTuiApp {
         Ok(())
     }
 
+    fn draw_frame(&mut self, terminal: &mut DefaultTerminal) -> std::io::Result<()> {
+        let written = crate::terminal::draw(terminal, &mut self.view, |frame, view| {
+            crate::ui::render(frame, &mut self.state, view)
+        });
+        #[cfg(feature = "agent-control")]
+        let written = self.finish_agent_frame(written);
+        written
+    }
+
     /// Returns whether the current tick has to draw, and consumes a pending request.
     ///
     /// Transitions get every tick and ambient effects every other one. A screen that
@@ -365,16 +429,47 @@ impl RocketmqTuiApp {
         if self.state.execution.execution_id() != Some(reader.execution_id) {
             return;
         }
-        if let Some(update) = reader.latest() {
-            if reader.accept_progress(update.sequence) {
-                self.state.progress_message = Some(update.message);
+        match reader.latest() {
+            None => return,
+            Some(monitoring::Update::Manual {
+                sequence,
+                message,
+                history,
+            }) => {
+                if reader.accept_progress(sequence) {
+                    self.state.progress_message = Some(message);
+                }
+                self.state.monitoring = Some(history);
             }
-            self.state.monitoring = Some(update.history);
-            self.redraw = true;
+            #[cfg(feature = "agent-control")]
+            Some(monitoring::Update::Agent { summary, result }) => {
+                if !self.state.showing_agent_result() || !reader.accept_progress(summary.rounds_completed as usize) {
+                    return;
+                }
+                let Some(snapshot) = self.agent.monitor_progress(reader.execution_id, summary) else {
+                    return;
+                };
+                self.state.set_result(Arc::unwrap_or_clone(result), ResultTone::Normal);
+                self.state.progress_message = self.state.monitoring.as_ref().map(|history| history.status());
+                if let Some(view) = self.state.result_mut() {
+                    view.agent_snapshot = Some(snapshot);
+                }
+            }
         }
+        self.redraw = true;
     }
 
     fn apply_action(&mut self, action: Action) {
+        #[cfg(feature = "agent-control")]
+        if matches!(
+            action,
+            Action::CommandSucceeded { .. }
+                | Action::AgentQuerySucceeded { .. }
+                | Action::CommandFailed { .. }
+                | Action::ProgressUpdated { .. }
+        ) {
+            self.check_agent_lifetime();
+        }
         match action {
             Action::Quit => self.quit(),
             Action::FocusNext => self.focus_next(),
@@ -382,9 +477,20 @@ impl RocketmqTuiApp {
             Action::FocusSearch => self.state.set_focus(FocusArea::Search),
             Action::FocusNamesrv => self.state.set_focus(FocusArea::Namesrv),
             Action::SearchChanged(search) => self.state.set_search(search),
+            Action::NamesrvChanged(_addr) if self.admin_facade.context_name().is_some() => {
+                #[cfg(feature = "agent-control")]
+                if _addr != self.state.namesrv_addr {
+                    if let Some(panel) = &self.state.agent {
+                        panel.disable();
+                    }
+                    self.refresh_agent();
+                }
+            }
             Action::NamesrvChanged(namesrv_addr) => {
                 self.admin_facade.set_namesrv_addr(Some(namesrv_addr.clone()));
                 self.state.namesrv_addr = namesrv_addr;
+                #[cfg(feature = "agent-control")]
+                self.refresh_agent();
             }
             Action::ExecuteRequested => self.prepare_execution(),
             Action::ConfirmRequested {
@@ -392,12 +498,8 @@ impl RocketmqTuiApp {
                 command_id,
                 expected,
             } => {
-                // A replacement command may enter confirmation without ever
-                // reaching start_execution. Retire the old live feed now.
-                if self.monitoring.is_some() {
-                    self.abort_running_task();
-                    self.state.progress_message = None;
-                }
+                self.take_over();
+                self.state.overlay_scroll = 0;
                 self.state.confirm_input.clear();
                 self.state.last_error = None;
                 self.state.execution = CommandExecutionState::Confirming {
@@ -427,15 +529,22 @@ impl RocketmqTuiApp {
                 result,
             } => {
                 if self.is_current_running_execution(execution_id) {
-                    self.clear_running_task(execution_id);
-                    self.monitoring = None;
-                    self.state.set_result(result, ResultTone::Normal);
-                    self.state.progress_message = Some(format!("finished {command_id}"));
-                    self.state.mark_run_finished();
-                    self.state.execution = CommandExecutionState::Succeeded {
-                        execution_id,
-                        command_id,
-                    };
+                    self.show_completed_result(execution_id, command_id, result);
+                }
+            }
+            #[cfg(feature = "agent-control")]
+            Action::AgentQuerySucceeded {
+                execution_id,
+                command_id,
+                result,
+                summary,
+            } => {
+                if self.is_current_running_execution(execution_id) {
+                    let snapshot = self.agent.finish(execution_id, Outcome::Succeeded(summary));
+                    self.show_completed_result(execution_id, command_id, result);
+                    if let Some(view) = self.state.result_mut() {
+                        view.agent_snapshot = snapshot;
+                    }
                 }
             }
             Action::CommandFailed {
@@ -444,48 +553,44 @@ impl RocketmqTuiApp {
                 error,
             } => {
                 if self.is_current_running_execution(execution_id) {
+                    let (result, message) = self.failure_view(execution_id, &command_id, &error);
                     self.clear_running_task(execution_id);
                     self.monitoring = None;
-                    self.state.last_error = Some(error.clone());
-                    self.state.progress_message = Some(format!("failed {command_id}"));
-                    self.state.set_result(
-                        CommandResultViewModel::error("Command Failed", error),
-                        ResultTone::Failure,
-                    );
-                    self.state.mark_run_finished();
-                    self.state.execution = CommandExecutionState::Failed {
-                        execution_id,
-                        command_id,
-                    };
+                    #[cfg(feature = "agent-control")]
+                    self.agent.finish(execution_id, Outcome::Failed(error.code()));
+                    self.show_failed_result(execution_id, command_id, result, message);
                 }
             }
             Action::CancelExecution {
                 execution_id,
                 command_id,
             } => {
-                if self.state.execution.execution_id() == Some(execution_id) {
+                if matches!(&self.state.execution,
+                    CommandExecutionState::Running { execution_id: id, command_id: cmd }
+                    | CommandExecutionState::Confirming { execution_id: id, command_id: cmd, .. }
+                    if *id == execution_id && *cmd == command_id)
+                {
+                    self.discard_confirmation();
                     let was_running = self.is_current_running_execution(execution_id);
-                    self.abort_running_task_if_matches(execution_id);
-                    self.state.execution = CommandExecutionState::Cancelled {
-                        execution_id,
-                        command_id,
-                    };
+                    let report = self.abort_running_task_if_matches(execution_id);
                     self.state.confirm_input.clear();
                     if was_running {
-                        self.monitoring = None;
-                        self.state.monitoring = None;
-                        self.state.mark_run_finished();
-                        self.state.progress_message =
-                            Some("cancelled locally; late result will be ignored".to_string());
-                        self.state.notify(
-                            ToastLevel::Warning,
-                            "Cancelled locally. A request the server accepted is not undone.",
+                        #[cfg(feature = "agent-control")]
+                        self.agent.finish(
+                            execution_id,
+                            Outcome::Cancelled(rocketmq_tui_protocol::CancellationReason::PreemptedByUser),
                         );
+                        self.monitoring = None;
+                        self.show_stopped_result(&command_id, report);
                     } else {
                         self.state.clear_run_timing();
                         self.state
                             .notify(ToastLevel::Info, "Confirmation cancelled. Nothing was sent.");
                     }
+                    self.state.execution = CommandExecutionState::Cancelled {
+                        execution_id,
+                        command_id,
+                    };
                 }
             }
             Action::HelpToggled => {
@@ -523,6 +628,8 @@ impl RocketmqTuiApp {
                             .is_some_and(|reader| reader.accept_progress(sequence))
                     })
                 {
+                    #[cfg(feature = "agent-control")]
+                    self.agent.progress(execution_id);
                     self.state.progress_message = Some(message);
                 }
             }
@@ -535,6 +642,7 @@ impl RocketmqTuiApp {
             FocusArea::Search => FocusArea::CommandTree,
             FocusArea::CommandTree => FocusArea::Args,
             FocusArea::Args => FocusArea::Result,
+            FocusArea::Result if self.state.context_name.is_some() => FocusArea::Search,
             FocusArea::Result => FocusArea::Namesrv,
         });
     }
@@ -542,6 +650,7 @@ impl RocketmqTuiApp {
     fn focus_previous(&mut self) {
         self.state.set_focus(match self.state.focus {
             FocusArea::Namesrv => FocusArea::Result,
+            FocusArea::Search if self.state.context_name.is_some() => FocusArea::Result,
             FocusArea::Search => FocusArea::Namesrv,
             FocusArea::CommandTree => FocusArea::Search,
             FocusArea::Args => FocusArea::CommandTree,
@@ -549,94 +658,31 @@ impl RocketmqTuiApp {
         });
     }
 
-    fn prepare_execution(&mut self) {
-        if !self.state.validate_selected_form() {
-            let command = self.state.selected_command().clone();
-            let invalid = self.state.form.validation_errors().len();
-            self.state.last_error = Some("fix argument validation errors before executing".to_string());
-            self.state.set_focus(FocusArea::Args);
-            // Land on the first field that needs attention.
-            if let Some(index) = self.state.form.first_invalid_arg(&command) {
-                self.state.focus_arg(index);
-            }
-            self.state.flag_invalid();
-            self.state.notify(
-                ToastLevel::Error,
-                if invalid == 1 {
-                    "1 parameter needs attention".to_string()
-                } else {
-                    format!("{invalid} parameters need attention")
-                },
-            );
+    fn show_completed_result(&mut self, execution_id: u64, command_id: String, result: CommandResultViewModel) {
+        self.clear_running_task(execution_id);
+        self.monitoring = None;
+        // A completed RPC batch can still leave targets failed or uncertain.
+        if let Some(status) = result
+            .topic_update_status()
+            .filter(|status| *status != TopicUpdateStatus::Succeeded)
+        {
+            let message = format!("{} · {}", change_label(&command_id), status.as_str());
+            self.show_failed_result(execution_id, command_id, result, message);
             return;
         }
-
-        let execution_id = self.state.next_execution_id();
-        let command = self.state.selected_command().clone();
-        if let Some(expected) = command.expected_confirmation(&self.state.form) {
-            self.apply_action(Action::ConfirmRequested {
-                execution_id,
-                command_id: command.id.to_string(),
-                expected,
-            });
-        } else {
-            self.start_execution(execution_id, command.id.to_string());
-        }
-    }
-
-    fn start_execution(&mut self, execution_id: u64, command_id: String) {
-        self.abort_running_task();
-        self.apply_action(Action::CommandStarted {
+        self.state.set_result(result, ResultTone::Normal);
+        self.state.progress_message = Some(format!("finished {command_id}"));
+        self.state.mark_run_finished();
+        self.state.execution = CommandExecutionState::Succeeded {
             execution_id,
-            command_id: command_id.clone(),
-        });
-        let facade = match self.command_facade(execution_id) {
-            Ok(facade) => facade,
-            Err(error) => {
-                self.apply_action(Action::CommandFailed {
-                    execution_id,
-                    command_id,
-                    error: error.to_string(),
-                });
-                return;
-            }
+            command_id,
         };
-        let client_runtime = facade.client_runtime();
-        let command = self.state.selected_command().clone();
-        let form = self.state.form.clone();
-        let progress_tx = self.action_tx.clone();
-        let progress_diagnostics = Arc::clone(&self.action_queue_diagnostics);
-        let updates = (command.id == monitoring::COMMAND).then(|| self.monitoring_channel(execution_id));
-        let operation = async move {
-            execute_command_with_progress(&facade, &command, &form, updates, move |progress| {
-                try_send_progress(&progress_tx, &progress_diagnostics, execution_id, progress);
-            })
-            .await
-        };
-        self.spawn_command_task(execution_id, command_id, client_runtime, operation);
     }
 
     fn monitoring_channel(&mut self, execution_id: u64) -> monitoring::Publisher {
         let (sender, reader) = monitoring::Reader::channel(execution_id);
         self.monitoring = Some(reader);
         sender
-    }
-
-    fn command_facade(&self, execution_id: u64) -> CanonicalResult<TuiAdminFacade> {
-        let parent = self.admin_facade.client_runtime();
-        let scope = ScopeId::try_new(format!("command-{execution_id}"))
-            .map_err(|_| crate::errors::invariant_violated("invalid command runtime scope"))?;
-        let context = parent
-            .service_context()
-            .try_component(scope)
-            .map_err(|error| rocketmq_error::Error::caused_by(error.descriptor(), error))?;
-        let client_runtime = ClientRuntime::try_new(
-            context,
-            ClientRuntimeConfig::default(),
-            parent.telemetry_handle().clone(),
-        )
-        .map_err(|error| error.into_error())?;
-        Ok(self.admin_facade.with_client_runtime(client_runtime))
     }
 
     /// Runs `operation` on the runtime and hands its outcome to the interface thread.
@@ -654,9 +700,36 @@ impl RocketmqTuiApp {
     ) where
         F: Future<Output = CanonicalResult<CommandResultViewModel>> + Send + 'static,
     {
+        self.spawn_command_worker(
+            execution_id,
+            command_id,
+            client_runtime,
+            operation,
+            |execution_id, command_id, result| Action::CommandSucceeded {
+                execution_id,
+                command_id,
+                result,
+            },
+        );
+    }
+
+    // Both entrypoints settle on the UI thread only after the same isolated
+    // client cleanup. Carry the typed projection with the completed view.
+    fn spawn_command_worker<F, T>(
+        &mut self,
+        execution_id: u64,
+        command_id: String,
+        client_runtime: Arc<ClientRuntime>,
+        operation: F,
+        success: fn(u64, String, T) -> Action,
+    ) where
+        F: Future<Output = CanonicalResult<T>> + Send + 'static,
+        T: Send + 'static,
+    {
         let (stop_on_drop, mut stopped) = oneshot::channel::<()>();
         let (completion_tx, completion_rx) = oneshot::channel();
         let reported_command_id = command_id.clone();
+        let acl_configured = self.admin_facade.acl_configured();
         let task = async move {
             let outcome = tokio::select! {
                 biased;
@@ -684,15 +757,23 @@ impl RocketmqTuiApp {
                 )),
             };
             let _ = completion_tx.send(Some(match result {
-                Ok(result) => Action::CommandSucceeded {
-                    execution_id,
-                    command_id,
-                    result,
-                },
+                Ok(result) => success(execution_id, command_id, result),
                 Err(error) => Action::CommandFailed {
                     execution_id,
                     command_id,
-                    error: error.to_string(),
+                    error: if !report.is_healthy() {
+                        CommandFailure::Cleanup(error.to_string())
+                    } else if rocketmq_admin_core::client_adapter::services::cluster::ClusterService::is_out_of_scope(
+                        &error,
+                    ) {
+                        CommandFailure::OutOfScope
+                    } else if acl_configured
+                        && rocketmq_admin_core::client_adapter::services::error_view::is_permission_denied(&error)
+                    {
+                        CommandFailure::PermissionDenied
+                    } else {
+                        CommandFailure::Other(error.to_string())
+                    },
                 },
             }));
         };
@@ -710,7 +791,7 @@ impl RocketmqTuiApp {
             self.apply_action(Action::CommandFailed {
                 execution_id,
                 command_id: reported_command_id,
-                error: error.to_string(),
+                error: CommandFailure::Other(error.to_string()),
             });
             return;
         }
@@ -721,13 +802,16 @@ impl RocketmqTuiApp {
                 Err(_) => Some(Action::CommandFailed {
                     execution_id,
                     command_id: reported_command_id,
-                    error: crate::errors::invariant_violated("admin command task failed").to_string(),
+                    error: CommandFailure::Other(
+                        crate::errors::invariant_violated("admin command task failed").to_string(),
+                    ),
                 }),
             }
         });
         self.running_task = Some(RunningCommandTask {
             execution_id,
-            _stop_on_drop: stop_on_drop,
+            topic_update: None,
+            _stop_on_drop: Some(stop_on_drop),
         });
     }
 
@@ -740,7 +824,12 @@ impl RocketmqTuiApp {
     }
 
     async fn shutdown_commands(&mut self) {
+        self.discard_confirmation();
         self.abort_running_task();
+        #[cfg(feature = "agent-control")]
+        if let Some(worker) = self.agent.change.take() {
+            worker.shutdown().await;
+        }
         while let Some(completion) = self.command_tasks.join_next().await {
             self.complete_command_task(completion);
         }
@@ -756,25 +845,57 @@ impl RocketmqTuiApp {
         )
     }
 
-    fn abort_running_task(&mut self) {
-        // Dropping the handle is what stops the command.
+    fn show_candidates(&mut self, picker: crate::inspection::Picker) {
+        if matches!(&self.state.execution,
+            CommandExecutionState::Running { execution_id, command_id }
+                if *execution_id == picker.execution_id && command_id == "inspect.message")
+            && !picker.closed()
+        {
+            self.state.inspection = Some(picker);
+            self.redraw = true;
+        }
+    }
+
+    fn abort_running_task(&mut self) -> Option<TopicUpdateReport> {
+        self.state.inspection = None;
+        // Close the write gate and capture evidence before dropping the stop
+        // sender. The worker can still be polling a request on another thread.
+        let report = self
+            .running_task
+            .as_ref()
+            .and_then(|task| task.topic_update.as_ref())
+            .and_then(TopicUpdateTracker::cancel);
         self.running_task = None;
         if self.monitoring.take().is_some() {
             self.state.monitoring = None;
         }
+        report
     }
 
-    fn abort_running_task_if_matches(&mut self, execution_id: u64) {
+    fn abort_running_task_if_matches(&mut self, execution_id: u64) -> Option<TopicUpdateReport> {
+        #[cfg(feature = "agent-control")]
+        if let Some(report) = self.stop_change(execution_id) {
+            return report;
+        }
         if self
             .running_task
             .as_ref()
             .is_some_and(|task| task.execution_id == execution_id)
         {
-            self.abort_running_task();
+            return self.abort_running_task();
         }
+        None
     }
 
     fn clear_running_task(&mut self, execution_id: u64) {
+        if self
+            .state
+            .inspection
+            .as_ref()
+            .is_some_and(|p| p.execution_id == execution_id)
+        {
+            self.state.inspection = None;
+        }
         if self
             .running_task
             .as_ref()
@@ -804,6 +925,58 @@ mod tests {
     use super::*;
     use crate::admin_facade::test_client_runtime;
     use crate::admin_facade::TuiAdminFacade;
+
+    #[test]
+    fn acl_indicator_only_shows_presence_on_wide_and_narrow_screens() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        use rocketmq_admin_core::core::security::AdminCredentials;
+
+        for width in [64, 80, 160] {
+            for configured in [false, true] {
+                let credentials = configured.then(|| {
+                    AdminCredentials::try_new("canary-access", "canary-secret", Some("canary-token".into())).unwrap()
+                });
+                let facade = TuiAdminFacade::new(test_client_runtime()).with_credentials(credentials);
+                let mut app = RocketmqTuiApp::with_admin_facade(facade);
+                let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+                terminal
+                    .draw(|frame| crate::ui::render(frame, &mut app.state, &mut app.view))
+                    .unwrap();
+                let screen = crate::test_support::screen(terminal.backend().buffer());
+                assert_eq!(screen.contains("ACL configured"), configured);
+                assert!(!screen.contains("canary-"));
+                assert!(!format!("{:?}", app.state).contains("canary-"));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_network_command_stops_before_confirmation_if_nameserver_is_unset_or_cleared() {
+        use rocketmq_admin_core::core::security::AdminCredentials;
+
+        let credentials = AdminCredentials::try_new("canary-access", "canary-secret", None).unwrap();
+        let facade = TuiAdminFacade::new(test_client_runtime()).with_credentials(Some(credentials));
+        let mut app = RocketmqTuiApp::with_admin_facade(facade);
+        for cleared in [false, true] {
+            if cleared {
+                app.apply_action(Action::NamesrvChanged("selected.example.test".into()));
+                app.apply_action(Action::NamesrvChanged("  ".into()));
+            }
+            select_dangerous_auth_user_delete(&mut app);
+            app.apply_action(Action::ExecuteRequested);
+            assert!(app.running_task.is_none());
+            assert!(!matches!(app.state.execution, CommandExecutionState::Confirming { .. }));
+            assert_eq!(app.state.focus, FocusArea::Namesrv);
+            let detail = app.state.last_error.as_deref().unwrap();
+            assert!(detail.contains("NameServer"));
+            assert!(!detail.contains("canary-"));
+        }
+        app.apply_action(Action::NamesrvChanged("selected.example.test".into()));
+        select_dangerous_auth_user_delete(&mut app);
+        app.apply_action(Action::ExecuteRequested);
+        assert!(matches!(app.state.execution, CommandExecutionState::Confirming { .. }));
+    }
 
     #[test]
     fn app_can_be_constructed_with_admin_facade() {
@@ -978,7 +1151,7 @@ mod tests {
             async {
                 let aborted = Arc::new(AtomicBool::new(false));
                 let mut app = RocketmqTuiApp::new(test_client_runtime());
-                let client_runtime = app.command_facade(7).unwrap().client_runtime();
+                let client_runtime = app.admin_facade.for_execution(7).unwrap().client_runtime();
                 app.spawn_command_task(
                     7,
                     "message.consume".to_string(),

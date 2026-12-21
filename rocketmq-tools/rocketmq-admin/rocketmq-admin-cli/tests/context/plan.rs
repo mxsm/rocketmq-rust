@@ -23,6 +23,10 @@ use tokio::net::TcpListener;
 
 use super::{Fixture, REFERENCES, example, lag::serve_frames, machine, settings, verify};
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[path = "plan/apply.rs"]
+mod apply;
+
 const ARGS: &[&str] = &[
     "plan",
     "offset",

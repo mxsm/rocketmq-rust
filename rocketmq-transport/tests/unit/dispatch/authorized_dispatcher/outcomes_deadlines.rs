@@ -943,7 +943,7 @@ async fn one_way_deferred_outcome_is_a_policy_error_without_inline_write_or_obse
 
     assert!(matches!(
         result,
-        Err(AuthorizedDispatchError::OneWayOutcome { outcome: "deferred" })
+        Err(AuthorizedDispatchError::InvalidOneWayResponseAction { action: "deferred" })
     ));
     harness.assert_no_response().await;
     assert_eq!(state.processes.load(Ordering::SeqCst), 1);

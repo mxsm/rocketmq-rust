@@ -1598,7 +1598,9 @@ impl DefaultMQProducer {
         // Replies need the Broker's reply opcode. Prepared messages need the transaction
         // flag on their own request. A batch request cannot express either operation.
         if msg.property(MessageConst::PROPERTY_MESSAGE_TYPE) == Some(mix_all::REPLY_MESSAGE_FLAG)
-            || msg.property(MessageConst::PROPERTY_TRANSACTION_PREPARED) == Some("true")
+            || msg
+                .property(MessageConst::PROPERTY_TRANSACTION_PREPARED)
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
         {
             return None;
         }
@@ -3139,7 +3141,10 @@ mod tests {
             ("PGROUP\u{1}g\u{2}", false),
             ("MSG_TYPE\u{1}reply\u{2}", false),
             ("TRAN_MSG\u{1}true\u{2}", false),
+            ("TRAN_MSG\u{1}TrUe\u{2}", false),
+            ("TRAN_MSG\u{1}TRUE\u{2}", false),
             ("TRAN_MSG\u{1}false\u{2}", true),
+            ("TRAN_MSG\u{1}1\u{2}", true),
         ] {
             let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
             *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into()).unwrap();

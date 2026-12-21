@@ -78,7 +78,10 @@ pub trait SubscriptionControl: Send + Sync {
     /// the expression, or the subscription cannot be registered with the broker.
     async fn subscribe_with_expression(&self, topic: &str, sub_expression: &str) -> crate::ClientResult<()>;
 
-    /// Subscribes to the specified topic with a filter expression and a queue-change listener.
+    /// Subscribes to a topic with a tag expression and a queue-change listener.
+    ///
+    /// For SQL92 filtering, use [`Self::subscribe_with_selector`] with
+    /// `Some(MessageSelector::by_sql(predicate))`.
     ///
     /// The listener is invoked whenever the set of assigned [`MessageQueue`]s changes for
     /// this topic due to rebalance.
@@ -88,7 +91,8 @@ pub trait SubscriptionControl: Send + Sync {
     /// # Arguments
     ///
     /// * `topic` - The name of the topic to subscribe to.
-    /// * `sub_expression` - A tag expression or SQL-92 predicate. Pass `"*"` for all messages.
+    /// * `sub_expression` - A tag or a list of tags separated by `||`, such as
+    ///   `TagA || TagB`. An empty string or `*` matches all tags.
     /// * `listener` - A [`MessageQueueListener`] notified on queue assignment changes.
     ///
     /// # Errors
@@ -229,6 +233,9 @@ pub trait SubscriptionControl: Send + Sync {
 
     /// Registers a listener that is notified when the set of [`MessageQueue`]s for a topic changes.
     ///
+    /// In the default consumer, registering another listener for the same
+    /// topic replaces the previous listener.
+    ///
     /// This function does not block the calling thread.
     ///
     /// # Arguments
@@ -238,8 +245,9 @@ pub trait SubscriptionControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if a listener is already registered for the given topic, or if the
-    /// registration fails due to an internal error.
+    /// The default consumer returns an error if its implementation is
+    /// unavailable or if a running consumer fails to fetch the topic's
+    /// queues. A failed fetch leaves the new listener installed.
     async fn register_topic_message_queue_change_listener<TL>(
         &self,
         topic: &str,
@@ -266,7 +274,9 @@ pub trait AssignmentControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the consumer is not in the running state.
+    /// The default LitePull consumer returns an error if its internal implementation
+    /// has not been initialized. After a successful [`assign`](Self::assign),
+    /// `assignment()` can return the configured queues even before `start()`.
     async fn assignment(&self) -> crate::ClientResult<HashSet<MessageQueue>>;
 
     /// Manually assigns the given [`MessageQueue`]s to this consumer, bypassing broker rebalance.
@@ -303,7 +313,8 @@ pub trait AssignmentControl: Send + Sync {
 
     /// Seeks the fetch position of the specified [`MessageQueue`] to the given offset.
     ///
-    /// The next [`poll`] invocation will return messages starting from `offset`.
+    /// The next pull for this queue starts at `offset`. The next [`poll`] can return
+    /// messages from another assigned queue or an empty batch if the timeout expires.
     /// This function does not block the calling thread.
     ///
     /// # Arguments
@@ -384,7 +395,9 @@ pub trait AssignmentControl: Send + Sync {
     ///
     /// # Returns
     ///
-    /// `true` if the queue is paused, `false` otherwise.
+    /// For an initialized `DefaultLitePullConsumer`, returns `true` for a paused
+    /// or unassigned queue and `false` for an active assigned queue. Returns
+    /// `false` if the consumer implementation is unavailable.
     ///
     /// [`poll`]: MessagePoll::poll
     async fn is_paused(&self, message_queue: &MessageQueue) -> bool;

@@ -125,6 +125,9 @@ pub enum TransportContractViolation {
     ResponseOneWayHead,
     #[error("remoting response body length overflowed")]
     ResponseBodyLengthOverflow,
+    /// The positive wire length announced by the peer, including its four-byte prefix, exceeds the frame limit.
+    #[error("inbound remoting frame is too large")]
+    InboundFrameTooLarge { actual: u64, maximum: u64 },
     #[error("remoting response body is too large")]
     ResponseBodyTooLarge { actual: u64, maximum: u64 },
     #[error("remoting response body length is not representable on this platform")]
@@ -203,6 +206,7 @@ impl TransportContractViolation {
             Self::DeferredRetainedSizeOverflow
             | Self::DeferredRetainedSizeUnderreported
             | Self::ResponseBodyLengthOverflow
+            | Self::InboundFrameTooLarge { .. }
             | Self::ResponseBodyTooLarge { .. }
             | Self::ResponseBodyLengthNotRepresentable { .. } => CanonicalCondition::ResourceExhausted,
             Self::MissingEmbeddedAuthentication | Self::RequestContextMissingEmbeddedAuthentication => {

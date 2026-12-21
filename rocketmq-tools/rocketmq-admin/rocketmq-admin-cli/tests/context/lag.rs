@@ -180,8 +180,9 @@ pub(super) async fn serve_frames(
                 while let Some(request) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
                     let result = responder.borrow_mut()(&request);
                     let Some(response) = result else {
-                        std::future::pending::<()>().await;
-                        return;
+                        // Lose only this reply. Count subsequent reads or accidental
+                        // retries even if the client reuses the same connection.
+                        continue;
                     };
                     let response = response
                         .set_opaque(request.opaque())

@@ -137,10 +137,7 @@ impl DefaultMQProducerBuilder {
 
     #[inline]
     pub fn name_server_addr(mut self, name_server_addr: impl Into<CheetahString>) -> Self {
-        self.client_config.namesrv_addr = Some(name_server_addr.into());
-        self.client_config
-            .namespace_initialized
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.client_config.set_namesrv_addr(name_server_addr.into());
         self
     }
 
@@ -258,8 +255,9 @@ impl DefaultMQProducerBuilder {
         self
     }
 
-    /// Set the maximum timeout per request (milliseconds).
-    /// None means no limit
+    /// Caps the timeout in milliseconds for each send attempt that has a retry remaining.
+    /// The final or only attempt can use the remaining overall send budget.
+    /// Omit this call to use the overall deadline for every attempt.
     #[inline]
     pub fn send_msg_max_timeout_per_request(mut self, timeout: u32) -> Self {
         self.send_msg_max_timeout_per_request = Some(timeout);

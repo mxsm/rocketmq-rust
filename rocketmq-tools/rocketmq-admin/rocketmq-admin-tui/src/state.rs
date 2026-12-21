@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(feature = "agent-control")]
+mod agent;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -381,7 +384,66 @@ impl CommandFormState {
             }
         }
 
+        if matches!(command.id, "diagnose.lag" | "watch.lag") && self.validation_errors.is_empty() {
+            self.validate_lag_query(command.id);
+        }
+        if command.id == "inspect.message" {
+            if self.message_lookup().is_err() {
+                self.validation_errors
+                    .insert("key".into(), "set exactly one key, unique ID or physical ID".into());
+            }
+            if self
+                .number_u64("since_seconds")
+                .is_ok_and(|s| !(1..=86400).contains(&s))
+            {
+                self.validation_errors
+                    .insert("since_seconds".into(), "must be 1 to 86400 seconds".into());
+            }
+        }
         self.validation_errors.is_empty()
+    }
+
+    pub(crate) fn message_lookup(&self) -> CanonicalResult<rocketmq_admin_core::read_client_adapter::inspect::Lookup> {
+        use rocketmq_admin_core::read_client_adapter::inspect::Lookup;
+        let input = |name| self.raw_value(name).filter(|s| !s.is_empty());
+        match (input("key"), input("unique_id"), input("physical_id")) {
+            (Some(key), None, None) => Ok(Lookup::Key(key.into())),
+            (None, Some(id), None) => Ok(Lookup::UniqueId(id.into())),
+            (None, None, Some(id)) => Ok(Lookup::PhysicalId(id.into())),
+            _ => Err(crate::errors::argument_invalid(
+                "specify exactly one message identifier",
+            )),
+        }
+    }
+
+    fn validate_lag_query(&mut self, id: &str) {
+        use rocketmq_admin_core::core::consumer_observation::{LagWatchPlan, QueueSampleRequest};
+
+        if !QueueSampleRequest::valid_identifier(self.raw_value("group").unwrap_or_default().trim()) {
+            self.validation_errors
+                .insert("group".into(), "enter one consumer group".into());
+        }
+        if !QueueSampleRequest::valid_business_topic(self.raw_value("topic").unwrap_or_default().trim()) {
+            self.validation_errors
+                .insert("topic".into(), "enter one business topic".into());
+        }
+
+        let Ok(seconds) = self.number_u64("interval_seconds") else {
+            return;
+        };
+        if !(1..=60).contains(&seconds) {
+            self.validation_errors
+                .insert("interval_seconds".into(), "must be 1 to 60 seconds".into());
+        } else if id == "watch.lag" {
+            let Ok(rounds) = self.number_u64("rounds") else { return };
+            if !(2..=12).contains(&rounds) {
+                self.validation_errors
+                    .insert("rounds".into(), "must be 2 to 12 rounds".into());
+            } else if LagWatchPlan::try_new(rounds as usize, std::time::Duration::from_secs(seconds)).is_err() {
+                self.validation_errors
+                    .insert("interval_seconds".into(), "window exceeds ten minutes".into());
+            }
+        }
     }
 
     /// Reads a required argument and trims surrounding whitespace.
@@ -642,6 +704,22 @@ impl Motion {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) enum ChangePreview {
+    #[default]
+    Direct,
+    Unsupported(&'static str),
+    Loading,
+    Failed(String),
+    Ready(Vec<String>),
+}
+
+impl ChangePreview {
+    pub(crate) fn blocked(&self) -> bool {
+        matches!(self, Self::Loading | Self::Failed(_))
+    }
+}
+
 #[derive(Debug)]
 pub struct AppState {
     commands: Vec<CommandSpec>,
@@ -650,16 +728,27 @@ pub struct AppState {
     collapsed_categories: BTreeSet<CommandCategory>,
     pub focus: FocusArea,
     pub namesrv_addr: String,
+    /// The startup context fixes the NameServer for the lifetime of the window.
+    pub(crate) context_name: Option<String>,
+    #[cfg(feature = "agent-control")]
+    pub(crate) agent: Option<crate::agent::session::Panel>,
+    #[cfg(feature = "agent-control")]
+    agent_result: Option<Box<agent::AgentResult>>,
+    pub(crate) acl_configured: bool,
     pub search: String,
     pub form: CommandFormState,
     pub execution: CommandExecutionState,
     pub last_error: Option<String>,
     pub progress_message: Option<String>,
+    pub(crate) inspection: Option<crate::inspection::Picker>,
     /// Last published snapshot while running, then Core's reconciled window.
     pub(crate) monitoring: Option<Arc<monitoring::History>>,
     pub(crate) trend: monitoring::TrendCursor,
     pub show_help: bool,
     pub confirm_input: String,
+    pub(crate) change_preview: ChangePreview,
+    /// A command ID alone cannot tell a supervised patch from a legacy update.
+    pub(crate) reviewed_execution: Option<u64>,
     /// Scroll offset of the open overlay.
     pub overlay_scroll: usize,
     /// Whether the result pane covers the whole workspace.
@@ -701,6 +790,12 @@ impl AppState {
             collapsed_categories: BTreeSet::new(),
             focus,
             namesrv_addr: namesrv_addr.unwrap_or_default().to_string(),
+            context_name: None,
+            #[cfg(feature = "agent-control")]
+            agent: None,
+            #[cfg(feature = "agent-control")]
+            agent_result: None,
+            acl_configured: false,
             search: String::new(),
             form,
             execution: CommandExecutionState::Idle,
@@ -710,9 +805,12 @@ impl AppState {
             trend: monitoring::TrendCursor::default(),
             show_help: false,
             confirm_input: String::new(),
+            change_preview: ChangePreview::default(),
+            reviewed_execution: None,
             overlay_scroll: 0,
             result_zoom: false,
             result: None,
+            inspection: None,
             detail: None,
             toast: None,
             form_memory: BTreeMap::new(),
@@ -885,6 +983,10 @@ impl AppState {
 
     /// Moves focus, discarding per-focus transient state.
     pub fn set_focus(&mut self, focus: FocusArea) {
+        if focus == FocusArea::Namesrv && self.context_name.is_some() {
+            self.notify(ToastLevel::Info, "NameServer fixed by --context");
+            return;
+        }
         if self.focus == focus {
             return;
         }
@@ -904,12 +1006,12 @@ impl AppState {
     /// Returns the input that typed characters go to, if any.
     pub fn active_input(&self) -> Option<InputTarget> {
         match self.overlay() {
-            Overlay::Confirm => return Some(InputTarget::Confirm),
+            Overlay::Confirm => return (!self.change_preview.blocked()).then_some(InputTarget::Confirm),
             Overlay::Help | Overlay::Detail => return None,
             Overlay::None => {}
         }
         match self.focus {
-            FocusArea::Namesrv => Some(InputTarget::Namesrv),
+            FocusArea::Namesrv => self.context_name.is_none().then_some(InputTarget::Namesrv),
             FocusArea::Search => Some(InputTarget::Search),
             FocusArea::Args => {
                 let arg = self.form.current_arg(self.selected_command())?;
@@ -976,8 +1078,27 @@ impl AppState {
         self.result.as_mut()
     }
 
+    /// A running agent monitor can already have a complete, versioned table.
+    /// Other live commands keep their existing progress presentation.
+    pub(crate) fn displayed_result(&self) -> Option<&ResultView> {
+        if self.execution.phase() == ExecutionPhase::Running {
+            #[cfg(feature = "agent-control")]
+            self.agent_snapshot()?;
+            #[cfg(not(feature = "agent-control"))]
+            return None;
+        }
+        self.result()
+    }
+
     pub(crate) fn lag_history(&self) -> Option<&monitoring::History> {
         match &self.execution {
+            // Opening or dismissing a confirmation can replace the status
+            // while leaving a completed monitoring result on screen.
+            CommandExecutionState::Confirming { .. } | CommandExecutionState::Cancelled { .. }
+                if self.result.is_some() =>
+            {
+                self.monitoring.as_deref().filter(|h| !h.series().is_empty())
+            }
             CommandExecutionState::Running { command_id, .. } | CommandExecutionState::Succeeded { command_id, .. }
                 if command_id == monitoring::COMMAND =>
             {
@@ -1032,8 +1153,25 @@ impl AppState {
         } else {
             self.detail = None;
         }
+        // The Core event list grows by appending rows until the retention
+        // limit. Keep the user's place when a round or the final result lands.
+        #[cfg(feature = "agent-control")]
+        let viewport = self
+            .displayed_result()
+            .filter(|_| monitoring.is_some())
+            .map(|result| (result.top(), result.cursor(), result.column()));
         self.monitoring = monitoring;
-        self.result = Some(ResultView::new(result, tone, execution));
+        let mut view = ResultView::new(result, tone, execution);
+        if execution.is_some_and(|(_, id)| self.reviewed_execution == Some(id)) {
+            view.unverified_target = false;
+        }
+        self.result = Some(view);
+        #[cfg(feature = "agent-control")]
+        if let (Some((top, cursor, column)), Some(result)) = (viewport, self.result.as_mut()) {
+            result.scroll_viewport(top as isize, 1);
+            result.select_row(cursor);
+            result.move_columns(column as isize);
+        }
     }
 
     pub fn clear_result(&mut self) {
@@ -1264,6 +1402,54 @@ impl AppState {
                 format!("Type '{expected}' to execute {}", command.id)
             }
         })
+    }
+
+    /// Copy only typed intent from the currently displayed preview. Never
+    /// carry over a confirmation or replace an operator's existing draft.
+    pub(crate) fn copy_rewind(&mut self, visible_id: u64) {
+        const RESET: &str = "offset.reset_by_time";
+        let CommandExecutionState::Succeeded {
+            command_id,
+            execution_id,
+        } = &self.execution
+        else {
+            return;
+        };
+        if self.focus != FocusArea::Result || command_id != "plan.offset" {
+            return;
+        }
+        let Some((id, draft)) = self.displayed_result().and_then(|view| view.rewind.as_ref()) else {
+            return;
+        };
+        if id != execution_id || *id != visible_id || self.context_name.as_ref() != Some(&draft.context) {
+            return;
+        }
+        if (self.form.command_id() == RESET && self.form.dirty()) || self.form_memory.contains_key(RESET) {
+            self.notify(
+                ToastLevel::Warning,
+                "Reset draft preserved. Clear it with Ctrl+D in Parameters before copying.",
+            );
+            return;
+        }
+        let Some(index) = self.commands.iter().position(|spec| spec.id == RESET) else {
+            return;
+        };
+        let mut form = CommandFormState::for_command(&self.commands[index]);
+        form.set_value("group", draft.group.clone());
+        form.set_value("topic", draft.topic.clone());
+        form.set_value("timestamp", draft.timestamp.to_string());
+        self.search.clear();
+        self.collapsed_categories.remove(&self.commands[index].category);
+        self.select_command_index(index);
+        self.form = form;
+        self.confirm_input.clear();
+        self.result_zoom = false;
+        self.set_focus(FocusArea::Args);
+        self.focus_arg(0);
+        self.notify(
+            ToastLevel::Info,
+            "Reset form filled only. Review the target and confirm separately.",
+        );
     }
 
     fn select_command_index(&mut self, index: usize) {

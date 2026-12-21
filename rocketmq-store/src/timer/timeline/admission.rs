@@ -56,8 +56,10 @@ struct DiskSpaceSnapshot {
 }
 
 impl DiskSpaceCache {
-    /// Returns `(available, total)` bytes, calling `query` only when the cached values are older
-    /// than the refresh interval. A failed query is returned and not cached.
+    /// Returns available and total bytes as `(available, total)`.
+    /// Calls `query` when no sample exists or the sample is at least
+    /// `DISK_SPACE_REFRESH_INTERVAL` old. A failed query returns its error
+    /// without replacing the cached sample.
     fn get_or_refresh(
         &self,
         now: Instant,

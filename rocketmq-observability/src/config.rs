@@ -268,11 +268,12 @@ pub struct PrometheusOverrides {
 }
 
 impl ObservabilityOverrides {
-    /// Applies only explicitly configured file fields to a service-owned base.
+    /// Applies file overrides to the service configuration. `serviceInstanceId` can
+    /// replace `service_instance_id`. The service name, namespace and version stay unchanged.
     ///
-    /// Omitted fields preserve the base value, configured maps replace their
-    /// base maps, and each signal exporter determines that signal's enabled
-    /// state. Service identity fields are intentionally not part of this type.
+    /// Omitted settings retain their base values except for derived flags. Configured maps
+    /// replace the corresponding base maps. A supplied exporter sets its signal's enabled
+    /// state. The top-level `enabled` flag is always recomputed from metrics, traces and logs.
     pub fn apply_to(&self, target: &mut ObservabilityConfig) {
         if let Some(environment) = &self.environment {
             target.environment = environment.clone();

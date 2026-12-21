@@ -30,7 +30,7 @@ use rocketmq_error::RecoveryHint;
 use rocketmq_error::SharedError;
 use rocketmq_error::ViewContextViolation;
 
-use crate::request_outcome::OutboundRequestStage;
+use crate::outbound_request::OutboundRequestStage;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum TransportOperation {

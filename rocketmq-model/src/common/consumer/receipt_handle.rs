@@ -419,8 +419,9 @@ impl fmt::Display for ReceiptHandle {
 
 /// Builder for constructing ReceiptHandle instances
 ///
-/// Provides a fluent API for building ReceiptHandle objects with
-/// optional field validation.
+/// Setters store the supplied values without validating them. Unset fields
+/// keep their defaults. [`Self::build`] computes `next_visible_time` as
+/// `retrieve_time + invisible_time` and preserves the supplied receipt handle text.
 ///
 /// # Example
 /// ```
@@ -438,6 +439,8 @@ impl fmt::Display for ReceiptHandle {
 ///     .commit_log_offset(5000)
 ///     .receipt_handle("encoded_handle")
 ///     .build();
+/// assert_eq!(handle.next_visible_time(), 1_030_000);
+/// assert_eq!(handle.receipt_handle(), "encoded_handle");
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct ReceiptHandleBuilder {

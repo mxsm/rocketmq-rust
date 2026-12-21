@@ -399,7 +399,10 @@ pub fn decode_batch(input: &Bytes) -> Result<Vec<StoredMessage>, FrameError> {
 ///
 /// # Errors
 ///
-/// Returns the first invalid frame or body-policy error.
+/// Returns `FrameError::InvalidSize` if the initial record-size scan fails,
+/// or `FrameError::Capacity` if reserving space for the result fails.
+/// After these checks, returns the first frame decoding or body-policy
+/// error encountered in input order.
 pub fn decode_batch_with_policy(input: &Bytes, policy: ReadPolicy) -> Result<Vec<StoredMessage>, FrameError> {
     walk_batch(input, InvalidRecord::Fail, |view| view.materialize(policy).map(Some)).map(|batch| batch.messages)
 }
@@ -459,9 +462,10 @@ pub struct DecodedBatch {
     pub unread: usize,
 }
 
-/// Decodes like [`decode_batch_with_policy`], but reports a complete record that fails to decode,
-/// for example a body that cannot be decompressed, in [`DecodedBatch::skipped`] and keeps the others.
-/// Retrying such a record can never succeed, so a consumer must not stop on it.
+/// Decodes complete records using the supplied [`ReadPolicy`]. If a record fails
+/// to decode under that policy, records the failure in [`DecodedBatch::skipped`]
+/// and continues with the next complete record. A body that fails decompression
+/// may still be readable as stored bytes when decompression is disabled.
 ///
 /// # Errors
 ///

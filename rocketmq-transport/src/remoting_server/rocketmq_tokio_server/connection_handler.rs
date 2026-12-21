@@ -115,7 +115,7 @@ where
             )
             .await
         {
-            Ok(outcome) => outcome.keeps_session_open(),
+            Ok(dispatch_submission) => dispatch_submission.keeps_session_open(),
             Err(_) => false,
         }
     }

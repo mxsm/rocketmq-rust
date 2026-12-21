@@ -42,7 +42,10 @@ pub trait Attribute: Send + Sync {
     fn is_changeable(&self) -> bool;
 }
 
-/// Base implementation of the Attribute trait that can be extended by concrete attribute types.
+/// Stores the name and changeability flag shared by concrete attributes.
+///
+/// Types such as [`bool_attribute::BooleanAttribute`] embed this value and
+/// implement [`Attribute`] with their own [`Attribute::verify`] rules.
 #[derive(Debug, Clone)]
 pub struct AttributeBase {
     /// The name of the attribute.

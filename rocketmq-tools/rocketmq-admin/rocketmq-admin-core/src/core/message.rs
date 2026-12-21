@@ -24,6 +24,9 @@ use crate::core::queue::QueueRef;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+mod tail;
+pub use tail::{MessageTailQueryAdmin, TailMessage, TailRequest};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageRecord {
     pub topic: String,
@@ -92,6 +95,36 @@ pub trait MessageMetadataQueryAdmin: Send {
         &'a mut self,
         request: &'a MessageMetadataRequest,
     ) -> AdminFuture<'a, MessageMetadata>;
+
+    /// Read a physical identifier on an exact master without materializing the body.
+    fn query_message_metadata_pinned<'a>(
+        &'a mut self,
+        _request: &'a MessageMetadataRequest,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, MessageMetadata> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "query_message_metadata_pinned",
+                "Pinned lookup is unavailable for this adapter",
+            ))
+        })
+    }
+
+    /// Look up a logical queue position on a pinned master without reading
+    /// the message body or advancing a consumer offset.
+    fn query_queue_message_metadata<'a>(
+        &'a mut self,
+        _queue: &'a QueueRef,
+        _offset: i64,
+        _masters: &'a BTreeMap<String, String>,
+    ) -> AdminFuture<'a, Option<MessageMetadata>> {
+        Box::pin(async {
+            Err(crate::core::AdminError::operation_failed(
+                "query_queue_message_metadata",
+                "Position lookup is unavailable for this adapter",
+            ))
+        })
+    }
 }
 
 /// Concurrent, read-only lookup of a physical or producer-assigned Message ID in an explicit Topic.

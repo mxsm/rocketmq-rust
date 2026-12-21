@@ -33,10 +33,10 @@ use crate::error::TransportError;
 use crate::error_helpers::client_not_started;
 use crate::error_helpers::connection_failed_without_source_for_remote;
 use crate::error_helpers::TransportStage;
-use crate::request_outcome::OutboundRequestContract;
-use crate::request_outcome::OutboundRequestRejection;
-use crate::request_outcome::OutboundRequestResult;
-use crate::request_outcome::OutboundRequestStage;
+use crate::outbound_request::OutboundRequestContract;
+use crate::outbound_request::OutboundRequestRejection;
+use crate::outbound_request::OutboundRequestResult;
+use crate::outbound_request::OutboundRequestStage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 
@@ -183,7 +183,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
                     })
                 }
                 .await;
-                self.record_nameserver_outcome(
+                self.record_nameserver_latency_or_error(
                     Some(&metric_identity),
                     Some(&metric_lease),
                     started_at.elapsed(),
@@ -357,7 +357,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
             self.session_cache_identity(addr, &client)
         };
 
-        let outcome = match client.send_read(request, deadline).await {
+        let final_request_result = match client.send_read(request, deadline).await {
             Ok(OutboundRequestResult::Response(response)) => {
                 if response.code() == ResponseCode::GoAway.to_i32() {
                     self.telemetry.record_go_away_received();
@@ -367,7 +367,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
                 apply_final_hooks(response, remote_address)
             }
             Ok(OutboundRequestResult::Rejected(rejection)) => {
-                if rejection.reason() == crate::request_outcome::OutboundRequestRejectionReason::DeadlineExpired
+                if rejection.reason() == crate::outbound_request::OutboundRequestRejectionReason::DeadlineExpired
                     && matches!(
                         rejection.stage(),
                         OutboundRequestStage::Writing | OutboundRequestStage::AwaitingResponse
@@ -392,13 +392,13 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
             }
         };
         let latency = start.elapsed();
-        self.record_nameserver_outcome(
+        self.record_nameserver_latency_or_error(
             nameserver_metric_addr.as_ref(),
             nameserver_lease.as_ref(),
             latency,
-            matches!(&outcome, Ok(OutboundRequestResult::Response(_))),
+            matches!(&final_request_result, Ok(OutboundRequestResult::Response(_))),
         );
-        match &outcome {
+        match &final_request_result {
             Ok(OutboundRequestResult::Response(_)) => debug!(
                 endpoint_kind = if nameserver_request { "nameserver" } else { "direct" },
                 nameserver_generation = ?nameserver_generation,
@@ -411,7 +411,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
                 "request did not produce a response"
             ),
         }
-        outcome
+        final_request_result
     }
 }
 

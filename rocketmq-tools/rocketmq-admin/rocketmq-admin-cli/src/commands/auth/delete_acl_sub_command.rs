@@ -19,6 +19,9 @@ use rocketmq_admin_core::client_adapter::services::auth::DeleteAclRequest;
 use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
+use crate::ui::prompt::ConfirmationArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 
 #[derive(Debug, Clone, Parser)]
 #[command(group(ArgGroup::new("target")
@@ -56,6 +59,8 @@ pub struct DeleteAclSubCommand {
         help = "the resources of acl to delete"
     )]
     resources: Option<String>,
+    #[command(flatten)]
+    confirmation: ConfirmationArgs,
 }
 
 impl CommandExecute for DeleteAclSubCommand {
@@ -70,6 +75,24 @@ impl CommandExecute for DeleteAclSubCommand {
             self.subject.clone(),
             self.resources.clone(),
         )?;
+        let resource = request
+            .resource()
+            .map(prompt_label)
+            .unwrap_or_else(|| "all resources".to_owned());
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Delete ACL for",
+            format!(
+                "{} on {resource} from {}",
+                prompt_label(request.subject().as_str()),
+                super::deletion_scope(request.target())
+            ),
+            self.confirmation.yes,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result =
             AuthService::delete_acl_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
         for broker_addr in result.broker_addrs {

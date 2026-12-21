@@ -168,7 +168,7 @@ fn cancellation_restart_failure_and_confirmation_retire_the_exact_feed() {
     app.apply_action(Action::CommandFailed {
         execution_id: 2,
         command_id: COMMAND.into(),
-        error: "offline".into(),
+        error: crate::action::CommandFailure::Other("offline".into()),
     });
     assert!(next.is_closed());
     assert_eq!(app.action_queue_snapshot().monitoring_bytes, 0);

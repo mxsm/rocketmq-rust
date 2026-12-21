@@ -566,13 +566,15 @@ fn build_final_message(
         .message_mut()
         .set_topic(CheetahString::from_string(payload.real_topic.clone()));
     let properties = final_message.message_mut().properties_mut();
+    if !crate::timer::timer_message_store::keeps_deliver_time(&payload.real_topic) {
+        properties.remove(MessageConst::PROPERTY_TIMER_DELIVER_MS);
+    }
     for property in [
         MessageConst::PROPERTY_REAL_TOPIC,
         MessageConst::PROPERTY_REAL_QUEUE_ID,
         MessageConst::PROPERTY_TIMER_OUT_MS,
         MessageConst::PROPERTY_TIMER_DELAY_SEC,
         MessageConst::PROPERTY_TIMER_DELAY_MS,
-        MessageConst::PROPERTY_TIMER_DELIVER_MS,
         MessageConst::PROPERTY_TIMER_ROLL_TIMES,
         MessageConst::PROPERTY_TIMER_ROLL_LABEL,
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,

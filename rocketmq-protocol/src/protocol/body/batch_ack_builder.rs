@@ -156,11 +156,16 @@ pub fn build_batch_ack_requests_with_limits(
     result.requests = brokers
         .into_iter()
         .map(|(broker_name, checkpoints)| {
-            let mut acks = Vec::with_capacity(checkpoints.len());
+            let checkpoint_count = checkpoints.len();
+            let mut acks = Vec::with_capacity(checkpoint_count);
             let mut entry_indexes = Vec::new();
             for pending in checkpoints.into_values() {
                 acks.push(pending.ack);
-                entry_indexes.extend(pending.entry_indexes);
+                if checkpoint_count == 1 {
+                    entry_indexes = pending.entry_indexes;
+                } else {
+                    entry_indexes.extend(pending.entry_indexes);
+                }
             }
             let broker_name = CheetahString::from(broker_name);
             BatchAckBrokerRequest {
@@ -342,8 +347,8 @@ mod tests {
     #[test]
     fn broker_and_checkpoint_identity_are_grouped_without_mixing() {
         let receipts = [
-            receipt(10, "broker-a", 1, 10),
             receipt(20, "broker-a", 1, 20),
+            receipt(10, "broker-a", 1, 10),
             receipt(10, "broker-b", 1, 11),
         ];
         let inputs = receipts
@@ -361,7 +366,9 @@ mod tests {
         assert!(built.failures.is_empty());
         assert_eq!(built.requests.len(), 2);
         assert_eq!(built.requests[0].body.acks.len(), 2);
+        assert_eq!(built.requests[0].entry_indexes, vec![1, 0]);
         assert_eq!(built.requests[1].body.acks.len(), 1);
+        assert_eq!(built.requests[1].entry_indexes, vec![2]);
     }
 
     #[test]

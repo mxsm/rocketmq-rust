@@ -255,3 +255,73 @@ pub(crate) fn pulse_cases() -> [PulseCase; 6] {
         monitor(2),
     ]
 }
+
+/// One in-scope agent proposal for every Dangerous catalog command. `$B`
+/// stands for a master pinned by the test context, `$C` for its cluster.
+#[cfg(feature = "agent-control")]
+pub(crate) const DANGEROUS_PROPOSALS: &[(&str, &[(&str, &str)])] = &[
+    ("topic.delete", &[("topic", "Orders"), ("cluster_name", "$C")]),
+    ("namesrv.kv.delete", &[("namespace", "Staging"), ("key", "order")]),
+    ("namesrv.write_perm.wipe", &[("broker_name", "$B")]),
+    ("auth.user.delete", &[("username", "worker"), ("cluster_name", "$C")]),
+    ("auth.acl.delete", &[("subject", "User:worker"), ("cluster_name", "$C")]),
+    ("broker.clean_expired_cq", &[("cluster_name", "$C")]),
+    ("broker.delete_expired_commit_log", &[("cluster_name", "$C")]),
+    ("broker.clean_unused_topic", &[("broker_name", "$B")]),
+    ("broker.reset_master_flush_offset", &[("offset", "0")]),
+    (
+        "broker.cold_data_flow_ctr_remove",
+        &[("consumer_group", "workers"), ("cluster_name", "$C")],
+    ),
+    (
+        "broker.switch_timer_engine",
+        &[("engine_type", "R"), ("cluster_name", "$C")],
+    ),
+    (
+        "controller.elect_master",
+        &[("cluster_name", "$C"), ("broker_name", "$B"), ("broker_id", "0")],
+    ),
+    (
+        "controller.metadata.clean",
+        &[("broker_name", "$B"), ("cluster_name", "$C")],
+    ),
+    (
+        "consumer.delete_subscription_group",
+        &[("group_name", "workers"), ("cluster_name", "$C")],
+    ),
+    (
+        "offset.skip_accumulated",
+        &[("group", "workers"), ("topic", "Orders"), ("cluster", "$C")],
+    ),
+    (
+        "offset.reset_by_time",
+        &[("group", "workers"), ("topic", "Orders"), ("timestamp", "0")],
+    ),
+    (
+        "offset.reset_by_time_old",
+        &[
+            ("group", "workers"),
+            ("topic", "Orders"),
+            ("timestamp", "0"),
+            ("cluster", "$C"),
+        ],
+    ),
+    ("static_topic.remap", &[("topic", "Orders"), ("cluster_names", "$C")]),
+];
+
+/// Build the public parameters of one [`DANGEROUS_PROPOSALS`] row.
+#[cfg(feature = "agent-control")]
+pub(crate) fn dangerous_params(
+    command: rocketmq_tui_protocol::ProposalCommand,
+    fields: &[(&str, &str)],
+    broker: &str,
+    cluster: &str,
+) -> rocketmq_tui_protocol::ProposalParams {
+    rocketmq_tui_protocol::ProposalParams::from_fields(
+        command,
+        fields
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.replace("$B", broker).replace("$C", cluster))),
+    )
+    .unwrap()
+}

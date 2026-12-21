@@ -44,6 +44,41 @@ fn static_topic_mapping_inconsistent(reason: impl Into<String>) -> Error {
     crate::error::route_inconsistent("static_topic_mapping", reason)
 }
 
+// Mapping details use i64 while the exported plan uses u64. The epoch must fit both.
+fn next_mapping_epoch(previous: Option<i64>) -> Result<i64> {
+    let now = i64::try_from(current_millis())
+        .map_err(|_| static_topic_mapping_inconsistent("Current time exceeds the mapping epoch range"))?;
+    previous
+        .unwrap_or(now)
+        .checked_add(1000)
+        .map(|next| next.max(now))
+        .ok_or_else(|| static_topic_mapping_inconsistent("Mapping epoch exceeds the supported range"))
+}
+
+fn initial_broker_counts(target_brokers: &HashSet<CheetahString>) -> Result<HashMap<CheetahString, i32>> {
+    if target_brokers.is_empty() {
+        return Err(static_topic_mapping_inconsistent(
+            "A static topic requires a target broker",
+        ));
+    }
+    Ok(target_brokers.iter().cloned().map(|broker| (broker, 0)).collect())
+}
+
+fn allocate_physical_queue(config: &mut TopicConfig) -> Result<i32> {
+    // Both counts must still fit the signed queue range after adding a queue.
+    let increment = |count: u32| {
+        count
+            .checked_add(1)
+            .and_then(|next| i32::try_from(next).ok())
+            .ok_or_else(|| static_topic_mapping_inconsistent("Physical queue count exceeds the supported range"))
+    };
+    let write = increment(config.write_queue_nums)?;
+    let read = increment(config.read_queue_nums)?;
+    config.write_queue_nums = write as u32;
+    config.read_queue_nums = read as u32;
+    Ok(write - 1)
+}
+
 impl TopicQueueMappingUtils {
     pub fn find_logic_queue_mapping_item(
         mapping_items: &[LogicQueueMappingItem],
@@ -116,115 +151,97 @@ impl TopicQueueMappingUtils {
     pub fn get_mapping_detail_from_config(
         configs: Vec<TopicConfigAndQueueMapping>,
     ) -> Result<Vec<TopicQueueMappingDetail>> {
-        let mut detail_list = vec![];
-        for config_mapping in &configs {
-            if let Some(detail) = &config_mapping.topic_queue_mapping_detail {
-                detail_list.push(detail.clone());
-            }
-        }
-        Ok(detail_list)
+        Ok(configs
+            .into_iter()
+            .filter_map(|config| config.topic_queue_mapping_detail)
+            .collect())
     }
     pub fn check_name_epoch_num_consistence(
         topic: &CheetahString,
         broker_config_map: &HashMap<CheetahString, TopicConfigAndQueueMapping>,
     ) -> Result<(i64, i32)> {
-        if broker_config_map.is_empty() {
-            return Err(static_topic_mapping_inconsistent(
-                "check_name_epoch_num_consistence get empty config map",
-            ));
-        }
-        //make sure it is not null
-        let mut max_epoch = -1;
-        let mut max_num = -1;
-        let scope = CheetahString::new();
-        for entry in broker_config_map {
-            let broker = entry.0;
-            let config_mapping = entry.1;
-            if config_mapping.topic_queue_mapping_detail.is_none() {
+        let mut expected = None;
+        for (broker, config) in broker_config_map {
+            let detail = config.topic_queue_mapping_detail.as_ref().ok_or_else(|| {
+                static_topic_mapping_inconsistent(format!("Mapping info should not be null in broker {broker}"))
+            })?;
+            let info = &detail.topic_queue_mapping_info;
+            let (Some(name), Some(mapping_topic), Some(scope)) = (&info.bname, &info.topic, &info.scope) else {
                 return Err(static_topic_mapping_inconsistent(format!(
-                    "Mapping info should not be null in broker {}",
-                    broker
+                    "Incomplete mapping info in broker {broker}"
+                )));
+            };
+            if broker != name {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The broker name is not equal {broker} != {name} "
                 )));
             }
-            let mapping_detail = &config_mapping.topic_queue_mapping_detail;
-            if let Some(mapping_detail) = &mapping_detail {
-                if let Some(broker_name) = &mapping_detail.topic_queue_mapping_info.bname {
-                    if !broker.eq(broker_name) {
-                        return Err(static_topic_mapping_inconsistent(format!(
-                            "The broker name is not equal {} != {} ",
-                            broker, broker_name
-                        )));
-                    }
-                    if mapping_detail.topic_queue_mapping_info.dirty {
-                        return Err(static_topic_mapping_inconsistent(format!(
-                            "The mapping info is dirty in broker  {}",
-                            broker
-                        )));
-                    }
-                    if let Some(top) = &config_mapping.topic_config.topic_name {
-                        if let Some(mapping_top) = &mapping_detail.topic_queue_mapping_info.topic {
-                            if !top.eq(mapping_top) {
-                                return Err(static_topic_mapping_inconsistent(format!(
-                                    "The topic name is inconsistent in broker  {}",
-                                    broker
-                                )));
-                            }
-                            if !topic.eq(mapping_top) {
-                                return Err(static_topic_mapping_inconsistent(format!(
-                                    "The topic name is not match for broker  {}",
-                                    broker
-                                )));
-                            }
-                            if let Some(m_scope) = &mapping_detail.topic_queue_mapping_info.scope {
-                                if !scope.eq(m_scope) {
-                                    return Err(static_topic_mapping_inconsistent(format!(
-                                        "scope does not match {} != {} in {}",
-                                        m_scope, scope, broker
-                                    )));
-                                }
-                                if max_epoch != -1 && max_epoch != mapping_detail.topic_queue_mapping_info.epoch {
-                                    return Err(static_topic_mapping_inconsistent(format!(
-                                        "epoch does not match {} != {} in {}",
-                                        max_epoch, mapping_detail.topic_queue_mapping_info.epoch, broker_name
-                                    )));
-                                } else {
-                                    max_epoch = mapping_detail.topic_queue_mapping_info.epoch;
-                                }
-                                if max_num != -1 && max_num != mapping_detail.topic_queue_mapping_info.total_queues {
-                                    return Err(static_topic_mapping_inconsistent(format!(
-                                        "total queue number does not match {} != {} in {}",
-                                        max_num, mapping_detail.topic_queue_mapping_info.total_queues, broker_name
-                                    )));
-                                } else {
-                                    max_num = mapping_detail.topic_queue_mapping_info.total_queues;
-                                }
-                                return Ok((max_epoch, max_num));
-                            }
-                        }
-                    }
-                }
+            if info.epoch < 0 || info.total_queues < 0 {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "Negative mapping epoch or queue count in broker {broker}"
+                )));
+            }
+            if info.dirty {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The mapping info is dirty in broker  {broker}"
+                )));
+            }
+            if config.topic_config.topic_name.as_ref() != Some(mapping_topic) {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The topic name is inconsistent in broker  {broker}"
+                )));
+            }
+            if topic != mapping_topic {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "The topic name is not match for broker  {broker}"
+                )));
+            }
+
+            let Some((expected_scope, epoch, total_queues)) = expected else {
+                expected = Some((scope, info.epoch, info.total_queues));
+                continue;
+            };
+            if scope != expected_scope {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "scope does not match {scope} != {expected_scope} in {broker}"
+                )));
+            }
+            if info.epoch != epoch {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "epoch does not match {epoch} != {} in {broker}",
+                    info.epoch
+                )));
+            }
+            if info.total_queues != total_queues {
+                return Err(static_topic_mapping_inconsistent(format!(
+                    "total queue number does not match {total_queues} != {} in {broker}",
+                    info.total_queues
+                )));
             }
         }
-        Err(static_topic_mapping_inconsistent(
-            "check_name_epoch_num_consistence err ! maybe some var is none",
-        ))
+
+        expected
+            .map(|(_, epoch, total_queues)| (epoch, total_queues))
+            .ok_or_else(|| static_topic_mapping_inconsistent("check_name_epoch_num_consistence get empty config map"))
     }
+
     pub fn check_if_reuse_physical_queue(mapping_ones: &Vec<TopicQueueMappingOne>) -> Result<()> {
-        let mut physical_queue_id_map: HashMap<String, TopicQueueMappingOne> = HashMap::new();
+        let mut physical_queue_id_map = HashMap::new();
         for mapping_one in mapping_ones {
             for item in mapping_one.items() {
                 if let Some(bname) = &item.bname {
-                    let physical_queue_id = format!("{} - {}", bname, item.queue_id);
-                    if let Some(id) = physical_queue_id_map.get(&physical_queue_id) {
+                    if let Some(previous_id) =
+                        physical_queue_id_map.insert((bname, item.queue_id), mapping_one.global_id())
+                    {
                         return Err(static_topic_mapping_inconsistent(format!(
-                            "Topic {} global queue id {} and {} shared the same physical queue {}",
+                            "Topic {} global queue id {} and {} shared the same physical queue {} - {}",
                             mapping_one.topic(),
                             mapping_one.global_id(),
-                            id.global_id(),
-                            physical_queue_id
+                            previous_id,
+                            bname,
+                            item.queue_id
                         )));
                     }
-                    physical_queue_id_map.insert(physical_queue_id, mapping_one.clone());
                 }
             }
         }
@@ -261,13 +278,22 @@ impl TopicQueueMappingUtils {
                 ));
             }
 
+            // An open segment has no known length. Subtract the validated start before adding the span.
+            let span = if item.end_offset == -1 {
+                0
+            } else {
+                item.end_offset - item.start_offset
+            };
+            let max_offset = item.logic_offset.checked_add(span).ok_or_else(|| {
+                static_topic_mapping_invalid_item("The maximum logical offset exceeds the supported range")
+            })?;
             if last_offset != -1 && item.logic_offset != -1 {
                 if item.logic_offset >= last_offset {
                     return Err(static_topic_mapping_invalid_item(
                         "The base logic offset does not increase monotonically",
                     ));
                 }
-                if item.compute_max_static_queue_offset() >= last_offset {
+                if max_offset >= last_offset {
                     return Err(static_topic_mapping_invalid_item(
                         "The max logic offset does not increase monotonically",
                     ));
@@ -436,6 +462,10 @@ impl TopicQueueMappingUtils {
                         "Read queues is smaller than write queues",
                     ));
                 }
+                // The broker request carries both counts as signed integers, including on the source broker.
+                if config_mapping.topic_config.read_queue_nums > i32::MAX as u32 {
+                    return Err(static_topic_mapping_inconsistent("Invalid physical read queue count"));
+                }
                 if let Some(queues) = &detail.hosted_queues {
                     for items in queues.values() {
                         for item in items {
@@ -445,15 +475,17 @@ impl TopicQueueMappingUtils {
                                 ));
                             }
                             if let Some(bname) = &item.bname {
-                                let topic_config = broker_config_map.get(bname.as_str());
-                                if topic_config.is_none() {
-                                    return Err(static_topic_mapping_inconsistent("The broker of item does not exist"));
-                                } else if let Some(topic_config) = topic_config {
-                                    if item.queue_id >= topic_config.topic_config.write_queue_nums as i32 {
-                                        return Err(static_topic_mapping_inconsistent(
-                                            "The physical queue id is overflow the write queues",
-                                        ));
-                                    }
+                                let broker = broker_config_map.get(bname.as_str()).ok_or_else(|| {
+                                    static_topic_mapping_inconsistent("The broker of item does not exist")
+                                })?;
+                                let write_count =
+                                    i32::try_from(broker.topic_config.write_queue_nums).map_err(|_| {
+                                        static_topic_mapping_inconsistent("Invalid physical write queue count")
+                                    })?;
+                                if item.queue_id >= write_count {
+                                    return Err(static_topic_mapping_inconsistent(
+                                        "The physical queue id is overflow the write queues",
+                                    ));
                                 }
                             }
                         }
@@ -472,41 +504,38 @@ impl TopicQueueMappingUtils {
     ) -> Result<TopicRemappingDetailWrapper> {
         TopicQueueMappingUtils::check_target_brokers_complete(target_brokers, broker_config_map)?;
         let mut global_id_map = HashMap::new();
-        let mut max_epoch_and_num = (current_millis(), queue_num);
-        if !broker_config_map.is_empty() {
-            let new_max_epoch_and_num = TopicQueueMappingUtils::check_name_epoch_num_consistence(
+        let previous_epoch = if broker_config_map.is_empty() {
+            None
+        } else {
+            let (epoch, _) = TopicQueueMappingUtils::check_name_epoch_num_consistence(
                 &CheetahString::from(topic),
                 broker_config_map,
             )?;
-            max_epoch_and_num.0 = new_max_epoch_and_num.0 as u64;
-            max_epoch_and_num.1 = new_max_epoch_and_num.1;
             let mut detail_list = vec![];
             detail_list.extend(TopicQueueMappingUtils::get_mapping_detail_from_config(
                 broker_config_map.values().cloned().collect(),
             )?);
             global_id_map = TopicQueueMappingUtils::check_and_build_mapping_items(detail_list, false, true)?;
-            TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
             TopicQueueMappingUtils::check_physical_queue_consistence(broker_config_map)?;
-        }
-        if (queue_num as usize) < global_id_map.len() {
+            Some(epoch)
+        };
+        let requested = usize::try_from(queue_num)
+            .map_err(|_| static_topic_mapping_inconsistent("The requested queue count must not be negative"))?;
+        if requested < global_id_map.len() {
             return Err(static_topic_mapping_inconsistent(format!(
                 "Cannot decrease the queue num for static topic {} < {}",
                 queue_num,
                 global_id_map.len()
             )));
         }
-        //check the queue number
-        if (queue_num as usize) == global_id_map.len() {
+        if requested == global_id_map.len() {
             return Err(static_topic_mapping_inconsistent(
                 "The topic queue num is equal the existed queue num, do nothing",
             ));
         }
 
-        //the check is ok, now do the mapping allocation
-        let mut broker_num_map = HashMap::new();
-        for broker in target_brokers {
-            broker_num_map.insert(broker.clone(), 0);
-        }
+        let new_epoch = next_mapping_epoch(previous_epoch)?;
+        let mut broker_num_map = initial_broker_counts(target_brokers)?;
         let mut old_id_to_broker = HashMap::new();
         for entry in &global_id_map {
             let leader_broker = entry.1.bname();
@@ -521,40 +550,24 @@ impl TopicQueueMappingUtils {
         allocator.up_to_num(queue_num);
         let new_id_to_broker = allocator.id_to_broker();
 
-        //construct the topic configAndMapping
-        let new_epoch = (max_epoch_and_num.0 + 1000).max(current_millis());
-        for e in new_id_to_broker {
-            let queue_id = e.0;
-            let broker = e.1;
+        // Keep the original mapping intact if any broker runs out of physical queues.
+        let mut updated = broker_config_map.clone();
+        for (queue_id, broker) in new_id_to_broker {
             if global_id_map.contains_key(queue_id) {
-                //ignore the exited
                 continue;
             }
-            let mut config_mapping;
-            if !broker_config_map.contains_key(broker) {
-                config_mapping = TopicConfigAndQueueMapping::new(
-                    TopicConfig::new(topic),
+            let config_mapping = updated.entry(broker.clone()).or_insert_with(|| {
+                TopicConfigAndQueueMapping::new(
+                    TopicConfig::with_queues(topic, 0, 0),
                     Some(TopicQueueMappingDetail {
-                        topic_queue_mapping_info: TopicQueueMappingInfo::new(
-                            topic.into(),
-                            0,
-                            broker.into(),
-                            current_millis() as i64,
-                        ),
+                        topic_queue_mapping_info: TopicQueueMappingInfo::new(topic.into(), 0, broker.into(), new_epoch),
                         hosted_queues: None,
                     }),
-                );
-                config_mapping.topic_config.write_queue_nums = 1;
-                config_mapping.topic_config.read_queue_nums = 1;
-                broker_config_map.insert(broker.clone(), config_mapping.clone());
-            } else {
-                config_mapping = broker_config_map[broker].clone();
-                config_mapping.topic_config.write_queue_nums += 1;
-                config_mapping.topic_config.read_queue_nums += 1;
-            }
+                )
+            });
             let mapping_item = LogicQueueMappingItem {
                 gen: 0,
-                queue_id: config_mapping.topic_config.write_queue_nums as i32,
+                queue_id: allocate_physical_queue(&mut config_mapping.topic_config)?,
                 bname: Some(broker.clone()),
                 logic_offset: 0,
                 start_offset: 0,
@@ -565,33 +578,29 @@ impl TopicQueueMappingUtils {
             if let Some(detail) = config_mapping.topic_queue_mapping_detail.as_mut() {
                 TopicQueueMappingDetail::put_mapping_info(detail, *queue_id, vec![mapping_item]);
             }
-            broker_config_map.insert(broker.clone(), config_mapping);
         }
 
-        // set the topic config
-        for entry in &mut *broker_config_map {
-            let config_mapping = entry.1;
+        for config_mapping in updated.values_mut() {
             if let Some(detail) = &mut config_mapping.topic_queue_mapping_detail {
-                detail.topic_queue_mapping_info.epoch = new_epoch as i64;
+                detail.topic_queue_mapping_info.epoch = new_epoch;
                 detail.topic_queue_mapping_info.total_queues = queue_num;
             }
         }
         //double check the config
 
-        TopicQueueMappingUtils::check_name_epoch_num_consistence(&CheetahString::from(topic), broker_config_map)?;
-        global_id_map = TopicQueueMappingUtils::check_and_build_mapping_items(
-            TopicQueueMappingUtils::get_mapping_detail_from_config(broker_config_map.values().cloned().collect())?,
+        TopicQueueMappingUtils::check_name_epoch_num_consistence(&CheetahString::from(topic), &updated)?;
+        TopicQueueMappingUtils::check_and_build_mapping_items(
+            TopicQueueMappingUtils::get_mapping_detail_from_config(updated.values().cloned().collect())?,
             false,
             true,
         )?;
-        TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
-        TopicQueueMappingUtils::check_physical_queue_consistence(broker_config_map)?;
-        let map = broker_config_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        TopicQueueMappingUtils::check_physical_queue_consistence(&updated)?;
+        *broker_config_map = updated;
         Ok(TopicRemappingDetailWrapper::new(
             CheetahString::from_slice(topic),
             topic_remapping_detail_wrapper::TYPE_CREATE_OR_UPDATE.to_string().into(),
-            new_epoch,
-            map,
+            new_epoch as u64,
+            broker_config_map.clone(),
             HashSet::new(),
             HashSet::new(),
         ))
@@ -724,7 +733,7 @@ impl TopicQueueMappingUtils {
         broker_config_map: &mut HashMap<CheetahString, TopicConfigAndQueueMapping>,
         target_brokers: &HashSet<CheetahString>,
     ) -> Result<TopicRemappingDetailWrapper> {
-        let max_epoch_and_num =
+        let (epoch, max_num) =
             TopicQueueMappingUtils::check_name_epoch_num_consistence(&CheetahString::from(topic), broker_config_map)?;
 
         let mut global_id_map = TopicQueueMappingUtils::check_and_build_mapping_items(
@@ -734,13 +743,9 @@ impl TopicQueueMappingUtils {
         )?;
 
         TopicQueueMappingUtils::check_physical_queue_consistence(broker_config_map)?;
-        TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
 
-        let max_num = max_epoch_and_num.1;
-        let mut broker_num_map: HashMap<CheetahString, i32> = HashMap::new();
-        for broker in target_brokers {
-            broker_num_map.insert(broker.clone(), 0);
-        }
+        let new_epoch = next_mapping_epoch(Some(epoch))?;
+        let broker_num_map = initial_broker_counts(target_brokers)?;
 
         let mut broker_num_map_before_remapping: HashMap<CheetahString, i32> = HashMap::new();
         for mapping_one in global_id_map.values() {
@@ -752,8 +757,7 @@ impl TopicQueueMappingUtils {
             }
         }
 
-        let mut allocator =
-            MappingAllocator::new(HashMap::new(), broker_num_map.clone(), broker_num_map_before_remapping);
+        let mut allocator = MappingAllocator::new(HashMap::new(), broker_num_map, broker_num_map_before_remapping);
         allocator.up_to_num(max_num);
         let expected_broker_num_map = allocator.broker_num_map().clone();
 
@@ -784,9 +788,7 @@ impl TopicQueueMappingUtils {
             }
         }
 
-        let new_epoch = ((max_epoch_and_num.0 as u64 + 1000).max(current_millis())) as i64;
-
-        // construct the remapping info
+        let mut updated = broker_config_map.clone();
         let mut brokers_to_map_out: HashSet<CheetahString> = HashSet::new();
         let mut brokers_to_map_in: HashSet<CheetahString> = HashSet::new();
 
@@ -804,7 +806,7 @@ impl TopicQueueMappingUtils {
             brokers_to_map_in.insert(map_in_broker.clone());
             brokers_to_map_out.insert(map_out_broker.clone());
 
-            let map_in_config = broker_config_map.entry(map_in_broker.clone()).or_insert_with(|| {
+            let map_in_config = updated.entry(map_in_broker.clone()).or_insert_with(|| {
                 TopicConfigAndQueueMapping::new(
                     TopicConfig::with_queues(topic, 0, 0),
                     Some(TopicQueueMappingDetail {
@@ -818,15 +820,16 @@ impl TopicQueueMappingUtils {
                     }),
                 )
             });
-            map_in_config.topic_config.write_queue_nums += 1;
-            map_in_config.topic_config.read_queue_nums += 1;
+            let physical_id = allocate_physical_queue(&mut map_in_config.topic_config)?;
 
             let mut items: Vec<LogicQueueMappingItem> = topic_queue_mapping_one.items().clone();
             let last = items.last().cloned();
             if let Some(last) = last {
                 items.push(LogicQueueMappingItem {
-                    gen: last.gen + 1,
-                    queue_id: map_in_config.topic_config.write_queue_nums as i32 - 1,
+                    gen: last.gen.checked_add(1).ok_or_else(|| {
+                        static_topic_mapping_inconsistent("Mapping generation exceeds the supported range")
+                    })?,
+                    queue_id: physical_id,
                     bname: Some(map_in_broker.clone()),
                     logic_offset: -1,
                     start_offset: 0,
@@ -846,7 +849,7 @@ impl TopicQueueMappingUtils {
                 }
             }
 
-            let map_out_config = broker_config_map.get_mut(&map_out_broker);
+            let map_out_config = updated.get_mut(&map_out_broker);
             if let Some(map_out_config) = map_out_config {
                 if let Some(detail) = &mut map_out_config.topic_queue_mapping_detail {
                     if detail.hosted_queues.is_none() {
@@ -859,7 +862,7 @@ impl TopicQueueMappingUtils {
             }
         }
 
-        for config_mapping in broker_config_map.values_mut() {
+        for config_mapping in updated.values_mut() {
             if let Some(detail) = &mut config_mapping.topic_queue_mapping_detail {
                 detail.topic_queue_mapping_info.epoch = new_epoch;
                 detail.topic_queue_mapping_info.total_queues = max_num;
@@ -867,26 +870,25 @@ impl TopicQueueMappingUtils {
         }
 
         // double check
-        TopicQueueMappingUtils::check_name_epoch_num_consistence(&CheetahString::from(topic), broker_config_map)?;
+        TopicQueueMappingUtils::check_name_epoch_num_consistence(&CheetahString::from(topic), &updated)?;
         global_id_map = TopicQueueMappingUtils::check_and_build_mapping_items(
-            TopicQueueMappingUtils::get_mapping_detail_from_config(broker_config_map.values().cloned().collect())?,
+            TopicQueueMappingUtils::get_mapping_detail_from_config(updated.values().cloned().collect())?,
             false,
             true,
         )?;
-        TopicQueueMappingUtils::check_physical_queue_consistence(broker_config_map)?;
-        TopicQueueMappingUtils::check_if_reuse_physical_queue(&global_id_map.values().cloned().collect())?;
+        TopicQueueMappingUtils::check_physical_queue_consistence(&updated)?;
         TopicQueueMappingUtils::check_leader_in_target_brokers(
             &global_id_map.values().cloned().collect::<Vec<_>>(),
             target_brokers,
         )?;
 
-        let map = broker_config_map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        *broker_config_map = updated;
 
         Ok(TopicRemappingDetailWrapper::new(
             CheetahString::from_slice(topic),
             topic_remapping_detail_wrapper::TYPE_REMAPPING.to_string().into(),
             new_epoch as u64,
-            map,
+            broker_config_map.clone(),
             brokers_to_map_in,
             brokers_to_map_out,
         ))
@@ -943,6 +945,241 @@ mod tests {
             .expect_err("negative gen should be rejected");
 
         assert_eq!(error.descriptor(), &rocketmq_error::CORE_ARGUMENT_INVALID);
+    }
+
+    #[test]
+    fn static_topic_creation_and_expansion_use_zero_based_physical_queues() {
+        let brokers = HashSet::from([CheetahString::from("broker-a")]);
+        let mut configs = HashMap::new();
+        for count in [1, 3] {
+            let plan = TopicQueueMappingUtils::create_topic_config_mapping("orders", count, &brokers, &mut configs)
+                .expect("a valid static topic should pass its final checks");
+            let detail = plan.broker_config_map()["broker-a"]
+                .topic_queue_mapping_detail
+                .as_ref()
+                .unwrap();
+            let ids = TopicQueueMappingDetail::build_id_map(detail);
+            assert_eq!(ids[&0], 0);
+            let mut physical_ids: Vec<_> = ids.into_values().collect();
+            physical_ids.sort_unstable();
+            assert_eq!(physical_ids, (0..count).collect::<Vec<_>>());
+        }
+    }
+
+    fn single_queue_mapping(epoch: i64, generation: i32) -> HashMap<CheetahString, TopicConfigAndQueueMapping> {
+        let brokers = HashSet::from([CheetahString::from("broker-0")]);
+        let mut configs = HashMap::new();
+        TopicQueueMappingUtils::create_topic_config_mapping("orders", 1, &brokers, &mut configs).unwrap();
+        let detail = configs
+            .get_mut("broker-0")
+            .unwrap()
+            .topic_queue_mapping_detail
+            .as_mut()
+            .unwrap();
+        detail.topic_queue_mapping_info.epoch = epoch;
+        detail.hosted_queues.as_mut().unwrap().get_mut(&0).unwrap()[0].gen = generation;
+        configs
+    }
+
+    #[test]
+    fn static_topic_expansion_and_remapping_reject_invalid_epochs_without_changes() {
+        let current = HashSet::from([CheetahString::from("broker-0")]);
+        let target = HashSet::from([CheetahString::from("broker-1")]);
+        for epoch in [-1, i64::MIN, i64::MAX - 999, i64::MAX] {
+            let mut configs = single_queue_mapping(epoch, 0);
+            let before = configs.clone();
+            let error =
+                TopicQueueMappingUtils::create_topic_config_mapping("orders", 2, &current, &mut configs).unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+            assert_eq!(configs, before);
+
+            let error = TopicQueueMappingUtils::remapping_static_topic("orders", &mut configs, &target).unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+            assert_eq!(configs, before);
+        }
+    }
+
+    #[test]
+    fn static_topic_remapping_rejects_generation_overflow_without_changes() {
+        let target = HashSet::from([CheetahString::from("broker-1")]);
+        let mut configs = single_queue_mapping(7, i32::MAX);
+        let before = configs.clone();
+        let error = TopicQueueMappingUtils::remapping_static_topic("orders", &mut configs, &target).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        assert_eq!(configs, before);
+    }
+
+    #[test]
+    fn static_topic_updates_accept_the_last_representable_epoch_and_generation() {
+        let current = HashSet::from([CheetahString::from("broker-0")]);
+        let mut configs = single_queue_mapping(i64::MAX - 1000, i32::MAX);
+        let plan = TopicQueueMappingUtils::create_topic_config_mapping("orders", 2, &current, &mut configs).unwrap();
+        assert_eq!(plan.get_epoch(), i64::MAX as u64);
+        assert_eq!(
+            configs["broker-0"]
+                .get_topic_queue_mapping_detail()
+                .unwrap()
+                .topic_queue_mapping_info
+                .epoch,
+            i64::MAX
+        );
+
+        let target = HashSet::from([CheetahString::from("broker-1")]);
+        let mut configs = single_queue_mapping(i64::MAX - 1000, i32::MAX - 1);
+        let plan = TopicQueueMappingUtils::remapping_static_topic("orders", &mut configs, &target).unwrap();
+        assert_eq!(plan.get_epoch(), i64::MAX as u64);
+        for config in configs.values() {
+            let detail = config.get_topic_queue_mapping_detail().unwrap();
+            assert_eq!(detail.topic_queue_mapping_info.epoch, i64::MAX);
+            assert_eq!(detail.hosted_queues.as_ref().unwrap()[&0].last().unwrap().gen, i32::MAX);
+        }
+    }
+
+    #[test]
+    fn static_topic_allocation_rejects_invalid_counts_and_missing_targets() {
+        let brokers = HashSet::from([CheetahString::from("broker-0")]);
+        let mut configs = single_queue_mapping(7, 0);
+        let before = configs.clone();
+        let error =
+            TopicQueueMappingUtils::create_topic_config_mapping("orders", -1, &brokers, &mut configs).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        assert_eq!(configs, before);
+
+        let error =
+            TopicQueueMappingUtils::remapping_static_topic("orders", &mut configs, &HashSet::new()).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        assert_eq!(configs, before);
+    }
+
+    #[test]
+    fn static_topic_remapping_checks_the_source_broker_before_moving_queues() {
+        let target = HashSet::from([CheetahString::from("broker-1")]);
+        let mut configs = single_queue_mapping(7, 0);
+        configs.get_mut("broker-0").unwrap().topic_config.read_queue_nums = u32::MAX;
+        let before = configs.clone();
+        let error = TopicQueueMappingUtils::remapping_static_topic("orders", &mut configs, &target).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        assert_eq!(configs, before);
+    }
+
+    #[test]
+    fn static_topic_expansion_rejects_overflowing_historical_offsets_without_changes() {
+        let brokers = HashSet::from([CheetahString::from("broker-0")]);
+        let mut configs = single_queue_mapping(7, 0);
+        let broker = configs.get_mut("broker-0").unwrap();
+        broker.topic_config.read_queue_nums = 2;
+        broker.topic_config.write_queue_nums = 2;
+        let detail = broker.topic_queue_mapping_detail.as_mut().unwrap();
+        let items = detail.hosted_queues.as_mut().unwrap().get_mut(&0).unwrap();
+        items[0].logic_offset = 1;
+        items[0].end_offset = i64::MAX;
+        items.push(LogicQueueMappingItem {
+            gen: 1,
+            queue_id: 1,
+            bname: Some("broker-0".into()),
+            logic_offset: 2,
+            ..Default::default()
+        });
+        let before = configs.clone();
+        let error =
+            TopicQueueMappingUtils::create_topic_config_mapping("orders", 2, &brokers, &mut configs).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::CORE_ARGUMENT_INVALID);
+        assert_eq!(configs, before);
+    }
+
+    #[test]
+    fn static_topic_expansion_rejects_unrepresentable_physical_queue_counts() {
+        let brokers = HashSet::from([CheetahString::from("broker-a")]);
+        let max = i32::MAX as u32;
+        for (read, write, target) in [
+            (max, max, 2),
+            (max, 1, 2),
+            (u32::MAX, 1, 2),
+            (u32::MAX, u32::MAX, 2),
+            (max - 1, max - 1, 3),
+        ] {
+            let mut configs = HashMap::new();
+            TopicQueueMappingUtils::create_topic_config_mapping("orders", 1, &brokers, &mut configs).unwrap();
+            let config = &mut configs.get_mut("broker-a").unwrap().topic_config;
+            config.read_queue_nums = read;
+            config.write_queue_nums = write;
+            let before = configs.clone();
+
+            let error = TopicQueueMappingUtils::create_topic_config_mapping("orders", target, &brokers, &mut configs)
+                .unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+            assert_eq!(configs, before);
+        }
+    }
+
+    #[test]
+    fn static_topic_expansion_accepts_the_last_supported_physical_queue() {
+        let brokers = HashSet::from([CheetahString::from("broker-a")]);
+        let mut configs = HashMap::new();
+        TopicQueueMappingUtils::create_topic_config_mapping("orders", 1, &brokers, &mut configs).unwrap();
+        let config = &mut configs.get_mut("broker-a").unwrap().topic_config;
+        config.read_queue_nums = i32::MAX as u32 - 1;
+        config.write_queue_nums = i32::MAX as u32 - 1;
+
+        let plan = TopicQueueMappingUtils::create_topic_config_mapping("orders", 2, &brokers, &mut configs).unwrap();
+        assert_eq!(plan.broker_config_map(), &configs);
+        let broker = &plan.broker_config_map()["broker-a"];
+        assert_eq!(broker.topic_config.write_queue_nums, i32::MAX as u32);
+        assert_eq!(broker.topic_config.read_queue_nums, i32::MAX as u32);
+        let ids = TopicQueueMappingDetail::build_id_map(broker.topic_queue_mapping_detail.as_ref().unwrap());
+        assert_eq!(ids[&1], i32::MAX - 1);
+    }
+
+    #[test]
+    fn static_topic_remapping_preserves_both_brokers_when_the_second_move_exceeds_capacity() {
+        let brokers = HashSet::from([CheetahString::from("broker-a"), CheetahString::from("broker-b")]);
+        let mut configs = HashMap::new();
+        TopicQueueMappingUtils::create_topic_config_mapping("orders", 4, &brokers, &mut configs).unwrap();
+        let config = &mut configs.get_mut("broker-b").unwrap().topic_config;
+        config.read_queue_nums = i32::MAX as u32 - 1;
+        config.write_queue_nums = i32::MAX as u32 - 1;
+        let before = configs.clone();
+
+        let targets = HashSet::from([CheetahString::from("broker-b")]);
+        let error = TopicQueueMappingUtils::remapping_static_topic("orders", &mut configs, &targets).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        assert_eq!(configs, before);
+    }
+
+    #[test]
+    fn static_topic_creation_checks_all_brokers_against_the_same_scope_epoch_and_count() {
+        let topic = CheetahString::from("orders");
+        let config = |broker: &str, scope: &str, epoch, count| {
+            let mut info = TopicQueueMappingInfo::new(topic.clone(), count, broker.into(), epoch);
+            info.scope = Some(scope.into());
+            TopicConfigAndQueueMapping::new(
+                TopicConfig::new(topic.clone()),
+                Some(TopicQueueMappingDetail {
+                    topic_queue_mapping_info: info,
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut configs = HashMap::from([
+            ("broker-a".into(), config("broker-a", "region", 7, 2)),
+            ("broker-b".into(), config("broker-b", "region", 7, 2)),
+        ]);
+        assert_eq!(
+            TopicQueueMappingUtils::check_name_epoch_num_consistence(&topic, &configs).unwrap(),
+            (7, 2)
+        );
+
+        for (epoch, count) in [(-1, 2), (7, -1)] {
+            let invalid = HashMap::from([("broker-a".into(), config("broker-a", "region", epoch, count))]);
+            let error = TopicQueueMappingUtils::check_name_epoch_num_consistence(&topic, &invalid).unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        }
+
+        for (scope, epoch, count) in [("other", 7, 2), ("region", 8, 2), ("region", 7, 3)] {
+            configs.insert("broker-b".into(), config("broker-b", scope, epoch, count));
+            let error = TopicQueueMappingUtils::check_name_epoch_num_consistence(&topic, &configs).unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::ROUTE_TOPIC_INCONSISTENT);
+        }
     }
 
     #[test]

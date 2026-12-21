@@ -6,7 +6,7 @@ title: "发行工程"
 
 ## 遵循声明的范围
 
-发布工作流从根工作区的 29 个成员中选择 28 个包发布到 crates.io，包括 `scripts/core-release-scope.json` 中标记为 `registry-publish` 的 27 个核心包，以及额外选入的 `rocketmq-dashboard-common`。剩余成员 `rocketmq-dashboard-storage` 设置了 `publish = false`。独立的 Dashboard、MCP 和 SRE 产品各有自己的构建与部署文档。
+发布工作流从根工作区的 32 个成员中选择 30 个包发布到 crates.io，包括 `scripts/core-release-scope.json` 中标记为 `registry-publish` 的 29 个核心包，以及额外选入的 `rocketmq-dashboard-common`。`rocketmq-dashboard-storage` 和 `rocketmq-lab` 均设置了 `publish = false`。Admin CLI 归档包含 `rocketmq-lab` 可执行文件。独立的 Dashboard、MCP 和 SRE 产品各有自己的构建与部署文档。
 
 发行身份为 `RocketMQ Rust Community Distribution`，身份类别是 `unofficial-community`，且 `official_apache_release: false`。发行说明和下载内容应一致使用该身份。采用 Apache 2.0 许可证，不代表产物是 Apache 项目的官方发行版。
 

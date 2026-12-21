@@ -22,14 +22,23 @@ use super::History;
 use super::Phase;
 use crate::progress::CommandProgress;
 use crate::progress::MonitoringProgress;
+#[cfg(feature = "agent-control")]
+use crate::view_model::{CommandResultViewModel, TableMetrics};
 
 pub(crate) type Publisher = watch::Sender<Option<Update>>;
 
 #[derive(Debug, Clone)]
-pub(crate) struct Update {
-    pub(crate) sequence: usize,
-    pub(crate) message: String,
-    pub(crate) history: Arc<History>,
+pub(crate) enum Update {
+    Manual {
+        sequence: usize,
+        message: String,
+        history: Arc<History>,
+    },
+    #[cfg(feature = "agent-control")]
+    Agent {
+        summary: rocketmq_tui_protocol::MonitoringSummary,
+        result: Arc<CommandResultViewModel>,
+    },
 }
 
 pub(crate) struct Reader {
@@ -79,18 +88,34 @@ impl Reader {
 
     pub(crate) fn slot_bytes(&self, displayed: Option<&Arc<History>>) -> usize {
         // The slot retains its most recent value even if Ctrl+L hides it.
-        let Some((history, message_bytes)) = self
-            .updates
-            .borrow()
-            .as_ref()
-            .map(|update| (Arc::clone(&update.history), update.message.capacity()))
-        else {
-            return 0;
-        };
-        if displayed.is_some_and(|current| Arc::ptr_eq(&history, current)) {
-            message_bytes
-        } else {
-            message_bytes.saturating_add(history.retained_bytes())
+        let slot = self.updates.borrow();
+        let shared = |history: &Arc<History>| displayed.is_some_and(|current| Arc::ptr_eq(history, current));
+        match slot.as_ref() {
+            None => 0,
+            Some(Update::Manual { history, message, .. }) => {
+                let bytes = message.capacity();
+                let history = Arc::clone(history);
+                drop(slot);
+                if shared(&history) {
+                    bytes
+                } else {
+                    bytes.saturating_add(history.retained_bytes())
+                }
+            }
+            #[cfg(feature = "agent-control")]
+            Some(Update::Agent { result, .. }) => {
+                let result = Arc::clone(result);
+                drop(slot);
+                let mut bytes = result.retained_bytes();
+                if let CommandResultViewModel::Table(table) = result.as_ref() {
+                    if let Some(TableMetrics::Monitoring(history)) = &table.metrics {
+                        if shared(history) {
+                            bytes = bytes.saturating_sub(history.retained_bytes());
+                        }
+                    }
+                }
+                bytes
+            }
         }
     }
 }
@@ -103,10 +128,46 @@ impl History {
         } else if !matches!(event, MonitoringProgress::EndRound { .. }) {
             return;
         }
-        let _ = sender.send(Some(Update {
+        let _ = sender.send(Some(Update::Manual {
             sequence,
             message: CommandProgress::Monitoring { sequence, event }.into_message(),
             history: Arc::new(self.snapshot()),
         }));
+    }
+
+    /// The scoped scan reports cumulative counters even after retention fills.
+    /// Publish only intermediate rounds. The worker delivers the final result
+    /// separately after the client scope has shut down.
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn publish_round(
+        sender: &Publisher,
+        options: super::MonitorOptions,
+        round: &super::MonitoringResult,
+    ) -> rocketmq_error::Result<()> {
+        if round.rounds_completed < options.rounds {
+            // Reuse the terminal projection, including its truncation row and
+            // typed history. The watch slot holds only the latest bounded table.
+            let _ = sender.send(Some(Update::Agent {
+                summary: Self::agent_summary(round)?,
+                result: Arc::new(CommandResultViewModel::consumer_monitoring(
+                    "Start Monitoring",
+                    round,
+                    options,
+                )),
+            }));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent-control")]
+    pub(crate) fn agent_summary(
+        result: &super::MonitoringResult,
+    ) -> rocketmq_error::Result<rocketmq_tui_protocol::MonitoringSummary> {
+        Ok(rocketmq_tui_protocol::MonitoringSummary {
+            rounds_completed: result.rounds_completed,
+            error_count: u32::try_from(result.error_count)
+                .map_err(|_| crate::errors::invariant_violated("monitoring error count exceeds protocol limit"))?,
+            truncated: result.truncated,
+        })
     }
 }

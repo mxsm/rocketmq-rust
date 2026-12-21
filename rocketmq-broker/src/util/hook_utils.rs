@@ -23,7 +23,9 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::common::mix_all::DLQ_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
+use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::PropertyError;
@@ -83,8 +85,10 @@ impl HookUtils {
         }
 
         let topic_data = msg.topic().as_bytes();
-        let retry_topic = msg.topic().starts_with(RETRY_GROUP_TOPIC_PREFIX);
-        if !retry_topic && topic_data.len() > i8::MAX as usize {
+        if topic_data.len() > i8::MAX as usize
+            && !msg.topic().starts_with(RETRY_GROUP_TOPIC_PREFIX)
+            && !msg.topic().starts_with(DLQ_GROUP_TOPIC_PREFIX)
+        {
             warn!(
                 "putMessage message topic[{}] length too long {}, but it is not supported by broker",
                 msg.topic(),
@@ -210,6 +214,9 @@ impl HookUtils {
         message_store_config: &MessageStoreConfig,
         msg: &mut AppendMessage,
     ) -> Option<PutMessageResult> {
+        if is_due_revive_record(msg, current_millis()) {
+            return None;
+        }
         for property in [
             MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
             MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
@@ -359,6 +366,20 @@ impl HookUtils {
         msg.metadata_mut().queue_id = delay_level_to_queue_id(msg.message().delay_time_level());
         Ok(())
     }
+}
+
+/// Returns whether `msg` is a POP checkpoint or acknowledgement whose delivery time has passed.
+///
+/// Such a record goes straight to the revive topic, as in Java: it is either a late one or one the
+/// timer is delivering. Rejecting it would lose a late acknowledgement and would stop the revive
+/// queue at a checkpoint that cannot be rewritten.
+fn is_due_revive_record(msg: &AppendMessage, now_ms: u64) -> bool {
+    PopAckConstants::is_start_with_revive_prefix(msg.topic())
+        && msg
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_DELIVER_MS)
+            .and_then(|value| value.parse::<u64>().ok())
+            .is_some_and(|deliver_ms| deliver_ms <= now_ms)
 }
 
 #[cfg(test)]
@@ -726,6 +747,39 @@ mod tests {
         assert_eq!(
             msg.message().property(MessageConst::TIMER_ENGINE_TYPE),
             Some(TimerEngineId::ExtendedTimeline.as_str())
+        );
+    }
+
+    #[test]
+    fn due_revive_records_skip_the_timer_while_user_messages_are_rejected() {
+        let timer_message_store = TimerMessageStore::new_empty(crate::test_service_context("timer-store"));
+        let config = MessageStoreConfig {
+            timer_wheel_enable: true,
+            ..MessageStoreConfig::default()
+        };
+        let revive_topic = CheetahString::from_string(PopAckConstants::build_cluster_revive_topic("test"));
+        let record = |topic: &CheetahString, deliver_ms: u64| {
+            let mut msg = test_append();
+            msg.message_mut().set_topic(topic.clone());
+            msg.message_mut()
+                .put_property(MessageConst::PROPERTY_TIMER_DELIVER_MS, deliver_ms.to_string())
+                .unwrap();
+            msg
+        };
+
+        let mut due = record(&revive_topic, current_millis() - 1);
+        assert!(HookUtils::handle_schedule_message(&config, Some(&timer_message_store), 18, &mut due).is_none());
+        assert_eq!(due.topic(), &revive_topic);
+
+        let mut pending = record(&revive_topic, current_millis() + 60_000);
+        assert!(HookUtils::handle_schedule_message(&config, Some(&timer_message_store), 18, &mut pending).is_none());
+        assert_eq!(pending.topic().as_str(), TIMER_TOPIC);
+
+        let mut user = record(&CheetahString::from_static_str("test_topic"), current_millis() - 1);
+        assert_eq!(
+            HookUtils::handle_schedule_message(&config, Some(&timer_message_store), 18, &mut user)
+                .map(|result| result.put_message_status()),
+            Some(PutMessageStatus::WheelTimerMsgIllegal)
         );
     }
 

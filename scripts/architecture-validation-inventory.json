@@ -212,7 +212,7 @@
     ]
   },
   "python_tests": {
-    "expected_count": 46,
+    "expected_count": 47,
     "ci": {
       "guards": "python scripts/run_architecture_tests.py --tier pr_static",
       "contracts": "python scripts/run_architecture_tests.py --tier phase_contract --tier dynamic_fixture"
@@ -233,6 +233,7 @@
       {"path": "scripts/tests/test_m11_fault_matrix.py", "owner": "sre", "tier": "dynamic_fixture", "trigger_paths": ["scripts/**", "distribution/**"], "command": "python -m unittest scripts.tests.test_m11_fault_matrix -v", "estimated_seconds": 60, "platform": "any", "fixture_policy": "repository-fixtures"},
       {"path": "scripts/tests/test_m11_kubernetes_assets.py", "owner": "sre", "tier": "dynamic_fixture", "trigger_paths": ["scripts/**", "distribution/**"], "command": "python -m unittest scripts.tests.test_m11_kubernetes_assets -v", "estimated_seconds": 60, "platform": "any", "fixture_policy": "repository-fixtures"},
       {"path": "scripts/tests/test_m11_service_lifecycle.py", "owner": "runtime", "tier": "phase_contract", "trigger_paths": ["scripts/**", "distribution/**", "**/*.rs"], "command": "python -m unittest scripts.tests.test_m11_service_lifecycle -v", "estimated_seconds": 60, "platform": "any", "fixture_policy": "none"},
+      {"path": "scripts/tests/test_publish_admin_cli.py", "owner": "release-engineering", "tier": "pr_static", "trigger_paths": ["scripts/**", "rocketmq-tools/rocketmq-admin/rocketmq-admin-cli/src/bin/rocketmq_rs.rs", "rocketmq-lab/Cargo.toml", ".github/workflows/release.yml", ".github/workflows/release-check.yml"], "command": "python -m unittest scripts.tests.test_publish_admin_cli -v", "estimated_seconds": 10, "platform": "any", "fixture_policy": "temporary-only"},
       {"path": "scripts/tests/test_publish_core_crates.py", "owner": "release-engineering", "tier": "pr_static", "trigger_paths": ["scripts/**", "**/Cargo.toml", ".github/workflows/release.yml"], "command": "python -m unittest scripts.tests.test_publish_core_crates -v", "estimated_seconds": 10, "platform": "any", "fixture_policy": "temporary-only"},
       {"path": "scripts/tests/test_publish_crate_retries.py", "owner": "release-engineering", "tier": "pr_static", "trigger_paths": ["scripts/**", ".github/workflows/release.yml"], "command": "python -m unittest scripts.tests.test_publish_crate_retries -v", "estimated_seconds": 10, "platform": "any", "fixture_policy": "none"},
       {"path": "scripts/tests/test_publish_dockerhub_images.py", "owner": "release-engineering", "tier": "pr_static", "trigger_paths": ["scripts/**", "docker/**", ".github/workflows/release.yml"], "command": "python -m unittest scripts.tests.test_publish_dockerhub_images -v", "estimated_seconds": 10, "platform": "any", "fixture_policy": "temporary-only"},

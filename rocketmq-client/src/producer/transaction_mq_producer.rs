@@ -49,7 +49,9 @@ pub struct TransactionProducerConfig {
 
     /// Minimum size of transaction check thread pool (corresponds to Java checkThreadPoolMinSize)
     ///
-    /// This controls concurrency admitted to the injected client runtime's blocking lane.
+    /// Minimum transaction check setting used for Java-compatible startup validation.
+    /// It defaults to `1` and must be positive and at most `check_thread_pool_max_size`.
+    /// The maximum sets the number of worker permits.
     pub check_thread_pool_min_size: u32,
 
     /// Maximum size of transaction check thread pool (corresponds to Java checkThreadPoolMaxSize)
@@ -57,11 +59,10 @@ pub struct TransactionProducerConfig {
     /// This controls concurrency admitted to the injected client runtime's blocking lane.
     pub check_thread_pool_max_size: u32,
 
-    /// Maximum capacity of transaction check request queue (corresponds to Java
-    /// checkRequestHoldMax)
-    ///
-    /// This limits queued broker transaction check requests before worker execution.
-    /// Default: 2000
+    /// Maximum number of outstanding broker transaction checks
+    /// (Java `checkRequestHoldMax`). Includes checks waiting for a worker
+    /// and checks already running. A new check is rejected immediately
+    /// when no request permit is available. Defaults to 2000.
     pub check_request_hold_max: u32,
 }
 

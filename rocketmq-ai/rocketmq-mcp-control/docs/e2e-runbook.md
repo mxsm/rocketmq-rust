@@ -44,7 +44,8 @@ test-only RS256/JWK identity seam. It exercises five reviewed tools over TLS MCP
 
 1. Topic upsert: dry-run, execute, and idempotent execution.
 2. Consumer Group upsert: dry-run, execute, and idempotent execution.
-3. Consumer offset reset: dry-run, execute, idempotent execution, and per-queue readback.
+3. Consumer offset reset with per-queue readback. The v1 `applied` field is false for a dry run and true
+   for execution and its idempotent repeat. The repeat reports `changed=false`.
 4. Broker configuration patch: dry-run, execute, idempotent execution, and exact restoration of all six
    reviewed Broker fields with a monotonic generation.
 5. Consumer request mode: baseline dry-run/execute, changed dry-run/execute, idempotent execution, and exact
@@ -67,7 +68,8 @@ The harness does not call `rocketmq_begin_proxy_drain`, `rocketmq_cancel_proxy_d
 NameServer and Broker run without authentication, while a Proxy answers drain requests only for an
 authenticated principal and a Broker applies a remote log filter only with authentication, authorization, and
 `[logging.reload] enabled = true`. Its Control configuration allows only the five operations listed above, so
-`tools/list` shows exactly those five mutation tools.
+`tools/list` shows exactly those five mutation tools and one read-only `rocketmq_get_mutation_result` lookup.
+The harness checks the names and the read-only and destructive annotations on each tool.
 
 Unit tests cover the four tools against a fake Proxy and Broker that follow the real begin, cancel, set, and
 restore rules, and the protocol acceptance matrix runs them through the MCP transport. No test in this
@@ -100,5 +102,5 @@ command and do not add a delete operation to the Control MCP surface.
 ## Expected completion evidence
 
 A passing runner exits zero and reports completion after the test verifies state restoration and reaping. The
-expected proof is one serial ignored test pass together with its fixed 22 TLS MCP invocation and 44 durable v2
+expected proof is one serial ignored test pass together with its fixed 22 TLS MCP invocation and 44 durable v3
 audit-record checks. The runner restores the environment variables that it temporarily owns before returning.

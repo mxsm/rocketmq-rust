@@ -17,6 +17,8 @@ use rocketmq_error::Result as CanonicalResult;
 
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use crate::ui::prompt::confirm_or_proceed;
+use crate::ui::prompt::prompt_label;
 use rocketmq_admin_core::client_adapter::services::broker::BrokerTarget;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerOperationResult;
 use rocketmq_admin_core::client_adapter::services::consumer::ConsumerService;
@@ -125,6 +127,28 @@ impl CommandExecute for DeleteSubscriptionGroupSubCommand {
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
         let request = self.request()?;
+        let scope = match request.target() {
+            BrokerTarget::BrokerAddr(addr) => format!("Broker {}", prompt_label(addr.as_str())),
+            BrokerTarget::ClusterName(name) => format!(
+                "every master Broker of {}, then delete its retry and DLQ topics",
+                prompt_label(name.as_str())
+            ),
+        };
+        let offsets = if request.remove_offset() {
+            " and its offsets"
+        } else {
+            " (including offsets for Lite groups)"
+        };
+        if !confirm_or_proceed(
+            &client_runtime,
+            "Delete consumer group",
+            format!("{}{offsets} from {scope}", prompt_label(request.group_name().as_str())),
+            self.common_args.skip_confirm,
+        )
+        .await?
+        {
+            return Ok(());
+        }
         let result = ConsumerService::delete_subscription_group_by_request_with_credentials(
             request.clone(),
             credentials,

@@ -40,7 +40,125 @@ pub fn command_catalog() -> Vec<CommandSpec> {
     message_commands(&mut commands);
     export_commands(&mut commands);
     static_topic_commands(&mut commands);
+    diagnostic_commands(&mut commands);
     commands
+}
+
+fn diagnostic_commands(commands: &mut Vec<CommandSpec>) {
+    let lag_scope = || {
+        vec![
+            required_string("group", "Consumer Group", "One consumer group.", "GroupA"),
+            required_string("topic", "Topic", "One business topic.", "TopicA"),
+        ]
+    };
+    let interval = || {
+        number(
+            "interval_seconds",
+            "Interval (s)",
+            "Seconds between samples (1–60).",
+            true,
+            Some(10),
+            Some(1),
+        )
+    };
+    let mut diagnose = lag_scope();
+    diagnose.push(interval());
+    let mut watch = lag_scope();
+    watch.push(number(
+        "rounds",
+        "Rounds",
+        "Scheduled samples (2–12, within ten minutes).",
+        true,
+        Some(6),
+        Some(2),
+    ));
+    watch.push(interval());
+
+    commands.extend([
+        spec(
+            "doctor",
+            CommandCategory::Diagnostics,
+            "Doctor",
+            "Check the named context's identity, routes and master read access.",
+            RiskLevel::Safe,
+            vec![],
+            ResultViewKind::Table,
+            None,
+        ),
+        spec(
+            "plan.offset",
+            CommandCategory::Diagnostics,
+            "Plan Offset",
+            "Preview a rewind in the named context without changing offsets.",
+            RiskLevel::Safe,
+            vec![
+                required_string("group", "Consumer Group", "One consumer group.", "GroupA"),
+                required_string("topic", "Topic", "One business topic.", "TopicA"),
+                required_string(
+                    "rewind_to",
+                    "Rewind to",
+                    "RFC 3339 with an explicit zone, up to milliseconds.",
+                    "2026-01-02T03:04:05Z",
+                ),
+            ],
+            ResultViewKind::Table,
+            None,
+        ),
+        spec(
+            "inspect.message",
+            CommandCategory::Diagnostics,
+            "Inspect Message",
+            "Locate a message by one identifier and inspect masked evidence without delivery.",
+            RiskLevel::Safe,
+            vec![
+                required_string("topic", "Topic", "One business topic.", "TopicA"),
+                optional_string(
+                    "key",
+                    "Message Key",
+                    "Set exactly one key, unique ID or physical ID.",
+                    "order-42",
+                ),
+                optional_string("unique_id", "Unique ID", "Producer-assigned unique ID.", ""),
+                optional_string("physical_id", "Physical ID", "Physical ID on a pinned master.", ""),
+                optional_string(
+                    "group",
+                    "Consumer Group",
+                    "Optional group for progress evidence.",
+                    "GroupA",
+                ),
+                number(
+                    "since_seconds",
+                    "Lookback (s)",
+                    "Look back 1 to 86400 seconds.",
+                    true,
+                    Some(1800),
+                    Some(1),
+                ),
+            ],
+            ResultViewKind::Table,
+            None,
+        ),
+        spec(
+            "diagnose.lag",
+            CommandCategory::Diagnostics,
+            "Diagnose Lag",
+            "Compare two queue samples for one group and topic in the named context.",
+            RiskLevel::Safe,
+            diagnose,
+            ResultViewKind::Table,
+            None,
+        ),
+        spec(
+            "watch.lag",
+            CommandCategory::Diagnostics,
+            "Watch Lag",
+            "Track lag for one group and topic over 2–12 rounds in the named context.",
+            RiskLevel::Safe,
+            watch,
+            ResultViewKind::Table,
+            None,
+        ),
+    ]);
 }
 
 fn topic_commands(commands: &mut Vec<CommandSpec>) {
@@ -137,7 +255,7 @@ fn topic_commands(commands: &mut Vec<CommandSpec>) {
                 bool_arg("unit", "Unit", "Enable unit topic flag.", false),
                 bool_arg("has_unit_sub", "Has Unit Sub", "Enable hasUnitSub flag.", false),
             ],
-            ResultViewKind::OperationSummary,
+            ResultViewKind::Table,
             None,
         ),
         spec(
@@ -583,7 +701,7 @@ fn broker_commands(commands: &mut Vec<CommandSpec>) {
                 bool_arg(
                     "rollback_enabled",
                     "Rollback Enabled",
-                    "Build rollback data when possible.",
+                    "Legacy updates only. Supervised patches never roll back other brokers.",
                     true,
                 ),
             ]),
@@ -806,10 +924,17 @@ fn cluster_commands(commands: &mut Vec<CommandSpec>) {
             "cluster.send_message_rt",
             CommandCategory::Cluster,
             "Send Message RT",
-            "Run send-message RT diagnostics.",
-            RiskLevel::Safe,
+            "Send probe messages to each broker to measure round-trip time.",
+            RiskLevel::Mutating,
             vec![
-                number("amount", "Amount", "Messages to send.", true, Some(2), Some(1)),
+                number(
+                    "amount",
+                    "Messages per broker",
+                    "Number of probe messages to send to each broker.",
+                    true,
+                    Some(2),
+                    Some(1),
+                ),
                 number("size", "Size", "Message body size.", true, Some(128), Some(0)),
                 optional_string("cluster_name", "Cluster", "Optional cluster name.", "DefaultCluster"),
             ],

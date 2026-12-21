@@ -961,11 +961,20 @@ impl DefaultMQPushConsumerImpl {
     pub async fn subscribe(&self, topic: CheetahString, sub_expression: CheetahString) -> crate::ClientResult<()> {
         let subscription_data =
             FilterAPI::build_subscription_data(&topic, &sub_expression).map_err(ClientError::illegal_argument)?;
-        self.rebalance_impl.put_subscription_data(topic, subscription_data);
-        if let Some(client_instance) = self.get_mq_client_factory() {
-            client_instance.send_heartbeat_to_all_broker_with_lock().await;
-        }
+        self.update_subscription(topic, subscription_data).await;
         Ok(())
+    }
+
+    async fn update_subscription(&self, topic: CheetahString, subscription_data: SubscriptionData) {
+        let changed = self.rebalance_impl.put_subscription_data(topic, subscription_data);
+        if let Some(client) = self.get_mq_client_factory() {
+            // V2 fingerprints omit subVersion, including when a removed filter is added back.
+            if changed && client.client_config.use_heartbeat_v2 {
+                client.send_heartbeat_to_all_broker_with_lock_v2(true).await;
+            } else {
+                client.send_heartbeat_to_all_broker_with_lock().await;
+            }
+        }
     }
 
     pub async fn subscribe_with_selector(
@@ -981,10 +990,7 @@ impl DefaultMQPushConsumerImpl {
                     Some(selector.get_expression_type().clone()),
                 )
                 .map_err(ClientError::illegal_argument)?;
-                self.rebalance_impl.put_subscription_data(topic, subscription_data);
-                if let Some(client_instance) = self.get_mq_client_factory() {
-                    client_instance.send_heartbeat_to_all_broker_with_lock().await;
-                }
+                self.update_subscription(topic, subscription_data).await;
                 Ok(())
             }
             None => {
@@ -2150,10 +2156,7 @@ impl DefaultMQPushConsumerImpl {
     }
 
     pub async fn unsubscribe(&self, topic: &str) {
-        self.rebalance_impl
-            .rebalance_impl_inner
-            .subscription_inner
-            .remove(topic);
+        self.rebalance_impl.remove_subscription_data(topic);
     }
 
     pub async fn suspend(&self) {
@@ -3370,6 +3373,40 @@ mod tests {
         assert_eq!(offset_store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, -1);
         assert_eq!(offset_store.test_persisted_offset(&mq), Some(321));
         assert_eq!(offset_store.test_persist_all_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn push_resubscribe_advances_the_heartbeat_version_only_for_changed_filters() {
+        let consumer = new_running_impl();
+        let topic = CheetahString::from_static_str("orders");
+        let snapshot = || consumer.subscriptions().into_iter().next().unwrap();
+
+        consumer.subscribe(topic.clone(), "red".into()).await.unwrap();
+        let red = snapshot();
+        consumer.subscribe(topic.clone(), "blue".into()).await.unwrap();
+        let blue = snapshot();
+        assert!(blue.sub_version > red.sub_version);
+        assert_eq!(blue.sub_string, "blue");
+
+        consumer.subscribe(topic.clone(), "blue".into()).await.unwrap();
+        assert_eq!(snapshot(), blue);
+
+        consumer
+            .subscribe_with_selector(topic, Some(MessageSelector::by_sql("price > 15")))
+            .await
+            .unwrap();
+        let sql = snapshot();
+        assert_eq!(sql.expression_type, ExpressionType::SQL92);
+        assert!(sql.sub_version > blue.sub_version);
+
+        let previous = i64::MAX - 10;
+        let subscriptions = consumer.rebalance_impl.get_subscription_inner();
+        subscriptions.get_mut("orders").unwrap().sub_version = previous;
+        consumer.unsubscribe("orders").await;
+        consumer.subscribe_with_selector("orders".into(), None).await.unwrap();
+        let all = snapshot();
+        assert_eq!(all.sub_string, SubscriptionData::SUB_ALL);
+        assert!(all.sub_version > previous);
     }
 
     #[tokio::test]

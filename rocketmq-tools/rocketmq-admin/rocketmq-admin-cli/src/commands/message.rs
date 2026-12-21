@@ -115,7 +115,7 @@ pub enum MessageCommands {
 
     #[command(
         name = "queryMsgById",
-        about = "Query message by message ID.",
+        about = "Query a physical message ID, deliver it to a client or resend it.",
         long_about = None,
     )]
     QueryMsgById(QueryMsgByIdSubCommand),

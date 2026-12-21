@@ -327,3 +327,79 @@ async fn pop_preview_reads_only_target_metadata_and_never_exports() {
         [Call::Config(MASTER.into()), Call::Export(MASTER.into())]
     );
 }
+
+#[test]
+fn topic_preview_never_treats_a_failed_read_or_different_topic_as_missing() {
+    use rocketmq_model::common::config::TopicConfig;
+
+    let name = CheetahString::from("Orders");
+    let different = TopicConfig {
+        topic_name: Some("Other".into()),
+        ..Default::default()
+    };
+    assert!(matches!(current_topic(Ok(different), &name), CurrentConfig::Unknown));
+    assert!(matches!(
+        current_topic(Err(ClientError::not_started()), &name),
+        CurrentConfig::Unknown
+    ));
+}
+
+#[test]
+fn update_preview_names_brokers_without_a_master_and_shared_state_rejects_them() {
+    let mut info = Recorder::new().cluster.unwrap();
+    assert_eq!(preview_cluster_masters(&info, "East").unwrap(), [MASTER]);
+    let replica_only = BrokerData::new(
+        "East".into(),
+        "B".into(),
+        HashMap::from([(1, "replica-b:10911".into())]),
+        None,
+    );
+    info.cluster_addr_table
+        .as_mut()
+        .unwrap()
+        .get_mut("East")
+        .unwrap()
+        .insert("B".into());
+    info.broker_addr_table
+        .as_mut()
+        .unwrap()
+        .insert("B".into(), replica_only);
+    let masters = registered_cluster_masters(&info, "East").unwrap();
+    assert_eq!(masters.addresses, [MASTER]);
+    assert_eq!(masters.without_master, ["B"]);
+    assert!(preview_cluster_masters(&info, "East").is_err());
+    assert!(preview_cluster_masters(&info, "West").is_err());
+
+    let table = info.broker_addr_table.as_mut().unwrap();
+    table
+        .get_mut("B")
+        .unwrap()
+        .broker_addrs_mut()
+        .insert(0, "BROKER-A:10911".into());
+    assert!(registered_cluster_masters(&info, "East").is_err());
+    assert!(preview_cluster_masters(&info, "East").is_err());
+    let brokers = info.broker_addr_table.as_mut().unwrap();
+    for broker in brokers.values_mut() {
+        broker.broker_addrs_mut().remove(&0);
+        broker.broker_addrs_mut().entry(1).or_insert("replica-a:10911".into());
+    }
+    assert!(registered_cluster_masters(&info, "East").is_err());
+}
+
+#[tokio::test]
+async fn update_preview_keeps_each_failed_read_in_write_target_order() {
+    let addresses = [CheetahString::from(MASTER), CheetahString::from("broker-b:10911")];
+    let brokers = read_brokers(&addresses, |addr| async move {
+        if addr == MASTER {
+            CurrentConfig::Unknown
+        } else {
+            CurrentConfig::Present(12)
+        }
+    })
+    .await;
+    assert_eq!(brokers.len(), 2);
+    assert_eq!(brokers[0].broker_addr, addresses[0]);
+    assert!(matches!(brokers[0].current, CurrentConfig::Unknown));
+    assert_eq!(brokers[1].broker_addr, addresses[1]);
+    assert!(matches!(brokers[1].current, CurrentConfig::Present(12)));
+}

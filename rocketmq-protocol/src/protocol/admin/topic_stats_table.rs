@@ -26,6 +26,7 @@ use crate::protocol::RemotingDeserializable;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TopicStatsTable {
+    #[serde(default)]
     topic_put_tps: f64,
     #[serde(with = "any_key_map")]
     offset_table: HashMap<MessageQueue, TopicOffset>,
@@ -61,6 +62,30 @@ impl TopicStatsTable {
 
     pub fn set_offset_table(&mut self, offset_table: HashMap<MessageQueue, TopicOffset>) {
         self.offset_table = offset_table;
+    }
+
+    /// Encodes the table as RocketMQ Java's fastjson does, with each queue of `offsetTable` as a JSON
+    /// object key. Java tools cannot read the string keys of the serde encoding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a queue or an offset cannot be serialized.
+    pub fn encode_java_compatible(&self) -> rocketmq_error::Result<Vec<u8>> {
+        let encode_error = |error| crate::error::serialization_source("serialize", "JSON", error);
+        let mut body = Vec::with_capacity(128);
+        body.extend_from_slice(b"{\"offsetTable\":{");
+        for (index, (queue, offset)) in self.offset_table.iter().enumerate() {
+            if index > 0 {
+                body.push(b',');
+            }
+            serde_json::to_writer(&mut body, queue).map_err(encode_error)?;
+            body.push(b':');
+            serde_json::to_writer(&mut body, offset).map_err(encode_error)?;
+        }
+        body.extend_from_slice(b"},\"topicPutTps\":");
+        serde_json::to_writer(&mut body, &self.topic_put_tps).map_err(encode_error)?;
+        body.push(b'}');
+        Ok(body)
     }
 
     pub fn decode(body: &[u8]) -> rocketmq_error::Result<Self> {
@@ -122,6 +147,53 @@ mod tests {
         assert_eq!(offset.get_min_offset(), 100);
         assert_eq!(offset.get_max_offset(), 200);
         assert_eq!(offset.get_last_update_timestamp(), 11_111_111);
+    }
+
+    #[test]
+    fn java_compatible_encode_uses_object_keys_for_offset_table() {
+        let mut table = TopicStatsTable::new();
+        table.set_topic_put_tps(1.5);
+        let mut offset = TopicOffset::new();
+        offset.set_min_offset(3);
+        offset.set_max_offset(42);
+        offset.set_last_update_timestamp(1_700_000_000_000);
+        table
+            .get_offset_table_mut()
+            .insert(MessageQueue::from_parts("TopicTest", "broker-a", 1), offset);
+
+        let encoded = String::from_utf8(table.encode_java_compatible().expect("encode topic stats")).unwrap();
+
+        assert_eq!(
+            encoded,
+            r#"{"offsetTable":{{"topic":"TopicTest","brokerName":"broker-a","queueId":1}:{"minOffset":3,"maxOffset":42,"lastUpdateTimestamp":1700000000000}},"topicPutTps":1.5}"#
+        );
+        let decoded = TopicStatsTable::decode(encoded.as_bytes()).expect("decode Java-compatible topic stats");
+        let queue = MessageQueue::from_parts("TopicTest", "broker-a", 1);
+        assert_eq!(decoded.get_offset_table()[&queue].get_max_offset(), 42);
+        assert_eq!(decoded.get_topic_put_tps(), 1.5);
+    }
+
+    #[test]
+    fn java_compatible_encode_of_an_empty_table_is_plain_json() {
+        let encoded = TopicStatsTable::new()
+            .encode_java_compatible()
+            .expect("encode empty topic stats");
+
+        assert_eq!(encoded, br#"{"offsetTable":{},"topicPutTps":0.0}"#);
+        assert!(TopicStatsTable::decode(&encoded)
+            .expect("decode")
+            .get_offset_table()
+            .is_empty());
+    }
+
+    #[test]
+    fn decode_java_topic_stats_without_put_tps() {
+        let body = br#"{"offsetTable":{{"brokerName":"broker-a","queueId":0,"topic":"orders"}:{"lastUpdateTimestamp":1700000000000,"maxOffset":42,"minOffset":3}}}"#;
+        let table = TopicStatsTable::decode(body).unwrap();
+
+        let queue = MessageQueue::from_parts("orders", "broker-a", 0);
+        assert_eq!(table.get_offset_table()[&queue].get_max_offset(), 42);
+        assert_eq!(table.get_topic_put_tps(), 0.0);
     }
 
     #[test]

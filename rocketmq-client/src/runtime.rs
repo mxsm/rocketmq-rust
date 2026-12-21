@@ -49,8 +49,11 @@ use rocketmq_runtime::TaskId;
 use crate::implementation::mq_client_manager::ClientPool;
 
 /// Configuration for one explicitly owned RocketMQ client runtime.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ClientRuntimeConfig {
+    /// Default NameServer list for admin sessions. Explicit request addresses take precedence.
+    /// Leave unset to keep the SDK's environment-based discovery.
+    pub default_namesrv_addr: Option<String>,
     /// Maximum duration used by [`ClientRuntime::shutdown`].
     pub shutdown_timeout: Duration,
     /// Optional cap below the injected process memory limit. Zero uses the
@@ -62,9 +65,25 @@ pub struct ClientRuntimeConfig {
     pub managed_memory_denominator: u64,
 }
 
+impl std::fmt::Debug for ClientRuntimeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientRuntimeConfig")
+            .field(
+                "default_namesrv_addr",
+                &self.default_namesrv_addr.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("shutdown_timeout", &self.shutdown_timeout)
+            .field("process_memory_limit_bytes", &self.process_memory_limit_bytes)
+            .field("managed_memory_numerator", &self.managed_memory_numerator)
+            .field("managed_memory_denominator", &self.managed_memory_denominator)
+            .finish()
+    }
+}
+
 impl Default for ClientRuntimeConfig {
     fn default() -> Self {
         Self {
+            default_namesrv_addr: None,
             shutdown_timeout: Duration::from_secs(30),
             process_memory_limit_bytes: 0,
             managed_memory_numerator: 1,
@@ -85,7 +104,7 @@ pub struct ClientRuntime {
     pool: ClientPool,
     resource_budget: ResourceBudget,
     config: ClientRuntimeConfig,
-    shutdown: AtomicBool,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl ClientRuntime {
@@ -131,8 +150,31 @@ impl ClientRuntime {
             pool,
             resource_budget,
             config,
-            shutdown: AtomicBool::new(false),
+            shutdown: Arc::new(AtomicBool::new(false)),
         }))
+    }
+
+    /// Returns the application default for admin requests without their own NameServer list.
+    pub fn default_namesrv_addr(&self) -> Option<&str> {
+        self.config.default_namesrv_addr.as_deref()
+    }
+
+    /// Scope a NameServer override to an embedded invocation. Both handles share
+    /// the pool, task group, budgets and shutdown state. Only the owner shuts down.
+    #[must_use]
+    pub fn with_default_namesrv_addr(&self, address: String) -> Arc<Self> {
+        Arc::new(Self {
+            service_context: self.service_context.clone(),
+            telemetry_handle: self.telemetry_handle.clone(),
+            client_metrics: self.client_metrics.clone(),
+            pool: self.pool.clone(),
+            resource_budget: self.resource_budget.clone(),
+            config: ClientRuntimeConfig {
+                default_namesrv_addr: Some(address),
+                ..self.config.clone()
+            },
+            shutdown: self.shutdown.clone(),
+        })
     }
 
     /// Returns this runtime's isolated client-instance pool.
@@ -672,6 +714,17 @@ mod tests {
             }
             tokio::time::sleep(REGISTRY_SETTLE_POLL_INTERVAL).await;
         }
+    }
+
+    #[tokio::test]
+    async fn nameserver_defaults_are_isolated_but_share_runtime_shutdown() {
+        let runtime = test_client_runtime("nameserver-override");
+        let selected = runtime.with_default_namesrv_addr("address-marker".to_owned());
+        assert_eq!(runtime.default_namesrv_addr(), None);
+        assert_eq!(selected.default_namesrv_addr(), Some("address-marker"));
+        assert!(!format!("{:?}", selected.config).contains("address-marker"));
+        assert!(runtime.shutdown().await.is_healthy());
+        assert!(selected.is_shutdown());
     }
 
     #[test]

@@ -247,10 +247,8 @@ pub trait Controller: Send + Sync {
 
     // ==================== Broker Management ====================
 
-    /// Register a new broker or update existing broker information
-    ///
-    /// Assigns a unique broker ID and records broker metadata in the cluster.
-    /// This operation is replicated via Raft/DLedger for consistency.
+    /// Registers a broker address using an ID assigned through [`Self::apply_broker_id`].
+    /// An unknown broker set or ID yields `ControllerBrokerNeedToBeRegistered`.
     ///
     /// # Arguments
     ///
@@ -258,10 +256,8 @@ pub trait Controller: Send + Sync {
     ///
     /// # Returns
     ///
-    /// RemotingCommand with:
-    /// - Response code (SUCCESS or error)
-    /// - Assigned broker ID
-    /// - Master broker address (if applicable)
+    /// On success, the header identifies the cluster and broker set. The master
+    /// ID, address and epoch are optional. The body carries the sync state set.
     ///
     /// # Errors
     ///
@@ -398,10 +394,7 @@ pub trait Controller: Send + Sync {
 
     // ==================== Metadata Queries ====================
 
-    /// Get replica information for a broker
-    ///
-    /// Returns detailed replica topology including master, in-sync replicas,
-    /// and out-of-sync replicas.
+    /// Reads master information and the sync state set for the named broker set.
     ///
     /// # Arguments
     ///
@@ -409,12 +402,10 @@ pub trait Controller: Send + Sync {
     ///
     /// # Returns
     ///
-    /// RemotingCommand with:
-    /// - Master broker ID and address
-    /// - Master epoch
-    /// - In-sync replica list
-    /// - Out-of-sync replica list
-    /// - Sync state set epoch
+    /// On success, the header carries the master epoch and, when available, the
+    /// master ID and address. The body contains the in-sync broker IDs and the
+    /// sync state set epoch. Use [`Self::get_sync_state_data`] for separate lists
+    /// of in-sync and out-of-sync replicas.
     async fn get_replica_info(
         &self,
         request: &GetReplicaInfoRequestHeader,
@@ -484,24 +475,16 @@ pub trait Controller: Send + Sync {
 
 // ==================== Mock Controller for Testing ====================
 
-/// Mock controller implementation for unit tests
-///
-/// Provides a no-op implementation of all Controller methods. Useful for:
-/// - Testing components that depend on Controller trait
-/// - Integration tests that don't require full Raft cluster
-/// - Performance benchmarking
+/// A stateless test double for code that uses the [`Controller`] trait.
+/// It reports itself as leader and returns success responses without starting a Raft cluster.
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use rocketmq_controller::MockController;
+/// ```rust
+/// use rocketmq_controller::{Controller, MockController};
 ///
-/// #[tokio::test]
-/// async fn test_request_processor() {
-///     let controller = Arc::new(MockController::new());
-///     let processor = ControllerRequestProcessor::new(controller);
-///     // ... test processor logic
-/// }
+/// let controller = MockController::new();
+/// assert!(controller.is_leader());
 /// ```
 pub struct MockController;
 

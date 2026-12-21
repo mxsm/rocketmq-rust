@@ -535,7 +535,10 @@ where
         self.mode
     }
 
-    /// Returns whether a prior socket write or flush failure poisoned this writer.
+    /// Returns whether this writer is poisoned. A write or flush error can poison it.
+    /// Dropping an in-progress [`Self::write_frame`] future after validation can also
+    /// poison it, even if no I/O error was returned. Subsequent frame writes fail
+    /// with `BrokenPipe`.
     #[inline]
     #[must_use]
     pub const fn is_poisoned(&self) -> bool {
@@ -584,9 +587,11 @@ where
     ///
     /// # Errors
     ///
-    /// Returns `BrokenPipe` without touching the socket after a prior failure. Plaintext writes
-    /// propagate socket errors and `WriteZero`; TLS writes additionally reject frames larger than
-    /// their configured coalescing bound.
+    /// Returns `BrokenPipe` without touching the socket after a prior failure.
+    /// For TLS modes, returns `InvalidInput` before writing if the encoded
+    /// frame exceeds `max_plaintext_frame_bytes`. In `TlsAuto`, frames above
+    /// `coalesce_below_bytes` use vectored writes rather than coalescing.
+    /// Socket errors and `WriteZero` are propagated.
     pub async fn write_frame(&mut self, frame: &EncodedFrame) -> io::Result<()> {
         self.ensure_healthy()?;
         if let Some(max_plaintext_frame_bytes) = tls_plaintext_bound(self.mode) {

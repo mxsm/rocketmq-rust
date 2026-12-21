@@ -75,6 +75,7 @@ class CiScopeTests(unittest.TestCase):
 
     def test_affected_feature_and_contract_checks_are_selected(self) -> None:
         for path, expected in (
+            ("rocketmq-tools/rocketmq-admin/tests/command_inventory.rs", {"rust"}),
             ("rocketmq-broker/src/observability/service.rs", {"rust", "observability", "rocksdb"}),
             ("rocketmq-protocol/src/header.rs", {"rust", "header"}),
             ("rocketmq-protocol/tests/fixtures/request_header_codec/schema-overrides.json", {"rust", "header"}),

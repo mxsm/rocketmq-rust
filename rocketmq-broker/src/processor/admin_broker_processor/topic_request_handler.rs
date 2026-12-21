@@ -1036,7 +1036,7 @@ impl TopicRequestHandler {
         }
         topic_stats_table.set_offset_table(map);
         Ok(Some(
-            RemotingCommand::create_success_response_command().set_body(topic_stats_table.encode()?),
+            RemotingCommand::create_success_response_command().set_body(topic_stats_table.encode_java_compatible()?),
         ))
     }
 

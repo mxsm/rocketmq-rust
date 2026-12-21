@@ -282,6 +282,10 @@ mod defaults {
         1000
     }
 
+    pub fn flush_interval_index() -> usize {
+        10_000
+    }
+
     pub fn clean_resource_interval() -> usize {
         10000
     }
@@ -983,6 +987,13 @@ pub struct MessageStoreConfig {
     #[serde(default = "defaults::flush_interval_consume_queue")]
     pub flush_interval_consume_queue: usize,
 
+    /// Milliseconds between flushes of the newest index file. Each flush records in the store
+    /// checkpoint how far the file is on disk, so that recovery after an unclean exit keeps that
+    /// part instead of rebuilding the whole file from the CommitLog. 0 turns periodic flushing off:
+    /// an index file is then flushed when it is full and at shutdown.
+    #[serde(default = "defaults::flush_interval_index")]
+    pub flush_interval_index: usize,
+
     #[serde(default = "defaults::clean_resource_interval")]
     pub clean_resource_interval: usize,
 
@@ -1343,7 +1354,7 @@ pub struct MessageStoreConfig {
     #[serde(default)]
     pub ha_flow_control_enable: bool,
 
-    #[serde(default = "defaults::topic_queue_lock_num")]
+    #[serde(default = "defaults::max_ha_transfer_byte_in_second")]
     pub max_ha_transfer_byte_in_second: usize,
 
     #[serde(default = "defaults::ha_max_time_slave_not_catchup")]
@@ -1587,6 +1598,7 @@ impl Default for MessageStoreConfig {
             use_reentrant_lock_when_put_message: false,
             flush_commit_log_timed: true,
             flush_interval_consume_queue: 1000,
+            flush_interval_index: defaults::flush_interval_index(),
             clean_resource_interval: 10000,
             delete_commit_log_files_interval: 100,
             delete_consume_queue_files_interval: 100,
@@ -2253,6 +2265,7 @@ impl MessageStoreConfig {
             "flushIntervalConsumeQueue".to_string(),
             self.flush_interval_consume_queue.to_string(),
         );
+        properties.insert("flushIntervalIndex".to_string(), self.flush_interval_index.to_string());
         properties.insert(
             "cleanResourceInterval".to_string(),
             self.clean_resource_interval.to_string(),
@@ -2814,6 +2827,14 @@ mod tests {
     }
 
     #[test]
+    fn serde_defaults_the_ha_transfer_limit_to_the_production_value() -> Result<(), serde_json::Error> {
+        let legacy: MessageStoreConfig = serde_json::from_str("{}")?;
+
+        assert_eq!(legacy.max_ha_transfer_byte_in_second, 100 * 1024 * 1024);
+        Ok(())
+    }
+
+    #[test]
     fn serde_loads_commit_log_append_sequencer_settings() -> Result<(), serde_json::Error> {
         let config: MessageStoreConfig = serde_json::from_str(
             r#"{
@@ -2842,6 +2863,18 @@ mod tests {
 
         assert_eq!(config.ha_listen_address, std::net::IpAddr::from([127, 0, 0, 1]));
         assert_eq!(config.get_properties()["haListenAddress"], "127.0.0.1");
+    }
+
+    #[test]
+    fn index_flush_interval_defaults_to_ten_seconds_and_is_configurable() -> Result<(), serde_json::Error> {
+        let legacy: MessageStoreConfig = serde_json::from_str("{}")?;
+        assert_eq!(legacy.flush_interval_index, 10_000);
+        assert_eq!(MessageStoreConfig::default().flush_interval_index, 10_000);
+
+        let off: MessageStoreConfig = serde_json::from_value(serde_json::json!({ "flushIntervalIndex": 0 }))?;
+        assert_eq!(off.flush_interval_index, 0);
+        assert_eq!(off.get_properties()["flushIntervalIndex"], "0");
+        Ok(())
     }
 
     #[test]

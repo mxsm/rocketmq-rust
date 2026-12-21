@@ -20,7 +20,7 @@ use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use super::{DoctorRequest, OffsetResetPreviewRequest, PlanError, Result, Target};
+use super::{Observation, OffsetResetPreviewRequest, PlanError, QueueSampleRequest, Result, Target};
 
 pub(super) fn digest(value: &impl Serialize) -> Result<String> {
     let bytes = serde_json::to_vec(value).map_err(|_| PlanError::Malformed)?;
@@ -45,6 +45,22 @@ pub enum Blocker {
     UnverifiedMinimum,
 }
 
+impl Blocker {
+    /// Stable name shared by queue evidence and diagnostic failure stages.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingProof => "missing_proof",
+            Self::UnsupportedConditional => "unsupported_conditional",
+            Self::PendingReset => "pending_reset",
+            Self::Uncommitted => "uncommitted",
+            Self::InvalidOffset => "invalid_offset",
+            Self::OutsideRetention => "outside_retention",
+            Self::MissingBounds => "missing_bounds",
+            Self::UnverifiedMinimum => "unverified_minimum",
+        }
+    }
+}
+
 pub(super) struct Baseline {
     observed: Option<i64>,
     source: &'static str,
@@ -59,7 +75,7 @@ pub(super) struct Baseline {
 
 impl Baseline {
     pub(super) fn verify(
-        pins: &DoctorRequest,
+        cluster: &str,
         group: &str,
         target: &Target<'_>,
         observation: OffsetPlanObservation,
@@ -81,7 +97,7 @@ impl Baseline {
         if proof.version != "v1" || proof.source != "offset_table" {
             return Ok(state);
         }
-        if proof.cluster != pins.cluster()
+        if proof.cluster != cluster
             || proof.broker != target.queue.broker_name().as_str()
             || proof.broker_id != 0
             || !matches!(proof.role.as_str(), "ASYNC_MASTER" | "SYNC_MASTER")
@@ -117,14 +133,14 @@ impl Baseline {
         Ok(state)
     }
 
-    fn blocker(&self, raw: i64) -> Option<Blocker> {
+    fn blocker(&self, raw: i64, observation: Observation) -> Option<Blocker> {
         if self.master.is_none() {
             return Some(Blocker::MissingProof);
         }
         if self.conditional.is_none() {
             return Some(Blocker::UnsupportedConditional);
         }
-        if self.pending != Some(false) {
+        if self.pending != Some(false) && matches!(observation, Observation::Rewind(_)) {
             return Some(Blocker::PendingReset);
         }
         let Some(offset) = self.observed else {
@@ -142,7 +158,7 @@ impl Baseline {
         None
     }
 
-    pub(super) fn finish(self, after: Self, queue: MessageQueue, raw: i64, requested_ms: i64) -> Result<QueuePreview> {
+    fn require_stable(&self, after: &Self) -> Result<()> {
         if self.master != after.master
             || self.observed != after.observed
             || self.pending != after.pending
@@ -151,7 +167,40 @@ impl Baseline {
         {
             return Err(PlanError::Changed);
         }
-        let mut blocker = self.blocker(raw).or_else(|| after.blocker(raw));
+        Ok(())
+    }
+
+    // A temporary reset can mask a later commit. When both views exist,
+    // require an exact match, even if the table alone suggests a no-op.
+    pub(super) fn pending_commit(&self) -> Option<i64> {
+        self.observed
+            .filter(|offset| self.pending == Some(true) && self.blocker(*offset, Observation::Position).is_none())
+    }
+
+    pub(super) fn position(self, after: Self, queue: MessageQueue, visible: Option<i64>) -> Result<QueuePreview> {
+        self.require_stable(&after)?;
+        if self.pending_commit() != visible {
+            return Err(PlanError::Changed);
+        }
+        let prior = self.blocker(self.observed.unwrap_or(-1), Observation::Position);
+        Ok(after.table_position(queue, prior))
+    }
+
+    // Query 14's explicit offset_table proof identifies the committed
+    // value even while a temporary reset is pending. Only a positional
+    // observation may use this value. A timestamp rewind remains blocked.
+    pub(super) fn table_position(self, queue: MessageQueue, prior: Option<Blocker>) -> QueuePreview {
+        let raw = self.observed.unwrap_or(-1);
+        let blocker = prior.or_else(|| self.blocker(raw, Observation::Position));
+        self.row(queue, raw, blocker, None)
+    }
+
+    pub(super) fn finish(self, after: Self, queue: MessageQueue, raw: i64, requested_ms: i64) -> Result<QueuePreview> {
+        self.require_stable(&after)?;
+        let observation = Observation::Rewind(requested_ms);
+        let mut blocker = self
+            .blocker(raw, observation)
+            .or_else(|| after.blocker(raw, observation));
         // A lower-bound search can fall back to the retained minimum on
         // missing timestamp data. Verify the same first message boundary on
         // both sides of the search before proposing a rewind to it.
@@ -167,12 +216,22 @@ impl Baseline {
                 blocker = Some(Blocker::UnverifiedMinimum);
             }
         }
+        Ok(after.row(queue, raw, blocker, minimum_timestamp_millis))
+    }
+
+    fn row(
+        self,
+        queue: MessageQueue,
+        raw: i64,
+        blocker: Option<Blocker>,
+        minimum_timestamp_millis: Option<i64>,
+    ) -> QueuePreview {
         let current = self
             .observed
-            .filter(|v| *v >= 0 && self.master.is_some() && self.pending == Some(false));
+            .filter(|v| *v >= 0 && self.master.is_some() && (self.pending == Some(false) || blocker.is_none()));
         let effective = current.filter(|_| blocker.is_none()).map(|offset| raw.min(offset));
         let delta = effective.zip(current).map(|(planned, original)| planned - original);
-        Ok(QueuePreview {
+        QueuePreview {
             broker: queue.broker_name().to_string(),
             queue_id: queue.queue_id(),
             master_fingerprint: self.master,
@@ -181,8 +240,8 @@ impl Baseline {
             source: self.source,
             conditional: self.conditional,
             pending_reset: self.pending,
-            minimum: after.minimum,
-            maximum: after.maximum,
+            minimum: self.minimum,
+            maximum: self.maximum,
             minimum_timestamp_millis,
             raw_candidate: raw,
             effective,
@@ -194,7 +253,7 @@ impl Baseline {
                 None => "blocked",
             },
             blocker,
-        })
+        }
     }
 }
 
@@ -238,6 +297,63 @@ pub struct QueuePreview {
     pub blocker: Option<Blocker>,
 }
 
+/// Exact table positions without a timestamp lookup or mutation handles.
+/// For eligible rows the candidate is the observed offset. The caller
+/// verifies each proposed restore target against the reported bounds.
+pub struct OffsetPositions {
+    pub(super) scope: QueueSampleRequest,
+    pub(super) route: String,
+    pub(super) rows: Vec<QueuePreview>,
+}
+
+impl OffsetPositions {
+    pub fn rows(&self) -> &[QueuePreview] {
+        &self.rows
+    }
+
+    pub fn route_fingerprint(&self) -> &str {
+        &self.route
+    }
+
+    pub fn eligible(&self) -> bool {
+        !self.rows.is_empty() && self.rows.iter().all(|r| r.blocker.is_none())
+    }
+
+    /// Compare committed positions, identity and pending state after
+    /// independently checking retention of the proposed targets.
+    ///
+    /// # Errors
+    /// Incomplete observations and serialization failures have no digest.
+    pub fn comparison_digest(&self) -> Result<String> {
+        if !self.eligible() {
+            return Err(PlanError::Invalid);
+        }
+        let targets: Vec<_> = self
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    &r.broker,
+                    r.queue_id,
+                    &r.master_fingerprint,
+                    r.conditional,
+                    r.source,
+                    r.current,
+                    r.pending_reset,
+                )
+            })
+            .collect();
+        digest(&(
+            "offset-positions/v1",
+            self.scope.cluster(),
+            self.scope.consumer_group(),
+            self.scope.topic(),
+            &self.route,
+            targets,
+        ))
+    }
+}
+
 /// An immutable observation with no session, authorizations or mutation handles.
 pub struct OffsetPreview {
     pub(super) intent: OffsetResetPreviewRequest,
@@ -246,6 +362,10 @@ pub struct OffsetPreview {
 }
 
 impl OffsetPreview {
+    pub fn route_fingerprint(&self) -> &str {
+        &self.route
+    }
+
     pub fn rows(&self) -> &[QueuePreview] {
         &self.rows
     }

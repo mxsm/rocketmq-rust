@@ -81,8 +81,8 @@ pub(crate) enum AuthorizedDispatchError {
     Contract(#[from] TransportContractViolation),
     #[error(transparent)]
     DeferredCommit(#[from] DeferredCommitError),
-    #[error("one-way requests cannot complete with {outcome}")]
-    OneWayOutcome { outcome: &'static str },
+    #[error("one-way requests cannot complete with {action}")]
+    InvalidOneWayResponseAction { action: &'static str },
     #[error(transparent)]
     Response(#[from] ResponseOperationalFailure),
 }
@@ -98,7 +98,7 @@ impl AuthorizedDispatchError {
             Self::BoundaryResponse(_) => "boundary_response",
             Self::Contract(_) => "contract",
             Self::DeferredCommit(error) => error.category(),
-            Self::OneWayOutcome { .. } => "one_way_outcome",
+            Self::InvalidOneWayResponseAction { .. } => "one_way_outcome",
             Self::Response(_) => "response",
         }
     }
@@ -247,7 +247,7 @@ where
                     observation.clone(),
                 )
                 .await
-                .map(BoundaryResponseAttempt::dispatch_outcome);
+                .map(BoundaryResponseAttempt::into_dispatch_submission_result);
             }
             if !matches!(
                 authorized_session.boundary.security.authorize_for_dispatch(
@@ -270,7 +270,7 @@ where
                     observation.clone(),
                 )
                 .await
-                .map(BoundaryResponseAttempt::dispatch_outcome);
+                .map(BoundaryResponseAttempt::into_dispatch_submission_result);
             }
 
             let admitted_dispatcher = Arc::clone(self);
@@ -349,7 +349,7 @@ where
                         observation.clone(),
                     )
                     .await
-                    .map(BoundaryResponseAttempt::dispatch_outcome)
+                    .map(BoundaryResponseAttempt::into_dispatch_submission_result)
                 }
                 Ok(SessionDispatchAttempt::AdmissionRejected {
                     rejection: _,
@@ -508,7 +508,7 @@ where
             crate::dispatch::ResponseAction::Deferred(registration) => {
                 if original.is_one_way() {
                     drop(registration);
-                    return Err(AuthorizedDispatchError::OneWayOutcome { outcome: "deferred" });
+                    return Err(AuthorizedDispatchError::InvalidOneWayResponseAction { action: "deferred" });
                 }
                 metrics.arm_deferred_metrics(retained_bytes);
                 match registration.commit() {
@@ -529,7 +529,7 @@ where
             crate::dispatch::ResponseAction::NoReply(marker) => {
                 if original.is_one_way() {
                     drop(marker);
-                    return Err(AuthorizedDispatchError::OneWayOutcome { outcome: "no_reply" });
+                    return Err(AuthorizedDispatchError::InvalidOneWayResponseAction { action: "no_reply" });
                 }
                 drop(marker);
                 metrics.complete_protocol_no_response();
@@ -665,7 +665,10 @@ async fn deliver_and_observe(
         write_elapsed,
         match result.as_ref() {
             Ok(ResponseCompletionResult::Completed(receipt)) => Ok(*receipt),
-            Ok(outcome) => Err((Some(*outcome), response_outcome_progress(*outcome))),
+            Ok(reply_completion) => Err((
+                Some(*reply_completion),
+                write_progress_for_completion(*reply_completion),
+            )),
             Err(error) => Err((None, Some(error.write_progress()))),
         },
     );
@@ -680,7 +683,7 @@ enum BoundaryResponseAttempt {
 }
 
 impl BoundaryResponseAttempt {
-    const fn dispatch_outcome(self) -> DispatchSubmissionResult {
+    const fn into_dispatch_submission_result(self) -> DispatchSubmissionResult {
         match self {
             Self::Delivered => DispatchSubmissionResult::Rejected,
             Self::CloseSession => DispatchSubmissionResult::CloseSession,
@@ -735,9 +738,9 @@ async fn send_boundary_response(
                 Ok(ResponseCompletionResult::Completed(receipt)) => {
                     crate::runtime::processor::ResponseLifecycleEvent::DeliveryCompleted(*receipt)
                 }
-                Ok(outcome) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
-                    completion: Some(*outcome),
-                    progress: response_outcome_progress(*outcome),
+                Ok(boundary_response_completion) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
+                    completion: Some(*boundary_response_completion),
+                    progress: write_progress_for_completion(*boundary_response_completion),
                 },
                 Err(error) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
                     completion: None,
@@ -746,7 +749,7 @@ async fn send_boundary_response(
             },
         );
         return result
-            .map(|outcome| match outcome {
+            .map(|boundary_response_completion| match boundary_response_completion {
                 ResponseCompletionResult::Completed(_) => BoundaryResponseAttempt::Delivered,
                 ResponseCompletionResult::SessionClosed => BoundaryResponseAttempt::SessionClosed,
                 ResponseCompletionResult::AlreadyCompleted(_)
@@ -766,8 +769,8 @@ async fn send_boundary_response(
         .map_err(AuthorizedDispatchError::BoundaryResponse)
 }
 
-const fn response_outcome_progress(outcome: ResponseCompletionResult) -> Option<WriteProgress> {
-    match outcome {
+const fn write_progress_for_completion(completion: ResponseCompletionResult) -> Option<WriteProgress> {
+    match completion {
         ResponseCompletionResult::Completed(_) | ResponseCompletionResult::AlreadyCompleted(_) => None,
         ResponseCompletionResult::DeadlineExpired
         | ResponseCompletionResult::Cancelled

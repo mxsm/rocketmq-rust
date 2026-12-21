@@ -12,14 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use rocketmq_protocol::protocol::EncodedFrame;
+use rocketmq_protocol::protocol::RemotingCommand;
 use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 
 use super::*;
 use crate::admin_facade::test_client_runtime;
+use crate::commands::{execute_command_with_progress, CommandOutput};
 
-fn run_local_test(test: impl Future<Output = ()>) {
+mod topic_update;
+
+pub(super) fn run_local_test(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -31,30 +37,137 @@ fn run_local_test(test: impl Future<Output = ()>) {
     });
 }
 
-async fn start_blocked_query(app: &mut RocketmqTuiApp, execution_id: u64) -> (Arc<ClientRuntime>, TcpStream) {
+async fn read_request(peer: &mut TcpStream) -> RemotingCommand {
+    let mut input = Default::default();
+    loop {
+        assert_ne!(peer.read_buf(&mut input).await.unwrap(), 0);
+        if let Some(request) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
+            return request;
+        }
+    }
+}
+
+#[test]
+fn acl_command_runtime_signs_only_configured_queries_and_sanitizes_denials() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+    use rocketmq_protocol::code::response_code::ResponseCode;
+
+    run_local_test(async {
+        for signed in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let parent = test_client_runtime();
+            let credentials = signed
+                .then(|| AdminCredentials::try_new("test-access", "test-secret", Some("test-token".into())).unwrap());
+            let facade = TuiAdminFacade::new(parent.clone()).with_credentials(credentials);
+            let mut app = RocketmqTuiApp::with_admin_facade(facade);
+            app.apply_action(Action::NamesrvChanged(listener.local_addr().unwrap().to_string()));
+            app.apply_action(Action::SearchChanged("topic.list".into()));
+            assert_eq!(app.state.selected_command().id, "topic.list");
+            app.apply_action(Action::ExecuteRequested);
+
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut peer).await;
+            let field = |name: &str| request.ext_fields()?.get(name).map(|value| value.as_str());
+            assert_eq!(field("Signature").is_some_and(|v| !v.is_empty()), signed);
+            assert_eq!(field("AccessKey"), signed.then_some("test-access"));
+            assert_eq!(field("SecurityToken"), signed.then_some("test-token"));
+            assert!(field("SecretKey").is_none());
+
+            let response = RemotingCommand::create_response_command_with_code(ResponseCode::NoPermission.to_i32())
+                .set_opaque(request.opaque())
+                .set_remark("backend-canary");
+            peer.write_all(&EncodedFrame::from_command(response).unwrap().into_bytes())
+                .await
+                .unwrap();
+            let completion = app.command_tasks.join_next().await.unwrap();
+            app.complete_command_task(completion);
+            if signed {
+                assert_eq!(app.state.last_error.as_deref(), Some("Permission denied"));
+            }
+            app.shutdown_commands().await;
+            assert!(parent.shutdown().await.is_healthy());
+        }
+    });
+}
+
+#[test]
+fn topic_list_dispatch_preserves_fields_and_draws_the_same_response() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+
+    run_local_test(async {
+        let parent = test_client_runtime();
+        let mut app = RocketmqTuiApp::new(parent.clone());
+        let (client, mut peer) = start_topic_query(&mut app, 1).await;
+        let request = read_request(&mut peer).await;
+        assert_eq!(
+            RequestCode::from(request.code()),
+            RequestCode::GetAllTopicListFromNameserver
+        );
+        let response = RemotingCommand::create_success_response_command()
+            .set_opaque(request.opaque())
+            .set_body(br#"{"topicList":["Orders"]}"#.to_vec());
+        peer.write_all(&EncodedFrame::from_command(response).unwrap().into_bytes())
+            .await
+            .unwrap();
+
+        let completion = app.command_tasks.join_next().await.unwrap().unwrap().unwrap();
+        let Action::CommandSucceeded { result, .. } = completion else {
+            panic!("expected the topic list");
+        };
+        assert_eq!(
+            result,
+            CommandResultViewModel::Text {
+                title: "List Topics".into(),
+                body: r#"TopicListResult {
+    topics: [
+        TopicListItem {
+            topic: "Orders",
+            cluster: None,
+            consumer_group: None,
+        },
+    ],
+}"#
+                .into(),
+            }
+        );
+        assert_runtime_closed(&client).await;
+        app.shutdown_commands().await;
+        assert!(parent.shutdown().await.is_healthy());
+    });
+}
+
+async fn start_topic_query(app: &mut RocketmqTuiApp, execution_id: u64) -> (Arc<ClientRuntime>, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let namesrv_addr = listener.local_addr().unwrap().to_string();
     app.apply_action(Action::NamesrvChanged(namesrv_addr.clone()));
-    let facade = app.command_facade(execution_id).unwrap();
+    app.apply_action(Action::SearchChanged("topic.list".into()));
+    let command = app.state.selected_command().clone();
+    assert_eq!(command.id, "topic.list");
+    let form = app.state.form.clone();
+    let facade = app.admin_facade.for_execution(execution_id).unwrap();
     assert_eq!(facade.namesrv_addr(), Some(namesrv_addr.as_str()));
-    let client_runtime = facade.client_runtime();
+    let client = facade.client_runtime();
     app.apply_action(Action::CommandStarted {
         execution_id,
-        command_id: "topic.list".to_string(),
+        command_id: command.id.into(),
     });
-    app.spawn_command_task(
-        execution_id,
-        "topic.list".to_string(),
-        client_runtime.clone(),
-        async move {
-            let topics = facade.query_topic_list(None).await?;
-            Ok(CommandResultViewModel::from_debug("Topics", &topics))
-        },
-    );
+    app.spawn_command_task(execution_id, command.id.into(), client.clone(), async move {
+        let output = execute_command_with_progress(&facade, &command, &form, None, |_| {}).await?;
+        let CommandOutput::TopicList(list) = &output else {
+            panic!("topic list was formatted during dispatch");
+        };
+        assert_eq!(list.topics.len(), 1);
+        assert_eq!(list.topics[0].topic.as_str(), "Orders");
+        Ok(CommandResultViewModel::from_output(command.title, output))
+    });
+    let (peer, _) = listener.accept().await.unwrap();
+    (client, peer)
+}
 
+async fn start_blocked_query(app: &mut RocketmqTuiApp, execution_id: u64) -> (Arc<ClientRuntime>, TcpStream) {
+    let (client_runtime, mut peer) = start_topic_query(app, execution_id).await;
     // The request has reached a real connection. Keeping the peer silent leaves
     // the command suspended inside its RPC rather than before session startup.
-    let (mut peer, _) = listener.accept().await.unwrap();
     peer.read_u8().await.unwrap();
     assert_eq!(client_runtime.pool().instance_count(), 1);
     (client_runtime, peer)
@@ -77,7 +190,7 @@ async fn start_blocked_monitoring(app: &mut RocketmqTuiApp, execution_id: u64) -
     let mut form = app.state.form.clone();
     // Publish BeginRound immediately, before the first topic-list RPC blocks.
     form.set_value("max_events", "1".into());
-    let facade = app.command_facade(execution_id).unwrap();
+    let facade = app.admin_facade.for_execution(execution_id).unwrap();
     let client = facade.client_runtime();
     app.apply_action(Action::CommandStarted {
         execution_id,
@@ -91,6 +204,7 @@ async fn start_blocked_monitoring(app: &mut RocketmqTuiApp, execution_id: u64) -
             try_send_progress(&actions, &diagnostics, execution_id, progress);
         })
         .await
+        .map(|output| CommandResultViewModel::from_output(command.title, output))
     });
     let (mut peer, _) = listener.accept().await.unwrap();
     peer.read_u8().await.unwrap();
@@ -179,7 +293,7 @@ fn commands_are_polled_by_runtime_workers_instead_of_the_interface_thread() {
         let mut app = RocketmqTuiApp::new(parent.clone());
         let interface_thread = std::thread::current().id();
         let (polled_tx, polled_rx) = oneshot::channel();
-        let facade = app.command_facade(1).unwrap();
+        let facade = app.admin_facade.for_execution(1).unwrap();
         let client_runtime = facade.client_runtime();
         app.apply_action(Action::CommandStarted {
             execution_id: 1,
@@ -274,7 +388,7 @@ fn full_action_queue_still_delivers_the_latest_monitoring_snapshot_and_exactly_o
     run_local_test(async {
         let parent = test_client_runtime();
         let mut app = RocketmqTuiApp::new(parent.clone());
-        let client = app.command_facade(7).unwrap().client_runtime();
+        let client = app.admin_facade.for_execution(7).unwrap().client_runtime();
         app.apply_action(Action::CommandStarted {
             execution_id: 7,
             command_id: monitoring::COMMAND.into(),
@@ -345,7 +459,7 @@ fn a_late_monitoring_success_cannot_replace_a_retry_or_its_failure() {
         let mut app = RocketmqTuiApp::new(parent.clone());
         let mut previous = None;
         for execution_id in 1..=2 {
-            let client = app.command_facade(execution_id).unwrap().client_runtime();
+            let client = app.admin_facade.for_execution(execution_id).unwrap().client_runtime();
             app.apply_action(Action::CommandStarted {
                 execution_id,
                 command_id: monitoring::COMMAND.into(),
@@ -400,15 +514,42 @@ fn a_late_monitoring_success_cannot_replace_a_retry_or_its_failure() {
 }
 
 #[test]
+fn opening_a_confirmation_stops_a_regular_query_even_if_the_operator_backs_out() {
+    run_local_test(async {
+        let parent = test_client_runtime();
+        let mut app = RocketmqTuiApp::new(parent.clone());
+        let id = app.state.next_execution_id();
+        let (client, _peer) = start_blocked_query(&mut app, id).await;
+        app.apply_action(Action::SearchChanged("auth.user.delete".into()));
+        app.state.form.set_value("username", "original".into());
+        app.apply_action(Action::ExecuteRequested);
+        assert!(matches!(app.state.execution, CommandExecutionState::Confirming { .. }));
+        assert!(app.running_task.is_none());
+        let pending = app.confirmation.as_ref().unwrap();
+        assert_eq!(pending.command.id, "auth.user.delete");
+        app.state.form.set_value("username", "changed".into());
+        assert_eq!(pending.form.raw_value("username"), Some("original"));
+        app.handle_key_event(crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Esc));
+        assert!(app.confirmation.is_none());
+        let completion = app.command_tasks.join_next().await.unwrap();
+        app.complete_command_task(completion);
+        assert_runtime_closed(&client).await;
+        assert!(matches!(app.state.execution, CommandExecutionState::Cancelled { .. }));
+        assert!(parent.shutdown().await.is_healthy());
+    });
+}
+
+#[test]
 fn a_closed_parent_rejects_execution_without_spawning_tasks() {
     run_local_test(async {
         let parent = test_client_runtime();
         let mut app = RocketmqTuiApp::new(parent.clone());
         assert!(parent.shutdown().await.is_healthy());
 
-        let error = app.command_facade(1).unwrap_err();
+        let error = app.admin_facade.for_execution(1).unwrap_err();
         assert_eq!(error.descriptor(), &rocketmq_error::RUNTIME_CONTEXT_UNAVAILABLE);
-        app.start_execution(1, "topic.list".to_string());
+        app.apply_action(Action::SearchChanged("topic.list".into()));
+        app.start_execution(app.operator_request(1));
         assert!(matches!(app.state.execution, CommandExecutionState::Failed { .. }));
         assert_eq!(app.state.last_error.as_deref(), Some(error.to_string().as_str()));
         assert!(app.running_task.is_none());
@@ -425,7 +566,7 @@ fn command_completion_error_and_panic_all_release_owned_clients() {
         app.apply_action(Action::NamesrvChanged(listener.local_addr().unwrap().to_string()));
 
         for execution_id in 1..=3 {
-            let facade = app.command_facade(execution_id).unwrap();
+            let facade = app.admin_facade.for_execution(execution_id).unwrap();
             let client_runtime = facade.client_runtime();
             let observed_runtime = client_runtime.clone();
             app.apply_action(Action::CommandStarted {

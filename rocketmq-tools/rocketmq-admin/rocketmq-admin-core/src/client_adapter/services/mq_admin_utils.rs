@@ -162,6 +162,9 @@ impl MQAdminUtils {
         topic: &CheetahString,
         default_mq_admin_ext: &DefaultMQAdminExt,
     ) -> CanonicalResult<HashMap<CheetahString, TopicConfigAndQueueMapping>> {
+        if let Some(mappings) = super::operator::static_mappings() {
+            return mappings.read(default_mq_admin_ext, topic).await;
+        }
         let mut broker_config_map = HashMap::new();
         let client_metadata = ClientMetadata::new();
         //check all the brokers

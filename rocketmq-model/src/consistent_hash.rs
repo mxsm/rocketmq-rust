@@ -38,7 +38,7 @@ pub struct VirtualNode<T: Node> {
 
 impl<T: Node> VirtualNode<T> {
     pub fn new(physical_node: T, replica_index: i32) -> Self {
-        let key = format!("{}-{replica_index}", physical_node.get_key());
+        let key = [physical_node.get_key(), "-", itoa::Buffer::new().format(replica_index)].concat();
         Self {
             physical_node,
             replica_index,

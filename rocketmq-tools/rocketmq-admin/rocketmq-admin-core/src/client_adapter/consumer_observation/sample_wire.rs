@@ -14,41 +14,14 @@
 
 //! Production read-only session against two bounded, scoped loopback servers.
 
-use bytes::BytesMut;
-use rocketmq_protocol::protocol::{EncodedFrame, RemotingCommand};
+use rocketmq_protocol::protocol::RemotingCommand;
 use rocketmq_runtime::{RuntimeConfig, RuntimeOwner};
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
 use crate::read_client_adapter::{ClientRuntime, ClientRuntimeConfig, ReadAdminBuilder, TelemetryHandle};
-
-async fn serve(listener: &TcpListener, respond: impl FnMut(&RemotingCommand) -> RemotingCommand) {
-    use futures::stream::{FuturesUnordered, StreamExt};
-    // The SDK may connect an idle channel before opening the request channel.
-    // Scope both connections to this future, including when the test is cancelled.
-    let responder = &RefCell::new(respond);
-    let mut sockets = FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                assert!(sockets.len() < 4);
-                let (mut stream, _) = accepted.unwrap();
-                sockets.push(async move {
-                    let mut input = BytesMut::new();
-                    while stream.read_buf(&mut input).await.unwrap() != 0 {
-                        while let Some(command) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 64 * 1024).unwrap() {
-                            let response = responder.borrow_mut()(&command).set_opaque(command.opaque()).set_remark("remote-secret-marker");
-                            stream.write_all(&EncodedFrame::from_command(response).unwrap().into_bytes()).await.unwrap();
-                        }
-                    }
-                });
-            }
-            _ = sockets.next(), if !sockets.is_empty() => {}
-        }
-    }
-}
+use crate::test_server::serve;
 
 #[test]
 fn session_pins_every_rpc_and_verifies_zero_without_synthesizing_a_commit() {

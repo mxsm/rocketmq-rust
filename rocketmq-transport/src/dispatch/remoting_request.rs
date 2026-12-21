@@ -159,7 +159,7 @@ impl RemotingRequest {
     ///     TransportContractViolation,
     /// };
     ///
-    /// fn callback_outcome(
+    /// fn no_reply_for_handled_callback(
     ///     request: &RemotingRequest,
     /// ) -> Result<ResponseAction, TransportContractViolation> {
     ///     let marker = request.protocol_no_response(ProtocolNoResponseReason::CallbackHandled)?;
@@ -242,9 +242,9 @@ impl RemotingRequest {
 
     pub(crate) fn resolve_response_action(
         &mut self,
-        outcome: ResponseAction,
+        response_action: ResponseAction,
     ) -> Result<ResponseAction, TransportContractViolation> {
-        self.inline_response.resolve(self.original, outcome)
+        self.inline_response.resolve(self.original, response_action)
     }
 
     pub(crate) fn consume_oneway_deferred(

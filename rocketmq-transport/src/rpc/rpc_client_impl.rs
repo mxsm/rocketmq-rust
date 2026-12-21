@@ -63,9 +63,9 @@ use crate::error_helpers::rpc_broker_address_not_found;
 use crate::error_helpers::rpc_request_failed;
 use crate::error_helpers::rpc_request_unsupported;
 use crate::error_helpers::rpc_response_failed;
-use crate::request_outcome::OutboundRequestContractReason;
-use crate::request_outcome::OutboundRequestRejectionReason;
-use crate::request_outcome::OutboundRequestResult;
+use crate::outbound_request::OutboundRequestContractReason;
+use crate::outbound_request::OutboundRequestRejectionReason;
+use crate::outbound_request::OutboundRequestResult;
 use crate::request_processor::default_request_processor::DefaultRequestProcessor;
 use crate::rpc::client_metadata::ClientMetadata;
 use crate::rpc::rpc_client::RpcClient;
@@ -503,10 +503,13 @@ impl RpcClient for RpcClientImpl {
 // ==================== Callback-based Async Extension ====================
 
 impl RpcClientImpl {
-    /// Invokes RPC request with callback (non-blocking)
+    /// Starts the RPC on the remoting worker task group and returns its `TaskId`.
+    /// When the invocation completes, the callback receives its `Result`, including
+    /// errors that occur before the request is sent.
     ///
-    /// Unlike `invoke()` which awaits the response, this method spawns an async task
-    /// and invokes the callback when the response arrives.
+    /// # Panics
+    ///
+    /// Panics if the remoting client cannot spawn the callback task.
     ///
     /// # Use Cases
     ///

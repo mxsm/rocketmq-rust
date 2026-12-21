@@ -91,13 +91,12 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
         false
     }
 
-    /// Destroy the specific consume queue
+    /// Attempts to destroy the specified consume queue without reporting completion.
+    /// Use [`Self::destroy_queue_with_outcome`] when the caller needs to check
+    /// whether queue removal completed.
     ///
     /// # Parameters
     /// * `consume_queue` - The consume queue to destroy
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn destroy_queue(&self, consume_queue: &dyn ConsumeQueueTrait);
 
     /// Attempt to destroy one consume queue while preserving its retry identity on failure.
@@ -168,13 +167,13 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// The beginning offset of the next file
     fn roll_next_file(&self, consume_queue: &dyn ConsumeQueueTrait, offset: i64) -> i64;
 
-    /// Truncate dirty data
+    /// Requests truncation of dirty data at `offset_to_truncate`.
+    ///
+    /// This method returns `()` and provides no completion status. Use
+    /// [`Self::truncate_dirty_with_outcome`] when the caller needs a status.
     ///
     /// # Parameters
     /// * `offset_to_truncate` - The offset to truncate
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn truncate_dirty(&self, offset_to_truncate: i64);
 
     /// Truncates dirty data and reports whether every queue retained a retryable, contiguous
@@ -197,18 +196,15 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
         request: &DispatchRequest,
     );
 
-    /// Apply the dispatched request
+    /// Applies the dispatch request to the consume queue for its topic and queue ID.
     ///
-    /// This function should be idempotent.
+    /// This method returns no completion status. It should be idempotent.
     ///
     /// # Parameters
     /// * `request` - The dispatch request
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn put_message_position_info_wrapper(&self, request: &DispatchRequest);
 
-    /// Range query consume queue units in RocksDB
+    /// Reads encoded consume queue units starting at `start_index`.
     ///
     /// # Parameters
     /// * `topic` - The topic
@@ -217,10 +213,11 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `num` - Number of items to retrieve
     ///
     /// # Returns
-    /// List of Bytes for the topic-queueId in RocksDB
+    /// The local file store returns up to `num` encoded units. It returns an empty vector if the queue or iterator is
+    /// unavailable or if `num` is nonpositive.
     async fn range_query(&self, topic: &CheetahString, queue_id: i32, start_index: i64, num: i32) -> Vec<Bytes>;
 
-    /// Get a specific consume queue unit from RocksDB
+    /// Reads the encoded consume queue unit at `start_index`.
     ///
     /// # Parameters
     /// * `topic` - The topic
@@ -228,7 +225,7 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `start_index` - The index to retrieve
     ///
     /// # Returns
-    /// Bytes for the topic-queueId in RocksDB
+    /// The local file store returns the encoded unit or empty `Bytes` if the queue or unit is missing.
     async fn get(&self, topic: &CheetahString, queue_id: i32, start_index: i64) -> Bytes;
 
     /// Get the consume queue table
@@ -241,13 +238,11 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// The consume queue table mapping topics to queues
     fn get_consume_queue_table(&self) -> Arc<ConsumeQueueTable>;
 
-    /// Assign queue offset to a message
+    /// Writes the current offset for the message's topic and queue ID into `msg`.
+    /// A separate call to `increase_queue_offset` advances the offset.
     ///
     /// # Parameters
     /// * `msg` - The message
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn assign_queue_offset(&self, msg: &mut AppendMessage);
 
     /// Increase queue offset
@@ -329,7 +324,9 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `queue_id` - The queue ID
     ///
     /// # Returns
-    /// The max offset, or None if not found
+    /// The local file store returns the next logical offset for this topic and queue ID
+    /// wrapped in `Some`. A missing entry yields `Some(0)`, the same result as an entry
+    /// whose next offset is zero.
     fn get_max_offset(&self, topic: &CheetahString, queue_id: i32) -> Option<i64>;
 
     /// Get max physical offset across all consume queues

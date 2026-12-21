@@ -62,7 +62,8 @@ impl TaskSpawner {
     ///
     /// # Errors
     ///
-    /// Returns an error when the parent group is shutting down or closed.
+    /// Returns an error of kind `RuntimeErrorKind::Poisoned` if a task panic has poisoned
+    /// the parent group, or `RuntimeErrorKind::Closed` if the group is shutting down or closed.
     pub fn spawn<F>(&self, name: impl Into<crate::TaskName>, kind: TaskKind, future: F) -> RuntimeResult<TaskId>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -78,7 +79,8 @@ impl TaskSpawner {
     ///
     /// # Errors
     ///
-    /// Returns an error when the parent group is shutting down or closed.
+    /// Returns an error of kind `RuntimeErrorKind::Poisoned` if a task panic has poisoned
+    /// the parent group, or `RuntimeErrorKind::Closed` if the group is shutting down or closed.
     pub fn spawn_service<F>(&self, name: impl Into<crate::TaskName>, future: F) -> RuntimeResult<TaskId>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -90,7 +92,8 @@ impl TaskSpawner {
     ///
     /// # Errors
     ///
-    /// Returns an error when the parent group is shutting down or closed.
+    /// Returns an error of kind `RuntimeErrorKind::Poisoned` if a task panic has poisoned
+    /// the parent group, or `RuntimeErrorKind::Closed` if the group is shutting down or closed.
     pub fn spawn_cancellable_service<F>(&self, name: impl Into<crate::TaskName>, future: F) -> RuntimeResult<TaskId>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -105,7 +108,8 @@ impl TaskSpawner {
     ///
     /// # Errors
     ///
-    /// Returns an error when the parent group is shutting down or closed.
+    /// Returns an error of kind `RuntimeErrorKind::Poisoned` if a task panic has poisoned
+    /// the parent group, or `RuntimeErrorKind::Closed` if the group is shutting down or closed.
     pub fn spawn_critical<F>(
         &self,
         name: impl Into<crate::TaskName>,
@@ -126,7 +130,8 @@ impl TaskSpawner {
     ///
     /// # Errors
     ///
-    /// Returns an error when the parent group is shutting down or closed.
+    /// Returns an error of kind `RuntimeErrorKind::Poisoned` if a task panic has poisoned
+    /// the parent group, or `RuntimeErrorKind::Closed` if the group is shutting down or closed.
     pub fn spawn_critical_service<F>(
         &self,
         name: impl Into<crate::TaskName>,

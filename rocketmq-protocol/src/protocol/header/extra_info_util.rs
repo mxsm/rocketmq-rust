@@ -381,7 +381,7 @@ impl ExtraInfoUtil {
         msg_queue_offset: i64,
         retry_policy: &PopRetryPolicy,
     ) -> String {
-        let base = Self::build_extra_info_with_offset(
+        let mut base = Self::build_extra_info_with_offset(
             ck_queue_offset,
             pop_time,
             invisible_time,
@@ -392,10 +392,10 @@ impl ExtraInfoUtil {
             msg_queue_offset,
         );
         if KeyBuilder::classify_pop_retry_topic(topic).is_some() {
-            format!("{base}{KEY_SEPARATOR}{}", retry_policy.generation)
-        } else {
-            base
+            base.push_str(KEY_SEPARATOR);
+            base.push_str(itoa::Buffer::new().format(retry_policy.generation));
         }
+        base
     }
 
     /// Build start offset info
@@ -462,10 +462,10 @@ impl ExtraInfoUtil {
 
     /// Parse message offset info into a HashMap
     pub fn parse_msg_offset_info(msg_offset_info: &str) -> Result<HashMap<String, Vec<i64>>> {
-        let mut msg_offset_map: HashMap<String, Vec<i64>> = HashMap::with_capacity(4);
         if msg_offset_info.is_empty() {
-            return Ok(msg_offset_map);
+            return Ok(HashMap::new());
         }
+        let mut msg_offset_map: HashMap<String, Vec<i64>> = HashMap::with_capacity(4);
         for entry in msg_offset_info.split(';') {
             let Some((retry, queue_id, offset_list)) = pop_info_fields(entry) else {
                 return Err(illegal_argument("parse msgOffsetInfo error"));
@@ -491,10 +491,10 @@ impl ExtraInfoUtil {
 
     /// Parse start offset info into a HashMap
     pub fn parse_start_offset_info(start_offset_info: &str) -> Result<HashMap<String, i64>> {
-        let mut start_offset_map: HashMap<String, i64> = HashMap::with_capacity(4);
         if start_offset_info.is_empty() {
-            return Ok(start_offset_map);
+            return Ok(HashMap::new());
         }
+        let mut start_offset_map: HashMap<String, i64> = HashMap::with_capacity(4);
         for entry in start_offset_info.split(';') {
             let Some((retry, queue_id, value)) = pop_info_fields(entry) else {
                 return Err(illegal_argument(format!(
@@ -520,10 +520,10 @@ impl ExtraInfoUtil {
 
     /// Parse order count info into a HashMap
     pub fn parse_order_count_info(order_count_info: &str) -> Result<HashMap<String, i32>> {
-        let mut order_count_map: HashMap<String, i32> = HashMap::with_capacity(4);
         if order_count_info.is_empty() {
-            return Ok(order_count_map);
+            return Ok(HashMap::new());
         }
+        let mut order_count_map: HashMap<String, i32> = HashMap::with_capacity(4);
         for entry in order_count_info.split(';') {
             let Some((retry, queue_id, value)) = pop_info_fields(entry) else {
                 return Err(illegal_argument(format!(

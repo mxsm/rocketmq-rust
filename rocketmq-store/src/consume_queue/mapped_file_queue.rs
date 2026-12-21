@@ -1696,9 +1696,11 @@ impl MappedFileQueue {
         mapped_file_queue_available_memory_size(files.as_ref(), self.storage.mapped_file_size())
     }
 
-    /// Get how much data has fallen behind
+    /// Returns the number of bytes written beyond the flushed offset.
     ///
-    /// Returns the difference between max wrote position and flushed position
+    /// An empty queue or a flushed offset of zero gives `0`. Otherwise, the
+    /// result is the last file's starting offset plus its written position
+    /// minus the flushed offset.
     #[inline]
     pub fn how_much_fall_behind(&self) -> i64 {
         let last = self.get_last_mapped_file();
@@ -1906,16 +1908,15 @@ impl MappedFileQueue {
         });
     }
 
-    /// Get mapped file by timestamp
-    ///
-    /// Finds the mapped file that contains data for the given timestamp.
-    /// This is a simple lookup based on file modification time.
+    /// Selects a mapped file by its last modification time.
     ///
     /// # Arguments
     /// * `timestamp` - The timestamp to search for (milliseconds)
     ///
     /// # Returns
-    /// The mapped file containing data for that timestamp, or the last file
+    /// Returns the first file in queue order whose last modification time is
+    /// at least `timestamp`. If no file qualifies, returns the last file.
+    /// Returns `None` for an empty queue. This lookup does not inspect message timestamps.
     pub fn get_mapped_file_by_time(&self, timestamp: i64) -> Option<Arc<DefaultMappedFile>> {
         let files = self.snapshot();
         file_index_by_timestamp(&files, timestamp, |file| {
@@ -1934,9 +1935,10 @@ impl MappedFileQueue {
         self.iter()
     }
 
-    /// Destroy all mapped files and cleanup resources
+    /// Begins permanent queue retirement and attempts to remove the mapped files
+    /// and storage directories. Cleanup may still be incomplete when this returns.
+    /// Use [`Self::destroy_with_outcome`] to check whether cleanup finished.
     ///
-    /// This method destroys all mapped files and removes the storage directory.
     /// It should only be called during shutdown or cleanup operations.
     #[inline]
     pub fn destroy(&mut self) {
@@ -2002,7 +2004,9 @@ impl MappedFileQueue {
     /// * `return_first_on_not_found` - Return first file if offset not found
     ///
     /// # Returns
-    /// The mapped file containing the offset, or None
+    /// Returns the file containing `offset`. If no file contains it and
+    /// `return_first_on_not_found` is true, returns the first file in the queue.
+    /// Returns `None` for an empty queue or a miss with fallback disabled.
     pub fn find_mapped_file_by_offset(
         &self,
         offset: i64,

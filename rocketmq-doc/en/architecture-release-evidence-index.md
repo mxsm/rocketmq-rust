@@ -9,7 +9,7 @@ commit SHA; this document does not claim that a scheduled or release run succeed
 ## Toolchain and root workspace
 
 - Formal Rust toolchain and MSRV: `1.95.0`.
-- Root workspace packages: 29.
+- Root workspace packages: 32.
 - Full integration checks: `cargo fmt --all -- --check`, workspace Clippy, all-feature tests, and
   `cargo doc --workspace --no-deps --all-features`. Routine PR work is selected by changed paths
   through `scripts/ci_scope.py`.
@@ -27,6 +27,7 @@ commit SHA; this document does not claim that a scheduled or release run succeed
 | `rocketmq-dashboard-storage` | `rocketmq-dashboard/rocketmq-dashboard-storage` |
 | `rocketmq-error` | `rocketmq-error` |
 | `rocketmq-filter` | `rocketmq-filter` |
+| `rocketmq-lab` | `rocketmq-lab` |
 | `rocketmq-macros` | `rocketmq-macros` |
 | `rocketmq-model` | `rocketmq-model` |
 | `rocketmq-namesrv` | `rocketmq-namesrv` |
@@ -45,6 +46,8 @@ commit SHA; this document does not claim that a scheduled or release run succeed
 | `rocketmq-store-rocksdb` | `rocketmq-store-rocksdb` |
 | `rocketmq-tieredstore` | `rocketmq-tieredstore` |
 | `rocketmq-transport` | `rocketmq-transport` |
+| `rocketmq-tui-protocol` | `rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol` |
+| `rocketmq-tui-transport` | `rocketmq-tools/rocketmq-admin/rocketmq-tui-transport` |
 
 ## Accepted code/system candidate
 
@@ -182,6 +185,7 @@ libraries inherit an explicit feature union rather than the `full` meta-feature.
 | `rocketmq-dashboard/rocketmq-dashboard-tauri/src-tauri/Cargo.toml` | `tokio` | `sync, time` | no |
 | `rocketmq-dashboard/rocketmq-dashboard-web/backend/Cargo.toml` | `tokio` | `full` | no |
 | `rocketmq-example/Cargo.toml` | `tokio` | `full` | no |
+| `rocketmq-lab/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-namesrv/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-namesrv/Cargo.toml` | `tokio-util` | `codec, compat, io-util, net, rt, time` | yes |
 | `rocketmq-observability/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
@@ -208,6 +212,7 @@ libraries inherit an explicit feature union rather than the `full` meta-feature.
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-core/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/Cargo.toml` | `tokio-stream` | `fs, io-util, net, signal, sync, time` | yes |
+| `rocketmq-tools/rocketmq-admin/rocketmq-tui-transport/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-transport/Cargo.toml` | `tokio` | `fs, io-std, io-util, macros, net, process, rt-multi-thread, signal, sync, time` | yes |
 | `rocketmq-transport/Cargo.toml` | `tokio-util` | `codec, compat, io-util, net, rt, time` | yes |
 
@@ -227,13 +232,13 @@ and inject `ChildServiceContext`/`TaskGroup` capabilities.
 
 ## Python architecture test inventory
 
-- Inventoried test modules: 46.
+- Inventoried test modules: 47.
 - Guard runner: `python scripts/run_architecture_tests.py --tier pr_static`.
 - Contract runner: `python scripts/run_architecture_tests.py --tier phase_contract --tier dynamic_fixture`.
 
 | Tier | Modules |
 |---|---:|
-| `pr_static` | 26 |
+| `pr_static` | 27 |
 | `phase_contract` | 4 |
 | `dynamic_fixture` | 12 |
 | `deferred_validation` | 4 |

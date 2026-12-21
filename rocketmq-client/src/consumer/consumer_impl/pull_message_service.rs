@@ -672,13 +672,18 @@ impl PullMessageService {
         pull_request_shard_index(client_id, pull_request, self.shard_count)
     }
 
-    /// Starts the pull message service
+    /// Starts the pull message service for `instance`.
+    ///
+    /// If the service is already running, logs a warning and returns `Ok(())`
+    /// without starting additional workers.
     ///
     /// # Arguments
     /// * `instance` - MQClientInstance for message processing
     ///
     /// # Errors
-    /// Returns error if service is already started
+    ///
+    /// Returns an error if a request queue cannot be created or if the main loop
+    /// or a shard worker cannot be started.
     pub async fn start(&self, instance: Arc<MQClientInstance>) -> Result<(), ClientError> {
         let _transition = self.lifecycle_transition.lock().await;
         if self
@@ -992,7 +997,8 @@ impl PullMessageService {
     ///
     /// # Behavior
     /// - Returns immediately if service is stopped
-    /// - Spawns a tokio task that sleeps then sends the request
+    /// - Tries to enqueue the pull request with the service's shared scheduler.
+    ///   One scheduler task handles the deadlines of queued requests.
     pub fn execute_pull_request_later(&self, pull_request: PullRequest, time_delay: u64) {
         if self.is_stopped() {
             warn!("{} has shutdown, cannot execute later task", self.get_service_name());
@@ -1115,13 +1121,15 @@ impl PullMessageService {
     /// Gracefully shuts down the service
     ///
     /// # Arguments
-    /// * `timeout_ms` - Maximum time to wait for shutdown (milliseconds)
+    /// * `timeout_ms` - Timeout in milliseconds applied separately to each wait.
+    ///   Total shutdown time can exceed this value.
     ///
     /// # Behavior
     /// - Sets stopped flag
     /// - Sends shutdown signal to main loop
     /// - Cancels all scheduled tasks
-    /// - Waits for main loop to finish (with timeout)
+    /// - After successful signaling, waits for the main loop, then each pull
+    ///   shard worker, then the scheduled-task tracker.
     pub async fn shutdown(&self, timeout_ms: u64) -> Result<(), ClientError> {
         let _transition = self.lifecycle_transition.lock().await;
         if self.is_stopped() {

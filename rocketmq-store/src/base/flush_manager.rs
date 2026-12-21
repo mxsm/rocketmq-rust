@@ -37,9 +37,12 @@ pub trait FlushManager: Sync {
     /// This call does not wait for disk durability.
     fn wake_up_commit(&self);
 
-    /// Handles the asynchronous disk flushing of messages.
-    /// This method is responsible for writing the messages to disk and updating the message store's
-    /// write position.
+    /// Coordinates flushing for a message that has already been appended.
+    ///
+    /// In `SyncFlush` mode, the default manager waits for a group commit through the
+    /// end of the append when `message_ext.waits_for_store()` is true. Otherwise,
+    /// including in `AsyncFlush` mode, it requests a wake-up from the configured
+    /// commit or flush service without waiting for disk I/O.
     ///
     /// # Arguments
     ///
@@ -48,6 +51,8 @@ pub trait FlushManager: Sync {
     ///
     /// # Returns
     ///
-    /// * `PutMessageStatus` - The status of the put message operation.
+    /// `PutOk` confirms disk durability only on the group commit wait path.
+    /// The default manager returns `FlushDiskTimeout` if the required service is
+    /// unavailable or the requested group commit fails or times out.
     async fn handle_disk_flush(&self, result: &AppendMessageResult, message_ext: &AppendMessage) -> PutMessageStatus;
 }

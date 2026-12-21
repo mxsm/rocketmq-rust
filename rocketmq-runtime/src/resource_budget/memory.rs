@@ -119,12 +119,12 @@ impl ProcessMemoryLimit {
 
     /// Detects the effective process memory limit through an injectable file view.
     ///
-    /// The explicit environment override wins. Otherwise the cgroup membership
-    /// and mounts are read from the view when the platform uses them, and the
-    /// smallest finite hard limit wins over the host physical memory fallback.
-    /// A `HostPhysicalMemory` source on Linux means no finite cgroup hard limit
-    /// was visible from this process's membership, so the kernel may enforce a
-    /// tighter constraint than the reported one.
+    /// `ROCKETMQ_PROCESS_MEMORY_LIMIT_BYTES` takes precedence. Otherwise, the
+    /// effective limit is the smaller of host physical memory and the visible
+    /// cgroup hard limit, or the only one available. On Linux, a
+    /// `HostPhysicalMemory` source can mean the host limit was smaller than a
+    /// visible cgroup limit. The kernel may enforce a tighter limit outside
+    /// the visible cgroup hierarchy.
     ///
     /// # Errors
     ///
@@ -174,12 +174,22 @@ impl ProcessMemoryLimit {
         self.source
     }
 
-    /// Returns a positive bounded fraction of this limit.
+    /// Returns the requested fraction of this limit in whole bytes, rounded down.
+    /// A valid fraction can yield zero bytes when the result is smaller than one byte.
     ///
     /// # Errors
     ///
     /// Returns a contract violation for a zero, inverted, or out-of-range
     /// fraction.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rocketmq_runtime::ProcessMemoryLimit;
+    ///
+    /// let limit = ProcessMemoryLimit::configured(1).unwrap();
+    /// assert_eq!(limit.fraction(1, 2).unwrap(), 0);
+    /// ```
     pub fn fraction(self, numerator: u64, denominator: u64) -> Result<u64, RuntimeContractViolation> {
         if numerator == 0 || denominator == 0 || numerator > denominator {
             return Err(RuntimeContractViolation::InvalidMemoryLimit {

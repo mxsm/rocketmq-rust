@@ -140,10 +140,7 @@ impl TransactionMQProducerBuilder {
 
     pub fn name_server_addr(mut self, name_server_addr: impl Into<CheetahString>) -> Self {
         if let Some(client_config) = self.client_config.as_mut() {
-            client_config.namesrv_addr = Some(name_server_addr.into());
-            client_config
-                .namespace_initialized
-                .store(false, std::sync::atomic::Ordering::Release);
+            client_config.set_namesrv_addr(name_server_addr.into());
         }
         self
     }
@@ -266,7 +263,7 @@ impl TransactionMQProducerBuilder {
         self
     }
 
-    /// Set maximum capacity of transaction check request queue
+    /// Limits outstanding transaction checks, including waiting and running checks.
     pub fn check_request_hold_max(mut self, size: u32) -> Self {
         self.check_request_hold_max = Some(size);
         self

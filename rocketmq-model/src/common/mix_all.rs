@@ -100,15 +100,15 @@ pub fn is_sys_consumer_group_for_no_cold_read_limit(consumer_group: &str) -> boo
 }
 
 pub fn get_retry_topic(consumer_group: &str) -> String {
-    format!("{RETRY_GROUP_TOPIC_PREFIX}{consumer_group}")
+    [RETRY_GROUP_TOPIC_PREFIX, consumer_group].concat()
 }
 
 pub fn get_reply_topic(cluster_name: &str) -> String {
-    format!("{cluster_name}_{REPLY_TOPIC_POSTFIX}")
+    [cluster_name, "_", REPLY_TOPIC_POSTFIX].concat()
 }
 
 pub fn get_dlq_topic(consumer_group: &str) -> String {
-    format!("{DLQ_GROUP_TOPIC_PREFIX}{consumer_group}")
+    [DLQ_GROUP_TOPIC_PREFIX, consumer_group].concat()
 }
 
 pub fn is_lmq(lmq_meta_data: Option<&str>) -> bool {
@@ -136,8 +136,7 @@ pub fn broker_vip_channel(is_broker_vip_channel: bool, broker_addr: &str) -> Che
         if let Some(split) = broker_addr.rfind(':') {
             let ip = &broker_addr[..split];
             if let Ok(port) = broker_addr[split + 1..].parse::<i32>() {
-                let broker_addr_new = format!("{}:{}", ip, port - 2);
-                return CheetahString::from_string(broker_addr_new);
+                return CheetahString::concat(&[ip, ":", itoa::Buffer::new().format(port - 2)]);
             }
         }
     }
@@ -145,31 +144,42 @@ pub fn broker_vip_channel(is_broker_vip_channel: bool, broker_addr: &str) -> Che
 }
 
 pub fn human_readable_byte_count(bytes: i64, si: bool) -> String {
-    let bytes = bytes as f64;
-    let unit = if si { 1000.0 } else { 1024.0 };
+    let (unit, units) = if si {
+        (1000, ["kB", "MB", "GB", "TB", "PB", "EB"])
+    } else {
+        (1024, ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"])
+    };
     if bytes < unit {
         return format!("{bytes} B");
     }
+    let bytes = bytes as f64;
+    let unit = unit as f64;
     let exp = (bytes.ln() / unit.ln()).floor() as i32;
-    let pre = ['K', 'M', 'G', 'T', 'P', 'E'][(exp - 1) as usize];
-    let pre = if si { pre.to_string() } else { format!("{pre}i") };
-    format!("{:.1} {}B", bytes / unit.powi(exp), pre)
+    let value = bytes / unit.powi(exp);
+    // Java rounds decimal ties up. Multiplying by ten can move a value just below a tie onto it.
+    let tenths = (value * 10.0).floor();
+    let rounded = if value >= (tenths + 0.5) / 10.0 {
+        tenths + 1.0
+    } else {
+        tenths
+    };
+    format!("{:.1} {}", rounded / 10.0, units[(exp - 1) as usize])
 }
 
 pub fn string_to_properties(input: &str) -> Option<HashMap<CheetahString, CheetahString>> {
     let mut properties = HashMap::new();
 
-    for line in input.lines() {
+    for line in input.split(['\r', '\n']) {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
             // Skip empty lines or comments
             continue;
         }
 
-        // Preserve raw backslashes and only split on unescaped key whitespace.
+        // Preserve raw backslashes and split only at unescaped separators.
         let mut escaped = false;
         let separator = line.find(|ch| {
-            let split = matches!(ch, '=' | ':') || (!escaped && matches!(ch, ' ' | '\t' | '\x0c'));
+            let split = !escaped && matches!(ch, '=' | ':' | ' ' | '\t' | '\x0c');
             escaped = ch == '\\' && !escaped;
             split
         });
@@ -206,6 +216,26 @@ pub fn properties_to_string(properties: &HashMap<CheetahString, CheetahString>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_count_rounds_half_up_and_distinguishes_si_prefixes() {
+        for (bytes, si, expected) in [
+            (1023, false, "1023 B"),
+            (1024, false, "1.0 KiB"),
+            (1279, false, "1.2 KiB"),
+            (1280, false, "1.3 KiB"),
+            (1281, false, "1.3 KiB"),
+            (1_310_720, false, "1.3 MiB"),
+            (1000, true, "1.0 kB"),
+            (1250, true, "1.3 kB"),
+            (1_250_000, true, "1.3 MB"),
+            (6_449_999_999_999_999, true, "6.4 PB"),
+            (6_450_000_000_000_000, true, "6.5 PB"),
+            (i64::MIN, false, "-9223372036854775808 B"),
+        ] {
+            assert_eq!(human_readable_byte_count(bytes, si), expected, "bytes={bytes}, si={si}");
+        }
+    }
 
     #[test]
     fn identifies_sys_consumer_group() {
@@ -311,6 +341,15 @@ mod tests {
     }
 
     #[test]
+    fn properties_accept_mixed_line_endings() {
+        let input = "# broker\rbrokerName=broker-a\rlistenPort=10911\r\n! override\nlistenPort=10919";
+        let properties = string_to_properties(input).unwrap();
+
+        assert_eq!(properties["brokerName"], "broker-a");
+        assert_eq!(properties["listenPort"], "10919");
+    }
+
+    #[test]
     fn test_string_to_properties_accepts_whitespace_separators() {
         let input = "listenPort 10919\nbindAddress\t2001:db8::1\nmessage\x0c  a=b c\n\
                      key \t: =value\nhost = ::1\nraw\\ key=value\npath\\\\ tail";
@@ -323,6 +362,22 @@ mod tests {
         assert_eq!(result["host"], "::1");
         assert_eq!(result[r"raw\ key"], "value");
         assert_eq!(result[r"path\\"], "tail");
+    }
+
+    #[test]
+    fn escaped_separators_stay_in_property_keys() {
+        let input = r"
+            zone\:east=1
+            zone\:west=2
+            a\=b:3
+            path\\=4
+        ";
+        let properties = string_to_properties(input).unwrap();
+
+        assert_eq!(properties[r"zone\:east"], "1");
+        assert_eq!(properties[r"zone\:west"], "2");
+        assert_eq!(properties[r"a\=b"], "3");
+        assert_eq!(properties[r"path\\"], "4");
     }
 
     #[test]

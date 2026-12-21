@@ -14,6 +14,7 @@
 
 use std::net::IpAddr;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use cheetah_string::CheetahString;
@@ -194,9 +195,17 @@ pub struct ResourceConfig {
     process_memory_limit: ProcessMemoryLimit,
     managed_memory_bytes: u64,
     control_reserve_bytes: u64,
+    runtime_event_interval: Option<NonZeroU32>,
 }
 
 impl ResourceConfig {
+    /// Tokio `event_interval` for the Broker runtime; `None` keeps Tokio's
+    /// default of 61.
+    #[must_use]
+    pub const fn runtime_event_interval(&self) -> Option<NonZeroU32> {
+        self.runtime_event_interval
+    }
+
     #[must_use]
     pub const fn max_lite_subscriptions(&self) -> u64 {
         self.max_lite_subscriptions
@@ -842,6 +851,18 @@ fn validate_resources(broker: &BrokerConfig, store: &MessageStoreConfig) -> Resu
         ));
     }
     let control_reserve_bytes = (managed_memory_bytes / 20).max(1);
+    let runtime_event_interval = broker
+        .runtime_event_interval
+        .map(|ticks| {
+            NonZeroU32::new(ticks).ok_or_else(|| {
+                BrokerConfigError::invalid(
+                    ConfigSection::Resources,
+                    "broker.runtimeEventInterval",
+                    "must be greater than zero when set",
+                )
+            })
+        })
+        .transpose()?;
 
     Ok(ResourceConfig {
         max_lite_subscriptions: broker.max_lite_subscription_count,
@@ -852,6 +873,7 @@ fn validate_resources(broker: &BrokerConfig, store: &MessageStoreConfig) -> Resu
         process_memory_limit,
         managed_memory_bytes,
         control_reserve_bytes,
+        runtime_event_interval,
     })
 }
 
@@ -1013,5 +1035,46 @@ mod tests {
 
             assert!(error.to_string().contains("broker.maxMessageFilterNumForNotification"));
         }
+    }
+
+    #[test]
+    fn resource_validation_keeps_tokio_event_interval_by_default() {
+        let resources = validate_resources(&BrokerConfig::default(), &MessageStoreConfig::default())
+            .expect("default resources are valid");
+
+        assert_eq!(resources.runtime_event_interval(), None);
+    }
+
+    #[test]
+    fn resource_validation_accepts_a_positive_runtime_event_interval() {
+        let broker = BrokerConfig {
+            runtime_event_interval: Some(255),
+            ..BrokerConfig::default()
+        };
+
+        let resources =
+            validate_resources(&broker, &MessageStoreConfig::default()).expect("a positive event interval is valid");
+
+        assert_eq!(resources.runtime_event_interval(), NonZeroU32::new(255));
+    }
+
+    #[test]
+    fn resource_validation_rejects_zero_runtime_event_interval() {
+        let broker = BrokerConfig {
+            runtime_event_interval: Some(0),
+            ..BrokerConfig::default()
+        };
+
+        let error = validate_resources(&broker, &MessageStoreConfig::default())
+            .expect_err("a zero event interval must fail startup");
+
+        assert!(matches!(
+            &error,
+            BrokerConfigError::Invalid {
+                section: ConfigSection::Resources,
+                field: "broker.runtimeEventInterval",
+                ..
+            }
+        ));
     }
 }

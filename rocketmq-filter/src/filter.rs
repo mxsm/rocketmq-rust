@@ -88,3 +88,4 @@ pub use rocketmq_error::FilterCompileError;
 pub use rocketmq_error::FilterCompileErrorKind;
 pub use rocketmq_error::FilterCompileSource;
 pub use rocketmq_error::FilterCompileStage;
+pub use sql_runtime::strict::{compile_strict, StrictExpression, StrictMatch};

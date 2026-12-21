@@ -144,7 +144,83 @@ pub(super) fn update_group_forbidden_request_header(
     }
 }
 
+impl crate::admin::DefaultMQAdminExt {
+    /// Look up a timestamp on an explicit physical queue, bypassing static topic mappings.
+    ///
+    /// # Errors
+    /// Rejects invalid queue IDs, out-of-range timestamps and failed lookups.
+    pub async fn search_physical_queue_offset(
+        &self,
+        broker_addr: &CheetahString,
+        queue: &MessageQueue,
+        timestamp: u64,
+    ) -> crate::ClientResult<u64> {
+        if queue.queue_id() < 0 {
+            return Err(ClientError::illegal_argument("expected a physical queue ID"));
+        }
+        let timestamp = super::topic::search_offset_timestamp_to_java_long(timestamp)?;
+        let admin = self.inner();
+        let offset = admin
+            .mq_client_api()?
+            .search_offset_by_timestamp_with_lo(
+                broker_addr,
+                queue,
+                timestamp,
+                rocketmq_model::common::boundary_type::BoundaryType::Lower,
+                admin.remoting_timeout_millis()?,
+                Some(false),
+            )
+            .await?;
+        java_long_to_u64_field("searchOffset", "offset", offset)
+    }
+
+    /// Commit and reset one physical queue without static topic remapping.
+    /// The caller must verify server-side reset mode and the queue bounds before dispatch.
+    ///
+    /// # Errors
+    /// An invalid ID or position fails before dispatch. A failed notification or
+    /// mismatched acknowledgement can follow a successful commit. Verify before retrying.
+    pub async fn reset_physical_queue_offset_checked(
+        &self,
+        broker_addr: &CheetahString,
+        consumer_group: CheetahString,
+        queue: &MessageQueue,
+        offset: u64,
+    ) -> crate::ClientResult<()> {
+        if queue.queue_id() < 0 {
+            return Err(ClientError::illegal_argument("expected a physical queue ID"));
+        }
+        let (mut update, mut reset) =
+            reset_offset_by_queue_id_request_headers(consumer_group, queue.topic().clone(), queue.queue_id(), offset)?;
+        // The two protocol headers use different TopicRequestHeader types.
+        update.topic_request_header.get_or_insert_with(Default::default).lo = Some(false);
+        reset.topic_request_header.get_or_insert_with(Default::default).lo = Some(false);
+        let expected = update.commit_offset;
+        let offsets = self.inner().dispatch_queue_reset(broker_addr, update, reset).await?;
+        if offsets.len() != 1 || offsets.get(queue) != Some(&expected) {
+            return Err(ClientError::broker_operation_failed(
+                "resetOffsetByQueueId",
+                ResponseCode::Success.into(),
+                "missing or mismatched queue acknowledgement",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl DefaultMQAdminExtImpl {
+    pub(super) async fn dispatch_queue_reset(
+        &self,
+        broker_addr: &CheetahString,
+        update: UpdateConsumerOffsetRequestHeader,
+        reset: ResetOffsetRequestHeader,
+    ) -> crate::ClientResult<HashMap<MessageQueue, i64>> {
+        let api = self.mq_client_api()?;
+        let timeout = self.remoting_timeout_millis()?;
+        api.update_consumer_offset(broker_addr, update, timeout).await?;
+        api.invoke_broker_to_reset_offset(broker_addr, reset, timeout).await
+    }
+
     pub(super) async fn reset_offset_by_timestamp_old_on_broker(
         &self,
         broker_addr: CheetahString,

@@ -55,13 +55,16 @@ impl RequestDeadline {
         self.expires_at
     }
 
-    /// Returns the original caller budget.
+    /// Returns the budget stored on this deadline. A shortened deadline
+    /// created by `capped` may have a smaller budget than the caller supplied.
+    /// Use `remaining` to check how much time is left.
     #[must_use]
     pub const fn budget(self) -> Duration {
         self.budget
     }
 
-    /// Returns the original caller budget, saturated to the public millisecond field.
+    /// Returns this deadline's stored budget in whole milliseconds,
+    /// saturated at `u64::MAX`.
     #[must_use]
     pub fn budget_millis(self) -> u64 {
         self.budget.as_millis().min(u128::from(u64::MAX)) as u64

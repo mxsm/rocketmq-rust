@@ -88,6 +88,7 @@ use super::ReputMessageServiceInner;
 use super::StoreRootLeaseState;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::dispatch_request::DispatchRequest;
+use crate::base::get_message_result::GetMessageResult;
 use crate::base::message_arriving_listener::MessageArrivingListener;
 use crate::base::message_result::PutMessageResult;
 use crate::base::message_status_enum::GetMessageStatus;
@@ -248,6 +249,29 @@ fn delay_level_numbers_ignore_separator_whitespace() {
         table.into_iter().collect::<Vec<_>>(),
         [(1, 1_000), (2, 5_000), (3, 120_000)]
     );
+}
+
+#[test]
+fn readers_more_than_the_memory_ratio_behind_read_from_disk() {
+    let mut system = sysinfo::System::new().expect("host memory information");
+    system.refresh_memory();
+    let physical = i64::try_from(system.total_memory()).expect("physical memory fits in i64");
+    assert!(physical > 0);
+    let config = Arc::new(MessageStoreConfig::default());
+    assert_eq!(config.access_message_in_memory_max_ratio, 40);
+
+    // 40% of the physical memory in bytes, as in RocketMQ Java.
+    let distance = super::read_path::in_memory_read_distance(&config);
+    assert_eq!(distance, (physical as f64 * 0.4) as i64);
+    // A reader 30% of the physical memory behind still gets the in-memory limits.
+    assert!(super::estimate_in_mem_by_commit_offset(
+        physical - physical * 3 / 10,
+        physical,
+        &config
+    ));
+    // A reader a whole physical memory behind gets the disk limits and is told to try the slave.
+    assert!(!super::estimate_in_mem_by_commit_offset(0, physical, &config));
+    assert!(physical > distance);
 }
 
 #[test]
@@ -3828,7 +3852,7 @@ async fn query_message_marks_empty_result_unsafe_when_index_safe_offset_lags_con
 }
 
 #[tokio::test]
-async fn local_index_failure_sentinel_keeps_store_queries_unsafe_after_restart() {
+async fn local_index_failure_sentinel_is_rebuilt_after_restart() {
     let temp_dir = tempdir().unwrap();
     let config = MessageStoreConfig {
         flush_disk_type: FlushDiskType::AsyncFlush,
@@ -3886,19 +3910,22 @@ async fn local_index_failure_sentinel_keeps_store_queries_unsafe_after_restart()
     store.shutdown().await;
     drop(store);
 
+    // Stores that an older version left in this state resume after the last indexed entry, and
+    // dispatch rebuilds the rest instead of leaving the index off for good.
     let mut restarted = new_configured_test_store(&temp_dir, config);
     restarted.init().await.expect("initialize restarted Store");
     assert!(restarted.load().await, "load restarted Store");
-    assert_eq!(restarted.current_index_safe_offset(), -1);
-    assert_eq!(restarted.get_dispatch_recovery_offset(), 0);
-    for (key, expect_hit) in [(&first_key, true), (&missing_key, false)] {
+    assert_eq!(restarted.current_index_safe_offset(), first_append.wrote_offset);
+    assert_eq!(restarted.get_dispatch_recovery_offset(), first_append.wrote_offset);
+    restarted.reput_once().await;
+    for key in [&first_key, &missing_key] {
         let result = restarted
             .query_message(&topic, key, 10, 0, i64::MAX)
             .await
             .expect("query after failure-sentinel restart");
-        assert_eq!(result.buffer_total_size > 0, expect_hit);
-        assert!(!result.index_query_safe);
-        assert_eq!(result.index_safe_phyoffset, 0);
+        assert!(result.buffer_total_size > 0, "{key} is indexed after the restart");
+        assert!(result.index_query_safe);
+        assert_eq!(result.index_safe_phyoffset, confirm_offset);
     }
     restarted.shutdown().await;
 }
@@ -6502,4 +6529,91 @@ async fn a_filtered_pull_skips_every_non_matching_message_in_the_filter_window()
         Some(u64::try_from(skipped).expect("small count"))
     );
     assert_eq!(result.next_begin_offset(), skipped + wanted);
+}
+
+/// Accepts the consume queue units whose tags code is the Java hash of `wanted`.
+struct WantedTagFilter;
+
+impl MessageFilter for WantedTagFilter {
+    fn is_matched_by_consume_queue(
+        &self,
+        tags_code: Option<i64>,
+        _cq_ext_unit: Option<&crate::consume_queue::cq_ext_unit::CqExtUnit>,
+    ) -> bool {
+        tags_code == Some(rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str("wanted") as i64)
+    }
+
+    fn is_matched_by_commit_log(
+        &self,
+        _msg_buffer: Option<&[u8]>,
+        _properties: Option<&HashMap<CheetahString, CheetahString>>,
+    ) -> bool {
+        true
+    }
+}
+
+/// Stores `total` messages, tags those for which `wanted` holds with `wanted`, and pulls up to 32
+/// of them from queue offset 0 through [`WantedTagFilter`].
+async fn pull_tagged_messages(name: &str, total: i64, wanted: impl Fn(i64) -> bool) -> GetMessageResult {
+    let temp_dir = tempdir().expect("temporary Store root");
+    let mut store = new_configured_test_store(
+        &temp_dir,
+        MessageStoreConfig {
+            message_index_enable: false,
+            timer_wheel_enable: false,
+            enable_consume_queue_ext: false,
+            // No HA listener, so parallel tests do not contend for its port.
+            duplication_enable: true,
+            flush_disk_type: FlushDiskType::AsyncFlush,
+            ..MessageStoreConfig::default()
+        },
+    );
+    let topic = CheetahString::from(name);
+    let group = CheetahString::from(format!("{name}-group"));
+    store.init().await.expect("initialize Store");
+    assert!(store.load().await, "load Store");
+    store.start().await.expect("start Store");
+    for index in 0..total {
+        let mut message = build_test_message(&topic, Bytes::from(format!("tagged-body-{index}")));
+        let tag = if wanted(index) { "wanted" } else { "other" };
+        message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_TAGS, tag)
+            .unwrap();
+        let put = store.put_message(message).await;
+        assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+    }
+    assert_eq!(total, wait_for_max_offset_in_queue(&store, &topic, total).await);
+
+    let filter: crate::filter::ArcMessageFilter = Arc::new(WantedTagFilter);
+    let result = store
+        .get_message(&group, &topic, 0, 0, 32, Some(filter))
+        .await
+        .expect("get message result");
+    store.shutdown().await;
+    result
+}
+
+#[tokio::test]
+async fn a_filtered_pull_fills_its_batch_from_the_filter_window_after_partial_matches() {
+    // One message in ten matches, so the first 32 consume queue units hold only 3 matches. Java
+    // keeps reading the filter window until the batch of 32 is full.
+    let result = pull_tagged_messages("filtered-pull-partial", 400, |index| index % 10 == 9).await;
+
+    assert_eq!(result.status(), Some(GetMessageStatus::Found));
+    assert_eq!(result.message_count(), 32);
+    let offsets = result.message_queue_offset();
+    assert_eq!(offsets.first().copied(), Some(9));
+    assert_eq!(offsets.last().copied(), Some(319));
+    assert_eq!(result.next_begin_offset(), 320);
+}
+
+#[tokio::test]
+async fn a_filtered_pull_stops_before_the_first_unit_outside_the_filter_window() {
+    // The window covers 16,000 bytes of consume queue units: offsets 0 to 799, as in Java.
+    let result = pull_tagged_messages("filtered-pull-window-end", 801, |index| index == 800).await;
+
+    assert_eq!(result.status(), Some(GetMessageStatus::NoMatchedMessage));
+    assert_eq!(result.message_count(), 0);
+    assert_eq!(result.next_begin_offset(), 800);
 }

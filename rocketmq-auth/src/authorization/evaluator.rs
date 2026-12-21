@@ -35,20 +35,15 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
-//! use rocketmq_auth::AuthorizationEvaluator;
-//! use rocketmq_auth::DefaultAuthorizationContext;
-//! use rocketmq_auth::StatelessAuthorizationStrategy;
-//! use rocketmq_auth::AuthConfig;
+//! ```rust
+//! use rocketmq_auth::{AuthConfig, AuthServiceResult, AuthorizationDecision, AuthorizationEvaluator,
+//!     DefaultAuthorizationContext, StatelessAuthorizationStrategy};
 //!
-//! let config = AuthConfig::default();
-//! let strategy = StatelessAuthorizationStrategy::new(config, None);
-//! let evaluator = AuthorizationEvaluator::new(strategy);
-//!
-//! let contexts = vec![/* authorization contexts */];
-//! match evaluator.evaluate(&contexts).await? {
-//!     AuthorizationDecision::Allow => proceed(),
-//!     AuthorizationDecision::Deny(reason) => reject(reason),
+//! async fn check(config: AuthConfig, contexts: &[DefaultAuthorizationContext])
+//!     -> AuthServiceResult<AuthorizationDecision>
+//! {
+//!     let strategy = StatelessAuthorizationStrategy::new(config, None)?;
+//!     AuthorizationEvaluator::new(strategy).evaluate(contexts).await
 //! }
 //! ```
 
@@ -76,23 +71,16 @@ use rocketmq_security_api::AuthorizationDecision;
 ///
 /// # Examples
 ///
-/// ```rust,ignore
-/// // With stateless strategy
-/// let strategy = StatelessAuthorizationStrategy::new(config, None);
-/// let evaluator = AuthorizationEvaluator::new(strategy);
+/// ```rust
+/// use rocketmq_auth::{AuthConfig, AuthServiceResult, AuthorizationEvaluator,
+///     StatefulAuthorizationStrategy, StatelessAuthorizationStrategy};
 ///
-/// let context = DefaultAuthorizationContext::of(subject, resource, action, source_ip);
-/// match evaluator.evaluate(&[context]).await? {
-///     AuthorizationDecision::Allow => proceed(),
-///     AuthorizationDecision::Deny(reason) => reject(reason),
-/// }
-///
-/// // With stateful (cached) strategy
-/// let strategy = StatefulAuthorizationStrategy::new(config, None);
-/// let evaluator = AuthorizationEvaluator::new(strategy);
-/// match evaluator.evaluate(&contexts).await? {
-///     AuthorizationDecision::Allow => proceed(),
-///     AuthorizationDecision::Deny(reason) => reject(reason),
+/// fn examples(config: AuthConfig) -> AuthServiceResult<()> {
+///     let stateless = StatelessAuthorizationStrategy::new(config.clone(), None)?;
+///     let _direct = AuthorizationEvaluator::new(stateless);
+///     let stateful = StatefulAuthorizationStrategy::new(config, None)?;
+///     let _cached = AuthorizationEvaluator::new(stateful);
+///     Ok(())
 /// }
 /// ```
 pub struct AuthorizationEvaluator<S>
@@ -119,12 +107,14 @@ where
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// use rocketmq_auth::AuthorizationEvaluator;
-    /// use rocketmq_auth::StatelessAuthorizationStrategy;
+    /// ```rust
+    /// use rocketmq_auth::{AuthConfig, AuthServiceResult, AuthorizationEvaluator,
+    ///     StatelessAuthorizationStrategy};
     ///
-    /// let strategy = StatelessAuthorizationStrategy::new(config, None);
-    /// let evaluator = AuthorizationEvaluator::new(strategy);
+    /// fn build(config: AuthConfig) -> AuthServiceResult<AuthorizationEvaluator<StatelessAuthorizationStrategy>> {
+    ///     let strategy = StatelessAuthorizationStrategy::new(config, None)?;
+    ///     Ok(AuthorizationEvaluator::new(strategy))
+    /// }
     /// ```
     pub fn new(authorization_strategy: S) -> Self {
         Self { authorization_strategy }

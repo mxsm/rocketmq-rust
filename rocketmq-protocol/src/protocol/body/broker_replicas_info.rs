@@ -48,7 +48,10 @@ impl BrokerReplicasInfo {
 #[derive(Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplicasInfo {
+    // Java omits both fields before the first election. Match the Rust Controller's 0 and empty address.
+    #[serde(default)]
     master_broker_id: u64,
+    #[serde(default)]
     master_address: CheetahString,
     master_epoch: i32,
     sync_state_set_epoch: i32,
@@ -300,6 +303,20 @@ mod tests {
         assert!(info.is_exist_in_all_replicas("broker-a", 1, "address-a"));
         assert!(info.is_exist_in_all_replicas("broker-b", 2, "address-b"));
         assert!(!info.is_exist_in_all_replicas("broker-c", 3, "address-c"));
+    }
+
+    #[test]
+    fn java_sync_state_before_master_election_preserves_replicas() {
+        let body = br#"{"replicasInfoTable":{"broker-a":{
+            "masterEpoch":0,"syncStateSetEpoch":0,"inSyncReplicas":[],
+            "notInSyncReplicas":[{"brokerName":"broker-a","brokerId":1,"brokerAddress":"addr","alive":true}]
+        }}}"#;
+
+        let table: BrokerReplicasInfo = serde_json::from_slice(body).unwrap();
+        let info = &table.get_replicas_info_table()["broker-a"];
+        assert_eq!(info.get_master_broker_id(), 0);
+        assert_eq!(info.get_master_address(), "");
+        assert_eq!(info.get_not_in_sync_replicas()[0].get_broker_id(), 1);
     }
 
     #[test]

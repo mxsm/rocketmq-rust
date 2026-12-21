@@ -560,6 +560,7 @@ impl TopicAdmin for AdminSession {
     fn send_topic_test_message<'a>(&'a mut self, request: &'a TopicSendRequest) -> AdminFuture<'a, TopicSendResult> {
         Box::pin(async move {
             self.ensure_open()?;
+            self.check_trace_support(request.trace_enabled)?;
             if request.topic.trim().is_empty() {
                 return Err(AdminError::invalid_argument("topic", "must not be empty"));
             }

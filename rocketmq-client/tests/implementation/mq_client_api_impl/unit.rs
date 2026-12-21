@@ -294,6 +294,26 @@ fn controller_leader_address_requires_controller_metadata_leader_like_java() {
         .contains("Controller leader address"));
 }
 
+#[cfg(feature = "admin-mutation")]
+#[test]
+fn elect_master_decodes_controller_and_bare_member_groups() {
+    let bare = br#"{"cluster":"cluster","brokerName":"broker-a","brokerAddrs":{"1":"127.0.0.1:10911"}}"#;
+    let rust = br#"{"brokerMemberGroup":{"cluster":"cluster","brokerName":"broker-a",
+        "brokerAddrs":{"1":"127.0.0.1:10911"}},"syncStateSet":[1]}"#;
+    let java = br#"{"brokerMemberGroup":{"brokerAddrs":{1:"127.0.0.1:10911"},
+        "brokerName":"broker-a","cluster":"cluster"},"syncStateSet":[1]}"#;
+
+    for body in [bare.as_slice(), rust, java] {
+        let group = decode_elect_master_group(body).unwrap();
+        assert_eq!(group.broker_name, "broker-a");
+        assert_eq!(group.broker_addrs[&1], "127.0.0.1:10911");
+    }
+    for invalid in [br#"{"syncStateSet":[1]}"#.as_slice(), br#"{"brokerMemberGroup":{}}"#] {
+        let error = decode_elect_master_group(invalid).unwrap_err();
+        assert!(error.is(&rocketmq_error::PROTOCOL_RESPONSE_FAILED));
+    }
+}
+
 #[test]
 fn controller_config_from_response_body_uses_java_properties_rules() {
     let body = b"
@@ -636,11 +656,14 @@ fn build_queue_offset_sorted_map_preserves_lmq_java_long_offsets() {
     message.meta.reconsume_times = 0;
     message
         .properties
-        .set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, "Other,%LMQ%TopicA")
+        .set(
+            MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
+            "Other,,%LMQ%TopicA,%LMQ%TopicA",
+        )
         .unwrap();
     message
         .properties
-        .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, "11,-9")
+        .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, "11,22,-9,33")
         .unwrap();
 
     let sort_map =

@@ -28,6 +28,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ use std::time::Instant;
 
 use parking_lot::Condvar;
 use parking_lot::Mutex;
+use parking_lot::MutexGuard;
 use tokio::sync::Notify;
 
 use crate::error::RuntimeError;
@@ -54,6 +56,11 @@ const LINGER: Duration = Duration::from_micros(20);
 /// [`LINGER_PROBE_INTERVAL`]th one tries again, so a quiet consumer does not pay for lingering.
 const MAX_LINGER_MISSES: u32 = 8;
 const LINGER_PROBE_INTERVAL: u32 = 32;
+
+/// Calls that run shorter than this on average are short: a sleeping thread takes longer to wake
+/// than such a call takes to run, so a thread that finishes its call usually takes the next one
+/// first.
+const SHORT_CALL: Duration = LINGER;
 
 /// What a queued call is told to do when a thread takes it, or when the pool drops it.
 pub(super) enum Dispatch {
@@ -118,6 +125,9 @@ pub(super) struct Shared {
     running: AtomicUsize,
     // Notified when `running` drops to zero after the pool closed.
     idle: Notify,
+    // Moving average of how long a call runs, in nanoseconds; each call weighs 1/8. It starts at
+    // `SHORT_CALL`, so a new pool treats its calls as long until short ones arrive.
+    call_nanos: AtomicU64,
 }
 
 struct State {
@@ -127,6 +137,8 @@ struct State {
     waiting: usize,
     // Notified waiters that have not taken the lock again; `waiting - notified` can still be woken.
     notified: usize,
+    // Threads running a call they took from the queue.
+    executing: usize,
     // Whether a thread looks for work without the lock. It takes a call before it sleeps, if there
     // is one.
     lingering: bool,
@@ -136,6 +148,54 @@ struct State {
 }
 
 impl State {
+    fn new() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            threads: 0,
+            waiting: 0,
+            notified: 0,
+            executing: 0,
+            lingering: false,
+            linger_misses: 0,
+            closed: false,
+        }
+    }
+
+    /// Whether the call just queued needs a thread woken or started for it.
+    ///
+    /// The lingering thread takes a call that is alone in the queue. Long calls may block, so each
+    /// of the others gets a thread. Short calls follow [`Self::short_calls_need_thread`].
+    fn call_needs_thread(&self, short_calls: bool) -> bool {
+        if self.lingering && self.queue.len() == 1 {
+            return false;
+        }
+        !short_calls || self.short_calls_need_thread(self.executing)
+    }
+
+    /// Whether a thread that just took a short call should get another thread for the calls still
+    /// queued, before its own call runs and possibly blocks.
+    fn hands_on_queue(&self, short_calls: bool) -> bool {
+        // The thread that took the call is counted as running one, but it is not free soon.
+        short_calls && !self.queue.is_empty() && self.short_calls_need_thread(self.executing.saturating_sub(1))
+    }
+
+    /// Whether the queued short calls need another thread, given how many threads run a call that
+    /// will soon end.
+    ///
+    /// A sleeping thread takes longer to wake than a short call takes to run, so a thread that
+    /// finishes its call usually takes the next one first. Calls wake threads only beyond those
+    /// that will take them anyway: the lingering one, the woken ones and the ones finishing a call.
+    /// One woken thread stays on its way while calls wait, in case the running calls block.
+    fn short_calls_need_thread(&self, finishing: usize) -> bool {
+        if self.queue.is_empty() {
+            return false;
+        }
+        if self.notified == 0 && !self.lingering {
+            return true;
+        }
+        self.queue.len() > usize::from(self.lingering) + self.notified + finishing
+    }
+
     /// Whether a thread without work should look for the next call before it sleeps.
     fn should_linger(&self) -> bool {
         !self.lingering
@@ -156,30 +216,23 @@ impl ListenerPool {
             shared: Arc::new(Shared {
                 runtime,
                 config,
-                state: Mutex::new(State {
-                    queue: VecDeque::new(),
-                    threads: 0,
-                    waiting: 0,
-                    notified: 0,
-                    lingering: false,
-                    linger_misses: 0,
-                    closed: false,
-                }),
+                state: Mutex::new(State::new()),
                 work: Condvar::new(),
                 queued: AtomicUsize::new(0),
                 closed: AtomicBool::new(false),
                 running: AtomicUsize::new(0),
                 idle: Notify::new(),
+                call_nanos: AtomicU64::new(duration_nanos(SHORT_CALL)),
             }),
         }
     }
 
     /// Queues `job`, which a thread runs unless it is still queued at `run_before`.
     ///
-    /// Leaves the call to a lingering thread, wakes a waiting one, or starts one while the pool is
-    /// below its thread limit.
+    /// Leaves the call to a lingering thread or to a thread already woken for short calls, wakes a
+    /// waiting one, or starts one while the pool is below its thread limit.
     pub(super) fn submit(&self, queued_at: Instant, run_before: Instant, job: Job) -> Result<(), (Job, Rejection)> {
-        let shared = &*self.shared;
+        let shared = &self.shared;
         let mut state = shared.state.lock();
         if state.closed {
             return Err((job, Rejection::Closed));
@@ -193,38 +246,8 @@ impl ListenerPool {
             job,
         });
         shared.queued.store(state.queue.len(), Ordering::Release);
-        if state.lingering && state.queue.len() == 1 {
-            // The lingering thread takes it.
-            return Ok(());
-        }
-        if state.waiting > state.notified && shared.work.notify_one() {
-            state.notified += 1;
-            return Ok(());
-        }
-        if state.threads >= shared.config.max_threads {
-            // Every thread is busy; the call waits for the next free one.
-            return Ok(());
-        }
-        state.threads += 1;
-        drop(state);
-        let worker = Arc::clone(&self.shared);
-        let mut builder = std::thread::Builder::new().name(shared.config.thread_name.clone());
-        if let Some(stack_size) = shared.config.stack_size {
-            builder = builder.stack_size(stack_size);
-        }
-        let started = builder.spawn(move || worker.run());
-        if let Err(error) = started {
-            tracing::error!(%error, "consume listener thread could not start");
-            let mut state = shared.state.lock();
-            state.threads -= 1;
-            if state.threads == 0 {
-                // No thread will take the queue; fail it rather than leave callers waiting.
-                let stranded = std::mem::take(&mut state.queue);
-                drop(state);
-                for queued in stranded {
-                    (queued.job)(Dispatch::Closed, Finish(None));
-                }
-            }
+        if state.call_needs_thread(shared.short_calls()) {
+            shared.add_thread(state);
         }
         Ok(())
     }
@@ -284,6 +307,45 @@ impl ListenerPool {
 }
 
 impl Shared {
+    /// Wakes a waiting thread for the queue, or starts one while the pool is below its thread
+    /// limit. Releases the state lock.
+    fn add_thread(self: &Arc<Self>, mut state: MutexGuard<'_, State>) {
+        if state.waiting > state.notified && self.work.notify_one() {
+            state.notified += 1;
+            return;
+        }
+        if state.threads >= self.config.max_threads {
+            // Every thread is busy; the calls wait for the next free one.
+            return;
+        }
+        state.threads += 1;
+        drop(state);
+        let worker = Arc::clone(self);
+        let mut builder = std::thread::Builder::new().name(self.config.thread_name.clone());
+        if let Some(stack_size) = self.config.stack_size {
+            builder = builder.stack_size(stack_size);
+        }
+        let started = builder.spawn(move || worker.run());
+        if let Err(error) = started {
+            tracing::error!(%error, "consume listener thread could not start");
+            let mut state = self.state.lock();
+            state.threads -= 1;
+            if state.threads == 0 {
+                // No thread will take the queue; fail it rather than leave callers waiting.
+                let stranded = std::mem::take(&mut state.queue);
+                drop(state);
+                for queued in stranded {
+                    (queued.job)(Dispatch::Closed, Finish(None));
+                }
+            }
+        }
+    }
+
+    /// Whether calls have recently been short, see [`SHORT_CALL`].
+    fn short_calls(&self) -> bool {
+        self.call_nanos.load(Ordering::Relaxed) < duration_nanos(SHORT_CALL)
+    }
+
     fn run(self: Arc<Self>) {
         let _runtime = self.runtime.tokio_handle().enter();
         let mut state = self.state.lock();
@@ -297,9 +359,15 @@ impl Shared {
                 // Counted before the lock is released, so a closing owner that sees an empty
                 // queue also sees this call.
                 self.running.fetch_add(1, Ordering::SeqCst);
-                drop(state);
+                state.executing += 1;
+                if state.hands_on_queue(self.short_calls()) {
+                    self.add_thread(state);
+                } else {
+                    drop(state);
+                }
                 self.execute(queued);
                 state = self.state.lock();
+                state.executing -= 1;
                 continue;
             }
             if state.closed {
@@ -353,6 +421,12 @@ impl Shared {
             Finish(Some(self)),
         );
         let elapsed = started.elapsed();
+        if ran {
+            // Concurrent updates may lose a sample; the average only steers the wake policy.
+            let average = self.call_nanos.load(Ordering::Relaxed);
+            self.call_nanos
+                .store(average - average / 8 + duration_nanos(elapsed) / 8, Ordering::Relaxed);
+        }
         if ran && elapsed > self.config.warn_after {
             tracing::warn!(
                 elapsed_ms = elapsed.as_millis(),
@@ -361,6 +435,10 @@ impl Shared {
             );
         }
     }
+}
+
+fn duration_nanos(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl fmt::Debug for ListenerPool {

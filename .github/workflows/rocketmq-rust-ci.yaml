@@ -46,6 +46,11 @@ jobs:
       - name: Use repository Rust 1.95 toolchain
         run: rustup show active-toolchain
 
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: request-header-codec-contract
+
       - name: Check complete request-header typed registry
         run: cargo test --locked -p rocketmq-protocol --test request_header_codec_registry
 
@@ -495,6 +500,11 @@ jobs:
 
       - name: Use repository Rust 1.95 toolchain
         run: rustup show active-toolchain
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: interface-contracts
 
       - name: Store capability interfaces
         run: >-

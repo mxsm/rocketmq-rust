@@ -246,8 +246,9 @@ impl ControllerReleaseSnapshotManifest {
     ///
     /// # Errors
     ///
-    /// Returns a typed validation error for invalid artifact metadata, missing
-    /// applied state, or empty/duplicate voter membership.
+    /// Returns a validation error if the artifact metadata or snapshot ID is invalid,
+    /// or if the last applied index or term is zero. The voter list must be nonempty
+    /// and contain unique, nonzero node IDs.
     pub fn validate(&self) -> Result<(), ProtocolContractViolation> {
         self.artifact.validate()?;
         require_identifier("snapshotId", &self.snapshot_id)?;

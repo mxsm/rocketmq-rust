@@ -227,7 +227,7 @@ Consumers follow the same ownership pattern. Continue with:
 
 ## 📦 Components & Crates
 
-The root Cargo workspace contains 29 crates. Publishable members use the shared workspace version. Directory and package names match, except that the `rocketmq-client` directory holds the `rocketmq-client-rust` package. Dashboard applications, AI operations products, examples and the website are standalone projects with their own manifests.
+The root Cargo workspace contains 32 crates. Publishable members use the shared workspace version. Directory and package names match, except that the `rocketmq-client` directory holds the `rocketmq-client-rust` package. Dashboard applications, AI operations products, examples and the website are standalone projects with their own manifests.
 
 ### Core Runtime Services
 
@@ -272,7 +272,10 @@ The root Cargo workspace contains 29 crates. Publishable members use the shared 
 | Crate | Responsibility |
 |-------|----------------|
 | [rocketmq-admin-cli](./rocketmq-tools/rocketmq-admin/rocketmq-admin-cli) | Command-line administration with a Java `mqadmin`-compatible command surface. |
+| [rocketmq-lab](./rocketmq-lab) | Runs a temporary NameServer and Broker on loopback so `rocketmq-rs` can rehearse changes locally. |
 | [rocketmq-admin-tui](./rocketmq-tools/rocketmq-admin/rocketmq-admin-tui) | Interactive terminal UI for the same administration commands. [Spot consumer lag](https://youtu.be/OJax25Xc2SA) |
+| [rocketmq-tui-protocol](./rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol) | Session messages and JSON schemas for the Admin TUI and its local adapter. |
+| [rocketmq-tui-transport](./rocketmq-tools/rocketmq-admin/rocketmq-tui-transport) | Local session discovery and interprocess communication for the Admin TUI. |
 | [rocketmq-admin-core](./rocketmq-tools/rocketmq-admin/rocketmq-admin-core) | Presentation-independent admin services shared by the CLI, TUI, dashboards and MCP. |
 | [rocketmq-store-inspect](./rocketmq-tools/rocketmq-store-inspect) | Offline CommitLog inspection, downgrade preflight and multipath consolidation. Binary: `rocketmq-cli-rust`. |
 | [rocketmq-dashboard-common](./rocketmq-dashboard/rocketmq-dashboard-common) | Shared dashboard models and services. |

@@ -25,7 +25,10 @@ use crate::view_model::CommandResultViewModel;
 use crate::view_model::OperationSummaryViewModel;
 use crate::view_model::TableViewModel;
 
+#[cfg(feature = "agent-control")]
+mod agent;
 mod pulse;
+mod target_scope;
 
 fn draw(state: &mut AppState, view: &mut ViewCache, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

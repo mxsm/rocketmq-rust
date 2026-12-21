@@ -302,7 +302,7 @@ impl PublishedTerminalWinner {
         }
     }
 
-    const fn resume_outcome(self) -> DeferredResumeResult {
+    const fn expected_resume_result(self) -> DeferredResumeResult {
         match self {
             Self::SessionClosed | Self::ReceiverDropped => DeferredResumeResult::SessionClosed,
             Self::ProcessorUnavailable | Self::ServiceStopping => DeferredResumeResult::Cancelled,
@@ -697,12 +697,12 @@ async fn terminal_winner_before_resumed_response_handoff_converges_without_trans
             },
         )
         .await;
-        let outcome = match result {
-            Ok(outcome) => outcome,
+        let actual_resume_result = match result {
+            Ok(actual_resume_result) => actual_resume_result,
             Err(_) => panic!("{winner:?} is a source-free normal resume outcome, not a transport error"),
         };
 
-        assert_eq!(outcome, winner.resume_outcome());
+        assert_eq!(actual_resume_result, winner.expected_resume_result());
         assert_eq!(state.terminal_state(), Some(winner.state()));
         assert_eq!(state.terminal_reason(), Some(winner.reason()));
         assert_eq!(handler_calls.load(Ordering::Acquire), 1);

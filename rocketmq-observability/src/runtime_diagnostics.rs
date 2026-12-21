@@ -174,7 +174,9 @@ impl RuntimeDiagnosticsEndpointHandle {
     }
 }
 
-/// Starts the optional protected endpoint and its owned metrics sampler.
+/// Starts the protected diagnostics listener when the configured mode requests
+/// an endpoint. This wrapper uses a no-op telemetry handle and never starts a
+/// metrics sampler. Disabled and metrics-only modes return `Ok(None)` on success.
 ///
 /// The token is read through the runtime metadata-I/O lane for every request,
 /// so mounted-secret rotation takes effect without process restart.

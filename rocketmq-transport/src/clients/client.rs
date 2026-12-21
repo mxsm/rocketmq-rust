@@ -51,6 +51,7 @@ use crate::connection::CommandWriteResult;
 use crate::connection::Connection;
 use crate::connection::ConnectionStateHandle;
 use crate::connection::RequestEnqueueResult;
+use crate::contract::TransportContractViolation;
 use crate::deadline::RequestDeadline;
 use crate::dispatch::WriteProgress;
 use crate::error::RequestOperation;
@@ -64,9 +65,9 @@ use crate::error_helpers::response_timeout_caused_by_for_remote;
 use crate::error_helpers::TransportStage;
 use crate::net::channel::Channel;
 use crate::net::channel::ChannelInner;
-use crate::request_outcome::OutboundRequestRejection;
-use crate::request_outcome::OutboundRequestResult;
-use crate::request_outcome::OutboundRequestStage;
+use crate::outbound_request::OutboundRequestRejection;
+use crate::outbound_request::OutboundRequestResult;
+use crate::outbound_request::OutboundRequestStage;
 use crate::runtime::processor::RequestProcessor;
 use crate::runtime::RPCHook;
 use crate::security::TransportSecurity;
@@ -291,6 +292,27 @@ where
         }
     }
 
+    fn read_failed(&self, state: &Self::SessionState, session: &SessionHandle, error: rocketmq_error::SharedError) {
+        let violation = std::error::Error::source(error.as_ref())
+            .and_then(|cause| cause.downcast_ref::<TransportContractViolation>());
+        if !matches!(violation, Some(TransportContractViolation::InboundFrameTooLarge { .. })) {
+            return;
+        }
+
+        // The rejected prefix has no opaque. Retire this physical connection
+        // before waking a caller that may immediately issue a smaller request.
+        let owner = &state.pending_owner;
+        if !owner.is_accepting() || session.close_requested() {
+            return;
+        }
+        self.pending_requests.retire_owner(owner);
+        session.connection().close();
+        if self.pending_requests.owner_len(owner) == 1 {
+            self.pending_requests
+                .close_owner(owner, || PendingRequestCompletion::operational(Arc::clone(&error)));
+        }
+    }
+
     async fn request(
         &self,
         state: &Self::SessionState,
@@ -317,7 +339,7 @@ where
             )
             .await
         {
-            Ok(outcome) => outcome.keeps_session_open(),
+            Ok(dispatch_submission) => dispatch_submission.keeps_session_open(),
             Err(_) => false,
         }
     }
@@ -765,13 +787,15 @@ impl<PR> TransportSession<PR> {
         {
             RequestEnqueueResult::Queued(progress) => Some(progress),
             RequestEnqueueResult::Settled(CommandWriteResult::Written) => None,
-            RequestEnqueueResult::Settled(outcome) => return unwritten_request_outcome(outcome, deadline),
+            RequestEnqueueResult::Settled(write_result) => {
+                return classify_request_write_failure(write_result, deadline)
+            }
         };
 
         match deadline.timeout(rx).await {
             Ok(Ok(PendingRequestCompletion::Response(response))) => Ok(OutboundRequestResult::Response(response)),
             Ok(Ok(PendingRequestCompletion::WriteFailed(failure))) => {
-                unwritten_request_outcome(request_write_failure(failure, deadline), deadline)
+                classify_request_write_failure(request_write_failure(failure, deadline), deadline)
             }
             Ok(Ok(PendingRequestCompletion::DeadlineExpired)) => Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::deadline_expired(
@@ -907,7 +931,8 @@ impl<PR> TransportSession<PR> {
     /// # Arguments
     ///
     /// * `requests` - Vector of commands expecting responses
-    /// * `timeout_millis` - Timeout for each individual request
+    /// * `timeout_millis` - One timeout in milliseconds shared by all sends and
+    ///   response waits in the batch. Each operation uses the same absolute deadline.
     ///
     /// # Returns
     ///
@@ -1142,6 +1167,80 @@ mod inbound_tests {
             let response = RemotingResponse::bytes(response, Bytes::from_static(b"client-inbound"))
                 .map_err(|_| crate::error_helpers::protocol_response_failed("client_inbound_test.remoting_response"))?;
             Ok(ResponseAction::Reply(response))
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_single_pending_request_receives_the_inbound_frame_limit_error() {
+        use std::error::Error as _;
+        use tokio::io::AsyncWriteExt;
+
+        let maximum = FrameLimits::default().max_frame_bytes;
+        let oversized = (maximum as i32 - 3).to_be_bytes();
+        let truncated = (maximum as i32 - 4).to_be_bytes();
+        for (input, count, expect_limit) in [
+            (oversized.as_slice(), 1, true),
+            (oversized.as_slice(), 2, false),
+            (truncated.as_slice(), 1, false),
+            (&[0, 0, 0, 1, 0, 0, 0, 0], 1, false),
+            (&[], 1, false),
+        ] {
+            let runtime = RuntimeContext::from_current("client-inbound-frame-limit");
+            let service = runtime.service_context("client");
+            let pending = PendingRequestTable::new();
+            let owner = ProcessorClientInboundOwner::new(EchoProcessor, pending.clone(), &service.process_budget());
+            let (stream, mut peer) = tokio::io::duplex(4096);
+            let (ready, connected) = tokio::sync::oneshot::channel();
+            let runner = owner
+                .run_connected(
+                    Connection::new_with_plaintext_stream(stream),
+                    "127.0.0.1:21001".parse().unwrap(),
+                    "127.0.0.1:21002".parse().unwrap(),
+                    service.task_group().clone(),
+                    service.process_budget(),
+                    ready,
+                )
+                .unwrap();
+            let runner = tokio::spawn(runner);
+            let (channel, session_owner, session) = connected.await.unwrap();
+            let mut requests = Vec::new();
+            for opaque in 0..count {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let deadline = RequestDeadline::from_timeout_millis(5_000);
+                let PendingRequestRegistrationResult::Registered(guard) =
+                    pending.register_for_owner(&session_owner, opaque, deadline, tx)
+                else {
+                    panic!("pending request should register");
+                };
+                requests.push((guard, rx));
+            }
+            peer.write_all(input).await.unwrap();
+            drop(peer);
+            tokio::time::timeout(Duration::from_secs(2), runner)
+                .await
+                .unwrap()
+                .unwrap();
+            drop(channel);
+            for (_guard, mut rx) in requests {
+                let completion = rx.try_recv().unwrap();
+                if expect_limit {
+                    let PendingRequestCompletion::OperationalFailure(error) = completion else {
+                        panic!("expected a frame limit failure");
+                    };
+                    assert_eq!(error.code(), rocketmq_error::CORE_SERIALIZATION_FAILED.code());
+                    assert_eq!(
+                        error.source().unwrap().downcast_ref::<TransportContractViolation>(),
+                        Some(&TransportContractViolation::InboundFrameTooLarge {
+                            actual: maximum as u64 + 1,
+                            maximum: maximum as u64,
+                        })
+                    );
+                    assert!(!session.connection().is_healthy());
+                } else {
+                    assert!(matches!(completion, PendingRequestCompletion::SessionClosed));
+                }
+            }
+            assert!(pending.is_empty());
         }
     }
 
@@ -1485,15 +1584,16 @@ mod lifecycle_tests {
     }
 }
 
-/// The outcome of a request that was not written: rejected before or during the write, or failed
-/// by the writer. A failure after the write started may have reached the peer.
-fn unwritten_request_outcome(
-    outcome: CommandWriteResult,
+/// Classifies the outcome of a request whose write failed: rejected before or during the
+/// write, or failed by the writer. The write may have started before it failed, so a failure
+/// carrying `WriteProgress::PossiblyPartial` may have reached the peer.
+fn classify_request_write_failure(
+    write_result: CommandWriteResult,
     deadline: RequestDeadline,
 ) -> Result<OutboundRequestResult, TransportError> {
     const REMOTE_ADDR_PRESENT: bool = true;
     let rejected = |rejection| Ok(OutboundRequestResult::Rejected(rejection));
-    match outcome {
+    match write_result {
         // Callers handle `Written` before this point, and a writer failure never classifies as
         // written; it is reported like an expired deadline rather than trusted as a send.
         CommandWriteResult::Written | CommandWriteResult::DeadlineExpired => {

@@ -23,7 +23,7 @@ services.
 
 The CLI separates local dispatch from remote execution.
 
-- `main.rs` handles the release version flags and parses arguments once on the dedicated 16 MiB stack.
+- Both binaries call `entry::main`. It handles the release version flags and parses commands on the dedicated 16 MiB stack.
   `RocketMQCli` normalizes Java-compatible options such as `-bn`, `-pdf` and space-separated booleans.
 - `show`, `find`, `explain`, `context show`, help, usage errors and all four completion generators run
   before runtime startup. Remote domain commands validate the legacy ACL environment variables.
@@ -82,19 +82,1142 @@ cargo run -p rocketmq-admin-cli -- --generate-completion fish
 cargo run -p rocketmq-admin-cli -- --generate-completion powershell
 ```
 
-Build a release binary:
+Build both release binaries:
 
 ```bash
 cargo build --release -p rocketmq-admin-cli
 ```
 
-The binary is written to:
+Cargo writes the following executables:
 
 ```text
 target/release/rocketmq-admin-cli
+target/release/rocketmq-rs
 ```
 
 On Windows, Cargo adds the `.exe` suffix.
+
+## Try the rocketmq-rs preview
+
+`cargo run -p rocketmq-admin-cli --` still selects the original CLI. Choose
+`--bin rocketmq-rs` to try the new entry point. The executable name selects
+the syntax, including when one executable is a hard link to the other.
+
+```bash
+cargo run -p rocketmq-admin-cli --bin rocketmq-rs -- diagnose lag --help
+rocketmq-rs find lag --output=json
+rocketmq-rs mqadmin-rs help consumerProgress
+```
+
+`diagnose`, `watch lag`, `inspect`, `plan`, `snapshot`, `find`, `explain`,
+`context` and `doctor` retain their existing output and exit codes. Prefix a
+domain command or a Java-style command with `mqadmin-rs`. For example,
+`rocketmq-rs consumerProgress` exits with code 64 before connecting. The error
+shows the compatible command and, when available, suggested syntax with
+placeholders. The preview does not execute these suggestions.
+
+The Linux archive contains hard links for both `rocketmq-rs` and `mqadmin-rs`,
+and the separate `rocketmq-lab` program that rehearsals need.
+Extract into an empty directory and run `./install.sh "$HOME/.local/bin"` there.
+The installer preserves existing files and skips `rocketmq-rs` with a hint if it
+is already on PATH. Cargo installs both binaries by default. If you already use
+another `rocketmq-rs`, run `cargo install rocketmq-admin-cli --bin rocketmq-admin-cli`.
+
+### Read an object address
+
+`rocketmq-rs --help` shows addresses in the form `[env:]kind/name[/facet]`.
+For example, `prod:group/order-service/config` selects the configuration of
+the `order-service` consumer group in `prod`. Omit `/config` to name the group
+itself. Use `prod:` alone for the whole environment.
+
+| Address | Target |
+| --- | --- |
+| `topic/OrderCreated` | Topic |
+| `group/order-service/retry`, `group/order-service/dlq` | Retry or dead-letter topic for a group |
+| `queue/OrderCreated@broker-b:4` | Queue 4 on broker-b |
+| `msg/OrderCreated@broker-b:4#3201`, `msg/7F00ABCD/trace` | Message at offset 3201 or trace by ID |
+| `broker/broker-b`, `broker/broker-b:1`, `broker/broker-b/replicas` | Master, replica 1 or replica set |
+| `client/host@worker#1`, `proxy/proxy.example:8081` | Client ID or Proxy endpoint |
+| `lite/Orders/eu` | Child topic eu under Orders |
+| `controller/ctrl`, `ns/[::1]:9876`, `cluster/east` | Controller, NameServer or cluster |
+| `user/alice`, `acl/User:alice`, `op/7e91` | User, ACL subject or change ID |
+
+Use a slash before a facet. For instance, `/replicas` applies to a Broker
+and `/trace` to a message. In Bash and PowerShell, quote the entire address
+when a name contains a pipe, as in `'topic/Orders|EU'`. The `lite/` form
+keeps the internal dollar signs out of the shell.
+
+The address parser recognizes more objects and facets than the live queries
+below support.
+
+### Check the target before a query
+
+Run `rocketmq-rs --show-target [ADDRESS]` to see the environment and cluster.
+A prefix such as `prod:` selects that exact registered context. A matching
+`--context prod` is allowed. A different context or `-n` conflicts with the prefix.
+
+Without a prefix, selection uses the first available source in this order.
+
+1. `--context NAME` or `-n HOST:PORT`. Choose one.
+2. `ROCKETMQ_ADMIN_CONTEXT`, the name of a registered context.
+3. `NAMESRV_ADDR`, a NameServer address or a semicolon-separated list.
+
+A missing selection lists the available context names. An invalid selection
+stops the command. There is no fallback to another cluster. Keep the existing
+private `contexts.toml` format and set the default in the environment.
+Use `--context-file` for an absolute path to a different private file.
+
+```bash
+rocketmq-rs --show-target prod:group/order-service/config
+rocketmq-rs --show-target --context prod --output json
+rocketmq-rs --show-target -n 127.0.0.1:9876 --cluster East
+```
+
+A registered context reports its configured cluster locally. An address alone
+selects a read-only, ad-hoc target. The CLI asks the NameServer for cluster
+names. It selects a single result automatically. For multiple results, choose
+an exact name with `--cluster`. In JSON, `scope.context` is the context name
+or `null` for an ad-hoc target. `scope.cluster` names the chosen cluster and
+`scope.registered` identifies a registered context.
+
+Existing task commands and `mqadmin-rs` keep their own selection rules.
+
+### Read live objects and follow their references
+
+Use `ls` to find objects on the selected cluster's master Brokers. The first
+example discovers the cluster through a local NameServer. The others use the
+registered `east-test` context, which pins the masters and signs requests with
+the configured credentials. Substitute your own context, names and IDs.
+
+```bash
+rocketmq-rs ls brokers -n 127.0.0.1:9876
+rocketmq-rs ls topics --context east-test --where "queues > 0"
+rocketmq-rs ls groups --context east-test --where "lag > 10000" --max-calls 200 --output json
+rocketmq-rs ls queues --on group/order-service --context east-test --where "growth > 0"
+rocketmq-rs ls clients --on group/order-service --context east-test
+```
+
+The Topic column `queues` counts write queues. To list queues or connected
+clients, select one consumer group with `--on group/NAME`.
+
+Pass an address from the result to `get` on the same target. A queue or
+client address works on its own. For clients, add `--on group/NAME` to avoid
+searching every group. To read message metadata without displaying the body,
+use a queue offset or a physical message ID from a selected master.
+
+```bash
+rocketmq-rs get east-test:broker/broker-b
+rocketmq-rs get east-test:topic/OrderCreated
+rocketmq-rs get east-test:group/order-service
+rocketmq-rs get east-test:queue/OrderCreated@broker-b:4
+rocketmq-rs get 'east-test:client/host@worker#1'
+rocketmq-rs get 'client/host@worker#1' --on group/order-service --context east-test
+rocketmq-rs get 'east-test:msg/OrderCreated@broker-b:4#3201'
+rocketmq-rs get east-test:msg/7F00000100002A9F000000000000002A
+```
+
+Use `refs` on a Topic to see each consumer group's online client count and
+the timestamp of the last committed message. The Broker reports the store
+time of the message just before each committed offset. `last_commit` takes
+the latest of these times in Unix milliseconds. It cannot tell you when the
+consumer sent the commit. Follow a group to its clients, subscriptions, retry and
+dead-letter Topics. The last two addresses are conventional destinations
+and can appear before the Topics exist. When a result shows `Next`, you
+can run the suggested command on the same target.
+
+```bash
+rocketmq-rs refs east-test:topic/OrderCreated
+rocketmq-rs refs east-test:group/order-service
+```
+
+`ls groups` with or without `--where`, `get group/NAME` and `refs group/NAME`
+read the complete group table once per master. This includes groups that have
+never connected and avoids a lookup that can create a missing group.
+The `lag` column adds up the masters. A master with no committed offsets for
+the group adds nothing. With no offsets on any master, `lag` is `NULL`, which
+`lag IS NULL` matches. If a master does not answer, the total is `UNKNOWN`.
+For a scoped queue or client list, an inventory miss costs one extra
+table read per master, within the same call budget.
+
+Matching configuration values share a row. Differences appear per Broker
+with `DIFFERENT`. An unread value appears as `UNKNOWN`. Use `--output json`
+for scripts and check the exit code even if the command printed rows.
+Code 70 indicates an incomplete read, 66 a missing object and 64 invalid
+usage or a call budget violation.
+
+`ls brokers` still lists the other Brokers while one has no registered master,
+for example during a failover. The affected Broker is marked as unknown and the
+command exits 70. With `-n`, the other queries stop instead, because a total
+without that Broker would look complete.
+
+Use `--columns` to check the available filters and `--explain` to estimate
+calls offline. Only `--explain` accepts the optional counts `--broker-count`,
+`--object-count` and `--client-count`. The default limit is 200 calls per
+query. Ad-hoc discovery through `-n` uses one call against this limit.
+For `ls brokers` it also supplies the inventory. Other queries count it
+separately.
+
+```bash
+rocketmq-rs ls clients --columns
+rocketmq-rs ls groups --explain --where "lag > 10000" --broker-count 10 --object-count 500
+```
+
+For one group, the client columns `client_id`, `group` and `online` share one
+connection read per master, plus one group inventory call.
+
+### Inspect a small batch of messages
+
+`tail` shows metadata for up to 10 recent messages from one live queue by
+default. Set `--limit` to a value from 1 to 32. The command uses no consumer
+group and sends no `PULL_MESSAGE` request, so the Broker's pull and
+committed consumer offsets stay unchanged.
+
+```bash
+rocketmq-rs tail topic/OrderCreated --context east-test --broker broker-b --queue 4 --limit 5
+rocketmq-rs tail queue/OrderCreated@broker-b:4 --context east-test --offset 3201 --output json
+rocketmq-rs tail topic/OrderCreated -n 127.0.0.1:9876 --from 10:30 --to 10:45 --max-calls 20
+```
+
+For a Topic, the default is the first queue in Broker name and queue ID
+order. Use `--broker` and `--queue` to narrow the choice. If several Brokers
+have the requested queue ID, specify `--broker` as well. A queue address
+selects it directly. The usual live target options apply. Output defaults
+to `--output table`.
+
+For a nonempty batch, the CLI sends one `QueryConsumeQueue` (321) request
+to the selected Broker to read the queue index. It then sends one
+`ViewMessageById` (33) request per physical offset to that same Broker.
+Reading 10 messages takes 11 RPCs and reading 32 takes 33. The per-message
+requests add no NameServer calls. Include discovery, queue statistics and
+any timestamp lookups in `--max-calls` as well. If the remaining budget
+cannot cover the batch, `tail` stops before reading the index.
+
+Start at `--offset` or filter by message storage time with `--from` or
+`--to`. Time bounds are inclusive and cannot be combined with `--offset`.
+Use today's local `HH:MM` or `HH:MM:SS`, a timestamp with an explicit offset,
+or a duration such as `-10m` relative to the time the command starts.
+With `--from`, reads start at that time. Otherwise `tail` returns the newest
+messages up to the upper bound. `tail` does not accept `--at`.
+
+Even under `ROCKETMQ_ADMIN_CEILING=read`, `--body` displays message contents.
+The stored messages in a batch may total at most 16 MiB. The CLI escapes
+control characters in uncompressed UTF-8 text. For compressed or binary
+bodies it prints `hex:` followed by the stored bytes in hexadecimal without
+decompressing them. Use `--body` only where sensitive data can be shown
+safely, including in JSON output.
+
+### Explain lag in a consumer group
+
+Run `rocketmq-rs why east-test:group/order-service` to check up to three
+business topics, largest observed backlog first. The report lists the topics
+it checked and any it skipped. Use `--topic OrderCreated` to pick one.
+All reads share the query budget of 200 calls by default.
+
+In this two-Broker test, consumption is disabled on `broker-b`. That explains
+both the concentration of lag and the delay. The slow-consumer setting can
+explain how consumption was disabled, but it cannot identify who changed it.
+There is no matching recording in this example.
+
+```text
+$ rocketmq-rs why east-test:group/order-service
+Environment east-test  Cluster EastTestCluster
+Group order-service  Topics OrderCreated
+CAUSE      consumption_disabled
+           consume_enable is false on 1 of 2 Brokers that hold the configuration of the group: broker-b.
+  explains lag_concentrated_on_broker  broker-b holds 27500 of 27600 messages (99.6%, threshold >= 70.0%).
+  explains consume_delay  At least half of the backlog sits on queues whose last consumed message was stored 9 min ago or earlier; the threshold is 5 min. The backlog built up at about 52.2 messages per second.
+broker-b may have disabled consumption automatically (disableConsumeIfConsumerReadSlowly is on).
+RULED OUT  8 (use --all for all exclusions)
+           no_online_consumer  online_broker_count = 2, threshold == 0
+           read_permission_missing  read_denied_broker_count = 0, threshold >= 1
+
+Note  Compare settings first. Legacy consumer updateSubGroup replaces the full configuration. Omitted fields may reset to defaults.
+Next  rocketmq-rs get group/order-service/config --context east-test
+```
+
+With `broker-a` stopped, the same command keeps the positive finding and
+exits 70. These lines show the missing retry evidence and the single next read.
+
+```text
+UNKNOWN  retry_queue_growing  [OrderCreated] retry_topic_stats 1/2 Brokers answered, broker-a (did not return a usable reply)
+Next  rocketmq-rs get broker/broker-a --context east-test
+```
+
+The default report shows two exclusions and their thresholds. Use `--all`
+to list every exclusion. Rules whose prerequisites do not apply are omitted.
+The command runs no updates. Before using `consumer updateSubGroup` or
+`topic updateTopic`, review the full configuration. Omitted settings can reset
+to defaults.
+
+```bash
+rocketmq-rs why east-test:group/order-service --topic OrderCreated --all --output json --fail-on cause
+```
+
+In JSON, check `data.causes` and each cause's `explains` list. Compare
+`data.ruledOut` with `data.ruledOutTotal` and inspect `unknown` before
+using `next[0].argv`. A complete diagnosis exits 0 even when it finds a cause.
+`--allow-unknown` preserves missing evidence and changes a partial exit to 0.
+With `--fail-on cause`, a cause takes precedence and returns 1 in both cases.
+
+### Follow growing lag through recovery
+
+Start in the parent directory of your private `flight.rmqrec` recording.
+Replace `prod` with your registered context. Review and copy each command
+after `Next` separately. The CLI never runs it for you.
+
+```bash
+rocketmq-rs ls queues --on prod:group/order-service --where 'growth > 0'
+```
+
+1. If queues are growing, follow `why` for the group. A complete live
+   diagnosis of `consumption_disabled` can suggest `diff` with
+   `--from flight.rmqrec@TIME`. The CLI fills in the actual sample time.
+   The context, cluster, masters and group must match, and the recording
+   must show consumption enabled earlier on the affected Brokers. Without
+   that evidence, follow the suggested read to check the configuration
+   or fill a gap. Automatic lookup skips recordings with more than 128
+   directory entries, 64 MiB of segments or 8,192 rounds, and comparisons
+   that exceed the default call budget. You can still choose an earlier
+   sample explicitly with `diff --from`.
+2. If a complete comparison with live data shows `consume_enabled`
+   changed from true to false, run the suggested command on the machine
+   that made the change. `rocketmq-rs ls ops --on prod:group/order-service`
+   can suggest an `undo` preview with the full ID of a recent verified
+   operation that disabled consumption. The newest entry must match
+   the registered Broker addresses and change only this field.
+3. Check the Brokers and fields in the preview. To restore consumption,
+   run the separate `Apply` command with `--apply` and type the group name
+   when prompted. Setting `ROCKETMQ_ADMIN_CEILING=read` hides the command
+   and blocks writes. A call budget too small for the write also hides
+   the example.
+4. After the CLI verifies the restore, follow `wait` to check that lag
+   stays below 100 for two minutes. Adjust the threshold to your service.
+
+```bash
+rocketmq-rs wait prod:group/order-service --until 'lag < 100' --hold 2m --timeout 15m
+```
+
+### Diagnose Broker health
+
+```bash
+rocketmq-rs why broker/broker-a -n 127.0.0.1:9876 --all
+rocketmq-rs why east-test:broker/broker-a --fail-on cause --output json
+```
+
+Use a logical Broker name to check the master and its replicas. An optional
+prefix such as `east-test:` selects a registered context. Instance IDs
+(`broker/broker-a:0`), facets (`broker/broker-a/config`) and `--topic` are
+invalid for this diagnosis.
+
+The checks are read-only. They use the instance summary, Broker diagnostics
+and HA replication status. The configuration comparison covers only
+`send_message_thread_pool_nums`, `pull_message_thread_pool_nums`,
+`flush_delay_offset_interval_ms` and `max_client_event_count`. A setting that
+no instance reports is skipped. A Rust Broker has no thread pool sizes, for
+example. In a registered context the CLI sends Broker queries only to the
+pinned masters. If a check finds nothing on them but also needs the replicas,
+the report lists it under `REPLICAS   not checked`, or `replicasNotChecked` in
+JSON. Such a check is not ruled out and does not change the exit code. Use `-n`
+to include the replicas. A pinned master that does not answer still leaves the
+check unknown.
+
+The report keeps confirmed causes alongside missing evidence. Use `--all`
+to show every ruled-out rule. Inapplicable rules are omitted. A complete
+report exits 0. A partial report exits 70, or 0 with `--allow-unknown`.
+With `--fail-on cause`, a confirmed cause takes precedence and returns 1.
+
+Live diagnosis with `-n` can identify a missing master. Recording needs
+the master inventory when it starts. If a master disappears or moves during
+a capture, recording continues. With `-n`, a replay then reports the missing
+master. With a named context, `why` reports that the inventory does not match
+the context, as it does live. Older recordings may lack the required reads.
+Replay never contacts the cluster to fill gaps.
+
+```bash
+rocketmq-rs record broker/broker-a -n 127.0.0.1:9876 --once -o broker.rmqrec
+rocketmq-rs why broker/broker-a --at broker.rmqrec --all
+```
+
+### Wait for recovery or watch a live object
+
+Use `wait` to check that lag stays below a threshold. Use `watch` to see
+the same group's lag on each round.
+
+```bash
+rocketmq-rs wait east-test:group/order-service --until "lag < 100" --hold 2m --timeout 15m
+rocketmq-rs watch east-test:group/order-service --interval 10s
+```
+
+Both commands reuse one read-only session. Each round runs one query with
+its own `--max-calls` budget. Starts are at least 10 seconds apart by default.
+Set `--interval` to 2 seconds or more. Use whole seconds, minutes or hours
+(`2s`, `2m`, `1h`). A lost connection makes the sample unknown and the next
+round retries.
+
+`wait` evaluates a strict SQL92 condition. Use the columns from
+`ls groups --columns` for a group or scalar fields from `get` for other
+addresses, including `group/order-service/config`. All rows for the object
+must match. A false or unknown result resets the timer. Without `--hold`,
+the first match succeeds. Otherwise, matching samples must span the hold
+period before the required `--timeout`.
+
+| Wait result | Exit code |
+| --- | --- |
+| The condition held long enough | 0 |
+| The deadline passed with a false result or a hold still in progress | 75 |
+| The last sample was unknown at the deadline, or none completed | 70 |
+| You pressed Ctrl+C | 130 |
+
+For scripts, `wait --output json` returns one result with `data.condition`
+(`true`, `false` or `unknown` as a string) and `data.heldMs`. A running
+`watch` refreshes the terminal. In a pipe or with `--output json`, it writes
+one `rocketmq.admin/v1` JSON object per line (NDJSON). Check `data.sample`,
+`data.rows` and `unknown` on each line. Ctrl+C stops the stream with 130.
+The separate `watch lag` task still uses a fixed number of rounds.
+
+### Record reads in a private directory
+
+```bash
+rocketmq-rs record east-test:group/order-service -o flight.rmqrec --every 10s --keep 2h
+rocketmq-rs record group/order-service -n 127.0.0.1:9876 --once -o sample.rmqrec
+```
+
+Use a registered context or `-n`. The directory's parent must exist. The CLI
+creates a private directory and prints the first sample's size and projected
+hourly load. It then runs in the foreground until Ctrl+C (exit 130).
+Use `--once` to stop after one sample. One writer owns a directory at a time.
+
+A capture keeps the master addresses it found at the start and never contacts
+others. When the registered masters change, the CLI prints one `WARNING` with
+the Broker names. To follow the new addresses, restart the same command with
+the same directory. For a named context, update its masters first. Each restart
+begins a new segment, and replay uses the addresses recorded in the segment it
+reads.
+
+The interval defaults to 10 seconds and retention to two hours. Use positive
+whole durations in `s`, `m` or `h`. Slow rounds skip ticks. All targets share one
+cluster and the same `--max-calls` budget per round (default 200). The CLI drops
+old segments when the directory exceeds `--max-size` (default `1GiB`). Supply
+bytes or use the suffix `KiB`, `MiB` or `GiB`.
+
+The v1 JSON Lines files omit message bodies, property values and credentials.
+They contain real object names, physical message IDs and Broker addresses.
+Keep the original directory private. The read ceiling permits this local write.
+
+### Replay an incident offline
+
+Use `--at` with a recording directory or a single private v1 file. To see
+which queues were falling behind at 10:42 and why, run both queries against
+the same recording.
+
+```bash
+rocketmq-rs ls queues --on group/order-service --at flight.rmqrec@10:42 --where 'growth > 0'
+rocketmq-rs why group/order-service --at flight.rmqrec@10:42
+rocketmq-rs get group/order-service --at flight.rmqrec@-10m
+rocketmq-rs refs group/order-service --at flight.rmqrec --output json
+```
+
+Omit the time to use the latest sample. `@-10m` means ten minutes before
+the last recorded read. The CLI interprets `HH:MM` and `HH:MM:SS` in the
+local time zone. If the time occurs more than once, include the date and
+offset, for example `flight.rmqrec@2026-12-14T10:42:00+08:00`.
+
+The first table line, `AT … (recorded)`, shows the actual sample time.
+JSON output stays a single object with an RFC 3339 timestamp in
+`scope.recordedAt`. If a required read is absent or more than two sampling
+intervals old at the requested time, the CLI reports `not recorded` and
+exits 70 even with `--allow-unknown`. It never queries a live cluster to
+fill a gap.
+
+Replay needs no credentials and ignores live target environment variables.
+It rejects `-n`, `--context`, `--context-file` and `--cluster`. An address prefix
+must match the recorded context. Write commands reject `--at`. Use
+`snapshot` for legacy snapshot files.
+
+### Share a redacted recording
+
+```bash
+rocketmq-rs record pack flight.rmqrec -o incident.rmqrec --from 10:30 --to 10:45 --redact
+```
+
+`record pack` copies complete rounds from a recording directory into a
+single private v1 file. The file stays fixed as the source directory
+rotates. Choose a new output path each time. The CLI refuses to overwrite
+an existing file. One file holds one set of master addresses. If they changed
+within the range, the CLI prints the two bounds to use for separate files.
+
+Optional `--from` and `--to` bounds include both endpoints and apply to
+the round's sample time. Use local `HH:MM` or `HH:MM:SS`, a full timestamp
+with a time zone offset, or a duration such as `-10m` relative to the last
+recorded read. Packing does not accept `--at`.
+
+Use `--redact` before sharing. Each Topic, group, Broker name and address
+gets a consistent alias throughout the file. The CLI scans the result again
+and discards it if any original name or address remains. Without `--redact`,
+the original identifiers remain visible. Each pack gets a fresh mapping.
+The scan matches bytes, so a name that also occurs in a fixed schema field
+can prevent the file from being published.
+
+Transfer only the redacted file over a private channel. Restrict it to
+the receiving user (mode `0600` on Unix). The recipient needs no cluster
+credentials or keys. Replace `group/GROUP_ALIAS` with the group address
+printed by `record pack` to run these queries offline on the other machine.
+
+```bash
+rocketmq-rs why group/GROUP_ALIAS --at incident.rmqrec
+rocketmq-rs ls queues --on group/GROUP_ALIAS --at incident.rmqrec --where 'growth > 0'
+```
+
+### Compare two observations
+
+Use the same object address as for `get`. The examples compare a recording
+with the live `prod` context, two points in one recording, and group
+configuration across two registered contexts.
+
+```bash
+rocketmq-rs diff prod:group/order-service --from flight.rmqrec@10:30
+rocketmq-rs diff group/order-service --from flight.rmqrec@10:30 --to flight.rmqrec@10:42
+rocketmq-rs diff group/order-service/config --from context:east-test --to prod: --output json
+```
+
+Specify the left side with `--from` (required) and the right with `--to`.
+Each accepts `live`, a named context (`context:NAME` or `NAME:`) or a recording
+path with an optional `@TIME`.
+The right side defaults to the live target selected by the address prefix
+or target options. For a recorded right side, use either `--to` or `--at`.
+Two recorded sides need no network. Use `--max-calls` to limit the read budget.
+
+Exit 0 means the observations match. Exit 1 means they differ. If either
+side has an unknown value, `diff` reports `cannot compare` and exits 70 even
+when other fields differ. It does not accept `--allow-unknown`.
+
+If the object exists on one side only, the first row is `exists` with `true`
+and `false`, and `diff` exits 1. If both sides confirm that it is missing,
+`diff` exits 70. Check the name in that case.
+
+### Preview configuration changes
+
+Use `rocketmq-rs set` to preview one or more `field=value` pairs. It opens
+a read-only session and works under `ROCKETMQ_ADMIN_CEILING=read`.
+The preview skips confirmation, leaves the cluster unchanged and creates
+no operation record. Only `--apply` can change the source cluster, so
+`catalog` lists the effect of `set` as `write`.
+
+```bash
+rocketmq-rs set prod:topic/OrderCreated perm=4
+rocketmq-rs set prod:group/order-service retry-max-times=8 consume-enable=true --broker broker-a
+rocketmq-rs set prod:broker/broker-b/config auto-create-topic-enable=false --output json
+rocketmq-rs set prod:group/order-service mode=pop pop-share-queue-num=2 --topic OrderCreated
+```
+
+Select a registered context with an address prefix, `--context NAME` or
+`ROCKETMQ_ADMIN_CONTEXT`. Use `--context-file PATH` for another
+private context file. `--cluster NAME` must match the registered cluster.
+Neither `-n` nor `NAMESRV_ADDR` can select a target for `set`. The
+command reads live state only and rejects `--at`.
+
+For Topic, group and consume mode settings, live previews and changes
+default to all registered primary Brokers. To narrow the scope, repeat
+`--broker NAME` for up to 64 distinct names. A Broker address selects only
+that primary.
+To preview N Brokers, allow `1 + 2N` calls for identity and state checks,
+or `1 + N` for Broker settings. The default `--max-calls` is 200.
+
+| Target | Fields |
+| --- | --- |
+| Topic | `read-queues`, `write-queues`, `perm`, `order`, `message-type` |
+| Group | `consume-enable`, `consume-from-min-enable`, `consume-broadcast-enable`, `consume-message-orderly`, `retry-queues`, `retry-max-times`, `broker-id`, `which-broker-when-consume-slowly`, `notify-consumer-ids-changed-enable`, `group-sys-flag`, `consume-timeout-minutes` |
+| `broker/NAME/config` | `auto-create-topic-enable`, `auto-create-subscription-group`, `broker-permission`, `default-topic-queues`, `message-index-enable`, `trace-topic-enable` |
+| `broker/NAME` | [Temporary `log-level` with `--logger` and `--for`](#set-a-temporary-broker-log-level) |
+| Group with `--topic NAME` | `mode` (`pull` or `pop`), `pop-share-queue-num` |
+| Group with `--topic NAME` | [`offset=TIME` alone, across the full route](#rewind-and-restore-consumer-offsets) |
+
+Use `true` or `false` for switches, 2–7 for permissions and 1–128 for
+Topic queue counts. The supported message types are `normal`, `fifo`,
+`delay`, `transaction` and `unspecified`. Set the consume mode separately
+from group settings. A new override needs `mode` and defaults the share
+count to 0. Omit the count on an existing override to keep its value.
+
+The default `--output table` shows each Broker's current and requested
+values and the first six hexadecimal digits of the plan digest.
+For ordinary configuration fields, check `data.blocked` and the reasons under
+`data.brokers`. A complete preview exits 0 even when the plan is `BLOCKED`.
+An unsupported field or an explicit unsupported reply from a Java or
+older Rust Broker can block the entire plan.
+`data.applyAvailable` is `true` only for an unblocked plan with the read
+ceiling unset. A denied or inconclusive Broker read returns `partial` and
+exits 70. `set` rejects `--allow-unknown`. Invalid arguments or an attempt
+to apply an unsupported change return 64.
+
+### Rehearse a change on a local Broker
+
+Use `set --rehearse` to try one change, or `lab` to keep a local cluster
+running for inspection. Both read a registered source context and write
+only to a disposable local cluster. `ROCKETMQ_ADMIN_CEILING=read` blocks both
+commands because they write locally.
+
+The separate `rocketmq-lab` worker runs a real NameServer and Broker in one
+process on loopback. The Linux archive contains it and `install.sh` places it
+beside `rocketmq-rs`. Cargo does not install it. From source, build both
+packages in the workspace root and keep the two executables together.
+
+```bash
+cargo build -p rocketmq-lab -p rocketmq-admin-cli --bins
+```
+
+Use the newly built binaries for these examples. Replace `prod` with your
+registered context. For Topics and groups, the CLI reads one pinned primary,
+the first in Broker name order by default. Use `--broker broker-b` to
+select a specific source, including for an offset rehearsal.
+
+#### Try a single change
+
+```bash
+rocketmq-rs set prod:topic/Orders read-queues=8 --rehearse --broker broker-b --output json
+```
+
+The CLI creates a fresh lab, changes the local Topic, reads it back and
+closes the lab. On success, `status` is `complete` and `data.rehearsed` is
+`true`. Check `data.sourceBroker`, `data.before` and `data.after`.
+The CLI rejects `--apply`, `--expect`, `--note` and `--review` with
+`--rehearse`. To change the source, start a separate live preview and
+review the current values on each target.
+
+#### Keep a lab open
+
+```bash
+rocketmq-rs lab --from prod:topic/Orders,prod:group/orders --broker broker-b
+```
+
+Wait for `READY`. While the command runs, open another terminal. With a single
+lab running, list Topics with `rocketmq-rs ls topics --on lab:`. For concurrent
+labs, set `LAB_CONTEXT` to the private context file path printed by the lab
+you want. With `--output json`, read `data.contextFile` and `data.sourceBroker`.
+
+```bash
+rocketmq-rs get lab:topic/Orders --context-file "$LAB_CONTEXT"
+rocketmq-rs get lab:group/orders --context-file "$LAB_CONTEXT"
+```
+
+Press Ctrl+C in the first terminal to stop the lab and remove its files.
+
+#### What a rehearsal checks
+
+- A lab copies supported Topic and consumer group settings. It never
+  imports source messages, consumer offsets or credentials.
+- The worker can update the local NameServer order map for ordered Topics.
+  For a live change, the source NameServer entries must already match.
+  The rehearsal reads the source entry without changing it. If it differs,
+  the output ends with `BLOCKED`, and `data.orderEntry.matches` is `false` in
+  JSON. The local result remains valid and the exit code is still 0.
+- Broker configuration rehearsals cover the six fields listed above.
+  For consume mode, select a group and supply its Topic with `--topic`.
+- Offset rehearsals require equal read and write queue counts from 1 to 16.
+  Each local queue uses synthetic messages and a starting consumer offset
+  of 1. Choose a past time. For a 16-queue Topic, use `--max-calls 400`
+  to allow for queue setup, checks and readback. These results cannot
+  predict production offsets or replay counts.
+- Temporary log levels use signed requests from a fresh local account.
+  The lab Broker restores the filter when the TTL expires.
+- Treat results for a Java source as advisory. A single local Rust Broker
+  cannot reproduce production performance, rebalancing, failover or disk behavior.
+
+### Apply a reviewed change
+
+These confirmation rules apply to configuration fields. [Consumer offsets](#rewind-and-restore-consumer-offsets)
+require interactive confirmation with the group name and digest.
+
+To change the retry limit for `order-service` to 8 on `broker-a` only,
+start with a preview.
+
+```bash
+rocketmq-rs set prod:group/order-service retry-max-times=8 --broker broker-a --output json
+```
+
+Check the current value, requested value and Broker selection. Save
+`data.digest` from the preview in the shell variable `REVIEWED_DIGEST`.
+The next command applies the change.
+
+```bash
+rocketmq-rs set prod:group/order-service retry-max-times=8 --broker broker-a \
+  --apply --expect "$REVIEWED_DIGEST" --note "CHG-42" --output json
+```
+
+- If stdin is a terminal, stderr must also be a terminal. Type the exact
+  object name (`order-service` here), even with `--expect`. An empty or
+  incorrect answer cancels the change and exits 130.
+- If stdin is not a terminal, supply `--expect` with 6–64 hexadecimal digits
+  from the start of the reviewed digest. A missing or stale digest exits 64
+  before the CLI records an intent or writes to a Broker.
+- Use `--note` for a short, non-sensitive ticket reference. Both `--note` and
+  `--expect` require `--apply`. The read ceiling rejects `--apply` with exit 77.
+
+The CLI recomputes the plan from live reads. Changing a selected field
+invalidates the digest. Changing another group can advance the table
+version without invalidating it.
+After confirmation, the CLI saves the intent in the private operation log
+before opening a write session. It groups Brokers by current configuration
+and rechecks the pinned masters and current values for each group. Each
+conditional write preserves the other fields on that Broker. The CLI reads
+back the result from each Broker and saves the outcomes in the local log.
+For a Topic with no explicit message type, the Broker can store the default
+`NORMAL` explicitly. The effective type stays the same.
+
+**The six Broker settings affect only the running process.** Preview and
+execution reports include `data.runtimeOnly: true`. Read-back verifies the
+live configuration. A restart reloads the Broker's startup configuration.
+
+`--max-calls` must cover all checks through verification. Narrow the scope
+with `--broker` if needed. The CLI never falls back to a legacy write. It
+stops if the change would require rewriting the NameServer order map.
+
+Exit 0 means all targets were verified or already matched. If execution
+fails, the CLI stops and exits 70 without rolling back earlier changes.
+Check `data.changed`, `data.unchanged`, `data.uncertain` and the per-Broker
+results under `data.brokers` before retrying. An unchanged Broker received
+no change from this command. It already matched, rejected the change or
+was skipped. If `data.receiptSaved` is false, keep the full operation ID
+and check the live values before retrying. Use `rocketmq-rs ls ops` or
+`rocketmq-rs get op/7e91`, replacing `7e91` with `data.operationId` or a
+unique prefix. Repeat `--context-file PATH` if you used a custom file.
+
+### Set a temporary Broker log level
+
+Preview `log-level` alone on a registered Rust primary. Omit `/config`.
+
+```bash
+rocketmq-rs set prod:broker/broker-b log-level=debug --logger rocketmq_broker::processor --for 15m
+```
+
+**Applying replaces the entire filter** with `info,rocketmq_broker::processor=debug`.
+The level applies to all log targets starting with the chosen prefix, including
+child modules. The CLI checks the prefix you enter. Review which child modules
+it covers before enabling debug logs. Unmatched targets use `info` until the
+Broker restores its startup filter.
+Java Brokers lack this feature. The CLI never substitutes a permanent update.
+
+- Enable Broker authentication and authorization. Set
+  `logging.reload.enabled = true` and grant the operator access to
+  runtime information and `UpdateBrokerConfig`.
+- In `[contexts.prod.credentials]`, set `access_key_env` and `secret_key_env`
+  to environment variable names. Keep secrets out of the file. The Broker
+  must accept `HmacSHA256` signatures. Use verified TLS in production.
+  For exit 77, check `ROCKETMQ_ADMIN_CEILING=read`, both Broker security
+  settings, the AccessKey and the operator's permissions.
+- Choose `info` or `debug` for 60–900 seconds in whole seconds or minutes.
+  The CLI checks the duration and lower-case `rocketmq_broker::` module path
+  locally. Paths may contain up to 128 bytes and must exclude protected
+  names such as `auth`, `message` and `store`.
+
+With `--output json`, check `data.applyAvailable` and `data.reason`.
+Allow 2 calls for preview or 8 for execution with `--max-calls`. Add
+`--apply` and type `broker-b` at the prompt. Scripts use the reviewed
+`data.digest` in `--apply --expect "$REVIEWED_DIGEST"`. Use `--note` only
+with `--apply`.
+
+Coordinate with other operators. The CLI stops if it sees an active
+override, including on its final check before the single write. The Broker
+cannot combine this check and write atomically. The CLI reads back the
+operation ID, full filter and expiry. If verification is uncertain (exit 70),
+check the live filter before retrying. The CLI never retries.
+
+Use `rocketmq-rs ls ops --on prod:broker/broker-b` or `rocketmq-rs get op/ID`.
+Only verified receipts include the expiry reported by the Broker. After that time,
+`restored automatically` reflects the local clock and receipt. If the clocks
+differ, the Broker restarts or a restore fails, repeat the preview to check
+the live level. Temporary logging has no `undo`.
+
+### Undo a verified change
+
+For [consumer offsets](#rewind-and-restore-consumer-offsets), stop the group before undo.
+For configuration changes, follow the field checks below.
+
+Use the operation ID or a unique prefix from `ls ops`. Run the preview on the
+machine that recorded the change, with the same `--context-file PATH` if you
+specified one. The CLI checks the recorded context, cluster and pinned
+Brokers. Optional `--context` and `--cluster` must match that record.
+
+```bash
+rocketmq-rs undo op/7e91 --output json
+```
+
+If the change partly succeeded, `undo` targets only Brokers with verified
+writes. Check `data.excluded` for the rest. A missing receipt prevents undo.
+Inspect the live values with `rocketmq-rs get op/7e91` in that case.
+`data.comparisons` shows the three-way check for each field that actually
+changed on each Broker.
+
+| Current value | Decision |
+| --- | --- |
+| Matches the value the operation wrote | Restore that Broker's previous value. |
+| Matches the previous value | Skip this field. |
+| Matches neither | Stop the entire plan and show the previous, written and current values. |
+
+Other fields retain their current values. An edit to another group can change
+the table version without blocking undo. If `data.applyAvailable` is true,
+save the undo preview's `data.digest` as `UNDO_DIGEST` before applying.
+
+```bash
+rocketmq-rs undo op/7e91 --apply --expect "$UNDO_DIGEST" --note "CHG-42" --output json
+```
+
+Scripts require `--expect`. At a terminal, type the exact object name, such as
+`order-service`. Like `set`, each undo uses conditional writes and per-Broker
+read-back. Use the new operation ID to reverse the undo. You cannot undo
+`new`, `rm`, `run` or the creation of a consume mode override.
+
+#### Drain added queues before shrinking
+
+For example, if an expansion from 8 to 16 queues left unread messages in
+queues 8–15, preview the staged plan with `rocketmq-rs undo op/8c20`.
+Pause producers throughout the change. A producer using a cached route or an
+explicit queue ID can still send to a retiring queue after step 1.
+
+1. Preview `rocketmq-rs undo op/8c20 --step 1` to reduce the write queue count to 8.
+   Apply that step to advertise the smaller write queue count.
+2. Keep consumers running. Repeat `rocketmq-rs undo op/8c20 --output json`
+   and check `data.queues` until every group has drained queues 8–15.
+3. Preview `rocketmq-rs undo op/8c20 --step 3` and apply it separately to
+   restore the read queue count. The CLI checks again and refuses to shrink
+   if any messages remain unread or the drain status is unknown.
+
+For each write, repeat the corresponding `--step` command with `--apply`.
+In scripts, pass that step's own reviewed digest with `--expect`.
+
+### Rewind and restore consumer offsets
+
+Pause the group's consumers during the change. Rewinding from 11,800 to 11,200
+can replay messages at offsets 11,200 through 11,799. Restoring 11,800 before the
+group catches up can skip unprocessed messages in that range.
+
+```bash
+rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
+  --topic InvoiceIssued --context east-test --output json
+```
+
+Set `offset` separately with `--topic` and an RFC 3339 time with a known zone
+and at most three fractional digits. The registered context must pin the
+full readable route. For large plans, raise `--max-calls` to cover all checks.
+Live offset previews and changes do not accept `--broker`.
+Check `data.consequences` for each queue. The read-only `data.preview` matches
+`rocketmq-admin-cli plan offset`. It never advances a committed offset.
+A missing commit, pending reset, expired target or missing evidence from
+even one Broker blocks the rewind. Java and older Rust Brokers may lack
+the required offset proof. If the proof or conditional write support is
+missing, the preview includes `data.legacyCommand`. Review the separate
+command with `rocketmq-rs mqadmin-rs help resetOffsetByTime`. The CLI
+never substitutes an unconditional reset.
+
+Add `--apply` to the preview command to proceed. Optionally, save a private
+review to a new file. Pass it to `--review` within five minutes to check it
+against a fresh plan.
+
+```bash
+rocketmq-admin-cli plan offset --context east-test --topic InvoiceIssued \
+  --group invoice-worker --rewind-to 2026-12-12T10:00:00+08:00 --save ./review.json
+rocketmq-rs set group/invoice-worker offset=2026-12-12T10:00:00+08:00 \
+  --topic InvoiceIssued --context east-test --review ./review.json --apply --output json
+```
+
+For rewind and undo, `--apply` requires a terminal on stdin and stderr.
+Type the exact group name, one space and the six lowercase hex digits of
+the current plan digest (`data.digest`), for example `invoice-worker 7c14e2`.
+The CLI rejects `--expect` and `--yes`. If either stream is redirected,
+the CLI exits 64 without reading stdin. At the prompt, pressing Enter alone,
+pressing Ctrl+C or typing a wrong phrase cancels without writing and exits 130.
+
+The CLI rebuilds the plan in the write session. A change in cluster identity,
+route or queue positions before dispatch blocks all writes and exits 70.
+Each Broker checks the expected offset on write. The CLI reads back each
+changed queue. Exit 0 means every queue was unchanged or verified.
+Writes across queues are **not atomic**. A failure stops further writes and
+leaves earlier ones in place. Inspect `data.queues` after any error.
+
+| Queue result | `applied` | Meaning and next step |
+| --- | --- | --- |
+| `unchanged` | `false` | No write or verification read. |
+| `verified` | `true` | The read matched the target. Keep the operation ID. |
+| `conflict` | `false` | The Broker rejected a stale position. Inspect the new value. Exit 70. |
+| `unknown` | `null` | The reply was lost. Do not resend. Read live positions before making a new plan. Exit 75. |
+| `unverified` | `true` | The Broker acknowledged the write. Retry only the read. Exit 70. |
+| `not_sent` | `false` | An earlier failure or interruption stopped dispatch. An interrupt between queues exits 130. |
+
+**Stop every client in the group before undo.** Replace `4a21` with the
+operation ID or a unique prefix. Check the receipt, live offsets and undo
+preview's `data.consequences` before confirming with the new digest.
+
+```bash
+rocketmq-rs get op/4a21
+rocketmq-rs ls queues --on group/invoice-worker --context east-test --output json
+rocketmq-rs undo op/4a21 --output json
+rocketmq-rs undo op/4a21 --apply --output json
+```
+
+Undo covers only verified writes, even after partial success. A matching live
+value cannot replace a receipt. The CLI skips queues already restored. It
+blocks the whole undo if a position matches neither recorded value, if a
+target has expired or if it cannot confirm the group is offline. When a reset
+marker is pending, the CLI also reads the position a consumer would see.
+It must match the committed table entry for an offline restore to proceed.
+
+### Create a Topic or consumer group
+
+`new`, `rm` and remote `run` commands require a registered context and preview
+by default. This example copies the basic settings of `Orders` from `prod`
+to `east-test`. Register both contexts first.
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders --output json
+```
+
+Review `data.brokers` and check that `data.applyAvailable` is true. Save this
+preview's `data.digest` as `REVIEWED_DIGEST`. The next command creates the Topic.
+
+```bash
+rocketmq-rs new east-test:topic/OrdersCopy --like prod:topic/Orders \
+  --apply --expect "$REVIEWED_DIGEST" --output json
+```
+
+Scripts must pass the reviewed digest with `--expect`. At a terminal, type
+the exact object name (here `OrdersCopy`) even with `--expect`. Both `new` and
+`rm` target all registered primaries by default. Repeat `--broker NAME` to
+narrow the selection. `new` requires absence on each selected Broker, creates
+conditionally and reads each result back.
+
+- A new Topic defaults to 8 read and 8 write queues, `perm=6`, `order=false`
+  and `message-type=normal`. A new group defaults to 16 retries.
+- `--like` copies the basic fields listed under `set` from the same object
+  kind. It matches Brokers by logical name. Without a match, the available
+  sources must agree. Add `FIELD=VALUE` to override a default or copied value.
+  Attributes, group retry policies, messages and offsets stay at the source.
+  For `order=true`, apply checks the NameServer order map for every ordered
+  target before the first write. If it would need changing, the batch stops.
+
+For a batch, preview `rocketmq-rs new -f objects.yaml --output json`. Use a
+YAML or JSON list of 1–64 unique targets in one context (up to 1 MiB).
+
+```yaml
+- address: east-test:topic/OrdersCopy
+  like: prod:topic/Orders
+- address: east-test:group/orders-copy
+  fields: {retry-max-times: 8}
+```
+
+Review `data.items` and use the single batch digest. Each attempted object
+gets its own intent and result. The batch stops on the first failure.
+
+### Check usage before deleting
+
+```bash
+rocketmq-rs rm east-test:topic/OrdersCopy --output json
+```
+
+Check `data.usage` for live references. Online consumers, a Topic write in
+the last 10 minutes or incomplete evidence block deletion. Brokers cannot
+link producers to Topics, so `Producers unknown` alone does not block it.
+To accept the risk, repeat the preview with `--even-if-in-use` and keep the
+flag when applying that digest.
+
+**Stop traffic first.** The CLI rechecks usage after confirmation, checks
+each Broker's configuration before deletion and verifies absence afterwards.
+The Broker has no atomic conditional delete. Deleting a Topic removes its
+messages and offsets. Deleting a group removes its offsets. NameServer
+routes may remain. Only basic settings can be rebuilt from the local plan.
+
+### Run a one-off operation
+
+Preview with `rocketmq-rs run send-check east-test:topic/OrdersCopy`. Applying
+this check sends real messages. Choose the scope carefully.
+
+| Arguments after `rocketmq-rs run` | Effect on apply |
+| --- | --- |
+| `clean-cq broker/NAME [--topic TOPIC]` | Clean all eligible queues on the Broker. `--topic` only checks the route. |
+| `clean-topics broker/NAME` or `clean-log broker/NAME` | Clean unused Topic data or request expired CommitLog cleanup. |
+| `reset-flush-offset broker/NAME:ID --offset N` | Set the primary flush offset on a replica (ID > 0). Consumer offsets stay unchanged. |
+| `switch-timer broker/NAME --role F` | Switch to the file time wheel (`F`) or RocksDB timeline (`R`). |
+| `lite-dispatch broker/NAME --topic TOPIC --group GROUP` | Trigger Lite dispatch for all clients in the group or add `--client-id ID` for one. `--topic` only selects the route. |
+| `send topic/NAME --body TEXT` | Send one message. Optional flags include `--keys KEYS`, `--tags TAGS` and the pair `--broker NAME --queue N`. |
+| `deliver topic/NAME --message-id ID --group GROUP --client-id CID` | Use the physical message ID. The CLI checks the stored Topic and owner before requesting delivery. The client may process the message again. |
+| `send-check topic/NAME`, `send-check broker/NAME` or `send-check cluster/NAME` | Defaults to `--count 2 --size 128` (bytes). Topics require at least two messages. A cluster sends the count per primary. A Broker sends one extra warm-up message. |
+
+`run elect broker/NAME` and `run clean-metadata controller/NAME` only preview
+the compatible command in `data.legacyCommand`. Changes to users, ACLs,
+Controller settings, NameServer settings or keys, `set topic/NAME/order`
+and removing cold data flow limits also stop at the preview.
+`run clean-ops` immediately cleans old local records.
+
+There is no automatic retry, rollback or undo. If a result is unknown,
+check `rocketmq-rs get op/ID` and the target before repeating a command.
+
+### Read JSON results in scripts
+
+Use `catalog` offline to discover what the installed binary supports. Its
+`data` object lists verbs and their effects, options, filter columns and
+their call costs, units and exit codes. The first three examples run locally.
+The last one uses the registered `east-test` context.
+
+```bash
+rocketmq-rs catalog --output json
+rocketmq-rs ls groups --columns --output json
+rocketmq-rs ls groups --explain --where "lag > 10000" --output json
+rocketmq-rs ls groups --context east-test --where "lag > 10000" --allow-unknown --output json
+```
+
+Before reading `data`, verify that `schema` is [`rocketmq.admin/v1`](schema/rocketmq.admin-v1.schema.json)
+and `operation` matches the command you ran. The first three commands return
+`status` of `local` and exit with 0 on success. Look in `data.columns` for
+column definitions and `data.plan` for the call estimate. For `--show-target`,
+check `scope` for the selected target. For live `ls`, `get` and `refs` queries,
+inspect `scope` and `data.rows` together.
+
+| Query result | `status` | `exitCode` and process exit |
+| --- | --- | --- |
+| All required reads completed | `complete` | 0 |
+| Some reads were inconclusive | `partial` | 70 |
+| Same partial result with `--allow-unknown` | `partial` | 0 |
+
+Use `--allow-unknown` only if your script can work with incomplete results.
+In this [partial group query](schema/examples/preview-ls-partial.json),
+the flag would change the exit code from 70 to 0 and preserve the unknowns.
+Fatal errors still return a nonzero code.
+
+Each entry in the top-level `unknown` array gives the `subject` and `reason`
+for a gap. Each `next` suggestion includes `why`, `effect` and an `argv`
+array starting with `rocketmq-rs`. The effect is `read` for queries such
+as `diff` or `wait` and `preview` for `undo`. `next` never includes `--apply`.
+Review the target and arguments before following a suggestion. Pass each
+argument separately to a trusted executable. Never evaluate the array as shell code.
+
+### Restrict a shell to read commands
+
+Use an account with read-only permissions on the cluster. For an additional
+local check, set `ROCKETMQ_ADMIN_CEILING=read` in the shell running the CLI.
+
+```bash
+export ROCKETMQ_ADMIN_CEILING=read
+rocketmq-rs --show-target --context east-test --output json
+```
+
+In PowerShell, set `$env:ROCKETMQ_ADMIN_CEILING = 'read'`. Only `rocketmq-rs`
+accepts commands in this mode. It allows previews of `set`, `undo`, `new`, `rm` and
+remote `run`. You can also use `ls`, `get`, `refs`, `why`, `wait`, `watch <address>`,
+`record`, `record pack`, `diff`, `tail`, `catalog`, `completion`, `--show-target`,
+help and version information. Writes (including `run clean-ops`), older
+tasks and compatibility entry points such as `mqadmin-rs` and
+`rocketmq-admin-cli` exit with 77 before opening a session. Any value other
+than `read`, including an empty string, returns 64. With the variable unset,
+existing commands keep their output and exit codes.
+
+### Complete commands and object names
+
+Load the script generated by your installed `rocketmq-rs` once per shell
+session. In Bash, run the following command.
+
+```bash
+source <(rocketmq-rs completion bash)
+```
+
+In PowerShell, save and load the script in a directory you control.
+
+```powershell
+rocketmq-rs completion powershell | Set-Content -Encoding utf8 .\rocketmq-rs-completion.ps1
+. .\rocketmq-rs-completion.ps1
+```
+
+`--generate-completion` is an alias for `completion`. Command and option
+names come from the generated script. With a default target selected, type
+`rocketmq-rs get group/ord` and press Tab to look up matching group names.
+The script calls the internal `__complete` command for read-only lookups of
+group, Topic and Broker names. Each lookup has a 300 ms budget and returns
+no candidates or diagnostics on timeout.
+
+## Use Java command names with mqadmin-rs
+
+When the release workflow includes crate publication, its GitHub Actions
+artifacts include `rocketmq-admin-cli-<version>-<host>.tar.gz` for the Linux
+runner. Extract the tarball with a tool that preserves hard links.
+
+The Admin CLI release archive contains `bin/rocketmq-admin-cli` and a hard link
+named `bin/mqadmin-rs`. `bin/rocketmq-lab` is a separate program. Keep Java's
+`mqadmin` on your PATH alongside them. A local copy named `mqadmin` also
+enables flat commands, so check which executable a script will run before
+using that name.
+
+```bash
+mqadmin-rs consumerProgress -g order-service -n 127.0.0.1:9876
+mqadmin-rs help consumerProgress
+mqadmin-rs topicRoute --help
+```
+
+Flat command names ignore case. Help shows the corresponding domain and command,
+for example `consumer consumerProgress`. The usual domain paths still work.
+`consumer` and `producer` select their flat command unless the next word is a
+child of that domain. The `rocketmq-admin-cli` executable keeps its existing syntax.
+
+Check each command's flags and output before reusing a Java script. For example,
+`updateSubGroup` prints a Rust structure. `addBroker` and `removeBroker` require
+Java's BrokerContainer. Run each Rust Broker as its own process.
+
+After `cargo install`, create the link beside the binary in your Cargo bin
+directory. These examples assume the default install location and a filesystem
+that supports hard links. No administrator rights are needed in a writable
+directory. Recreate the link if an upgrade replaces the binary.
+
+On Linux, run the following commands.
+
+```bash
+cd "${CARGO_HOME:-$HOME/.cargo}/bin"
+ln rocketmq-admin-cli mqadmin-rs
+```
+
+On Windows, use PowerShell.
+
+```powershell
+$bin = Join-Path $HOME ".cargo\bin"
+if ($env:CARGO_HOME) { $bin = Join-Path $env:CARGO_HOME "bin" }
+New-Item -ItemType HardLink -Path "$bin\mqadmin-rs.exe" -Target "$bin\rocketmq-admin-cli.exe"
+```
+
+## Select the scope of a Java-style command
+
+| Command | Options and effect |
+| --- | --- |
+| `listAcl` | Filter by resource with `-r Topic:Orders`. Combine with `-s User:alice` to narrow the results further. |
+| `updateBrokerConfig` | `-c` selects the cluster's masters. Add `-a true` to include replicas. A bare `-a` means true. `-a false` keeps masters only. `-b` always selects one address. |
+| `resetOffsetByTime` | Use `-c CLUSTER` for a cluster or `-b ADDRESS -q QUEUE` for one queue. The single-queue form takes `-o OFFSET` or looks up a position using `-s TIME`. |
+| `queryMsgById` | Supply physical IDs with repeated `-i` or a comma-separated list. `-c` checks the cluster or LMQ parent route. `-f` / `--bodyFormat` selects a charset. Use `-p false` to suppress body output. |
+
+Use these read-only examples to inspect the options and check the Broker list before a change.
+
+```bash
+mqadmin-rs listAcl -c DefaultCluster -s User:alice -r Topic:Orders
+mqadmin-rs updateBrokerConfig -c DefaultCluster -a true -k flushDiskType -v ASYNC_FLUSH --dry-run
+rocketmq-admin-cli explain message queryMsgById --flags=-g,-d
+```
+
+**Before upgrading scripts**, add `-a true` to keep the previous cluster-wide
+configuration update behavior. Java 5.5.0 checks whether `-a` is present, so omit
+it entirely for master-only updates across both tools.
+
+For `queryMsgById`, use `-t TOPIC` when selecting a cluster or delivering a
+message. Native lookups still accept a legacy charset such as `-c ASCII`.
+Use `--cluster` for a cluster named like a charset and `-f` or `--charset` for
+the encoding. The Java entry point always interprets `-c` as the route selector.
+
+For a logical message queue (LMQ), specify both the exact queue and its parent,
+for example `mqadmin-rs queryMsgById -t '%LMQ%$Orders$vip' -c Orders -i "$ID" -p false`.
+Single quotes keep the shell from expanding the dollar signs. The CLI checks
+the physical offset, the parent topic and the queue's entry in the dispatch list.
+Resending a dispatched message requires selecting one LMQ. The producer writes
+to its parent with only that queue as the logical destination.
+
+**Delivery can run application code or create a duplicate.** `-g GROUP -d CLIENT`
+delivers to one online push client. `-s true` resends the original bytes to the
+topic with a new ID. `-u UNIT` selects the producer unit. The resend retains
+business properties, keys and tags and drops stored delivery, transaction and
+timer metadata. `-s false` does nothing. Both write modes ask for confirmation
+when stdin and stderr are terminals. Enter cancels. `-y` or redirecting either
+stream skips the question. After an error, check earlier IDs before retrying.
 
 ## Find a command and check its effects
 
@@ -137,6 +1260,24 @@ what running the underlying command can do.
 A blank group or client ID can return to the query path. Temporary body files go under
 `rocketmq/msgbodys` in the system temporary directory.
 
+### Check whether a consumer group exists
+
+When `consumer consumerProgress -g GROUP` has no rows or `connection consumerConnection -g GROUP`
+reports no online client, the CLI checks the group list on every master. Set `NAMESRV_ADDR`
+for discovery even with `-b`. The specified Broker must appear in the discovery results.
+Reading the list avoids creating a group when its name is misspelled. With `-t` or `-c`,
+an empty progress result applies only to the selected scope.
+
+| Observation | Exit code | Next step |
+| --- | ---: | --- |
+| Group exists with no committed offsets | `0` | Check the first commit before interpreting lag. |
+| Every master answered and none lists the group | `66` | Check the group name and cluster. |
+| Group exists with no online client | `66` | Check client startup and registration. |
+| Discovery or a master list was incomplete | `70` | Check connectivity and list permissions, then retry. |
+
+Scripts that previously treated exit `64` as an offline consumer should handle `66`.
+Non-empty results keep the existing table format.
+
 ### PowerShell completion
 
 Generate and load the completion script once per session.
@@ -146,8 +1287,9 @@ rocketmq-admin-cli.exe --generate-completion powershell | Set-Content -Encoding 
 . .\rocketmq-admin-cli.ps1
 ```
 
-Tab completes the bare command and its `.exe` form from static names and choices such as
-`--perm` values `2`, `4` and `6`. Tab never launches the CLI or queries a broker.
+For `rocketmq-admin-cli`, Tab completes the bare command and its `.exe` form from
+static names and choices such as `--perm` values `2`, `4` and `6`. This script
+never launches the CLI or queries a Broker.
 
 ## Review the target and check read access
 
@@ -477,7 +1619,8 @@ A rewind can repeat application work. Confirm that handlers can tolerate duplica
 offsets in this [example report](schema/examples/plan-offset.json) do not establish a count of
 successful business operations. The effective offset is the smaller of the verified commit and
 the raw candidate. A higher candidate stays visible with `forwardBlocked: true` and the queue is
-skipped. There is no force or apply option.
+skipped. `plan offset` is read-only. To use the result with `--apply`, see
+[Rewind and restore consumer offsets](#rewind-and-restore-consumer-offsets).
 
 ### Read evidence and compatibility
 
@@ -587,12 +1730,71 @@ cluster, topic and broker names remain visible. Review these names before sharin
 Rust callers constructing `Commands::Find` or `Commands::Explain` now supply
 `output: TaskOutput::default()` from `rocketmq_admin_cli::commands`, or include `..` when matching.
 
+## Check for resets before updating a group or topic
+
+`consumer updateSubGroup` and `topic updateTopic` send a full configuration. To keep an existing
+setting, pass it explicitly. For example, use `-s false -r 3 -q 2` to disable consumption while
+keeping three retries and two retry queues. To make a topic read-only and keep four read and
+four write queues, use `-p 4 -r 4 -w 4`. Omitting the queue counts sets both to eight.
+
+Before writing, the CLI checks each target Broker and lists omitted fields that would change on
+stderr. If it cannot read a configuration, it warns that the current values are unknown and the
+defaults will apply. Creating a missing object needs no warning. The check does not lock the
+configuration against concurrent changes.
+
+With `-c`, the CLI updates every registered master. If a Broker in the cluster has no master, a
+`WARNING` names it and the others are still updated. Run the command again after its master
+returns. `updateTopic -o true` stops before writing in that case, because the NameServer order
+configuration needs an entry for every Broker.
+
+When a warning appears and both stdin and stderr are terminals, press Enter to cancel or type
+`yes` to continue. `-y` / `--yes` skips the question but keeps the warning. If either stream
+is redirected the command proceeds without prompting, so scripts must still supply the settings
+they want to keep.
+
+## Confirm a deletion, cleanup or offset change
+
+When both stdin and stderr are terminals, these commands ask about the object and scope
+before contacting the service. Press Enter to cancel. Only an explicit `y` or `yes` continues.
+Cancellation exits successfully without sending a change.
+
+```text
+$ rocketmq-admin-cli topic deleteTopic -t Orders -c east
+Delete topic Orders from every Broker of east? [y/N]
+```
+
+| Domain | Commands that ask before execution |
+| --- | --- |
+| `topic` | `deleteTopic` |
+| `consumer` | `deleteSubGroup` |
+| `auth` | `deleteUser`, `deleteAcl` |
+| `nameserver` | `deleteKvConfig` |
+| `broker` | `cleanUnusedTopic`, `cleanExpiredCQ`, `deleteExpiredCommitLog`, `removeColdDataFlowCtrGroupConfig`, `resetMasterFlushOffset` |
+| `controller` | `cleanBrokerMetadata` |
+| `offset` | `resetOffsetByTime`, `resetOffsetByTimeOld`, `skipAccumulatedMessage` |
+
+Use `-y` or `--yes` to skip the question in a terminal. If stdin or stderr is redirected,
+the command proceeds without reading an answer. Check the target and permissions in your
+script before invoking it. Redirecting stdout alone still allows the question on stderr.
+
+Check the scope before answering. With `deleteSubGroup -c`, once deletion succeeds on
+all masters, the CLI also tries to delete the group's retry and dead-letter topics. A
+single-Broker deletion with `-b` skips that step. On a Rust Broker, deleting a group bound
+to a Lite topic clears its offsets even without `-r`. Deleting a user also removes its ACL.
+Deleting a topic clears its offsets and can remove related POP retry topics. After all
+master deletions succeed, the CLI removes the topic route from the NameServer.
+
+`cleanExpiredCQ --dry-run` skips confirmation. For a live cleanup, a topic filter selects
+Brokers and cleanup covers all topics on those Brokers. On the Rust Controller,
+`cleanBrokerMetadata -l` targets the whole replica set for the named Broker, including
+live replicas. Supplying a cluster or replica IDs does not narrow that cleanup.
+
 ## What a dry run checks
 
 | Command | Preview flags | Reads allowed during preview | Skipped action |
 | --- | --- | --- | --- |
 | `topic updateTopicList` | `--dry-run` | Only the local JSON or YAML file and target arguments. No cluster lookup. | No topic updates. |
-| `broker updateBrokerConfig` | `--dryRun`, `--dry-run` | Cluster membership for `-c`, then current config on each selected broker, including replicas. With `-b`, only that broker's config. | No updates or rollback, even with `--yes`. The CLI hides both old and new values. |
+| `broker updateBrokerConfig` | `--dryRun`, `--dry-run` | Cluster membership for `-c`, then current config on each master. Add `-a true` to include replicas. With `-b`, only that broker's config. | No updates or rollback, even with `--yes`. The CLI hides both old and new values. |
 | `broker cleanExpiredCQ` | `--dryRun`, `--dry-run` | Cluster membership for `-c` or global scope, topic route for `-t`. A lone `-b` just lists the supplied address. | No cleanup. The topic filters brokers. A live cleanup affects the **entire selected broker**. |
 | `export exportPopRecord` | `-d`, `--dryRun` | Cluster membership for `-c`, or the broker configuration for `-b` to resolve its name. | No POP export. |
 
@@ -620,7 +1822,15 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
 - A denied lookup or denial of every attempted write returns exit code `77`. Partial writes return `70`
   with individual results. Successful writes are not rolled back. Check the destination before retrying
   only failed items.
-- For `resetOffsetByTime`, a NameServer report that the topic does not exist returns `66`.
+- For one physical queue, supply both `-b ADDRESS` and `-q QUEUE`. Use `-o OFFSET`
+  to set the position directly (including zero). This takes precedence over `-s`.
+  Otherwise the Broker looks up the position by timestamp. The CLI checks the Broker
+  configuration and queue range before writing. Use a master with
+  `useServerSideResetOffset=true`. A missing setting, a denied read or an invalid
+  position stops the operation. The single-queue path never falls back to a topic-wide reset.
+  Check the position before retrying because the commit can succeed before notification fails.
+- For a topic-wide `resetOffsetByTime`, `-c` selects a cluster on both the initial and
+  fallback paths. Omit `-c` and `-f` in single-queue mode. A NameServer report that the topic does not exist returns `66`.
   Before either reset path contacts a broker, the route must pair each nonblank broker name with
   exactly one queue configuration. Every broker needs a distinct ID-zero master address that no replica
   claims. An empty or inconsistent route returns `70`. Neither failure prints a success summary.
@@ -630,8 +1840,9 @@ rocketmq-admin-cli offset resetOffsetByTime -g orderGroup -t orderTopic -s 17083
   the route and uses only the new route's ID-zero masters. A missing topic still returns `66`. The fallback
   also requires a positive read queue count per broker or exits `70` before any legacy broker request.
   The standalone `resetOffsetByTimeOld` command is unchanged.
-  Both paths use `force=false`. The requested timestamp, including `now`, can leave existing offsets
-  unchanged. The 206 response describes one broker. Others may already have applied the reset.
+  Both topic-wide paths request `force=false` by default. Java 5.5 defaults to true.
+  Pass `-f true` to request an advance where supported. Server-side resets can ignore
+  this flag. Always verify the final offsets. The 206 response describes one broker. Others may already have applied the reset.
   A timeout or permission denial stops the command.
   Permission denial returns `77`. Verify queue offsets before retrying.
 
@@ -661,18 +1872,26 @@ rocketmq-admin-cli export exportMetrics -c DefaultCluster -f /tmp/rocketmq/expor
 rocketmq-admin-cli export rocksDBConfigToJson -p /tmp/rocketmq/config -t topics -j true
 ```
 
-Most cluster-facing commands accept `-n` or `--namesrvAddr`. Where the command
-path supports the standard RocketMQ environment variable, you can also set:
+Use `-n` or `--namesrvAddr` before the command domain or after the subcommand.
+For example, `rocketmq-admin-cli -n 127.0.0.1:9876 cluster clusterList` and
+`rocketmq-admin-cli cluster clusterList -n 127.0.0.1:9876` select the same NameServer.
+The subcommand's address overrides the root address. Without either flag, the SDK
+checks `rocketmq.namesrv.addr`, the deprecated `rocketmq.rocketmq-namesrv.addr`, then
+`NAMESRV_ADDR`. Commands with a named context reject `-n` and `--namesrvAddr` to protect their pinned endpoints.
+Supply an explicit address for `nameserver getNamesrvConfig` and
+`queue checkRocksdbCqWriteProgress`, which require one even with the environment set.
 
-```bash
-set ROCKETMQ_NAMESRV_ADDR=127.0.0.1:9876
+In Windows Command Prompt:
+
+```bat
+set NAMESRV_ADDR=127.0.0.1:9876
 rocketmq-admin-cli topic topicList
 ```
 
 On Unix shells:
 
 ```bash
-export ROCKETMQ_NAMESRV_ADDR=127.0.0.1:9876
+export NAMESRV_ADDR=127.0.0.1:9876
 rocketmq-admin-cli topic topicList
 ```
 
@@ -719,6 +1938,11 @@ The following paths ignore ACL credentials and remoting defaults, including an i
 
 ## Output and UX
 
+Argument errors use exit code `64` and `core.argument.invalid`. For a bad value, look for
+the option name and its allowed values. For an unknown option or subcommand, count arguments
+from one after the executable name. The CLI can suggest a correction without printing the
+rejected input, even with `--verbose`.
+
 This crate owns terminal-specific behavior:
 
 - `formatters/` contains table, JSON, and YAML formatting infrastructure.
@@ -751,7 +1975,9 @@ reused by TUI or future adapters.
 
 ```text
 rocketmq-admin-cli/
-  src/main.rs             process entry point, release version and parsing
+  src/main.rs             default rocketmq-admin-cli binary
+  src/bin/rocketmq_rs.rs  rocketmq-rs preview binary
+  src/entry.rs            shared release version, routing and error handling
   src/rocketmq_cli.rs     root parser, completion generation, Java-compatible args
   src/commands.rs         command domain enum, CommandExecute and dispatch
   src/commands/catalog.rs Clap inventory and reviewed command effects
@@ -792,8 +2018,8 @@ cargo clippy -p rocketmq-admin-cli --no-deps -- -D warnings
   shell completion belong in this crate.
 - TUI and future GUI adapters should depend on `rocketmq-admin-core`, not on the
   CLI crate.
-- Cluster examples require a running RocketMQ cluster; help, completion, and
-  parser tests run locally.
+- Cluster examples and live object completion require a running RocketMQ cluster.
+  Help, completion script generation and parser tests run locally.
 
 ## Related Crates
 

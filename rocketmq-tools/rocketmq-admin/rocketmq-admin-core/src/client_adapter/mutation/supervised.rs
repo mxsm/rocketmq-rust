@@ -17,6 +17,10 @@
 use super::*;
 use std::collections::BTreeMap;
 
+#[path = "supervised/offset.rs"]
+mod offset;
+use offset::{execute_offset_reset_checked, preview_offset_reset_with_admin};
+
 impl SupervisedMutationAdmin for MutationAdminSession {
     fn preflight_topic<'a>(
         &'a mut self,
@@ -279,8 +283,6 @@ async fn preflight_topic_with_targets<A: MQAdminMutationExt + ?Sized>(
         .mutation_cluster_info()
         .await
         .map_err(|source| promote_to_admin_error("mutation_cluster_info", source))?;
-    let mut targets = Vec::new();
-    let mut failures = Vec::new();
     let master_targets = master_targets_by_cluster_name(&cluster_info, &cluster)?;
     let master_targets = select_metadata_targets(master_targets, broker_names)?;
     let targeted_order_guard = if broker_names.is_some() {
@@ -298,6 +300,30 @@ async fn preflight_topic_with_targets<A: MQAdminMutationExt + ?Sized>(
     } else {
         None
     };
+    let request = TopicMutationPreflightRequest {
+        cluster,
+        topic,
+        replacement: request.replacement.clone(),
+    };
+    Ok(preflight_on_masters(admin, seal, request, master_targets, targeted_order_guard).await)
+}
+
+// An already verified scope must use its frozen addresses. A second lookup
+// here would allow a moved master to receive an unreviewed state request.
+pub(super) async fn preflight_on_masters<A: MQAdminMutationExt + ?Sized>(
+    admin: &A,
+    seal: Arc<MutationPlanSeal>,
+    request: TopicMutationPreflightRequest,
+    master_targets: Vec<(String, CheetahString)>,
+    targeted_order_guard: Option<TargetedTopicOrderGuard>,
+) -> TopicMutationPlan {
+    let TopicMutationPreflightRequest {
+        cluster,
+        topic,
+        replacement,
+    } = request;
+    let mut targets = Vec::new();
+    let mut failures = Vec::new();
     for (broker_name, broker_addr) in master_targets {
         match admin
             .mutation_topic_config_state(broker_addr.clone(), topic.clone().into())
@@ -312,15 +338,15 @@ async fn preflight_topic_with_targets<A: MQAdminMutationExt + ?Sized>(
             Err(error) => failures.push(client_failure(broker_name, None, &error)),
         }
     }
-    Ok(TopicMutationPlan {
+    TopicMutationPlan {
         seal,
         cluster,
         topic,
-        replacement: request.replacement.clone(),
+        replacement,
         targets,
         failures,
         targeted_order_guard,
-    })
+    }
 }
 
 async fn execute_topic_checked<A: MQAdminMutationExt + ?Sized>(
@@ -344,62 +370,10 @@ async fn execute_topic_checked<A: MQAdminMutationExt + ?Sized>(
         ..MetadataMutationReport::default()
     };
     for target in &plan.targets {
-        let expected_state = map_expected_state_to_client(target.state);
-        match admin
-            .replace_topic_config_if_state(
-                target.broker_addr.as_str().into(),
-                plan.topic.as_str().into(),
-                expected_state,
-                map_topic_replacement_to_client(&plan.replacement),
-            )
+        let row = replace_topic_target(admin, plan, target)
             .await
-        {
-            Ok(result) => {
-                // An unconfirmed write is verified like a definite failure:
-                // the post-read decides whether the change already reached the
-                // target, while `persistence` keeps the distinction.
-                let verification = if matches!(
-                    result.persistence,
-                    ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
-                ) {
-                    match admin
-                        .mutation_topic_config_state(target.broker_addr.as_str().into(), plan.topic.as_str().into())
-                        .await
-                    {
-                        Ok(observed)
-                            if observed.state == result.state
-                                && observed.config == Some(map_topic_replacement_to_client(&plan.replacement)) =>
-                        {
-                            MutationVerificationState::Verified
-                        }
-                        _ => MutationVerificationState::Failed,
-                    }
-                } else {
-                    MutationVerificationState::NotPerformed
-                };
-                outcome.targets.push(MetadataMutationTargetReport {
-                    broker_name: target.broker_name.clone(),
-                    expected_state: target.state,
-                    resulting_state: Some(map_client_expected_state(result.state)),
-                    applied: result.applied,
-                    changed: result.changed,
-                    persistence: map_client_persistence(result.persistence),
-                    verification,
-                    failure: if matches!(
-                        result.persistence,
-                        ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
-                    ) {
-                        Some(MutationFailureCode::PersistenceFailed)
-                    } else if !result.applied {
-                        Some(MutationFailureCode::Conflict)
-                    } else {
-                        None
-                    },
-                    retryable: false,
-                });
-            }
-            Err(error) => outcome.targets.push(metadata_client_failure(target, &error)),
-        }
+            .unwrap_or_else(|error| metadata_client_failure(target, &error));
+        outcome.targets.push(row);
     }
     if let Some(guard) = &plan.targeted_order_guard {
         let postread = admin
@@ -463,6 +437,66 @@ async fn execute_topic_checked<A: MQAdminMutationExt + ?Sized>(
         outcome.order_reconciled = Some(false);
     }
     Ok(outcome)
+}
+
+// The caller owns order-map reconciliation. Keep the conditional broker
+// write and its persistence verification identical for both entrypoints.
+pub(super) async fn replace_topic_target<A: MQAdminMutationExt + ?Sized>(
+    admin: &A,
+    plan: &TopicMutationPlan,
+    target: &ResolvedMetadataTarget<TopicReplacement>,
+) -> rocketmq_client_rust::ClientResult<MetadataMutationTargetReport> {
+    let expected_state = map_expected_state_to_client(target.state);
+    let result = admin
+        .replace_topic_config_if_state(
+            target.broker_addr.as_str().into(),
+            plan.topic.as_str().into(),
+            expected_state,
+            map_topic_replacement_to_client(&plan.replacement),
+        )
+        .await?;
+    // An unconfirmed write is verified like a definite failure:
+    // the post-read decides whether the change already reached the
+    // target, while `persistence` keeps the distinction.
+    let verification = if matches!(
+        result.persistence,
+        ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
+    ) {
+        match admin
+            .mutation_topic_config_state(target.broker_addr.as_str().into(), plan.topic.as_str().into())
+            .await
+        {
+            Ok(observed)
+                if observed.state == result.state
+                    && observed.config == Some(map_topic_replacement_to_client(&plan.replacement)) =>
+            {
+                MutationVerificationState::Verified
+            }
+            _ => MutationVerificationState::Failed,
+        }
+    } else {
+        MutationVerificationState::NotPerformed
+    };
+    Ok(MetadataMutationTargetReport {
+        broker_name: target.broker_name.clone(),
+        expected_state: target.state,
+        resulting_state: Some(map_client_expected_state(result.state)),
+        applied: result.applied,
+        changed: result.changed,
+        persistence: map_client_persistence(result.persistence),
+        verification,
+        failure: if matches!(
+            result.persistence,
+            ClientMutationPersistenceState::Failed | ClientMutationPersistenceState::Unconfirmed
+        ) {
+            Some(MutationFailureCode::PersistenceFailed)
+        } else if !result.applied {
+            Some(MutationFailureCode::Conflict)
+        } else {
+            None
+        },
+        retryable: false,
+    })
 }
 
 fn parse_order_topic_config(value: Option<&str>) -> AdminResult<Option<BTreeMap<String, u32>>> {
@@ -588,10 +622,23 @@ async fn preflight_subscription_group_with_targets<A: MQAdminMutationExt + ?Size
         .mutation_cluster_info()
         .await
         .map_err(|source| promote_to_admin_error("mutation_cluster_info", source))?;
+    let masters = master_targets_by_cluster_name(&cluster_info, &cluster)?;
+    let masters = select_metadata_targets(masters, broker_names)?;
+    preflight_group_on_masters(admin, seal, cluster, group, request.replacement.clone(), masters).await
+}
+
+// Read only the already validated masters. Reviewed changes cannot rediscover
+// addresses between the scope check and a Broker RPC.
+pub(super) async fn preflight_group_on_masters<A: MQAdminMutationExt + ?Sized>(
+    admin: &A,
+    seal: Arc<MutationPlanSeal>,
+    cluster: String,
+    group: String,
+    replacement: SubscriptionGroupReplacement,
+    master_targets: Vec<(String, CheetahString)>,
+) -> AdminResult<SubscriptionGroupMutationPlan> {
     let mut targets = Vec::new();
     let mut failures = Vec::new();
-    let master_targets = master_targets_by_cluster_name(&cluster_info, &cluster)?;
-    let master_targets = select_metadata_targets(master_targets, broker_names)?;
     for (broker_name, broker_addr) in master_targets {
         match admin
             .mutation_subscription_group_config_state(broker_addr.clone(), group.clone().into())
@@ -610,7 +657,7 @@ async fn preflight_subscription_group_with_targets<A: MQAdminMutationExt + ?Size
         seal,
         cluster,
         consumer_group: group,
-        replacement: request.replacement.clone(),
+        replacement,
         targets,
         failures,
     })
@@ -701,9 +748,36 @@ async fn preflight_request_mode_with_admin<A: MQAdminMutationExt + ?Sized>(
         .mutation_cluster_info()
         .await
         .map_err(|source| promote_to_admin_error("mutation_cluster_info", source))?;
+    let masters = master_targets_by_cluster_name(&cluster_info, &cluster)?;
+    preflight_mode_on_masters(
+        admin,
+        seal,
+        RequestModePreflightRequest {
+            cluster,
+            topic,
+            consumer_group: group,
+            replacement: request.replacement,
+        },
+        masters,
+    )
+    .await
+}
+
+pub(super) async fn preflight_mode_on_masters<A: MQAdminMutationExt + ?Sized>(
+    admin: &A,
+    seal: Arc<MutationPlanSeal>,
+    request: RequestModePreflightRequest,
+    masters: Vec<(String, CheetahString)>,
+) -> AdminResult<RequestModeMutationPlan> {
+    let RequestModePreflightRequest {
+        cluster,
+        topic,
+        consumer_group: group,
+        ..
+    } = request;
     let mut targets = Vec::new();
     let mut failures = Vec::new();
-    for (broker_name, broker_addr) in master_targets_by_cluster_name(&cluster_info, &cluster)? {
+    for (broker_name, broker_addr) in masters {
         let topic_state = match admin
             .mutation_topic_config_state(broker_addr.clone(), topic.clone().into())
             .await
@@ -787,9 +861,19 @@ async fn preflight_broker_config_with_admin<A: MQAdminMutationExt + ?Sized>(
         .mutation_cluster_info()
         .await
         .map_err(|source| promote_to_admin_error("mutation_cluster_info", source))?;
+    let masters = master_targets_by_cluster_name(&cluster_info, &cluster)?;
+    preflight_config_on_masters(admin, seal, cluster, masters).await
+}
+
+pub(super) async fn preflight_config_on_masters<A: MQAdminMutationExt + ?Sized>(
+    admin: &A,
+    seal: Arc<MutationPlanSeal>,
+    cluster: String,
+    masters: Vec<(String, CheetahString)>,
+) -> AdminResult<BrokerMutationConfigPlan> {
     let mut targets = Vec::new();
     let mut failures = Vec::new();
-    for (broker_name, broker_addr) in master_targets_by_cluster_name(&cluster_info, &cluster)? {
+    for (broker_name, broker_addr) in masters {
         match admin.broker_mutation_config_state(broker_addr.clone()).await {
             Ok(state) => targets.push((broker_name, broker_addr.to_string(), map_client_broker_state(state))),
             Err(error) => failures.push(client_failure(broker_name, None, &error)),
@@ -818,20 +902,7 @@ async fn preflight_broker_config_target_with_admin<A: MQAdminMutationExt + ?Size
     let all_targets = master_targets_by_cluster_name(&cluster_info, &cluster)?;
     let selected = vec![broker_name];
     let selected_targets = select_metadata_targets(all_targets, Some(&selected))?;
-    let mut targets = Vec::with_capacity(1);
-    let mut failures = Vec::new();
-    for (broker_name, broker_addr) in selected_targets {
-        match admin.broker_mutation_config_state(broker_addr.clone()).await {
-            Ok(state) => targets.push((broker_name, broker_addr.to_string(), map_client_broker_state(state))),
-            Err(error) => failures.push(client_failure(broker_name, None, &error)),
-        }
-    }
-    Ok(BrokerMutationConfigPlan {
-        seal,
-        cluster,
-        targets,
-        failures,
-    })
+    preflight_config_on_masters(admin, seal, cluster, selected_targets).await
 }
 
 async fn execute_broker_config_patch_verified_with_admin<A: MQAdminMutationExt + ?Sized>(
@@ -1057,249 +1128,7 @@ async fn execute_request_mode_checked_inner<A: MQAdminMutationExt + ?Sized>(
     Ok(outcome)
 }
 
-async fn preview_offset_reset_with_admin<A: MQAdminMutationExt + ?Sized>(
-    admin: &A,
-    seal: Arc<MutationPlanSeal>,
-    request: &OffsetResetPreviewRequest,
-) -> AdminResult<OffsetResetPlan> {
-    let cluster = require_non_empty("cluster", &request.cluster)?.to_owned();
-    let topic = validate_supervised_topic(&request.topic)?;
-    let group = validate_supervised_group(&request.consumer_group)?;
-    if request.timestamp < 0 {
-        return Err(AdminError::invalid_argument(
-            "timestamp",
-            "must be a non-negative RocketMQ timestamp",
-        ));
-    }
-    let cluster_info = admin
-        .mutation_cluster_info()
-        .await
-        .map_err(|source| promote_to_admin_error("mutation_cluster_info", source))?;
-    let selected_masters = master_targets_by_cluster_name(&cluster_info, &cluster)?;
-    let route = require_topic_route(admin, &topic).await?;
-    let selected_names = selected_masters
-        .iter()
-        .map(|(broker_name, _)| broker_name.as_str())
-        .collect::<HashSet<_>>();
-    let mut route_masters = HashMap::with_capacity(selected_masters.len());
-    for broker in &route.broker_datas {
-        if !selected_names.contains(broker.broker_name().as_str()) {
-            continue;
-        }
-        if broker.cluster() != cluster || route_masters.contains_key(broker.broker_name().as_str()) {
-            return Err(AdminError::operation_failed(
-                "mutation_topic_route",
-                "selected Topic route has inconsistent broker identity",
-            ));
-        }
-        let master = broker.broker_addrs().get(&MASTER_ID).ok_or_else(|| {
-            AdminError::operation_failed("mutation_topic_route", "selected Topic route broker has no master")
-        })?;
-        route_masters.insert(broker.broker_name().to_string(), master.clone());
-    }
-    let mut queue_data = HashMap::with_capacity(selected_masters.len());
-    for queue in &route.queue_datas {
-        let broker_name = queue.broker_name().to_string();
-        if !selected_names.contains(broker_name.as_str()) {
-            continue;
-        }
-        if queue_data.insert(broker_name, queue.read_queue_nums()).is_some() {
-            return Err(AdminError::operation_failed(
-                "mutation_topic_route",
-                "selected Topic route has duplicate queue ownership",
-            ));
-        }
-    }
-    for (broker_name, master_addr) in &selected_masters {
-        if route_masters.get(broker_name) != Some(master_addr) {
-            return Err(AdminError::operation_failed(
-                "mutation_topic_route",
-                "selected Topic route does not match cluster topology",
-            ));
-        }
-        queue_data.get(broker_name).ok_or_else(|| {
-            AdminError::operation_failed("mutation_topic_route", "selected Topic route has no queue ownership")
-        })?;
-    }
-    let target_budget = checked_offset_target_budget(queue_data.values().copied())?;
-    let mut targets = Vec::with_capacity(target_budget);
-    let mut failures = Vec::new();
-    for (broker_name, master_addr) in selected_masters {
-        let read_queue_nums = queue_data[&broker_name];
-        match admin
-            .preview_consumer_offset_reset_on_broker(
-                master_addr.clone(),
-                broker_name.clone().into(),
-                read_queue_nums,
-                group.clone().into(),
-                topic.clone().into(),
-                request.timestamp,
-            )
-            .await
-        {
-            Ok(rows) => {
-                let mut queue_ids = rows.iter().map(|row| row.queue_id).collect::<Vec<_>>();
-                queue_ids.sort_unstable();
-                if rows.len() != read_queue_nums as usize
-                    || rows.iter().any(|row| {
-                        row.broker_name != broker_name || row.queue_id < 0 || row.queue_id >= read_queue_nums as i32
-                    })
-                    || queue_ids
-                        .iter()
-                        .enumerate()
-                        .any(|(expected, actual)| *actual != expected as i32)
-                {
-                    return Err(AdminError::operation_failed(
-                        "preview_consumer_offset_reset_on_broker",
-                        "Broker returned rows outside the selected Topic queue range",
-                    ));
-                }
-                if targets.len().saturating_add(rows.len()) > target_budget {
-                    return Err(AdminError::invalid_argument(
-                        "offsetTargets",
-                        "Broker returned more queue targets than the selected Topic route",
-                    ));
-                }
-                for row in rows {
-                    let planned_offset =
-                        planned_offset_for_force(row.current_offset, row.planned_offset, request.force);
-                    let delta = planned_offset
-                        .checked_sub(row.current_offset)
-                        .ok_or_else(|| AdminError::invalid_argument("offset", "planned offset delta overflowed"))?;
-                    targets.push(ResolvedOffsetResetTarget {
-                        broker_addr: master_addr.to_string(),
-                        row: OffsetResetPreviewRow {
-                            broker_name: row.broker_name,
-                            queue_id: row.queue_id,
-                            current_offset: row.current_offset,
-                            planned_offset,
-                            delta,
-                            changed: planned_offset != row.current_offset,
-                        },
-                    });
-                }
-            }
-            Err(error) => failures.push(client_failure(broker_name, None, &error)),
-        }
-    }
-    OffsetResetPlan::try_new(
-        seal,
-        cluster,
-        topic,
-        group,
-        request.timestamp,
-        request.force,
-        targets,
-        failures,
-    )
-}
-
-async fn execute_offset_reset_with_admin<A: MQAdminMutationExt + ?Sized>(
-    admin: &A,
-    plan: &OffsetResetPlan,
-) -> AdminResult<OffsetResetReport> {
-    let mut outcome = OffsetResetReport {
-        failures: plan.failures().to_vec(),
-        ..OffsetResetReport::default()
-    };
-    for target in &plan.targets {
-        let row = &target.row;
-        if !row.changed {
-            outcome.targets.push(OffsetResetTargetReport {
-                broker_name: row.broker_name.clone(),
-                queue_id: row.queue_id,
-                expected_offset: row.current_offset,
-                planned_offset: row.planned_offset,
-                observed_offset: Some(row.current_offset),
-                applied: true,
-                changed: false,
-                failure: None,
-                retryable: false,
-            });
-            continue;
-        }
-        let result = admin
-            .reset_consumer_offset_if_current(
-                target.broker_addr.as_str().into(),
-                plan.consumer_group.as_str().into(),
-                plan.topic.as_str().into(),
-                row.queue_id,
-                row.current_offset,
-                row.planned_offset,
-            )
-            .await;
-        match result {
-            Ok(result) if result.applied => {
-                let verified = admin
-                    .mutation_consumer_offset(
-                        target.broker_addr.as_str().into(),
-                        plan.consumer_group.as_str().into(),
-                        plan.topic.as_str().into(),
-                        row.queue_id,
-                    )
-                    .await;
-                match verified {
-                    Ok(observed) => outcome.targets.push(OffsetResetTargetReport {
-                        broker_name: row.broker_name.clone(),
-                        queue_id: row.queue_id,
-                        expected_offset: row.current_offset,
-                        planned_offset: row.planned_offset,
-                        observed_offset: Some(observed),
-                        applied: true,
-                        changed: true,
-                        failure: (observed != row.planned_offset).then_some(MutationFailureCode::VerificationFailed),
-                        retryable: false,
-                    }),
-                    Err(error) => outcome.targets.push(OffsetResetTargetReport {
-                        broker_name: row.broker_name.clone(),
-                        queue_id: row.queue_id,
-                        expected_offset: row.current_offset,
-                        planned_offset: row.planned_offset,
-                        observed_offset: None,
-                        applied: true,
-                        changed: true,
-                        failure: Some(MutationFailureCode::VerificationFailed),
-                        retryable: crate::canonical_is_retryable(&error),
-                    }),
-                }
-            }
-            Ok(result) => outcome.targets.push(OffsetResetTargetReport {
-                broker_name: row.broker_name.clone(),
-                queue_id: row.queue_id,
-                expected_offset: row.current_offset,
-                planned_offset: row.planned_offset,
-                observed_offset: Some(result.actual_offset),
-                applied: false,
-                changed: false,
-                failure: Some(MutationFailureCode::Conflict),
-                retryable: false,
-            }),
-            Err(error) => outcome.targets.push(OffsetResetTargetReport {
-                broker_name: row.broker_name.clone(),
-                queue_id: row.queue_id,
-                expected_offset: row.current_offset,
-                planned_offset: row.planned_offset,
-                observed_offset: None,
-                applied: false,
-                changed: false,
-                failure: Some(MutationFailureCode::Unavailable),
-                retryable: crate::canonical_is_retryable(&error),
-            }),
-        }
-    }
-    Ok(outcome)
-}
-
-async fn execute_offset_reset_checked<A: MQAdminMutationExt + ?Sized>(
-    admin: &A,
-    session_seal: &Arc<MutationPlanSeal>,
-    plan: &OffsetResetPlan,
-) -> AdminResult<OffsetResetReport> {
-    ensure_same_plan_seal(session_seal, &plan.seal)?;
-    execute_offset_reset_with_admin(admin, plan).await
-}
-
-fn validate_supervised_topic(topic: &str) -> AdminResult<String> {
+pub(super) fn validate_supervised_topic(topic: &str) -> AdminResult<String> {
     let topic = require_non_empty("topic", topic)?;
     let validation = rocketmq_model::common::topic::TopicValidator::validate_topic(topic);
     if !validation.valid() || rocketmq_model::common::topic::TopicValidator::is_system_topic(topic) {
@@ -1311,7 +1140,7 @@ fn validate_supervised_topic(topic: &str) -> AdminResult<String> {
     Ok(topic.to_owned())
 }
 
-fn planned_offset_for_force(current: i64, candidate: i64, force: bool) -> i64 {
+pub(super) fn planned_offset_for_force(current: i64, candidate: i64, force: bool) -> i64 {
     if force || candidate <= current {
         candidate
     } else {
@@ -1319,7 +1148,7 @@ fn planned_offset_for_force(current: i64, candidate: i64, force: bool) -> i64 {
     }
 }
 
-fn checked_offset_target_budget(queue_counts: impl IntoIterator<Item = u32>) -> AdminResult<usize> {
+pub(super) fn checked_offset_target_budget(queue_counts: impl IntoIterator<Item = u32>) -> AdminResult<usize> {
     let mut total = 0usize;
     for queue_count in queue_counts {
         total = total
@@ -1335,7 +1164,7 @@ fn checked_offset_target_budget(queue_counts: impl IntoIterator<Item = u32>) -> 
     Ok(total)
 }
 
-fn validate_supervised_group(group: &str) -> AdminResult<String> {
+pub(super) fn validate_supervised_group(group: &str) -> AdminResult<String> {
     let group = require_non_empty("consumerGroup", group)?;
     rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name(group)
         .map_err(|error| AdminError::invalid_argument_source("consumerGroup", error))?;
@@ -1348,7 +1177,7 @@ fn validate_supervised_group(group: &str) -> AdminResult<String> {
     Ok(group.to_owned())
 }
 
-fn validate_topic_replacement(replacement: &TopicReplacement) -> AdminResult<()> {
+pub(super) fn validate_topic_replacement(replacement: &TopicReplacement) -> AdminResult<()> {
     if !(1..=128).contains(&replacement.read_queue_nums) {
         return Err(AdminError::invalid_argument(
             "readQueueNums",
@@ -1370,7 +1199,7 @@ fn validate_topic_replacement(replacement: &TopicReplacement) -> AdminResult<()>
     Ok(())
 }
 
-fn validate_group_replacement(replacement: &SubscriptionGroupReplacement) -> AdminResult<()> {
+pub(super) fn validate_group_replacement(replacement: &SubscriptionGroupReplacement) -> AdminResult<()> {
     if replacement.retry_queue_nums < 0 {
         return Err(AdminError::invalid_argument("retryQueueNums", "must be non-negative"));
     }
@@ -1531,7 +1360,9 @@ fn metadata_client_failure<T>(
     }
 }
 
-fn broker_patch_properties(patch: BrokerMutationConfigPatch) -> AdminResult<HashMap<CheetahString, CheetahString>> {
+pub(super) fn broker_patch_properties(
+    patch: BrokerMutationConfigPatch,
+) -> AdminResult<HashMap<CheetahString, CheetahString>> {
     if patch.is_empty() {
         return Err(AdminError::invalid_argument("patch", "must not be empty"));
     }
@@ -1596,7 +1427,7 @@ fn broker_patch_matches(state: BrokerMutationConfigState, patch: BrokerMutationC
             .is_none_or(|value| state.trace_topic_enable == value)
 }
 
-fn broker_patch_changes(state: BrokerMutationConfigState, patch: BrokerMutationConfigPatch) -> bool {
+pub(super) fn broker_patch_changes(state: BrokerMutationConfigState, patch: BrokerMutationConfigPatch) -> bool {
     !broker_patch_matches(state, patch)
 }
 
@@ -1623,13 +1454,20 @@ mod tests {
         .with_context(context)
     }
 
-    struct CountingMutationAdmin {
+    #[derive(Clone, Copy)]
+    pub(super) enum OffsetFault {
+        Conflict(i32),
+        LostReply(i32),
+    }
+
+    pub(super) struct CountingMutationAdmin {
         cluster_info: ClusterInfo,
-        route: TopicRouteData,
+        pub(super) route: TopicRouteData,
         preview_rows: Mutex<Vec<rocketmq_client_rust::MutationConsumerOffsetPreview>>,
         offsets: Mutex<HashMap<i32, i64>>,
-        preview_calls: AtomicUsize,
-        reset_calls: AtomicUsize,
+        pub(super) preview_calls: AtomicUsize,
+        pub(super) reset_calls: AtomicUsize,
+        pub(super) offset_fault: Option<OffsetFault>,
         verify_calls: AtomicUsize,
         offset_fail_postread: AtomicBool,
         endpoint_calls: Mutex<Vec<(&'static str, String)>>,
@@ -1662,11 +1500,11 @@ mod tests {
     }
 
     impl CountingMutationAdmin {
-        fn new(read_queue_nums: u32) -> Self {
+        pub(super) fn new(read_queue_nums: u32) -> Self {
             Self::with_queue_counts(&[read_queue_nums])
         }
 
-        fn with_queue_counts(read_queue_nums: &[u32]) -> Self {
+        pub(super) fn with_queue_counts(read_queue_nums: &[u32]) -> Self {
             let mut broker_table = HashMap::new();
             let mut broker_names = HashSet::new();
             let mut broker_datas = Vec::new();
@@ -1718,6 +1556,7 @@ mod tests {
                 offsets: Mutex::new(HashMap::new()),
                 preview_calls: AtomicUsize::new(0),
                 reset_calls: AtomicUsize::new(0),
+                offset_fault: None,
                 verify_calls: AtomicUsize::new(0),
                 offset_fail_postread: AtomicBool::new(false),
                 endpoint_calls: Mutex::new(Vec::new()),
@@ -2098,11 +1937,20 @@ mod tests {
             _consumer_group: CheetahString,
             _topic: CheetahString,
             queue_id: i32,
-            _expected_offset: i64,
+            expected_offset: i64,
             new_offset: i64,
         ) -> rocketmq_client_rust::ClientResult<rocketmq_client_rust::ConsumerOffsetCasResult> {
             self.reset_calls.fetch_add(1, Ordering::SeqCst);
+            if matches!(self.offset_fault, Some(OffsetFault::Conflict(queue)) if queue == queue_id) {
+                return Ok(rocketmq_client_rust::ConsumerOffsetCasResult {
+                    applied: false,
+                    actual_offset: expected_offset + 20,
+                });
+            }
             self.offsets.lock().expect("offsets").insert(queue_id, new_offset);
+            if matches!(self.offset_fault, Some(OffsetFault::LostReply(queue)) if queue == queue_id) {
+                return Err(canonical_connection_failure("lost conditional write reply").into());
+            }
             Ok(rocketmq_client_rust::ConsumerOffsetCasResult {
                 applied: true,
                 actual_offset: new_offset,
@@ -2995,7 +2843,7 @@ mod tests {
             .await
             .expect("offset execute");
         let target = &outcome.targets[0];
-        assert!(target.applied);
+        assert_eq!(target.applied, Some(true));
         assert!(target.changed);
         assert_eq!(target.observed_offset, None);
         assert_eq!(target.failure, Some(MutationFailureCode::VerificationFailed));

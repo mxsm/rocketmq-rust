@@ -73,9 +73,21 @@ where
     }
 }*/
 
-/// Type alias for a callback function that handles the result of a pop operation.
+/// A shared POP callback taking `Option<PopResult>` and `Option<ClientError>`.
+/// It returns a pinned, boxed future that resolves to `()`.
+/// Both the callback and the future must be `Send + Sync`.
 ///
-/// This type alias defines a callback function that takes a `PopResult` and returns a boxed future.
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use rocketmq_client_rust::PopCallbackFn;
+/// use rocketmq_client_rust::PopResult;
+///
+/// let callback: PopCallbackFn = Arc::new(|_result, _error| Box::pin(async {}));
+/// let _pending = callback(Some(PopResult::default()), None);
+/// ```
 pub type PopCallbackFn = Arc<
     dyn Fn(Option<PopResult>, Option<ClientError>) -> Pin<Box<dyn Future<Output = ()> + Send + Sync>> + Send + Sync,
 >;

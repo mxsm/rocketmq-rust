@@ -112,10 +112,10 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// The minimum offset (index) in the queue
     fn get_min_offset_in_queue(&self) -> i64;
 
-    /// Get the maximum offset (index) in the queue
+    /// Returns the exclusive upper bound of the queue's logical offsets.
     ///
-    /// # Returns
-    /// The maximum offset (index) in the queue
+    /// For a nonempty queue, the last logical message offset is one less
+    /// than this value.
     fn get_max_offset_in_queue(&self) -> i64;
 
     /// Get the total message count in the queue
@@ -199,14 +199,12 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// * `request` - The dispatch request
     fn put_message_position_info_wrapper(&mut self, request: &DispatchRequest);
 
-    /// Assign a queue offset to a message
+    /// Writes the current offset for the message's topic and queue ID into `msg`.
+    /// A separate call to `increase_queue_offset` advances the offset.
     ///
     /// # Parameters
     /// * `queue_offset_assigner` - The offset assigner
     /// * `msg` - The message to assign an offset to
-    ///
-    /// # Returns
-    /// Result indicating success or failure
     fn assign_queue_offset(&self, queue_offset_assigner: &QueueOffsetOperator, msg: &mut AppendMessage);
 
     /// Increase the queue offset for a message

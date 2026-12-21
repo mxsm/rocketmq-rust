@@ -227,7 +227,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 📦 组件 & Crate
 
-根 Cargo 工作区包含 28 个 crate，均已按工作区版本发布到 crates.io。目录名与包名一致，唯一的例外是 `rocketmq-client` 目录对应 `rocketmq-client-rust` 包。Dashboard、AI 运维产品、示例和网站是拥有各自清单文件的独立项目。
+根 Cargo 工作区包含 32 个 crate，可发布的成员使用统一的工作区版本。目录名与包名一致，唯一的例外是 `rocketmq-client` 目录对应 `rocketmq-client-rust` 包。Dashboard 应用、AI 运维产品、示例和网站是拥有各自清单文件的独立项目。
 
 ### 核心运行时服务
 
@@ -272,10 +272,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Crate | 职责 |
 |-------|------|
 | [rocketmq-admin-cli](./rocketmq-tools/rocketmq-admin/rocketmq-admin-cli) | 命令行管理工具，命令体系与 Java `mqadmin` 兼容。 |
+| [rocketmq-lab](./rocketmq-lab) | 在本机回环地址上运行临时 NameServer 和 Broker，供 `rocketmq-rs` 在本地演练变更。 |
 | [rocketmq-admin-tui](./rocketmq-tools/rocketmq-admin/rocketmq-admin-tui) | 提供同一组管理命令的交互式终端 UI。 |
+| [rocketmq-tui-protocol](./rocketmq-tools/rocketmq-admin/rocketmq-tui-protocol) | 定义 Admin TUI 与本地适配器之间的会话消息和 JSON Schema。 |
+| [rocketmq-tui-transport](./rocketmq-tools/rocketmq-admin/rocketmq-tui-transport) | 为 Admin TUI 提供本地会话发现和进程间通信。 |
 | [rocketmq-admin-core](./rocketmq-tools/rocketmq-admin/rocketmq-admin-core) | 与展示层无关的管理服务，供 CLI、TUI、Dashboard 和 MCP 复用。 |
 | [rocketmq-store-inspect](./rocketmq-tools/rocketmq-store-inspect) | 离线 CommitLog 检查、降级预检和多路径合并。二进制：`rocketmq-cli-rust`。 |
 | [rocketmq-dashboard-common](./rocketmq-dashboard/rocketmq-dashboard-common) | Dashboard 共享的模型与服务。 |
+| [rocketmq-dashboard-storage](./rocketmq-dashboard/rocketmq-dashboard-storage) | 原生 Dashboard 的持久化库，支持文件存储和可选的数据库驱动。 |
 
 <p align="center">
   <img src="resources/admin-tui/consumer-progress-160x48.png" alt="160×48 终端中的队列积压视图，柱图和表格同时选中 broker-b 的 2 号队列" width="85%"/>

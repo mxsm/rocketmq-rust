@@ -146,8 +146,8 @@ pub(crate) trait MessageProducer {
     ///
     /// # Returns
     ///
-    /// * `crate::ClientResult<SendResult>` - A result containing the send result or an
-    ///   error.
+    /// * `crate::ClientResult<Option<SendResult>>` - An optional send result on
+    ///   success, or an error if the send fails.
     async fn send_with_timeout<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Option<SendResult>>
     where
         M: Into<Outgoing> + Send + Sync;
@@ -620,7 +620,8 @@ pub(crate) trait MessageProducer {
     /// # Arguments
     ///
     /// * `msg` - The message to be sent.
-    /// * `request_callback` - The callback function to be executed after receiving the response.
+    /// * `request_callback` - Receives an optional reply and an optional error.
+    ///   The callback can run without a reply, including on a timeout or send failure.
     /// * `timeout` - The timeout duration in milliseconds.
     ///
     /// # Returns
@@ -677,7 +678,8 @@ pub(crate) trait MessageProducer {
     /// * `msg` - The message to be sent.
     /// * `selector` - The selector function to choose the message queue.
     /// * `arg` - The argument passed to the selector function.
-    /// * `request_callback` - The callback function to be executed after receiving the response.
+    /// * `request_callback` - Receives an optional reply and an optional error.
+    ///   The callback can run without a reply, including on a timeout or send failure.
     /// * `timeout` - The timeout duration in milliseconds.
     ///
     /// # Returns
@@ -725,7 +727,8 @@ pub(crate) trait MessageProducer {
     ///
     /// * `msg` - The message to be sent.
     /// * `mq` - The message queue to which the message will be sent.
-    /// * `request_callback` - The callback function to be executed after receiving the response.
+    /// * `request_callback` - Receives an optional reply and an optional error.
+    ///   The callback can run without a reply, including on a timeout or send failure.
     /// * `timeout` - The timeout duration in milliseconds.
     ///
     /// # Returns
@@ -755,11 +758,11 @@ pub(crate) trait MessageProducer {
     /// * `&mut dyn Any` - A mutable reference to the object as a trait object of type `Any`.
     fn as_any_mut(&mut self) -> &mut dyn Any;
 
-    /// Recalls a previously sent message based on its recall handle.
+    /// Requests cancellation of a scheduled message using its recall handle.
+    /// This operation does not retrieve message content.
     ///
     /// This method attempts to recall a message that was previously sent and identified
-    /// by a recall handle. The message recall feature allows producers to retrieve
-    /// or cancel messages that have been sent but not yet consumed.
+    /// by a recall handle.
     ///
     /// # Arguments
     ///
@@ -772,6 +775,10 @@ pub(crate) trait MessageProducer {
     /// * `crate::ClientResult<String>` - A result containing a string indicating the
     ///   recall result or an error.
     ///
+    /// On success, the default producer returns the message ID from the response
+    /// header. If the header cannot be decoded, it returns the broker remark or
+    /// an empty string if the remark is absent.
+    ///
     /// # Errors
     ///
     /// This function will return an error if:
@@ -779,7 +786,7 @@ pub(crate) trait MessageProducer {
     /// - The topic does not exist
     /// - The recall handle is invalid
     /// - The broker is unavailable
-    /// - The message cannot be recalled (e.g., already consumed)
+    /// - The broker rejects the recall request
     ///
     /// # Examples
     ///

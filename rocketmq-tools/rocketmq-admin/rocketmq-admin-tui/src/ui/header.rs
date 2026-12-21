@@ -33,7 +33,9 @@ use crate::state::ExecutionPhase;
 use crate::state::FocusArea;
 use crate::state::InputTarget;
 use crate::text::display_width;
+use crate::text::slice_columns;
 use crate::text::truncate;
+use crate::view_model::TopicUpdateStatus;
 
 const BRAND: &str = "RocketMQ-Rust";
 const NAMESRV_LABEL: &str = "NameServer";
@@ -61,7 +63,28 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
         height: 1,
         ..area
     };
-    let (field_end, cursor) = paint_namesrv(buffer, ctx, field_bar, brand_end + if wide { 3 } else { 1 }, view);
+    let start = brand_end + if wide { 3 } else { 1 };
+    let (field_end, cursor) = if let Some(name) = &ctx.state.context_name {
+        // The verified NameServer cannot be edited. Show its context in place
+        // of the input, without a text cursor or a mouse hit region.
+        let limit = field_bar.right().saturating_sub(1);
+        let x = widgets::put(
+            buffer,
+            start,
+            area.y,
+            "Context ",
+            theme::text(),
+            limit.saturating_sub(start),
+        );
+        let width = limit.saturating_sub(x);
+        let alias = context_label(name, usize::from(width));
+        (
+            widgets::put(buffer, x, area.y, &alias, theme::bold(theme::CYAN), width),
+            None,
+        )
+    } else {
+        paint_namesrv(buffer, ctx, field_bar, start, view)
+    };
     if area.height > 1 {
         let inset = if wide { 9 } else { 0 };
         paint_rule(
@@ -74,18 +97,41 @@ pub(super) fn paint(frame: &mut Frame, ctx: &Ctx<'_>, area: Rect, view: &mut Vie
                 height: 1,
             },
         );
+        if ctx.state.acl_configured {
+            let x = area.x + if wide { 10 } else { 1 };
+            widgets::put(
+                buffer,
+                x,
+                area.y + 1,
+                " ACL configured ",
+                theme::bold(theme::CYAN),
+                area.right().saturating_sub(x),
+            );
+        }
         let (left, y) = if wide {
             (field_end + 2, area.y)
         } else {
-            (area.x + 4, area.y + 1)
+            (area.x + if ctx.state.acl_configured { 17 } else { 4 }, area.y + 1)
         };
         let right = area.right() - 1;
-        let status = status_line(ctx, usize::from(right - left));
+        let status = status_line(ctx, usize::from(right.saturating_sub(left)));
         widgets::put_line_right(buffer, left, right, y, &status);
     }
     if let Some(cursor) = cursor {
         frame.set_cursor_position(cursor);
     }
+}
+
+/// Keep both ends visible when names share a prefix but differ by environment.
+fn context_label(name: &str, width: usize) -> std::borrow::Cow<'_, str> {
+    let length = display_width(name);
+    if length <= width {
+        return name.into();
+    }
+    let tail = width / 2;
+    let mut label = truncate(name, width - tail).into_owned();
+    label.push_str(slice_columns(name, length - tail, tail));
+    label.into()
 }
 
 /// Draws the brand in the product gradient, with an occasional highlight sweeping across.
@@ -252,10 +298,32 @@ fn status_line(ctx: &Ctx<'_>, width: usize) -> Line<'static> {
         CommandExecutionState::Cancelled { .. } => (theme::GLYPH_STOP, theme::WARNING, false),
     };
     let mut status = Line::from(Span::styled(format!(" {glyph} "), theme::bold(color)));
-    let mut label = if state.execution == CommandExecutionState::Idle {
-        "ready".to_string()
-    } else {
-        state.execution.label()
+    let mut label = match (
+        &state.execution,
+        state.displayed_result().and_then(|view| view.topic_update),
+    ) {
+        (CommandExecutionState::Idle, _) => "ready".to_string(),
+        (
+            CommandExecutionState::Cancelled {
+                command_id,
+                execution_id,
+            },
+            Some(status),
+        ) if command_id == "topic.update" || state.reviewed_execution == Some(*execution_id) => {
+            // On narrow terminals only the first word survives. Preserve
+            // uncertainty even when the operator has stopped the local task.
+            format!("{} {command_id} · cancelled", status.as_str())
+        }
+        (CommandExecutionState::Failed { command_id, .. }, Some(TopicUpdateStatus::Succeeded)) => {
+            format!("local error · {command_id}")
+        }
+        (
+            CommandExecutionState::Failed { command_id, .. },
+            Some(status @ (TopicUpdateStatus::Partial | TopicUpdateStatus::Unknown)),
+        ) => {
+            format!("{} {command_id}", status.as_str())
+        }
+        _ => state.execution.label(),
     };
     if status.width() + display_width(&label) > width {
         if let Some(space) = label.find(' ') {

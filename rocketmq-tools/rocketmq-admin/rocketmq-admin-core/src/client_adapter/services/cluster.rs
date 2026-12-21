@@ -16,6 +16,7 @@
 
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::ClientConfig;
+use rocketmq_client_rust::ClientResult;
 use rocketmq_client_rust::DefaultMQProducer;
 use rocketmq_client_rust::{BrokerAdmin as _, RouteAdmin as _};
 use rocketmq_model::common::message::message_single::Message;
@@ -29,8 +30,13 @@ use std::collections::BTreeSet;
 
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::errors;
+use crate::read_client_adapter::DoctorRequest;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_error::Result as CanonicalResult;
+
+mod scoped;
+pub(crate) use scoped::{endpoint_key, verify_cluster};
+pub(super) use scoped::{out_of_scope, scoped_session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClusterListMode {
@@ -83,6 +89,8 @@ pub struct ClusterSendMessageRtRequest {
     size: u64,
     cluster_name: Option<CheetahString>,
     namesrv_addr: Option<String>,
+    #[serde(skip)]
+    bind_producer_to_selected_namesrv: bool,
 }
 
 impl ClusterSendMessageRtRequest {
@@ -94,11 +102,20 @@ impl ClusterSendMessageRtRequest {
             ));
         }
         Ok(Self {
+            bind_producer_to_selected_namesrv: false,
             amount,
             size,
             cluster_name: trim_optional_string(cluster_name).map(CheetahString::from),
             namesrv_addr: None,
         })
+    }
+
+    /// Bind the diagnostic producer to the same NameServer used for broker discovery.
+    /// This connection choice is local and never serialized.
+    #[must_use]
+    pub fn bind_producer_to_discovery(mut self) -> Self {
+        self.bind_producer_to_selected_namesrv = true;
+        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
@@ -120,6 +137,10 @@ impl ClusterSendMessageRtRequest {
 
     pub fn namesrv_addr(&self) -> Option<&str> {
         self.namesrv_addr.as_deref()
+    }
+
+    fn producer_namesrv_addr(&self) -> Option<&str> {
+        self.namesrv_addr().filter(|_| self.bind_producer_to_selected_namesrv)
     }
 
     fn broker_name_query_request(&self) -> ClusterBrokerNameQueryRequest {
@@ -198,6 +219,51 @@ pub struct ClusterListQueryResult {
     pub more_stats_rows: Vec<ClusterMoreStatsRow>,
 }
 
+/// Outcome of reading one instance's runtime statistics. A successful reply
+/// can omit the version or any other metric. Neither outcome conveys health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterStatsRead {
+    Available,
+    Missing,
+}
+
+/// One cluster discovery and its per-instance reads. Keep read outcomes next
+/// to the result without changing the public rows or their serialized shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusterListSnapshot {
+    result: ClusterListQueryResult,
+    reads: Vec<ClusterStatsRead>,
+}
+
+impl ClusterListSnapshot {
+    /// Pair each base row with the outcome of its own statistics request.
+    pub fn from_base_rows(rows: impl IntoIterator<Item = (ClusterBaseInfoRow, ClusterStatsRead)>) -> Self {
+        let (base_rows, reads) = rows.into_iter().unzip();
+        Self {
+            result: ClusterListQueryResult {
+                mode: ClusterListMode::Base,
+                base_rows,
+                more_stats_rows: Vec::new(),
+            },
+            reads,
+        }
+    }
+
+    fn push_base_row(&mut self, (row, read): (ClusterBaseInfoRow, ClusterStatsRead)) {
+        self.result.base_rows.push(row);
+        self.reads.push(read);
+    }
+
+    pub fn result(&self) -> &ClusterListQueryResult {
+        &self.result
+    }
+
+    /// Rows in display order, empty in [`ClusterListMode::MoreStats`] mode.
+    pub fn base_rows(&self) -> impl ExactSizeIterator<Item = (&ClusterBaseInfoRow, ClusterStatsRead)> {
+        self.result.base_rows.iter().zip(self.reads.iter().copied())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterBrokerNameQueryResult {
     pub broker_names_by_cluster: BTreeMap<String, Vec<String>>,
@@ -221,47 +287,98 @@ pub struct ClusterSendMessageRtResult {
 
 pub struct ClusterService;
 
+enum ClusterListTarget<'a> {
+    Requested(Option<&'a CheetahString>),
+    Scoped(&'a DoctorRequest),
+}
+
+trait ClusterListReads {
+    async fn discovery(&self) -> CanonicalResult<ClusterInfo>;
+    async fn runtime_stats(&self, address: CheetahString) -> ClientResult<KVTable>;
+}
+
+impl ClusterListReads for DefaultMQAdminExt {
+    async fn discovery(&self) -> CanonicalResult<ClusterInfo> {
+        self.examine_broker_cluster_info()
+            .await
+            .map_err(crate::IntoCanonicalError::into_canonical_error)
+    }
+
+    async fn runtime_stats(&self, address: CheetahString) -> ClientResult<KVTable> {
+        self.fetch_broker_runtime_stats(address).await
+    }
+}
+
+fn runtime_sample(result: ClientResult<KVTable>) -> CanonicalResult<Option<KVTable>> {
+    match result {
+        Ok(stats) => Ok(Some(stats)),
+        // Only a Broker reply or a reply-body decode failure establishes that
+        // the verified channel worked. Keep missing samples for those replies.
+        Err(error)
+            if crate::admin_transport::verified_tls_required()
+                && errors::mutation_response_code(&error).is_none()
+                && !error.is(&rocketmq_error::CORE_SERIALIZATION_FAILED) =>
+        {
+            // Keep the stable failure classification without endpoint or TLS details.
+            Err(rocketmq_error::Error::new(error.descriptor()))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 impl ClusterService {
     pub async fn query_cluster_list_by_request_with_credentials(
         request: ClusterListQueryRequest,
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<ClusterListQueryResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        let target = ClusterListTarget::Requested(request.cluster_name());
+        Self::query_cluster_list(builder, request.mode(), target)
             .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::query_cluster_list_with_admin(&admin, &request).await;
+            .map(|snapshot| snapshot.result)
+    }
+
+    async fn query_cluster_list(
+        builder: AdminBuilder,
+        mode: ClusterListMode,
+        target: ClusterListTarget<'_>,
+    ) -> CanonicalResult<ClusterListSnapshot> {
+        let mut admin = builder.build_and_start().await?;
+        let result = Self::query_cluster_list_with_admin(&*admin, mode, target).await;
         admin.shutdown().await;
         result
     }
 
-    pub(crate) async fn query_cluster_list_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &ClusterListQueryRequest,
-    ) -> CanonicalResult<ClusterListQueryResult> {
-        let cluster_info = admin
-            .examine_broker_cluster_info()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let cluster_names = target_cluster_names(request.cluster_name(), &cluster_info);
-
-        let mut result = ClusterListQueryResult {
-            mode: request.mode(),
-            base_rows: Vec::new(),
-            more_stats_rows: Vec::new(),
+    async fn query_cluster_list_with_admin(
+        admin: &impl ClusterListReads,
+        mode: ClusterListMode,
+        target: ClusterListTarget<'_>,
+    ) -> CanonicalResult<ClusterListSnapshot> {
+        let cluster_info = admin.discovery().await?;
+        let cluster_names = match target {
+            ClusterListTarget::Requested(name) => target_cluster_names(name, &cluster_info),
+            ClusterListTarget::Scoped(scope) => {
+                verify_cluster(scope, &cluster_info)?;
+                BTreeSet::from([scope.cluster().to_owned()])
+            }
         };
 
-        match request.mode() {
-            ClusterListMode::Base => {
-                result.base_rows = collect_cluster_base_rows(&cluster_names, admin, &cluster_info).await;
-            }
-            ClusterListMode::MoreStats => {
-                result.more_stats_rows = collect_cluster_more_stats_rows(&cluster_names, admin, &cluster_info).await;
-            }
-        }
+        let snapshot = match mode {
+            ClusterListMode::Base => collect_cluster_base_rows(&cluster_names, admin, &cluster_info).await?,
+            ClusterListMode::MoreStats => ClusterListSnapshot {
+                result: ClusterListQueryResult {
+                    mode,
+                    base_rows: Vec::new(),
+                    more_stats_rows: collect_cluster_more_stats_rows(&cluster_names, admin, &cluster_info).await?,
+                },
+                reads: Vec::new(),
+            },
+        };
 
-        Ok(result)
+        let result = snapshot.result();
+        crate::client_adapter::security::record_aggregate_size(result.base_rows.len() + result.more_stats_rows.len());
+        Ok(snapshot)
     }
 
     pub async fn query_cluster_broker_names_by_request_with_credentials(
@@ -305,13 +422,13 @@ impl ClusterService {
         let instance_name = format!("PID_ClusterRTCommand_{}", current_millis());
         let mut client_config = ClientConfig::default();
         client_config.set_instance_name(instance_name.into());
-        let mut builder = DefaultMQProducer::builder(client_runtime)
-            .producer_group(current_millis().to_string())
-            .client_config(client_config);
-        if let Some(credentials) = credentials {
-            builder = builder.rpc_hook(crate::client_adapter::security::rpc_hook_from_credentials(&credentials));
-        }
-        let mut producer = builder.build();
+        let mut producer = super::producer::build_producer(
+            client_runtime,
+            credentials,
+            current_millis().to_string(),
+            Some(client_config),
+            request.producer_namesrv_addr(),
+        )?;
 
         let result = Self::send_message_rt_with_producer(&mut producer, &request, &broker_names).await;
         producer.shutdown().await;
@@ -434,14 +551,14 @@ fn target_cluster_names(cluster_name: Option<&CheetahString>, cluster_info: &Clu
 
 async fn collect_cluster_more_stats_rows(
     cluster_names: &BTreeSet<String>,
-    admin: &DefaultMQAdminExt,
+    admin: &impl ClusterListReads,
     cluster_info: &ClusterInfo,
-) -> Vec<ClusterMoreStatsRow> {
+) -> CanonicalResult<Vec<ClusterMoreStatsRow>> {
     let Some(cluster_addr_table) = cluster_info.cluster_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(broker_addr_table) = cluster_info.broker_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
 
     let mut rows = Vec::new();
@@ -466,7 +583,7 @@ async fn collect_cluster_more_stats_rows(
                     out_total_today: 0,
                 };
 
-                if let Ok(kv_table) = admin.fetch_broker_runtime_stats(addr.clone()).await {
+                if let Some(kv_table) = runtime_sample(admin.runtime_stats(addr.clone()).await)? {
                     if let (Some(put_yest_morning), Some(put_today_morning), Some(put_today_now)) = (
                         get_kv_value(&kv_table, "msgPutTotalYesterdayMorning"),
                         get_kv_value(&kv_table, "msgPutTotalTodayMorning"),
@@ -491,22 +608,22 @@ async fn collect_cluster_more_stats_rows(
         }
     }
 
-    rows
+    Ok(rows)
 }
 
 async fn collect_cluster_base_rows(
     cluster_names: &BTreeSet<String>,
-    admin: &DefaultMQAdminExt,
+    admin: &impl ClusterListReads,
     cluster_info: &ClusterInfo,
-) -> Vec<ClusterBaseInfoRow> {
+) -> CanonicalResult<ClusterListSnapshot> {
+    let mut snapshot = ClusterListSnapshot::from_base_rows([]);
     let Some(cluster_addr_table) = cluster_info.cluster_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(snapshot);
     };
     let Some(broker_addr_table) = cluster_info.broker_addr_table.as_ref() else {
-        return Vec::new();
+        return Ok(snapshot);
     };
 
-    let mut rows = Vec::new();
     for cluster_name in cluster_names {
         let broker_names: BTreeSet<String> = match cluster_addr_table.get(cluster_name.as_str()) {
             Some(names) => names.iter().map(ToString::to_string).collect(),
@@ -519,18 +636,18 @@ async fn collect_cluster_base_rows(
             };
 
             for (broker_id, addr) in broker_data.broker_addrs() {
-                rows.push(build_cluster_base_row(
+                snapshot.push_base_row(build_cluster_base_row(
                     cluster_name.clone(),
                     broker_name.clone(),
                     *broker_id,
                     addr.clone(),
-                    admin.fetch_broker_runtime_stats(addr.clone()).await.ok(),
+                    runtime_sample(admin.runtime_stats(addr.clone()).await)?,
                 ));
             }
         }
     }
 
-    rows
+    Ok(snapshot)
 }
 
 fn build_cluster_base_row(
@@ -539,7 +656,7 @@ fn build_cluster_base_row(
     broker_id: u64,
     broker_addr: CheetahString,
     kv_table: Option<KVTable>,
-) -> ClusterBaseInfoRow {
+) -> (ClusterBaseInfoRow, ClusterStatsRead) {
     let mut in_tps: f64 = 0.0;
     let mut out_tps: f64 = 0.0;
     let mut version = String::new();
@@ -559,7 +676,7 @@ fn build_cluster_base_row(
     let mut timer_dequeue_tps: f32 = 0.0;
     let mut broker_active = false;
 
-    if let Some(kv_table) = kv_table.as_ref() {
+    let read = if let Some(kv_table) = kv_table.as_ref() {
         broker_active = get_kv_str(kv_table, "brokerActive")
             .map(|value| value == "true")
             .unwrap_or(false);
@@ -615,7 +732,10 @@ fn build_cluster_base_row(
         version = get_kv_str(kv_table, "brokerVersionDesc")
             .unwrap_or_default()
             .to_string();
-    }
+        ClusterStatsRead::Available
+    } else {
+        ClusterStatsRead::Missing
+    };
 
     let mut hour: f64 = 0.0;
     let mut space: f64 = 0.0;
@@ -631,7 +751,7 @@ fn build_cluster_base_row(
         space = commit_log_disk_ratio.parse::<f64>().unwrap_or(0.0);
     }
 
-    ClusterBaseInfoRow {
+    let row = ClusterBaseInfoRow {
         cluster_name,
         broker_name,
         broker_id,
@@ -661,7 +781,8 @@ fn build_cluster_base_row(
         hour: format!("{:.2}", hour),
         space: format!("{:.4}", space),
         broker_active,
-    }
+    };
+    (row, read)
 }
 
 fn parse_i64(kv_table: &KVTable, key: &str) -> i64 {
@@ -714,4 +835,23 @@ fn admin_builder_with_credentials(
         Some(hook) => builder.credentials(hook),
         None => builder,
     }
+}
+
+#[test]
+fn diagnostic_producer_binding_follows_discovery_without_changing_the_wire_request() {
+    let legacy = ClusterSendMessageRtRequest::try_new(1, 32, None)
+        .unwrap()
+        .with_optional_namesrv_addr(Some("selected.example.test".into()));
+    assert_eq!(legacy.producer_namesrv_addr(), None);
+    let selected = legacy.clone().bind_producer_to_discovery();
+    assert_eq!(
+        serde_json::to_value(&selected).unwrap(),
+        serde_json::to_value(&legacy).unwrap()
+    );
+    let updated = selected.with_optional_namesrv_addr(Some("changed.example.test".into()));
+    assert_eq!(updated.producer_namesrv_addr(), Some("changed.example.test"));
+    assert_eq!(
+        updated.producer_namesrv_addr(),
+        updated.broker_name_query_request().namesrv_addr()
+    );
 }

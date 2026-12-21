@@ -134,8 +134,9 @@ impl StatsItemSet {
         self.retain_items(|key, _| !key.ends_with(&match_suffix));
     }
 
-    /// Delete all items whose key contains infix surrounded by separator
-    /// e.g., delValueByInfixKey("TopicA", "@") deletes "queue0@TopicA@GroupA"
+    /// Removes items whose keys contain `infix` between two occurrences of `separator`.
+    /// For example, `set.del_value_by_infix_key("TopicA", "@")` removes
+    /// `0@TopicA@GroupA` and keeps `0@TopicB@GroupA`.
     pub fn del_value_by_infix_key(&self, infix: &str, separator: &str) {
         let pattern = format!("{}{}{}", separator, infix, separator);
         self.retain_items(|key, _| !key.contains(&pattern));

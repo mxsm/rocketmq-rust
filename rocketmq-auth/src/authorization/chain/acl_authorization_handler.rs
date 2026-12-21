@@ -139,7 +139,9 @@ impl<P: AclMetadataRead + ?Sized> AclAuthorizationHandler<P> {
     ///
     /// Filters entries that match:
     /// - Resource (type, name, pattern)
-    /// - Actions (must include at least one requested action)
+    /// - Both action lists must be nonempty. The action check passes if the lists
+    ///   share an action, the request includes `Action::Any`, or the policy entry
+    ///   includes `Action::All`.
     /// - Environment (source IP, etc.)
     ///
     /// # Java Mapping

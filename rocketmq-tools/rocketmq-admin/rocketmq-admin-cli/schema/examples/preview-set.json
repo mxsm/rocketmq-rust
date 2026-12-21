@@ -1,0 +1,38 @@
+{
+  "schema": "rocketmq.admin/v1",
+  "operation": "set",
+  "status": "complete",
+  "exitCode": 0,
+  "scope": { "context": "prod", "cluster": "East", "registered": true },
+  "coverage": { "expectedSources": null, "observedSources": null, "truncated": false },
+  "data": {
+    "object": "topic/Orders",
+    "topic": null,
+    "digest": "53d610",
+    "brokers": {
+      "broker-a": {
+        "fields": {
+          "order": { "current": false, "target": true },
+          "perm": { "current": 6, "target": 4 }
+        },
+        "blocked": null
+      },
+      "broker-b": {
+        "fields": {
+          "order": { "current": false, "target": true },
+          "perm": { "current": 2, "target": 4 }
+        },
+        "blocked": null
+      }
+    },
+    "blocked": false,
+    "unsupportedFields": false,
+    "undo": "reversible",
+    "legacyCommand": null,
+    "applyAvailable": false
+  },
+  "failures": [],
+  "warnings": [],
+  "unknown": [],
+  "next": []
+}

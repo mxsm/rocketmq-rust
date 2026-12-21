@@ -21,6 +21,7 @@ use rocketmq_model::common::mq_version::RocketMqVersion;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
 
 use crate::commands::CommandExecute;
+use crate::commands::group_state::{self, Query};
 
 #[derive(Debug, Clone, Parser)]
 pub struct ConsumerConnectionSubCommand {
@@ -38,14 +39,8 @@ impl CommandExecute for ConsumerConnectionSubCommand {
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
         let request = ConsumerConnectionQueryRequest::try_new(self.consumer_group.clone(), self.broker_addr.clone())?;
-        let result = ConnectionService::query_consumer_connection_by_request_with_credentials(
-            request,
-            credentials,
-            client_runtime.clone(),
-        )
-        .await?;
-        render_consumer_connection_result(result);
-        Ok(())
+        let result = ConnectionService::query_connection_with_group_state(request, credentials, client_runtime).await?;
+        group_state::render(Query::Connection, result, render_consumer_connection_result)
     }
 }
 

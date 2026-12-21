@@ -17,6 +17,7 @@
 //! `finish` completes any report. `build_lag_report` writes the report of a backlog, which the
 //! diagnosis of one Topic and the diagnosis of a whole Consumer Group share.
 
+use rocketmq_admin_core::core::diagnosis::health;
 use serde_json::json;
 use serde_json::Value;
 
@@ -156,6 +157,24 @@ pub(crate) struct HealthFinding {
     /// What the condition affects, as the area of an impact.
     pub area: String,
     pub finding: Finding,
+}
+
+impl HealthFinding {
+    pub(crate) fn from_core<A: Into<Recommendation>>(rule_id: &'static str, result: health::Finding<A>) -> Self {
+        Self {
+            rule_id,
+            severity: result.severity.into(),
+            area: result.area,
+            finding: Finding {
+                cause: result.cause,
+                confidence: result.confidence,
+                reasoning: result.reasoning,
+                evidence_refs: result.evidence_refs,
+                stops_consumption: false,
+                recommendation: result.advice.into(),
+            },
+        }
+    }
 }
 
 /// Everything the report of a health diagnosis is written from.
@@ -594,7 +613,7 @@ mod tests {
     use super::*;
     use crate::service::diagnosis_collector::fixtures;
     use crate::service::diagnosis_collector::fixtures::queue;
-    use crate::service::diagnosis_collector::ConsumerLagEvidence;
+    use crate::service::diagnosis_collector::LagSources;
     use crate::service::diagnosis_rules::consumer_lag_report;
 
     const THRESHOLDS: Thresholds = Thresholds {
@@ -604,7 +623,7 @@ mod tests {
         retry_activity_window_ms: 600_000,
     };
 
-    fn report(evidence: &ConsumerLagEvidence, assessment: Assessment) -> DiagnosisReport {
+    fn report(evidence: &LagSources, assessment: Assessment) -> DiagnosisReport {
         consumer_lag_report(
             &fixtures::args(),
             "production-default",

@@ -166,6 +166,7 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
                         .mq_client_api()?
                         .get_topic_stats_info(master_addr, request_header.clone(), timeout)
                         .await?;
+                    result.set_topic_put_tps(result.get_topic_put_tps() + stats.get_topic_put_tps());
                     result.get_offset_table_mut().extend(stats.into_offset_table());
                 }
             }
@@ -2082,17 +2083,8 @@ impl OffsetAdmin for DefaultMQAdminExtImpl {
     ) -> crate::ClientResult<()> {
         let (update_header, reset_header) =
             reset_offset_by_queue_id_request_headers(consumer_group, topic_name, queue_id, reset_offset)?;
-        let client_instance = self.client_instance.as_ref().ok_or(crate::ClientError::not_started())?;
-        let timeout_millis = self.remoting_timeout_millis()?;
-
-        client_instance
-            .get_mq_client_api_impl()?
-            .update_consumer_offset(&broker_addr, update_header, timeout_millis)
-            .await?;
-
-        let offsets = client_instance
-            .get_mq_client_api_impl()?
-            .invoke_broker_to_reset_offset(&broker_addr, reset_header, timeout_millis)
+        let offsets = self
+            .dispatch_queue_reset(&broker_addr, update_header, reset_header)
             .await?;
 
         for (mq, old_offset) in offsets {

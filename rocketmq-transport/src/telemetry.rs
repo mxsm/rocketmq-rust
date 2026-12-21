@@ -344,7 +344,7 @@ impl RequestObservation {
         write_elapsed: Duration,
         result: Result<ResponseReceipt, (Option<ResponseCompletionResult>, Option<WriteProgress>)>,
     ) {
-        let outcome = match result {
+        let response_event = match result {
             Ok(receipt) => ResponseLifecycleEvent::DeliveryCompleted(receipt),
             Err((completion, progress)) => ResponseLifecycleEvent::Failed { completion, progress },
         };
@@ -355,7 +355,7 @@ impl RequestObservation {
                 Some(response_code),
                 Some(body_kind),
                 mode,
-                outcome,
+                response_event,
             ),
             Some(write_elapsed),
         );
@@ -367,7 +367,7 @@ impl RequestObservation {
         response_code: Option<i32>,
         body_kind: Option<ResponseBodyKind>,
         write_elapsed: Option<Duration>,
-        outcome: ResponseLifecycleEvent,
+        response_event: ResponseLifecycleEvent,
     ) {
         self.complete_with_rejection(
             ResponseMetadata::new(
@@ -380,14 +380,14 @@ impl RequestObservation {
                 } else {
                     ResponseObservationMode::NoResponse
                 },
-                outcome,
+                response_event,
             ),
             write_elapsed,
             reason,
         );
     }
 
-    pub(crate) fn complete_no_response(&self, outcome: ResponseLifecycleEvent) {
+    pub(crate) fn complete_no_response(&self, response_event: ResponseLifecycleEvent) {
         self.complete(
             ResponseMetadata::new(
                 self.inner.original.request_id(),
@@ -395,7 +395,7 @@ impl RequestObservation {
                 None,
                 None,
                 ResponseObservationMode::NoResponse,
-                outcome,
+                response_event,
             ),
             None,
         );
@@ -492,7 +492,7 @@ impl RequestObservation {
         self.inner.telemetry.record_response(metadata);
         self.inner.span.record(
             "outcome",
-            rejection.map_or_else(|| observation_outcome_label(metadata.event()), |_| "rejected"),
+            rejection.map_or_else(|| span_label_for_response_event(metadata.event()), |_| "rejected"),
         );
         if let Some(body_kind) = metadata.body_kind() {
             self.inner.span.record("response_body_kind", body_kind.as_str());
@@ -578,8 +578,8 @@ fn retained_bytes_delta(retained_bytes: usize) -> i64 {
     retained_bytes.min(i64::MAX as usize) as i64
 }
 
-const fn observation_outcome_label(outcome: ResponseLifecycleEvent) -> &'static str {
-    match outcome {
+const fn span_label_for_response_event(event: ResponseLifecycleEvent) -> &'static str {
+    match event {
         ResponseLifecycleEvent::DeliveryCompleted(_) => "written",
         ResponseLifecycleEvent::Oneway => "oneway",
         ResponseLifecycleEvent::ProtocolNoResponse => "protocol_no_response",
@@ -598,8 +598,8 @@ const fn response_mode_label(mode: ResponseObservationMode) -> &'static str {
 }
 
 #[cfg(test)]
-const fn response_result_label(outcome: ResponseLifecycleEvent) -> &'static str {
-    match outcome {
+const fn response_result_label(response_event: ResponseLifecycleEvent) -> &'static str {
+    match response_event {
         ResponseLifecycleEvent::DeliveryCompleted(receipt) => match receipt.disposition() {
             ResponseDisposition::TransportWritten => "transport_written",
             ResponseDisposition::InProcessAccepted => "in_process_accepted",

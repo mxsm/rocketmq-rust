@@ -35,6 +35,7 @@ pub(crate) struct AdminBuilder {
     client_runtime: Option<Arc<ClientRuntime>>,
     namesrv_addr: Option<String>,
     timeout_millis: Option<u64>,
+    vip_channel_enabled: Option<bool>,
     rpc_hook: Option<Arc<dyn RPCHook>>,
 }
 
@@ -43,7 +44,7 @@ impl std::fmt::Debug for AdminBuilder {
         formatter
             .debug_struct("AdminBuilder")
             .field("client_runtime", &self.client_runtime.is_some())
-            .field("namesrv_addr", &self.namesrv_addr)
+            .field("namesrv_addr", &self.namesrv_addr.as_ref().map(|_| "[REDACTED]"))
             .field("timeout_millis", &self.timeout_millis)
             .field("rpc_hook", &self.rpc_hook.is_some())
             .finish()
@@ -70,6 +71,11 @@ impl AdminBuilder {
         self
     }
 
+    pub(crate) fn vip_channel_enabled(mut self, enabled: bool) -> Self {
+        self.vip_channel_enabled = Some(enabled);
+        self
+    }
+
     pub(crate) fn rpc_hook(mut self, hook: Arc<dyn RPCHook>) -> Self {
         self.rpc_hook = Some(hook);
         self
@@ -87,21 +93,29 @@ impl AdminBuilder {
             )
         })?;
         let timeout = self.timeout_millis.map(Duration::from_millis);
-        let request_signing_hook = self.rpc_hook.clone();
-        let mut admin = match (self.rpc_hook, timeout) {
+        let hook = super::operator::guard_hook(self.rpc_hook);
+        let request_signing_hook = hook.clone();
+        let mut admin = match (hook, timeout) {
             (Some(hook), Some(timeout)) => DefaultMQAdminExt::with_rpc_hook_and_timeout(client_runtime, hook, timeout),
             (Some(hook), None) => DefaultMQAdminExt::with_rpc_hook(client_runtime, hook),
             (None, Some(timeout)) => DefaultMQAdminExt::with_timeout(client_runtime, timeout),
             (None, None) => DefaultMQAdminExt::new(client_runtime),
         };
 
-        if let Some(addr) = self.namesrv_addr {
+        let runtime = admin.client_runtime();
+        if let Some(addr) = self.namesrv_addr.as_deref().or_else(|| runtime.default_namesrv_addr()) {
             admin.set_namesrv_addr(addr);
         }
 
         let instance_name = format!("tools-{}", current_millis());
         let client_config = admin.client_config_mut();
         client_config.set_instance_name(instance_name.into());
+        if super::operator::active() {
+            client_config.set_vip_channel_enabled(false);
+        } else if let Some(enabled) = self.vip_channel_enabled {
+            client_config.set_vip_channel_enabled(enabled);
+        }
+        crate::admin_transport::configure_service_client(client_config)?;
 
         admin
             .start()
@@ -158,5 +172,6 @@ mod tests {
 
         assert_eq!(builder.namesrv_addr.as_deref(), Some("127.0.0.1:9876"));
         assert_eq!(builder.timeout_millis, Some(5_000));
+        assert!(!format!("{builder:?}").contains("127.0.0.1:9876"));
     }
 }

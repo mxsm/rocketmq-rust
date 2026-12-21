@@ -1997,6 +1997,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assignment_returns_manually_assigned_queue_before_start() {
+        let consumer = new_unstarted_consumer();
+        let queue = MessageQueue::from_parts("TopicA", "broker-a", 0);
+
+        consumer
+            .assign(vec![queue.clone()])
+            .await
+            .expect("manual assignment should succeed before start");
+
+        let assigned = consumer.assignment().await.expect("read the configured queues");
+        assert_eq!(assigned, HashSet::from([queue]));
+        assert!(!consumer.is_running().await);
+    }
+
+    #[tokio::test]
     async fn consumer_running_info_before_start_returns_not_initialized_error() {
         let consumer = new_unstarted_consumer();
 

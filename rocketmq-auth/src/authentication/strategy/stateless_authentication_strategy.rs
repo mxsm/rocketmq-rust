@@ -14,8 +14,7 @@
 
 //! Stateless authentication strategy without caching.
 //!
-//! This strategy performs authentication for every request without caching results.
-//! Each authentication is independent and does not rely on historical state.
+//! This strategy does not cache authentication results between requests.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -35,12 +34,10 @@ use crate::AuthServiceResult;
 
 /// Stateless authentication strategy.
 ///
-/// Performs authentication for every request without any caching or state retention.
-/// This ensures that each authentication check is independent and current.
-///
-/// - No state shared between requests
-/// - No caching of authentication results
-/// - Suitable for scenarios requiring fresh validation on every request
+/// The strategy reuses its configuration and optional provider without caching results.
+/// When authentication is disabled, it returns `Ok(())`. Otherwise it requires a
+/// `DefaultAuthenticationContext`. A whitelisted RPC code or an absent provider then
+/// yields `Ok(())` without a provider call. All other requests go to the configured provider.
 pub struct StatelessAuthenticationStrategy<P>
 where
     P: AuthenticationProvider<Context = DefaultAuthenticationContext>,

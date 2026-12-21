@@ -71,7 +71,7 @@ pub struct RocksDBConfigToJsonSubCommand {
         required = false,
         help = "[rpc mode] nameserverAddr. If nameserverAddr and cluster are provided, cluster mode is used."
     )]
-    nameserver_addr: Option<String>,
+    namesrv_addr: Option<String>,
 
     #[arg(short = 'c', long = "cluster", required = false, help = "[rpc mode] Cluster name")]
     cluster: Option<String>,
@@ -136,11 +136,11 @@ impl RocksDBConfigToJsonSubCommand {
     }
 
     fn mode(&self) -> CanonicalResult<RocksDBConfigToJsonMode> {
-        if let Some(nameserver_addr) = trim_optional(&self.nameserver_addr) {
+        if let Some(namesrv_addr) = trim_optional(&self.namesrv_addr) {
             let cluster = trim_optional(&self.cluster)
                 .ok_or_else(|| crate::errors::argument_invalid("rpc mode with nameserverAddr requires cluster"))?;
             let request = ExportRocksDbConfigRpcRequest::try_new(Some(cluster), None, self.rpc_config_types(), None)?
-                .with_optional_namesrv_addr(Some(nameserver_addr));
+                .with_optional_namesrv_addr(Some(namesrv_addr));
             return Ok(RocksDBConfigToJsonMode::Rpc(request));
         }
 

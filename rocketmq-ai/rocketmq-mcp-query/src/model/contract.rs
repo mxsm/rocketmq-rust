@@ -439,7 +439,29 @@ pub fn paginate<T>(items: Vec<T>, request: &PageRequest) -> Result<Page<T>, Pagi
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static FIXED_OBSERVED_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Supply the clock before collecting a synchronous report, including all its evidence.
+#[cfg(test)]
+pub(crate) fn with_observed_at<T>(time: &'static str, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<&'static str>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FIXED_OBSERVED_AT.set(self.0);
+        }
+    }
+    let _restore = Restore(FIXED_OBSERVED_AT.replace(Some(time)));
+    run()
+}
+
 pub fn observed_at() -> String {
+    #[cfg(test)]
+    if let Some(time) = FIXED_OBSERVED_AT.get() {
+        return time.to_string();
+    }
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 

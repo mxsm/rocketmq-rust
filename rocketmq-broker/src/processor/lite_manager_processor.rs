@@ -502,7 +502,8 @@ impl<MS: BrokerAdminStore> LiteManagerProcessor<MS> {
         } else {
             subscription.lite_topic_set().clone()
         };
-        let lite_topic_set = self.decode_lite_topic_set(&effective_lmq_names, request_header.max_count);
+        let (lite_topic_count, lite_topic_set) =
+            self.decode_lite_topic_set(&effective_lmq_names, request_header.max_count);
         let last_access_time = self
             .context
             .lite_event_dispatcher
@@ -514,7 +515,7 @@ impl<MS: BrokerAdminStore> LiteManagerProcessor<MS> {
             .with_client_id(client_id)
             .with_last_access_time(last_access_time)
             .with_last_consume_time(0)
-            .with_lite_topic_count(lite_topic_set.len() as u32)
+            .with_lite_topic_count(lite_topic_count)
             .with_lite_topic_set(lite_topic_set);
 
         Ok(Some(self.response_with_body(request, &body)?))
@@ -816,15 +817,23 @@ impl<MS: BrokerAdminStore> LiteManagerProcessor<MS> {
             .max(0)
     }
 
-    fn decode_lite_topic_set(&self, lmq_name_set: &HashSet<CheetahString>, max_count: i32) -> HashSet<CheetahString> {
-        let mut lite_topics = lmq_name_set
+    fn decode_lite_topic_set(
+        &self,
+        lmq_name_set: &HashSet<CheetahString>,
+        max_count: i32,
+    ) -> (u32, HashSet<CheetahString>) {
+        let lite_topics = lmq_name_set
             .iter()
             .filter_map(|lmq_name| get_lite_topic(lmq_name.as_str()))
             .collect::<BTreeSet<_>>();
-        if max_count > 0 && lite_topics.len() > max_count as usize {
-            lite_topics = lite_topics.into_iter().take(max_count as usize).collect();
-        }
-        lite_topics.into_iter().map(CheetahString::from_string).collect()
+        let total = lite_topics.len();
+        let limit = if max_count > 0 { max_count as usize } else { total };
+        let topics = lite_topics
+            .into_iter()
+            .take(limit)
+            .map(CheetahString::from_string)
+            .collect();
+        (total as u32, topics)
     }
 
     fn lite_dispatch_policy(&self, group: &CheetahString) -> (usize, u64) {

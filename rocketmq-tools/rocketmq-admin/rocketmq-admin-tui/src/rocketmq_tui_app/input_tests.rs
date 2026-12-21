@@ -29,6 +29,9 @@ use crate::state::Overlay;
 use crate::test_support::find;
 use crate::view_model::TableViewModel;
 
+#[cfg(feature = "agent-control")]
+mod agent;
+mod inspection;
 mod monitoring;
 mod result_viewport;
 mod workflows;
@@ -170,6 +173,67 @@ fn the_quit_shortcut_disarms_after_a_pause() {
     press(&mut app, KeyCode::Esc);
 
     assert!(!app.should_quit());
+}
+
+#[test]
+fn named_context_replaces_the_address_field_and_keeps_status_visible_across_resizes() {
+    use rocketmq_admin_core::core::security::AdminCredentials;
+
+    let credentials = AdminCredentials::try_new("canary-access", "canary-secret", Some("canary-token".into())).unwrap();
+    let facade = TuiAdminFacade::new(test_client_runtime()).with_context(
+        "east-test".into(),
+        "canary-namesrv:9876".into(),
+        Some(credentials),
+    );
+    let mut app = RocketmqTuiApp::with_admin_facade(facade);
+
+    for width in [48, 64, 80, 160] {
+        let terminal = draw_sized(&mut app, width, 36);
+        let screen = crate::test_support::screen(terminal.backend().buffer());
+        let (x, y) = locate(&terminal, "Context east-test");
+        assert_eq!(y, 0);
+        assert_eq!(app.view.target_at(x, y), None);
+        assert!(screen.contains("ACL configured"));
+        assert!(screen.contains("ready"));
+        assert!(!screen.contains("canary-"));
+        assert!(!screen.contains("Set the NameServer address"));
+    }
+
+    let name = format!("east-{}-prod", "a".repeat(54));
+    let facade = TuiAdminFacade::new(test_client_runtime()).with_context(name.clone(), "ns:9876".into(), None);
+    let mut app = RocketmqTuiApp::with_admin_facade(facade);
+    let narrow = draw_sized(&mut app, 48, 24);
+    for part in ["Context east-", "…", "-prod"] {
+        assert_eq!(locate(&narrow, part).1, 0);
+    }
+    let wide = draw_sized(&mut app, 160, 24);
+    assert_eq!(locate(&wide, &name).1, 0);
+}
+
+#[test]
+fn named_context_keeps_the_verified_nameserver_through_input_and_queued_actions() {
+    let addr = "ns.example.test:9876";
+    let facade = TuiAdminFacade::new(test_client_runtime()).with_context("east-test".into(), addr.into(), None);
+    let mut app = RocketmqTuiApp::with_admin_facade(facade);
+    let screen = draw(&mut app);
+    assert_eq!(app.state.focus, FocusArea::CommandTree);
+    assert!(!crate::test_support::screen(screen.backend().buffer()).contains("ACL configured"));
+    assert_eq!(app.view.target_at(locate(&screen, "east-test").0, 0), None);
+    click(&mut app, locate(&screen, "east-test"));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(toast(&app), "NameServer fixed by --context");
+    assert_eq!(app.state.active_input(), None);
+    app.handle_event(&Event::Paste("another.example.test:9876".into()));
+    app.apply_action(Action::NamesrvChanged(String::new()));
+    app.apply_action(Action::NamesrvChanged("another.example.test:9876".into()));
+    assert_eq!(app.state.namesrv_addr, addr);
+    assert_eq!(app.admin_facade().namesrv_addr(), Some(addr));
+
+    app.state.set_focus(FocusArea::Result);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.state.focus, FocusArea::Search);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.state.focus, FocusArea::Result);
 }
 
 #[test]

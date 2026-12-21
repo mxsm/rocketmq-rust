@@ -18,10 +18,13 @@ pub enum ConsumeOrderlyStatus {
     /// Success consumption
     #[default]
     Success,
-    /// Rollback consumption (only for binlog consumption)
+    /// In normal orderly consumption, restores the batch to the queue and schedules
+    /// a retry when auto-commit is disabled. With auto-commit enabled, logs a warning
+    /// and commits the batch.
     #[deprecated]
     Rollback,
-    /// Commit offset (only for binlog consumption)
+    /// In normal orderly consumption, commits the batch. With auto-commit enabled,
+    /// also logs a warning.
     #[deprecated]
     Commit,
     /// Suspend current queue a moment

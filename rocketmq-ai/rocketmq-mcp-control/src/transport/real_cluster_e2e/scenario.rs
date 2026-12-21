@@ -419,6 +419,12 @@ impl E2eHarness {
             )
             .await?;
         ensure(dry["status"] == "planned", "Offset Reset dry-run was not planned")?;
+        ensure(
+            dry["targets"]
+                .as_array()
+                .is_some_and(|targets| !targets.is_empty() && targets.iter().all(|target| target["applied"] == false)),
+            "Offset Reset dry-run must report a false acknowledgement for every target",
+        )?;
         let before = dry["before"].clone();
         let after_dry = self
             .fixture_mut()?
@@ -442,7 +448,10 @@ impl E2eHarness {
         )?;
         ensure(
             applied["targets"].as_array().is_some_and(|targets| {
-                !targets.is_empty() && targets.iter().all(|target| target["after"] == target["planned"])
+                !targets.is_empty()
+                    && targets
+                        .iter()
+                        .all(|target| target["applied"] == true && target["after"] == target["planned"])
             }),
             "Offset Reset did not verify every queue post-state",
         )?;
@@ -466,10 +475,15 @@ impl E2eHarness {
             .await?;
         ensure(repeat["status"] == "applied", "Offset Reset repeat was not stable")?;
         ensure(
-            repeat["targets"]
-                .as_array()
-                .is_some_and(|targets| targets.iter().all(|target| target["changed"] == false)),
-            "Offset Reset repeat was not idempotent",
+            repeat["targets"].as_array().is_some_and(|targets| {
+                // The v1 response acknowledges an idempotent execution even
+                // when the sealed plan contains no queue to write.
+                !targets.is_empty()
+                    && targets
+                        .iter()
+                        .all(|target| target["applied"] == true && target["changed"] == false)
+            }),
+            "Offset Reset repeat was not acknowledged as unchanged",
         )
     }
 

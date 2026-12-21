@@ -47,20 +47,17 @@ pub type ManagerResult<T> = AuthServiceResult<T>;
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use rocketmq_auth::AuthenticationMetadataManager;
-/// use rocketmq_auth::AuthConfig;
+/// ```rust
+/// use rocketmq_auth::{AuthConfig, AuthServiceResult, AuthenticationMetadataManager, User, UserType};
 ///
-/// async fn example(manager: &dyn AuthenticationMetadataManager, config: AuthConfig) {
-///     // Initialize default users
+/// async fn example<M: AuthenticationMetadataManager>(
+///     manager: &M,
+///     config: &AuthConfig,
+/// ) -> AuthServiceResult<bool> {
 ///     manager.init_user(config).await?;
-///     
-///     // Create a user
-///     let user = User::of_with_type("alice", "password123", UserType::Normal);
+///     let user = User::of_with_type("alice", "example-only", UserType::Normal);
 ///     manager.create_user(user).await?;
-///     
-///     // Check if user is super user
-///     let is_super = manager.is_super_user("alice").await?;
+///     manager.is_super_user("alice").await
 /// }
 /// ```
 #[allow(async_fn_in_trait)]

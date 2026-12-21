@@ -2,9 +2,9 @@
 schema_version: "rocketmq-sre.capability-catalog.v1"
 source:
   path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
-  revision: "sha256:7139d3620579ddc4c3bb719f6c54221e3f3f83d72693668322bd6609138175ac"
-  domains: 17
-  actions: 100
+  revision: "sha256:9e17f5476a777db6565899afa91f31296d1e4aaeaf3ef1855673ba51ebf72b2e"
+  domains: 18
+  actions: 105
   component_surfaces: 14
 component_source_surfaces:
   - component: "NameServer"
@@ -78,6 +78,96 @@ component_source_surfaces:
     exposure: "deployment_assets"
     backlog: "add production Helm packaging after Kind parity is complete"
 capabilities:
+  - id: "doctor"
+    domain: "Diagnostics"
+    title: "Doctor"
+    description: "Check the named context's identity, routes and master read access."
+    legacy_risk: "safe"
+    sre_class: "Read"
+    exposure: "admin_rpc"
+    source_path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
+    source_symbol: "command_catalog"
+    supported_versions: [">=1.0.0"]
+    maturity:
+      implemented_local: true
+      queryable: true
+      observable: false
+      diagnosable: false
+      plannable: true
+      executable: false
+    execution_supported: false
+  - id: "plan.offset"
+    domain: "Diagnostics"
+    title: "Plan Offset"
+    description: "Preview a rewind in the named context without changing offsets."
+    legacy_risk: "safe"
+    sre_class: "Read"
+    exposure: "admin_rpc"
+    source_path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
+    source_symbol: "command_catalog"
+    supported_versions: [">=1.0.0"]
+    maturity:
+      implemented_local: true
+      queryable: true
+      observable: false
+      diagnosable: false
+      plannable: true
+      executable: false
+    execution_supported: false
+  - id: "inspect.message"
+    domain: "Diagnostics"
+    title: "Inspect Message"
+    description: "Locate a message by one identifier and inspect masked evidence without delivery."
+    legacy_risk: "safe"
+    sre_class: "Read"
+    exposure: "admin_rpc"
+    source_path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
+    source_symbol: "command_catalog"
+    supported_versions: [">=1.0.0"]
+    maturity:
+      implemented_local: true
+      queryable: true
+      observable: false
+      diagnosable: false
+      plannable: true
+      executable: false
+    execution_supported: false
+  - id: "diagnose.lag"
+    domain: "Diagnostics"
+    title: "Diagnose Lag"
+    description: "Compare two queue samples for one group and topic in the named context."
+    legacy_risk: "safe"
+    sre_class: "Read"
+    exposure: "admin_rpc"
+    source_path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
+    source_symbol: "command_catalog"
+    supported_versions: [">=1.0.0"]
+    maturity:
+      implemented_local: true
+      queryable: true
+      observable: false
+      diagnosable: false
+      plannable: true
+      executable: false
+    execution_supported: false
+  - id: "watch.lag"
+    domain: "Diagnostics"
+    title: "Watch Lag"
+    description: "Track lag for one group and topic over 2–12 rounds in the named context."
+    legacy_risk: "safe"
+    sre_class: "Read"
+    exposure: "admin_rpc"
+    source_path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
+    source_symbol: "command_catalog"
+    supported_versions: [">=1.0.0"]
+    maturity:
+      implemented_local: true
+      queryable: true
+      observable: false
+      diagnosable: false
+      plannable: true
+      executable: false
+    execution_supported: false
   - id: "topic.list"
     domain: "Topic"
     title: "List Topics"
@@ -873,16 +963,16 @@ capabilities:
   - id: "cluster.send_message_rt"
     domain: "Cluster"
     title: "Send Message RT"
-    description: "Run send-message RT diagnostics."
-    legacy_risk: "safe"
-    sre_class: "Read"
+    description: "Send probe messages to each broker to measure round-trip time."
+    legacy_risk: "mutating"
+    sre_class: "R1"
     exposure: "admin_rpc"
     source_path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
     source_symbol: "command_catalog"
     supported_versions: [">=1.0.0"]
     maturity:
       implemented_local: true
-      queryable: true
+      queryable: false
       observable: false
       diagnosable: false
       plannable: true

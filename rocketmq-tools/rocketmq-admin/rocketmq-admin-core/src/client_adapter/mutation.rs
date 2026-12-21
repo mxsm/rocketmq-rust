@@ -18,12 +18,27 @@ mod acl_workspace;
 #[path = "mutation/consumer_configuration.rs"]
 mod consumer_configuration;
 
+#[cfg(feature = "client-adapter")]
+#[path = "mutation/log_level.rs"]
+mod log_level;
+#[cfg(feature = "client-adapter")]
+pub use crate::read_client_adapter::log_level::{LogLevelError, LogLevelState};
 #[path = "mutation/operation.rs"]
 mod operation;
+#[cfg(feature = "client-adapter")]
+#[path = "mutation/review.rs"]
+mod review;
+#[cfg(feature = "client-adapter")]
+pub use review::{ChangeDiff, ChangeReviewError, ReviewChange, ReviewTarget, ReviewedChange};
 #[path = "mutation/supervised.rs"]
 mod supervised;
 #[path = "mutation/topic_fields.rs"]
 mod topic_fields;
+#[cfg(feature = "client-adapter")]
+#[path = "mutation/topic_review.rs"]
+mod topic_review;
+#[cfg(feature = "client-adapter")]
+pub use topic_review::{ReviewedOrderEntry, ReviewedTopic, ReviewedTopicTarget, TopicReviewError};
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -179,6 +194,13 @@ impl MutationAdminBuilder {
 
     pub fn use_tls(mut self, use_tls: bool) -> Self {
         self.inner = self.inner.use_tls(use_tls);
+        self
+    }
+
+    /// Require server certificate verification before opening a mutation session.
+    /// Test sends with SDK message tracing enabled fail before discovery.
+    pub fn require_verified_tls(mut self) -> Self {
+        self.inner = self.inner.require_verified_tls();
         self
     }
 
@@ -516,6 +538,7 @@ impl TopicMutationAdmin for MutationAdminSession {
     fn send_topic_test_message<'a>(&'a mut self, request: &'a TopicSendRequest) -> AdminFuture<'a, TopicSendResult> {
         Box::pin(async move {
             self.inner.ensure_open()?;
+            self.inner.check_trace_support(request.trace_enabled)?;
             require_non_empty("topic", &request.topic)?;
             if request.message_body.is_empty() {
                 return Err(AdminError::invalid_argument("messageBody", "must not be empty"));

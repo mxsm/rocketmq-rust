@@ -101,7 +101,7 @@ impl EndpointCompletionTestHook {
     }
 }
 
-/// High-performance async RocketMQ client with persistent endpoint sessions and auto-reconnection.
+/// An asynchronous RocketMQ client with persistent endpoint sessions and NameServer failover.
 ///
 /// # Architecture
 ///
@@ -127,7 +127,9 @@ impl EndpointCompletionTestHook {
 /// # Key Features
 ///
 /// - **Persistent Sessions**: Reuses one healthy TCP session per broker or nameserver endpoint
-/// - **Auto-Reconnection**: Exponential backoff retry on connection failures
+/// - **NameServer failover**. If a connection attempt fails, the client can try another
+///   candidate within the original deadline. It does not replay a written request on
+///   another NameServer.
 /// - **Smart Routing**: Selects healthiest nameserver based on latency/errors
 /// - **Request Multiplexing**: Multiple concurrent requests per connection
 /// - **Graceful Shutdown**: Drains in-flight requests before closing

@@ -380,10 +380,11 @@ impl TopicQueueTable {
         false
     }
 
-    /// Iterate over all topics and their queue data (for permission updates)
+    /// Collects queue data for all topics into a vector.
     ///
-    /// # Returns
-    /// Iterator yielding (topic_name, vec of queue_data)
+    /// Each entry contains an owned topic name and a vector of cloned
+    /// `Arc<QueueData>` handles. The underlying queue data is shared with the table.
+    /// Use `.iter()` to borrow the entries or `.into_iter()` to consume them.
     pub fn iter_all_with_data(&self) -> Vec<(String, Vec<Arc<QueueData>>)> {
         self.inner
             .iter()
