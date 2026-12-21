@@ -417,9 +417,9 @@ impl Display for Channel {
     }
 }
 
-/// Internal message type for the send queue.
-///
-/// Encapsulates a command to send along with optional response tracking.
+/// Carries the pending request token used to report a queued send failure.
+/// `ChannelMessage` stores the command separately and omits the reservation
+/// for one-way sends.
 enum ResponseReservation {
     Pending(PendingRequestToken),
 }
