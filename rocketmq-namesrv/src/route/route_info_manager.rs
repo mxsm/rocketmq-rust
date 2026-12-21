@@ -309,11 +309,11 @@ impl RouteInfoManager {
         broker_live_table.get_broker_info_by_remote_addr(socket_addr)
     }
 
-    /// Handle connection disconnection by socket address
+    /// Looks up the broker by its transport session ID.
     ///
-    /// 1. Find broker info by socket address
-    /// 2. Setup unregister request
-    /// 3. Submit to batch unregistration service
+    /// If the manager can build an unregister request from the live entry,
+    /// it submits the request with the expected channel ID and broker generation.
+    /// For a remote socket address, use [`Self::connection_disconnected`].
     pub fn on_session_destroy(&self, session_id: SessionId) {
         let mut unregister_request = UnRegisterBrokerRequestHeader::default();
         let Some(broker_addr_info) = Self::find_broker_by_session_id(&self.broker_live_table, session_id) else {
