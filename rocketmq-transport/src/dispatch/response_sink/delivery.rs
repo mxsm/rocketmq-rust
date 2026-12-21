@@ -506,8 +506,8 @@ fn current_stop(control: &RequestControlView) -> Option<ResponseStop> {
     }
 }
 
-fn terminal_state_for_completion(outcome: ResponseCompletionResult) -> ResponseTerminalState {
-    match outcome {
+fn terminal_state_for_completion(completion: ResponseCompletionResult) -> ResponseTerminalState {
+    match completion {
         ResponseCompletionResult::Completed(_) => ResponseTerminalState::Completed,
         ResponseCompletionResult::AlreadyCompleted(state) => state,
         ResponseCompletionResult::Cancelled => ResponseTerminalState::Cancelled,
