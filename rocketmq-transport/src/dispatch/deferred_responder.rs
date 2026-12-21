@@ -505,8 +505,8 @@ fn finish_deferred_claim(
     }
 }
 
-const fn response_completion_progress(outcome: ResponseCompletionResult) -> WriteProgress {
-    match outcome {
+const fn response_completion_progress(completion: ResponseCompletionResult) -> WriteProgress {
+    match completion {
         ResponseCompletionResult::Completed(_)
         | ResponseCompletionResult::AlreadyCompleted(_)
         | ResponseCompletionResult::DeadlineExpired
