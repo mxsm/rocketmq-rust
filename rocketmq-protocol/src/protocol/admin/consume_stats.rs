@@ -268,56 +268,45 @@ enum MapKeys {
 
 /// Quote Fastjson queue keys in the named tables and, optionally, in each client's offset table.
 pub(crate) fn normalize_queue_table_keys(input: &str, queue_tables: &[&str], client_table: Option<&str>) -> String {
-    let chars = input.chars().collect::<Vec<_>>();
+    let mut chars = input.char_indices().peekable();
     let mut output = String::with_capacity(input.len());
-    let mut index = 0;
 
-    while index < chars.len() {
-        if chars[index] != '"' {
-            output.push(chars[index]);
-            index += 1;
+    while let Some((start, ch)) = chars.next() {
+        if ch != '"' {
+            output.push(ch);
             continue;
         }
 
-        let Some(string_end) = consume_string_end(&chars, index) else {
+        let Some(end) = consume_string_end(&mut chars) else {
             return input.to_owned();
         };
-        output.extend(chars[index..=string_end].iter());
-        let key = chars[index + 1..string_end].iter().collect::<String>();
-        index = string_end + 1;
-
-        let keys = if queue_tables.contains(&key.as_str()) {
+        output.push_str(&input[start..=end]);
+        let key = &input[start + 1..end];
+        let keys = if queue_tables.contains(&key) {
             MapKeys::Queues
-        } else if Some(key.as_str()) == client_table {
+        } else if Some(key) == client_table {
             MapKeys::Clients
         } else {
             continue;
         };
 
-        while index < chars.len() && chars[index].is_whitespace() {
-            output.push(chars[index]);
-            index += 1;
+        while let Some((_, space)) = chars.next_if(|(_, ch)| ch.is_whitespace()) {
+            output.push(space);
         }
-        if index >= chars.len() || chars[index] != ':' {
+        if chars.next_if(|(_, ch)| *ch == ':').is_none() {
             continue;
         }
         output.push(':');
-        index += 1;
-
-        while index < chars.len() && chars[index].is_whitespace() {
-            output.push(chars[index]);
-            index += 1;
+        while let Some((_, space)) = chars.next_if(|(_, ch)| ch.is_whitespace()) {
+            output.push(space);
         }
-        if index >= chars.len() || chars[index] != '{' {
+        if chars.next_if(|(_, ch)| *ch == '{').is_none() {
             continue;
         }
-
         output.push('{');
-        index += 1;
-        let Some(next_index) = append_object_key_map_body(&chars, index, keys, &mut output) else {
+        if append_object_key_map_body(input, &mut chars, keys, &mut output).is_none() {
             return input.to_owned();
-        };
-        index = next_index;
+        }
     }
     output
 }
@@ -330,83 +319,51 @@ pub(crate) fn append_message_queue_object_key(output: &mut String, queue: &Messa
     Ok(())
 }
 
-fn append_object_key_map_body(chars: &[char], mut index: usize, keys: MapKeys, output: &mut String) -> Option<usize> {
+fn append_object_key_map_body(
+    input: &str,
+    chars: &mut impl Iterator<Item = (usize, char)>,
+    keys: MapKeys,
+    output: &mut String,
+) -> Option<()> {
     let mut expecting_key = true;
     let mut nested_value_depth = 0usize;
-    let length = chars.len();
 
-    while index < length {
-        let current = chars[index];
-        if expecting_key {
-            match current {
-                '}' => {
-                    output.push('}');
-                    return Some(index + 1);
-                }
-                '{' if matches!(keys, MapKeys::Clients) => return None,
-                '{' => {
-                    let object_end = consume_balanced_object_end(chars, index)?;
-                    let raw_key = chars[index..=object_end].iter().collect::<String>();
-                    append_json_string(output, &raw_key);
-                    index = object_end + 1;
-                    expecting_key = false;
-                }
-                '"' => {
-                    let string_end = consume_string_end(chars, index)?;
-                    output.extend(chars[index..=string_end].iter());
-                    index = string_end + 1;
-                    expecting_key = false;
-                }
-                _ => {
-                    output.push(current);
-                    index += 1;
-                }
-            }
-            continue;
-        }
-
-        match current {
+    while let Some((start, ch)) = chars.next() {
+        match ch {
             '"' => {
-                let string_end = consume_string_end(chars, index)?;
-                output.extend(chars[index..=string_end].iter());
-                index = string_end + 1;
+                let end = consume_string_end(chars)?;
+                output.push_str(&input[start..=end]);
+                expecting_key = false;
             }
+            '}' if nested_value_depth == 0 => {
+                output.push('}');
+                return Some(());
+            }
+            '{' if expecting_key => {
+                if matches!(keys, MapKeys::Clients) {
+                    return None;
+                }
+                let end = consume_balanced_object_end(chars)?;
+                append_json_string(output, &input[start..=end]);
+                expecting_key = false;
+            }
+            _ if expecting_key => output.push(ch),
             '{' if matches!(keys, MapKeys::Clients) && nested_value_depth == 0 => {
                 output.push('{');
-                index = append_object_key_map_body(chars, index + 1, MapKeys::Queues, output)?;
-            }
-            '{' | '[' => {
-                nested_value_depth += 1;
-                output.push(current);
-                index += 1;
-            }
-            '}' => {
-                if nested_value_depth == 0 {
-                    output.push('}');
-                    return Some(index + 1);
-                }
-                nested_value_depth -= 1;
-                output.push('}');
-                index += 1;
-            }
-            ']' => {
-                nested_value_depth = nested_value_depth.saturating_sub(1);
-                output.push(']');
-                index += 1;
-            }
-            ',' if nested_value_depth == 0 => {
-                output.push(',');
-                index += 1;
-                expecting_key = true;
+                append_object_key_map_body(input, chars, MapKeys::Queues, output)?;
             }
             _ => {
-                output.push(current);
-                index += 1;
+                match ch {
+                    '{' | '[' => nested_value_depth += 1,
+                    '}' | ']' => nested_value_depth = nested_value_depth.saturating_sub(1),
+                    ',' if nested_value_depth == 0 => expecting_key = true,
+                    _ => {}
+                }
+                output.push(ch);
             }
         }
     }
-
-    Some(index)
+    Some(())
 }
 
 fn append_json_string(output: &mut String, value: &str) {
@@ -433,54 +390,33 @@ fn append_json_string(output: &mut String, value: &str) {
     output.push('"');
 }
 
-fn consume_string_end(chars: &[char], start: usize) -> Option<usize> {
-    let mut index = start + 1;
-    let mut escaped = false;
-    while index < chars.len() {
-        if escaped {
-            escaped = false;
-        } else if chars[index] == '\\' {
-            escaped = true;
-        } else if chars[index] == '"' {
-            return Some(index);
+// The opening delimiter was consumed by the caller. Return the byte offset of its match.
+fn consume_string_end(chars: &mut impl Iterator<Item = (usize, char)>) -> Option<usize> {
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next()?;
+            }
+            '"' => return Some(index),
+            _ => {}
         }
-        index += 1;
     }
     None
 }
 
-fn consume_balanced_object_end(chars: &[char], start: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut index = start;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    while index < chars.len() {
-        let current = chars[index];
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if current == '\\' {
-                escaped = true;
-            } else if current == '"' {
-                in_string = false;
+fn consume_balanced_object_end(chars: &mut impl Iterator<Item = (usize, char)>) -> Option<usize> {
+    let mut depth = 1usize;
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '"' => {
+                consume_string_end(chars)?;
             }
-        } else {
-            match current {
-                '"' => in_string = true,
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(index);
-                    }
-                }
-                _ => {}
-            }
+            '{' => depth += 1,
+            '}' if depth == 1 => return Some(index),
+            '}' => depth -= 1,
+            _ => {}
         }
-        index += 1;
     }
-
     None
 }
 

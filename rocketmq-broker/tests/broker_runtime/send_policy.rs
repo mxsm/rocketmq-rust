@@ -14,6 +14,7 @@
 
 use std::sync::Barrier;
 
+use cheetah_string::CheetahText;
 use parking_lot::Mutex;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
@@ -72,6 +73,10 @@ impl SendMessageHook for Arc<PolicyHook> {
     }
 }
 
+fn transaction_properties(marker: &str) -> CheetahText {
+    format!("OrderId\x01A-17\x02TRAN_MSG\x01{marker}\x02PGROUP\x01policy-producer\x02").into()
+}
+
 fn request(code: RequestCode, topic: &str, transactional: bool) -> RemotingCommand {
     let batch = code == RequestCode::SendBatchMessage;
     let header = SendMessageRequestHeader {
@@ -84,7 +89,7 @@ fn request(code: RequestCode, topic: &str, transactional: bool) -> RemotingComma
         born_timestamp: current_millis() as i64,
         flag: 0,
         properties: Some(if transactional {
-            "OrderId\x01A-17\x02TRAN_MSG\x01true\x02PGROUP\x01policy-producer\x02".into()
+            transaction_properties("true")
         } else if code == RequestCode::SendMessage {
             "OrderId\x01old\x02OrderId\x01A-17\x02POP_CK\x01untrusted\x02TIMER_ORIGINAL_DELIVER_MS\x01123\x02".into()
         } else {
@@ -267,12 +272,17 @@ async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
     let (processor, _) = runtime.init_processor_checked().unwrap();
     let mut half_offsets = Vec::new();
     let mut committed_half = None;
-    for action in [
-        MessageSysFlag::TRANSACTION_COMMIT_TYPE,
-        MessageSysFlag::TRANSACTION_ROLLBACK_TYPE,
+    for (action, marker) in [
+        (MessageSysFlag::TRANSACTION_COMMIT_TYPE, "true"),
+        (MessageSysFlag::TRANSACTION_ROLLBACK_TYPE, "true"),
+        (MessageSysFlag::TRANSACTION_ROLLBACK_TYPE, "TrUe"),
     ] {
-        let response =
-            process_broker_request(&processor, &mut request(RequestCode::SendMessage, "TxTopic", true)).await;
+        let mut send = request(RequestCode::SendMessage, "TxTopic", true);
+        let header = send.read_custom_header_mut::<SendMessageRequestHeader>().unwrap();
+        header.sys_flag = MessageSysFlag::TRANSACTION_PREPARED_TYPE;
+        header.properties = Some(transaction_properties(marker));
+        send.make_custom_header_to_net();
+        let response = process_broker_request(&processor, &mut send).await;
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
         let header = response
             .decode_command_custom_header::<SendMessageResponseHeader>()

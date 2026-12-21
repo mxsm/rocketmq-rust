@@ -224,8 +224,17 @@ impl ClientConfig {
         }
 
         self.namespace = self.resolved_namespace();
-        self.namespace_initialized.store(true, Ordering::Release);
+        self.set_namespace_initialized(true);
         self.namespace.clone()
+    }
+
+    // Clones have separate namespace values. Detach the shared flag before changing it.
+    fn set_namespace_initialized(&mut self, initialized: bool) {
+        if let Some(flag) = Arc::get_mut(&mut self.namespace_initialized) {
+            *flag.get_mut() = initialized;
+        } else if self.namespace_initialized.load(Ordering::Acquire) != initialized {
+            self.namespace_initialized = Arc::new(AtomicBool::new(initialized));
+        }
     }
 
     pub(crate) fn resolved_namespace(&self) -> Option<CheetahString> {
@@ -255,7 +264,7 @@ impl ClientConfig {
     #[inline]
     pub fn set_namesrv_addr(&mut self, namesrv_addr: CheetahString) {
         self.namesrv_addr = Some(namesrv_addr);
-        self.namespace_initialized.store(false, Ordering::Release);
+        self.set_namespace_initialized(false);
     }
 
     #[inline]
@@ -357,7 +366,7 @@ impl ClientConfig {
     #[inline]
     pub fn set_namespace(&mut self, namespace: CheetahString) {
         self.namespace = Some(namespace);
-        self.namespace_initialized.store(true, Ordering::Release);
+        self.set_namespace_initialized(true);
     }
 
     #[inline]
@@ -707,6 +716,7 @@ impl ClientConfig {
         self.instance_name = other.instance_name.clone();
         self.client_callback_executor_threads = other.client_callback_executor_threads;
         self.namespace = other.namespace.clone();
+        self.set_namespace_initialized(other.namespace_initialized.load(Ordering::Acquire));
         self.namespace_v2 = other.namespace_v2.clone();
         self.access_channel = other.access_channel;
         self.poll_name_server_interval = other.poll_name_server_interval;
@@ -907,6 +917,40 @@ mod tests {
         let wrapped = config.queues_with_namespace(queues);
         assert_eq!(wrapped[0].topic_str(), "ns%topic_a");
         assert_eq!(wrapped[1].topic_str(), "ns%topic_b");
+    }
+
+    #[test]
+    fn cloned_configs_resolve_endpoint_namespaces_independently() {
+        let mut config = ClientConfig::default();
+        config.set_namesrv_addr("MQ_INST_abc_def.example.com:9876".into());
+        let mut cloned = config.clone_client_config();
+
+        assert_eq!(cloned.with_namespace("Orders"), "MQ_INST_abc_def%Orders");
+        assert_eq!(config.resolved_namespace().as_deref(), Some("MQ_INST_abc_def"));
+        assert_eq!(config.with_namespace("Orders"), "MQ_INST_abc_def%Orders");
+    }
+
+    #[test]
+    fn explicit_namespace_on_a_clone_leaves_the_original_endpoint_unresolved() {
+        let mut config = ClientConfig::default();
+        config.set_namesrv_addr("MQ_INST_abc_def.example.com:9876".into());
+        let mut cloned = config.clone();
+        cloned.set_namespace("manual".into());
+
+        assert_eq!(config.with_namespace("Orders"), "MQ_INST_abc_def%Orders");
+        assert_eq!(cloned.with_namespace("Orders"), "manual%Orders");
+    }
+
+    #[test]
+    fn reset_resolves_the_source_endpoint_after_an_explicit_namespace() {
+        let mut source = ClientConfig::default();
+        source.set_namesrv_addr("MQ_INST_abc_def.example.com:9876".into());
+        let mut target = ClientConfig::default();
+        target.set_namespace("old".into());
+        target.reset_client_config(&source);
+
+        assert_eq!(target.with_namespace("Orders"), "MQ_INST_abc_def%Orders");
+        assert_eq!(source.with_namespace("Orders"), "MQ_INST_abc_def%Orders");
     }
 
     #[test]

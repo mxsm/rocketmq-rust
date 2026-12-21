@@ -358,9 +358,9 @@ async fn send_deferred_network(
                 ResponseDisposition::TransportWritten,
             )))
         }
-        ResponseSendResult::Rejected(outcome) => {
-            response_claim.finish(terminal_state_for_completion(outcome));
-            Ok(outcome)
+        ResponseSendResult::Rejected(send_rejection) => {
+            response_claim.finish(terminal_state_for_completion(send_rejection));
+            Ok(send_rejection)
         }
         ResponseSendResult::OperationalFailure(error) => {
             response_claim.finish(terminal_for_operational_failure(&error));
@@ -424,9 +424,9 @@ async fn send_network_response(
                 ResponseDisposition::TransportWritten,
             )))
         }
-        ResponseSendResult::Rejected(outcome) => {
-            claim.finish(terminal_state_for_completion(outcome));
-            Ok(outcome)
+        ResponseSendResult::Rejected(send_rejection) => {
+            claim.finish(terminal_state_for_completion(send_rejection));
+            Ok(send_rejection)
         }
         ResponseSendResult::OperationalFailure(error) => {
             claim.finish(terminal_for_operational_failure(&error));
@@ -460,7 +460,7 @@ async fn send_local_response(
             request_id,
             ResponseDisposition::InProcessAccepted,
         ))),
-        Err(outcome) => Ok(outcome),
+        Err(handoff_completion) => Ok(handoff_completion),
     }
 }
 
@@ -506,8 +506,8 @@ fn current_stop(control: &RequestControlView) -> Option<ResponseStop> {
     }
 }
 
-fn terminal_state_for_completion(outcome: ResponseCompletionResult) -> ResponseTerminalState {
-    match outcome {
+fn terminal_state_for_completion(completion: ResponseCompletionResult) -> ResponseTerminalState {
+    match completion {
         ResponseCompletionResult::Completed(_) => ResponseTerminalState::Completed,
         ResponseCompletionResult::AlreadyCompleted(state) => state,
         ResponseCompletionResult::Cancelled => ResponseTerminalState::Cancelled,

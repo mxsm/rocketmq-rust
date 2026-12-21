@@ -324,7 +324,9 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `queue_id` - The queue ID
     ///
     /// # Returns
-    /// The max offset, or None if not found
+    /// The local file store returns the next logical offset for this topic and queue ID
+    /// wrapped in `Some`. A missing entry yields `Some(0)`, the same result as an entry
+    /// whose next offset is zero.
     fn get_max_offset(&self, topic: &CheetahString, queue_id: i32) -> Option<i64>;
 
     /// Get max physical offset across all consume queues

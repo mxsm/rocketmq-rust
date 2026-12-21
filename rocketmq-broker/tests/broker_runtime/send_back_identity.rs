@@ -18,7 +18,8 @@ use super::*;
 async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_log() {
     let mut runtime = new_phase3_test_runtime("send-back-origin-metadata").await;
     let topic = CheetahString::from_static_str("send-back-origin-topic");
-    let group = CheetahString::from_static_str("send-back-origin-group");
+    // The DLQ prefix brings this group name to 128 bytes, one beyond the ordinary topic limit.
+    let group = CheetahString::from_string("g".repeat(123));
     runtime
         .runtime_state_mut()
         .topic_config_manager()

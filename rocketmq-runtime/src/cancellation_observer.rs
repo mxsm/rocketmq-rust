@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Lock-free checks and waits on a [`CancellationToken`].
+//! Atomic cancellation checks and sharded waits on a [`CancellationToken`].
 
 use std::fmt;
 use std::future::Future;
@@ -30,16 +30,14 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tokio_util::sync::WaitForCancellationFutureOwned;
 
-/// Waiter lists per observer. Each thread uses one of them, so waits that start on different
-/// worker threads do not share a lock.
+/// Number of shared waiter lists per observer.
 const WAITER_SHARDS: usize = 8;
 
-/// Observes one [`CancellationToken`] without taking its lock.
+/// Observes one [`CancellationToken`] using an atomic flag and shared waiter lists.
 ///
-/// `CancellationToken::is_cancelled` locks the token's tree node, and every wait on the token
-/// locks it on each poll. When many tasks on different threads check one token, such as all
-/// requests of a connection, that lock moves between cores on every check. An observer reads an
-/// atomic flag instead, and its waits register in per-thread waiter lists.
+/// `is_cancelled()` reads the flag with one atomic load. Waits register with one of
+/// eight `Notify` shards. Each thread selects a shard on first use, and multiple
+/// threads can share the same shard.
 ///
 /// The flag is set while the token is being cancelled: the observer registers a waker with the
 /// token, which [`CancellationToken::cancel`] calls before it returns, also when the cancellation

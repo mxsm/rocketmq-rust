@@ -185,10 +185,8 @@ pub trait HAService: Sync {
     /// A reference to an `Option<GeneralHAClient>` instance.
     fn get_ha_client(&self) -> Option<&GeneralHAClient>;
 
-    /// Get the maximum offset across all slaves
-    ///
-    /// # Returns
-    /// Atomic reference to the maximum slave offset
+    /// Returns a snapshot of the highest offset acknowledged by a slave so far.
+    /// Call this method again to read the latest value.
     fn get_push_to_slave_max_offset(&self) -> i64;
 
     /// Get HA runtime information
@@ -206,14 +204,17 @@ pub trait HAService: Sync {
     /// Reference to the wait/notify object
     fn get_wait_notify_object(&self) -> &Notify;
 
-    /// Check if the slave is keeping up with the master
+    /// Checks whether replication meets the HA service requirements.
     ///
-    /// If the offset gap exceeds haSlaveFallBehindMax, then the slave is not OK.
+    /// The default service requires at least one connection and a gap strictly below
+    /// `ha_max_gap_not_in_sync`. The gap is `master_put_where` minus the highest
+    /// acknowledged offset. The auto-switch service also accepts an in-sync replica
+    /// count greater than one.
     ///
     /// # Parameters
     /// * `master_put_where` - Current write position of the master
     ///
     /// # Returns
-    /// Whether the slave is keeping up
+    /// Whether replication meets the HA service requirements
     async fn is_slave_ok(&self, master_put_where: i64) -> bool;
 }

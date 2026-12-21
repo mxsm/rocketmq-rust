@@ -1330,9 +1330,9 @@ fn registry_shutdown_is_typed_idempotent_and_rejects_new_ownership() {
         .register(DeferredRequest::new(11, harness.parts::<u64>(harness.identity(205))))
         .expect("shutdown registration");
     registration.commit().expect("shutdown commit");
-    let outcome = registry.shutdown();
-    let DeferredRegistryShutdownStatus::Completed(stats) = outcome else {
-        panic!("first shutdown must complete: {outcome:?}");
+    let shutdown_status = registry.shutdown();
+    let DeferredRegistryShutdownStatus::Completed(stats) = shutdown_status else {
+        panic!("first shutdown must complete: {shutdown_status:?}");
     };
     assert_eq!(stats.detached_entries(), 1);
     assert_eq!(stats.terminalized_responses(), 1);
@@ -1343,11 +1343,14 @@ fn registry_shutdown_is_typed_idempotent_and_rejects_new_ownership() {
 
     let called = Arc::new(AtomicBool::new(false));
     let builder_called = Arc::clone(&called);
-    let outcome = registry.register_with(harness.parts::<u64>(harness.identity(206)), move |_| {
+    let post_shutdown_registration = registry.register_with(harness.parts::<u64>(harness.identity(206)), move |_| {
         builder_called.store(true, Ordering::SeqCst);
         Ok::<_, BuilderFailure>(12)
     });
-    assert!(matches!(outcome, DeferredRegistrationResult::ParentCancelled));
+    assert!(matches!(
+        post_shutdown_registration,
+        DeferredRegistrationResult::ParentCancelled
+    ));
     assert!(!called.load(Ordering::SeqCst));
     assert_registry_released(&registry, &harness.admission);
 }

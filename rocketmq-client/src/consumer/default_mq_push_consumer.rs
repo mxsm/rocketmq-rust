@@ -1418,10 +1418,7 @@ impl DefaultMQPushConsumer {
     }
 
     pub fn set_name_server_addr(&mut self, name_server_addr: CheetahString) {
-        self.client_config.namesrv_addr = Some(name_server_addr);
-        self.client_config
-            .namespace_initialized
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.client_config.set_namesrv_addr(name_server_addr);
     }
 }
 
@@ -2112,6 +2109,19 @@ mod tests {
             .set_consume_orderly(true);
 
         assert!(consumer.is_consume_orderly());
+    }
+
+    #[tokio::test]
+    async fn push_facade_namespace_from_endpoint_is_also_resolved_by_the_consumer_impl() {
+        let mut consumer = DefaultMQPushConsumer::builder(test_runtime())
+            .consumer_group("push_endpoint_group")
+            .name_server_addr("MQ_INST_abc_def.example.com:9876")
+            .build();
+
+        consumer.subscribe("Orders", "*").await.unwrap();
+
+        let inner = consumer.default_mqpush_consumer_impl.as_ref().unwrap();
+        assert_eq!(inner.with_namespace("Orders"), "MQ_INST_abc_def%Orders");
     }
 
     #[tokio::test]

@@ -18,12 +18,24 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
+use crate::protocol::fastjson::decode_with_numeric_keys;
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ElectMasterResponseBody {
     pub broker_member_group: Option<BrokerMemberGroup>,
     pub sync_state_set: HashSet<i64>,
+}
+
+impl ElectMasterResponseBody {
+    /// Decodes a Controller election response whose broker IDs may be unquoted Java Fastjson keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoding error if the body cannot be read as an election result.
+    pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
+        decode_with_numeric_keys(bytes)
+    }
 }
 
 #[cfg(test)]
@@ -33,6 +45,20 @@ mod tests {
     use cheetah_string::CheetahString;
 
     use super::*;
+
+    #[test]
+    fn decode_election_with_unquoted_broker_ids() {
+        let body = br#"{
+            "brokerMemberGroup":{"brokerAddrs":{1:"127.0.0.1:10911",12:"127.0.0.1:10922"},
+                "brokerName":"broker-a","cluster":"DefaultCluster"},
+            "syncStateSet":[1]
+        }"#;
+        let decoded = ElectMasterResponseBody::decode(body).unwrap();
+        let group = decoded.broker_member_group.unwrap();
+        assert_eq!(group.broker_addrs[&1], "127.0.0.1:10911");
+        assert_eq!(group.broker_addrs[&12], "127.0.0.1:10922");
+        assert_eq!(decoded.sync_state_set, HashSet::from([1]));
+    }
 
     #[test]
     fn serde_round_trip_preserves_the_election_result() {

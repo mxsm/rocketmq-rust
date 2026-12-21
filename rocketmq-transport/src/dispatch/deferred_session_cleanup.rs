@@ -620,7 +620,7 @@ mod tests {
         let installer_calls = Arc::new(AtomicUsize::new(0));
         let observed_installer = Arc::clone(&installer_calls);
 
-        let outcome = capability
+        let cleanup_install_result = capability
             .install(
                 move || {
                     observed_cleanup.fetch_add(1, Ordering::SeqCst);
@@ -632,7 +632,10 @@ mod tests {
             )
             .expect("closed cleanup installation is a normal outcome");
 
-        assert!(matches!(outcome, SessionCleanupInstallResult::SessionClosed));
+        assert!(matches!(
+            cleanup_install_result,
+            SessionCleanupInstallResult::SessionClosed
+        ));
         assert_eq!(installer_calls.load(Ordering::SeqCst), 0);
         assert_eq!(cleanup_calls.load(Ordering::SeqCst), 0);
         assert_eq!(owner.target_counts(), (0, 0));
@@ -645,7 +648,7 @@ mod tests {
         let cleanup_calls = Arc::new(AtomicUsize::new(0));
         let observed_cleanup = Arc::clone(&cleanup_calls);
 
-        let outcome = capability
+        let cleanup_install_result = capability
             .install(
                 move || {
                     observed_cleanup.fetch_add(1, Ordering::SeqCst);
@@ -654,7 +657,7 @@ mod tests {
             )
             .expect("installer rejection preserves a normal typed value");
 
-        let SessionCleanupInstallResult::Rejected(error) = outcome else {
+        let SessionCleanupInstallResult::Rejected(error) = cleanup_install_result else {
             panic!("installer rejection must not expose the private enrollment")
         };
         assert_eq!(error, "installer-rejected");
@@ -671,7 +674,7 @@ mod tests {
         let cleanup_calls = Arc::new(AtomicUsize::new(0));
         let observed_cleanup = Arc::clone(&cleanup_calls);
 
-        let outcome = capability
+        let cleanup_install_result = capability
             .install(
                 move || {
                     observed_cleanup.fetch_add(1, Ordering::SeqCst);
@@ -679,7 +682,7 @@ mod tests {
                 Ok::<_, ((), SessionCleanupEnrollment)>,
             )
             .expect("cleanup installation contract");
-        let SessionCleanupInstallResult::Installed(enrollment) = outcome else {
+        let SessionCleanupInstallResult::Installed(enrollment) = cleanup_install_result else {
             panic!("open cleanup capability must install")
         };
         assert_eq!(owner.target_counts(), (1, 1));

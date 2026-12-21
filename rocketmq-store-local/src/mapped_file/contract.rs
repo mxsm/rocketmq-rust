@@ -61,10 +61,8 @@ pub trait MappedFile {
     where
         Self: 'a;
 
-    /// Returns the file name of the mapped file.
-    ///
-    /// # Returns
-    /// A `String` representing the name of the file.
+    /// Returns the stored file name as a borrowed `&CheetahString`.
+    /// For `DefaultMappedFile`, the name can include the directory path.
     fn get_file_name(&self) -> &CheetahString;
 
     /// Renames the mapped file to the specified file name.

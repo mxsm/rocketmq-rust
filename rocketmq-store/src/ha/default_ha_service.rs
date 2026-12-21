@@ -1112,8 +1112,13 @@ mod tests {
         service.notify_transfer_some(128).await;
 
         let runtime_info = service.get_runtime_info(128);
-        assert_eq!(service.get_push_to_slave_max_offset(), 128);
+        let snapshot = service.get_push_to_slave_max_offset();
         assert_eq!(runtime_info.group_transfer_ack_notify_count, 2);
+
+        service.notify_transfer_some(256).await;
+        service.notify_transfer_some(192).await;
+        assert_eq!(snapshot, 128);
+        assert_eq!(service.get_push_to_slave_max_offset(), 256);
         let _ = std::fs::remove_dir_all(temp_root);
     }
 

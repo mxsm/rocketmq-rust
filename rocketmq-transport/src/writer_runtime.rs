@@ -915,8 +915,8 @@ mod queue_regression_tests {
         }
     }
 
-    fn expect_enqueued(outcome: WriterEnqueueResult) {
-        match outcome {
+    fn expect_enqueued(enqueue_result: WriterEnqueueResult) {
+        match enqueue_result {
             WriterEnqueueResult::Enqueued => {}
             WriterEnqueueResult::Full(write) | WriterEnqueueResult::Closed(write) => {
                 drop(write);
@@ -925,8 +925,8 @@ mod queue_regression_tests {
         }
     }
 
-    fn expect_full(outcome: WriterEnqueueResult) {
-        match outcome {
+    fn expect_full(enqueue_result: WriterEnqueueResult) {
+        match enqueue_result {
             WriterEnqueueResult::Full(write) => drop(write),
             WriterEnqueueResult::Enqueued => panic!("full writer queue accepted the test item"),
             WriterEnqueueResult::Closed(write) => {

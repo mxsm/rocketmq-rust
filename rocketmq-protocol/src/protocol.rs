@@ -92,6 +92,7 @@ impl<'de> Deserialize<'de> for DataVersion {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Helper {
+            #[serde(default)]
             state_version: i64,
             timestamp: i64,
             counter: i64,
@@ -518,6 +519,7 @@ mod tests {
     use serde::Serialize;
     use serde::Serializer;
 
+    use super::DataVersion;
     use super::RemotingDeserializable;
     use super::RemotingSerializable;
 
@@ -549,6 +551,12 @@ mod tests {
         assert_eq!(error.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
         assert_eq!(error.descriptor().public_message(), "Serialization failed");
         assert_json_source(&error);
+    }
+
+    #[test]
+    fn decode_data_version_without_state_version() {
+        let version = DataVersion::decode(br#"{"counter":7,"timestamp":1700000000123}"#).unwrap();
+        assert_eq!(version, DataVersion::with_values(0, 1_700_000_000_123, 7));
     }
 
     #[test]

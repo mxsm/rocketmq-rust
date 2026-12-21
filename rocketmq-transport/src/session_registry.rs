@@ -559,7 +559,7 @@ impl ServerRequestSender {
             PendingRequestRegistrationResult::OperationalFailure(source) => {
                 return Err(TransportError::request_failed(
                     crate::error::RequestOperation::Register,
-                    crate::request_outcome::OutboundRequestStage::BeforeWrite,
+                    crate::outbound_request::OutboundRequestStage::BeforeWrite,
                     source,
                 ))
             }
@@ -589,17 +589,17 @@ impl ServerRequestSender {
                 fail_closed.complete();
                 return Err(request_transport_error(
                     crate::error::RequestOperation::Write,
-                    crate::request_outcome::OutboundRequestStage::BeforeWrite,
+                    crate::outbound_request::OutboundRequestStage::BeforeWrite,
                     source,
                 ));
             }
             ServerCommandDisposition::OperationalFailure { progress, error } => {
                 let stage = match progress {
                     crate::dispatch::WriteProgress::NotStarted => {
-                        crate::request_outcome::OutboundRequestStage::BeforeWrite
+                        crate::outbound_request::OutboundRequestStage::BeforeWrite
                     }
                     crate::dispatch::WriteProgress::PossiblyPartial => {
-                        crate::request_outcome::OutboundRequestStage::Writing
+                        crate::outbound_request::OutboundRequestStage::Writing
                     }
                 };
                 return Err(TransportError::request_failed(
@@ -623,21 +623,21 @@ impl ServerRequestSender {
             Ok(Ok(PendingRequestCompletion::OperationalFailure(source))) => {
                 return Err(TransportError::request_failed(
                     crate::error::RequestOperation::AwaitResponse,
-                    crate::request_outcome::OutboundRequestStage::AwaitingResponse,
+                    crate::outbound_request::OutboundRequestStage::AwaitingResponse,
                     source,
                 ));
             }
             Ok(Ok(PendingRequestCompletion::WriteFailed(failure))) => {
                 return Err(TransportError::request_failed(
                     crate::error::RequestOperation::AwaitResponse,
-                    crate::request_outcome::OutboundRequestStage::AwaitingResponse,
+                    crate::outbound_request::OutboundRequestStage::AwaitingResponse,
                     PendingRequestCompletion::write_failure_error(failure),
                 ));
             }
             Ok(Err(_)) => {
                 return Err(TransportError::request_failed(
                     crate::error::RequestOperation::AwaitResponse,
-                    crate::request_outcome::OutboundRequestStage::AwaitingResponse,
+                    crate::outbound_request::OutboundRequestStage::AwaitingResponse,
                     connection_failed_without_source(TransportStage::Closed),
                 ))
             }
@@ -651,7 +651,7 @@ impl ServerRequestSender {
                 self.session.terminate().await;
                 return Err(TransportError::request_failed(
                     crate::error::RequestOperation::AwaitResponse,
-                    crate::request_outcome::OutboundRequestStage::AwaitingResponse,
+                    crate::outbound_request::OutboundRequestStage::AwaitingResponse,
                     source,
                 ));
             }
@@ -667,7 +667,7 @@ impl ServerRequestSender {
 
 fn request_transport_error(
     operation: crate::error::RequestOperation,
-    stage: crate::request_outcome::OutboundRequestStage,
+    stage: crate::outbound_request::OutboundRequestStage,
     source: SharedError,
 ) -> TransportError {
     TransportError::request_failed(operation, stage, source)
@@ -993,7 +993,7 @@ mod tests {
             crate::error_helpers::connection_failed_without_source(crate::error_helpers::TransportStage::Connect);
         let error = request_transport_error(
             crate::error::RequestOperation::Write,
-            crate::request_outcome::OutboundRequestStage::Writing,
+            crate::outbound_request::OutboundRequestStage::Writing,
             Arc::clone(&stage),
         );
 

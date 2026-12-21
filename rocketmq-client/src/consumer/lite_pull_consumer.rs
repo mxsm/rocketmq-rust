@@ -274,7 +274,9 @@ pub trait AssignmentControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the consumer is not in the running state.
+    /// The default LitePull consumer returns an error if its internal implementation
+    /// has not been initialized. After a successful [`assign`](Self::assign),
+    /// `assignment()` can return the configured queues even before `start()`.
     async fn assignment(&self) -> crate::ClientResult<HashSet<MessageQueue>>;
 
     /// Manually assigns the given [`MessageQueue`]s to this consumer, bypassing broker rebalance.
@@ -311,7 +313,8 @@ pub trait AssignmentControl: Send + Sync {
 
     /// Seeks the fetch position of the specified [`MessageQueue`] to the given offset.
     ///
-    /// The next [`poll`] invocation will return messages starting from `offset`.
+    /// The next pull for this queue starts at `offset`. The next [`poll`] can return
+    /// messages from another assigned queue or an empty batch if the timeout expires.
     /// This function does not block the calling thread.
     ///
     /// # Arguments
