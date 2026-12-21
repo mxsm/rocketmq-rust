@@ -18,6 +18,7 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::message::StoredMessage;
+use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
 use rocketmq_runtime::common::time_utils::current_millis;
 
 use crate::consumer::listener::consume_return_type::ConsumeReturnType;
@@ -100,14 +101,10 @@ impl ConsumeMessageTraceHookImpl {
         }
     }
 
-    /// Removes namespace prefix from a name string.
-    ///
-    /// Extracts the portion after the last `%` character. If no `%` exists, returns the input
-    /// unchanged. RocketMQ uses the format `namespace%name` to represent namespaced resources.
     #[inline]
     fn without_namespace(name: &CheetahString) -> CheetahString {
-        if let Some(pos) = name.as_str().rfind('%') {
-            CheetahString::from_slice(&name[pos + 1..])
+        if name.as_str().contains(NamespaceUtil::NAMESPACE_SEPARATOR) {
+            CheetahString::from_string(NamespaceUtil::without_namespace(name.as_str()))
         } else {
             name.clone()
         }
@@ -381,6 +378,30 @@ mod tests {
         assert_eq!(contexts[1].region_id.as_str(), "RegionC");
         assert_eq!(contexts[1].access_channel, Some(AccessChannel::Cloud));
         assert!(!contexts[1].is_success);
+    }
+
+    #[test]
+    fn consume_trace_preserves_resource_prefixes_and_embedded_percent_signs() {
+        let dispatcher = Arc::new(CapturingTraceDispatcher::new());
+        let hook = ConsumeMessageTraceHookImpl::new(dispatcher.clone());
+        let messages = vec![
+            message("%DLQ%tenant%orders", 1, "RegionA", None),
+            message("tenant%orders%eu", 2, "RegionA", None),
+        ];
+        let mut context = ConsumeMessageContext::new(CheetahString::from_static_str("%workers"), &messages)
+            .with_access_channel(AccessChannel::Local);
+
+        hook.consume_message_before(&mut context);
+        hook.consume_message_after(&mut context);
+
+        let contexts = dispatcher.contexts();
+        assert_eq!(contexts.len(), 2);
+        for trace in contexts {
+            assert_eq!(trace.group_name, "%workers");
+            let beans = trace.trace_beans.unwrap();
+            assert_eq!(beans[0].topic, "%DLQ%orders");
+            assert_eq!(beans[1].topic, "orders%eu");
+        }
     }
 
     #[test]
