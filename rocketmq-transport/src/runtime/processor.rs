@@ -248,9 +248,9 @@ impl ResponseObservation {
         };
         let event = match result {
             Ok(ResponseCompletionResult::Completed(receipt)) => ResponseLifecycleEvent::DeliveryCompleted(*receipt),
-            Ok(outcome) => ResponseLifecycleEvent::Failed {
-                completion: Some(*outcome),
-                progress: response_completion_progress(*outcome),
+            Ok(completion) => ResponseLifecycleEvent::Failed {
+                completion: Some(*completion),
+                progress: response_completion_progress(*completion),
             },
             Err(error) => ResponseLifecycleEvent::Failed {
                 completion: None,
@@ -295,9 +295,9 @@ impl ResponseDeliveryEvent {
     fn from_result(result: Result<ResponseCompletionResult, ResponseOperationalFailure>) -> Self {
         match result {
             Ok(ResponseCompletionResult::Completed(receipt)) => Self::DeliveryCompleted(receipt),
-            Ok(outcome) => Self::Failed {
-                completion: Some(outcome),
-                progress: response_completion_progress(outcome),
+            Ok(completion) => Self::Failed {
+                completion: Some(completion),
+                progress: response_completion_progress(completion),
             },
             Err(error) => Self::Failed {
                 completion: None,
@@ -307,8 +307,8 @@ impl ResponseDeliveryEvent {
     }
 }
 
-const fn response_completion_progress(outcome: ResponseCompletionResult) -> Option<WriteProgress> {
-    match outcome {
+const fn response_completion_progress(completion: ResponseCompletionResult) -> Option<WriteProgress> {
+    match completion {
         ResponseCompletionResult::Completed(_) | ResponseCompletionResult::AlreadyCompleted(_) => None,
         ResponseCompletionResult::DeadlineExpired
         | ResponseCompletionResult::Cancelled
