@@ -738,9 +738,9 @@ async fn send_boundary_response(
                 Ok(ResponseCompletionResult::Completed(receipt)) => {
                     crate::runtime::processor::ResponseLifecycleEvent::DeliveryCompleted(*receipt)
                 }
-                Ok(outcome) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
-                    completion: Some(*outcome),
-                    progress: write_progress_for_completion(*outcome),
+                Ok(boundary_response_completion) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
+                    completion: Some(*boundary_response_completion),
+                    progress: write_progress_for_completion(*boundary_response_completion),
                 },
                 Err(error) => crate::runtime::processor::ResponseLifecycleEvent::Failed {
                     completion: None,
@@ -749,7 +749,7 @@ async fn send_boundary_response(
             },
         );
         return result
-            .map(|outcome| match outcome {
+            .map(|boundary_response_completion| match boundary_response_completion {
                 ResponseCompletionResult::Completed(_) => BoundaryResponseAttempt::Delivered,
                 ResponseCompletionResult::SessionClosed => BoundaryResponseAttempt::SessionClosed,
                 ResponseCompletionResult::AlreadyCompleted(_)
