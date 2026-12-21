@@ -19,7 +19,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json_any_key::*;
 
-use crate::protocol::admin::consume_stats::append_message_queue_object_key;
 use crate::protocol::admin::consume_stats::normalize_nonstandard_offset_table_keys;
 use crate::protocol::admin::topic_offset::TopicOffset;
 use crate::protocol::RemotingDeserializable;
@@ -72,25 +71,21 @@ impl TopicStatsTable {
     ///
     /// Returns an error if a queue or an offset cannot be serialized.
     pub fn encode_java_compatible(&self) -> rocketmq_error::Result<Vec<u8>> {
-        let mut body = String::from("{\"offsetTable\":{");
+        let encode_error = |error| crate::error::serialization_source("serialize", "JSON", error);
+        let mut body = Vec::with_capacity(128);
+        body.extend_from_slice(b"{\"offsetTable\":{");
         for (index, (queue, offset)) in self.offset_table.iter().enumerate() {
             if index > 0 {
-                body.push(',');
+                body.push(b',');
             }
-            append_message_queue_object_key(&mut body, queue)?;
-            body.push(':');
-            body.push_str(
-                &serde_json::to_string(offset)
-                    .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-            );
+            serde_json::to_writer(&mut body, queue).map_err(encode_error)?;
+            body.push(b':');
+            serde_json::to_writer(&mut body, offset).map_err(encode_error)?;
         }
-        body.push_str("},\"topicPutTps\":");
-        body.push_str(
-            &serde_json::to_string(&self.topic_put_tps)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push('}');
-        Ok(body.into_bytes())
+        body.extend_from_slice(b"},\"topicPutTps\":");
+        serde_json::to_writer(&mut body, &self.topic_put_tps).map_err(encode_error)?;
+        body.push(b'}');
+        Ok(body)
     }
 
     pub fn decode(body: &[u8]) -> rocketmq_error::Result<Self> {
