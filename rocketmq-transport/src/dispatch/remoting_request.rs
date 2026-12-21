@@ -159,7 +159,7 @@ impl RemotingRequest {
     ///     TransportContractViolation,
     /// };
     ///
-    /// fn callback_outcome(
+    /// fn no_reply_for_handled_callback(
     ///     request: &RemotingRequest,
     /// ) -> Result<ResponseAction, TransportContractViolation> {
     ///     let marker = request.protocol_no_response(ProtocolNoResponseReason::CallbackHandled)?;
