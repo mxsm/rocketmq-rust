@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **refactor(transport):** Rename the private `request_outcome` module to `outbound_request`, matching the `OutboundRequest` prefix of the six types it defines. The types are still exported from `rocketmq_transport::api` under the same names ([#15370](https://github.com/mxsm/rocketmq-rust/issues/15370)).
 - **docs(store):** Clarify that the local file store's `ConsumeQueueStoreTrait::get_max_offset` returns `Some(0)` both for a missing entry and for an entry whose next logical offset is zero ([#15379](https://github.com/mxsm/rocketmq-rust/issues/15379)).
 - **refactor(transport):** Rename the `response_outcome_progress` helper to `write_progress_for_completion` in the authorized dispatcher, so both call sites name the progress of the write they report ([#15278](https://github.com/mxsm/rocketmq-rust/issues/15278)).
 - **refactor(transport):** Rename the `deferred_response_outcome` helper to `deferred_attempt_from_completion` in `DeferredResponder`, so the conversion from a `ResponseCompletionResult` back to a `DeferredResponseAttempt` reads in both directions ([#15271](https://github.com/mxsm/rocketmq-rust/issues/15271)).
