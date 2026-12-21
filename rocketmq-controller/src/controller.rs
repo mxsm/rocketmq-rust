@@ -381,10 +381,18 @@ pub trait Controller: Send + Sync {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```no_run
+    /// use std::collections::HashSet;
+    /// use rocketmq_protocol::protocol::body::sync_state_set_body::SyncStateSet;
+    /// # use rocketmq_controller::{Controller, ControllerResult};
+    /// # use rocketmq_protocol::protocol::header::controller::alter_sync_state_set_request_header::AlterSyncStateSetRequestHeader;
+    /// # async fn propose<C: Controller>(controller: &C, header: &AlterSyncStateSetRequestHeader, epoch: i32) -> ControllerResult<()> {
     /// // Master detects slave caught up
-    /// let new_isr = HashSet::from([0, 1, 2]); // broker IDs
-    /// controller.alter_sync_state_set(header, SyncStateSet::new(new_isr, epoch)).await?;
+    /// let new_isr = HashSet::from([0_i64, 1, 2]); // broker IDs
+    /// let proposed = SyncStateSet::with_values(new_isr, epoch);
+    /// let _reply = controller.alter_sync_state_set(header, proposed).await?;
+    /// # Ok(())
+    /// # }
     /// ```
     async fn alter_sync_state_set(
         &self,
