@@ -211,8 +211,9 @@ impl CriticalFailureState {
 
     /// Subscribes to bounded failure notifications.
     ///
-    /// The subscription is a signal, not the record: when the channel is full the
-    /// notification is dropped and [`Self::pending`] still reports the failure.
+    /// If the channel is full, the new notification is dropped. [`Self::pending`] retains
+    /// the first unhandled failure, which may be an earlier one. [`Self::occurrences`]
+    /// counts every recorded failure, including those whose notifications were dropped.
     ///
     /// # Errors
     ///
