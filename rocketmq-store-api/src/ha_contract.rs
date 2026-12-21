@@ -101,12 +101,16 @@ pub enum AckPolicy {
 }
 
 impl AckPolicy {
-    /// Converts a legacy ACK count or sentinel at a wire/configuration boundary.
+    /// Converts a legacy acknowledgement count. A value equal to
+    /// `all_in_sync_state_set` selects `AllInSyncSet` first, even for zero or one.
+    /// Otherwise, one selects `LocalDurable` and larger valid counts select
+    /// `ReplicaCount`.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreContractViolation::HaInvalidAckPolicy`] for zero, negative values other than
-    /// `all_in_sync_state_set`, or values that cannot be represented as `usize`.
+    /// For values other than the sentinel, returns
+    /// [`StoreContractViolation::HaInvalidAckPolicy`] when the count is
+    /// nonpositive or too large for `usize`.
     pub fn try_from_legacy(value: i32, all_in_sync_state_set: i32) -> Result<Self, StoreContractViolation> {
         if value == all_in_sync_state_set {
             return Ok(Self::AllInSyncSet);
