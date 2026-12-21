@@ -14,6 +14,9 @@
 
 use std::sync::LazyLock;
 
+use cheetah_string::CheetahString;
+use rocketmq_model::message::StoredMessage;
+
 pub(crate) mod assigned_message_queue;
 pub(crate) mod bounded_consume_scheduler;
 pub(crate) mod consume_message_concurrently_service;
@@ -38,6 +41,14 @@ pub(crate) mod pull_request_ext;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod push_consume_bench_support;
 pub(crate) mod re_balance;
+
+fn retry_origin_message_id(msg: &StoredMessage) -> CheetahString {
+    msg.properties
+        .origin_message_id()
+        .filter(|id| !id.trim().is_empty())
+        .map(CheetahString::from_slice)
+        .unwrap_or_else(|| CheetahString::from_slice(msg.client_msg_id().as_str()))
+}
 
 pub(crate) static PULL_MAX_IDLE_TIME: LazyLock<u64> = LazyLock::new(|| {
     std::env::var("rocketmq.client.pull.pullMaxIdleTime")

@@ -1865,11 +1865,7 @@ impl DefaultMQPushConsumerImpl {
         msg: &StoredMessage,
         max_reconsume_times: i32,
     ) -> Result<(), rocketmq_model::message::PropertyError> {
-        let origin_msg_id = msg
-            .properties
-            .get(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
-            .map(CheetahString::from_slice)
-            .unwrap_or_else(|| CheetahString::from_slice(msg.offset_msg_id().as_str()));
+        let origin_msg_id = super::retry_origin_message_id(msg);
         new_msg.put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, origin_msg_id)?;
         new_msg.put_property(MessageConst::PROPERTY_RETRY_TOPIC, msg.topic())?;
         new_msg.put_property(
@@ -3119,6 +3115,9 @@ mod tests {
         consumer.update_consumer_config(|config| config.consumer_group = CheetahString::from_static_str("PushGroup"));
         let mut msg = stored_message_for_send_back("ns%TopicA");
         msg.properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "producer-id")
+            .unwrap();
+        msg.properties
             .set(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, "origin-msg-id")
             .unwrap();
 
@@ -3154,6 +3153,28 @@ mod tests {
                 MessageConst::PROPERTY_TRANSACTION_PREPARED
             ))
             .is_none());
+    }
+
+    #[test]
+    fn send_back_retry_message_uses_client_id_for_missing_or_blank_origin() {
+        let consumer = new_unstarted_impl();
+        let mut msg = stored_message_for_send_back("TopicA");
+        msg.properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "producer-id")
+            .unwrap();
+
+        for origin in [None, Some(""), Some("   ")] {
+            if let Some(id) = origin {
+                msg.properties
+                    .set(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, id)
+                    .unwrap();
+            }
+            let retry_message = consumer.build_retry_message_for_send_back(&msg).unwrap();
+            assert_eq!(
+                MessageAccessor::get_origin_message_id(&retry_message).as_deref(),
+                Some("producer-id")
+            );
+        }
     }
 
     #[test]

@@ -384,11 +384,7 @@ impl ConsumeMessagePopOrderlyService {
 
         *new_msg.properties_mut() = msg.properties.clone();
         new_msg.set_flag(msg.meta.flag);
-        let origin_msg_id = msg
-            .properties
-            .get(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
-            .map(CheetahString::from_slice)
-            .unwrap_or_else(|| CheetahString::from_slice(msg.offset_msg_id().as_str()));
+        let origin_msg_id = super::retry_origin_message_id(msg);
         let max_reconsume_times = self.get_max_reconsume_times();
         let retry_properties = (|| {
             new_msg.put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, origin_msg_id)?;
