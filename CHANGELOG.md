@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(transport):** Rename the `callback_outcome` helper in the `RemotingRequest::protocol_no_response` example to `no_reply_for_handled_callback`, so the name states that the callback already handled the request and the handler therefore sends no reply ([#15404](https://github.com/mxsm/rocketmq-rust/issues/15404)).
+- **refactor(transport):** Rename the private `request_outcome` module to `outbound_request`, matching the `OutboundRequest` prefix of the six types it defines. The types are still exported from `rocketmq_transport::api` under the same names ([#15370](https://github.com/mxsm/rocketmq-rust/issues/15370)).
 - **docs(store):** Clarify that the local file store's `ConsumeQueueStoreTrait::get_max_offset` returns `Some(0)` both for a missing entry and for an entry whose next logical offset is zero ([#15379](https://github.com/mxsm/rocketmq-rust/issues/15379)).
 - **refactor(transport):** Rename the `response_outcome_progress` helper to `write_progress_for_completion` in the authorized dispatcher, so both call sites name the progress of the write they report ([#15278](https://github.com/mxsm/rocketmq-rust/issues/15278)).
 - **refactor(transport):** Rename the `deferred_response_outcome` helper to `deferred_attempt_from_completion` in `DeferredResponder`, so the conversion from a `ResponseCompletionResult` back to a `DeferredResponseAttempt` reads in both directions ([#15271](https://github.com/mxsm/rocketmq-rust/issues/15271)).
@@ -171,12 +173,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(client):** Keep endpoint-derived namespace prefixes on topics when clients clone or reset their configuration ([#15427](https://github.com/mxsm/rocketmq-rust/issues/15427)).
 - **fix(model):** `KeyBuilder::parse_group` returns a topic without the retry prefix unchanged instead of panicking on short input or dropping its first seven bytes.
 - **fix(store):** Deserialize `maxHaTransferByteInSecond` with its production default of 100 MiB per second instead of the topic queue lock count, so a configuration that omits the field no longer throttles HA transfers to 32 bytes per second.
 - **fix(filter):** `BloomFilter::is_hit_bytes` returns an error instead of panicking when a bit position is negative or at least the filter's bit count ([#15167](https://github.com/mxsm/rocketmq-rust/pull/15167)).
 - **fix(model):** Reject blank names and values in `Message::put_user_property` so a blank update preserves the previous value ([#15291](https://github.com/mxsm/rocketmq-rust/issues/15291)).
 - **fix(model):** Read properties separated by a lone carriage return so a comment or value no longer swallows the next setting ([#15264](https://github.com/mxsm/rocketmq-rust/issues/15264)).
 - **fix(model):** Keep escaped `=` and `:` in property keys so distinct configuration entries no longer overwrite each other ([#15171](https://github.com/mxsm/rocketmq-rust/issues/15171)).
+- **fix(client, broker):** Recognize mixed-case `true` values in `TRAN_MSG` so prepared messages skip automatic batching, carry the transaction flag and reach the half topic ([#15423](https://github.com/mxsm/rocketmq-rust/issues/15423)).
 - **fix(client):** The admin client now reads the broker member group returned after a successful Controller election ([#15079](https://github.com/mxsm/rocketmq-rust/issues/15079)).
 - `consumerProgress -g` distinguishes an idle group (exit 0) from a missing one (66). `consumerConnection` reports an offline group with exit 66. An incomplete membership check returns 70 for either command ([#14982](https://github.com/mxsm/rocketmq-rust/issues/14982)).
 - **fix(store):** Resume a local message index that an earlier build failure turned off. The checkpoint kept an invalid index safe offset, so every restart turned the index off again, also after upgrading past the fix for [#14511](https://github.com/mxsm/rocketmq-rust/issues/14511). The index now resumes after the entries its files hold, and dispatch indexes the messages it missed ([#14974](https://github.com/mxsm/rocketmq-rust/issues/14974)).

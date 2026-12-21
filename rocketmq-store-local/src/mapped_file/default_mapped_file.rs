@@ -1504,13 +1504,14 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     /// A writable file is copied under its write-state lock, and a probe is a `mincore` over every
     /// selected page, so a reader that needs only the head of the readable tail bounds the
     /// selection instead of taking the rest of the file. `i32::MAX` selects the whole tail, as
-    /// `select_mapped_buffer_with_position` does. Returns `Ok(None)` when nothing is readable at
-    /// `pos` or `max_size` is not positive.
+    /// `select_mapped_buffer_with_position` does.
+    /// A positive `max_size` limits the selection to at most that many readable bytes.
+    /// Returns `Ok(None)` if `max_size` is nonpositive, no bytes are readable at `pos`,
+    /// the file rejects the read, or an internal range check fails.
     ///
     /// # Errors
     ///
-    /// Returns the mapping or bounds failure that `select_mapped_buffer_with_position` would
-    /// report.
+    /// Returns a `StoreError` if the underlying mapping or read operation fails.
     pub fn try_select_readable_with(
         &self,
         pos: i32,

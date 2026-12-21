@@ -598,8 +598,8 @@ const fn response_mode_label(mode: ResponseObservationMode) -> &'static str {
 }
 
 #[cfg(test)]
-const fn response_result_label(outcome: ResponseLifecycleEvent) -> &'static str {
-    match outcome {
+const fn response_result_label(response_event: ResponseLifecycleEvent) -> &'static str {
+    match response_event {
         ResponseLifecycleEvent::DeliveryCompleted(receipt) => match receipt.disposition() {
             ResponseDisposition::TransportWritten => "transport_written",
             ResponseDisposition::InProcessAccepted => "in_process_accepted",

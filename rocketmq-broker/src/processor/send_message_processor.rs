@@ -640,7 +640,7 @@ where
         }
         let tra_flag = properties
             .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
-            .is_some_and(|value| value.parse().unwrap_or(false));
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
         if cleanup_policy_utils::get_delete_policy(Some(&topic_config)) == CleanupPolicy::COMPACTION
             && !valid_compaction_key(properties.get(MessageConst::PROPERTY_KEYS))
         {
