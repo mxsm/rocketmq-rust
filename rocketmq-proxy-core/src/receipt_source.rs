@@ -47,7 +47,9 @@ impl<'a> ReceiptSource<'a> {
         })
     }
 
-    /// Reads one record without updating the group's offset or suspending the request.
+    /// Builds a pull request header for at most one record at the receipt's
+    /// queue offset. The header disables offset commits and suspension.
+    /// The caller sends the request to the broker.
     pub fn pull_header(&self, group: CheetahString) -> PullMessageRequestHeader {
         PullMessageRequestHeader {
             consumer_group: group,
