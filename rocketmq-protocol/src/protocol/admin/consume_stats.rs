@@ -223,38 +223,41 @@ impl ConsumeStats {
     }
 
     pub fn encode_java_compatible(&self) -> rocketmq_error::Result<Vec<u8>> {
-        Ok(self.to_java_compatible_json()?.into_bytes())
-    }
-
-    pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
-        let mut body = String::new();
+        let mut body = Vec::new();
         self.append_java_compatible_json(&mut body)?;
+        // The broker converts the finished response to Bytes, which can reuse an exact-size buffer.
+        body.shrink_to_fit();
         Ok(body)
     }
 
-    pub(super) fn append_java_compatible_json(&self, body: &mut String) -> rocketmq_error::Result<()> {
-        body.push_str("{\"offsetTable\":{");
+    pub fn to_java_compatible_json(&self) -> rocketmq_error::Result<String> {
+        String::from_utf8(self.encode_java_compatible()?)
+            .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
+    }
 
+    pub(super) fn append_java_compatible_json(&self, body: &mut Vec<u8>) -> rocketmq_error::Result<()> {
+        // Estimate the envelope and one queue key plus four offset fields per row.
+        let estimated_size = self.offset_table.len().saturating_mul(160).saturating_add(64);
+        body.reserve(estimated_size);
+        body.extend_from_slice(b"{\"offsetTable\":{");
         for (index, (queue, offset)) in self.offset_table.iter().enumerate() {
             if index > 0 {
-                body.push(',');
+                body.push(b',');
             }
-            append_message_queue_object_key(body, queue)?;
-            body.push(':');
-            body.push_str(
-                &serde_json::to_string(offset)
-                    .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-            );
+            // Fastjson uses the queue object itself as the key.
+            write_json(body, queue)?;
+            body.push(b':');
+            write_json(body, offset)?;
         }
-
-        body.push_str("},\"consumeTps\":");
-        body.push_str(
-            &serde_json::to_string(&self.consume_tps)
-                .map_err(|error| crate::error::serialization_source("serialize", "JSON", error))?,
-        );
-        body.push('}');
+        body.extend_from_slice(b"},\"consumeTps\":");
+        write_json(body, &self.consume_tps)?;
+        body.push(b'}');
         Ok(())
     }
+}
+
+pub(super) fn write_json(body: &mut Vec<u8>, value: &impl Serialize) -> rocketmq_error::Result<()> {
+    serde_json::to_writer(body, value).map_err(|error| crate::error::serialization_source("serialize", "JSON", error))
 }
 
 pub(crate) fn normalize_nonstandard_offset_table_keys(input: &str) -> String {
