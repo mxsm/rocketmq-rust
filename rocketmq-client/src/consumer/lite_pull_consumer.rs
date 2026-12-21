@@ -313,7 +313,8 @@ pub trait AssignmentControl: Send + Sync {
 
     /// Seeks the fetch position of the specified [`MessageQueue`] to the given offset.
     ///
-    /// The next [`poll`] invocation will return messages starting from `offset`.
+    /// The next pull for this queue starts at `offset`. The next [`poll`] can return
+    /// messages from another assigned queue or an empty batch if the timeout expires.
     /// This function does not block the calling thread.
     ///
     /// # Arguments
