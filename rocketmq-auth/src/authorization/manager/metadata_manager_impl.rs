@@ -535,12 +535,10 @@ impl AuthorizationMetadataManagerImpl {
     /// Rust policies always carry an explicit `PolicyType`; no mutation is needed here.
     fn init_acl(_acl: &mut Acl) {}
 
-    /// Validate ACL structure.
+    /// Checks that the ACL contains at least one policy and validates each policy.
     ///
-    /// Validates:
-    /// - Subject type is valid (not None/Unknown)
-    /// - Policies list is not empty
-    /// - Each policy is structurally valid
+    /// After this structural check, `create_acl` and `update_acl` call
+    /// `verify_subject_exists` to check the subject separately.
     fn validate_acl(&self, acl: &Acl) -> AuthServiceResult<()> {
         // Validate subject type (currently only User is supported)
         // SubjectType enum doesn't have Unknown variant in Rust
