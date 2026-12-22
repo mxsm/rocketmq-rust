@@ -101,6 +101,19 @@ pub trait TieredMetadataStore: Send + Sync {
     async fn delete_index_entries_before(&self, timestamp_millis: i64) -> Result<(), StoreError>;
 }
 
+// Keep the public queue type and all existing JSON keys unchanged. Older
+// snapshots have no explicit ends and recover from their remaining segments.
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+#[derive(Debug, Clone)]
+struct PersistedQueue {
+    #[cfg_attr(feature = "serde", serde(flatten))]
+    queue: TopicQueueMetadata,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    consume_queue_end: Option<i64>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    commit_log_end: Option<u64>,
+}
+
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 #[derive(Debug, Clone)]
@@ -112,7 +125,7 @@ struct MetadataState {
     #[cfg(feature = "serde")]
     provider: Option<PersistedProviderContract>,
     topics: HashMap<String, TopicMetadata>,
-    queues: HashMap<String, TopicQueueMetadata>,
+    queues: HashMap<String, PersistedQueue>,
     segments: HashMap<String, FileSegmentMetadata>,
     #[cfg_attr(feature = "serde", serde(default))]
     index: HashMap<String, Vec<TieredIndexEntry>>,
@@ -201,6 +214,50 @@ impl JsonMetadataStore {
     /// Returns metadata snapshots this store instance successfully replaced on disk.
     pub fn successful_persist_count(&self) -> u64 {
         self.successful_persists.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn queue_ends(&self, topic: &str, queue_id: i32) -> (i64, u64) {
+        self.state
+            .read()
+            .queues
+            .get(&Self::queue_key(topic, queue_id))
+            .map(|record| {
+                (
+                    record.consume_queue_end.unwrap_or(record.queue.max_offset),
+                    record.commit_log_end.unwrap_or(0),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) async fn persist_queue_ends(
+        &self,
+        queue: TopicQueueMetadata,
+        commit_log_end: u64,
+    ) -> Result<(), StoreError> {
+        let key = Self::queue_key(&queue.topic, queue.queue_id);
+        let record = PersistedQueue {
+            consume_queue_end: Some(queue.max_offset),
+            commit_log_end: Some(commit_log_end),
+            queue,
+        };
+        self.state.write().queues.insert(key, record);
+        self.persist().await
+    }
+
+    pub(crate) async fn purge_deleted_segments(&self) -> Result<(), StoreError> {
+        let changed = {
+            let mut state = self.state.write();
+            let before = state.segments.len();
+            state
+                .segments
+                .retain(|_, segment| segment.status != crate::file::FileSegmentStatus::Deleted);
+            before != state.segments.len()
+        };
+        if changed {
+            self.persist().await?;
+        }
+        Ok(())
     }
 
     fn queue_key(topic: &str, queue_id: i32) -> String {
@@ -323,19 +380,40 @@ impl TieredMetadataStore for JsonMetadataStore {
     }
 
     async fn get_queue(&self, topic: &str, queue_id: i32) -> Result<Option<TopicQueueMetadata>, StoreError> {
-        Ok(self.state.read().queues.get(&Self::queue_key(topic, queue_id)).cloned())
+        Ok(self
+            .state
+            .read()
+            .queues
+            .get(&Self::queue_key(topic, queue_id))
+            .map(|record| record.queue.clone()))
     }
 
     async fn list_queues(&self) -> Result<Vec<TopicQueueMetadata>, StoreError> {
-        Ok(self.state.read().queues.values().cloned().collect())
+        Ok(self
+            .state
+            .read()
+            .queues
+            .values()
+            .map(|record| record.queue.clone())
+            .collect())
     }
 
     async fn upsert_queue(&self, metadata: TopicQueueMetadata) -> Result<(), StoreError> {
+        let key = Self::queue_key(&metadata.topic, metadata.queue_id);
         {
-            self.state
-                .write()
-                .queues
-                .insert(Self::queue_key(&metadata.topic, metadata.queue_id), metadata);
+            let mut state = self.state.write();
+            if let Some(record) = state.queues.get_mut(&key) {
+                record.queue = metadata;
+            } else {
+                state.queues.insert(
+                    key,
+                    PersistedQueue {
+                        queue: metadata,
+                        consume_queue_end: None,
+                        commit_log_end: None,
+                    },
+                );
+            }
         }
         self.persist().await
     }
@@ -460,6 +538,35 @@ mod tests {
     fn assert_redacted(error: &StoreError, sentinel: &str) {
         assert!(!error.to_string().contains(sentinel));
         assert!(!format!("{error:?}").contains(sentinel));
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn cleanup_loads_legacy_queue_records_without_explicit_end_offsets() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            ..TieredStoreConfig::default()
+        });
+        let store = JsonMetadataStore::new(config.clone());
+        store
+            .upsert_queue(TopicQueueMetadata {
+                topic: "Idle".into(),
+                queue_id: 3,
+                min_offset: 7,
+                max_offset: 7,
+                update_timestamp: 15,
+            })
+            .await?;
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+        let queue = &json["queues"]["Idle@3"];
+        assert_eq!(queue["max_offset"], 7);
+        assert!(queue.get("consume_queue_end").is_none());
+        assert!(queue.get("commit_log_end").is_none());
+        let reloaded = JsonMetadataStore::new(config);
+        reloaded.load().await?;
+        assert_eq!(reloaded.queue_ends("Idle", 3), (7, 0));
+        Ok(())
     }
 
     #[cfg(feature = "serde")]

@@ -36,6 +36,14 @@ struct FlatFileKey {
     queue_id: i32,
 }
 
+/// Per-store cleanup gauges. The error is a bounded catalog code and is
+/// retained for diagnosis after a successful pass resets the failure count.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CleanupMetrics {
+    pub consecutive_failures: u64,
+    pub last_error: Option<&'static str>,
+}
+
 pub struct TieredFlatFileStore<P>
 where
     P: TieredStoreProvider,
@@ -47,6 +55,7 @@ where
     read_ahead_cache: Arc<ReadAheadCache>,
     files: DashMap<FlatFileKey, Arc<TieredFlatFile<P>>>,
     index_file: IndexFileSegment<P>,
+    cleanup_metrics: parking_lot::Mutex<CleanupMetrics>,
 }
 
 impl<P> TieredFlatFileStore<P>
@@ -88,6 +97,7 @@ where
             read_ahead_cache,
             files: DashMap::new(),
             index_file,
+            cleanup_metrics: parking_lot::Mutex::default(),
         }
     }
 
@@ -136,17 +146,52 @@ where
         Ok(entry.value().clone())
     }
 
+    pub fn cleanup_metrics(&self) -> CleanupMetrics {
+        *self.cleanup_metrics.lock()
+    }
+
     pub async fn cleanup_expired(&self, now_millis: i64) -> Result<(), StoreError> {
         let reserved_millis = self.config.file_reserved_time.as_millis() as i64;
         let expire_before_millis = now_millis.saturating_sub(reserved_millis);
         let flat_files = self.files.iter().map(|entry| entry.value().clone()).collect::<Vec<_>>();
+        let mut failure = None;
         for flat_file in flat_files {
-            flat_file.cleanup_expired(now_millis).await?;
+            if let Err(error) = flat_file.cleanup_expired(now_millis).await {
+                tracing::warn!(
+                    code = error.descriptor().code().as_str(),
+                    queue_id = flat_file.queue_id(),
+                    "tiered queue cleanup failed, retrying next pass"
+                );
+                failure = Some(error);
+            }
         }
-        self.metadata_store
+        // Also retire legacy tombstones when no live segments remain.
+        if let Err(error) = self.metadata_store.purge_deleted_segments().await {
+            failure = Some(error);
+        }
+        if let Err(error) = self
+            .metadata_store
             .delete_index_entries_before(expire_before_millis)
-            .await?;
-        self.compact_index_file(expire_before_millis).await?;
+            .await
+        {
+            failure = Some(error);
+        }
+        if let Err(error) = self.compact_index_file(expire_before_millis).await {
+            failure = Some(error);
+        }
+
+        let mut metrics = self.cleanup_metrics.lock();
+        if let Some(error) = failure {
+            metrics.consecutive_failures = metrics.consecutive_failures.saturating_add(1);
+            metrics.last_error = Some(error.descriptor().code().as_str());
+            tracing::warn!(
+                consecutive_failures = metrics.consecutive_failures,
+                code = metrics.last_error,
+                "tiered cleanup pass incomplete"
+            );
+            return Err(error);
+        }
+        metrics.consecutive_failures = 0;
         Ok(())
     }
 
@@ -367,6 +412,65 @@ mod tests {
             sys_flag: 0,
             body: None,
         }
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn cleanup_cannot_redirect_an_expired_index_entry_to_a_new_message() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            file_reserved_time: Duration::from_millis(10),
+            index_file_max_hash_slot_num: 8,
+            index_file_max_index_num: 16,
+            ..TieredStoreConfig::default()
+        });
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let store = TieredFlatFileStore::new(config, metadata, MemoryProvider::default());
+        let file = store.get_or_create("TopicA".into(), 0)?;
+        let old = test_request(1, "expired");
+        let cl = file.append_commit_log(Bytes::from_static(b"past"), 1).await?;
+        file.append_consume_queue(
+            1,
+            ConsumeQueueUnit {
+                commit_log_offset: cl as i64,
+                size: 4,
+                tags_code: 0,
+            },
+            1,
+        )
+        .await?;
+        file.commit().await?;
+        store.append_index(&old, cl).await?;
+        let entries = store.query_index_entries("TopicA", "expired", 1, 0, 100).await?;
+        assert_eq!(entries.len(), 1);
+        store.cleanup_expired(100).await?;
+        let next = file.append_commit_log(Bytes::from_static(b"next"), 100).await?;
+        file.append_consume_queue(
+            2,
+            ConsumeQueueUnit {
+                commit_log_offset: next as i64,
+                size: 4,
+                tags_code: 0,
+            },
+            100,
+        )
+        .await?;
+        file.commit().await?;
+        assert_eq!(next, cl + 4);
+        assert_eq!(
+            file.read_message_by_queue_offset(2).await?,
+            Some(Bytes::from_static(b"next"))
+        );
+        assert!(store
+            .query_index_entries("TopicA", "expired", 1, 0, 100)
+            .await?
+            .is_empty());
+        assert!(file
+            .read_commit_log(entries[0].commit_log_offset, entries[0].message_size)
+            .await?
+            .is_none());
+        Ok(())
     }
 
     #[tokio::test]

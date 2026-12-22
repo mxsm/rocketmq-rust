@@ -240,6 +240,11 @@ where
         self.fetcher.clone()
     }
 
+    /// Snapshot of the cleanup gauges for the broker runtime report.
+    pub fn cleanup_metrics(&self) -> crate::file::flat_file_store::CleanupMetrics {
+        self.flat_file_store.cleanup_metrics()
+    }
+
     pub fn metrics(&self) -> Arc<TieredStoreMetrics> {
         self.metrics.clone()
     }
