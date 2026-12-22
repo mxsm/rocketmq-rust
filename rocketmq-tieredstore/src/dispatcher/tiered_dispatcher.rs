@@ -379,6 +379,11 @@ where
     }
 
     fn try_acquire_bytes(&self, request: &TieredDispatchRequest) -> Result<OwnedSemaphorePermit, StoreError> {
+        self.flat_file_store.deletions.observe(
+            request
+                .commit_log_offset
+                .saturating_add(i64::from(request.message_size)),
+        );
         let bytes = Self::request_byte_count(request)?;
         if bytes > self.pending_byte_capacity {
             return Err(crate::error::capacity_exhausted(StoreOperation::AppendDerived));
@@ -391,6 +396,11 @@ where
 
     async fn acquire_bytes(&self, request: &TieredDispatchRequest) -> Result<OwnedSemaphorePermit, StoreError> {
         // An oversized record occupies the whole budget by itself.
+        self.flat_file_store.deletions.observe(
+            request
+                .commit_log_offset
+                .saturating_add(i64::from(request.message_size)),
+        );
         let bytes = Self::request_byte_count(request)?.min(self.pending_byte_capacity);
         tokio::select! {
             biased;
@@ -661,7 +671,12 @@ where
         request: &TieredDispatchRequest,
         progress: Option<&TieredProgressTracker>,
     ) -> Result<(), StoreError> {
-        let file = flat_file_store.get_or_create(request.topic.clone(), request.queue_id)?;
+        let Some(file) = flat_file_store.for_dispatch(request).await? else {
+            return Ok(());
+        };
+        let Some(_active) = file.active() else {
+            return Ok(());
+        };
         // Complete any provider write that failed after staging bytes. This makes an in-process
         // partial write retry resume the same destination range instead of appending a duplicate.
         file.commit().await?;

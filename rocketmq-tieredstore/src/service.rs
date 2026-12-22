@@ -14,6 +14,10 @@
 
 pub mod cleanup_service;
 pub mod commit_log_recover_service;
+mod topic_deletion_service;
+
+use topic_deletion_service::TopicDeletionService;
+pub use topic_deletion_service::TopicDeletions;
 
 use std::sync::Arc;
 
@@ -39,6 +43,7 @@ pub struct TieredServiceSet<P>
 where
     P: TieredStoreProvider,
 {
+    deletion: tokio::sync::Mutex<Option<TopicDeletionService>>,
     cleanup_owner: tokio::sync::Mutex<Option<runtime::TaskOperationOwner>>,
     cleanup_schedule: tokio::sync::Mutex<Option<ScheduledTaskGroup>>,
     cleanup_shutdown: tokio::sync::Mutex<Option<CancellationToken>>,
@@ -53,6 +58,7 @@ where
 {
     pub fn new(parent_task_group: TaskGroup) -> Self {
         Self {
+            deletion: tokio::sync::Mutex::new(None),
             cleanup_owner: tokio::sync::Mutex::new(None),
             cleanup_schedule: tokio::sync::Mutex::new(None),
             cleanup_shutdown: tokio::sync::Mutex::new(None),
@@ -68,6 +74,17 @@ where
         flat_file_store: Arc<TieredFlatFileStore<P>>,
         shutdown: CancellationToken,
     ) -> Result<(), StoreError> {
+        // Explicit deletion is independent of the periodic expiry setting.
+        {
+            let mut deletion = self.deletion.lock().await;
+            if deletion.is_none() {
+                *deletion = Some(TopicDeletionService::start(
+                    self.parent_task_group.clone(),
+                    flat_file_store.clone(),
+                    shutdown.child_token(),
+                )?);
+            }
+        }
         if !config.delete_file_enable {
             return Ok(());
         }
@@ -90,6 +107,15 @@ where
     }
 
     pub async fn shutdown_with_report(&self) -> Result<Option<ShutdownReport>, StoreError> {
+        let deletion_result = if let Some(service) = self.deletion.lock().await.take() {
+            service
+                .owner
+                .shutdown_report("rocketmq-tieredstore.topic-deletion", std::time::Duration::from_secs(5))
+                .await
+                .and_then(|report| runtime::shutdown_report_result("tiered topic deletion", report))
+        } else {
+            Ok(())
+        };
         if let Some(shutdown) = self.cleanup_shutdown.lock().await.take() {
             shutdown.cancel();
         }
@@ -103,6 +129,7 @@ where
             shutdown_report = Some(report);
         }
         let cleanup_error = self.cleanup_error.lock().await.take();
+        deletion_result?;
         cleanup_worker_result(cleanup_error)?;
         Ok(shutdown_report)
     }
@@ -122,7 +149,13 @@ where
             .as_ref()
             .map(|scheduled_tasks| scheduled_tasks.group().task_count())
             .unwrap_or_default();
-        root_task_count + scheduled_task_count
+        let deletion_count = self
+            .deletion
+            .lock()
+            .await
+            .as_ref()
+            .map_or(0, |service| service.owner.task_count());
+        root_task_count + scheduled_task_count + deletion_count
     }
 
     pub async fn cleanup_schedule_snapshot(&self) -> Vec<ScheduledTaskSnapshot> {

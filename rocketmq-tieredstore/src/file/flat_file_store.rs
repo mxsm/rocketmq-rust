@@ -17,6 +17,7 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 use rocketmq_store_api::StoreError;
+use rocketmq_store_api::StoreOperation;
 
 use crate::config::TieredStoreConfig;
 use crate::dispatcher::TieredDispatchRequest;
@@ -28,7 +29,10 @@ use crate::file::TieredFlatFile;
 use crate::file::TieredIndexEntry;
 use crate::metadata::JsonMetadataStore;
 use crate::metadata::TieredMetadataStore;
+use crate::provider::TieredProviderCapabilities;
+use crate::provider::TieredProviderCapability;
 use crate::provider::TieredStoreProvider;
+use crate::service::TopicDeletions;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FlatFileKey {
@@ -56,6 +60,9 @@ where
     files: DashMap<FlatFileKey, Arc<TieredFlatFile<P>>>,
     index_file: IndexFileSegment<P>,
     cleanup_metrics: parking_lot::Mutex<CleanupMetrics>,
+    pub(crate) deletions: Arc<TopicDeletions>,
+    capabilities: TieredProviderCapabilities,
+    index_updates: tokio::sync::RwLock<()>,
 }
 
 impl<P> TieredFlatFileStore<P>
@@ -98,7 +105,21 @@ where
             files: DashMap::new(),
             index_file,
             cleanup_metrics: parking_lot::Mutex::default(),
+            deletions: Arc::default(),
+            capabilities: TieredProviderCapabilities::default(),
+            index_updates: tokio::sync::RwLock::new(()),
         }
+    }
+
+    pub(crate) fn with_capabilities(mut self, capabilities: TieredProviderCapabilities) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
+
+    pub(crate) fn topic_names(&self) -> std::collections::HashSet<String> {
+        let mut names = self.metadata_store.topic_names();
+        names.extend(self.files.iter().map(|entry| entry.key().topic.clone()));
+        names
     }
 
     pub async fn load(&self) -> Result<(), StoreError> {
@@ -116,7 +137,8 @@ where
             topic: topic.to_owned(),
             queue_id,
         };
-        self.files.get(&key).map(|entry| entry.value().clone())
+        let file = self.files.get(&key)?;
+        (!self.deletions.pending(topic)).then(|| file.value().clone())
     }
 
     pub(crate) fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
@@ -138,11 +160,49 @@ where
     }
 
     pub fn get_or_create(&self, topic: String, queue_id: i32) -> Result<Arc<TieredFlatFile<P>>, StoreError> {
+        self.open_file(topic, queue_id, None)
+            .ok()
+            .flatten()
+            .ok_or_else(|| crate::error::unavailable(StoreOperation::AppendDerived))
+    }
+
+    pub(crate) async fn for_dispatch(
+        &self,
+        request: &TieredDispatchRequest,
+    ) -> Result<Option<Arc<TieredFlatFile<P>>>, StoreError> {
+        loop {
+            match self.open_file(request.topic.clone(), request.queue_id, Some(request.commit_log_offset)) {
+                Ok(file) => return Ok(file),
+                // Only a recreated topic must wait. Recheck the watermark in
+                // case the new generation was deleted while this one drained.
+                Err(done) => tokio::select! {
+                    _ = done.cancelled() => {}
+                    _ = self.deletions.stopped.cancelled() => return Err(crate::error::unavailable(StoreOperation::AppendDerived)),
+                },
+            }
+        }
+    }
+
+    fn open_file(
+        &self,
+        topic: String,
+        queue_id: i32,
+        source_offset: Option<i64>,
+    ) -> Result<Option<Arc<TieredFlatFile<P>>>, tokio_util::sync::CancellationToken> {
         let key = FlatFileKey {
             topic: topic.clone(),
             queue_id,
         };
-        let entry = self.files.entry(key).or_insert_with(|| {
+        // Check under the map entry guard so an old writer cannot insert a
+        // new file between a successful watermark check and map removal.
+        let entry = self.files.entry(key);
+        if source_offset.is_some_and(|offset| self.deletions.skips(&topic, offset)) {
+            return Ok(None);
+        }
+        if let Some(done) = self.deletions.completion(&topic) {
+            return Err(done);
+        }
+        let entry = entry.or_insert_with(|| {
             Arc::new(TieredFlatFile::new_with_read_ahead_cache(
                 topic,
                 queue_id,
@@ -153,7 +213,50 @@ where
                 self.metrics.clone(),
             ))
         });
-        Ok(entry.value().clone())
+        Ok(Some(entry.value().clone()))
+    }
+
+    pub(crate) async fn delete_topic(&self, topic: &str) -> Result<(), StoreError> {
+        let mut retired = Vec::new();
+        self.files.retain(|key, value| {
+            if key.topic == topic {
+                retired.push(value.clone());
+                return false;
+            }
+            true
+        });
+        for file in retired {
+            file.retire().await;
+        }
+
+        let prefix = format!("{topic}/");
+        let operation = StoreOperation::AppendDerived;
+        // Reserved roots may also contain checkpoints and the shared index.
+        let shared = matches!(topic, "config" | "index");
+        if !shared && self.capabilities.supports(TieredProviderCapability::PrefixDelete) {
+            self.provider.delete_prefix(operation, prefix.clone()).await?;
+        } else {
+            for path in self.provider.list(operation, prefix.clone()).await? {
+                if path.starts_with(&prefix)
+                    && (!shared || flat_file_key_from_segment_path(&path).is_some_and(|key| key.topic == topic))
+                {
+                    self.provider.delete(operation, path).await?;
+                }
+            }
+        }
+
+        // Recreated queues can reuse physical offsets, so remove stale keys
+        // before admitting writes under this name again.
+        {
+            let _exclusive = self.index_updates.write().await;
+            let mut entries = self.index_entries_for_compaction().await?;
+            let previous = entries.len();
+            entries.retain(|entry| entry.topic != topic);
+            if entries.len() < previous {
+                self.index_file.compact_entries(&entries).await?;
+            }
+        }
+        self.metadata_store.purge_topic(topic).await
     }
 
     pub fn cleanup_metrics(&self) -> CleanupMetrics {
@@ -229,6 +332,10 @@ where
             return Ok(());
         }
 
+        let _shared = self
+            .index_updates
+            .try_read()
+            .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
         for entry in entries {
             self.index_file.append_entry(&entry).await?;
             self.metadata_store.upsert_index_entry(entry.clone()).await?;
@@ -272,6 +379,7 @@ where
     }
 
     async fn compact_index_file(&self, retain_from_timestamp_millis: i64) -> Result<(), StoreError> {
+        let _exclusive = self.index_updates.write().await;
         let mut entries = self.index_entries_for_compaction().await?;
         let original_len = entries.len();
         entries.retain(|entry| entry.store_timestamp >= retain_from_timestamp_millis);
@@ -406,6 +514,86 @@ mod tests {
     use crate::provider::MemoryProvider;
     #[cfg(feature = "serde")]
     use crate::provider::TieredStoreProvider;
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn topic_deletion_removes_cached_and_indexed_data_for_exactly_one_topic() -> Result<(), StoreError> {
+        use crate::provider::TieredStoreProviderFactory;
+        for prefix_delete in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let config = Arc::new(TieredStoreConfig {
+                store_path_root_dir: root.path().into(),
+                storage_provider_id: "memory".into(),
+                read_ahead_cache_enable: true,
+                message_index_enable: true,
+                index_file_max_hash_slot_num: 8,
+                index_file_max_index_num: 16,
+                ..TieredStoreConfig::default()
+            });
+            let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+            let provider = MemoryProvider::default();
+            let mut store = TieredFlatFileStore::new(config.clone(), metadata.clone(), provider.clone());
+            if prefix_delete {
+                store = store.with_capabilities(crate::provider::MemoryProviderFactory.descriptor().capabilities());
+            }
+            for (topic, queue) in [("TopicA", 0), ("TopicA", 1), ("TopicAB", 0)] {
+                let file = store.get_or_create(topic.into(), queue)?;
+                let cl = file.append_commit_log(Bytes::from_static(b"past"), 100).await?;
+                file.append_consume_queue(
+                    1,
+                    ConsumeQueueUnit {
+                        commit_log_offset: cl as i64,
+                        size: 4,
+                        tags_code: 0,
+                    },
+                    100,
+                )
+                .await?;
+                file.commit().await?;
+                let mut request = test_request(100, "old-key");
+                request.topic = topic.into();
+                request.queue_id = queue;
+                store.append_index(&request, cl).await?;
+                if topic == "TopicA" {
+                    assert_eq!(
+                        file.read_message_by_queue_offset(1).await?.unwrap(),
+                        Bytes::from_static(b"past")
+                    );
+                }
+            }
+            assert!(store.read_ahead_cache.retained_bytes() > 0);
+            assert!(!store
+                .query_index_entries("TopicA", "old-key", 8, 0, 1000)
+                .await?
+                .is_empty());
+            store.delete_topic("TopicA").await?;
+            assert_eq!(store.flat_file_count(), 1);
+            assert!(store.get("TopicA", 0).is_none());
+            assert!(store.get("TopicAB", 0).is_some());
+            assert_eq!(store.read_ahead_cache.retained_bytes(), 0);
+            assert!(provider.list(StoreOperation::Read, "TopicA".into()).await?.is_empty());
+            assert!(!provider.list(StoreOperation::Read, "TopicAB".into()).await?.is_empty());
+            assert!(store
+                .query_index_entries("TopicA", "old-key", 8, 0, 1000)
+                .await?
+                .is_empty());
+            assert_eq!(
+                store.query_index_entries("TopicAB", "old-key", 8, 0, 1000).await?.len(),
+                1
+            );
+            let reloaded = JsonMetadataStore::new(config);
+            reloaded.load().await?;
+            assert_eq!(
+                reloaded.topic_names(),
+                std::collections::HashSet::from(["TopicAB".to_owned()])
+            );
+            for queue in [0, 1] {
+                assert!(reloaded.get_queue("TopicA", queue).await?.is_none());
+                assert!(reloaded.list_file_segments("TopicA", queue).await?.is_empty());
+            }
+        }
+        Ok(())
+    }
 
     fn test_request(timestamp: i64, keys: &str) -> TieredDispatchRequest {
         TieredDispatchRequest {

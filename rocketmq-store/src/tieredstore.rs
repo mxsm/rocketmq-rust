@@ -218,7 +218,7 @@ impl TieredStoreDecorator {
         let wake = Arc::new(Notify::new());
         self.reader = Some(CommitLogReader::new(
             commit_log,
-            self.store.identity(),
+            &self.store,
             completed,
             recovery_offset,
             wake.clone(),

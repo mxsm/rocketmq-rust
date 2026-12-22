@@ -21,7 +21,8 @@ use rocketmq_tieredstore::dispatcher::DefaultTieredDispatcher;
 use rocketmq_tieredstore::dispatcher::TieredDispatcher;
 use rocketmq_tieredstore::dispatcher::TieredTopicFilter;
 use rocketmq_tieredstore::provider::TieredStoreProvider;
-use rocketmq_tieredstore::store::TieredStoreIdentity;
+use rocketmq_tieredstore::service::TopicDeletions;
+use rocketmq_tieredstore::TieredStore;
 use tokio::sync::Notify;
 
 use super::derived_record;
@@ -42,21 +43,48 @@ const RECHECK: Duration = Duration::from_millis(20);
 pub(super) struct CommitLogReader {
     log: CommitLogReadHandle,
     topic_filter: TieredTopicFilter,
+    deletions: Arc<TopicDeletions>,
     completed: Arc<AtomicI64>,
     recovery_offset: Arc<dyn Fn() -> i64 + Send + Sync>,
     wake: Arc<Notify>,
 }
 
+impl super::TieredStoreDecorator {
+    pub(crate) fn request_topic_deletion(&self, topic: &str, unused: bool) {
+        if !unused
+            || !self
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.topic_filter.should_skip(topic))
+        {
+            self.store.request_topic_deletion(topic);
+        }
+    }
+
+    pub(crate) fn topic_names(&self) -> std::collections::HashSet<String> {
+        let mut names = self.store.topic_names();
+        if let Some(reader) = &self.reader {
+            names.retain(|name| !reader.topic_filter.should_skip(name));
+        }
+        names
+    }
+}
+
 impl CommitLogReader {
     pub(super) fn new(
         log: CommitLogReadHandle,
-        identity: &TieredStoreIdentity,
+        store: &TieredStore,
         completed: Arc<AtomicI64>,
         recovery_offset: impl Fn() -> i64 + Send + Sync + 'static,
         wake: Arc<Notify>,
     ) -> Self {
+        let identity = store.identity();
+        let deletions = store.topic_deletions();
+        let source = log.clone();
+        deletions.bind_source(move || source.get_max_offset());
         Self {
             log,
+            deletions,
             topic_filter: TieredTopicFilter::new(identity.cluster_name.as_str(), identity.broker_name.as_str()),
             completed,
             recovery_offset: Arc::new(recovery_offset),
@@ -153,7 +181,9 @@ impl CommitLogReader {
                 return Err(tiered_request_invalid());
             }
             let record = derived_record(epoch, next, i64::from(request.msg_size))?;
-            if self.topic_filter.should_skip(request.topic.as_str()) {
+            if self.topic_filter.should_skip(request.topic.as_str())
+                || self.deletions.skips(request.topic.as_str(), next)
+            {
                 // Filtered records still occupy a contiguous range of the source log.
                 dispatcher.advance_source(record).await?;
             } else {

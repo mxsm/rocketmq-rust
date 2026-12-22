@@ -140,7 +140,7 @@ impl TieredStoreProvider for MemoryProvider {
     }
 
     async fn list(&self, _operation: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
-        let prefix_with_separator = format!("{prefix}/");
+        let prefix_with_separator = format!("{}/", prefix.trim_end_matches('/'));
         let mut paths = self
             .files
             .read()
@@ -153,7 +153,7 @@ impl TieredStoreProvider for MemoryProvider {
     }
 
     async fn delete_prefix(&self, _operation: StoreOperation, prefix: String) -> Result<(), StoreError> {
-        let prefix_with_separator = format!("{prefix}/");
+        let prefix_with_separator = format!("{}/", prefix.trim_end_matches('/'));
         self.files
             .write()
             .retain(|path, _| *path != prefix && !path.starts_with(&prefix_with_separator));

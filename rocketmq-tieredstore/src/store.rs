@@ -220,12 +220,14 @@ where
                 .with_task_group(parent_task_group.clone()),
         );
         let metrics = Arc::new(TieredStoreMetrics::new(metrics));
-        let flat_file_store = Arc::new(TieredFlatFileStore::new_with_metrics(
-            config.clone(),
-            metadata_store.clone(),
-            provider,
-            metrics.clone(),
-        ));
+        let flat_file_store = Arc::new(
+            TieredFlatFileStore::new_with_metrics(config.clone(), metadata_store.clone(), provider, metrics.clone())
+                .with_capabilities(
+                    provider_descriptor
+                        .map(|descriptor| descriptor.capabilities())
+                        .unwrap_or_default(),
+                ),
+        );
         let dispatcher = Arc::new(DefaultTieredDispatcher::new_with_metrics(
             config.clone(),
             flat_file_store.clone(),
@@ -255,6 +257,21 @@ where
 
     pub fn config(&self) -> &TieredStoreConfig {
         self.config.as_ref()
+    }
+
+    /// Fence the current topic generation and enqueue its purge without doing I/O.
+    pub fn request_topic_deletion(&self, topic: &str) {
+        self.flat_file_store.deletions.request(topic);
+    }
+
+    /// Shared watermark for the source reader and the queued worker.
+    pub fn topic_deletions(&self) -> Arc<crate::service::TopicDeletions> {
+        self.flat_file_store.deletions.clone()
+    }
+
+    /// Includes topics whose local consume queues have already expired.
+    pub fn topic_names(&self) -> std::collections::HashSet<String> {
+        self.flat_file_store.topic_names()
     }
 
     pub const fn identity(&self) -> &TieredStoreIdentity {

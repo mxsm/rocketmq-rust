@@ -101,7 +101,7 @@ impl LocalFileMessageStore {
         self.topic_config_table.get(topic).as_deref().cloned()
     }
 
-    pub(super) fn delete_topics_inner(&self, delete_topics: &[CheetahString]) -> i32 {
+    pub(super) fn delete_topics_inner(&self, delete_topics: &[CheetahString], _unused: bool) -> i32 {
         if delete_topics.is_empty() {
             return 0;
         }
@@ -111,6 +111,10 @@ impl LocalFileMessageStore {
         for topic in delete_topics {
             let removed = consume_queue_store.with_topic_closing(topic, |consume_queue_store| {
                 let Some(queue_table) = consume_queue_store.find_consume_queue_map(topic) else {
+                    #[cfg(feature = "tieredstore")]
+                    if let Some(tiered) = &self.tiered_store {
+                        tiered.request_topic_deletion(topic.as_str(), _unused);
+                    }
                     return false;
                 };
                 let failures = consume_queue_store.retire_topic_queue_snapshot(topic, &queue_table);
@@ -148,6 +152,11 @@ impl LocalFileMessageStore {
                 store_util::delete_empty_directory(consume_queue_dir);
                 store_util::delete_empty_directory(consume_queue_ext_dir);
                 store_util::delete_empty_directory(batch_consume_queue_dir);
+                // Publish the fence before a recreated topic can acquire admission.
+                #[cfg(feature = "tieredstore")]
+                if let Some(tiered) = &self.tiered_store {
+                    tiered.request_topic_deletion(topic.as_str(), _unused);
+                }
                 true
             });
             if !removed {
@@ -1549,5 +1558,165 @@ mod bounded_reput_read_tests {
             assert_eq!(request.msg_size, if valid { 0 } else { -1 });
             assert_eq!(marker.len(), if valid { 0 } else { 8 });
         }
+    }
+}
+
+#[cfg(all(test, feature = "tieredstore"))]
+mod tiered_topic_deletion {
+    use rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy;
+    use rocketmq_tieredstore::TieredDispatchRequest;
+    use rocketmq_tieredstore::TieredDispatcher;
+    use rocketmq_tieredstore::TieredMessageFetcher;
+    use rocketmq_tieredstore::TieredStorageLevel;
+    use rocketmq_tieredstore::TieredStoreConfig;
+
+    use super::*;
+
+    async fn open(root: &tempfile::TempDir) -> LocalFileMessageStore {
+        let config = MessageStoreConfig {
+            store_path_root_dir: root.path().to_string_lossy().to_string().into(),
+            ha_listen_port: 0,
+            timer_wheel_enable: false,
+            tiered_store_config: Some(TieredStoreConfig {
+                storage_level: TieredStorageLevel::Force,
+                store_path_root_dir: root.path().join("tiered"),
+                delete_file_enable: false,
+                ..TieredStoreConfig::default()
+            }),
+            ..MessageStoreConfig::default()
+        };
+        let mut store = LocalFileMessageStore::try_new(
+            Arc::new(config),
+            MicroBatchPolicy::disabled(1).unwrap(),
+            Arc::new(StoreRuntimeConfig::default()),
+            Arc::new(DashMap::new()),
+            None,
+            false,
+            crate::runtime::test_service_context("tiered-delete"),
+        )
+        .unwrap()
+        .unwrap();
+        store.wire_owned_root_dependencies().unwrap();
+        store.init().await.unwrap();
+        assert!(store.load().await);
+        store.start().await.unwrap();
+        store
+    }
+
+    async fn until(check: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !check() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("tiered topic state failed to converge");
+    }
+
+    async fn append(store: &mut LocalFileMessageStore, name: &'static str, marker: u8) {
+        let mut message = crate::append::test_message();
+        message.message_mut().set_topic(CheetahString::from_static_str(name));
+        message.metadata_mut().queue_id = 0;
+        message.message_mut().set_body(Some(Bytes::from(vec![marker; 256])));
+        assert_eq!(
+            store.put_message(message).await.put_message_status(),
+            PutMessageStatus::PutOk
+        );
+        let end = store.commit_log.get_max_offset();
+        while store.try_flush().unwrap().durable < end {
+            tokio::task::yield_now().await;
+        }
+        let dispatcher = store.tiered_store.as_ref().unwrap().inner().dispatcher();
+        until(|| {
+            dispatcher
+                .health()
+                .cursor()
+                .is_some_and(|c| c.next_offset() == end as u64)
+        })
+        .await;
+    }
+
+    async fn assert_body(store: &LocalFileMessageStore, topic: &str, marker: u8) {
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        let fetched = tiered.fetcher().get_message(topic.into(), 0, 0, 2).await.unwrap();
+        assert_eq!(fetched.messages.len(), 1);
+        assert!(fetched.messages[0].bytes.windows(256).any(|b| b == [marker; 256]));
+    }
+
+    #[tokio::test]
+    async fn delete_purges_only_the_requested_topic_and_permits_recreation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        append(&mut store, "TopicA", 1).await;
+        append(&mut store, "TopicAB", 2).await;
+        assert_body(&store, "TopicA", 1).await;
+        assert_eq!(store.delete_topics(vec![&"TopicA".into()]), 1);
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        until(|| {
+            tiered.consume_queue_min_offset("TopicA", 0).is_none()
+                && !root.path().join("tiered/TopicA").exists()
+                && std::fs::read_to_string(root.path().join("tiered/config/tieredStoreMetadata.json"))
+                    .is_ok_and(|s| !s.contains("TopicA/") && !s.contains("\"TopicA\""))
+        })
+        .await;
+        assert_body(&store, "TopicAB", 2).await;
+        append(&mut store, "TopicA", 3).await;
+        assert_body(&store, "TopicA", 3).await;
+        store.shutdown().await;
+    }
+
+    async fn historical(store: &LocalFileMessageStore, topic: &str) {
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        tiered
+            .dispatcher()
+            .dispatch(TieredDispatchRequest {
+                topic: topic.into(),
+                queue_id: 0,
+                queue_offset: 0,
+                commit_log_offset: 0,
+                message_size: 4,
+                tags_code: 0,
+                store_timestamp: 10,
+                keys: None,
+                uniq_key: None,
+                offset_id: None,
+                sys_flag: 0,
+                body: Some(Bytes::from_static(b"past")),
+            })
+            .await
+            .unwrap();
+        until(|| tiered.consume_queue_min_offset(topic, 0) == Some(0)).await;
+    }
+
+    #[tokio::test]
+    async fn explicit_delete_also_reaches_topics_without_local_queues() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        historical(&store, "tiered-only").await;
+        assert_eq!(store.delete_topics(vec![&"tiered-only".into()]), 0);
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        until(|| {
+            tiered.consume_queue_min_offset("tiered-only", 0).is_none()
+                && !root.path().join("tiered/tiered-only").exists()
+        })
+        .await;
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn clean_unused_keeps_retained_and_filtered_history() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        for topic in ["unused", "retain", "rmq_sys_legacy", "%LMQ%legacy"] {
+            historical(&store, topic).await;
+        }
+        assert_eq!(store.clean_unused_topic(&HashSet::from(["retain".into()])), 0);
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        until(|| tiered.consume_queue_min_offset("unused", 0).is_none() && !root.path().join("tiered/unused").exists())
+            .await;
+        for topic in ["retain", "rmq_sys_legacy", "%LMQ%legacy"] {
+            assert_eq!(tiered.consume_queue_min_offset(topic, 0), Some(0));
+        }
+        store.shutdown().await;
     }
 }
