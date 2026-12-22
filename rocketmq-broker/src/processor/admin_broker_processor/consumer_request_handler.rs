@@ -63,6 +63,9 @@ use tracing::warn;
 use crate::broker::broker_admin_runtime::BrokerAdminRuntime;
 use crate::client::net::broker_to_client::Broker2Client;
 
+/// Java's `Broker2Client#callClient` waits this long for the consumer's answer.
+const CALL_CONSUMER_TIMEOUT: Duration = Duration::from_millis(10_000);
+
 #[derive(Clone)]
 pub(super) struct ConsumerRequestHandler {
     broker_to_client: Broker2Client,
@@ -836,21 +839,11 @@ impl ConsumerRequestHandler {
             }
         };
 
-        match transport
-            .request_sender()
-            .request(command, Duration::from_millis(5_000))
-            .await
-        {
-            Ok(ServerRequestResult::Responded(result)) => Ok(Some(result.into_command())),
-            Ok(
-                ServerRequestResult::QueueSaturated
-                | ServerRequestResult::DeadlineExpired
-                | ServerRequestResult::SessionClosed,
-            ) => {
-                let (code, remark) = consumer_request_rejection_response();
-                response = response.set_code(code).set_remark(remark);
-                Ok(Some(response))
-            }
+        match transport.request_sender().request(command, CALL_CONSUMER_TIMEOUT).await {
+            Ok(result) => match consumer_answer(result, consumer_group, client_id) {
+                Ok(answer) => Ok(Some(answer)),
+                Err((code, remark)) => Ok(Some(response.set_code(code).set_remark(remark))),
+            },
             Err(_) => {
                 let (code, remark) = consumer_request_failure_response();
                 response = response.set_code(code).set_remark(remark);
@@ -1001,6 +994,25 @@ impl ConsumerRequestHandler {
     }
 }
 
+/// Returns the consumer's answer, or the code and remark for a request it did not answer.
+fn consumer_answer(
+    result: ServerRequestResult,
+    consumer_group: &str,
+    client_id: &str,
+) -> Result<RemotingCommand, (ResponseCode, String)> {
+    match result {
+        ServerRequestResult::Responded(answer) => Ok(answer.into_command()),
+        ServerRequestResult::DeadlineExpired => Err((
+            ResponseCode::ConsumeMsgTimeout,
+            format!("consumer <{consumer_group}> <{client_id}> Timeout"),
+        )),
+        ServerRequestResult::QueueSaturated | ServerRequestResult::SessionClosed => {
+            let (code, remark) = consumer_request_rejection_response();
+            Err((code, remark.to_owned()))
+        }
+    }
+}
+
 const fn consumer_request_rejection_response() -> (ResponseCode, &'static str) {
     (ResponseCode::SystemError, "consumer request rejected")
 }
@@ -1052,6 +1064,7 @@ mod tests {
     use rocketmq_protocol::protocol::SerializeType;
     use rocketmq_store::BrokerAdminStore;
     use rocketmq_store::MessageStoreConfig;
+    use rocketmq_transport::api::ServerRequestResult;
 
     use super::ConsumerRequestHandler;
     use crate::broker_runtime::BrokerRuntime;
@@ -1065,6 +1078,25 @@ mod tests {
         let (rejection_code, rejection_remark) = super::consumer_request_rejection_response();
         assert_eq!(rejection_code as i32, 1);
         assert_eq!(rejection_remark, "consumer request rejected");
+    }
+
+    #[test]
+    fn consumer_that_does_not_answer_in_time_is_reported_as_a_timeout() {
+        let unanswered = |result| {
+            super::consumer_answer(result, "group-a", "client-a")
+                .err()
+                .expect("the consumer did not answer the request")
+        };
+
+        let (code, remark) = unanswered(ServerRequestResult::DeadlineExpired);
+        assert_eq!(code, ResponseCode::ConsumeMsgTimeout);
+        assert_eq!(remark, "consumer <group-a> <client-a> Timeout");
+
+        for result in [ServerRequestResult::QueueSaturated, ServerRequestResult::SessionClosed] {
+            let (code, remark) = unanswered(result);
+            assert_eq!(code, ResponseCode::SystemError);
+            assert_eq!(remark, "consumer request rejected");
+        }
     }
 
     fn temp_test_root(label: &str) -> std::path::PathBuf {
