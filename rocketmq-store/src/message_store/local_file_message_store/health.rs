@@ -220,7 +220,7 @@ pub(super) fn store_path_disk_used_ratio(path: &str) -> f64 {
     DiskSpaceSample::sample(Path::new(path.trim())).ratio().unwrap_or(-1.0)
 }
 
-pub(super) type CommitLogWalPin = dyn Fn() -> Option<u64> + Send + Sync;
+pub(super) type CommitLogWalPin = dyn Fn(bool) -> Option<u64> + Send + Sync;
 
 pub(super) struct CleanCommitLogService {
     message_store_config: Arc<MessageStoreConfig>,
@@ -267,7 +267,7 @@ impl CleanCommitLogService {
         let minimum_pinned_wal_segment = self
             .minimum_pinned_wal_segment
             .as_ref()
-            .and_then(|minimum_pinned_wal_segment| minimum_pinned_wal_segment());
+            .and_then(|minimum_pinned_wal_segment| minimum_pinned_wal_segment(clean_at_once));
         if is_time_up || disk_decision.should_delete || is_manual_delete {
             let cleanup_report = self.commit_log.delete_expired_files_by_time_before(
                 expired_time,

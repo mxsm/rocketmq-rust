@@ -177,6 +177,18 @@ where
                 break;
             }
             let Some(unit) = flat_file.read_consume_queue_unit(offset).await? else {
+                if let Some(next) = flat_file.next_queue_extent(offset) {
+                    if !messages.is_empty() {
+                        break;
+                    }
+                    return Ok(TieredGetMessageResult {
+                        status: TieredGetMessageStatus::OffsetFoundNull,
+                        messages,
+                        min_offset,
+                        max_offset,
+                        next_begin_offset: next,
+                    });
+                }
                 return Ok(TieredGetMessageResult {
                     status: TieredGetMessageStatus::OffsetFoundNull,
                     messages,

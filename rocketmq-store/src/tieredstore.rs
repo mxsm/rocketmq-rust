@@ -22,14 +22,10 @@ use rocketmq_observability::metrics::tiered_store::TieredStoreMetricsRecorder;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::DerivedRecordId;
 use rocketmq_store_api::StoreContractViolation;
-use rocketmq_tieredstore::dispatcher::DefaultTieredDispatcher;
 use rocketmq_tieredstore::dispatcher::TieredDispatchRequest;
-use rocketmq_tieredstore::dispatcher::TieredDispatcher;
 use rocketmq_tieredstore::fetcher::TieredGetMessageResult;
 use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
 use rocketmq_tieredstore::fetcher::TieredQueryResult;
-use rocketmq_tieredstore::provider::ProviderKind;
-use rocketmq_tieredstore::provider::TieredStoreProvider;
 use rocketmq_tieredstore::TieredLifecycle;
 use rocketmq_tieredstore::TieredLocalResidency;
 use rocketmq_tieredstore::TieredMessageFetcher;
@@ -40,10 +36,8 @@ use rocketmq_tieredstore::TieredReadPolicy;
 use rocketmq_tieredstore::TieredReadSource;
 use rocketmq_tieredstore::TieredStore;
 use rocketmq_tieredstore::TieredStoreConfig;
-use tracing::debug;
 use tracing::warn;
 
-use crate::base::commit_log_dispatcher::CommitLogDispatchExecution;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::dispatch_request::DispatchRequest;
 use crate::base::get_message_result::GetMessageResult;
@@ -58,11 +52,15 @@ use crate::store_error::StoreComponent;
 use crate::store_error::StoreError;
 use crate::store_error::StoreOperation;
 
-pub type DispatchBodyResolver = dyn Fn(&DispatchRequest) -> Option<Bytes> + Send + Sync;
+mod commit_log_reader;
+
+use commit_log_reader::CommitLogReader;
+use tokio::sync::Notify;
 
 /// Store-facade decorator that composes Local fallback semantics with the Tiered owner.
 pub struct TieredStoreDecorator {
     store: Arc<TieredStore>,
+    reader: Option<CommitLogReader>,
 }
 
 impl TieredStoreDecorator {
@@ -90,8 +88,12 @@ impl TieredStoreDecorator {
         metrics: TieredStoreMetricsRecorder,
         parent_task_group: TaskGroup,
     ) -> Result<Option<Self>, StoreError> {
-        TieredStore::new_with_metrics(config, metrics, parent_task_group)
-            .map(|store| store.map(|store| Self { store: Arc::new(store) }))
+        TieredStore::new_with_metrics(config, metrics, parent_task_group).map(|store| {
+            store.map(|store| Self {
+                store: Arc::new(store),
+                reader: None,
+            })
+        })
     }
 
     /// Opens a Tiered Store decorator from a validated capability plan.
@@ -117,27 +119,41 @@ impl TieredStoreDecorator {
         metrics: TieredStoreMetricsRecorder,
         parent_task_group: TaskGroup,
     ) -> Result<Self, StoreError> {
-        TieredStore::new_planned_with_metrics(plan, metrics, parent_task_group)
-            .map(|store| Self { store: Arc::new(store) })
+        TieredStore::new_planned_with_metrics(plan, metrics, parent_task_group).map(|store| Self {
+            store: Arc::new(store),
+            reader: None,
+        })
     }
 
-    pub fn commit_log_dispatcher(&self, body_resolver: Arc<DispatchBodyResolver>) -> Arc<dyn CommitLogDispatcher> {
-        let dispatcher = self.store.dispatcher();
-        let retry_body_resolver = body_resolver.clone();
-        dispatcher.set_retry_payload_resolver(Arc::new(move |physical_offset, length| {
-            let commit_log_offset = i64::try_from(physical_offset).ok()?;
-            let msg_size = i32::try_from(length).ok()?;
-            retry_body_resolver(&DispatchRequest {
-                commit_log_offset,
-                msg_size,
-                ..DispatchRequest::default()
-            })
-        }));
-        Arc::new(TieredCommitLogDispatcher::new_with_source_epoch(
-            dispatcher,
-            body_resolver,
-            self.store.config().source_epoch,
-        ))
+    pub(crate) fn set_retry_resolver(
+        &self,
+        resolve: impl Fn(&DispatchRequest) -> Option<Bytes> + Send + Sync + 'static,
+    ) {
+        self.store
+            .dispatcher()
+            .set_retry_payload_resolver(Arc::new(move |offset, length| {
+                resolve(&DispatchRequest {
+                    commit_log_offset: i64::try_from(offset).ok()?,
+                    msg_size: i32::try_from(length).ok()?,
+                    ..DispatchRequest::default()
+                })
+            }));
+    }
+
+    pub(crate) fn commit_log_dispatcher(
+        &mut self,
+        commit_log: CommitLogReadHandle,
+        completed: Arc<std::sync::atomic::AtomicI64>,
+        recovery_offset: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> Arc<dyn CommitLogDispatcher> {
+        let wake = Arc::new(Notify::new());
+        self.reader = Some(CommitLogReader::new(
+            commit_log,
+            completed,
+            recovery_offset,
+            wake.clone(),
+        ));
+        Arc::new(TieredCommitLogDispatcher { wake })
     }
 
     pub async fn load(&self) -> Result<(), StoreError> {
@@ -145,7 +161,13 @@ impl TieredStoreDecorator {
     }
 
     pub async fn start(&self) -> Result<(), StoreError> {
-        self.store.start().await
+        self.store.start().await?;
+        if let Some(reader) = &self.reader {
+            reader
+                .start(self.store.dispatcher(), self.store.config().source_epoch)
+                .await?;
+        }
+        Ok(())
     }
 
     pub async fn shutdown(&self) -> Result<(), StoreError> {
@@ -160,6 +182,17 @@ impl TieredStoreDecorator {
         self.store.dispatcher().health().minimum_pinned_wal_segment()
     }
 
+    /// Only the forced disk watermark may release tiered retention. Other
+    /// owners (including timers) keep their own independent pins.
+    pub(crate) fn cleanup_pin(&self, forced: bool) -> Option<u64> {
+        if forced {
+            warn!("forced CommitLog cleanup may leave gaps in tiered data");
+            None
+        } else {
+            self.minimum_pinned_wal_segment()
+        }
+    }
+
     pub(crate) fn wal_point(
         &self,
         first_available: i64,
@@ -169,8 +202,7 @@ impl TieredStoreDecorator {
         let config = self.store.config();
         let pinned = health.minimum_pinned_wal_segment();
         let protected_wal_span_bytes = match (pinned, u64::try_from(first_available).ok()) {
-            (Some(pin), Some(first)) if pin >= first => written.checked_sub(pin),
-            (None, _) if health.retry_count() == 0 => Some(0),
+            (Some(pin), Some(first)) => written.checked_sub(pin.max(first)),
             _ => None,
         };
         rocketmq_protocol::protocol::body::store_progress::TieredWalPoint {
@@ -339,6 +371,16 @@ impl TieredStoreDecorator {
     }
 
     #[cfg(test)]
+    pub(crate) async fn start_test_reader<P: rocketmq_tieredstore::TieredStoreProvider>(&self, store: &TieredStore<P>) {
+        self.reader
+            .as_ref()
+            .unwrap()
+            .start(store.dispatcher(), store.config().source_epoch)
+            .await
+            .unwrap();
+    }
+
+    #[cfg(test)]
     pub(crate) const fn inner(&self) -> &Arc<TieredStore> {
         &self.store
     }
@@ -462,40 +504,38 @@ fn map_tiered_get_status(status: TieredGetMessageStatus) -> GetMessageStatus {
     }
 }
 
-pub struct TieredCommitLogDispatcher<P = ProviderKind>
-where
-    P: TieredStoreProvider,
-{
-    dispatcher: Arc<DefaultTieredDispatcher<P>>,
-    body_resolver: Arc<DispatchBodyResolver>,
-    source_epoch: u64,
+/// Reput only signals that another batch may soon be visible. Its published
+/// frontier, rather than any single lane's wakeup, bounds the reader.
+struct TieredCommitLogDispatcher {
+    wake: Arc<Notify>,
 }
 
-impl<P> TieredCommitLogDispatcher<P>
-where
-    P: TieredStoreProvider,
-{
-    pub fn new(dispatcher: Arc<DefaultTieredDispatcher<P>>, body_resolver: Arc<DispatchBodyResolver>) -> Self {
-        Self::new_with_source_epoch(dispatcher, body_resolver, 0)
+impl CommitLogDispatcher for TieredCommitLogDispatcher {
+    fn supports_parallel_dispatch(&self) -> bool {
+        true
     }
 
-    pub fn new_with_source_epoch(
-        dispatcher: Arc<DefaultTieredDispatcher<P>>,
-        body_resolver: Arc<DispatchBodyResolver>,
-        source_epoch: u64,
-    ) -> Self {
-        Self {
-            dispatcher,
-            body_resolver,
-            source_epoch,
-        }
+    fn dispatch(&self, _: &mut DispatchRequest) {
+        self.wake.notify_one();
     }
 
-    fn derived_record(&self, request: &DispatchRequest) -> Result<DerivedRecordId, StoreError> {
-        let physical_offset = u64::try_from(request.commit_log_offset).map_err(|_| tiered_request_invalid())?;
-        let length = u32::try_from(request.msg_size).map_err(|_| tiered_request_invalid())?;
-        DerivedRecordId::try_new(self.source_epoch, physical_offset, length).map_err(tiered_contract)
+    fn dispatch_batch(&self, _: &mut [DispatchRequest]) {
+        self.wake.notify_one();
     }
+
+    fn dispatch_commit_log_blank(&self, _: i64, _: i64) {
+        self.wake.notify_one();
+    }
+
+    fn dispatch_progress_offset(&self, _: i64) -> Option<i64> {
+        None
+    }
+}
+
+fn derived_record(epoch: u64, offset: i64, length: i64) -> Result<DerivedRecordId, StoreError> {
+    let offset = u64::try_from(offset).map_err(|_| tiered_request_invalid())?;
+    let length = u32::try_from(length).map_err(|_| tiered_request_invalid())?;
+    DerivedRecordId::try_new(epoch, offset, length).map_err(tiered_contract)
 }
 
 fn tiered_request_invalid() -> StoreError {
@@ -505,125 +545,6 @@ fn tiered_request_invalid() -> StoreError {
 
 fn tiered_contract(source: StoreContractViolation) -> StoreError {
     tiered_request_invalid().with_source(source)
-}
-
-impl<P> CommitLogDispatcher for TieredCommitLogDispatcher<P>
-where
-    P: TieredStoreProvider,
-{
-    fn supports_parallel_dispatch(&self) -> bool {
-        true
-    }
-
-    fn dispatch_execution(&self) -> CommitLogDispatchExecution {
-        CommitLogDispatchExecution::Async
-    }
-
-    fn dispatch(&self, dispatch_request: &mut DispatchRequest) {
-        if !dispatch_request.success {
-            return;
-        }
-
-        let Some(body) = (self.body_resolver)(dispatch_request) else {
-            debug!(
-                topic = %dispatch_request.topic,
-                queue_id = dispatch_request.queue_id,
-                queue_offset = dispatch_request.consume_queue_offset,
-                "skip tieredstore dispatch because commitlog body is unavailable"
-            );
-            return;
-        };
-
-        let request = to_tiered_dispatch_request(dispatch_request, body);
-        let result = self
-            .derived_record(dispatch_request)
-            .and_then(|record| self.dispatcher.try_dispatch_derived(record, request));
-        if let Err(error) = result {
-            warn!(
-                descriptor = ?error.descriptor().code(),
-                operation = error.operation().as_str(),
-                component = error.component().as_str(),
-                source_present = std::error::Error::source(&error).is_some(),
-                "failed to enqueue tieredstore dispatch request"
-            );
-        }
-    }
-
-    fn dispatch_async<'a>(
-        &'a self,
-        dispatch_request: &'a mut DispatchRequest,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            if !dispatch_request.success {
-                return;
-            }
-            let record = match self.derived_record(dispatch_request) {
-                Ok(record) => record,
-                Err(error) => {
-                    warn!(
-                        descriptor = ?error.descriptor().code(),
-                        operation = error.operation().as_str(),
-                        component = error.component().as_str(),
-                        source_present = std::error::Error::source(&error).is_some(),
-                        "reject invalid tieredstore CommitLog identity"
-                    );
-                    return;
-                }
-            };
-            let body = loop {
-                if self.dispatcher.is_shutdown() {
-                    return;
-                }
-                if let Some(body) = (self.body_resolver)(dispatch_request) {
-                    break body;
-                }
-                debug!(
-                    topic = %dispatch_request.topic,
-                    queue_id = dispatch_request.queue_id,
-                    queue_offset = dispatch_request.consume_queue_offset,
-                    "pause tieredstore derived reader because CommitLog body is unavailable"
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            };
-            let request = to_tiered_dispatch_request(dispatch_request, body);
-            loop {
-                if self.dispatcher.is_shutdown() {
-                    return;
-                }
-                match self.dispatcher.dispatch_derived(record, request.clone()).await {
-                    Ok(()) => break,
-                    Err(error) => {
-                        warn!(
-                            descriptor = ?error.descriptor().code(),
-                            operation = error.operation().as_str(),
-                            component = error.component().as_str(),
-                            source_present = std::error::Error::source(&error).is_some(),
-                            "pause tieredstore derived reader after dispatch failure"
-                        );
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
-                }
-            }
-        })
-    }
-
-    fn dispatch_batch_async<'a>(
-        &'a self,
-        dispatch_requests: &'a mut [DispatchRequest],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            for request in dispatch_requests.iter_mut() {
-                self.dispatch_async(request).await;
-            }
-        })
-    }
-
-    fn dispatch_progress_offset(&self, _commit_log_min_offset: i64) -> Option<i64> {
-        self.dispatcher
-            .health()
-            .cursor()
-            .and_then(|cursor| i64::try_from(cursor.next_offset()).ok())
-    }
 }
 
 pub fn to_tiered_dispatch_request(dispatch_request: &DispatchRequest, body: Bytes) -> TieredDispatchRequest {
@@ -691,41 +612,29 @@ mod tests {
         assert_eq!(tiered_request.body, Some(Bytes::from_static(b"test")));
     }
 
-    #[tokio::test]
-    async fn dispatcher_derived_record_preserves_contract_violation_source() -> Result<(), StoreError> {
-        let temp_dir = tempfile::tempdir().map_err(|source| {
-            StoreError::new(&rocketmq_error::STORAGE_IO_FAILED, StoreOperation::Load)
-                .in_component(StoreComponent::TieredStore)
-                .with_source(source)
-        })?;
-        let runtime = rocketmq_runtime::RuntimeContext::from_current("tieredstore-derived-record-test");
-        let tiered_store = TieredStore::new(
-            TieredStoreConfig {
-                storage_level: TieredStorageLevel::Force,
-                storage_provider_id: "memory".to_owned(),
-                store_path_root_dir: temp_dir.path().join("tieredstore"),
-                ..TieredStoreConfig::default()
-            },
-            runtime.root_group().clone(),
-        )?
-        .expect("valid tiered store configuration");
-        let adapter = TieredCommitLogDispatcher::new(tiered_store.dispatcher(), Arc::new(|_| None));
-
-        let error = adapter
-            .derived_record(&DispatchRequest {
-                commit_log_offset: 1,
-                msg_size: 0,
-                ..DispatchRequest::default()
-            })
-            .expect_err("an empty derived record must fail");
-
+    #[test]
+    fn dispatcher_derived_record_preserves_contract_violation_source() {
+        let error = derived_record(0, 1, 0).expect_err("an empty derived record must fail");
         assert_eq!(
             Some(&StoreContractViolation::DerivedRecordEmpty),
             error
                 .source()
                 .and_then(|source| source.downcast_ref::<StoreContractViolation>())
         );
-        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dispatcher_wakes_without_waiting_for_data_or_rewinding_reput() {
+        let wake = Arc::new(Notify::new());
+        let adapter = TieredCommitLogDispatcher { wake: wake.clone() };
+        let mut request = DispatchRequest::default();
+        adapter.dispatch(&mut request);
+        wake.notified().await;
+        adapter.dispatch_async(&mut request).await;
+        wake.notified().await;
+        adapter.dispatch_commit_log_blank(10, 64);
+        wake.notified().await;
+        assert_eq!(adapter.dispatch_progress_offset(0), None);
     }
 
     #[tokio::test]
@@ -751,12 +660,7 @@ mod tests {
         tiered_store.start().await?;
 
         let body = Bytes::from_static(b"adapter-dispatched-body");
-        let resolver_body = body.clone();
-        let adapter = TieredCommitLogDispatcher::new(
-            tiered_store.dispatcher(),
-            Arc::new(move |_| Some(resolver_body.clone())),
-        );
-        let mut dispatch_request = DispatchRequest {
+        let dispatch_request = DispatchRequest {
             topic: CheetahString::from("TopicA"),
             queue_id: 0,
             commit_log_offset: 1024,
@@ -772,12 +676,62 @@ mod tests {
             ..DispatchRequest::default()
         };
 
-        adapter.dispatch(&mut dispatch_request);
+        let record = derived_record(
+            0,
+            dispatch_request.commit_log_offset,
+            i64::from(dispatch_request.msg_size),
+        )?;
+        let dispatcher = tiered_store.dispatcher();
+        commit_log_reader::submit(&dispatcher, record, &dispatch_request, body.clone()).await?;
         tiered_store.shutdown().await?;
 
         let fetched = tiered_store.fetcher().get_message("TopicA".to_owned(), 0, 0, 1).await?;
         assert_eq!(fetched.status, TieredGetMessageStatus::Found);
         assert_eq!(fetched.messages, vec![body]);
         Ok(())
+    }
+    #[tokio::test]
+    async fn invalid_records_advance_the_cursor_without_inserting_queue_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("tiered-skips");
+        let store = TieredStore::new(
+            TieredStoreConfig {
+                storage_level: TieredStorageLevel::Force,
+                storage_provider_id: "memory".to_owned(),
+                store_path_root_dir: root.path().into(),
+                ..TieredStoreConfig::default()
+            },
+            runtime.root_group().clone(),
+        )
+        .unwrap()
+        .unwrap();
+        store.load().await.unwrap();
+        store.start().await.unwrap();
+        let dispatcher = store.dispatcher();
+        for (offset, queue_offset, success) in [(0, 0, true), (4, -1, true), (8, 1, false), (12, 1, true)] {
+            let request = DispatchRequest {
+                topic: "records".into(),
+                commit_log_offset: offset,
+                msg_size: 4,
+                consume_queue_offset: queue_offset,
+                success,
+                ..DispatchRequest::default()
+            };
+            commit_log_reader::submit(
+                &dispatcher,
+                derived_record(0, offset, 4).unwrap(),
+                &request,
+                Bytes::from(vec![offset as u8; 4]),
+            )
+            .await
+            .unwrap();
+        }
+        store.shutdown().await.unwrap();
+        assert_eq!(dispatcher.health().cursor().unwrap().next_offset(), 16);
+        let found = store.fetcher().get_message("records".into(), 0, 0, 4).await.unwrap();
+        assert_eq!(
+            found.messages,
+            vec![Bytes::from_static(&[0; 4]), Bytes::from_static(&[12; 4])]
+        );
     }
 }

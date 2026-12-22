@@ -166,6 +166,42 @@ where
         Ok(offset)
     }
 
+    /// Starts a sparse queue extent after confirmed source loss. The old
+    /// extents remain readable. Never insert a synthetic CQ unit for a hole.
+    pub(crate) async fn roll_after_gap(&self, next: i64) -> Result<(), StoreError> {
+        if next <= self.consume_queue_append_offset() {
+            return Err(error::request_invalid(StoreOperation::AppendDerived));
+        }
+        let byte_offset = (next as u64)
+            .checked_mul(CONSUME_QUEUE_UNIT_SIZE as u64)
+            .ok_or_else(|| error::request_invalid(StoreOperation::AppendDerived))?;
+        let cl = self.commit_log_segments.lock().last().cloned();
+        let cq = self.consume_queue_segments.lock().last().cloned();
+        for segment in [cl, cq].into_iter().flatten() {
+            segment.commit().await?;
+            segment.seal().await?;
+            self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+        }
+        // The next CL append allocates its segment at the sealed end.
+        self.ensure_writable_segment(
+            FileSegmentType::ConsumeQueue,
+            self.config.consume_queue_segment_size,
+            byte_offset,
+            CONSUME_QUEUE_UNIT_SIZE,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) fn next_queue_extent(&self, offset: i64) -> Option<i64> {
+        self.consume_queue_segments
+            .lock()
+            .iter()
+            .filter(|segment| segment.commit_position() >= CONSUME_QUEUE_UNIT_SIZE as u64)
+            .map(|segment| (segment.base_offset() / CONSUME_QUEUE_UNIT_SIZE as u64) as i64)
+            .find(|base| *base > offset)
+    }
+
     pub async fn append_consume_queue(
         &self,
         queue_offset: i64,
