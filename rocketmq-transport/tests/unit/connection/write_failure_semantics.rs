@@ -103,8 +103,8 @@ fn enqueue_raw_write(
     result
 }
 
-fn assert_operational_failure(outcome: ResponseSendResult, expected: WriteProgress, operation: &'static str) {
-    match outcome {
+fn assert_operational_failure(send_result: ResponseSendResult, expected: WriteProgress, operation: &'static str) {
+    match send_result {
         ResponseSendResult::OperationalFailure(error) => {
             assert_eq!(error.operation(), operation);
             assert_eq!(error.write_progress(), expected);
@@ -122,16 +122,16 @@ fn assert_operational_failure(outcome: ResponseSendResult, expected: WriteProgre
     }
 }
 
-fn assert_normal_rejection(outcome: ResponseSendResult, expected: ResponseCompletionResult) {
-    match outcome {
+fn assert_normal_rejection(send_result: ResponseSendResult, expected: ResponseCompletionResult) {
+    match send_result {
         ResponseSendResult::Rejected(actual) => assert_eq!(actual, expected),
         ResponseSendResult::Written => panic!("response unexpectedly completed"),
         ResponseSendResult::OperationalFailure(_) => panic!("response unexpectedly failed operationally"),
     }
 }
 
-fn assert_not_started_prewrite_operational(outcome: ResponseSendResult) {
-    let ResponseSendResult::OperationalFailure(error) = outcome else {
+fn assert_not_started_prewrite_operational(send_result: ResponseSendResult) {
+    let ResponseSendResult::OperationalFailure(error) = send_result else {
         panic!("pre-write failure must remain operational")
     };
     assert_eq!(error.operation(), "transport");
