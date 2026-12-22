@@ -74,14 +74,13 @@ struct BrokerSessionHighWater {
 ///
 /// # Example
 ///
-/// ```no_run,ignore
-/// use rocketmq_controller::{ControllerConfig, ControllerConfigReader};
+/// ```no_run
+/// use rocketmq_controller::{BrokerHeartbeatManager, ControllerConfig, ControllerConfigReader};
 /// use rocketmq_controller::DefaultBrokerHeartbeatManager;
-/// use rocketmq_controller::BrokerHeartbeatManager;
 ///
-/// # async fn example() {
+/// # fn example(parent_task_group: rocketmq_runtime::TaskGroup) {
 /// let config = ControllerConfigReader::new(ControllerConfig::test_config());
-/// let mut manager = DefaultBrokerHeartbeatManager::new(config);
+/// let mut manager = DefaultBrokerHeartbeatManager::new(config, parent_task_group);
 /// manager.initialize();
 /// manager.start();
 /// // ... use manager ...
@@ -117,6 +116,7 @@ impl DefaultBrokerHeartbeatManager {
     /// # Arguments
     ///
     /// * `config` - Controller configuration
+    /// * `parent_task_group` - Parent task group that owns the broker heartbeat scans.
     pub fn new(config: ControllerConfigReader, parent_task_group: TaskGroup) -> Self {
         let scan_interval_ms = config.snapshot().scan_not_active_broker_interval.max(1);
         Self {
