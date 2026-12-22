@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store-local):** Describe `FlushStrategy::Hybrid` as a stored page threshold and time interval: setting it on a mapped file does not trigger a flush when either threshold is reached, and explicit flushes check the page threshold supplied by the caller ([#15544](https://github.com/mxsm/rocketmq-rust/issues/15544)).
 - **refactor(transport):** Name the non-`Completed` delivery result `completion_without_receipt` in `DeferredResponder::respond_in_request_span`, so the reply observation arm without a delivery receipt is distinct from the `Completed(receipt)` arm ([#15399](https://github.com/mxsm/rocketmq-rust/issues/15399)).
 - **docs(transport):** Rename the `callback_outcome` helper in the `RemotingRequest::protocol_no_response` example to `no_reply_for_handled_callback`, so the name states that the callback already handled the request and the handler therefore sends no reply ([#15404](https://github.com/mxsm/rocketmq-rust/issues/15404)).
 - **refactor(transport):** Rename the private `request_outcome` module to `outbound_request`, matching the `OutboundRequest` prefix of the six types it defines. The types are still exported from `rocketmq_transport::api` under the same names ([#15370](https://github.com/mxsm/rocketmq-rust/issues/15370)).
