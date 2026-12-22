@@ -531,8 +531,9 @@ pub struct TimerMessageStore {
     otel_store_metrics: StoreMetricsRecorder,
     pub curr_read_time_ms: AtomicI64,
     pub curr_queue_offset: AtomicI64,
-    pub last_enqueue_but_expired_time: u64,
-    pub last_enqueue_but_expired_store_time: u64,
+    /// When the enqueue stage last read a timer source, and the store time of that source.
+    pub last_enqueue_but_expired_time: AtomicI64,
+    pub last_enqueue_but_expired_store_time: AtomicI64,
     pub timer_metrics: TimerMetrics,
     store_context: Option<TimerStoreContext>,
     message_store_config: Arc<MessageStoreConfig>,
@@ -1078,9 +1079,12 @@ impl TimerMessageStore {
             .saturating_sub(self.curr_read_time_ms.load(Ordering::Relaxed))
     }
 
+    /// How long the last indexed timer source waited in the timer topic, in milliseconds.
+    /// Returns 0 when no source was read in the last two seconds.
     pub fn get_enqueue_behind_millis(&self) -> i64 {
-        if current_millis() - self.last_enqueue_but_expired_time < 2000 {
-            ((current_millis() - self.last_enqueue_but_expired_store_time) / 1000) as i64
+        let now_ms = self.clock.read().wall_time_ms();
+        if now_ms.saturating_sub(self.last_enqueue_but_expired_time.load(Ordering::Acquire)) < 2000 {
+            now_ms.saturating_sub(self.last_enqueue_but_expired_store_time.load(Ordering::Relaxed))
         } else {
             0
         }
@@ -1272,8 +1276,8 @@ impl TimerMessageStore {
             otel_store_metrics,
             curr_read_time_ms: AtomicI64::new(0),
             curr_queue_offset: AtomicI64::new(0),
-            last_enqueue_but_expired_time: 0,
-            last_enqueue_but_expired_store_time: 0,
+            last_enqueue_but_expired_time: AtomicI64::new(0),
+            last_enqueue_but_expired_store_time: AtomicI64::new(0),
             timer_metrics: TimerMetrics::new(Some(timer_metrics_path)),
             store_context: None,
             message_store_config,
@@ -2302,6 +2306,12 @@ impl TimerMessageStore {
         let mut overdue_timers = Vec::new();
 
         for (cq_unit, frame) in batch.into_iter().zip(frames) {
+            if let TimerSourceRead::Frame { message, .. } = &frame {
+                self.last_enqueue_but_expired_store_time
+                    .store(message.meta.store_timestamp, Ordering::Relaxed);
+                self.last_enqueue_but_expired_time
+                    .store(wall_time_ms, Ordering::Release);
+            }
             let frame = match overdue_bound {
                 Some(bound) => match self.check_overdue(frame, cq_unit.queue_offset, bound) {
                     SourceFrame::Overdue(timer) => {
@@ -5511,6 +5521,32 @@ mod tests {
 
         assert_eq!(timer_message_store.process_once().await, 1);
         assert!(timer_message_store.get_enqueue_tps() > 0.0);
+    }
+
+    #[tokio::test]
+    async fn enqueue_behind_reports_how_long_the_last_source_waited() {
+        let temp_dir = tempdir().unwrap();
+        let root_dir = temp_dir.path().to_string_lossy().to_string();
+        let (mut store, timer_message_store, real_topic) = build_store_with_timer(root_dir.as_str());
+
+        assert!(initialize_and_load(&mut store).await);
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
+        let put = store
+            .put_message(build_timer_message(&real_topic, current_millis() + 60_000))
+            .await;
+        let store_timestamp = put.append_message_result().unwrap().store_timestamp;
+        store.reput_once().await;
+
+        let clock = Arc::new(ManualTimerClock::new(store_timestamp + 5_500));
+        timer_message_store.set_clock(clock.clone());
+        assert_eq!(timer_message_store.process_once().await, 1);
+
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 5_500);
+        assert_eq!(timer_message_store.get_enqueue_behind(), 5);
+
+        clock.advance(2_000);
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
+        assert_eq!(timer_message_store.get_enqueue_behind(), 0);
     }
 
     #[tokio::test]
