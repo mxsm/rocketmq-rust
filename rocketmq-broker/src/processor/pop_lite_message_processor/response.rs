@@ -67,7 +67,7 @@ fn compose_pop_lite_response_parts(
     kind: PopLiteResponseKind,
 ) -> (RemotingCommand, Option<bytes::Bytes>) {
     let response_header = PopLiteMessageResponseHeader {
-        pop_time: current_millis() as i64,
+        pop_time: result.pop_time.unwrap_or_else(current_millis) as i64,
         invisible_time: request_header.invisible_time,
         revive_qid: POP_ORDER_REVIVE_QUEUE,
         start_offset_info: None,
