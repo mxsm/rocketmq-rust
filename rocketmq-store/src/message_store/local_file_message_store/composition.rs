@@ -1684,6 +1684,7 @@ mod tiered_reader_tests {
                 result.max_offset
             );
             assert!(result.messages[0]
+                .bytes
                 .windows(3_000)
                 .any(|body| body == [offset as u8; 3_000]));
         }
@@ -1837,6 +1838,7 @@ mod tiered_reader_tests {
             let message = fetcher.get_message("A".into(), 0, offset, 1).await.unwrap();
             assert_eq!(message.messages.len(), 1);
             assert!(message.messages[0]
+                .bytes
                 .windows(3_000)
                 .any(|body| body == [offset as u8; 3_000]));
         }

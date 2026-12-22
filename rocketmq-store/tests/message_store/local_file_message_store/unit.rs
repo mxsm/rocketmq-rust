@@ -2188,6 +2188,7 @@ async fn tieredstore_write_path_dispatches_commitlog_reput_messages() {
     assert_eq!(fetched.status, TieredGetMessageStatus::Found);
     assert_eq!(fetched.messages.len(), 1);
     assert!(fetched.messages[0]
+        .bytes
         .windows(body.len())
         .any(|window| window == body.as_ref()));
     assert_eq!(tiered_store.metrics().dispatch_requests(), 1);

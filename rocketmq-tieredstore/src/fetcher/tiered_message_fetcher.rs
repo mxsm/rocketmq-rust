@@ -35,10 +35,18 @@ pub enum TieredGetMessageStatus {
     NoMatchedLogicQueue,
 }
 
+/// A payload and its original consume-queue metadata, in queue order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TieredMessage {
+    pub queue_offset: i64,
+    pub tags_code: i64,
+    pub bytes: Bytes,
+}
+
 #[derive(Debug, Default)]
 pub struct TieredGetMessageResult {
     pub status: TieredGetMessageStatus,
-    pub messages: Vec<Bytes>,
+    pub messages: Vec<TieredMessage>,
     pub min_offset: i64,
     pub max_offset: i64,
     pub next_begin_offset: i64,
@@ -216,7 +224,11 @@ where
             {
                 Some(message) => {
                     total_msg_size = total_msg_size.saturating_add(message.len());
-                    messages.push(message);
+                    messages.push(TieredMessage {
+                        queue_offset: offset,
+                        tags_code: unit.tags_code,
+                        bytes: message,
+                    });
                     next_begin_offset = offset.saturating_add(1);
                 }
                 None => {
@@ -633,7 +645,18 @@ mod tests {
         assert_eq!(result.next_begin_offset, 5);
         assert_eq!(
             result.messages,
-            vec![Bytes::from_static(b"msg-a"), Bytes::from_static(b"msg-b")]
+            vec![
+                TieredMessage {
+                    queue_offset: 3,
+                    tags_code: 1,
+                    bytes: Bytes::from_static(b"msg-a")
+                },
+                TieredMessage {
+                    queue_offset: 4,
+                    tags_code: 1,
+                    bytes: Bytes::from_static(b"msg-b")
+                },
+            ]
         );
         Ok(())
     }
@@ -679,7 +702,8 @@ mod tests {
         let result = fetcher.get_message("TopicA".to_owned(), 0, 0, 10).await?;
 
         assert_eq!(result.status, TieredGetMessageStatus::Found);
-        assert_eq!(result.messages, vec![Bytes::from_static(b"first")]);
+        assert_eq!(result.messages.len(), 1);
+        assert_eq!(result.messages[0].bytes, Bytes::from_static(b"first"));
         assert_eq!(result.next_begin_offset, 1);
         Ok(())
     }
