@@ -34,6 +34,7 @@ async fn fallback_ack_records_an_absolute_timer_deadline_in_the_real_store() {
         state.topic_config_manager_handle(),
         AckMessageOffsetCapability::new(&state.consumer_offset_manager_handle()),
         AckMessageOrderCapability::new(&state.consumer_order_info_manager_handle()),
+        state.broker_stats_manager_handle(),
         AckMessageStoreCapability::new(&state.escape_bridge()),
         state.pop_inflight_message_counter().clone(),
         AckMessagePopCapability::new(&fixture.processor),
@@ -81,4 +82,64 @@ async fn fallback_ack_records_an_absolute_timer_deadline_in_the_real_store() {
         "a late ACK after retirement must take the real durable fallback"
     );
     assert_eq!(fields, vec![((pop_time + invisible_time) as u64, 0)]);
+}
+
+#[tokio::test]
+async fn single_and_batch_acks_are_counted_in_the_broker_and_group_statistics() {
+    let mut fixture = Fixture::new().await;
+    let state = fixture.broker.runtime_state_mut();
+    let stats = state.broker_stats_manager_handle();
+    let cluster = state.broker_config().broker_identity.broker_cluster_name.clone();
+    let processor = AckMessageProcessor::new(AckMessageProcessorContext::new(
+        AckMessagePolicy::from_config(&state.broker_config(), state.store_host()),
+        state.topic_config_manager_handle(),
+        AckMessageOffsetCapability::new(&state.consumer_offset_manager_handle()),
+        AckMessageOrderCapability::new(&state.consumer_order_info_manager_handle()),
+        state.broker_stats_manager_handle(),
+        AckMessageStoreCapability::new(&state.escape_bridge()),
+        state.pop_inflight_message_counter().clone(),
+        AckMessagePopCapability::new(&fixture.processor),
+        Vec::new(),
+    ));
+    let pop_time = current_millis() as i64;
+    let extra_info =
+        ExtraInfoUtil::build_extra_info_with_offset(0, pop_time, 60_000, 0, "retirement-topic", "broker", 0, 0);
+    let header = AckMessageRequestHeader {
+        topic: "retirement-topic".into(),
+        consumer_group: "retirement-group".into(),
+        queue_id: 0,
+        offset: 0,
+        extra_info: extra_info.into(),
+        lite_topic: None,
+        topic_request_header: None,
+    };
+    // Bit 0 acknowledges offset 0; bit 6 is past the end of the queue and is not counted.
+    let batch: BatchAck = serde_json::from_value(serde_json::json!({
+        "c": "retirement-group", "t": "retirement-topic", "r": "0", "so": 0, "q": 0, "rq": 0,
+        "pt": pop_time, "it": 60_000, "b": "QQ=="
+    }))
+    .unwrap();
+    let mut response = application_remoting_command_factory().create_success_response_command();
+    let counts = |stats: &BrokerStatsManager| {
+        [
+            (BrokerStatsManager::BROKER_ACK_NUMS, cluster.as_str()),
+            (BrokerStatsManager::GROUP_ACK_NUMS, "retirement-topic@retirement-group"),
+        ]
+        .map(|(name, key)| stats.get_stats_item(name, key).map_or(0, |item| item.get_value()))
+    };
+
+    let single = processor
+        .append_ack(Some(header), &mut response, None, &"test".into(), None)
+        .await;
+    let after_single = counts(&stats);
+    let batched = processor
+        .append_ack(None, &mut response, Some(batch), &"test".into(), Some(&"broker".into()))
+        .await;
+    let after_batch = counts(&stats);
+    drop(processor);
+    fixture.close().await;
+
+    assert!(single.is_ok() && batched.is_ok());
+    assert_eq!(after_single, [1, 1]);
+    assert_eq!(after_batch, [2, 2]);
 }

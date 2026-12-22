@@ -43,6 +43,7 @@ use rocketmq_store::AckMessage;
 use rocketmq_store::AckMsg;
 use rocketmq_store::BatchAckMsg;
 use rocketmq_store::BrokerReadWriteStore;
+use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::error_response;
@@ -250,6 +251,7 @@ pub(crate) struct AckMessageProcessorContext<MS: BrokerReadWriteStore> {
     topic_config_manager: Arc<TopicConfigManager>,
     consumer_offset: AckMessageOffsetCapability<MS>,
     consumer_order: AckMessageOrderCapability,
+    broker_stats_manager: Arc<BrokerStatsManager>,
     message_store: AckMessageStoreCapability<MS>,
     inflight_counter: PopInflightMessageCounter,
     pop: AckMessagePopCapability<MS>,
@@ -266,6 +268,7 @@ impl<MS: BrokerReadWriteStore> AckMessageProcessorContext<MS> {
         topic_config_manager: Arc<TopicConfigManager>,
         consumer_offset: AckMessageOffsetCapability<MS>,
         consumer_order: AckMessageOrderCapability,
+        broker_stats_manager: Arc<BrokerStatsManager>,
         message_store: AckMessageStoreCapability<MS>,
         inflight_counter: PopInflightMessageCounter,
         pop: AckMessagePopCapability<MS>,
@@ -277,6 +280,7 @@ impl<MS: BrokerReadWriteStore> AckMessageProcessorContext<MS> {
             topic_config_manager,
             consumer_offset,
             consumer_order,
+            broker_stats_manager,
             message_store,
             inflight_counter,
             pop,
@@ -657,9 +661,10 @@ where
             )
         };
 
-        //this.brokerController.getBrokerStatsManager().incBrokerAckNums(ackCount);
-        //this.brokerController.getBrokerStatsManager().incGroupAckNums(consumeGroup,topic,
-        // ackCount);
+        self.context.broker_stats_manager.inc_broker_ack_nums(ack_count as i32);
+        self.context
+            .broker_stats_manager
+            .inc_group_ack_nums(consume_group.as_str(), topic.as_str(), ack_count as i32);
         ack_msg.set_consumer_group(consume_group.clone());
         ack_msg.set_topic(topic.clone());
         ack_msg.set_queue_id(qid);
@@ -865,6 +870,7 @@ mod tests {
     use rocketmq_security_api::RequestPolicy;
     use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
+    use rocketmq_store::StoreRuntimeConfig;
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
@@ -955,12 +961,18 @@ mod tests {
             true,
             None,
         ));
+        let stats_context = crate::test_service_context("ack-message-stats");
+        let broker_stats_manager = Arc::new(BrokerStatsManager::new(
+            Arc::new(StoreRuntimeConfig::default()),
+            stats_context.task_group().clone(),
+        ));
         let store_host = "127.0.0.1:10911".parse().expect("valid store host");
         let context = AckMessageProcessorContext::new(
             AckMessagePolicy::from_config(broker_config.as_ref(), store_host),
             topic_config_manager,
             AckMessageOffsetCapability { manager: Weak::new() },
             AckMessageOrderCapability { manager: Weak::new() },
+            broker_stats_manager,
             AckMessageStoreCapability {
                 escape_bridge: Weak::new(),
             },
