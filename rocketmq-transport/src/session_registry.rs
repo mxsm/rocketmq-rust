@@ -1018,10 +1018,10 @@ mod tests {
     }
 
     #[test]
-    fn post_acquire_expected_close_outcomes_remain_normal_session_closure() {
-        for outcome in [CommandWriteResult::SessionClosed, CommandWriteResult::Cancelled] {
+    fn closed_and_cancelled_writes_map_to_session_closed() {
+        for write_result in [CommandWriteResult::SessionClosed, CommandWriteResult::Cancelled] {
             assert!(matches!(
-                server_command_disposition(outcome),
+                server_command_disposition(write_result),
                 ServerCommandDisposition::SessionClosed
             ));
         }
