@@ -55,6 +55,7 @@ use crate::store_error::StoreError;
 use crate::store_error::StoreOperation;
 
 mod commit_log_reader;
+pub(crate) mod local_queue_source;
 
 use commit_log_reader::CommitLogReader;
 use tokio::sync::Notify;
