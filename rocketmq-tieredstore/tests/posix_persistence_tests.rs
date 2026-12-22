@@ -125,7 +125,9 @@ async fn posix_store_recovers_dispatched_messages_and_index_after_restart() -> R
         .get_message(topic.clone(), queue_id, queue_offset, 1)
         .await?;
     assert_eq!(fetched.status, TieredGetMessageStatus::Found);
-    assert_eq!(fetched.messages, vec![message.clone()]);
+    assert_eq!(fetched.messages.len(), 1);
+    assert_eq!(fetched.messages[0].queue_offset, queue_offset);
+    assert_eq!(fetched.messages[0].bytes, message);
     assert_eq!(
         reloaded
             .fetcher()

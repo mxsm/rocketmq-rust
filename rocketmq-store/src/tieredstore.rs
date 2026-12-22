@@ -23,6 +23,7 @@ use rocketmq_observability::metrics::tiered_store::TieredStoreMetricsRecorder;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::DerivedRecordId;
 use rocketmq_store_api::StoreContractViolation;
+use rocketmq_store_local::consume_queue::extension::is_cq_ext_address;
 use rocketmq_tieredstore::dispatcher::TieredDispatchRequest;
 use rocketmq_tieredstore::fetcher::TieredGetMessageResult;
 use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
@@ -464,14 +465,22 @@ impl TieredStoreDecorator {
         let mut next_queue_offset = requested_offset;
         for message in fetched.messages {
             if let Some(filter) = message_filter.as_ref() {
-                if !filter.is_matched_by_commit_log(Some(message.as_ref()), None) {
-                    next_queue_offset = next_queue_offset.saturating_add(1);
+                // Tiered queues do not persist the extension unit. As in CqUnit,
+                // an extension address cannot be interpreted as a tag hash.
+                let tags_code = (!is_cq_ext_address(message.tags_code)).then_some(message.tags_code);
+                if !filter.is_matched_by_consume_queue(tags_code, None)
+                    || !filter.is_matched_by_commit_log(
+                        filter.requires_commit_log_payload().then_some(message.bytes.as_ref()),
+                        None,
+                    )
+                {
+                    next_queue_offset = message.queue_offset.saturating_add(1);
                     continue;
                 }
             }
-            let Ok(message_size) = i32::try_from(message.len()) else {
+            let Ok(message_size) = i32::try_from(message.bytes.len()) else {
                 warn!(
-                    message_size = message.len(),
+                    message_size = message.bytes.len(),
                     "tiered message exceeds the selected-buffer size limit"
                 );
                 break;
@@ -481,13 +490,13 @@ impl TieredStoreDecorator {
             {
                 break;
             }
-            let queue_offset = next_queue_offset.max(0) as u64;
-            let Some(selected) = select_result_from_tiered_message(message) else {
+            let queue_offset = message.queue_offset.max(0) as u64;
+            let Some(selected) = select_result_from_tiered_message(message.bytes) else {
                 warn!(message_size, "tiered message exceeds the selected-buffer size limit");
                 break;
             };
             result.add_message(selected, queue_offset, 1);
-            next_queue_offset = next_queue_offset.saturating_add(1);
+            next_queue_offset = message.queue_offset.saturating_add(1);
         }
 
         // Read-ahead may have fetched more than the client can accept.
@@ -631,6 +640,7 @@ mod tests {
 
     use bytes::Bytes;
     use cheetah_string::CheetahString;
+    use rocketmq_tieredstore::fetcher::tiered_message_fetcher::TieredMessage;
     use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
     use rocketmq_tieredstore::TieredLifecycle;
     use rocketmq_tieredstore::TieredMessageFetcher;
@@ -639,6 +649,160 @@ mod tests {
     use rocketmq_tieredstore::TieredStoreConfig;
 
     use super::*;
+
+    mod tiered_filter {
+        use std::collections::HashMap;
+
+        use rocketmq_model::common::message::message_single::tags_string2tags_code;
+
+        use super::*;
+        use crate::consume_queue::cq_ext_unit::CqExtUnit;
+        use crate::filter::MessageFilter;
+
+        enum Subscription {
+            Tag(i64),
+            Sql92,
+        }
+
+        impl MessageFilter for Subscription {
+            fn requires_commit_log_payload(&self) -> bool {
+                matches!(self, Self::Sql92)
+            }
+
+            fn is_matched_by_consume_queue(&self, code: Option<i64>, ext: Option<&CqExtUnit>) -> bool {
+                assert!(ext.is_none());
+                match self {
+                    Self::Tag(expected) => code.is_none_or(|actual| actual == *expected),
+                    Self::Sql92 => true,
+                }
+            }
+
+            fn is_matched_by_commit_log(
+                &self,
+                bytes: Option<&[u8]>,
+                _: Option<&HashMap<CheetahString, CheetahString>>,
+            ) -> bool {
+                match self {
+                    Self::Tag(_) => true,
+                    // SQL92 has no CQ extension to consult and must still see the payload.
+                    Self::Sql92 => bytes == Some(b"price=20"),
+                }
+            }
+        }
+
+        fn tag(value: &str) -> Subscription {
+            Subscription::Tag(tags_string2tags_code(Some(&CheetahString::from(value))))
+        }
+
+        async fn pull(filter: Option<Subscription>, limit: i32) -> GetMessageResult {
+            let root = tempfile::tempdir().unwrap();
+            let runtime = rocketmq_runtime::RuntimeContext::from_current("tiered-filter");
+            let store = TieredStore::new(
+                TieredStoreConfig {
+                    storage_level: TieredStorageLevel::Force,
+                    storage_provider_id: "memory".to_owned(),
+                    store_path_root_dir: root.path().into(),
+                    ..TieredStoreConfig::default()
+                },
+                runtime.root_group().clone(),
+            )
+            .unwrap()
+            .unwrap();
+            store.load().await.unwrap();
+            store.start().await.unwrap();
+            let dispatcher = store.dispatcher();
+            for (offset, name, body) in [
+                (0, "TagA", b"price=10"),
+                (1, "TagB", b"price=20"),
+                (2, "TagA", b"price=30"),
+            ] {
+                let request = DispatchRequest {
+                    topic: "prices".into(),
+                    commit_log_offset: offset * 8,
+                    msg_size: 8,
+                    consume_queue_offset: offset,
+                    tags_code: tags_string2tags_code(Some(&CheetahString::from(name))),
+                    success: true,
+                    ..DispatchRequest::default()
+                };
+                commit_log_reader::submit(
+                    &dispatcher,
+                    derived_record(0, request.commit_log_offset, 8).unwrap(),
+                    &request,
+                    Bytes::from_static(body),
+                )
+                .await
+                .unwrap();
+            }
+            store.shutdown().await.unwrap();
+            let fetched = store.fetcher().get_message("prices".into(), 0, 0, limit).await.unwrap();
+            TieredStoreDecorator::to_store_get_message_result(
+                fetched,
+                0,
+                1024,
+                filter.map(|f| Arc::new(f) as ArcMessageFilter),
+            )
+        }
+
+        #[tokio::test]
+        async fn tag_subscription_only_returns_matching_offsets() {
+            let result = pull(Some(tag("TagA")), 3).await;
+            assert_eq!(result.status(), Some(GetMessageStatus::Found));
+            assert_eq!(result.message_queue_offset(), &[0, 2]);
+            assert_eq!(result.message_mapped_list()[1].get_buffer(), b"price=30");
+            assert_eq!(result.next_begin_offset(), 3);
+        }
+
+        #[tokio::test]
+        async fn no_match_advances_only_through_the_request_window() {
+            let result = pull(Some(tag("TagC")), 2).await;
+            assert_eq!(result.status(), Some(GetMessageStatus::NoMatchedMessage));
+            assert_eq!(result.message_count(), 0);
+            assert_eq!(result.next_begin_offset(), 2);
+        }
+
+        #[tokio::test]
+        async fn sql92_still_filters_on_the_commit_log() {
+            let result = pull(Some(Subscription::Sql92), 3).await;
+            assert_eq!(result.status(), Some(GetMessageStatus::Found));
+            assert_eq!(result.message_queue_offset(), &[1]);
+            assert_eq!(result.next_begin_offset(), 3);
+        }
+
+        #[test]
+        fn extension_addresses_are_unknown_tags_and_skipped_suffixes_advance() {
+            let fetched = TieredGetMessageResult {
+                status: TieredGetMessageStatus::Found,
+                min_offset: 7,
+                max_offset: 9,
+                next_begin_offset: 9,
+                messages: vec![
+                    TieredMessage {
+                        queue_offset: 7,
+                        tags_code: i64::MIN,
+                        bytes: Bytes::from_static(b"unknown"),
+                    },
+                    TieredMessage {
+                        queue_offset: 8,
+                        tags_code: 0,
+                        bytes: Bytes::from_static(b"untagged"),
+                    },
+                ],
+            };
+            let result =
+                TieredStoreDecorator::to_store_get_message_result(fetched, 7, 1024, Some(Arc::new(tag("TagA"))));
+            assert_eq!(result.message_queue_offset(), &[7]);
+            assert_eq!(result.next_begin_offset(), 9);
+        }
+
+        #[tokio::test]
+        async fn no_filter_returns_every_message() {
+            let result = pull(None, 3).await;
+            assert_eq!(result.status(), Some(GetMessageStatus::Found));
+            assert_eq!(result.message_queue_offset(), &[0, 1, 2]);
+            assert_eq!(result.next_begin_offset(), 3);
+        }
+    }
 
     mod tiered_truncation {
         use std::collections::HashMap;
@@ -651,7 +815,11 @@ mod tests {
             TieredGetMessageResult {
                 status,
                 messages: (first..first + count)
-                    .map(|offset| Bytes::from(vec![offset as u8; 100]))
+                    .map(|offset| TieredMessage {
+                        queue_offset: offset,
+                        tags_code: 0,
+                        bytes: Bytes::from(vec![offset as u8; 100]),
+                    })
                     .collect(),
                 min_offset: 0,
                 max_offset: 20,
@@ -923,7 +1091,14 @@ mod tests {
 
         let fetched = tiered_store.fetcher().get_message("TopicA".to_owned(), 0, 0, 1).await?;
         assert_eq!(fetched.status, TieredGetMessageStatus::Found);
-        assert_eq!(fetched.messages, vec![body]);
+        assert_eq!(
+            fetched.messages,
+            vec![TieredMessage {
+                queue_offset: 0,
+                tags_code: 7,
+                bytes: body
+            }]
+        );
         Ok(())
     }
     #[tokio::test]
@@ -967,7 +1142,18 @@ mod tests {
         let found = store.fetcher().get_message("records".into(), 0, 0, 4).await.unwrap();
         assert_eq!(
             found.messages,
-            vec![Bytes::from_static(&[0; 4]), Bytes::from_static(&[12; 4])]
+            vec![
+                TieredMessage {
+                    queue_offset: 0,
+                    tags_code: 0,
+                    bytes: Bytes::from_static(&[0; 4])
+                },
+                TieredMessage {
+                    queue_offset: 1,
+                    tags_code: 0,
+                    bytes: Bytes::from_static(&[12; 4])
+                },
+            ]
         );
     }
 }
