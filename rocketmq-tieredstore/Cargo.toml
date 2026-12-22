@@ -76,3 +76,8 @@ required-features = ["serde"]
 name              = "tieredstore_cleanup_lifecycle_bench"
 harness           = false
 required-features = ["serde"]
+
+[[bench]]
+name              = "tieredstore_dispatch_bench"
+harness           = false
+required-features = ["serde"]
