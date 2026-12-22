@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use bytes::BufMut;
@@ -89,6 +92,11 @@ where
     provider: P,
     metrics: Arc<TieredStoreMetrics>,
     read_ahead_cache: Arc<ReadAheadCache>,
+    // Cleanup owns the exclusive guard. Dispatch never waits for provider
+    // deletion and readers can continue using their segment snapshots.
+    cleanup_guard: tokio::sync::RwLock<()>,
+    retained_cl_end: AtomicU64,
+    retained_cq_end: AtomicI64,
     commit_log_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
     consume_queue_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
 }
@@ -137,6 +145,9 @@ where
             provider,
             metrics,
             read_ahead_cache,
+            cleanup_guard: tokio::sync::RwLock::new(()),
+            retained_cl_end: AtomicU64::new(0),
+            retained_cq_end: AtomicI64::new(0),
             commit_log_segments: Mutex::new(Vec::new()),
             consume_queue_segments: Mutex::new(Vec::new()),
         }
@@ -151,6 +162,7 @@ where
     }
 
     pub async fn append_commit_log(&self, message: Bytes, store_timestamp: i64) -> Result<u64, StoreError> {
+        let _writer = self.try_writer()?;
         let append_len = message.len();
         let absolute_offset = self.commit_log_append_offset();
         let segment = self
@@ -169,6 +181,7 @@ where
     /// Starts a sparse queue extent after confirmed source loss. The old
     /// extents remain readable. Never insert a synthetic CQ unit for a hole.
     pub(crate) async fn roll_after_gap(&self, next: i64) -> Result<(), StoreError> {
+        let _writer = self.try_writer()?;
         if next <= self.consume_queue_append_offset() {
             return Err(error::request_invalid(StoreOperation::AppendDerived));
         }
@@ -208,12 +221,15 @@ where
         unit: ConsumeQueueUnit,
         store_timestamp: i64,
     ) -> Result<(), StoreError> {
+        let _writer = self.try_writer()?;
         if queue_offset < 0 {
             return Err(error::request_invalid(StoreOperation::AppendDerived));
         }
         let absolute_offset = (queue_offset as u64).saturating_mul(CONSUME_QUEUE_UNIT_SIZE as u64);
         let expected_offset = self.consume_queue_append_byte_offset();
-        if !self.consume_queue_segments.lock().is_empty() && absolute_offset != expected_offset {
+        if absolute_offset < expected_offset
+            || (!self.consume_queue_segments.lock().is_empty() && absolute_offset != expected_offset)
+        {
             return Err(error::request_invalid(StoreOperation::AppendDerived));
         }
         let segment = self
@@ -229,6 +245,13 @@ where
     }
 
     pub async fn commit(&self) -> Result<(), StoreError> {
+        let _writer = match self.try_writer() {
+            Ok(guard) => guard,
+            // Cleanup cannot run over staged writes. A concurrent clean
+            // commit has no data to publish and must not restore old metadata.
+            Err(_) if !self.has_staged_writes() => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let commit_log_segments = { self.commit_log_segments.lock().clone() };
         for segment in commit_log_segments {
             segment.commit().await?;
@@ -241,20 +264,16 @@ where
             self.metadata_store.upsert_file_segment(segment.metadata()).await?;
         }
         if !self.consume_queue_segments.lock().is_empty() {
-            self.metadata_store
-                .upsert_queue(TopicQueueMetadata {
-                    topic: self.topic.clone(),
-                    queue_id: self.queue_id,
-                    min_offset: self.consume_queue_min_offset(),
-                    max_offset: self.consume_queue_commit_offset(),
-                    update_timestamp: current_time_millis(),
-                })
-                .await?;
+            self.refresh_queue_metadata().await?;
         }
         Ok(())
     }
 
     pub async fn recover(&self) -> Result<(), StoreError> {
+        let _writer = self.try_writer()?;
+        let (cq_end, cl_end) = self.metadata_store.queue_ends(&self.topic, self.queue_id);
+        self.retained_cq_end.store(cq_end, Ordering::Release);
+        self.retained_cl_end.store(cl_end, Ordering::Release);
         let mut commit_log_segments = Vec::new();
         let mut consume_queue_segments = Vec::new();
 
@@ -296,15 +315,7 @@ where
         *self.commit_log_segments.lock() = commit_log_segments;
         *self.consume_queue_segments.lock() = consume_queue_segments;
         if !self.consume_queue_segments.lock().is_empty() {
-            self.metadata_store
-                .upsert_queue(TopicQueueMetadata {
-                    topic: self.topic.clone(),
-                    queue_id: self.queue_id,
-                    min_offset: self.consume_queue_min_offset(),
-                    max_offset: self.consume_queue_commit_offset(),
-                    update_timestamp: current_time_millis(),
-                })
-                .await?;
+            self.refresh_queue_metadata().await?;
         }
         Ok(())
     }
@@ -315,6 +326,7 @@ where
             .last()
             .map(|segment| segment.next_absolute_offset())
             .unwrap_or(0)
+            .max(self.retained_cl_end.load(Ordering::Acquire))
     }
 
     pub fn consume_queue_min_offset(&self) -> i64 {
@@ -322,7 +334,7 @@ where
             .lock()
             .first()
             .map(|segment| (segment.base_offset() / CONSUME_QUEUE_UNIT_SIZE as u64) as i64)
-            .unwrap_or(0)
+            .unwrap_or_else(|| self.retained_cq_end.load(Ordering::Acquire))
     }
 
     pub fn consume_queue_append_offset(&self) -> i64 {
@@ -338,27 +350,79 @@ where
                     as i64
             })
             .unwrap_or(0)
+            .max(self.retained_cq_end.load(Ordering::Acquire))
+    }
+
+    fn try_writer(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, StoreError> {
+        self.cleanup_guard
+            .try_read()
+            .map_err(|_| error::unavailable(StoreOperation::AppendDerived))
+    }
+
+    fn has_staged_writes(&self) -> bool {
+        let pending = |segment: &Arc<TieredFileSegment<P>>| segment.append_position() != segment.commit_position();
+        self.commit_log_segments.lock().last().is_some_and(pending)
+            || self.consume_queue_segments.lock().last().is_some_and(pending)
     }
 
     pub async fn cleanup_expired(&self, now_millis: i64) -> Result<(), StoreError> {
-        let reserved_millis = self.config.file_reserved_time.as_millis() as i64;
-        let expire_before_millis = now_millis.saturating_sub(reserved_millis);
-        let previous_consume_queue_commit_offset = self.consume_queue_commit_offset();
-
-        for segment in self.expired_segments(FileSegmentType::ConsumeQueue, expire_before_millis) {
-            self.delete_segment(segment).await?;
+        // Defer a busy queue until the next tick. In particular, do not seal
+        // an append between staging its CL bytes and committing the CQ unit.
+        let Ok(_cleanup) = self.cleanup_guard.try_write() else {
+            return Ok(());
+        };
+        if self.has_staged_writes() {
+            return Ok(());
         }
-        self.refresh_queue_metadata(previous_consume_queue_commit_offset)
-            .await?;
+        let cutoff = now_millis.saturating_sub(self.config.file_reserved_time.as_millis() as i64);
+        let cl = self.commit_log_segments.lock().last().cloned();
+        let cq = self.consume_queue_segments.lock().last().cloned();
+        for segment in [cl, cq].into_iter().flatten() {
+            self.seal_if_expired(&segment, cutoff).await?;
+        }
 
-        let first_retained_commit_log_offset = self.first_retained_commit_log_offset().await?;
-        let expired_commit_log_segments = self
-            .expired_segments(FileSegmentType::CommitLog, expire_before_millis)
-            .into_iter()
-            .filter(|segment| commit_log_segment_is_unreferenced(segment, first_retained_commit_log_offset));
+        let expired_cq = self.expired_segments(FileSegmentType::ConsumeQueue, cutoff);
+        let expired_cl = self.expired_segments(FileSegmentType::CommitLog, cutoff);
+        if expired_cq.is_empty() && expired_cl.is_empty() {
+            return Ok(());
+        }
+        // Record both ends before any object can disappear, even if a later
+        // delete succeeds while an earlier one has to be retried.
+        self.refresh_queue_metadata().await?;
+        self.retained_cq_end
+            .store(self.consume_queue_commit_offset(), Ordering::Release);
+        self.retained_cl_end
+            .store(self.commit_log_append_offset(), Ordering::Release);
+        let mut failure = None;
+        for segment in expired_cq {
+            if let Err(error) = self.delete_segment(segment).await {
+                failure = Some(error);
+            }
+        }
+        self.refresh_queue_metadata().await?;
+        if !expired_cl.is_empty() {
+            let retained = self.retained_commit_log_ranges().await?;
+            for segment in expired_cl {
+                if retained
+                    .iter()
+                    .any(|range| range.start < segment.committed_absolute_end() && segment.base_offset() < range.end)
+                {
+                    continue;
+                }
+                if let Err(error) = self.delete_segment(segment).await {
+                    failure = Some(error);
+                }
+            }
+        }
+        self.metadata_store.purge_deleted_segments().await?;
+        failure.map_or(Ok(()), Err)
+    }
 
-        for segment in expired_commit_log_segments {
-            self.delete_segment(segment).await?;
+    async fn seal_if_expired(&self, segment: &TieredFileSegment<P>, cutoff: i64) -> Result<(), StoreError> {
+        let newest = segment.max_timestamp();
+        if newest != i64::MIN && newest < cutoff && segment.metadata().status == FileSegmentStatus::New {
+            segment.seal().await?;
+            self.metadata_store.upsert_file_segment(segment.metadata()).await?;
         }
         Ok(())
     }
@@ -612,6 +676,7 @@ where
             .last()
             .map(|segment| segment.next_absolute_offset())
             .unwrap_or(0)
+            .max((self.retained_cq_end.load(Ordering::Acquire) as u64).saturating_mul(CONSUME_QUEUE_UNIT_SIZE as u64))
     }
 
     fn max_segment_size(&self, operation: StoreOperation, segment_type: FileSegmentType) -> Result<u64, StoreError> {
@@ -649,65 +714,70 @@ where
 
     async fn delete_segment(&self, segment: Arc<TieredFileSegment<P>>) -> Result<(), StoreError> {
         let metadata = segment.metadata();
-        // The provider object remains readable until its deletion succeeds. Only
-        // then publish the durable metadata tombstone and remove the segment
-        // from the live view.
         self.provider
             .delete(StoreOperation::AppendDerived, metadata.path.clone())
             .await?;
-        self.metadata_store
-            .mark_file_segment_deleted(&metadata.path, metadata.base_offset)
-            .await?;
+        // Detach the object before the next await. A failed metadata write must
+        // never allow a later commit to publish the deleted segment again.
         segment.mark_deleted();
         self.read_ahead_cache.invalidate_path(&metadata.path);
         self.remove_segment(metadata.segment_type, metadata.base_offset, &metadata.path);
-        Ok(())
-    }
-
-    async fn refresh_queue_metadata(&self, previous_commit_offset: i64) -> Result<(), StoreError> {
-        let has_consume_queue_segments = !self.consume_queue_segments.lock().is_empty();
-        let (min_offset, max_offset) = if has_consume_queue_segments {
-            (self.consume_queue_min_offset(), self.consume_queue_commit_offset())
-        } else {
-            (previous_commit_offset, previous_commit_offset)
-        };
         self.metadata_store
-            .upsert_queue(TopicQueueMetadata {
-                topic: self.topic.clone(),
-                queue_id: self.queue_id,
-                min_offset,
-                max_offset,
-                update_timestamp: current_time_millis(),
-            })
+            .mark_file_segment_deleted(&metadata.path, metadata.base_offset)
             .await
     }
 
-    async fn first_retained_commit_log_offset(&self) -> Result<Option<u64>, StoreError> {
-        let consume_queue_segments = self.consume_queue_segments.lock().clone();
-        let mut first_offset: Option<u64> = None;
-        for segment in consume_queue_segments {
-            if segment.commit_position() < CONSUME_QUEUE_UNIT_SIZE as u64 {
+    async fn refresh_queue_metadata(&self) -> Result<(), StoreError> {
+        self.metadata_store
+            .persist_queue_ends(
+                TopicQueueMetadata {
+                    topic: self.topic.clone(),
+                    queue_id: self.queue_id,
+                    min_offset: self.consume_queue_min_offset(),
+                    max_offset: self.consume_queue_commit_offset(),
+                    update_timestamp: current_time_millis(),
+                },
+                self.commit_log_append_offset(),
+            )
+            .await
+    }
+
+    // Failed CQ deletes may leave several disjoint ranges. Protect each one
+    // while allowing unrelated CL segments on either side to expire.
+    async fn retained_commit_log_ranges(&self) -> Result<Vec<std::ops::Range<u64>>, StoreError> {
+        let segments = self.consume_queue_segments.lock().clone();
+        let mut ranges = Vec::with_capacity(segments.len());
+        let unit_size = CONSUME_QUEUE_UNIT_SIZE as u64;
+        for segment in segments {
+            if segment.commit_position() == 0 {
                 continue;
             }
-            let bytes = self
-                .read_ahead_cache
-                .read(
-                    StoreOperation::AppendDerived,
-                    &segment,
-                    0..CONSUME_QUEUE_UNIT_SIZE as u64,
-                    block_size(segment.segment_type()),
-                )
-                .await?;
-            let unit = ConsumeQueueUnit::decode_slice(StoreOperation::AppendDerived, bytes.as_ref())?;
-            if unit.commit_log_offset < 0 {
-                continue;
+            let segment = &segment;
+            let read_unit = |position: u64| async move {
+                let bytes = self
+                    .read_ahead_cache
+                    .read(
+                        StoreOperation::AppendDerived,
+                        segment,
+                        position..position + unit_size,
+                        block_size(segment.segment_type()),
+                    )
+                    .await?;
+                ConsumeQueueUnit::decode_slice(StoreOperation::AppendDerived, bytes.as_ref())
+            };
+            let first = read_unit(0).await?;
+            let last = if segment.commit_position() > unit_size {
+                read_unit(segment.commit_position() - unit_size).await?
+            } else {
+                first
+            };
+            if first.commit_log_offset < 0 || last.commit_log_offset < first.commit_log_offset || last.size <= 0 {
+                return Err(error::state_corrupted(StoreOperation::AppendDerived));
             }
-            first_offset = Some(match first_offset {
-                Some(offset) => offset.min(unit.commit_log_offset as u64),
-                None => unit.commit_log_offset as u64,
-            });
+            let end = (last.commit_log_offset as u64).saturating_add(last.size as u64);
+            ranges.push(first.commit_log_offset as u64..end);
         }
-        Ok(first_offset)
+        Ok(ranges)
     }
 
     fn timestamp_search_range(&self, timestamp_millis: i64, cq_min: i64, cq_max: i64) -> (i64, i64) {
@@ -758,15 +828,6 @@ where
             .await?;
         Ok(Some(bytes))
     }
-}
-
-fn commit_log_segment_is_unreferenced<P>(
-    segment: &TieredFileSegment<P>,
-    first_retained_commit_log_offset: Option<u64>,
-) -> bool {
-    first_retained_commit_log_offset
-        .map(|offset| segment.committed_absolute_end() <= offset)
-        .unwrap_or(true)
 }
 
 fn segment_path(topic: &str, queue_id: i32, segment_type: FileSegmentType, base_offset: u64) -> String {
@@ -1208,13 +1269,20 @@ mod tests {
         flat_file.commit().await?;
 
         let first_path = segment_path("TopicA", 0, FileSegmentType::CommitLog, 0);
-        flat_file.cleanup_expired(2_000).await?;
+        flat_file.cleanup_expired(1_001).await?;
 
         assert_eq!(provider.segment_size(StoreOperation::Read, first_path).await?, 8);
         assert_eq!(
             flat_file.read_message_by_queue_offset(0).await?,
             Some(Bytes::from_static(b"abcd"))
         );
+
+        // Once the open tail itself expires, even an idle queue must empty.
+        flat_file.cleanup_expired(2_000).await?;
+        assert_eq!(flat_file.consume_queue_min_offset(), 3);
+        assert_eq!(flat_file.consume_queue_commit_offset(), 3);
+        assert_eq!(flat_file.commit_log_append_offset(), 12);
+        assert!(flat_file.read_message_by_queue_offset(2).await?.is_none());
         Ok(())
     }
 
@@ -1253,7 +1321,7 @@ mod tests {
         flat_file.commit().await?;
 
         let first_path = segment_path("TopicA", 0, FileSegmentType::CommitLog, 0);
-        flat_file.cleanup_expired(2_000).await?;
+        flat_file.cleanup_expired(1_001).await?;
 
         assert_eq!(provider.segment_size(StoreOperation::Read, first_path).await?, 0);
         assert_eq!(flat_file.consume_queue_min_offset(), 2);
@@ -1263,6 +1331,13 @@ mod tests {
             .ok_or_else(|| crate::error::internal_failure(rocketmq_store_api::StoreOperation::Load))?;
         assert_eq!(queue_metadata.min_offset, 2);
         assert_eq!(queue_metadata.max_offset, 3);
+
+        // Once the open tail itself expires, even an idle queue must empty.
+        flat_file.cleanup_expired(2_000).await?;
+        assert_eq!(flat_file.consume_queue_min_offset(), 3);
+        assert_eq!(flat_file.consume_queue_commit_offset(), 3);
+        assert_eq!(flat_file.commit_log_append_offset(), 12);
+        assert!(flat_file.read_message_by_queue_offset(2).await?.is_none());
         Ok(())
     }
 }

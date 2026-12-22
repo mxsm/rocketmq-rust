@@ -1599,6 +1599,15 @@ impl MessageStoreEngine for LocalFileMessageStore {
                 "tieredDispatchReady".to_string(),
                 tiered_store.is_dispatch_ready().to_string(),
             );
+            let cleanup = tiered_store.cleanup_metrics();
+            result.insert(
+                "tieredCleanupConsecutiveFailures".to_string(),
+                cleanup.consecutive_failures.to_string(),
+            );
+            result.insert(
+                "tieredCleanupLastError".to_string(),
+                cleanup.last_error.unwrap_or_default().to_string(),
+            );
             result.insert(
                 "tieredMinimumPinnedWalSegment".to_string(),
                 tiered_store

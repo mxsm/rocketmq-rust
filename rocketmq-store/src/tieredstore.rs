@@ -225,6 +225,10 @@ impl TieredStoreDecorator {
         self.store.shutdown().await
     }
 
+    pub(crate) fn cleanup_metrics(&self) -> rocketmq_tieredstore::file::flat_file_store::CleanupMetrics {
+        self.store.cleanup_metrics()
+    }
+
     pub fn metrics(&self) -> Arc<TieredStoreMetrics> {
         self.store.metrics()
     }
