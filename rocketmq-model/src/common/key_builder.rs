@@ -122,6 +122,7 @@ impl KeyBuilder {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pop_retry_policy::PopRetryTopicVersion;
     use super::KeyBuilder;
 
     #[test]
@@ -163,6 +164,61 @@ mod tests {
     fn parse_group_keeps_non_retry_topics_intact() {
         for topic in ["", "abc", "orders-topic"] {
             assert_eq!(KeyBuilder::parse_group(topic), topic);
+        }
+    }
+
+    #[test]
+    fn classify_pop_retry_topic_reports_the_separator_version() {
+        assert_eq!(
+            KeyBuilder::classify_pop_retry_topic("%RETRY%workers+orders"),
+            Some(PopRetryTopicVersion::V2)
+        );
+        assert_eq!(
+            KeyBuilder::classify_pop_retry_topic("%RETRY%workers_orders"),
+            Some(PopRetryTopicVersion::V1)
+        );
+        // A second `+` does not change the cid-less heuristic: any `+` after the
+        // prefix marks the topic as V2, even though `parse_normal_topic_default`
+        // only unwraps a single-separator topic.
+        assert_eq!(
+            KeyBuilder::classify_pop_retry_topic("%RETRY%workers+orders+extra"),
+            Some(PopRetryTopicVersion::V2)
+        );
+        for topic in ["", "orders", "%RETRY%workers", "%DLQ%workers+orders"] {
+            assert_eq!(
+                KeyBuilder::classify_pop_retry_topic(topic),
+                None,
+                "{topic} is not a POP retry topic"
+            );
+        }
+    }
+
+    #[test]
+    fn is_pop_retry_topic_v2_requires_the_retry_prefix_and_a_plus() {
+        assert!(KeyBuilder::is_pop_retry_topic_v2("%RETRY%workers+orders"));
+        assert!(!KeyBuilder::is_pop_retry_topic_v2("%RETRY%workers_orders"));
+        assert!(!KeyBuilder::is_pop_retry_topic_v2("%RETRY%workers"));
+        assert!(!KeyBuilder::is_pop_retry_topic_v2("workers+orders"));
+        assert!(!KeyBuilder::is_pop_retry_topic_v2("%DLQ%workers+orders"));
+    }
+
+    #[test]
+    fn classify_round_trips_the_builder_versions() {
+        for (built, expected) in [
+            (
+                KeyBuilder::build_pop_retry_topic_v1("orders", "workers"),
+                PopRetryTopicVersion::V1,
+            ),
+            (
+                KeyBuilder::build_pop_retry_topic_v2("orders", "workers"),
+                PopRetryTopicVersion::V2,
+            ),
+        ] {
+            assert_eq!(KeyBuilder::classify_pop_retry_topic(&built), Some(expected));
+            assert_eq!(
+                KeyBuilder::is_pop_retry_topic_v2(&built),
+                expected == PopRetryTopicVersion::V2
+            );
         }
     }
 
