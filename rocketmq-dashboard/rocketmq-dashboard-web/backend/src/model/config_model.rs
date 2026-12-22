@@ -202,6 +202,14 @@ impl DashboardEnvironment {
                 .endpoints
                 .iter()
                 .skip(index + 1)
+                .any(|other| other.endpoint_id == endpoint.endpoint_id)
+            {
+                return Err("duplicate endpoint id".to_string());
+            }
+            if self
+                .endpoints
+                .iter()
+                .skip(index + 1)
                 .any(|other| other.endpoint_type == endpoint.endpoint_type && other.address == endpoint.address)
             {
                 return Err("duplicate endpoint address".to_string());

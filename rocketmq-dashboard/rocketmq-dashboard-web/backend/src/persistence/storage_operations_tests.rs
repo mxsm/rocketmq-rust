@@ -18,6 +18,10 @@ use crate::config::SqlPoolConfig;
 use crate::config::StorageConfig;
 use crate::model::ConsumerMonitorRule;
 use crate::model::DashboardEnvironment;
+use crate::model::Endpoint;
+use crate::model::EndpointId;
+use crate::model::EndpointRole;
+use crate::model::EndpointType;
 use crate::model::EnvironmentId;
 use crate::model::StorageEngine;
 use crate::persistence::Revision;
@@ -80,6 +84,31 @@ fn invalid_token_digest_and_missing_collection_are_rejected() {
     write_backup(&valid_output, &test_data()).expect("write valid backup");
     std::fs::remove_file(valid_output.join("history.ndjson")).expect("remove collection");
     assert!(read_verified_backup(&valid_output, Some(StorageEngine::File)).is_err());
+}
+
+#[test]
+fn duplicate_endpoint_ids_in_one_environment_are_rejected() {
+    let mut data = test_data();
+    let endpoint = |address: &str| Endpoint {
+        endpoint_id: EndpointId("00000000-0000-7000-8000-000000000010".to_string()),
+        endpoint_type: EndpointType::Nameserver,
+        address: address.to_string(),
+        role: EndpointRole::Primary,
+        is_enabled: true,
+        is_active: false,
+        sort_order: 0,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    data.environments[0].endpoints = vec![endpoint("127.0.0.1:9876"), endpoint("127.0.0.2:9876")];
+    data.refresh_counts().expect("counts");
+    assert!(
+        write_backup(
+            &tempfile::tempdir().expect("temporary directory").path().join("backup"),
+            &data
+        )
+        .is_err()
+    );
 }
 
 #[test]
