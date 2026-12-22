@@ -174,6 +174,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(client):** Keep the original first POP timestamp when a message is delivered again with a new receipt ([#15510](https://github.com/mxsm/rocketmq-rust/issues/15510)).
 - **fix(client):** Preserve leading and embedded percent signs in consumer group names and retain retry and DLQ topic prefixes in consume traces ([#15454](https://github.com/mxsm/rocketmq-rust/issues/15454)).
 - **fix(client):** Use the client message ID when a consumer rebuilds a retry message with a missing or blank origin ID ([#15440](https://github.com/mxsm/rocketmq-rust/issues/15440)).
 - **fix(client):** Keep endpoint-derived namespace prefixes on topics when clients clone or reset their configuration ([#15427](https://github.com/mxsm/rocketmq-rust/issues/15427)).

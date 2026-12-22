@@ -173,6 +173,12 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
             .properties
             .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, dispatch_offset)
             .unwrap();
+        if retries == 1 {
+            message
+                .properties
+                .set(MessageConst::PROPERTY_FIRST_POP_TIME, "900")
+                .unwrap();
+        }
         encode_frame(&message, &mut body).unwrap();
     }
     let mut response = RemotingCommand::create_success_response_command_with_header(PopMessageResponseHeader {
@@ -202,6 +208,9 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
             (receipt.retry, receipt.ck_queue_offset, receipt.queue_offset),
             receipt_fields
         );
+        let first_pop = if receipt.retry == "1" { "900" } else { "1700000000123" };
+        assert_eq!(message.property(MessageConst::PROPERTY_FIRST_POP_TIME), Some(first_pop));
+        assert_eq!(receipt.pop_time, 1_700_000_000_123);
         assert_eq!(message.topic().as_str(), lmq);
     }
 }
