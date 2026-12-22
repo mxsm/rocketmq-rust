@@ -39,7 +39,8 @@ type TopicGroupKey = CheetahString;
 ///
 /// Access to either map uses shard locks. Each counter increment or decrement
 /// is atomic. Looking up entries, updating a counter, and removing empty queue
-/// or group entries are separate operations.
+/// or group entries are separate operations, so a removal checks again that the
+/// entry is still empty.
 #[derive(Clone)]
 pub(crate) struct PopInflightMessageCounter {
     /// Timestamp threshold: messages popped before this time are ignored during decrement
@@ -171,11 +172,11 @@ impl PopInflightMessageCounter {
             }
         };
 
-        // Step 2: Remove queue entry if count <= 0 (no locks held)
+        // Step 2: Remove the queue entry unless another POP has counted messages since step 1
         if should_remove_queue {
             let is_empty = {
                 if let Some(queue_map) = self.topic_in_flight_message_num.get(&key) {
-                    queue_map.remove(&queue_id);
+                    queue_map.remove_if(&queue_id, |_, counter| counter.load(Ordering::SeqCst) <= 0);
                     queue_map.is_empty()
                 } else {
                     false
@@ -184,7 +185,7 @@ impl PopInflightMessageCounter {
 
             // Step 3: Remove topic@group entry if no queues remain
             if is_empty {
-                self.topic_in_flight_message_num.remove(&key);
+                self.remove_group_without_queues(&key);
             }
         }
     }
@@ -273,8 +274,14 @@ impl PopInflightMessageCounter {
         };
 
         if should_remove_key {
-            self.topic_in_flight_message_num.remove(&key);
+            self.remove_group_without_queues(&key);
         }
+    }
+
+    /// Removes a topic@group entry, but only while it has no queues.
+    fn remove_group_without_queues(&self, key: &TopicGroupKey) {
+        self.topic_in_flight_message_num
+            .remove_if(key, |_, queue_map| queue_map.is_empty());
     }
 
     /// Gets the current in-flight message count for a specific queue.
@@ -710,6 +717,28 @@ mod tests {
     }
 
     // ============ Edge Cases Tests ============
+
+    #[test]
+    fn removing_an_empty_entry_keeps_messages_counted_meanwhile() {
+        let counter = setup_counter();
+        let topic = CheetahString::from("test_topic");
+        let group = CheetahString::from("test_group");
+
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..20_000 {
+                        counter.increment_in_flight_message_num(&topic, &group, 1, 1);
+                        // This thread has a message in flight until it decrements the count.
+                        assert!(counter.get_group_pop_in_flight_message_num(&topic, &group, 1) >= 1);
+                        counter.decrement_in_flight_message_num(&topic, &group, 0, 1, 1);
+                    }
+                });
+            }
+        });
+
+        assert_eq!(counter.get_group_pop_in_flight_message_num(&topic, &group, 1), 0);
+    }
 
     #[test]
     fn get_nonexistent_entry_returns_zero() {
