@@ -16,7 +16,12 @@ use serde::de::DeserializeOwned;
 
 use crate::protocol::RemotingDeserializable;
 
-pub(super) fn decode_with_numeric_keys<T: DeserializeOwned>(bytes: &[u8]) -> rocketmq_error::Result<T> {
+/// Decodes JSON whose numeric object keys may be unquoted, as Java FastJSON writes them.
+///
+/// # Errors
+///
+/// Returns a decoding error if the input is not a valid `T` with quoted keys either.
+pub fn decode_with_numeric_keys<T: DeserializeOwned>(bytes: &[u8]) -> rocketmq_error::Result<T> {
     T::decode(bytes).or_else(|error| {
         let normalized = std::str::from_utf8(bytes)
             .ok()

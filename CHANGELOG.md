@@ -282,6 +282,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(broker):** Read from the corrected offset when the stored POP offset is out of range, so the request returns messages at once, and stop reporting the backlog of a locked queue to an ordered POP ([#15559](https://github.com/mxsm/rocketmq-rust/issues/15559)).
 - **fix(protocol):** Read data version queries from Java 4.9.8 brokers that omit `stateVersion` ([#15334](https://github.com/mxsm/rocketmq-rust/issues/15334)).
 - **fix(protocol):** Read topic routes and cluster information from Java 4.9.8 NameServers that omit `enableActingMaster` ([#15287](https://github.com/mxsm/rocketmq-rust/issues/15287)).
+- **fix(broker):** Read the delay offsets of a RocketMQ Java master, whose `offsetTable` has unquoted integer keys, so a slave no longer keeps its old offsets ([#16331](https://github.com/mxsm/rocketmq-rust/issues/16331)).
 - **fix(protocol):** Read queue offsets from older Java brokers that omit `topicPutTps` in topic statistics. The missing rate defaults to zero ([#15268](https://github.com/mxsm/rocketmq-rust/issues/15268)).
 - **fix(protocol):** Cap large Lite subscription quotas at the maximum 32-bit value so they no longer wrap to a smaller limit ([#15216](https://github.com/mxsm/rocketmq-rust/issues/15216)).
 - **fix(broker):** Keep the remaining message count of the topic when PeekMessage also reads the retry topic, and return the matching status as the remark ([#15568](https://github.com/mxsm/rocketmq-rust/issues/15568)).
