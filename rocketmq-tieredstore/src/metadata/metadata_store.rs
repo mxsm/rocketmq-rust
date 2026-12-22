@@ -31,6 +31,7 @@ use tokio::fs;
 
 use crate::config::TieredStoreConfig;
 use crate::error;
+use crate::file::IndexFileSegment;
 use crate::file::TieredIndexEntry;
 use crate::metadata::FileSegmentMetadata;
 use crate::metadata::TopicMetadata;
@@ -106,12 +107,6 @@ pub trait TieredMetadataStore: Send + Sync {
     async fn upsert_file_segment(&self, metadata: FileSegmentMetadata) -> Result<(), StoreError>;
 
     async fn mark_file_segment_deleted(&self, path: &str, base_offset: u64) -> Result<(), StoreError>;
-
-    async fn list_index_entries(&self) -> Result<Vec<TieredIndexEntry>, StoreError>;
-
-    async fn upsert_index_entry(&self, entry: TieredIndexEntry) -> Result<(), StoreError>;
-
-    async fn delete_index_entries_before(&self, timestamp_millis: i64) -> Result<(), StoreError>;
 }
 
 // Keep the public queue type and all existing JSON keys unchanged. Older
@@ -141,7 +136,8 @@ struct MetadataState {
     topics: HashMap<String, TopicMetadata>,
     queues: HashMap<String, PersistedQueue>,
     segments: HashMap<String, FileSegmentMetadata>,
-    #[cfg_attr(feature = "serde", serde(default))]
+    // Retain the old map only until its index generation is published.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "HashMap::is_empty"))]
     index: HashMap<String, Vec<TieredIndexEntry>>,
     #[cfg_attr(feature = "serde", serde(skip))]
     revision: u64,
@@ -361,10 +357,6 @@ impl JsonMetadataStore {
             state.topics.remove(topic);
             state.queues.retain(|_, record| record.queue.topic != topic);
             state.segments.retain(|_, segment| !segment.path.starts_with(&prefix));
-            state.index.retain(|_, entries| {
-                entries.retain(|entry| entry.topic != topic);
-                !entries.is_empty()
-            });
         }
         self.persist().await
     }
@@ -382,7 +374,6 @@ impl JsonMetadataStore {
                     .values()
                     .filter_map(|segment| segment.path.split_once('/').map(|(topic, _)| topic)),
             )
-            .chain(state.index.values().flatten().map(|entry| entry.topic.as_str()))
             .map(str::to_owned)
             .collect()
     }
@@ -445,8 +436,39 @@ impl JsonMetadataStore {
         format!("{path}@{base_offset:020}")
     }
 
-    fn index_key(topic: &str, key: &str) -> String {
-        format!("{topic}@{key}")
+    /// Runs during load before dispatch and cleanup are admitted. Never
+    /// clear the migration source until the index generation is durable.
+    pub(crate) async fn migrate_legacy_index<P: TieredStoreProvider>(
+        &self,
+        index: &IndexFileSegment<P>,
+        populated: bool,
+    ) -> Result<(), StoreError> {
+        let count: usize = self.state.read().index.values().map(Vec::len).sum();
+        if count == 0 {
+            return Ok(());
+        }
+        if !populated {
+            let entries: Vec<_> = self.state.read().index.values().flatten().cloned().collect();
+            index.compact_entries(&entries).await?;
+        }
+        let legacy = {
+            let mut state = self.state.write();
+            state.revision += 1;
+            std::mem::take(&mut state.index)
+        };
+        if let Err(error) = self.flush().await {
+            // Retrying in this process can reuse the published generation.
+            let mut state = self.state.write();
+            state.index = legacy;
+            state.revision += 1;
+            return Err(error);
+        }
+        tracing::info!(
+            entries = count,
+            rebuilt = !populated,
+            "retired legacy tiered index metadata"
+        );
+        Ok(())
     }
 }
 
@@ -482,6 +504,13 @@ impl TieredMetadataStore for JsonMetadataStore {
     }
 
     async fn persist(&self) -> Result<(), StoreError> {
+        // Explicit initialization must materialize an empty snapshot for
+        // upgrade readers. A clean periodic flush still performs no I/O.
+        let initial = self.state.read().revision == 0;
+        if initial && !metadata_exists(fs::metadata(&self.path).await)? {
+            let mut state = self.state.write();
+            state.revision = state.revision.max(1);
+        }
         self.flush().await
     }
 
@@ -610,49 +639,6 @@ impl TieredMetadataStore for JsonMetadataStore {
         }
         self.flush().await
     }
-
-    async fn list_index_entries(&self) -> Result<Vec<TieredIndexEntry>, StoreError> {
-        Ok(self
-            .state
-            .read()
-            .index
-            .values()
-            .flat_map(|entries| entries.iter().cloned())
-            .collect())
-    }
-
-    async fn upsert_index_entry(&self, entry: TieredIndexEntry) -> Result<(), StoreError> {
-        {
-            let mut state = self.state.write();
-            let entries = state
-                .index
-                .entry(Self::index_key(&entry.topic, &entry.key))
-                .or_default();
-            if !entries.contains(&entry) {
-                entries.push(entry);
-                entries.sort_by_key(|entry| (entry.store_timestamp, entry.queue_id, entry.queue_offset));
-                state.revision += 1;
-            }
-        }
-        Ok(())
-    }
-
-    async fn delete_index_entries_before(&self, timestamp_millis: i64) -> Result<(), StoreError> {
-        {
-            let mut state = self.state.write();
-            let mut changed = false;
-            for entries in state.index.values_mut() {
-                let before = entries.len();
-                entries.retain(|entry| entry.store_timestamp >= timestamp_millis);
-                changed |= entries.len() != before;
-            }
-            if changed {
-                state.index.retain(|_, entries| !entries.is_empty());
-                state.revision += 1;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn metadata_exists(result: std::io::Result<std::fs::Metadata>) -> Result<bool, StoreError> {
@@ -681,8 +667,6 @@ mod tests {
     use crate::metadata::TopicMetadata;
     #[cfg(feature = "serde")]
     use crate::metadata::TopicQueueMetadata;
-    #[cfg(feature = "serde")]
-    use crate::TieredIndexEntry;
 
     #[cfg(feature = "serde")]
     #[tokio::test]
@@ -1013,16 +997,6 @@ mod tests {
             0,
         );
         metadata_store.upsert_file_segment(segment.clone()).await?;
-        let index_entry = TieredIndexEntry {
-            topic: "TopicA".to_owned(),
-            key: "keyA".to_owned(),
-            queue_id: 0,
-            queue_offset: 10,
-            commit_log_offset: 0,
-            message_size: 4,
-            store_timestamp: 100,
-        };
-        metadata_store.upsert_index_entry(index_entry.clone()).await?;
         assert_eq!(metadata_store.successful_persist_count(), 0);
         metadata_store.flush().await?;
         assert_eq!(metadata_store.successful_persist_count(), 1);
@@ -1035,7 +1009,8 @@ mod tests {
         assert_eq!(reloaded_store.get_queue("TopicA", 0).await?, Some(queue_metadata));
         assert_eq!(reloaded_store.list_file_segments("TopicA", 0).await?.len(), 1);
         assert_eq!(reloaded_store.list_all_file_segments().await?, vec![segment]);
-        assert_eq!(reloaded_store.list_index_entries().await?, vec![index_entry]);
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&metadata_store.path).unwrap()).unwrap();
+        assert!(json.get("index").is_none());
         Ok(())
     }
 

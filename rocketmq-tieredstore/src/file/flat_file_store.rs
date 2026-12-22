@@ -319,13 +319,6 @@ where
         if let Err(error) = self.metadata_store.purge_deleted_segments().await {
             failure = Some(error);
         }
-        if let Err(error) = self
-            .metadata_store
-            .delete_index_entries_before(expire_before_millis)
-            .await
-        {
-            failure = Some(error);
-        }
         if let Err(error) = self.compact_index_file(expire_before_millis).await {
             failure = Some(error);
         }
@@ -375,7 +368,6 @@ where
             .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
         for entry in entries {
             self.index_file.append_entry(&entry).await?;
-            self.metadata_store.upsert_index_entry(entry.clone()).await?;
         }
         Ok(())
     }
@@ -400,19 +392,11 @@ where
     }
 
     async fn recover_index_file(&self) -> Result<(), StoreError> {
-        if self.index_file.segment_count().await? > 0 {
-            let entries = self.index_file.load_entries().await?;
-            if !entries.is_empty() {
-                return Ok(());
-            }
-        }
-
-        let metadata_entries = self.metadata_store.list_index_entries().await?;
-        if !metadata_entries.is_empty() {
-            self.index_file.compact_entries(&metadata_entries).await?;
-        }
-
-        Ok(())
+        // Validate the authoritative file before retiring the old copy.
+        let populated = self.index_file.segment_count().await? > 0 && !self.index_file.load_entries().await?.is_empty();
+        self.metadata_store
+            .migrate_legacy_index(&self.index_file, populated)
+            .await
     }
 
     async fn compact_index_file(&self, retain_from_timestamp_millis: i64) -> Result<(), StoreError> {
@@ -427,11 +411,7 @@ where
     }
 
     async fn index_entries_for_compaction(&self) -> Result<Vec<TieredIndexEntry>, StoreError> {
-        let mut entries = if self.index_file.segment_count().await? > 0 {
-            self.index_file.load_entries().await?
-        } else {
-            self.metadata_store.list_index_entries().await?
-        };
+        let mut entries = self.index_file.load_entries().await?;
         entries.sort_by_key(|entry| {
             (
                 entry.topic.clone(),
@@ -629,6 +609,143 @@ mod tests {
                 assert!(reloaded.list_file_segments("TopicA", queue).await?.is_empty());
             }
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    fn index_config(root: &std::path::Path) -> Arc<TieredStoreConfig> {
+        Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.into(),
+            storage_provider_id: "memory".into(),
+            message_index_enable: true,
+            index_file_max_hash_slot_num: 32,
+            index_file_max_index_num: 1024,
+            ..TieredStoreConfig::default()
+        })
+    }
+
+    #[cfg(feature = "serde")]
+    fn write_legacy_index(root: &std::path::Path, entries: &[TieredIndexEntry]) -> std::path::PathBuf {
+        let dir = root.join("config");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tieredStoreMetadata.json");
+        let snapshot = serde_json::json!({"version":1,"index":{"TopicA@keyA":entries}});
+        std::fs::write(&path, serde_json::to_vec_pretty(&snapshot).unwrap()).unwrap();
+        path
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn index_metadata_size_depends_on_segments_not_message_count() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = index_config(root.path());
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let store = TieredFlatFileStore::new(config, metadata.clone(), MemoryProvider::default());
+        let file = store.get_or_create("TopicA".into(), 0)?;
+        let path = root.path().join("config/tieredStoreMetadata.json");
+        let mut sizes = Vec::new();
+        for offset in 0..1000 {
+            let stamp = 1000 * (offset + 1);
+            let mut request = test_request(stamp, "keyA");
+            request.uniq_key = None;
+            request.queue_offset = offset;
+            request.commit_log_offset = 4 * offset;
+            let position = file.append_commit_log(Bytes::from_static(b"data"), stamp).await?;
+            file.append_consume_queue(
+                offset,
+                ConsumeQueueUnit {
+                    commit_log_offset: position as i64,
+                    size: 4,
+                    tags_code: 1,
+                },
+                stamp,
+            )
+            .await?;
+            file.commit().await?;
+            store.append_index(&request, position).await?;
+            if offset == 9 || offset == 999 {
+                metadata.flush().await?;
+                sizes.push(std::fs::metadata(&path).unwrap().len());
+            }
+        }
+        println!("index metadata bytes after 10 and 1000 messages = {sizes:?}");
+        assert!(sizes[0].abs_diff(sizes[1]) < 1024);
+        assert_eq!(store.index_file.load_entries().await?.len(), 1000);
+        assert_eq!(metadata.successful_persist_count(), 2);
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn index_metadata_migrates_once_and_respects_existing_index_files() -> Result<(), StoreError> {
+        for populated in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config = index_config(root.path());
+            let provider = MemoryProvider::default();
+            let entries: Vec<_> = (0..10)
+                .map(|offset| TieredIndexEntry {
+                    topic: "TopicA".into(),
+                    key: "keyA".into(),
+                    queue_id: 0,
+                    queue_offset: offset,
+                    commit_log_offset: offset as u64 * 4,
+                    message_size: 4,
+                    store_timestamp: 1000 * (offset + 1),
+                })
+                .collect();
+            let path = write_legacy_index(root.path(), &entries);
+            if populated {
+                let store = TieredFlatFileStore::new(
+                    config.clone(),
+                    Arc::new(JsonMetadataStore::new(config.clone())),
+                    provider.clone(),
+                );
+                store.index_file.append_entry(&entries[5]).await?;
+            }
+            for restart in [false, true] {
+                let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+                metadata.load().await?;
+                let store = TieredFlatFileStore::new(config.clone(), metadata.clone(), provider.clone());
+                store.load().await?;
+                let mut found = store.query_index_entries("TopicA", "keyA", 20, 0, i64::MAX).await?;
+                found.sort_by_key(|entry| entry.queue_offset);
+                if populated {
+                    assert_eq!(found, vec![entries[5].clone()]);
+                } else {
+                    assert_eq!(found, entries);
+                }
+                let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                assert!(json.get("index").is_none());
+                assert_eq!(metadata.successful_persist_count(), u64::from(!restart));
+                assert_eq!(store.index_file.segment_count().await?, 1);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn index_metadata_retry_after_snapshot_failure_reuses_published_generation() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = index_config(root.path());
+        let entries = build_index_entries(&test_request(100, "keyA"), 0);
+        let path = write_legacy_index(root.path(), &entries);
+        let blocker = path.with_extension("json.tmp");
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        metadata.load().await?;
+        let provider = MemoryProvider::default();
+        let store = TieredFlatFileStore::new(config, metadata.clone(), provider.clone());
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(store.load().await.is_err());
+        let old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(old["index"]["TopicA@keyA"].as_array().unwrap().len(), entries.len());
+        let published = provider.list(StoreOperation::Load, "index".into()).await?;
+        assert!(!published.is_empty());
+        std::fs::remove_dir(blocker).unwrap();
+        store.load().await?;
+        assert_eq!(provider.list(StoreOperation::Load, "index".into()).await?, published);
+        assert_eq!(store.index_file.load_entries().await?.len(), entries.len());
+        assert_eq!(metadata.successful_persist_count(), 1);
         Ok(())
     }
 
@@ -850,7 +967,6 @@ mod tests {
             index_file_max_index_num: 16,
             ..TieredStoreConfig::default()
         });
-        let metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
         let entry = TieredIndexEntry {
             topic: "TopicA".to_owned(),
             key: "keyA".to_owned(),
@@ -860,9 +976,7 @@ mod tests {
             message_size: 4,
             store_timestamp: 100,
         };
-        metadata_store.upsert_index_entry(entry.clone()).await?;
-
-        metadata_store.flush().await?;
+        write_legacy_index(temp_dir.path(), std::slice::from_ref(&entry));
         let reloaded_metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
         reloaded_metadata_store.load().await?;
         let store = TieredFlatFileStore::new(config, reloaded_metadata_store, MemoryProvider::default());
