@@ -32,10 +32,10 @@ pub trait HAClient: Sync {
     /// or disconnected.
     async fn wakeup(&self);
 
-    /// Update the master address
+    /// Records the master address. An empty string clears the stored address.
     ///
-    /// # Parameters
-    /// * `new_address` - The new address to connect to
+    /// In `DefaultHAClient`, use [`Self::update_ha_master_address`] to change
+    /// the endpoint used for replication connections.
     async fn update_master_address(&self, new_address: &str);
 
     /// Update the HA master address
