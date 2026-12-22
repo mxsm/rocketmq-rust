@@ -414,20 +414,16 @@ where
             response_header.offset = Some(offset);
             response = response.set_code(ResponseCode::Success);
         } else {
-            let min_offset = self
-                .consumer_offset
-                .min_offset_in_queue(request_header.topic.as_ref(), request_header.queue_id);
             // As in Java, only an explicit `false` skips the start-from-zero check; `true` and an
-            // absent flag both start a new group at zero while the queue's first message is in
-            // memory.
+            // absent flag both start a new group at zero while the queue is empty or its first
+            // message is in memory.
             if request_header.set_zero_if_not_found == Some(false) {
                 response = response
                     .set_code(ResponseCode::QueryNotFound)
                     .set_remark("Not found, do not set to zero, maybe this group boot first");
-            } else if min_offset <= 0
-                && self
-                    .consumer_offset
-                    .check_in_mem_by_consume_offset(request_header.topic.as_ref(), request_header.queue_id)
+            } else if self
+                .consumer_offset
+                .starts_at_zero(request_header.topic.as_ref(), request_header.queue_id)
             {
                 response_header.offset = Some(0);
                 response = response.set_code(ResponseCode::Success);
@@ -1044,14 +1040,19 @@ mod tests {
         }
         let processor = consumer_processor_for_test(&mut runtime);
 
-        // Queue 0 has no stored offset and no message, so no flag value can start it at zero.
-        for flag in [None, Some(true), Some(false)] {
+        // Queue 0 has no stored offset and no message, so a new group starts it at zero. Otherwise
+        // the client would ask for the maximum offset and skip a message stored in between.
+        for flag in [None, Some(true)] {
             assert_eq!(
                 query_offset(&processor, &group, &topic, 0, flag).await,
-                (ResponseCode::QueryNotFound, None),
+                (ResponseCode::Success, Some(0)),
                 "set_zero_if_not_found={flag:?}"
             );
         }
+        assert_eq!(
+            query_offset(&processor, &group, &topic, 0, Some(false)).await,
+            (ResponseCode::QueryNotFound, None)
+        );
         // A stored offset is returned whatever the flag says.
         for flag in [None, Some(true), Some(false)] {
             assert_eq!(
