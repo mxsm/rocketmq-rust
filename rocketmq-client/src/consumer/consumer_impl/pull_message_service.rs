@@ -938,14 +938,18 @@ impl PullMessageService {
         Ok(BudgetedQueue::new(budget))
     }
 
-    /// Processes a message request (Pull or Pop)
+    /// Dispatches a pull or pop request to its consumer. If no consumer matches,
+    /// the handler logs a warning and drops the request. This method still returns
+    /// `Ok(())` in that case.
     ///
     /// # Arguments
     /// * `request` - Message request to process
     /// * `instance` - MQClientInstance for consumer lookup
     ///
     /// # Errors
-    /// Returns error if request processing fails
+    ///
+    /// Returns a client invalid-state error if `Pull` mode carries anything other
+    /// than a `PullRequest` or `Pop` mode carries anything other than a `PopRequest`.
     async fn process_request(
         request: Box<dyn MessageRequest + Send + 'static>,
         instance: &MQClientInstance,
