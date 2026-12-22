@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use bytes::Bytes;
+use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::body::request::lock_batch_request_body::LockBatchRequestBody;
 use rocketmq_protocol::protocol::body::response::lock_batch_response_body::LockBatchResponseBody;
@@ -66,7 +67,6 @@ impl BatchMqHandler {
         if request_body.only_this_broker || !broker_runtime_inner.broker_config().lock_in_strict_mode {
             lock_ok_mqset = self_lock_okmqset;
         } else {
-            request_body.only_this_broker = true;
             let replica_size = broker_runtime_inner.message_store_config().total_replicas;
             let quorum = replica_size / 2 + 1;
             if quorum <= 1 {
@@ -80,6 +80,7 @@ impl BatchMqHandler {
                 addr_map.extend(broker_runtime_inner.broker_member_group().broker_addrs.clone());
                 addr_map.remove(&broker_runtime_inner.broker_config().broker_identity.broker_id);
 
+                restrict_to_locally_locked(&mut request_body, self_lock_okmqset);
                 let request_body = Bytes::from(request_body.encode().expect("lockBatchMQ encode error"));
                 let broker_outer_api = broker_runtime_inner.broker_outer_api().clone();
                 let futures = addr_map.into_values().map(|broker_addr| {
@@ -167,5 +168,36 @@ impl BatchMqHandler {
             }
         }
         Ok(Some(RemotingCommand::create_success_response_command()))
+    }
+}
+
+/// Narrows a strict-mode lock request to the queues this broker has just locked before it is sent
+/// to the replicas. A queue that another client holds here must not reach the quorum through the
+/// replicas alone.
+fn restrict_to_locally_locked(request_body: &mut LockBatchRequestBody, locked: HashSet<MessageQueue>) {
+    request_body.only_this_broker = true;
+    request_body.mq_set = locked;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replicas_are_only_asked_for_the_queues_locked_on_this_broker() {
+        let held_by_another_client = MessageQueue::from_parts("topic-a", "broker-a", 0);
+        let locked_here = MessageQueue::from_parts("topic-a", "broker-a", 1);
+        let mut request_body = LockBatchRequestBody {
+            consumer_group: Some("group-a".into()),
+            client_id: Some("client-a".into()),
+            only_this_broker: false,
+            mq_set: HashSet::from([held_by_another_client, locked_here.clone()]),
+        };
+
+        restrict_to_locally_locked(&mut request_body, HashSet::from([locked_here.clone()]));
+
+        assert!(request_body.only_this_broker);
+        assert_eq!(request_body.mq_set, HashSet::from([locked_here]));
+        assert_eq!(request_body.client_id.as_deref(), Some("client-a"));
     }
 }
