@@ -325,14 +325,15 @@ pub trait Controller: Send + Sync {
 
     // ==================== Master Election & ISR Management ====================
 
-    /// Trigger master election for a broker replica group
+    /// Requests a master election for a broker replica group.
     ///
-    /// Selects a new master broker from the in-sync replica set based on
-    /// election policy (e.g., highest broker ID, lowest replication lag).
+    /// The controller applies its election rules. When unclean election is
+    /// enabled, the default policy may consider replicas outside the sync state set.
     ///
     /// # Arguments
     ///
-    /// * `request` - Election request containing broker name and election policy
+    /// * `request` - The cluster name, broker name, broker ID, designated-election
+    ///   flag and invocation time.
     ///
     /// # Returns
     ///
