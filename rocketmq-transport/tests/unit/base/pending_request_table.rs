@@ -27,8 +27,8 @@ use super::pending_request_table::PendingRequestTable;
 use super::pending_request_table::PendingResponseDisposition;
 use crate::deadline::RequestDeadline;
 
-fn registered(outcome: PendingRequestRegistrationResult) -> PendingRequestGuard {
-    match outcome {
+fn registered(registration_result: PendingRequestRegistrationResult) -> PendingRequestGuard {
+    match registration_result {
         PendingRequestRegistrationResult::Registered(guard) => guard,
         PendingRequestRegistrationResult::DeadlineExpired => panic!("registration deadline expired"),
         PendingRequestRegistrationResult::SessionClosed => panic!("registration owner closed"),
@@ -37,8 +37,8 @@ fn registered(outcome: PendingRequestRegistrationResult) -> PendingRequestGuard 
     }
 }
 
-fn is_rejected(outcome: &PendingRequestRegistrationResult) -> bool {
-    !matches!(outcome, PendingRequestRegistrationResult::Registered(_))
+fn is_rejected(registration_result: &PendingRequestRegistrationResult) -> bool {
+    !matches!(registration_result, PendingRequestRegistrationResult::Registered(_))
 }
 
 fn response(completion: PendingRequestCompletion) -> RemotingCommand {
