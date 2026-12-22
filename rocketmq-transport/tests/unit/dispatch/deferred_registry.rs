@@ -894,11 +894,14 @@ async fn terminal_and_invalid_claim_cas_retire_all_registry_ownership() {
     let terminal_id = terminal_registration.deferred_id();
     terminal_registration.commit().expect("publish terminal registration");
     terminal_state.cancel().expect("external lifecycle terminal wins");
-    let terminal_outcome = terminal_registry
+    let claim_result_after_cancel = terminal_registry
         .claim(terminal_id, DeferredWakeReason::Timeout)
         .await
         .expect("terminal claim is a normal outcome");
-    assert!(matches!(terminal_outcome, DeferredClaimResult::AlreadyCompleted));
+    assert!(matches!(
+        claim_result_after_cancel,
+        DeferredClaimResult::AlreadyCompleted
+    ));
     assert_eq!(terminal_state.terminal_state(), Some(ResponseTerminalState::Cancelled));
     assert_eq!(terminal_registry.inner.index_counts(), (0, 0, 0));
     assert_eq!(terminal_harness.admission.snapshot().waiting_count(), 0);
