@@ -240,6 +240,17 @@ where
         self.fetcher.clone()
     }
 
+    /// First readable queue offset, excluding empty or uncommitted extents.
+    /// This only consults in-memory segment metadata.
+    pub fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        self.flat_file_store.consume_queue_min_offset(topic, queue_id)
+    }
+
+    /// Beginning timestamp of the first committed queue segment, without provider I/O.
+    pub fn earliest_message_timestamp(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        self.flat_file_store.earliest_message_timestamp(topic, queue_id)
+    }
+
     /// Snapshot of the cleanup gauges for the broker runtime report.
     pub fn cleanup_metrics(&self) -> crate::file::flat_file_store::CleanupMetrics {
         self.flat_file_store.cleanup_metrics()
@@ -334,6 +345,52 @@ mod store_api_tests {
     use rocketmq_store_api::StoreLifecycle;
 
     use super::*;
+
+    #[tokio::test]
+    async fn earliest_timestamp_uses_the_first_committed_cq_segment() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let context = RuntimeContext::from_current("tiered-queue-boundary");
+        let store = TieredStore::new(
+            TieredStoreConfig {
+                storage_provider_id: "memory".to_owned(),
+                store_path_root_dir: root.path().into(),
+                ..TieredStoreConfig::default()
+            },
+            context.root_group().clone(),
+        )?
+        .unwrap();
+        assert_eq!(store.consume_queue_min_offset("history", 1), None);
+        assert_eq!(store.earliest_message_timestamp("history", 1), None);
+        let file = store.flat_file_store.get_or_create("history".into(), 1)?;
+        assert_eq!(store.flat_file_store.flat_file_count(), 1);
+        for (offset, timestamp) in [(30, 250), (31, 200), (40, 100)] {
+            if offset == 40 {
+                file.roll_after_gap(offset).await?;
+            }
+            let cl = file
+                .append_commit_log(bytes::Bytes::from_static(b"body"), timestamp)
+                .await?;
+            file.append_consume_queue(
+                offset,
+                crate::file::ConsumeQueueUnit {
+                    commit_log_offset: cl as i64,
+                    size: 4,
+                    tags_code: 0,
+                },
+                timestamp,
+            )
+            .await?;
+            if offset == 30 {
+                assert_eq!(store.consume_queue_min_offset("history", 1), None);
+                assert_eq!(store.earliest_message_timestamp("history", 1), None);
+            }
+            file.commit().await?;
+        }
+        // A clock rollback in a later extent must not change the first segment.
+        assert_eq!(store.consume_queue_min_offset("history", 1), Some(30));
+        assert_eq!(store.earliest_message_timestamp("history", 1), Some(200));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn tiered_store_implements_backend_neutral_lifecycle() {

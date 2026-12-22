@@ -119,6 +119,16 @@ where
         self.files.get(&key).map(|entry| entry.value().clone())
     }
 
+    pub(crate) fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        // An empty queue can still have a retained append position after cleanup.
+        self.get(topic, queue_id)?.next_queue_extent(-1)
+    }
+
+    pub(crate) fn earliest_message_timestamp(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        let timestamp = self.get(topic, queue_id)?.first_queue_timestamp()?;
+        (0..i64::MAX).contains(&timestamp).then_some(timestamp)
+    }
+
     pub fn flat_file_count(&self) -> usize {
         self.files.len()
     }

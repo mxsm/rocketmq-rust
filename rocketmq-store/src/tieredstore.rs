@@ -64,6 +64,16 @@ pub(crate) struct RoutedRead {
     pub(crate) skipped_gap: bool,
 }
 
+/// A missing or empty local queue has no lower bound, even when its
+/// placeholder offset is zero and tiered history starts later.
+pub(crate) fn merged_queue_min(local: std::ops::Range<i64>, tiered_min: i64) -> i64 {
+    if local.is_empty() || local.start < 0 {
+        tiered_min
+    } else {
+        local.start.min(tiered_min)
+    }
+}
+
 /// Resolve the two half-open queue ranges after the residency policy has selected
 /// a tiered lookup. Even Force must keep a suffix that only exists locally.
 pub(crate) fn route_tiered_read(
@@ -94,9 +104,7 @@ pub(crate) fn route_tiered_read(
     } else if (local_min..local_max).contains(&offset) {
         local
     } else {
-        if local_min < local_max {
-            tiered.set_min_offset(tiered.min_offset().min(local_min));
-        }
+        tiered.set_min_offset(merged_queue_min(local_min..local_max, tiered.min_offset()));
         tiered
     };
     // An overflow correction may rewind only beyond both ends.
@@ -301,6 +309,14 @@ impl TieredStoreDecorator {
         };
         TieredReadPolicy::new(self.store.config().storage_level).select(TieredReadContext::new(residency))
             == TieredReadSource::Tiered
+    }
+
+    pub(crate) fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        self.store.consume_queue_min_offset(topic, queue_id)
+    }
+
+    pub(crate) fn earliest_message_timestamp(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        self.store.earliest_message_timestamp(topic, queue_id)
     }
 
     pub fn should_try_query(&self, local_result_empty: bool) -> bool {
@@ -945,6 +961,13 @@ mod tests {
         result.set_max_offset(max);
         result.set_next_begin_offset(next);
         result
+    }
+
+    #[test]
+    fn tiered_minimum_ignores_empty_local_ranges_and_preserves_earlier_local_offsets() {
+        assert_eq!(merged_queue_min(0..0, 30), 30);
+        assert_eq!(merged_queue_min(100..100, 30), 30);
+        assert_eq!(merged_queue_min(7..12, 30), 7);
     }
 
     #[test]
