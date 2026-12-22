@@ -682,6 +682,21 @@ where
         -1
     }
 
+    /// Returns the offset the group last pulled from the queue, or its consumer offset when no pull
+    /// has been recorded.
+    pub fn query_pull_offset(&self, group: &CheetahString, topic: &CheetahString, queue_id: i32) -> i64 {
+        let mut scratch = [0; OFFSET_KEY_BUFFER_LEN];
+        let key = topic_group_lookup_key(topic, group, &mut scratch);
+        let pull_offset = self
+            .consumer_offset_wrapper
+            .pull_offset_table
+            .read()
+            .get(key.as_ref())
+            .and_then(|offset_table| offset_table.get(&queue_id))
+            .copied();
+        pull_offset.unwrap_or_else(|| self.query_offset(group, topic, queue_id))
+    }
+
     pub fn query_offsets(&self, group: &CheetahString, topic: &CheetahString) -> Option<HashMap<i32, i64>> {
         let mut scratch = [0; OFFSET_KEY_BUFFER_LEN];
         let key = topic_group_lookup_key(topic, group, &mut scratch);
