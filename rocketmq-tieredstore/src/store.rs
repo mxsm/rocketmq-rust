@@ -39,11 +39,19 @@ use crate::service::TieredServiceSet;
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetricsRecorder;
 
+/// The hosting broker's runtime identity. Standalone stores have no named exclusions.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TieredStoreIdentity {
+    pub cluster_name: String,
+    pub broker_name: String,
+}
+
 pub struct TieredStore<P = ProviderKind>
 where
     P: TieredStoreProvider,
 {
     config: Arc<TieredStoreConfig>,
+    identity: TieredStoreIdentity,
     metadata_store: Arc<JsonMetadataStore>,
     flat_file_store: Arc<TieredFlatFileStore<P>>,
     dispatcher: Arc<DefaultTieredDispatcher<P>>,
@@ -111,6 +119,22 @@ impl TieredStore<ProviderKind> {
         parent_task_group: TaskGroup,
     ) -> Result<Self, StoreError> {
         TieredStoreFactory::open_planned_with_metrics(plan, metrics, parent_task_group)
+    }
+
+    /// Opens the broker-owned store with the identity used by its dispatch reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider or store composition failure from the validated plan.
+    pub fn new_planned_with_identity(
+        plan: TieredProviderOpenPlan<BuiltinTieredStoreProviderFactory>,
+        identity: TieredStoreIdentity,
+        metrics: TieredStoreMetricsRecorder,
+        parent_task_group: TaskGroup,
+    ) -> Result<Self, StoreError> {
+        let mut store = Self::new_planned_with_metrics(plan, metrics, parent_task_group)?;
+        store.identity = identity;
+        Ok(store)
     }
 }
 
@@ -217,6 +241,7 @@ where
 
         Ok(Self {
             config,
+            identity: TieredStoreIdentity::default(),
             metadata_store,
             flat_file_store,
             dispatcher,
@@ -230,6 +255,10 @@ where
 
     pub fn config(&self) -> &TieredStoreConfig {
         self.config.as_ref()
+    }
+
+    pub const fn identity(&self) -> &TieredStoreIdentity {
+        &self.identity
     }
 
     pub fn dispatcher(&self) -> Arc<DefaultTieredDispatcher<P>> {

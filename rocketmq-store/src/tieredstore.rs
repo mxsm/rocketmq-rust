@@ -178,7 +178,16 @@ impl TieredStoreDecorator {
         metrics: TieredStoreMetricsRecorder,
         parent_task_group: TaskGroup,
     ) -> Result<Self, StoreError> {
-        TieredStore::new_planned_with_metrics(plan, metrics, parent_task_group).map(|store| Self {
+        Self::new_planned_with_identity(plan, Default::default(), metrics, parent_task_group)
+    }
+
+    pub(crate) fn new_planned_with_identity(
+        plan: TieredProviderOpenPlan<rocketmq_tieredstore::provider::BuiltinTieredStoreProviderFactory>,
+        identity: rocketmq_tieredstore::store::TieredStoreIdentity,
+        metrics: TieredStoreMetricsRecorder,
+        parent_task_group: TaskGroup,
+    ) -> Result<Self, StoreError> {
+        TieredStore::new_planned_with_identity(plan, identity, metrics, parent_task_group).map(|store| Self {
             store: Arc::new(store),
             reader: None,
             read_gap_skips: AtomicU64::new(0),
@@ -209,6 +218,7 @@ impl TieredStoreDecorator {
         let wake = Arc::new(Notify::new());
         self.reader = Some(CommitLogReader::new(
             commit_log,
+            self.store.identity(),
             completed,
             recovery_offset,
             wake.clone(),
