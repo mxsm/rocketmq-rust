@@ -477,7 +477,7 @@ async fn stale_probe_result_cannot_update_replaced_generation() {
 }
 
 #[tokio::test]
-async fn stale_nameserver_request_outcome_cannot_mutate_a_readded_generation() {
+async fn stale_lease_cannot_increment_readded_nameserver_error_count() {
     let client = TransportClient::build_for_test(
         Arc::new(TransportClientConfig::default()),
         DefaultRequestProcessor,
