@@ -30,7 +30,6 @@ use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
 use rocketmq_protocol::protocol::body::cm_result::CMResult;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
-use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
 use rocketmq_runtime::common::time_utils::current_millis;
 use tokio::sync::Semaphore;
 use tracing::error;
@@ -528,20 +527,11 @@ impl ConsumeRequest {
         message_listener: ArcMessageListenerConcurrently,
         default_mqpush_consumer_impl: Option<Arc<DefaultMQPushConsumerImpl>>,
     ) -> Self {
-        let mut pop_time = 0u64;
-        let mut invisible_time = 0u64;
-
-        if let Some(first) = msgs.first() {
-            if let Some(extra_info) = first.property(MessageConst::PROPERTY_POP_CK) {
-                let extra_info_strs = ExtraInfoUtil::split(extra_info);
-                if let Ok(pt) = ExtraInfoUtil::get_pop_time(&extra_info_strs) {
-                    pop_time = pt as u64;
-                }
-                if let Ok(it) = ExtraInfoUtil::get_invisible_time(&extra_info_strs) {
-                    invisible_time = it as u64;
-                }
-            }
-        }
+        let (pop_time, invisible_time) = msgs
+            .first()
+            .and_then(|msg| msg.property(MessageConst::PROPERTY_POP_CK))
+            .map(super::pop_receipt_times)
+            .unwrap_or_default();
 
         let msgs_arc: Vec<Arc<StoredMessage>> = msgs.into_iter().map(Arc::new).collect();
 
@@ -549,8 +539,8 @@ impl ConsumeRequest {
             msgs: msgs_arc,
             process_queue,
             message_queue,
-            pop_time,
-            invisible_time,
+            pop_time: pop_time as u64,
+            invisible_time: invisible_time as u64,
             consumer_group,
             message_listener,
             default_mqpush_consumer_impl,
@@ -846,6 +836,8 @@ fn classify_pop_consume_return_type(
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
+
     use super::*;
 
     fn message_queue() -> MessageQueue {
