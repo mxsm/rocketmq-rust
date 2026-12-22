@@ -193,7 +193,7 @@ async fn group(reads: &mut dyn Reads, scope: &mut Scope, group: &str) -> Result<
 }
 
 fn link(report: &mut Report, topic: String, relation: &'static str) {
-    // A valid group name can exceed the Topic limit after adding a retry prefix.
+    // A valid group can exceed 255 bytes once the retry or DLQ prefix is added.
     // Keep valid links and client evidence when one destination cannot be addressed.
     if !TopicValidator::validate_topic(&topic).valid() {
         report.unknown(format!("Unaddressable {relation} topic"));
@@ -209,13 +209,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_long_group_does_not_discard_other_references() {
+    fn a_long_group_keeps_both_system_topic_links() {
         let name = "a".repeat(121);
         assert!(format!("group/{name}").parse::<Address>().is_ok());
         let mut report = Report::default();
         link(&mut report, get_retry_topic(&name), "retry");
         link(&mut report, get_dlq_topic(&name), "dead_letter");
         report.finish(None).unwrap();
+        assert!(!report.has_unknown());
+        assert_eq!(report.rows.len(), 2);
+        assert_eq!(report.rows[0].address, format!("topic/%RETRY%{name}"));
+        assert_eq!(report.rows[1].address, format!("topic/%DLQ%{name}"));
+    }
+
+    #[test]
+    fn an_overlong_retry_topic_does_not_discard_the_dlq_link() {
+        // The retry topic is 256 bytes, while the DLQ topic is 254.
+        let name = "a".repeat(249);
+        assert!(format!("group/{name}").parse::<Address>().is_ok());
+        let mut report = Report::default();
+        link(&mut report, get_retry_topic(&name), "retry");
+        link(&mut report, get_dlq_topic(&name), "dead_letter");
+        report.finish(None).unwrap();
+        assert!(report.has_unknown());
         assert_eq!(report.rows.len(), 1);
         assert_eq!(report.rows[0].address, format!("topic/%DLQ%{name}"));
     }

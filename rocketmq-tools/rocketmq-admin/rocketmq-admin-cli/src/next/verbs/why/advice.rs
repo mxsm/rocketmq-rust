@@ -154,13 +154,24 @@ mod tests {
                 assert!(next.reason.contains("defaults"));
             }
         }
-        let long_group = "a".repeat(124);
-        for advice in [Advice::InspectRetries, Advice::InspectDeadLetters] {
-            let next = Next::for_cause(&long_group, None, &advice);
-            assert_eq!(next.args, ["refs", &format!("group/{long_group}")]);
-        }
         for invalid in ["b/config", "b:1", "b\n", "b@c"] {
             assert!(Next::broker(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn system_topic_advice_falls_back_only_for_unaddressable_topics() {
+        let group = "a".repeat(124);
+        let too_long = "a".repeat(251);
+        for (advice, prefix) in [
+            (Advice::InspectRetries, "%RETRY%"),
+            (Advice::InspectDeadLetters, "%DLQ%"),
+        ] {
+            let next = Next::for_cause(&group, None, &advice);
+            assert_eq!(next.args, ["get", &format!("topic/{prefix}{group}")]);
+
+            let fallback = Next::for_cause(&too_long, None, &advice);
+            assert_eq!(fallback.args, ["refs", &format!("group/{too_long}")]);
         }
     }
 }
