@@ -329,6 +329,14 @@ where
             .max(self.retained_cl_end.load(Ordering::Acquire))
     }
 
+    pub(super) fn first_queue_timestamp(&self) -> Option<i64> {
+        self.consume_queue_segments
+            .lock()
+            .iter()
+            .find(|segment| segment.commit_position() >= CONSUME_QUEUE_UNIT_SIZE as u64)
+            .map(|segment| segment.min_timestamp())
+    }
+
     pub fn consume_queue_min_offset(&self) -> i64 {
         self.consume_queue_segments
             .lock()
