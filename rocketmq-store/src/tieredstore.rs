@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -57,10 +58,58 @@ mod commit_log_reader;
 use commit_log_reader::CommitLogReader;
 use tokio::sync::Notify;
 
+pub(crate) struct RoutedRead {
+    pub(crate) result: GetMessageResult,
+    pub(crate) skipped_gap: bool,
+}
+
+/// Resolve the two half-open queue ranges after the residency policy has selected
+/// a tiered lookup. Even Force must keep a suffix that only exists locally.
+pub(crate) fn route_tiered_read(
+    offset: i64,
+    mut local: GetMessageResult,
+    tiered: Option<GetMessageResult>,
+) -> RoutedRead {
+    // A failed lookup or an absent queue supplies no committed boundary.
+    let Some(mut tiered) = tiered.filter(|r| r.status() != Some(GetMessageStatus::NoMatchedLogicQueue)) else {
+        return RoutedRead {
+            result: local,
+            skipped_gap: false,
+        };
+    };
+    let local_min = local.min_offset();
+    let local_max = local.max_offset();
+    let committed = tiered.max_offset();
+    let mut skipped_gap = false;
+    let mut result = if offset >= committed && offset >= local_min {
+        local
+    } else if offset >= committed && offset < local_min && local_min < local_max {
+        local.set_status(Some(GetMessageStatus::OffsetTooSmall));
+        local.set_next_begin_offset(local_min);
+        skipped_gap = true;
+        local
+    } else if tiered.status() == Some(GetMessageStatus::Found) {
+        tiered
+    } else if (local_min..local_max).contains(&offset) {
+        local
+    } else {
+        if local_min < local_max {
+            tiered.set_min_offset(tiered.min_offset().min(local_min));
+        }
+        tiered
+    };
+    // An overflow correction may rewind only beyond both ends.
+    if offset <= committed.max(local_max) && result.next_begin_offset() < offset {
+        result.set_next_begin_offset(offset);
+    }
+    RoutedRead { result, skipped_gap }
+}
+
 /// Store-facade decorator that composes Local fallback semantics with the Tiered owner.
 pub struct TieredStoreDecorator {
     store: Arc<TieredStore>,
     reader: Option<CommitLogReader>,
+    pub(crate) read_gap_skips: AtomicU64,
 }
 
 impl TieredStoreDecorator {
@@ -92,6 +141,7 @@ impl TieredStoreDecorator {
             store.map(|store| Self {
                 store: Arc::new(store),
                 reader: None,
+                read_gap_skips: AtomicU64::new(0),
             })
         })
     }
@@ -122,6 +172,7 @@ impl TieredStoreDecorator {
         TieredStore::new_planned_with_metrics(plan, metrics, parent_task_group).map(|store| Self {
             store: Arc::new(store),
             reader: None,
+            read_gap_skips: AtomicU64::new(0),
         })
     }
 
@@ -579,6 +630,52 @@ mod tests {
     use rocketmq_tieredstore::TieredStoreConfig;
 
     use super::*;
+
+    fn read_result(status: GetMessageStatus, min: i64, max: i64, next: i64) -> GetMessageResult {
+        let mut result = GetMessageResult::new_result_size(0);
+        result.set_status(Some(status));
+        result.set_min_offset(min);
+        result.set_max_offset(max);
+        result.set_next_begin_offset(next);
+        result
+    }
+
+    #[test]
+    fn tiered_misses_inside_the_local_range_preserve_the_local_pull() {
+        use GetMessageStatus::*;
+        for miss in [NoMatchedMessage, NoMatchedLogicQueue, OffsetFoundNull, OffsetTooSmall] {
+            let local = read_result(Found, 10, 60, 16);
+            let tiered = read_result(miss, 20, 42, 20);
+            let read = route_tiered_read(15, local, Some(tiered));
+            assert!(!read.skipped_gap);
+            assert_eq!(read.result.status(), Some(Found));
+            assert_eq!(read.result.next_begin_offset(), 16);
+        }
+    }
+
+    #[test]
+    fn tiered_overflow_cannot_skip_to_an_empty_local_queue_or_rewind_within_either_range() {
+        use GetMessageStatus::*;
+        for offset in 21..=43 {
+            let local = read_result(OffsetTooSmall, 42, 42, 42);
+            let tiered = read_result(OffsetOverflowBadly, 2, 21, 21);
+            let read = route_tiered_read(offset, local, Some(tiered));
+            assert!(!read.skipped_gap);
+            assert_eq!(read.result.next_begin_offset(), offset.min(42));
+        }
+    }
+
+    #[test]
+    fn tiered_offset_correction_reports_the_earliest_readable_minimum() {
+        use GetMessageStatus::*;
+        for (local_min, local_max, expected_min) in [(4, 25, 4), (10, 25, 8), (0, 0, 8)] {
+            let local = read_result(OffsetTooSmall, local_min, local_max, local_min);
+            let tiered = read_result(OffsetTooSmall, 8, 20, 8);
+            let read = route_tiered_read(1, local, Some(tiered));
+            assert_eq!(read.result.min_offset(), expected_min);
+            assert_eq!(read.result.next_begin_offset(), 8);
+        }
+    }
 
     #[test]
     fn converts_store_dispatch_request_to_tiered_request() {
