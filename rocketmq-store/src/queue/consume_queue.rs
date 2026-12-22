@@ -133,17 +133,18 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// The offset (index) of the message
     fn get_offset_in_queue_by_time(&self, timestamp: i64) -> i64;
 
-    /// Get the offset (index) of a message at or after the specified timestamp
+    /// Looks up a logical queue offset by timestamp using the requested boundary.
     ///
-    /// When there are multiple messages at the same timestamp, the boundary type
-    /// determines which one to return.
+    /// In a single-message queue, `Lower` selects the first matching record and
+    /// `Upper` the last when timestamps repeat. For a timestamp between two
+    /// records, `Lower` selects the following record and `Upper` the preceding one.
     ///
     /// # Parameters
     /// * `timestamp` - The timestamp to search for
     /// * `boundary_type` - Whether to return the lower or upper boundary message
     ///
     /// # Returns
-    /// The offset (index) of the message
+    /// The logical queue offset
     fn get_offset_in_queue_by_time_with_boundary(&self, timestamp: i64, boundary_type: BoundaryType) -> i64;
 
     /// Get the maximum physical offset in the commit log that has been dispatched to this queue
