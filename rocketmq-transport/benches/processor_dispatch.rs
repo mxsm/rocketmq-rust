@@ -111,11 +111,11 @@ fn benchmark_processor_dispatch(criterion: &mut Criterion) {
                         let task_group = service.task_group().clone();
                         let principal = principal.clone();
                         async move {
-                            let outcome = dispatcher
+                            let embedded_dispatch_result = dispatcher
                                 .dispatch_embedded(&task_group, principal, None, command)
                                 .await
                                 .expect("canonical embedded dispatch");
-                            match outcome {
+                            match embedded_dispatch_result {
                                 EmbeddedDispatchResult::Reply(plan) => {
                                     black_box((plan.response_code(), plan.body_len()));
                                 }
