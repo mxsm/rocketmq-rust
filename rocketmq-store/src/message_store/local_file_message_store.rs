@@ -1963,7 +1963,7 @@ impl MessageStoreEngine for LocalFileMessageStore {
 
     fn delete_topics(&self, delete_topics: Vec<&CheetahString>) -> i32 {
         let delete_topics = delete_topics.into_iter().cloned().collect::<Vec<_>>();
-        self.delete_topics_inner(&delete_topics)
+        self.delete_topics_inner(&delete_topics, false)
     }
 
     fn clean_unused_topic(&self, retain_topics: &HashSet<String>) -> i32 {
@@ -1979,7 +1979,23 @@ impl MessageStoreEngine for LocalFileMessageStore {
             })
             .cloned()
             .collect::<Vec<_>>();
-        self.delete_topics_inner(&topics_to_delete)
+        #[cfg(feature = "tieredstore")]
+        let topics_to_delete = if let Some(tiered) = &self.tiered_store {
+            let mut names = tiered.topic_names();
+            for topic in &topics_to_delete {
+                names.remove(topic.as_str());
+            }
+            let mut topics = topics_to_delete;
+            topics.extend(
+                names
+                    .difference(retain_topics)
+                    .map(|name| CheetahString::from(name.as_str())),
+            );
+            topics
+        } else {
+            topics_to_delete
+        };
+        self.delete_topics_inner(&topics_to_delete, true)
     }
 
     fn clean_expired_consumer_queue(&self) {

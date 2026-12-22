@@ -216,6 +216,39 @@ impl JsonMetadataStore {
         self.successful_persists.load(Ordering::Relaxed)
     }
 
+    pub(crate) async fn purge_topic(&self, topic: &str) -> Result<(), StoreError> {
+        {
+            let prefix = format!("{topic}/");
+            let mut state = self.state.write();
+            state.topics.remove(topic);
+            state.queues.retain(|_, record| record.queue.topic != topic);
+            state.segments.retain(|_, segment| !segment.path.starts_with(&prefix));
+            state.index.retain(|_, entries| {
+                entries.retain(|entry| entry.topic != topic);
+                !entries.is_empty()
+            });
+        }
+        self.persist().await
+    }
+
+    pub(crate) fn topic_names(&self) -> std::collections::HashSet<String> {
+        let state = self.state.read();
+        state
+            .topics
+            .keys()
+            .map(String::as_str)
+            .chain(state.queues.values().map(|record| record.queue.topic.as_str()))
+            .chain(
+                state
+                    .segments
+                    .values()
+                    .filter_map(|segment| segment.path.split_once('/').map(|(topic, _)| topic)),
+            )
+            .chain(state.index.values().flatten().map(|entry| entry.topic.as_str()))
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(crate) fn queue_ends(&self, topic: &str, queue_id: i32) -> (i64, u64) {
         self.state
             .read()

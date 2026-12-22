@@ -95,6 +95,7 @@ where
     // Cleanup owns the exclusive guard. Dispatch never waits for provider
     // deletion and readers can continue using their segment snapshots.
     cleanup_guard: tokio::sync::RwLock<()>,
+    retired: tokio::sync::RwLock<bool>,
     retained_cl_end: AtomicU64,
     retained_cq_end: AtomicI64,
     commit_log_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
@@ -146,10 +147,28 @@ where
             metrics,
             read_ahead_cache,
             cleanup_guard: tokio::sync::RwLock::new(()),
+            retired: tokio::sync::RwLock::new(false),
             retained_cl_end: AtomicU64::new(0),
             retained_cq_end: AtomicI64::new(0),
             commit_log_segments: Mutex::new(Vec::new()),
             consume_queue_segments: Mutex::new(Vec::new()),
+        }
+    }
+
+    // Readers and dispatch operations never wait for a deletion. The service
+    // waits for operations that already hold a reference before it reuses paths.
+    pub(crate) fn active(&self) -> Option<tokio::sync::RwLockReadGuard<'_, bool>> {
+        self.retired.try_read().ok().filter(|retired| !**retired)
+    }
+
+    pub(super) async fn retire(&self) {
+        let mut retired = self.retired.write().await;
+        *retired = true;
+        for segments in [&self.consume_queue_segments, &self.commit_log_segments] {
+            for segment in segments.lock().drain(..) {
+                segment.mark_deleted();
+                self.read_ahead_cache.invalidate_path(segment.path());
+            }
         }
     }
 
@@ -374,6 +393,9 @@ where
     }
 
     pub async fn cleanup_expired(&self, now_millis: i64) -> Result<(), StoreError> {
+        let Some(_active) = self.active() else {
+            return Ok(());
+        };
         // Defer a busy queue until the next tick. In particular, do not seal
         // an append between staging its CL bytes and committing the CQ unit.
         let Ok(_cleanup) = self.cleanup_guard.try_write() else {
@@ -810,6 +832,9 @@ where
         absolute_offset: u64,
         length: usize,
     ) -> Result<Option<Bytes>, StoreError> {
+        let Some(_active) = self.active() else {
+            return Ok(None);
+        };
         if length == 0 {
             return Ok(Some(Bytes::new()));
         }
