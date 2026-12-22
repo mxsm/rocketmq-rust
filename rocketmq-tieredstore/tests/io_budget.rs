@@ -189,3 +189,54 @@ async fn a_thousand_messages_need_no_per_message_metadata_writes() -> DispatchRe
     assert_eq!(metadata.successful_persist_count(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn single_segment_pull_reads_at_most_two_ranges_without_read_ahead() -> DispatchResult<()> {
+    use bytes::Bytes;
+    use rocketmq_tieredstore::file::ConsumeQueueUnit;
+    use rocketmq_tieredstore::DefaultTieredMessageFetcher;
+    use rocketmq_tieredstore::TieredMessageFetcher;
+
+    let root = tempfile::tempdir()?;
+    let config = Arc::new(TieredStoreConfig {
+        store_path_root_dir: root.path().into(),
+        storage_provider_id: "posix".into(),
+        read_ahead_cache_enable: false,
+        ..Default::default()
+    });
+    let provider = PosixProvider::new(root.path().into());
+    let files = Arc::new(TieredFlatFileStore::new(
+        config.clone(),
+        Arc::new(JsonMetadataStore::new(config.clone())),
+        provider.clone(),
+    ));
+    let file = files.get_or_create("PullBudget".into(), 0)?;
+    for index in 0..32 {
+        let offset = file
+            .append_commit_log(Bytes::from(vec![index as u8; 1024]), index)
+            .await?;
+        file.append_consume_queue(
+            index,
+            ConsumeQueueUnit {
+                commit_log_offset: offset as i64,
+                size: 1024,
+                tags_code: index,
+            },
+            index,
+        )
+        .await?;
+    }
+    file.commit().await?;
+    let fetcher = DefaultTieredMessageFetcher::new(config, files);
+    let before = provider.io_snapshot();
+    let pull = fetcher.get_message("PullBudget".into(), 0, 0, 32).await?;
+    let reads = provider.io_snapshot().read_operations - before.read_operations;
+    assert_eq!(pull.messages.len(), 32);
+    for (index, message) in pull.messages.iter().enumerate() {
+        assert_eq!(message.bytes.as_ref(), &[index as u8; 1024]);
+        assert_eq!(message.tags_code, index as i64);
+    }
+    println!("single segment: 32 messages, {reads} provider reads");
+    assert!(reads <= 2, "read the CQ and CommitLog once each, got {reads} reads");
+    Ok(())
+}
