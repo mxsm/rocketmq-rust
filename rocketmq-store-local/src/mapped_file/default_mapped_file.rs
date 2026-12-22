@@ -3020,7 +3020,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         Ok(len as i32)
     }
 
-    /// Prints a summary of performance metrics.
+    /// Returns a formatted summary of mapped-file metrics, or an empty string
+    /// when metrics are disabled.
     ///
     /// # Returns
     ///
