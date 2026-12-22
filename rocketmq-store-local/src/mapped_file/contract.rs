@@ -475,14 +475,15 @@ pub trait MappedFile {
         Ok(true)
     }
 
-    /// Warms up the mapped file by accessing a specified number of pages.
-    ///
-    /// This method is used to improve the performance of accessing the mapped file by pre-loading a
-    /// specified number of pages into memory.
+    /// Warms the mapping. Once admitted, `DefaultMappedFile` attempts to touch
+    /// the start of every page.
     ///
     /// # Arguments
-    /// * `flush_disk_type` - The strategy used for flushing data to disk.
-    /// * `pages` - The number of pages to access for warming up the file.
+    ///
+    /// * `flush_disk_type` - `SyncFlush` schedules periodic flushes and a final
+    ///   flush for any remaining bytes. Asynchronous warmup skips these flushes.
+    /// * `pages` - Number of page touches between periodic synchronous flushes.
+    ///   A value of zero is treated as one.
     fn warm_mapped_file(&self, flush_disk_type: FlushDiskType, pages: usize);
 
     /// Warms the mapping, returning `Ok(false)` when lifecycle admission is rejected.
