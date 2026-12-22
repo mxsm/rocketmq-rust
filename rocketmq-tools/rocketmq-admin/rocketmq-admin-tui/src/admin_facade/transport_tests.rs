@@ -13,11 +13,13 @@
 // limitations under the License.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rocketmq_admin_core::client_adapter::{ClientRuntime, ClientRuntimeConfig};
 use rocketmq_admin_core::read_client_adapter::DoctorRequest;
+use rocketmq_model::utils::message_utils::build_message_id;
 use rocketmq_runtime::TaskKind;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -53,6 +55,7 @@ enum Peer {
 struct Probe {
     id: String,
     attempts: usize,
+    reached_master: bool,
     /// Each connection began with a TLS ClientHello.
     only_client_hellos: bool,
     /// Each untrusted handshake ended with an alert from the client.
@@ -91,11 +94,13 @@ const VALUES: &[(&str, &str, &str)] = &[
 
 /// Fill every required field with a value that passes form validation. Address
 /// fields name the context's master, which the test also answers.
-fn form_for(command: &CommandSpec, address: &str) -> Result<CommandFormState, String> {
+fn form_for(command: &CommandSpec, address: SocketAddr) -> Result<CommandFormState, String> {
     let mut form = CommandFormState::for_command(command);
     for arg in &command.args {
         let value = match arg.name {
-            "broker_addr" | "controller_address" | "from_broker" | "to_broker" => address.to_owned(),
+            "broker_addr" | "controller_address" | "from_broker" | "to_broker" => address.to_string(),
+            // Physical message IDs carry the Broker socket used for the lookup.
+            "message_ids" => build_message_id(address, 0),
             "cluster_name" | "cluster" if arg.required => "East".to_owned(),
             "broker_name" | "broker_names" if arg.required => "master".to_owned(),
             _ if !arg.required || !form.raw_value(arg.name).unwrap_or_default().is_empty() => continue,
@@ -181,12 +186,12 @@ impl Answers {
 async fn probe(command: CommandSpec, agent: bool, peer: Peer) -> Probe {
     let nameserver = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let master = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = master.local_addr().unwrap().to_string();
+    let address = master.local_addr().unwrap();
     let scope = DoctorRequest::try_new(
         nameserver.local_addr().unwrap().to_string(),
         "East".into(),
         "Orders".into(),
-        [("master".into(), address.clone())].into(),
+        [("master".into(), address.to_string())].into(),
     )
     .unwrap();
     let parent = test_client_runtime();
@@ -204,7 +209,7 @@ async fn probe(command: CommandSpec, agent: bool, peer: Peer) -> Probe {
     let facade = TuiAdminFacade::new(parent.clone())
         .bind_context(context, None)
         .with_client_runtime(child.clone());
-    let form = form_for(&command, &address).unwrap();
+    let form = form_for(&command, address).unwrap();
     let id = if agent {
         format!("agent:{}", command.id)
     } else {
@@ -249,12 +254,16 @@ async fn probe(command: CommandSpec, agent: bool, peer: Peer) -> Probe {
         only_client_hellos: true,
         certificates_refused: true,
     };
+    let mut reached_master = false;
     let result = timeout(Duration::from_secs(20), async {
         loop {
             tokio::select! {
                 biased;
                 accepted = nameserver.accept() => answers.answer(&peer, accepted.unwrap().0).await,
-                accepted = master.accept() => answers.answer(&peer, accepted.unwrap().0).await,
+                accepted = master.accept() => {
+                    reached_master = true;
+                    answers.answer(&peer, accepted.unwrap().0).await;
+                }
                 result = &mut completion => break result,
             }
         }
@@ -265,6 +274,7 @@ async fn probe(command: CommandSpec, agent: bool, peer: Peer) -> Probe {
     Probe {
         id,
         attempts: answers.attempts,
+        reached_master,
         only_client_hellos: answers.only_client_hellos,
         certificates_refused: answers.certificates_refused,
         failed,
@@ -275,9 +285,10 @@ async fn probe(command: CommandSpec, agent: bool, peer: Peer) -> Probe {
 
 #[tokio::test]
 async fn every_network_command_in_a_tls_context_opens_only_tls_connections() {
+    let address = SocketAddr::from(([127, 0, 0, 1], 10911));
     let invalid: Vec<_> = command_catalog()
         .iter()
-        .filter_map(|command| form_for(command, "127.0.0.1:10911").err())
+        .filter_map(|command| form_for(command, address).err())
         .collect();
     assert!(invalid.is_empty(), "{invalid:#?}");
     let mut probes = JoinSet::new();
@@ -299,6 +310,10 @@ async fn every_network_command_in_a_tls_context_opens_only_tls_connections() {
         }
         if !probe.only_client_hellos {
             problems.push(format!("{}: sent something other than a TLS ClientHello", probe.id));
+        }
+        // NameServer traffic alone cannot prove a physical ID lookup reached the Broker.
+        if matches!(probe.id.as_str(), "message.query_by_id" | "message.track_by_id") && !probe.reached_master {
+            problems.push(format!("{}: did not connect to the test Broker", probe.id));
         }
         // A command may report its failures inside a result or keep retrying
         // until the timeout. Either way it may only have offered TLS.
