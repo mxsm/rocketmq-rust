@@ -30,11 +30,10 @@ use rocketmq_observability::ObservabilityOverrides;
 /// Controller type constant
 pub const RAFT_CONTROLLER: &str = "Raft";
 
-/// Controller configuration
+/// Identifies one peer by its node ID and socket address.
 ///
-/// This configuration defines the behavior and parameters of the RocketMQ controller.
-/// It manages broker election, state synchronization, and cluster coordination.
-
+/// [`ControllerConfig`] uses `raft_peers` to bootstrap Raft and
+/// `controller_peers` for broker-facing leader discovery.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RaftPeer {
     /// Node ID
