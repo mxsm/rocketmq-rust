@@ -226,6 +226,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(broker):** Keep distinct POP checkpoints separate during delivery and revive so an ACK for one queue or group cannot suppress another message's retry ([#16243](https://github.com/mxsm/rocketmq-rust/issues/16243)).
 - **fix(client):** Keep the original first POP timestamp when a message is delivered again with a new receipt ([#15510](https://github.com/mxsm/rocketmq-rust/issues/15510)).
 - **fix(client):** Preserve leading and embedded percent signs in consumer group names and retain retry and DLQ topic prefixes in consume traces ([#15454](https://github.com/mxsm/rocketmq-rust/issues/15454)).
+- **fix(broker):** Check that the message at the offset belongs to the topic of a `ViewMessageById` request, so a client cannot read messages of other topics through it ([#16328](https://github.com/mxsm/rocketmq-rust/issues/16328)).
 - **fix(client):** Use the client message ID when a consumer rebuilds a retry message with a missing or blank origin ID ([#15440](https://github.com/mxsm/rocketmq-rust/issues/15440)).
 - **test(sre):** Restore the PostgreSQL capacity freeze and investigation checks by modeling the Prometheus range that covers their evidence ([#16251](https://github.com/mxsm/rocketmq-rust/issues/16251)).
 - **fix(store):** Record the last timer source the enqueue stage read, so the timer enqueue latency metric and the POP revive timer lag check report the real delay in milliseconds instead of always 0 ([#15573](https://github.com/mxsm/rocketmq-rust/issues/15573)).

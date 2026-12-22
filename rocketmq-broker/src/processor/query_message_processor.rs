@@ -18,9 +18,14 @@ use std::sync::Weak;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::UNIQUE_MSG_QUERY_FLAG;
+use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
+use rocketmq_protocol::message::frame::FrameView;
+use rocketmq_protocol::message::frame::ReadPolicy;
 use rocketmq_protocol::protocol::header::query_message_request_header::QueryMessageRequestHeader;
 use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
 use rocketmq_protocol::protocol::header::view_message_request_header::ViewMessageRequestHeader;
@@ -31,6 +36,7 @@ use rocketmq_store::BrokerReadStore;
 use rocketmq_store::QueryMessageRequest;
 use rocketmq_store::QueryMessageResult;
 use rocketmq_store::SelectMappedBufferResult;
+use rocketmq_store::TIMER_TOPIC;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 use rocketmq_transport::api::error_response as remoting_error_response;
@@ -123,6 +129,48 @@ fn unsafe_index_query_remark(query_message_result: &QueryMessageResult) -> Optio
             query_message_result.index_safe_phyoffset, query_message_result.index_confirm_phyoffset
         )
     })
+}
+
+/// Internal topics whose messages keep the topic they were sent to in `REAL_TOPIC`.
+const REAL_TOPIC_STORAGE_TOPICS: [&str; 5] = [
+    TopicValidator::RMQ_SYS_SCHEDULE_TOPIC,
+    TIMER_TOPIC,
+    TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC,
+    TopicValidator::RMQ_SYS_ROCKSDB_TRANS_HALF_TOPIC,
+    TopicValidator::RMQ_SYS_TRANS_CHECK_MAX_TIME_TOPIC,
+];
+
+/// Returns whether a stored message belongs to the topic a client asked for.
+fn matches_request_topic(request_topic: &str, message: &StoredMessage) -> bool {
+    let logical_topic = if REAL_TOPIC_STORAGE_TOPICS.contains(&message.topic().as_str()) {
+        message.properties.get(MessageConst::PROPERTY_REAL_TOPIC)
+    } else {
+        Some(message.topic().as_str())
+    };
+    let Some(logical_topic) = logical_topic else {
+        return false;
+    };
+    if logical_topic == request_topic {
+        return true;
+    }
+    mix_all::is_lmq(Some(request_topic))
+        && topic_allows_lmq(logical_topic)
+        && message
+            .properties
+            .get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
+            .is_some_and(|queues| {
+                queues
+                    .split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER)
+                    .any(|queue| queue == request_topic)
+            })
+}
+
+fn topic_allows_lmq(topic: &str) -> bool {
+    !topic.trim().is_empty()
+        && !topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX)
+        && !topic.starts_with(mix_all::DLQ_GROUP_TOPIC_PREFIX)
+        && !topic.starts_with(TopicValidator::SYSTEM_TOPIC_PREFIX)
+        && topic != TopicValidator::RMQ_SYS_SCHEDULE_TOPIC
 }
 
 struct QueryResponseParts {
@@ -371,7 +419,28 @@ where
             }
         };
         if let Some(result) = select_mapped_buffer_result {
-            return Ok(QueryResponseParts::bytes(response, result.into_owner_bytes()));
+            let body = result.into_owner_bytes();
+            if let Some(request_topic) = request_header.topic.as_deref().filter(|topic| !topic.trim().is_empty()) {
+                let policy = ReadPolicy {
+                    read_body: false,
+                    ..ReadPolicy::default()
+                };
+                let Ok(message) = FrameView::parse(&body).and_then(|frame| frame.materialize(policy)) else {
+                    return Ok(QueryResponseParts::command(
+                        response
+                            .set_code(ResponseCode::SystemError)
+                            .set_remark("decode message by the offset failed"),
+                    ));
+                };
+                if !matches_request_topic(request_topic, &message) {
+                    return Ok(QueryResponseParts::command(
+                        response
+                            .set_code(ResponseCode::NoPermission)
+                            .set_remark("The topic does not match the message"),
+                    ));
+                }
+            }
+            return Ok(QueryResponseParts::bytes(response, body));
         }
         Ok(QueryResponseParts::command(
             response
@@ -741,6 +810,57 @@ mod tests {
         assert_eq!(ResponseCode::Success as i32, response.response_code());
         assert_eq!(ResponseBodyKind::Bytes, response.body_kind());
         assert_eq!(body.len(), response.body_len());
+    }
+
+    async fn view_code(stored_topic: &'static str, properties: &[(&'static str, &'static str)], topic: &str) -> i32 {
+        let mut message = crate::test_support::stored_message(
+            CheetahString::from_static_str(stored_topic),
+            Bytes::from_static(b"view-body"),
+        );
+        for (key, value) in properties {
+            message.properties.set(key, value).expect("message property");
+        }
+        let mut frame = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut frame).expect("stored frame");
+        let processor = QueryMessageProcessor::new(
+            64,
+            TestQueryStore {
+                query_body: None,
+                view_body: Some(frame.freeze()),
+            },
+        );
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::ViewMessageById,
+            ViewMessageRequestHeader {
+                topic: Some(CheetahString::from_slice(topic)),
+                offset: 7,
+            },
+        );
+        request.make_custom_header_to_net();
+        let parts = processor
+            .view_message_by_id_parts(&mut request)
+            .await
+            .expect("view response");
+        assert_eq!(parts.body.is_some(), parts.head.code() == ResponseCode::Success as i32);
+        parts.head.code()
+    }
+
+    #[tokio::test]
+    async fn view_returns_only_messages_of_the_requested_topic() {
+        const SUCCESS: i32 = ResponseCode::Success as i32;
+        const NO_PERMISSION: i32 = ResponseCode::NoPermission as i32;
+        let half = TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC;
+        let real_topic = [(MessageConst::PROPERTY_REAL_TOPIC, "TopicA")];
+        let lmq = [(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, "%LMQ%a,%LMQ%b")];
+
+        assert_eq!(view_code("TopicA", &[], "TopicA").await, SUCCESS);
+        assert_eq!(view_code("TopicA", &[], "").await, SUCCESS);
+        assert_eq!(view_code("TopicB", &[], "TopicA").await, NO_PERMISSION);
+        assert_eq!(view_code("TopicB", &real_topic, "TopicA").await, NO_PERMISSION);
+        assert_eq!(view_code(half, &real_topic, "TopicA").await, SUCCESS);
+        assert_eq!(view_code(half, &[], half).await, NO_PERMISSION);
+        assert_eq!(view_code("TopicA", &lmq, "%LMQ%b").await, SUCCESS);
+        assert_eq!(view_code("TopicA", &lmq, "%LMQ%c").await, NO_PERMISSION);
     }
 
     #[tokio::test]
