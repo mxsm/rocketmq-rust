@@ -250,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn one_way_contract_retains_each_closed_outcome_identity() {
+    fn one_way_dispatch_error_preserves_contract_violation_source() {
         for expected in [
             TransportContractViolation::OneWayDeferredHandlerOutcome,
             TransportContractViolation::OneWayNoReplyHandlerOutcome,
