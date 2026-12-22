@@ -696,7 +696,7 @@ impl MQClientAPIImpl {
                 .as_ref()
                 .map_or(&[] as &[StoredMessage], |v| v.as_slice()),
         )?;
-        // Every message of one response gets the same first-pop time and namespace-free topic.
+        // Reuse the response time for messages without a first POP timestamp.
         let first_pop_time = cheetah_from_integer(response_header.pop_time);
         let topic_without_namespace: CheetahString = NamespaceUtil::without_namespace_with_namespace(
             topic.as_str(),
@@ -851,10 +851,12 @@ impl MQClientAPIImpl {
                     }
                 }
             }
-            message
-                .properties
-                .set(MessageConst::PROPERTY_FIRST_POP_TIME, first_pop_time.as_str())
-                .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
+            if message.property(MessageConst::PROPERTY_FIRST_POP_TIME).is_none() {
+                message
+                    .properties
+                    .set(MessageConst::PROPERTY_FIRST_POP_TIME, first_pop_time.as_str())
+                    .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
+            }
 
             message.topic = topic_without_namespace.clone();
         }
