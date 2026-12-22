@@ -78,14 +78,10 @@ use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 
 #[derive(Clone)]
 pub(crate) struct TransportSession<PR> {
-    /// The TCP connection decorated with the rocketmq remoting protocol encoder / decoder
-    /// implemented using a buffered `TcpStream`.
+    /// The client-side channel for this connected session.
     ///
-    /// When `Listener` receives an inbound connection, the `TcpStream` is
-    /// passed to `Connection::new`, which initializes the associated buffers.
-    /// `Connection` allows the handler to operate at the "frame" level and keep
-    /// the byte level protocol parsing details encapsulated in `Connection`.
-    //connection: Connection,
+    /// `connection()` and `remote_address()` use this channel to access the
+    /// connection state handle and peer address. The session handle is stored separately.
     channel: Channel,
     notify_shutdown: broadcast::Sender<()>,
     session: SessionHandle,
