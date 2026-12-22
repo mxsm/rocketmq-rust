@@ -567,7 +567,7 @@ async fn an_exhausted_deadline_never_writes_a_second_attempt() {
     tokio::pin!(request);
     tokio::select! {
         _ = first_entered.notified() => {},
-        outcome = &mut request => panic!("request completed before reaching the server: {outcome:?}"),
+        premature_request_result = &mut request => panic!("request completed before reaching the server: {premature_request_result:?}"),
     }
 
     // The first write has reached the server. Hold its reply until the caller's deadline has expired.
@@ -585,11 +585,11 @@ async fn an_exhausted_deadline_never_writes_a_second_attempt() {
     })
     .await
     .expect("client should receive the late response");
-    let outcome = request
+    let late_reply_result = request
         .await
         .expect("a received late response produces a typed rejection");
-    let OutboundRequestResult::Rejected(rejection) = outcome else {
-        panic!("late GO_AWAY must be rejected: {outcome:?}");
+    let OutboundRequestResult::Rejected(rejection) = late_reply_result else {
+        panic!("late GO_AWAY must be rejected: {late_reply_result:?}");
     };
     assert_eq!(rejection.reason(), OutboundRequestRejectionReason::DeadlineExpired);
     assert_eq!(rejection.stage(), OutboundRequestStage::ResponseReceived);
