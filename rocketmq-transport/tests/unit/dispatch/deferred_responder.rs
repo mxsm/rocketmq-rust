@@ -346,13 +346,13 @@ async fn local_response_binds_original_opaque_and_moves_body_once() {
         _ => panic!("segments plan must retain its representation"),
     };
     let (sink, receiver) = ResponseSink::local(control.clone());
-    let segments_outcome =
+    let segments_handoff_result =
         DeferredResponseSeed::new(sink, TransportTelemetry::noop(), harness.session_id(), control.clone())
             .into_responder(original)
             .respond(segments_plan)
             .await
             .expect("segments plan handoff");
-    assert!(matches!(segments_outcome, DeferredResponseResult::Completed(_)));
+    assert!(matches!(segments_handoff_result, DeferredResponseResult::Completed(_)));
     let received = receiver.receive().await.expect("receive segments plan");
     let ResponseBody::Segments(segments) = received.test_body() else {
         panic!("deferred segments must retain their representation");
@@ -372,12 +372,16 @@ async fn local_response_binds_original_opaque_and_moves_body_once() {
     )
     .expect("file remoting response");
     let (sink, receiver) = ResponseSink::local(control.clone());
-    let file_outcome = DeferredResponseSeed::new(sink, TransportTelemetry::noop(), harness.session_id(), control)
-        .into_responder(original)
-        .respond(plan)
-        .await
-        .expect("file plan handoff");
-    assert!(matches!(file_outcome, DeferredResponseResult::Completed(_)));
+    let file_region_handoff_result =
+        DeferredResponseSeed::new(sink, TransportTelemetry::noop(), harness.session_id(), control)
+            .into_responder(original)
+            .respond(plan)
+            .await
+            .expect("file plan handoff");
+    assert!(matches!(
+        file_region_handoff_result,
+        DeferredResponseResult::Completed(_)
+    ));
     assert_eq!(Arc::strong_count(&file), 2);
     let received = receiver.receive().await.expect("receive file plan");
     let ResponseBody::FileRegions(regions) = received.test_body() else {
