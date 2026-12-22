@@ -453,6 +453,7 @@ impl LocalFileMessageStore {
         #[cfg(feature = "tieredstore")]
         let tiered_store = Self::build_tiered_store(
             tiered_store_open_plan,
+            &broker_config.broker_identity,
             commit_log_read,
             controller_epoch_start_offset.clone(),
             &mut dispatcher,
@@ -673,6 +674,7 @@ impl LocalFileMessageStore {
     #[cfg(feature = "tieredstore")]
     pub(super) fn build_tiered_store(
         tiered_store_open_plan: Option<BuiltinTieredOpenPlan>,
+        broker: &rocketmq_model::common::broker::broker_identity::BrokerIdentity,
         commit_log: CommitLogReadHandle,
         epoch_start: Arc<AtomicI64>,
         dispatcher: &mut CommitLogDispatcherDefault,
@@ -683,8 +685,12 @@ impl LocalFileMessageStore {
             return Ok(None);
         };
 
-        let mut tiered_store = TieredStoreDecorator::new_planned_with_metrics(
+        let mut tiered_store = TieredStoreDecorator::new_planned_with_identity(
             tiered_store_open_plan,
+            rocketmq_tieredstore::store::TieredStoreIdentity {
+                cluster_name: broker.broker_cluster_name.to_string(),
+                broker_name: broker.broker_name.to_string(),
+            },
             metrics,
             runtime_scope.task_group("rocketmq-store.tiered"),
         )?;
@@ -1602,7 +1608,14 @@ mod tiered_reader_tests {
         let mut store = LocalFileMessageStore::try_new(
             Arc::new(config),
             MicroBatchPolicy::disabled(1).unwrap(),
-            Arc::new(StoreRuntimeConfig::default()),
+            Arc::new(StoreRuntimeConfig {
+                broker_identity: rocketmq_model::common::broker::broker_identity::BrokerIdentity {
+                    broker_cluster_name: "tiered-test-cluster".into(),
+                    broker_name: "tiered-test-broker".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
             Arc::new(DashMap::new()),
             None,
             false,
@@ -1687,6 +1700,64 @@ mod tiered_reader_tests {
                 .bytes
                 .windows(3_000)
                 .any(|body| body == [offset as u8; 3_000]));
+        }
+    }
+
+    #[tokio::test]
+    async fn tiered_topic_filter_advances_without_creating_a_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        let topic = "SELF_TEST_TOPIC";
+        send(&mut store, topic, 1).await;
+        local(&store, topic, 1).await;
+        uploaded(&store, topic, 0).await;
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        let result = tiered.fetcher().get_message(topic.to_owned(), 0, 0, 1).await.unwrap();
+        assert_eq!(
+            result.status,
+            rocketmq_tieredstore::fetcher::TieredGetMessageStatus::NoMatchedLogicQueue
+        );
+        assert!(!root.path().join("tiered").join(topic).exists());
+        store.shutdown().await;
+        let path = root.path().join("tiered/config/tieredStoreMetadata.json");
+        if path.exists() {
+            assert!(!std::fs::read_to_string(path).unwrap().contains(topic));
+        }
+    }
+
+    #[tokio::test]
+    async fn tiered_topic_filter_keeps_interleaved_uploads_healthy() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        let filtered = [
+            "tiered-test-cluster",
+            "tiered-test-broker",
+            "rmq_sys_REVIVE_LOG_test",
+            "%LMQ%orders",
+            "rmq_sys_internal",
+            "SELF_TEST_TOPIC",
+        ];
+        for (offset, topic) in filtered.into_iter().enumerate() {
+            send(&mut store, topic, 1).await;
+            send(&mut store, "orders", 1).await;
+            // The next send uses the published local CQ offset as its payload marker.
+            local(&store, "orders", offset as i64 + 1).await;
+        }
+        uploaded(&store, "orders", filtered.len() as i64).await;
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        assert_eq!(
+            tiered.dispatcher().health().readiness(),
+            rocketmq_tieredstore::TieredDispatchReadiness::Healthy
+        );
+        for topic in filtered {
+            assert_eq!(tiered.consume_queue_min_offset(topic, 0), None, "{topic}");
+            assert!(!root.path().join("tiered").join(topic).exists());
+        }
+        store.shutdown().await;
+        let metadata = std::fs::read_to_string(root.path().join("tiered/config/tieredStoreMetadata.json")).unwrap();
+        assert!(metadata.contains("orders"));
+        for topic in filtered {
+            assert!(!metadata.contains(topic), "{topic}");
         }
     }
 

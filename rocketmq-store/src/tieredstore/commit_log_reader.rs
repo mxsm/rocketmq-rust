@@ -19,7 +19,9 @@ use std::time::Duration;
 
 use rocketmq_tieredstore::dispatcher::DefaultTieredDispatcher;
 use rocketmq_tieredstore::dispatcher::TieredDispatcher;
+use rocketmq_tieredstore::dispatcher::TieredTopicFilter;
 use rocketmq_tieredstore::provider::TieredStoreProvider;
+use rocketmq_tieredstore::store::TieredStoreIdentity;
 use tokio::sync::Notify;
 
 use super::derived_record;
@@ -39,6 +41,7 @@ const RECHECK: Duration = Duration::from_millis(20);
 #[derive(Clone)]
 pub(super) struct CommitLogReader {
     log: CommitLogReadHandle,
+    topic_filter: TieredTopicFilter,
     completed: Arc<AtomicI64>,
     recovery_offset: Arc<dyn Fn() -> i64 + Send + Sync>,
     wake: Arc<Notify>,
@@ -47,12 +50,14 @@ pub(super) struct CommitLogReader {
 impl CommitLogReader {
     pub(super) fn new(
         log: CommitLogReadHandle,
+        identity: &TieredStoreIdentity,
         completed: Arc<AtomicI64>,
         recovery_offset: impl Fn() -> i64 + Send + Sync + 'static,
         wake: Arc<Notify>,
     ) -> Self {
         Self {
             log,
+            topic_filter: TieredTopicFilter::new(identity.cluster_name.as_str(), identity.broker_name.as_str()),
             completed,
             recovery_offset: Arc::new(recovery_offset),
             wake,
@@ -148,11 +153,16 @@ impl CommitLogReader {
                 return Err(tiered_request_invalid());
             }
             let record = derived_record(epoch, next, i64::from(request.msg_size))?;
-            let Some(body) = resolve_tiered_dispatch_body_with_reader(&self.log, &request) else {
-                // A file can be retired between the scan and the payload read.
-                return Ok(next);
-            };
-            submit(dispatcher, record, &request, body).await?;
+            if self.topic_filter.should_skip(request.topic.as_str()) {
+                // Filtered records still occupy a contiguous range of the source log.
+                dispatcher.advance_source(record).await?;
+            } else {
+                let Some(body) = resolve_tiered_dispatch_body_with_reader(&self.log, &request) else {
+                    // A file can be retired between the scan and the payload read.
+                    return Ok(next);
+                };
+                submit(dispatcher, record, &request, body).await?;
+            }
             next += i64::from(request.msg_size);
         }
         if stopped == boundary && stopped > next && stopped <= end {
