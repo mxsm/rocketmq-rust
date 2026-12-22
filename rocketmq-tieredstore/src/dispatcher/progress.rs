@@ -37,6 +37,7 @@ use super::progress_persistence::PersistedTieredProgress;
 use super::progress_persistence::TieredProgressPersistence;
 use crate::config::TieredStoreConfig;
 use crate::dispatcher::TieredDispatchRequest;
+use crate::metadata::JsonMetadataStore;
 
 /// Readiness state of the Tiered CommitLog-derived delivery path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +97,8 @@ impl TieredDispatchHealth {
         self.readiness
     }
 
-    /// Returns the last atomically persisted global Tiered cursor.
+    /// Returns live dispatch progress. During a checkpoint error this falls back to the durable cursor.
+    /// Only the durable cursor is used to release WAL segments.
     pub const fn cursor(&self) -> Option<DerivedCursor> {
         self.cursor
     }
@@ -254,6 +256,8 @@ pub(crate) struct TieredProgressTracker {
     retry_backoff_initial: Duration,
     retry_backoff_max: Duration,
     source_wal_segment_size: u64,
+    metadata: Arc<JsonMetadataStore>,
+    durable: RwLock<Option<DerivedCursor>>,
     persistence: TieredProgressPersistence,
     state: Mutex<TieredProgressState>,
     health: Arc<RwLock<TieredDispatchHealth>>,
@@ -268,6 +272,7 @@ impl TieredProgressTracker {
         health: Arc<RwLock<TieredDispatchHealth>>,
         task_group: TaskGroup,
         shutdown: CancellationToken,
+        metadata: Arc<JsonMetadataStore>,
     ) -> Self {
         Self {
             source_epoch: config.source_epoch,
@@ -277,6 +282,8 @@ impl TieredProgressTracker {
             retry_backoff_initial: config.retry_backoff_initial.max(Duration::from_millis(1)),
             retry_backoff_max: config.retry_backoff_max.max(config.retry_backoff_initial),
             source_wal_segment_size: config.source_wal_segment_size.max(1),
+            metadata,
+            durable: RwLock::new(None),
             persistence: TieredProgressPersistence::new(config.store_path_root_dir.clone(), task_group),
             state: Mutex::new(TieredProgressState::default()),
             health,
@@ -333,6 +340,7 @@ impl TieredProgressTracker {
             cursor: Some(cursor),
             retries,
         };
+        *self.durable.write() = Some(cursor);
         let readiness = self.health_readiness(&state, now_millis);
         self.refresh_health(&state, now_millis, readiness);
         *self.state.lock().await = state;
@@ -416,6 +424,7 @@ impl TieredProgressTracker {
 
     pub(crate) async fn destroy(&self) -> Result<(), StoreError> {
         self.persistence.destroy().await?;
+        *self.durable.write() = None;
         let state = TieredProgressState::default();
         *self.state.lock().await = state.clone();
         self.refresh_health(&state, 0, None);
@@ -470,9 +479,15 @@ impl TieredProgressTracker {
                 candidate.retries.remove(&record);
             }
         }
-        self.persist_candidate(&candidate).await?;
-        *state_guard = candidate.clone();
-        self.refresh_health(&candidate, now_millis, self.health_readiness(&candidate, now_millis));
+        if state_guard.retries.len() != candidate.retries.len() {
+            self.persist_candidate(&candidate).await?;
+        }
+        *state_guard = candidate;
+        self.refresh_health(
+            &state_guard,
+            now_millis,
+            self.health_readiness(&state_guard, now_millis),
+        );
         Ok(())
     }
 
@@ -613,6 +628,20 @@ impl TieredProgressTracker {
         )
     }
 
+    pub(crate) async fn flush(&self) -> Result<(), StoreError> {
+        let state = self.state.lock().await;
+        if state.cursor == *self.durable.read() {
+            return self.metadata.flush_metadata().await;
+        }
+        self.persist_candidate(&state).await?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(duration_millis)
+            .unwrap_or_default();
+        self.refresh_health(&state, now, self.health_readiness(&state, now));
+        Ok(())
+    }
+
     async fn persist_candidate(&self, candidate: &TieredProgressState) -> Result<(), StoreError> {
         let Some(cursor) = candidate.cursor else {
             return Ok(());
@@ -625,11 +654,20 @@ impl TieredProgressTracker {
         // The published cursor and pin stay at their last durable values.
         let mut delay = self.retry_backoff_initial;
         loop {
-            let Err(error) = self.persistence.persist(&persisted).await else {
+            // Holding the asynchronous state mutex fixes the cursor before
+            // any provider sync. Later dispatches cannot overtake this snapshot.
+            let write = async {
+                self.metadata.flush_metadata().await?;
+                self.persistence.persist(&persisted).await
+            };
+            let Err(error) = write.await else {
+                *self.durable.write() = Some(cursor);
                 return Ok(());
             };
             {
+                let durable = *self.durable.read();
                 let mut health = self.health.write();
+                health.cursor = durable;
                 health.readiness = TieredDispatchReadiness::ProgressPersistenceFailed;
                 health.persistence_failures = health.persistence_failures.saturating_add(1);
             }
@@ -679,7 +717,7 @@ impl TieredProgressTracker {
 
     fn refresh_health(&self, state: &TieredProgressState, now_millis: u64, readiness: Option<TieredDispatchReadiness>) {
         let minimum_pinned_offset = state.retries.keys().map(|record| record.physical_offset()).min();
-        let cursor_offset = state.cursor.map_or(0, |cursor| cursor.next_offset());
+        let cursor_offset = self.durable.read().map_or(0, |cursor| cursor.next_offset());
         let pin = minimum_pinned_offset.map_or(cursor_offset, |retry| retry.min(cursor_offset));
         let minimum_pinned_wal_segment = Some(pin / self.source_wal_segment_size * self.source_wal_segment_size);
         let oldest_failed_at_millis = state.retries.values().map(|entry| entry.first_failed_at_millis).min();
@@ -751,6 +789,7 @@ mod tests {
             health.clone(),
             runtime.root_group().clone(),
             CancellationToken::new(),
+            Arc::new(JsonMetadataStore::new(Arc::new(config.clone()))),
         );
         let request = TieredDispatchRequest {
             topic: "A".into(),

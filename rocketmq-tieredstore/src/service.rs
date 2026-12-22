@@ -14,7 +14,10 @@
 
 pub mod cleanup_service;
 pub mod commit_log_recover_service;
+mod metadata_flush_service;
 mod topic_deletion_service;
+
+use metadata_flush_service::MetadataFlushService;
 
 use topic_deletion_service::TopicDeletionService;
 pub use topic_deletion_service::TopicDeletions;
@@ -44,6 +47,7 @@ where
     P: TieredStoreProvider,
 {
     deletion: tokio::sync::Mutex<Option<TopicDeletionService>>,
+    metadata: tokio::sync::Mutex<Option<MetadataFlushService>>,
     cleanup_owner: tokio::sync::Mutex<Option<runtime::TaskOperationOwner>>,
     cleanup_schedule: tokio::sync::Mutex<Option<ScheduledTaskGroup>>,
     cleanup_shutdown: tokio::sync::Mutex<Option<CancellationToken>>,
@@ -59,6 +63,7 @@ where
     pub fn new(parent_task_group: TaskGroup) -> Self {
         Self {
             deletion: tokio::sync::Mutex::new(None),
+            metadata: tokio::sync::Mutex::new(None),
             cleanup_owner: tokio::sync::Mutex::new(None),
             cleanup_schedule: tokio::sync::Mutex::new(None),
             cleanup_shutdown: tokio::sync::Mutex::new(None),
@@ -74,6 +79,17 @@ where
         flat_file_store: Arc<TieredFlatFileStore<P>>,
         shutdown: CancellationToken,
     ) -> Result<(), StoreError> {
+        {
+            let mut service = self.metadata.lock().await;
+            if service.is_none() {
+                *service = Some(MetadataFlushService::start(
+                    self.parent_task_group.clone(),
+                    flat_file_store.metadata_store.clone(),
+                    config.metadata_flush_interval,
+                    shutdown.child_token(),
+                )?);
+            }
+        }
         // Explicit deletion is independent of the periodic expiry setting.
         {
             let mut deletion = self.deletion.lock().await;
@@ -107,6 +123,11 @@ where
     }
 
     pub async fn shutdown_with_report(&self) -> Result<Option<ShutdownReport>, StoreError> {
+        let flush_result = if let Some(service) = self.metadata.lock().await.take() {
+            service.shutdown().await
+        } else {
+            Ok(())
+        };
         let deletion_result = if let Some(service) = self.deletion.lock().await.take() {
             service
                 .owner
@@ -129,6 +150,7 @@ where
             shutdown_report = Some(report);
         }
         let cleanup_error = self.cleanup_error.lock().await.take();
+        flush_result?;
         deletion_result?;
         cleanup_worker_result(cleanup_error)?;
         Ok(shutdown_report)
@@ -155,7 +177,13 @@ where
             .await
             .as_ref()
             .map_or(0, |service| service.owner.task_count());
-        root_task_count + scheduled_task_count + deletion_count
+        let flush_count = self
+            .metadata
+            .lock()
+            .await
+            .as_ref()
+            .map_or(0, |service| service.owner.task_count());
+        root_task_count + scheduled_task_count + deletion_count + flush_count
     }
 
     pub async fn cleanup_schedule_snapshot(&self) -> Vec<ScheduledTaskSnapshot> {

@@ -149,7 +149,9 @@ where
             progress_health.clone(),
             parent_task_group.clone(),
             shutdown.clone(),
+            flat_file_store.metadata_store.clone(),
         ));
+        flat_file_store.metadata_store.bind_progress(&progress);
         Self {
             config,
             flat_file_store,
@@ -265,7 +267,9 @@ where
 
     pub async fn shutdown_with_report(&self) -> Result<ShutdownReport, StoreError> {
         let result = self.stop_tasks().await;
+        let checkpoint = self.progress.flush().await;
         self.progress.drain_pending_writes().await?;
+        checkpoint?;
         result
     }
 

@@ -12,11 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::dispatcher::progress::TieredProgressTracker;
+use crate::file::FileSegmentType;
+use crate::provider::TieredStoreProvider;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::Weak;
 
 use parking_lot::RwLock;
 use rocketmq_runtime::TaskGroup;
@@ -37,7 +42,15 @@ use crate::runtime::PersistenceOperation;
 #[cfg(feature = "serde")]
 const METADATA_FORMAT: &str = "rocketmq-tiered-metadata";
 #[cfg(feature = "serde")]
-const METADATA_VERSION: u32 = 1;
+const METADATA_VERSION: u32 = 2;
+
+#[cfg(feature = "serde")]
+fn legacy_version() -> u32 {
+    1
+}
+
+type SyncFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), StoreError>> + Send>>;
+type SyncSegment = dyn Fn(String) -> SyncFuture + Send + Sync;
 
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
@@ -121,6 +134,7 @@ struct MetadataState {
     #[cfg(feature = "serde")]
     format: String,
     #[cfg(feature = "serde")]
+    #[serde(default = "legacy_version")]
     version: u32,
     #[cfg(feature = "serde")]
     provider: Option<PersistedProviderContract>,
@@ -129,6 +143,10 @@ struct MetadataState {
     segments: HashMap<String, FileSegmentMetadata>,
     #[cfg_attr(feature = "serde", serde(default))]
     index: HashMap<String, Vec<TieredIndexEntry>>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    revision: u64,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pending_sync: HashMap<String, u64>,
 }
 
 impl MetadataState {
@@ -146,6 +164,8 @@ impl MetadataState {
             queues: HashMap::new(),
             segments: HashMap::new(),
             index: HashMap::new(),
+            revision: 0,
+            pending_sync: HashMap::new(),
         }
     }
 }
@@ -162,6 +182,9 @@ pub struct JsonMetadataStore {
     expected_provider: Option<PersistedProviderContract>,
     persist_lock: Arc<tokio::sync::Mutex<()>>,
     successful_persists: Arc<AtomicU64>,
+    flushed: Arc<AtomicU64>,
+    sync_segment: OnceLock<Arc<SyncSegment>>,
+    progress: RwLock<Weak<TieredProgressTracker>>,
     persistence: Option<PersistenceOperation>,
     #[cfg(all(test, feature = "serde"))]
     commit_gate: Option<Arc<CommitGate>>,
@@ -175,6 +198,116 @@ struct CommitGate {
 }
 
 impl JsonMetadataStore {
+    pub(crate) fn bind_provider<P: TieredStoreProvider>(&self, provider: &P) {
+        self.sync_segment.get_or_init(|| {
+            let provider = provider.clone();
+            Arc::new(move |path| {
+                let provider = provider.clone();
+                Box::pin(async move { provider.sync(StoreOperation::AppendDerived, path).await })
+            })
+        });
+    }
+
+    pub(crate) fn bind_progress(&self, progress: &Arc<TieredProgressTracker>) {
+        *self.progress.write() = Arc::downgrade(progress);
+    }
+
+    /// Checkpoint a consistent prefix. The tracker serializes cursor changes
+    /// before the snapshot is captured, including immediate retry checkpoints.
+    pub async fn flush(&self) -> Result<(), StoreError> {
+        let tracker = self.progress.read().upgrade();
+        match tracker {
+            Some(progress) => progress.flush().await,
+            None => self.flush_metadata().await,
+        }
+    }
+
+    pub(crate) async fn flush_metadata(&self) -> Result<(), StoreError> {
+        if self.state.read().revision == self.flushed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let flushed = self.flushed.clone();
+        let sync_segment = self.sync_segment.get().cloned();
+        let path = self.path.clone();
+        let persist_lock = self.persist_lock.clone();
+        let state = self.state.clone();
+        #[cfg(feature = "serde")]
+        let successful_persists = self.successful_persists.clone();
+        #[cfg(all(test, feature = "serde"))]
+        let commit_gate = self.commit_gate.clone();
+        let write = async move {
+            let _persist_guard = persist_lock.lock().await;
+            // Recheck after queuing. Concurrent callers share a completed
+            // generation, while intervening writes get a subsequent snapshot.
+            let snapshot = {
+                let current = state.read();
+                if current.revision == flushed.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                current.clone()
+            };
+            if let Some(sync) = sync_segment {
+                let mut paths: Vec<_> = snapshot.pending_sync.keys().collect();
+                paths.sort_unstable_by_key(|path| path.contains("/consumequeue/"));
+                for path in paths {
+                    sync(path.clone()).await?;
+                }
+            }
+            let Some(parent) = path.parent() else {
+                return Err(error::internal_failure(StoreOperation::AppendDerived));
+            };
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
+
+            #[cfg(feature = "serde")]
+            {
+                let data = serde_json::to_vec(&snapshot)
+                    .map_err(|source| error::write_failed(StoreOperation::AppendDerived, source))?;
+                let tmp_path = path.with_extension("json.tmp");
+                fs::write(&tmp_path, data)
+                    .await
+                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&tmp_path)
+                    .await
+                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?
+                    .sync_all()
+                    .await
+                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
+                #[cfg(all(test, feature = "serde"))]
+                if let Some(gate) = commit_gate {
+                    gate.entered.notify_one();
+                    gate.release.notified().await;
+                }
+                fs::rename(&tmp_path, &path)
+                    .await
+                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
+                #[cfg(unix)]
+                fs::File::open(parent)
+                    .await
+                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?
+                    .sync_all()
+                    .await
+                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
+                successful_persists.fetch_add(1, Ordering::Relaxed);
+            }
+
+            // A failed sync/replace leaves every generation pending.
+            state
+                .write()
+                .pending_sync
+                .retain(|_, revision| *revision > snapshot.revision);
+            flushed.store(snapshot.revision, Ordering::Release);
+            Ok(())
+        };
+        match &self.persistence {
+            Some(persistence) => persistence.run(write).await,
+            None => write.await,
+        }
+    }
+
     pub fn new(config: Arc<TieredStoreConfig>) -> Self {
         Self::new_with_provider_descriptor(config, None)
     }
@@ -193,6 +326,9 @@ impl JsonMetadataStore {
             expected_provider,
             persist_lock: Arc::new(tokio::sync::Mutex::new(())),
             successful_persists: Arc::new(AtomicU64::new(0)),
+            flushed: Arc::new(AtomicU64::new(0)),
+            sync_segment: OnceLock::new(),
+            progress: RwLock::new(Weak::new()),
             persistence: None,
             #[cfg(all(test, feature = "serde"))]
             commit_gate: None,
@@ -220,6 +356,8 @@ impl JsonMetadataStore {
         {
             let prefix = format!("{topic}/");
             let mut state = self.state.write();
+            state.revision += 1;
+            state.pending_sync.retain(|path, _| !path.starts_with(&prefix));
             state.topics.remove(topic);
             state.queues.retain(|_, record| record.queue.topic != topic);
             state.segments.retain(|_, segment| !segment.path.starts_with(&prefix));
@@ -274,8 +412,10 @@ impl JsonMetadataStore {
             commit_log_end: Some(commit_log_end),
             queue,
         };
-        self.state.write().queues.insert(key, record);
-        self.persist().await
+        let mut state = self.state.write();
+        state.queues.insert(key, record);
+        state.revision += 1;
+        Ok(())
     }
 
     pub(crate) async fn purge_deleted_segments(&self) -> Result<(), StoreError> {
@@ -285,7 +425,11 @@ impl JsonMetadataStore {
             state
                 .segments
                 .retain(|_, segment| segment.status != crate::file::FileSegmentStatus::Deleted);
-            before != state.segments.len()
+            let changed = before != state.segments.len();
+            if changed {
+                state.revision += 1;
+            }
+            changed
         };
         if changed {
             self.persist().await?;
@@ -319,7 +463,7 @@ impl TieredMetadataStore for JsonMetadataStore {
                 .map_err(|source| error::io_failed(StoreOperation::Load, source))?;
             let mut state = serde_json::from_slice::<MetadataState>(&data)
                 .map_err(|source| error::state_corrupted_source(StoreOperation::Load, source))?;
-            if state.format != METADATA_FORMAT || state.version != METADATA_VERSION {
+            if state.format != METADATA_FORMAT || !(1..=METADATA_VERSION).contains(&state.version) {
                 return Err(error::state_corrupted(StoreOperation::Load));
             }
             match (&state.provider, &self.expected_provider) {
@@ -329,68 +473,21 @@ impl TieredMetadataStore for JsonMetadataStore {
                 (None, Some(expected)) => state.provider = Some(expected.clone()),
                 _ => {}
             }
+            state.version = METADATA_VERSION;
             *self.state.write() = state;
+            self.flushed.store(0, Ordering::Release);
         }
 
         Ok(())
     }
 
     async fn persist(&self) -> Result<(), StoreError> {
-        let path = self.path.clone();
-        let persist_lock = self.persist_lock.clone();
-        #[cfg(feature = "serde")]
-        let state = self.state.clone();
-        #[cfg(feature = "serde")]
-        let successful_persists = self.successful_persists.clone();
-        #[cfg(all(test, feature = "serde"))]
-        let commit_gate = self.commit_gate.clone();
-        let write = async move {
-            let _persist_guard = persist_lock.lock().await;
-            let Some(parent) = path.parent() else {
-                return Err(error::internal_failure(StoreOperation::AppendDerived));
-            };
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
-
-            #[cfg(feature = "serde")]
-            {
-                let snapshot = state.read().clone();
-                let data = serde_json::to_vec_pretty(&snapshot)
-                    .map_err(|source| error::write_failed(StoreOperation::AppendDerived, source))?;
-                let tmp_path = path.with_extension("json.tmp");
-                fs::write(&tmp_path, data)
-                    .await
-                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(&tmp_path)
-                    .await
-                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?
-                    .sync_all()
-                    .await
-                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
-                #[cfg(all(test, feature = "serde"))]
-                if let Some(gate) = commit_gate {
-                    gate.entered.notify_one();
-                    gate.release.notified().await;
-                }
-                fs::rename(&tmp_path, &path)
-                    .await
-                    .map_err(|source| error::io_failed(StoreOperation::AppendDerived, source))?;
-                successful_persists.fetch_add(1, Ordering::Relaxed);
-            }
-
-            Ok(())
-        };
-        match &self.persistence {
-            Some(persistence) => persistence.run(write).await,
-            None => write.await,
-        }
+        self.flush().await
     }
 
     async fn destroy(&self) -> Result<(), StoreError> {
         *self.state.write() = MetadataState::new(self.expected_provider.clone());
+        self.flushed.store(0, Ordering::Release);
         Ok(())
     }
 
@@ -399,15 +496,17 @@ impl TieredMetadataStore for JsonMetadataStore {
     }
 
     async fn upsert_topic(&self, metadata: TopicMetadata) -> Result<(), StoreError> {
-        {
-            self.state.write().topics.insert(metadata.topic.clone(), metadata);
-        }
-        self.persist().await
+        let mut state = self.state.write();
+        state.topics.insert(metadata.topic.clone(), metadata);
+        state.revision += 1;
+        Ok(())
     }
 
     async fn delete_topic(&self, topic: &str) -> Result<(), StoreError> {
         {
-            self.state.write().topics.remove(topic);
+            let mut state = self.state.write();
+            state.topics.remove(topic);
+            state.revision += 1;
         }
         self.persist().await
     }
@@ -435,6 +534,7 @@ impl TieredMetadataStore for JsonMetadataStore {
         let key = Self::queue_key(&metadata.topic, metadata.queue_id);
         {
             let mut state = self.state.write();
+            state.revision += 1;
             if let Some(record) = state.queues.get_mut(&key) {
                 record.queue = metadata;
             } else {
@@ -448,12 +548,14 @@ impl TieredMetadataStore for JsonMetadataStore {
                 );
             }
         }
-        self.persist().await
+        Ok(())
     }
 
     async fn delete_queue(&self, topic: &str, queue_id: i32) -> Result<(), StoreError> {
         {
-            self.state.write().queues.remove(&Self::queue_key(topic, queue_id));
+            let mut state = self.state.write();
+            state.queues.remove(&Self::queue_key(topic, queue_id));
+            state.revision += 1;
         }
         self.persist().await
     }
@@ -479,27 +581,34 @@ impl TieredMetadataStore for JsonMetadataStore {
     }
 
     async fn upsert_file_segment(&self, metadata: FileSegmentMetadata) -> Result<(), StoreError> {
-        {
-            self.state
-                .write()
-                .segments
-                .insert(Self::segment_key(&metadata.path, metadata.base_offset), metadata);
+        let mut state = self.state.write();
+        let key = Self::segment_key(&metadata.path, metadata.base_offset);
+        let previous = state.segments.get(&key);
+        if previous == Some(&metadata) {
+            return Ok(());
         }
-        self.persist().await
+        let changed = metadata.size != 0
+            && metadata.segment_type != FileSegmentType::Index
+            && previous.is_none_or(|old| old.size != metadata.size);
+        state.revision += 1;
+        if changed {
+            let revision = state.revision;
+            state.pending_sync.insert(metadata.path.clone(), revision);
+        }
+        state.segments.insert(key, metadata);
+        Ok(())
     }
 
     async fn mark_file_segment_deleted(&self, path: &str, base_offset: u64) -> Result<(), StoreError> {
         {
-            if let Some(segment) = self
-                .state
-                .write()
-                .segments
-                .get_mut(&Self::segment_key(path, base_offset))
-            {
+            let mut state = self.state.write();
+            if let Some(segment) = state.segments.get_mut(&Self::segment_key(path, base_offset)) {
                 segment.status = crate::file::FileSegmentStatus::Deleted;
+                state.pending_sync.remove(path);
+                state.revision += 1;
             }
         }
-        self.persist().await
+        self.flush().await
     }
 
     async fn list_index_entries(&self) -> Result<Vec<TieredIndexEntry>, StoreError> {
@@ -522,20 +631,27 @@ impl TieredMetadataStore for JsonMetadataStore {
             if !entries.contains(&entry) {
                 entries.push(entry);
                 entries.sort_by_key(|entry| (entry.store_timestamp, entry.queue_id, entry.queue_offset));
+                state.revision += 1;
             }
         }
-        self.persist().await
+        Ok(())
     }
 
     async fn delete_index_entries_before(&self, timestamp_millis: i64) -> Result<(), StoreError> {
         {
             let mut state = self.state.write();
+            let mut changed = false;
             for entries in state.index.values_mut() {
+                let before = entries.len();
                 entries.retain(|entry| entry.store_timestamp >= timestamp_millis);
+                changed |= entries.len() != before;
             }
-            state.index.retain(|_, entries| !entries.is_empty());
+            if changed {
+                state.index.retain(|_, entries| !entries.is_empty());
+                state.revision += 1;
+            }
         }
-        self.persist().await
+        Ok(())
     }
 }
 
@@ -568,6 +684,166 @@ mod tests {
     #[cfg(feature = "serde")]
     use crate::TieredIndexEntry;
 
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn checkpoint_coalesces_concurrent_flushes_without_losing_dirty_updates() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            ..Default::default()
+        });
+        let mut store = JsonMetadataStore::new(config.clone());
+        let gate = Arc::new(super::CommitGate::default());
+        store.commit_gate = Some(gate.clone());
+        let mut topic = TopicMetadata {
+            topic_id: 1,
+            topic: "Concurrent".into(),
+            reserve_time_millis: 1000,
+            status: 0,
+            update_timestamp: 1,
+        };
+        store.upsert_topic(topic.clone()).await?;
+        let first = store.flush();
+        let during = async {
+            gate.entered.notified().await;
+            topic.update_timestamp = 2;
+            store.upsert_topic(topic.clone()).await?;
+            gate.release.notify_one();
+            let release = async {
+                gate.entered.notified().await;
+                assert_eq!(store.successful_persist_count(), 1);
+                gate.release.notify_one();
+            };
+            let (a, b, c, _) = tokio::join!(store.flush(), store.flush(), store.flush(), release);
+            a.and(b).and(c)
+        };
+        let (first, rest) = tokio::join!(first, during);
+        first?;
+        rest?;
+        assert_eq!(store.successful_persist_count(), 2);
+        let reloaded = JsonMetadataStore::new(config);
+        reloaded.load().await?;
+        assert_eq!(reloaded.get_topic("Concurrent").await?, Some(topic));
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn checkpoint_upgrades_unversioned_pretty_json_and_ignores_unknown_fields() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let store = JsonMetadataStore::new(Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            ..Default::default()
+        }));
+        let old = serde_json::json!({"queues":{"A@1":{"topic":"A","queue_id":1,"min_offset":2,"max_offset":6,"update_timestamp":77}},"indexEntries":[{"unknown":1}],"future":true});
+        std::fs::create_dir_all(root.path().join("config")).unwrap();
+        std::fs::write(&store.path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+        store.load().await?;
+        assert_eq!(store.queue_ends("A", 1), (6, 0));
+        store.delete_queue("A", 1).await?;
+        let bytes = std::fs::read(&store.path).unwrap();
+        assert!(!bytes.contains(&b'\n'));
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["version"], 2);
+        assert!(json.get("indexEntries").is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn checkpoint_syncs_both_segments_before_metadata_then_publishes_the_cursor() -> Result<(), StoreError> {
+        use crate::dispatcher::progress::TieredProgressTracker;
+        use crate::dispatcher::TieredDispatchHealth;
+        use crate::provider::TieredStoreProvider;
+        use rocketmq_store_api::DerivedRecordId;
+        use rocketmq_store_api::StoreOperation;
+        use tokio_util::sync::CancellationToken;
+
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            source_wal_segment_size: 4,
+            ..Default::default()
+        });
+        let mut metadata = JsonMetadataStore::new(config.clone());
+        let gate = Arc::new(super::CommitGate::default());
+        metadata.commit_gate = Some(gate.clone());
+        let provider = crate::provider::MemoryProvider::default();
+        let recorded = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let observed = recorded.clone();
+        let path = metadata.path.clone();
+        let checkpoint = path.with_file_name("tieredDispatchProgress.bin");
+        let sync_provider = provider.clone();
+        metadata.sync_segment.get_or_init(|| {
+            Arc::new(move |name| {
+                let provider = sync_provider.clone();
+                let observed = observed.clone();
+                assert!(!path.exists() && !path.with_extension("json.tmp").exists());
+                Box::pin(async move {
+                    provider.sync(StoreOperation::AppendDerived, name.clone()).await?;
+                    observed.lock().push(name);
+                    Ok(())
+                })
+            })
+        });
+        let metadata = Arc::new(metadata);
+        let context = rocketmq_runtime::RuntimeContext::from_current("tiered-flush-order");
+        let health = Arc::new(parking_lot::RwLock::new(TieredDispatchHealth::initial()));
+        let tracker = Arc::new(TieredProgressTracker::new(
+            &config,
+            health.clone(),
+            context.root_group().clone(),
+            CancellationToken::new(),
+            metadata.clone(),
+        ));
+        metadata.bind_progress(&tracker);
+        let file = crate::file::TieredFlatFile::new("Order".into(), 0, config.clone(), metadata.clone(), provider);
+        file.append_commit_log(bytes::Bytes::from_static(b"data"), 1).await?;
+        file.append_consume_queue(
+            0,
+            crate::file::ConsumeQueueUnit {
+                commit_log_offset: 0,
+                size: 4,
+                tags_code: 1,
+            },
+            1,
+        )
+        .await?;
+        file.commit().await?;
+        tracker
+            .record_success(DerivedRecordId::try_new(config.source_epoch, 0, 4).unwrap(), 1)
+            .await?;
+        assert_eq!(health.read().minimum_pinned_wal_segment(), Some(0));
+        let blocker = checkpoint.with_extension("bin.tmp");
+        let verify = async {
+            gate.entered.notified().await;
+            assert_eq!(
+                recorded.lock().as_slice(),
+                [
+                    "Order/0/commitlog/00000000000000000000",
+                    "Order/0/consumequeue/00000000000000000000"
+                ]
+            );
+            assert!(!checkpoint.exists() && !blocker.exists());
+            std::fs::create_dir(&blocker).unwrap();
+            gate.release.notify_one();
+            while health.read().persistence_failures() == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert!(metadata.path.exists());
+            assert_eq!(metadata.successful_persist_count(), 1);
+            assert!(!checkpoint.exists());
+            assert_eq!(health.read().minimum_pinned_wal_segment(), Some(0));
+            std::fs::remove_dir(&blocker).unwrap();
+        };
+        let (result, ()) = tokio::join!(metadata.flush(), verify);
+        result?;
+        assert!(checkpoint.exists());
+        assert_eq!(health.read().minimum_pinned_wal_segment(), Some(4));
+        assert_eq!(metadata.successful_persist_count(), 1);
+        Ok(())
+    }
+
     fn assert_redacted(error: &StoreError, sentinel: &str) {
         assert!(!error.to_string().contains(sentinel));
         assert!(!format!("{error:?}").contains(sentinel));
@@ -591,6 +867,7 @@ mod tests {
                 update_timestamp: 15,
             })
             .await?;
+        store.flush().await?;
         let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
         let queue = &json["queues"]["Idle@3"];
         assert_eq!(queue["max_offset"], 7);
@@ -621,7 +898,8 @@ mod tests {
             status: 0,
             update_timestamp: 100,
         };
-        let mut write = Box::pin(store.upsert_topic(topic.clone()));
+        store.upsert_topic(topic.clone()).await?;
+        let mut write = Box::pin(store.flush());
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::select! {
                 result = &mut write => panic!("write completed before the commit gate: {result:?}"),
@@ -745,7 +1023,9 @@ mod tests {
             store_timestamp: 100,
         };
         metadata_store.upsert_index_entry(index_entry.clone()).await?;
-        assert_eq!(metadata_store.successful_persist_count(), 4);
+        assert_eq!(metadata_store.successful_persist_count(), 0);
+        metadata_store.flush().await?;
+        assert_eq!(metadata_store.successful_persist_count(), 1);
 
         let reloaded_store = JsonMetadataStore::new(config);
         reloaded_store.load().await?;
@@ -781,7 +1061,7 @@ mod tests {
             ..TieredStoreConfig::default()
         }));
 
-        assert!(metadata_store
+        metadata_store
             .upsert_topic(TopicMetadata {
                 topic_id: 1,
                 topic: "TopicA".to_owned(),
@@ -789,8 +1069,8 @@ mod tests {
                 status: 0,
                 update_timestamp: 100,
             })
-            .await
-            .is_err());
+            .await?;
+        assert!(metadata_store.flush().await.is_err());
         assert_eq!(metadata_store.successful_persist_count(), 0);
         Ok(())
     }

@@ -53,7 +53,7 @@ where
     P: TieredStoreProvider,
 {
     config: Arc<TieredStoreConfig>,
-    metadata_store: Arc<JsonMetadataStore>,
+    pub(crate) metadata_store: Arc<JsonMetadataStore>,
     provider: P,
     metrics: Arc<TieredStoreMetrics>,
     read_ahead_cache: Arc<ReadAheadCache>,
@@ -84,6 +84,7 @@ where
         provider: P,
         metrics: Arc<TieredStoreMetrics>,
     ) -> Self {
+        metadata_store.bind_provider(&provider);
         let read_ahead_cache = Arc::new(ReadAheadCache::new(
             config.read_ahead_cache_enable,
             config.read_ahead_cache_max_bytes,
@@ -123,6 +124,42 @@ where
     }
 
     pub async fn load(&self) -> Result<(), StoreError> {
+        // A queue created since the last checkpoint has no entry to
+        // enumerate. Only adopt canonical CL/CQ paths, never the index,
+        // metadata, or temporary files under the provider root.
+        let known: std::collections::HashSet<_> = self
+            .metadata_store
+            .list_all_file_segments()
+            .await?
+            .into_iter()
+            .map(|segment| segment.path)
+            .collect();
+        for path in self.provider.list(StoreOperation::Load, String::new()).await? {
+            if known.contains(&path) {
+                continue;
+            }
+            let Some(key) = flat_file_key_from_segment_path(&path) else {
+                continue;
+            };
+            let mut parts = path.rsplit('/');
+            let Some(base) = parts.next().and_then(|value| value.parse::<u64>().ok()) else {
+                continue;
+            };
+            let segment_type = match parts.next() {
+                Some("commitlog") => FileSegmentType::CommitLog,
+                Some("consumequeue") => FileSegmentType::ConsumeQueue,
+                _ => continue,
+            };
+            if key.topic.contains('/')
+                || key.queue_id < 0
+                || path != super::flat_file::segment_path(&key.topic, key.queue_id, segment_type, base)
+            {
+                continue;
+            }
+            self.metadata_store
+                .upsert_file_segment(crate::metadata::FileSegmentMetadata::new(path, segment_type, base))
+                .await?;
+        }
         let keys = self.recoverable_flat_file_keys().await?;
         for key in keys {
             let flat_file = self.get_or_create(key.topic, key.queue_id)?;
@@ -744,6 +781,7 @@ mod tests {
         store.append_index(&request, 0).await?;
         assert_eq!(store.query_index_entries("TopicA", "keyA", 10, 0, 500).await?.len(), 1);
 
+        metadata_store.flush().await?;
         let reloaded_metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
         reloaded_metadata_store.load().await?;
         let reloaded_store = TieredFlatFileStore::new(config, reloaded_metadata_store, provider);
@@ -824,6 +862,7 @@ mod tests {
         };
         metadata_store.upsert_index_entry(entry.clone()).await?;
 
+        metadata_store.flush().await?;
         let reloaded_metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
         reloaded_metadata_store.load().await?;
         let store = TieredFlatFileStore::new(config, reloaded_metadata_store, MemoryProvider::default());
@@ -896,6 +935,7 @@ mod tests {
             .upsert_file_segment(consume_queue_segment.metadata())
             .await?;
 
+        metadata_store.flush().await?;
         let reloaded_metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
         reloaded_metadata_store.load().await?;
         let store = TieredFlatFileStore::new(config, reloaded_metadata_store.clone(), provider);

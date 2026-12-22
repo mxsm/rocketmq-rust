@@ -107,7 +107,7 @@ async fn posix_store_recovers_dispatched_messages_and_index_after_restart() -> R
         .with_source(source)
     })?;
     assert_eq!(metadata["format"], "rocketmq-tiered-metadata");
-    assert_eq!(metadata["version"], 1);
+    assert_eq!(metadata["version"], 2);
     assert_eq!(metadata["provider"]["id"], "posix");
     assert_eq!(metadata["provider"]["format"], "rocketmq-tiered-posix");
     assert_eq!(metadata["provider"]["version"], 1);

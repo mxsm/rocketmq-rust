@@ -337,8 +337,10 @@ where
     }
 
     async fn shutdown(&self) -> Result<(), StoreError> {
-        self.shutdown.cancel();
+        // The dispatcher drains intake, checkpoints data and cursor, then
+        // closes its persistence admission before services are cancelled.
         let dispatcher_result = self.dispatcher.shutdown().await;
+        self.shutdown.cancel();
         let services_result = self.services.shutdown().await;
         let persistence_result = self.metadata_store.drain_pending_writes().await;
         let files_result = self.flat_file_store.shutdown().await;
