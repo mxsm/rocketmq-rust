@@ -449,10 +449,13 @@ impl TieredStoreDecorator {
         let mut result = GetMessageResult::new_result_size(fetched.messages.len());
         result.set_min_offset(fetched.min_offset);
         result.set_max_offset(fetched.max_offset);
-        result.set_next_begin_offset(fetched.next_begin_offset);
 
         let status = map_tiered_get_status(fetched.status);
-        if status != GetMessageStatus::Found {
+        // An unreadable entry can follow a readable prefix. Deliver the prefix
+        // first and report the missing entry on the next pull.
+        let readable_prefix = status == GetMessageStatus::OffsetFoundNull && !fetched.messages.is_empty();
+        if status != GetMessageStatus::Found && !readable_prefix {
+            result.set_next_begin_offset(fetched.next_begin_offset);
             result.set_status(Some(status));
             return result;
         }
@@ -487,6 +490,8 @@ impl TieredStoreDecorator {
             next_queue_offset = next_queue_offset.saturating_add(1);
         }
 
+        // Read-ahead may have fetched more than the client can accept.
+        result.set_next_begin_offset(next_queue_offset);
         result.set_status(Some(if result.message_count() > 0 {
             GetMessageStatus::Found
         } else {
@@ -634,6 +639,136 @@ mod tests {
     use rocketmq_tieredstore::TieredStoreConfig;
 
     use super::*;
+
+    mod tiered_truncation {
+        use std::collections::HashMap;
+
+        use super::*;
+        use crate::consume_queue::cq_ext_unit::CqExtUnit;
+        use crate::filter::MessageFilter;
+
+        fn batch(status: TieredGetMessageStatus, first: i64, count: i64) -> TieredGetMessageResult {
+            TieredGetMessageResult {
+                status,
+                messages: (first..first + count)
+                    .map(|offset| Bytes::from(vec![offset as u8; 100]))
+                    .collect(),
+                min_offset: 0,
+                max_offset: 20,
+                next_begin_offset: first + count,
+            }
+        }
+
+        #[test]
+        fn a_byte_limit_leaves_the_first_unreturned_message_for_the_next_pull() {
+            let result = TieredStoreDecorator::to_store_get_message_result(
+                batch(TieredGetMessageStatus::Found, 0, 3),
+                0,
+                150,
+                None,
+            );
+            assert_eq!(result.message_count(), 1);
+            assert_eq!(result.message_queue_offset(), &[0]);
+            assert_eq!(result.next_begin_offset(), 1);
+            let next = TieredStoreDecorator::to_store_get_message_result(
+                batch(TieredGetMessageStatus::Found, 1, 2),
+                result.next_begin_offset(),
+                200,
+                None,
+            );
+            assert_eq!(next.message_queue_offset(), &[1, 2]);
+            assert_eq!(next.next_begin_offset(), 3);
+        }
+
+        #[test]
+        fn the_first_message_can_exceed_the_limit_without_skipping_the_second() {
+            let result = TieredStoreDecorator::to_store_get_message_result(
+                batch(TieredGetMessageStatus::Found, 7, 3),
+                7,
+                50,
+                None,
+            );
+            assert_eq!(result.status(), Some(GetMessageStatus::Found));
+            assert_eq!(result.buffer_total_size(), 100);
+            assert_eq!(result.message_queue_offset(), &[7]);
+            assert_eq!(result.next_begin_offset(), 8);
+        }
+
+        #[test]
+        fn an_unreadable_message_is_reported_only_after_the_readable_prefix() {
+            let result = TieredStoreDecorator::to_store_get_message_result(
+                batch(TieredGetMessageStatus::OffsetFoundNull, 0, 3),
+                0,
+                400,
+                None,
+            );
+            assert_eq!(result.message_count(), 3);
+            assert_eq!(result.status(), Some(GetMessageStatus::Found));
+            assert_eq!(result.message_queue_offset(), &[0, 1, 2]);
+            assert_eq!(result.next_begin_offset(), 3);
+
+            let missing = TieredStoreDecorator::to_store_get_message_result(
+                batch(TieredGetMessageStatus::OffsetFoundNull, 3, 0),
+                3,
+                400,
+                None,
+            );
+            assert_eq!(missing.status(), Some(GetMessageStatus::OffsetFoundNull));
+            assert_eq!(missing.next_begin_offset(), 3);
+            assert_eq!(missing.message_count(), 0);
+        }
+
+        #[test]
+        fn a_byte_limit_also_applies_to_a_readable_prefix() {
+            let result = TieredStoreDecorator::to_store_get_message_result(
+                batch(TieredGetMessageStatus::OffsetFoundNull, 8, 3),
+                8,
+                200,
+                None,
+            );
+            assert_eq!(result.message_queue_offset(), &[8, 9]);
+            assert_eq!(result.next_begin_offset(), 10);
+            assert_eq!(result.status(), Some(GetMessageStatus::Found));
+        }
+
+        struct SkipFirst;
+
+        impl MessageFilter for SkipFirst {
+            fn is_matched_by_consume_queue(&self, _: Option<i64>, _: Option<&CqExtUnit>) -> bool {
+                true
+            }
+
+            fn is_matched_by_commit_log(
+                &self,
+                bytes: Option<&[u8]>,
+                _: Option<&HashMap<CheetahString, CheetahString>>,
+            ) -> bool {
+                bytes.is_some_and(|message| message[0] != 0)
+            }
+        }
+
+        #[test]
+        fn a_filter_advances_the_offset_before_the_byte_limit() {
+            let result = TieredStoreDecorator::to_store_get_message_result(
+                batch(TieredGetMessageStatus::Found, 0, 3),
+                0,
+                150,
+                Some(Arc::new(SkipFirst)),
+            );
+            assert_eq!(result.message_queue_offset(), &[1]);
+            assert_eq!(result.message_mapped_list()[0].get_buffer(), &[1; 100]);
+            assert_eq!(result.next_begin_offset(), 2);
+        }
+
+        #[test]
+        fn an_empty_hole_keeps_the_fetchers_next_extent() {
+            let mut fetched = batch(TieredGetMessageStatus::OffsetFoundNull, 3, 0);
+            fetched.next_begin_offset = 14;
+            let result = TieredStoreDecorator::to_store_get_message_result(fetched, 3, 400, None);
+            assert_eq!(result.status(), Some(GetMessageStatus::OffsetFoundNull));
+            assert_eq!(result.next_begin_offset(), 14);
+        }
+    }
 
     fn read_result(status: GetMessageStatus, min: i64, max: i64, next: i64) -> GetMessageResult {
         let mut result = GetMessageResult::new_result_size(0);
