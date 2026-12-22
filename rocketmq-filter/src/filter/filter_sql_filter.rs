@@ -14,13 +14,16 @@
 
 //! SQL-92 Expression Filter Implementation
 //!
-//! This module provides the SQL-92 filter implementation for RocketMQ message filtering.
-//! It supports standard SQL-92 syntax for property-based filtering of messages.
+//! RocketMQ SQL92 selectors filter messages by their properties.
+//! The selector language supports a subset of SQL-92 predicates plus
+//! `CONTAINS`, `STARTSWITH` and `ENDSWITH` for string matching.
+//! Both `<>` and `!=` mean inequality.
 //!
 //! # Supported Syntax
 //!
 //! The SQL-92 filter supports:
-//! - Comparison operators: `=`, `!=`, `>`, `>=`, `<`, `<=`
+//! - Comparison operators: `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`
+//! - String operators: `CONTAINS`, `STARTSWITH`, `ENDSWITH`
 //! - Logical operators: `AND`, `OR`, `NOT`
 //! - Property references: Column names map to message properties
 //! - String literals: Enclosed in single quotes
@@ -45,9 +48,7 @@ use crate::filter::sql_runtime;
 
 /// SQL-92 expression filter implementation.
 ///
-/// `SqlFilter` provides SQL-92 compliant expression filtering for RocketMQ messages.
-/// It compiles SQL expressions into executable expression trees that can be
-/// evaluated against message properties.
+/// Compiles RocketMQ SQL92 selectors into expressions evaluated against message properties.
 ///
 /// # Type Identifier
 ///
