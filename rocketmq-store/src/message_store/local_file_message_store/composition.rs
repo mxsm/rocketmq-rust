@@ -449,10 +449,12 @@ impl LocalFileMessageStore {
                 .get_message(physical_offset, size)
                 .and_then(|result| result.get_bytes())
         });
+        let controller_epoch_start_offset = Arc::new(AtomicI64::new(-1));
         #[cfg(feature = "tieredstore")]
         let tiered_store = Self::build_tiered_store(
             tiered_store_open_plan,
             commit_log_read,
+            controller_epoch_start_offset.clone(),
             &mut dispatcher,
             telemetry.tiered_store().clone(),
             runtime_scope.clone(),
@@ -460,7 +462,7 @@ impl LocalFileMessageStore {
         #[cfg(feature = "tieredstore")]
         let minimum_pinned_wal_segment = tiered_store.as_ref().map(|tiered_store| {
             let tiered_store = tiered_store.clone();
-            Arc::new(move || tiered_store.minimum_pinned_wal_segment()) as Arc<CommitLogWalPin>
+            Arc::new(move |forced| tiered_store.cleanup_pin(forced)) as Arc<CommitLogWalPin>
         });
         #[cfg(not(feature = "tieredstore"))]
         let minimum_pinned_wal_segment: Option<Arc<CommitLogWalPin>> = None;
@@ -473,10 +475,10 @@ impl LocalFileMessageStore {
         let minimum_pinned_wal_segment = if extended_timeline_enabled {
             let existing_pin = minimum_pinned_wal_segment.clone();
             let timeline_pin = Arc::clone(&extended_timeline_cleanup_pin);
-            Some(Arc::new(move || {
+            Some(Arc::new(move |forced| {
                 let timeline_offset = timeline_pin.load(Ordering::Acquire);
                 let timeline_offset = u64::try_from(timeline_offset).ok();
-                match (existing_pin.as_ref().and_then(|pin| pin()), timeline_offset) {
+                match (existing_pin.as_ref().and_then(|pin| pin(forced)), timeline_offset) {
                     (Some(existing), Some(timeline)) => Some(existing.min(timeline)),
                     (existing, timeline) => existing.or(timeline),
                 }
@@ -490,9 +492,9 @@ impl LocalFileMessageStore {
         let minimum_pinned_wal_segment = if native_timer_enabled {
             let existing_pin = minimum_pinned_wal_segment.clone();
             let native_pin = Arc::clone(&native_timer_cleanup_pin);
-            Some(Arc::new(move || {
+            Some(Arc::new(move |forced| {
                 let native_offset = u64::try_from(native_pin.load(Ordering::Acquire)).ok();
-                match (existing_pin.as_ref().and_then(|pin| pin()), native_offset) {
+                match (existing_pin.as_ref().and_then(|pin| pin(forced)), native_offset) {
                     (Some(existing), Some(native)) => Some(existing.min(native)),
                     (existing, native) => existing.or(native),
                 }
@@ -538,7 +540,7 @@ impl LocalFileMessageStore {
             tiered_store,
             broker_init_max_offset: Arc::new(AtomicI64::new(-1)),
             state_machine_version: Arc::new(AtomicI64::new(0)),
-            controller_epoch_start_offset: Arc::new(AtomicI64::new(-1)),
+            controller_epoch_start_offset,
             shutdown: Arc::new(AtomicBool::new(false)),
             background_index_query_degradation_total: Arc::new(AtomicU64::new(0)),
             running_flags: running_flags.clone(),
@@ -657,12 +659,13 @@ impl LocalFileMessageStore {
     pub(crate) fn tiered_store_open_plan(
         message_store_config: &MessageStoreConfig,
     ) -> Option<Option<BuiltinTieredOpenPlan>> {
-        let Some(config) = message_store_config.tiered_store_config.clone() else {
+        let Some(mut config) = message_store_config.tiered_store_config.clone() else {
             return Some(None);
         };
         if !config.storage_level.enabled() {
             return Some(None);
         }
+        config.source_wal_segment_size = message_store_config.mapped_file_size_commit_log as u64;
         let factory = BuiltinTieredStoreProviderFactory::select(&config)?;
         TieredProviderOpenPlan::try_new(config, factory).map(Some)
     }
@@ -671,6 +674,7 @@ impl LocalFileMessageStore {
     pub(super) fn build_tiered_store(
         tiered_store_open_plan: Option<BuiltinTieredOpenPlan>,
         commit_log: CommitLogReadHandle,
+        epoch_start: Arc<AtomicI64>,
         dispatcher: &mut CommitLogDispatcherDefault,
         metrics: rocketmq_observability::metrics::tiered_store::TieredStoreMetricsRecorder,
         runtime_scope: StoreRuntimeScope,
@@ -679,18 +683,32 @@ impl LocalFileMessageStore {
             return Ok(None);
         };
 
-        let tiered_store = Arc::new(TieredStoreDecorator::new_planned_with_metrics(
+        let mut tiered_store = TieredStoreDecorator::new_planned_with_metrics(
             tiered_store_open_plan,
             metrics,
             runtime_scope.task_group("rocketmq-store.tiered"),
-        )?);
-        let commit_log_for_dispatch = commit_log;
-        let body_resolver = Arc::new(move |request: &DispatchRequest| -> Option<Bytes> {
-            resolve_tiered_dispatch_body_with_reader(&commit_log_for_dispatch, request)
-        });
-        dispatcher.add_dispatcher(tiered_store.commit_log_dispatcher(body_resolver));
+        )?;
+        let retry_log = commit_log.clone();
+        tiered_store.set_retry_resolver(move |request| resolve_tiered_dispatch_body_with_reader(&retry_log, request));
+        let dispatchers = dispatcher.handle();
+        let recovery_log = commit_log.clone();
+        let completed = dispatcher.published_frontier_handle();
+        dispatcher.add_dispatcher(tiered_store.commit_log_dispatcher(commit_log, completed, move || {
+            // Recovery may have completed every local lane before reput starts.
+            // Use the same lower bound as do_recheck_reput_offset_from_dispatchers.
+            let min = recovery_log.get_min_offset().max(0);
+            dispatchers
+                .snapshot()
+                .iter()
+                .filter_map(|lane| lane.dispatch_progress_offset(min))
+                .min()
+                .unwrap_or(min)
+                .max(min)
+                .min(recovery_log.get_confirm_offset())
+                .max(epoch_start.load(Ordering::Acquire).max(0))
+        }));
 
-        Ok(Some(tiered_store))
+        Ok(Some(Arc::new(tiered_store)))
     }
 
     #[cfg(feature = "tieredstore")]
@@ -1537,5 +1555,386 @@ mod source_promotion_tests {
         let internal = store_internal_source_error(StoreOperation::Admin, "promote timeline", TimelineSource);
         assert_eq!(internal.descriptor(), &rocketmq_error::STORAGE_INTERNAL_FAILURE);
         assert_typed_source(&internal);
+    }
+}
+
+#[cfg(all(test, feature = "tieredstore"))]
+mod tiered_reader_tests {
+    use rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy;
+    use rocketmq_tieredstore::FileSegmentType;
+    use rocketmq_tieredstore::TieredFileSegment;
+    use rocketmq_tieredstore::TieredLifecycle;
+    use rocketmq_tieredstore::TieredMessageFetcher;
+    use rocketmq_tieredstore::TieredStorageLevel;
+    use rocketmq_tieredstore::TieredStore;
+    use rocketmq_tieredstore::TieredStoreConfig;
+    use rocketmq_tieredstore::TieredStoreProvider;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const FILE_SIZE: u64 = 64 * 1024;
+    const DEADLINE: Duration = Duration::from_secs(10);
+
+    async fn open(root: &TempDir) -> LocalFileMessageStore {
+        let config = MessageStoreConfig {
+            store_path_root_dir: root.path().to_string_lossy().to_string().into(),
+            mapped_file_size_commit_log: FILE_SIZE as _,
+            ha_listen_port: 0,
+            flush_disk_type: FlushDiskType::AsyncFlush,
+            timer_wheel_enable: false,
+            file_reserved_time: 0,
+            delete_when: "99".into(),
+            delete_commit_log_files_interval: 0,
+            destroy_mapped_file_interval_forcibly: 0,
+            tiered_store_config: Some(TieredStoreConfig {
+                storage_level: TieredStorageLevel::Force,
+                store_path_root_dir: root.path().join("tiered"),
+                max_pending_tasks: 64,
+                source_wal_segment_size: FILE_SIZE,
+                delete_file_enable: false,
+                retry_backoff_initial: Duration::from_millis(10),
+                retry_backoff_max: Duration::from_millis(40),
+                ..TieredStoreConfig::default()
+            }),
+            ..MessageStoreConfig::default()
+        };
+        let mut store = LocalFileMessageStore::try_new(
+            Arc::new(config),
+            MicroBatchPolicy::disabled(1).unwrap(),
+            Arc::new(StoreRuntimeConfig::default()),
+            Arc::new(DashMap::new()),
+            None,
+            false,
+            crate::runtime::test_service_context("tiered-reader"),
+        )
+        .unwrap()
+        .unwrap();
+        store.wire_owned_root_dependencies().unwrap();
+        store.init().await.unwrap();
+        assert!(store.load().await);
+        store.start().await.unwrap();
+        store
+            .clean_commit_log_service
+            .set_disk_clean_decision_override(Some(DiskCleanDecision::default()));
+        store
+    }
+
+    async fn send(store: &mut LocalFileMessageStore, topic: &'static str, count: usize) {
+        let first = store
+            .get_max_offset_in_queue(&CheetahString::from_static_str(topic), 0)
+            .max(0) as usize;
+        for i in first..first + count {
+            let mut msg = crate::append::test_message();
+            msg.message_mut().set_topic(CheetahString::from_static_str(topic));
+            msg.metadata_mut().queue_id = 0;
+            msg.message_mut().set_body(Some(Bytes::from(vec![i as u8; 3_000])));
+            let result = store.put_message(msg).await;
+            assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        }
+        let end = store.commit_log.get_max_offset();
+        while store.try_flush().unwrap().durable < end {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn local(store: &LocalFileMessageStore, topic: &'static str, count: i64) {
+        let drained = store
+            .reput_message_service
+            .notify_handle()
+            .wait_until_dispatched(DEADLINE)
+            .await;
+        let actual = store.get_max_offset_in_queue(&CheetahString::from_static_str(topic), 0);
+        assert_eq!(actual, count, "local consume queue for {topic}");
+        assert!(drained, "reput must not wait for the tiered worker");
+    }
+
+    async fn until(condition: impl Fn() -> bool) {
+        tokio::time::timeout(DEADLINE, async {
+            while !condition() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("tiered dispatcher did not make progress");
+    }
+
+    async fn uploaded(store: &LocalFileMessageStore, topic: &str, count: i64) {
+        let tiered = store.tiered_store.as_ref().unwrap().inner();
+        let dispatcher = tiered.dispatcher();
+        let end = store.commit_log.get_max_offset() as u64;
+        until(|| {
+            dispatcher
+                .health()
+                .cursor()
+                .is_some_and(|cursor| cursor.next_offset() == end)
+        })
+        .await;
+        for offset in 0..count {
+            let result = tiered
+                .fetcher()
+                .get_message(topic.to_owned(), 0, offset, 1)
+                .await
+                .unwrap();
+            assert_eq!(
+                result.messages.len(),
+                1,
+                "{topic} offset {offset}, status {:?}, max {}",
+                result.status,
+                result.max_offset
+            );
+            assert!(result.messages[0]
+                .windows(3_000)
+                .any(|body| body == [offset as u8; 3_000]));
+        }
+    }
+
+    #[tokio::test]
+    async fn file_rolls_do_not_stop_local_or_tiered_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        send(&mut store, "A", 60).await;
+        send(&mut store, "B", 40).await;
+        assert!(store.commit_log.get_max_offset() >= 3 * FILE_SIZE as i64);
+        local(&store, "B", 40).await;
+        local(&store, "A", 60).await;
+        uploaded(&store, "A", 60).await;
+        uploaded(&store, "B", 40).await;
+        store.shutdown().await;
+        drop(store);
+
+        let mut restarted = open(&root).await;
+        send(&mut restarted, "B", 40).await;
+        local(&restarted, "B", 80).await;
+        uploaded(&restarted, "A", 60).await;
+        uploaded(&restarted, "B", 80).await;
+        restarted.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn progress_write_failure_is_retried_without_stalling_consumers() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        let dispatcher = store.tiered_store.as_ref().unwrap().inner().dispatcher();
+        until(|| dispatcher.health().cursor().is_some()).await;
+        let blocker = root.path().join("tiered/config/tieredDispatchProgress.bin.tmp");
+        std::fs::create_dir_all(&blocker).unwrap();
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        send(&mut store, "A", 1).await;
+        until(|| dispatcher.health().persistence_failures() >= 3).await;
+        assert!(!tiered.is_dispatch_ready());
+        send(&mut store, "B", 40).await;
+        local(&store, "B", 40).await;
+        std::fs::remove_dir(blocker).unwrap();
+        uploaded(&store, "B", 40).await;
+        assert!(tiered.is_dispatch_ready());
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stopped_worker_keeps_unuploaded_files_pinned() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        tiered.shutdown().await.unwrap();
+        send(&mut store, "A", 60).await;
+        local(&store, "A", 60).await;
+        for file in std::fs::read_dir(root.path().join("commitlog")).unwrap() {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(file.unwrap().path())
+                .unwrap();
+            file.sync_all().unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))
+                .unwrap();
+        }
+        store.clean_commit_log_service.execute_delete_files_manually();
+        store.clean_commit_log_service.run();
+        assert_eq!(
+            store.get_min_phy_offset(),
+            0,
+            "cleanup removed unuploaded CommitLog files"
+        );
+        assert_eq!(tiered.minimum_pinned_wal_segment(), Some(0));
+        store.shutdown().await;
+    }
+    #[tokio::test]
+    async fn restart_does_not_put_a_large_upload_backlog_in_front_of_new_consumers() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        let tiered = store.tiered_store.as_ref().unwrap();
+        until(|| tiered.inner().dispatcher().health().cursor().is_some()).await;
+        tiered.shutdown().await.unwrap();
+        send(&mut store, "backlog", 400).await;
+        local(&store, "backlog", 400).await;
+        store.shutdown().await;
+        drop(store);
+
+        // Hold the first new checkpoint until the new local CQ is visible.
+        let blocker = root.path().join("tiered/config/tieredDispatchProgress.bin.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        let mut restarted = open(&root).await;
+        let dispatcher = restarted.tiered_store.as_ref().unwrap().inner().dispatcher();
+        until(|| dispatcher.health().persistence_failures() > 0).await;
+        send(&mut restarted, "live", 1).await;
+        local(&restarted, "live", 1).await;
+        assert_eq!(dispatcher.health().cursor().unwrap().next_offset(), 0);
+        std::fs::remove_dir(blocker).unwrap();
+        uploaded(&restarted, "live", 1).await;
+        uploaded(&restarted, "backlog", 400).await;
+        restarted.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn forced_expiry_seals_the_old_extent_and_keeps_the_first_surviving_message() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        send(&mut store, "A", 1).await;
+        local(&store, "A", 1).await;
+        uploaded(&store, "A", 1).await;
+        store.tiered_store.as_ref().unwrap().shutdown().await.unwrap();
+        send(&mut store, "A", 60).await;
+        local(&store, "A", 61).await;
+        store
+            .clean_commit_log_service
+            .set_disk_clean_decision_override(Some(DiskCleanDecision {
+                should_delete: true,
+                clean_immediately: true,
+            }));
+        store.clean_commit_log_service.run();
+        let minimum = store.get_min_phy_offset();
+        assert!(minimum > 0);
+        let mut first = None;
+        store.commit_log.read_handle().walk_records(
+            minimum,
+            store.commit_log.get_max_offset(),
+            FILE_SIZE as usize,
+            |request| {
+                first.get_or_insert(request.consume_queue_offset);
+            },
+        );
+        let first = first.unwrap();
+        assert!(first > 1);
+        store.shutdown().await;
+        drop(store);
+
+        let mut restarted = open(&root).await;
+        let tiered = restarted.tiered_store.as_ref().unwrap().inner();
+        let dispatcher = tiered.dispatcher();
+        let end = restarted.commit_log.get_max_offset() as u64;
+        until(|| {
+            dispatcher
+                .health()
+                .cursor()
+                .is_some_and(|cursor| cursor.next_offset() == end)
+        })
+        .await;
+        let fetcher = tiered.fetcher();
+        let gap = fetcher.get_message("A".into(), 0, 1, 1).await.unwrap();
+        assert!(gap.messages.is_empty());
+        assert_eq!(gap.next_begin_offset, first);
+        for offset in [0, first, 60] {
+            let message = fetcher.get_message("A".into(), 0, offset, 1).await.unwrap();
+            assert_eq!(message.messages.len(), 1);
+            assert!(message.messages[0]
+                .windows(3_000)
+                .any(|body| body == [offset as u8; 3_000]));
+        }
+        restarted.shutdown().await;
+    }
+
+    #[derive(Default, Clone)]
+    struct PausedProvider {
+        inner: rocketmq_tieredstore::MemoryProvider,
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+        paused: Arc<AtomicBool>,
+    }
+
+    impl TieredStoreProvider for PausedProvider {
+        async fn create_segment(
+            &self,
+            _: StoreOperation,
+            path: String,
+            ty: FileSegmentType,
+            base: u64,
+            size: u64,
+        ) -> Result<TieredFileSegment<Self>, StoreError> {
+            let metadata = rocketmq_tieredstore::FileSegmentMetadata::new(path.clone(), ty, base);
+            Ok(TieredFileSegment::new(path, ty, base, size, metadata, self.clone()))
+        }
+
+        async fn segment_size(&self, op: StoreOperation, path: String) -> Result<u64, StoreError> {
+            self.inner.segment_size(op, path).await
+        }
+
+        async fn read(&self, op: StoreOperation, path: String, pos: u64, len: usize) -> Result<Bytes, StoreError> {
+            self.inner.read(op, path, pos, len).await
+        }
+
+        async fn write(&self, op: StoreOperation, path: String, pos: u64, data: Bytes) -> Result<usize, StoreError> {
+            if self.paused.load(Ordering::Acquire) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.write(op, path, pos, data).await
+        }
+
+        async fn delete(&self, op: StoreOperation, path: String) -> Result<(), StoreError> {
+            self.inner.delete(op, path).await
+        }
+    }
+
+    #[tokio::test]
+    async fn hanging_provider_cannot_hold_reput_even_after_the_channel_fills() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open(&root).await;
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        tiered.shutdown().await.unwrap();
+        let provider = PausedProvider::default();
+        let mut config = tiered.inner().config().clone();
+        config.store_path_root_dir = root.path().join("paused");
+        config.max_pending_tasks = 2;
+        let paused = TieredStore::with_provider(
+            config,
+            provider.clone(),
+            store.runtime_scope.task_group("tiered-paused"),
+        )
+        .unwrap()
+        .unwrap();
+        paused.load().await.unwrap();
+        paused.start().await.unwrap();
+        provider.paused.store(true, Ordering::Release);
+        tiered.start_test_reader(&paused).await;
+        send(&mut store, "A", 1).await;
+        tokio::time::timeout(DEADLINE, provider.entered.notified())
+            .await
+            .unwrap();
+        send(&mut store, "B", 40).await;
+        local(&store, "B", 40).await;
+        assert_eq!(paused.dispatcher().health().cursor().unwrap().next_offset(), 0);
+        provider.paused.store(false, Ordering::Release);
+        provider.release.notify_one();
+        let end = store.commit_log.get_max_offset() as u64;
+        until(|| {
+            paused
+                .dispatcher()
+                .health()
+                .cursor()
+                .is_some_and(|cursor| cursor.next_offset() == end)
+        })
+        .await;
+        assert_eq!(
+            paused
+                .fetcher()
+                .get_message("B".into(), 0, 39, 1)
+                .await
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+        paused.shutdown().await.unwrap();
+        store.shutdown().await;
     }
 }
