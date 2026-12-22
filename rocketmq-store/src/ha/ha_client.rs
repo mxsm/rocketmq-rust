@@ -26,10 +26,11 @@ pub trait HAClient: Sync {
     /// This terminates all connections and stops background tasks.
     async fn shutdown(&self);
 
-    /// Wakeup the HA client
+    /// Marks the client as `Ready` unless its owner has been cancelled or the
+    /// client is already in `Shutdown`.
     ///
-    /// This forces the client to attempt reconnection if it's currently idle
-    /// or disconnected.
+    /// The service loop attempts the connection. Calling `wakeup` does not
+    /// interrupt a pending reconnect delay.
     async fn wakeup(&self);
 
     /// Records the master address. An empty string clears the stored address.
