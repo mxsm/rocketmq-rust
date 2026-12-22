@@ -667,6 +667,7 @@ impl TopicRequestHandler {
             topic_names, metadata
         );
         let response = RemotingCommand::create_java_default_error_response_command();
+        let mut unchanged_topics = HashSet::new();
         for topic_config in request_body.topic_config_list.iter() {
             let topic = topic_config.topic_name.as_ref().unwrap().as_str();
             let result = TopicValidator::validate_topic(topic);
@@ -704,18 +705,28 @@ impl TopicRequestHandler {
                      idempotent, caller address={}",
                     topic, metadata,
                 );
-                return Ok(Some(RemotingCommand::create_success_response_command()));
+                unchanged_topics.insert(topic.to_owned());
             }
         }
 
         let mut topic_config_list = request_body.topic_config_list;
+        topic_config_list.retain(|topic_config| {
+            topic_config
+                .topic_name
+                .as_ref()
+                .is_none_or(|topic| !unchanged_topics.contains(topic.as_str()))
+        });
+        if topic_config_list.is_empty() {
+            return Ok(Some(RemotingCommand::create_success_response_command()));
+        }
         let (topic_config_list, data_version) = broker_runtime_inner.topic_config_manager().update_topic_config_list(
             topic_config_list.as_mut_slice(),
             broker_runtime_inner.topic_config_state_machine_version(),
         );
         broker_config_request_handler
             .persist_and_register_topic_updates(topic_config_list, data_version)
-            .await?;
+            .await
+            .and_then(topic_config_command_result)?;
         Ok(Some(RemotingCommand::create_success_response_command()))
     }
 
@@ -1193,6 +1204,7 @@ mod tests {
     use rocketmq_model::common::mix_all::METADATA_SCOPE_GLOBAL;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::protocol::body::create_topic_list_request_body::CreateTopicListRequestBody;
     use rocketmq_protocol::protocol::body::supervised_mutation::{
         ExpectedState, MutationPersistenceState, StateCasResultBody, SupervisedTopicConfig,
         SupervisedTopicConfigCasRequestBody,
@@ -1349,6 +1361,41 @@ mod tests {
             .get_topic_queue_mapping("static-topic")
             .expect("mapping detail should be persisted");
         assert_eq!(mapping.topic_queue_mapping_info.topic.as_deref(), Some("static-topic"));
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn topic_list_with_an_unchanged_topic_still_creates_the_others() {
+        let runtime = new_test_runtime("topic-list").await;
+        let admin = runtime.admin_runtime_for_test();
+        let handler = TopicRequestHandler::new();
+        let broker_config_request_handler = BrokerConfigRequestHandler::new(admin.clone());
+        let existing = TopicConfig::with_queues("existing-topic", 2, 2);
+        admin.topic_config_manager().put_topic_config(existing.clone());
+
+        let body = CreateTopicListRequestBody {
+            topic_config_list: vec![existing, TopicConfig::with_queues("new-topic", 4, 4)],
+        };
+        let mut request = RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateTopicList)
+            .set_body(body.encode().expect("encode topic list"));
+        let response = handler
+            .update_and_create_topic_list(
+                &broker_config_request_handler,
+                &AdminRequestMetadata::network_for_test("127.0.0.1:10911".parse().expect("test peer")),
+                RequestCode::UpdateAndCreateTopicList,
+                &mut request,
+            )
+            .await
+            .expect("create topic list should run")
+            .expect("create topic list should return a response");
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        let created = admin
+            .topic_config_manager()
+            .get_topic_config("new-topic")
+            .expect("the new topic should be created");
+        assert_eq!(created.write_queue_nums, 4);
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
