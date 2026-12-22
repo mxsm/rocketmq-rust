@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Display;
+use std::fmt::Write;
 
 use rocketmq_error::Result;
 use rocketmq_model::message::MessageQueue;
@@ -300,41 +301,40 @@ impl ConsumerRunningInfo {
     }
 
     pub fn analyze_process_queue_at(client_id: String, info: ConsumerRunningInfo, now_millis: u64) -> Result<String> {
-        let mut sb = String::new();
-        let push = matches!(info.consume_type, ConsumeType::ConsumePassively);
+        let mut report = String::new();
+        if !info.is_push_type() {
+            return Ok(report);
+        }
 
-        let order_msg = info.consume_orderly;
-
-        if push {
-            for (k, v) in &info.mq_table {
-                if order_msg {
-                    if !v.locked {
-                        sb.push_str(&format!(
-                            "{} {} can't lock for a while, {}ms\n",
-                            client_id,
-                            k,
-                            now_millis.saturating_sub(v.last_lock_timestamp)
-                        ));
-                    } else if v.droped && v.try_unlock_times > 0 {
-                        sb.push_str(&format!(
-                            "{} {} unlock {} times, still failed\n",
-                            client_id, k, v.try_unlock_times
-                        ));
-                    }
-                } else {
-                    let diff = now_millis.saturating_sub(v.last_consume_timestamp);
-
-                    if diff > (1000 * 60) && v.cached_msg_count > 0 {
-                        sb.push_str(&format!(
-                            "{} {} can't consume for a while, maybe blocked, {}ms\n",
-                            client_id, k, diff
-                        ));
-                    }
+        let mut append = |line: std::fmt::Arguments<'_>| {
+            // Leave healthy reports empty and reserve a typical line on the first warning.
+            if report.is_empty() {
+                report.reserve(128);
+            }
+            writeln!(report, "{line}")
+                .map_err(|error| crate::error::serialization_source("format", "process queue analysis", error))
+        };
+        for (queue, state) in &info.mq_table {
+            if info.consume_orderly {
+                if !state.locked {
+                    let age = now_millis.saturating_sub(state.last_lock_timestamp);
+                    append(format_args!("{client_id} {queue} can't lock for a while, {age}ms"))?;
+                } else if state.droped && state.try_unlock_times > 0 {
+                    append(format_args!(
+                        "{client_id} {queue} unlock {} times, still failed",
+                        state.try_unlock_times
+                    ))?;
+                }
+            } else {
+                let age = now_millis.saturating_sub(state.last_consume_timestamp);
+                if age > 60_000 && state.cached_msg_count > 0 {
+                    append(format_args!(
+                        "{client_id} {queue} can't consume for a while, maybe blocked, {age}ms"
+                    ))?;
                 }
             }
         }
-
-        Ok(sb)
+        Ok(report)
     }
 }
 
