@@ -34,6 +34,7 @@ use crate::file::FileSegment;
 use crate::file::FileSegmentStatus;
 use crate::file::FileSegmentType;
 use crate::file::TieredFileSegment;
+use crate::metadata::FileSegmentMetadata;
 use crate::metadata::JsonMetadataStore;
 use crate::metadata::TieredMetadataStore;
 use crate::metadata::TopicQueueMetadata;
@@ -78,6 +79,29 @@ impl ConsumeQueueUnit {
             size: i32::from_be_bytes(size),
             tags_code: i64::from_be_bytes(tags_code),
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RecoveryReference {
+    index: usize,
+    relative: u64,
+    size: usize,
+}
+
+#[derive(Clone)]
+struct RecoverySegment {
+    metadata: FileSegmentMetadata,
+    actual: u64,
+    committed: u64,
+    first: Option<RecoveryReference>,
+    last: Option<RecoveryReference>,
+}
+impl RecoverySegment {
+    fn accept(&mut self, unit: RecoveryReference, end: u64) {
+        self.committed = end;
+        self.first.get_or_insert(unit);
+        self.last = Some(unit);
     }
 }
 
@@ -138,6 +162,7 @@ where
         read_ahead_cache: Arc<ReadAheadCache>,
         metrics: Arc<TieredStoreMetrics>,
     ) -> Self {
+        metadata_store.bind_provider(&provider);
         Self {
             topic,
             queue_id,
@@ -213,6 +238,7 @@ where
             segment.commit().await?;
             segment.seal().await?;
             self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+            self.metadata_store.flush().await?;
         }
         // The next CL append allocates its segment at the sealed end.
         self.ensure_writable_segment(
@@ -271,18 +297,19 @@ where
             Err(_) if !self.has_staged_writes() => return Ok(()),
             Err(error) => return Err(error),
         };
-        let commit_log_segments = { self.commit_log_segments.lock().clone() };
-        for segment in commit_log_segments {
-            segment.commit().await?;
-            self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+        // Rolled segments are already committed and sealed. Touch only
+        // the two writable tails, independent of the queue history.
+        let cl = self.commit_log_segments.lock().last().cloned();
+        let cq = self.consume_queue_segments.lock().last().cloned();
+        let mut changed = false;
+        for segment in [cl, cq].into_iter().flatten() {
+            if segment.append_position() != segment.commit_position() {
+                segment.commit().await?;
+                self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+                changed = true;
+            }
         }
-
-        let consume_queue_segments = { self.consume_queue_segments.lock().clone() };
-        for segment in consume_queue_segments {
-            segment.commit().await?;
-            self.metadata_store.upsert_file_segment(segment.metadata()).await?;
-        }
-        if !self.consume_queue_segments.lock().is_empty() {
+        if changed && !self.consume_queue_segments.lock().is_empty() {
             self.refresh_queue_metadata().await?;
         }
         Ok(())
@@ -291,12 +318,9 @@ where
     pub async fn recover(&self) -> Result<(), StoreError> {
         let _writer = self.try_writer()?;
         let (cq_end, cl_end) = self.metadata_store.queue_ends(&self.topic, self.queue_id);
-        self.retained_cq_end.store(cq_end, Ordering::Release);
-        self.retained_cl_end.store(cl_end, Ordering::Release);
-        let mut commit_log_segments = Vec::new();
-        let mut consume_queue_segments = Vec::new();
-
-        for mut metadata in self
+        let mut logs = Vec::new();
+        let mut queues = Vec::new();
+        for metadata in self
             .metadata_store
             .list_file_segments(&self.topic, self.queue_id)
             .await?
@@ -304,16 +328,75 @@ where
             if metadata.status == FileSegmentStatus::Deleted {
                 continue;
             }
-            let max_size = self.max_segment_size(StoreOperation::Load, metadata.segment_type)?;
-            let real_size = self
+            let actual = self
                 .provider
                 .segment_size(StoreOperation::Load, metadata.path.clone())
                 .await?;
-            if metadata.size != real_size {
-                metadata.size = real_size.min(max_size);
-                self.metadata_store.upsert_file_segment(metadata.clone()).await?;
+            let segments = match metadata.segment_type {
+                FileSegmentType::CommitLog => &mut logs,
+                FileSegmentType::ConsumeQueue => &mut queues,
+                FileSegmentType::Index => continue,
+            };
+            segments.push(RecoverySegment {
+                metadata,
+                actual,
+                committed: 0,
+                first: None,
+                last: None,
+            });
+        }
+        let mut clipped = false;
+        for queue in &mut queues {
+            if self.scan_queue(queue, &mut logs).await? {
+                clipped = true;
+                break;
             }
-            let segment = Arc::new(TieredFileSegment::new_with_metrics(
+            clipped |= queue.committed < queue.actual || queue.committed < queue.metadata.size;
+        }
+        // Retain ends across expiry, but never let a stale snapshot move
+        // append beyond an incomplete tail. Sparse, sealed extents can have
+        // a higher retained end when newer segments have already expired.
+        let retained = !clipped
+            && queues
+                .iter()
+                .all(|segment| segment.metadata.status == FileSegmentStatus::Sealed);
+        self.retained_cq_end
+            .store(if retained { cq_end } else { 0 }, Ordering::Release);
+        self.retained_cl_end
+            .store(if retained { cl_end } else { 0 }, Ordering::Release);
+        let mut cl = Vec::new();
+        let mut cq = Vec::new();
+        for mut segment in logs.iter().chain(&queues).cloned() {
+            let target = match segment.metadata.segment_type {
+                FileSegmentType::ConsumeQueue => &mut cq,
+                _ => &mut cl,
+            };
+            // Reconstruct only the two timestamps needed for expiry. Never
+            // read the payload of every message during recovery.
+            if segment.metadata.size != segment.committed || segment.metadata.begin_timestamp == i64::MAX {
+                if let Some(first) = segment.first {
+                    if let Some(stamp) = self.recovery_timestamp(first, &logs).await? {
+                        segment.metadata.begin_timestamp = stamp;
+                    }
+                }
+                if let Some(last) = segment.last {
+                    if let Some(stamp) = self.recovery_timestamp(last, &logs).await? {
+                        segment.metadata.end_timestamp = stamp;
+                    }
+                }
+            }
+            let mut metadata = segment.metadata;
+            let pending_expiry = retained && segment.committed == 0 && metadata.status == FileSegmentStatus::Sealed;
+            if !pending_expiry && (segment.committed < segment.actual || segment.committed < metadata.size) {
+                metadata.status = FileSegmentStatus::New;
+            }
+            metadata.size = segment.committed;
+            self.metadata_store.upsert_file_segment(metadata.clone()).await?;
+            if metadata.size == 0 && !pending_expiry && (!target.is_empty() || retained) {
+                continue;
+            }
+            let max_size = self.max_segment_size(StoreOperation::Load, metadata.segment_type)?;
+            target.push(Arc::new(TieredFileSegment::new_with_metrics(
                 metadata.path.clone(),
                 metadata.segment_type,
                 metadata.base_offset,
@@ -321,22 +404,74 @@ where
                 metadata,
                 self.provider.clone(),
                 self.metrics.clone(),
-            ));
-            match segment.segment_type() {
-                FileSegmentType::CommitLog => commit_log_segments.push(segment),
-                FileSegmentType::ConsumeQueue => consume_queue_segments.push(segment),
-                FileSegmentType::Index => {}
-            }
+            )));
         }
-
-        commit_log_segments.sort_by_key(|segment| segment.base_offset());
-        consume_queue_segments.sort_by_key(|segment| segment.base_offset());
-        *self.commit_log_segments.lock() = commit_log_segments;
-        *self.consume_queue_segments.lock() = consume_queue_segments;
+        *self.commit_log_segments.lock() = cl;
+        *self.consume_queue_segments.lock() = cq;
         if !self.consume_queue_segments.lock().is_empty() {
             self.refresh_queue_metadata().await?;
         }
         Ok(())
+    }
+
+    async fn scan_queue(&self, queue: &mut RecoverySegment, logs: &mut [RecoverySegment]) -> Result<bool, StoreError> {
+        const UNIT: u64 = CONSUME_QUEUE_UNIT_SIZE as u64;
+        let aligned = queue.actual / UNIT * UNIT;
+        while queue.committed < aligned {
+            let len = (aligned - queue.committed).min(UNIT * 4096) as usize;
+            let bytes = self
+                .provider
+                .read(StoreOperation::Load, queue.metadata.path.clone(), queue.committed, len)
+                .await?;
+            if bytes.len() != len {
+                return Err(error::state_corrupted(StoreOperation::Load));
+            }
+            for chunk in bytes.chunks_exact(CONSUME_QUEUE_UNIT_SIZE) {
+                let unit = ConsumeQueueUnit::decode_slice(StoreOperation::Load, chunk)?;
+                if unit.size <= 0 || unit.commit_log_offset < 0 {
+                    return Ok(true);
+                }
+                let pos = unit.commit_log_offset as u64;
+                let Some(index) = logs.partition_point(|s| s.metadata.base_offset <= pos).checked_sub(1) else {
+                    return Ok(true);
+                };
+                let log = &mut logs[index];
+                let relative = pos - log.metadata.base_offset;
+                let end = relative + unit.size as u64;
+                if end > log.actual || relative < log.committed {
+                    return Ok(true);
+                }
+                let reference = RecoveryReference {
+                    index,
+                    relative,
+                    size: unit.size as usize,
+                };
+                log.accept(reference, end);
+                queue.accept(reference, queue.committed + UNIT);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn recovery_timestamp(
+        &self,
+        reference: RecoveryReference,
+        logs: &[RecoverySegment],
+    ) -> Result<Option<i64>, StoreError> {
+        const HEADER: usize = MESSAGE_STORE_TIMESTAMP_POSITION + 8;
+        if reference.size < HEADER {
+            return Ok(None);
+        }
+        let bytes = self
+            .provider
+            .read(
+                StoreOperation::Load,
+                logs[reference.index].metadata.path.clone(),
+                reference.relative,
+                HEADER,
+            )
+            .await?;
+        Ok(decode_message_store_timestamp(&bytes))
     }
 
     pub fn commit_log_append_offset(&self) -> u64 {
@@ -419,6 +554,7 @@ where
         // Record both ends before any object can disappear, even if a later
         // delete succeeds while an earlier one has to be retried.
         self.refresh_queue_metadata().await?;
+        self.metadata_store.flush().await?;
         self.retained_cq_end
             .store(self.consume_queue_commit_offset(), Ordering::Release);
         self.retained_cl_end
@@ -453,6 +589,7 @@ where
         if newest != i64::MIN && newest < cutoff && segment.metadata().status == FileSegmentStatus::New {
             segment.seal().await?;
             self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+            self.metadata_store.flush().await?;
         }
         Ok(())
     }
@@ -656,6 +793,7 @@ where
             segment.commit().await?;
             segment.seal().await?;
             self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+            self.metadata_store.flush().await?;
         }
 
         let path = segment_path(&self.topic, self.queue_id, segment_type, absolute_offset);
@@ -863,7 +1001,7 @@ where
     }
 }
 
-fn segment_path(topic: &str, queue_id: i32, segment_type: FileSegmentType, base_offset: u64) -> String {
+pub(super) fn segment_path(topic: &str, queue_id: i32, segment_type: FileSegmentType, base_offset: u64) -> String {
     let segment_name = match segment_type {
         FileSegmentType::CommitLog => "commitlog",
         FileSegmentType::ConsumeQueue => "consumequeue",
@@ -1182,6 +1320,221 @@ mod tests {
                 .await?,
             2
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkpoint_cost_is_independent_of_history_and_sealing_forces_a_flush() -> Result<(), StoreError> {
+        for segments in [1, 50] {
+            let root = tempfile::tempdir().unwrap();
+            let config = Arc::new(TieredStoreConfig {
+                store_path_root_dir: root.path().into(),
+                commit_log_segment_size: 130,
+                consume_queue_segment_size: 40,
+                ..Default::default()
+            });
+            let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+            let file = TieredFlatFile::new("Cost".into(), 0, config, metadata.clone(), MemoryProvider::default());
+            for offset in 0..(segments * 2 - 1) {
+                let before = metadata.successful_persist_count();
+                put_recovery_pair(&file, offset).await?;
+                if offset > 0 && offset % 2 == 0 {
+                    assert!(metadata.successful_persist_count() > before);
+                }
+            }
+            assert_eq!(file.commit_log_segments.lock().len(), segments as usize);
+            let before = metadata.successful_persist_count();
+            put_recovery_pair(&file, segments * 2 - 1).await?;
+            assert_eq!(metadata.successful_persist_count() - before, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkpoint_recovers_new_segments_after_the_last_snapshot() -> Result<(), StoreError> {
+        use crate::file::TieredFlatFileStore;
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            commit_log_segment_size: 130,
+            consume_queue_segment_size: 40,
+            ..Default::default()
+        });
+        let provider = MemoryProvider::default();
+        {
+            let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+            let file = TieredFlatFile::new("New".into(), 0, config.clone(), metadata.clone(), provider.clone());
+            for offset in 0..2 {
+                put_recovery_pair(&file, offset).await?;
+            }
+            metadata.flush().await?;
+            for offset in 2..4 {
+                put_recovery_pair(&file, offset).await?;
+            }
+        }
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        metadata.load().await?;
+        assert!(metadata.list_all_file_segments().await?.len() < 4);
+        let files = TieredFlatFileStore::new(config, metadata.clone(), provider);
+        files.load().await?;
+        let file = files.get("New", 0).unwrap();
+        assert_eq!(file.consume_queue_commit_offset(), 4);
+        let segments = metadata.list_all_file_segments().await?;
+        assert_eq!(segments.len(), 4);
+        for segment in segments.iter().filter(|record| record.base_offset > 0) {
+            assert_eq!((segment.begin_timestamp, segment.end_timestamp), (102, 103));
+        }
+        Ok(())
+    }
+
+    async fn put_recovery_pair<P: TieredStoreProvider>(
+        file: &TieredFlatFile<P>,
+        offset: i64,
+    ) -> Result<(), StoreError> {
+        let stamp = 100 + offset;
+        let data = message_with_store_timestamp(stamp, b"x");
+        let size = data.len() as i32;
+        let pos = file.append_commit_log(data, stamp).await?;
+        file.append_consume_queue(
+            offset,
+            ConsumeQueueUnit {
+                commit_log_offset: pos as i64,
+                size,
+                tags_code: 1,
+            },
+            stamp,
+        )
+        .await?;
+        file.commit().await
+    }
+
+    #[tokio::test]
+    async fn recovery_without_a_snapshot_discovers_orphan_segments_and_times() -> Result<(), StoreError> {
+        use crate::dispatcher::DefaultTieredDispatcher;
+        use crate::dispatcher::TieredDispatchRequest;
+        use crate::dispatcher::TieredDispatcher;
+        use crate::file::TieredFlatFileStore;
+        use rocketmq_store_api::DerivedRecordId;
+        use tokio_util::sync::CancellationToken;
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            ..Default::default()
+        });
+        let provider = crate::provider::PosixProvider::new(root.path().into());
+        {
+            let files = TieredFlatFileStore::new(
+                config.clone(),
+                Arc::new(JsonMetadataStore::new(config.clone())),
+                provider.clone(),
+            );
+            let file = files.get_or_create("Crash".into(), 3)?;
+            for i in 0..3 {
+                put_recovery_pair(&file, i).await?;
+            }
+        }
+        assert!(!root.path().join("config/tieredStoreMetadata.json").exists());
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        metadata.load().await?;
+        let files = TieredFlatFileStore::new(config.clone(), metadata.clone(), provider);
+        files.load().await?;
+        let file = files.get("Crash", 3).unwrap();
+        for i in 0..3 {
+            assert_eq!(
+                file.read_message_by_queue_offset(i).await?,
+                Some(message_with_store_timestamp(100 + i, b"x"))
+            );
+        }
+        let segments = metadata.list_all_file_segments().await?;
+        assert_eq!(segments.len(), 2);
+        for segment in segments {
+            assert_eq!((segment.begin_timestamp, segment.end_timestamp), (100, 102));
+        }
+        // The source checkpoint did not advance before the crash. Replaying
+        // the same queue offsets must not append a second copy.
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("tiered-replay");
+        let dispatcher = DefaultTieredDispatcher::new(
+            config.clone(),
+            Arc::new(files),
+            CancellationToken::new(),
+            runtime.root_group().clone(),
+        );
+        dispatcher.start().await?;
+        for offset in 0..3 {
+            let record = DerivedRecordId::try_new(config.source_epoch, offset * 65, 65).unwrap();
+            let stamp = 100 + offset as i64;
+            dispatcher
+                .dispatch_derived(
+                    record,
+                    TieredDispatchRequest {
+                        topic: "Crash".into(),
+                        queue_id: 3,
+                        queue_offset: offset as i64,
+                        commit_log_offset: (offset * 65) as i64,
+                        message_size: 65,
+                        tags_code: 1,
+                        store_timestamp: stamp,
+                        keys: None,
+                        uniq_key: None,
+                        offset_id: None,
+                        sys_flag: 0,
+                        body: Some(message_with_store_timestamp(stamp, b"x")),
+                    },
+                )
+                .await?;
+        }
+        dispatcher.shutdown().await?;
+        assert_eq!(dispatcher.health().cursor().unwrap().next_offset(), 195);
+        assert_eq!(dispatcher.health().retry_count(), 0);
+        assert_eq!(file.commit_log_append_offset(), 195);
+        assert_eq!(file.consume_queue_commit_offset(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recovery_clips_torn_cq_and_stops_at_first_out_of_range_reference() -> Result<(), StoreError> {
+        for torn in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let config = Arc::new(TieredStoreConfig {
+                store_path_root_dir: root.path().into(),
+                ..Default::default()
+            });
+            let provider = MemoryProvider::default();
+            let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+            let file = TieredFlatFile::new("Crash".into(), 0, config.clone(), metadata.clone(), provider.clone());
+            for i in 0..3 {
+                put_recovery_pair(&file, i).await?;
+            }
+            metadata.persist().await?;
+            let cq = segment_path("Crash", 0, FileSegmentType::ConsumeQueue, 0);
+            let bad_unit = ConsumeQueueUnit {
+                commit_log_offset: 194,
+                size: 2,
+                tags_code: 1,
+            }
+            .encode();
+            let (start, tail, end) = if torn {
+                (60, Bytes::from_static(b"trailer"), 3)
+            } else {
+                (20, bad_unit, 1)
+            };
+            provider
+                .write(StoreOperation::AppendDerived, cq.clone(), start, tail)
+                .await?;
+            drop(file);
+            let recovered = TieredFlatFile::new("Crash".into(), 0, config, metadata, provider.clone());
+            recovered.recover().await?;
+            assert_eq!(recovered.consume_queue_commit_offset(), end);
+            assert_eq!(recovered.commit_log_append_offset(), end as u64 * 65);
+            assert_eq!(recovered.read_message_by_queue_offset(end).await?, None);
+            assert_eq!(recovered.read_commit_log(end as u64 * 65, 1).await?, None);
+            assert_eq!(
+                provider.segment_size(StoreOperation::Load, cq).await?,
+                if torn { 67 } else { 60 }
+            );
+            put_recovery_pair(&recovered, end).await?;
+            assert_eq!(recovered.read_message_store_timestamp(end).await?, Some(100 + end));
+        }
         Ok(())
     }
 

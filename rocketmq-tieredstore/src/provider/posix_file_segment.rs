@@ -462,7 +462,12 @@ impl TieredStoreProvider for PosixProvider {
     }
 
     async fn list(&self, operation: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
-        let root = self.resolve_existing(operation, &prefix, PathAccess::Read).await?;
+        let root = if prefix.is_empty() && operation == StoreOperation::Load {
+            Self::validate_root(&self.root, operation)?;
+            self.root.clone()
+        } else {
+            self.resolve_existing(operation, &prefix, PathAccess::Read).await?
+        };
         let metadata = match tokio::fs::symlink_metadata(&root).await {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

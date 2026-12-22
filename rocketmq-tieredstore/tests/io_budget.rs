@@ -107,3 +107,85 @@ fn report_uses_counter_deltas_and_fractional_per_message_costs() {
         0.0
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_thousand_messages_need_no_per_message_metadata_writes() -> DispatchResult<()> {
+    use rocketmq_store_api::DerivedRecordId;
+    use rocketmq_tieredstore::TieredDispatchRequest;
+
+    let root = tempfile::tempdir()?;
+    let config = Arc::new(TieredStoreConfig {
+        store_path_root_dir: root.path().into(),
+        storage_provider_id: "posix".into(),
+        message_index_enable: false,
+        delete_file_enable: false,
+        source_wal_segment_size: 4,
+        ..TieredStoreConfig::default()
+    });
+    let context = RuntimeContext::from_current("tieredstore-io-batch");
+    let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+    let files = Arc::new(TieredFlatFileStore::new(
+        config.clone(),
+        metadata.clone(),
+        PosixProvider::new(root.path().into()),
+    ));
+    let dispatcher = DefaultTieredDispatcher::new(
+        config.clone(),
+        files.clone(),
+        CancellationToken::new(),
+        context.root_group().clone(),
+    );
+    dispatcher.start().await?;
+    for i in 0..1_000 {
+        let record = DerivedRecordId::try_new(config.source_epoch, i * 4, 4).unwrap();
+        dispatcher
+            .dispatch_derived(
+                record,
+                TieredDispatchRequest {
+                    topic: "Budget".into(),
+                    queue_id: 0,
+                    queue_offset: i as i64,
+                    commit_log_offset: (i * 4) as i64,
+                    message_size: 4,
+                    tags_code: 1,
+                    store_timestamp: i as i64,
+                    keys: None,
+                    uniq_key: None,
+                    offset_id: None,
+                    sys_flag: 0,
+                    body: Some(bytes::Bytes::from_static(b"data")),
+                },
+            )
+            .await?;
+    }
+    while dispatcher
+        .health()
+        .cursor()
+        .is_none_or(|cursor| cursor.next_offset() != 4_000)
+    {
+        assert!(dispatcher.health().is_ready());
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dispatcher.metrics().messages_dispatch_total(), 1_000);
+    assert_eq!(metadata.successful_persist_count(), 0);
+    assert_eq!(dispatcher.health().minimum_pinned_wal_segment(), Some(0));
+    let services = rocketmq_tieredstore::service::TieredServiceSet::new(context.root_group().clone());
+    services.start_cleanup(config, files, CancellationToken::new()).await?;
+    tokio::time::advance(std::time::Duration::from_millis(999)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(metadata.successful_persist_count(), 0);
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    while dispatcher.health().minimum_pinned_wal_segment() != Some(4_000) {
+        assert!(dispatcher.health().is_ready());
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(metadata.successful_persist_count(), 1);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(metadata.successful_persist_count(), 1);
+    dispatcher.shutdown().await?;
+    services.shutdown().await?;
+    assert_eq!(services.task_count().await, 0);
+    assert_eq!(metadata.successful_persist_count(), 1);
+    Ok(())
+}

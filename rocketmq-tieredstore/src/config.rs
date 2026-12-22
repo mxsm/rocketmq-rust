@@ -50,6 +50,8 @@ pub struct TieredStoreConfig {
     pub message_index_enable: bool,
     pub storage_provider_id: String,
     pub metadata_provider: String,
+    /// Period between durable metadata and dispatch checkpoints.
+    pub metadata_flush_interval: Duration,
     pub delete_file_enable: bool,
     pub file_reserved_time: Duration,
     pub delete_file_interval: Duration,
@@ -98,6 +100,7 @@ impl Default for TieredStoreConfig {
             message_index_enable: true,
             storage_provider_id: "posix".to_owned(),
             metadata_provider: "json".to_owned(),
+            metadata_flush_interval: Duration::from_secs(1),
             delete_file_enable: true,
             file_reserved_time: Duration::from_secs(72 * 60 * 60),
             delete_file_interval: Duration::from_secs(60 * 60),
@@ -177,6 +180,7 @@ mod tests {
         assert_eq!(config.index_file_max_index_num, 20_000_000);
         assert!(config.message_index_enable);
         assert!(config.delete_file_enable);
+        assert_eq!(config.metadata_flush_interval, Duration::from_secs(1));
         assert_eq!(config.file_reserved_time, Duration::from_secs(72 * 60 * 60));
         assert_eq!(config.delete_file_interval, Duration::from_secs(60 * 60));
         assert_eq!(config.commit_log_rolling_interval, Duration::from_secs(24 * 60 * 60));

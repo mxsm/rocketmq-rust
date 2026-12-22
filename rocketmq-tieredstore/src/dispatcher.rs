@@ -13,7 +13,7 @@
 // limitations under the License.
 
 pub mod dispatch_request;
-mod progress;
+pub(crate) mod progress;
 mod progress_persistence;
 pub mod tiered_dispatcher;
 mod topic_filter;
