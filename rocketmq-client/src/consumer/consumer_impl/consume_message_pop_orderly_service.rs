@@ -836,14 +836,7 @@ impl ConsumeRequest {
         // A receipt may expire while queued or waiting for the queue lock.
         for msg in msgs.iter() {
             let extra = msg.property(MessageConst::PROPERTY_POP_CK)?;
-            let parts = rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil::split(extra);
-            use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
-            let (Ok(pop_time), Ok(invisible)) = (
-                ExtraInfoUtil::get_pop_time(&parts),
-                ExtraInfoUtil::get_invisible_time(&parts),
-            ) else {
-                return None;
-            };
+            let (pop_time, invisible) = super::pop_receipt_times(extra);
             if pop_time <= 0
                 || invisible <= 0
                 || rocketmq_runtime::common::time_utils::current_millis().saturating_sub(pop_time as u64)

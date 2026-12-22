@@ -16,6 +16,7 @@ use std::sync::LazyLock;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::message::StoredMessage;
+use rocketmq_protocol::common::wire_constants::KEY_SEPARATOR;
 
 pub(crate) mod assigned_message_queue;
 pub(crate) mod bounded_consume_scheduler;
@@ -41,6 +42,14 @@ pub(crate) mod pull_request_ext;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod push_consume_bench_support;
 pub(crate) mod re_balance;
+
+// Timeout checks only need the second and third receipt fields. A missing
+// or malformed time keeps its zero timeout sentinel independently of the other.
+fn pop_receipt_times(receipt: &str) -> (i64, i64) {
+    let mut fields = receipt.split(KEY_SEPARATOR).skip(1);
+    let mut next_time = || fields.next().and_then(|value| value.parse().ok()).unwrap_or_default();
+    (next_time(), next_time())
+}
 
 fn retry_origin_message_id(msg: &StoredMessage) -> CheetahString {
     msg.properties
