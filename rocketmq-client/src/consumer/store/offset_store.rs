@@ -179,7 +179,11 @@ impl OffsetStore {
         }
     }
 
-    /// Asynchronously returns a snapshot of the offset table filtered by the given topic.
+    /// Returns a snapshot of the stored offsets for queues matching `topic`.
+    ///
+    /// For an empty `topic`, the local file store includes every queue. The
+    /// remote broker store still requires an exact match and includes only
+    /// queues whose topic is empty.
     pub async fn clone_offset_table(&self, topic: &str) -> HashMap<MessageQueue, i64> {
         match self {
             Self::Remote(store) => store.clone_offset_table(topic).await,
@@ -338,7 +342,11 @@ pub(crate) trait OffsetStoreTrait {
     /// Asynchronously removes the stored offset entry for the specified queue.
     async fn remove_offset(&self, mq: &MessageQueue);
 
-    /// Asynchronously returns a snapshot of the offset table filtered by the given topic.
+    /// Returns a snapshot of the stored offsets for queues matching `topic`.
+    ///
+    /// For an empty `topic`, the local file store includes every queue. The
+    /// remote broker store still requires an exact match and includes only
+    /// queues whose topic is empty.
     async fn clone_offset_table(&self, topic: &str) -> HashMap<MessageQueue, i64>;
 
     /// The remote store submits the offset to the broker. With `is_oneway` set,
