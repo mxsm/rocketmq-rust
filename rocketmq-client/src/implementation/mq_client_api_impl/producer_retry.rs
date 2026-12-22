@@ -126,6 +126,7 @@ impl SendResultIds {
         let region = response
             .ext_fields()
             .and_then(|fields| fields.get(MessageConst::PROPERTY_MSG_REGION))
+            .filter(|region| !region.is_empty())
             .map_or(mix_all::DEFAULT_TRACE_REGION_ID, |region| region.as_str());
         Ok(SendResult {
             send_status,
@@ -636,6 +637,35 @@ mod send_result_topic_tests {
             let hook = hook.unwrap();
             assert_eq!(hook.broker_addr.as_ref(), Some(&addr));
             assert_eq!(hook.mq.as_ref(), Some(&selected_queue));
+        }
+    }
+
+    #[test]
+    fn send_result_defaults_missing_and_empty_trace_regions() {
+        use rocketmq_model::message::Message;
+
+        let ids = SendResultIds::from_outgoing(&Outgoing::Single(Message::default()));
+        let header = SendMessageResponseHeader::new("physical".into(), 0, 0, None, None, None);
+        for (region, expected) in [
+            (None, mix_all::DEFAULT_TRACE_REGION_ID),
+            (Some(""), mix_all::DEFAULT_TRACE_REGION_ID),
+            (Some("region-a"), "region-a"),
+        ] {
+            let mut response = RemotingCommand::create_response_command_with_code(ResponseCode::Success);
+            if let Some(region) = region {
+                response.add_ext_field(MessageConst::PROPERTY_MSG_REGION, region);
+            }
+            let result = ids
+                .build_result(
+                    &"Orders".into(),
+                    None,
+                    &"broker".into(),
+                    SendStatus::SendOk,
+                    &header,
+                    &response,
+                )
+                .unwrap();
+            assert_eq!(result.region_id.as_deref(), Some(expected));
         }
     }
 

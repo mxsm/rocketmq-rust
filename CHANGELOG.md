@@ -185,6 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(model):** Read properties separated by a lone carriage return so a comment or value no longer swallows the next setting ([#15264](https://github.com/mxsm/rocketmq-rust/issues/15264)).
 - **fix(model):** Keep escaped `=` and `:` in property keys so distinct configuration entries no longer overwrite each other ([#15171](https://github.com/mxsm/rocketmq-rust/issues/15171)).
 - **fix(client, broker):** Recognize mixed-case `true` values in `TRAN_MSG` so prepared messages skip automatic batching, carry the transaction flag and reach the half topic ([#15423](https://github.com/mxsm/rocketmq-rust/issues/15423)).
+- **fix(client):** Use the default trace region when a send response contains an empty region so the dispatcher keeps the publish trace ([#15514](https://github.com/mxsm/rocketmq-rust/issues/15514)).
 - **fix(client):** The admin client now reads the broker member group returned after a successful Controller election ([#15079](https://github.com/mxsm/rocketmq-rust/issues/15079)).
 - **fix(admin-cli):** Only show completed consumes in the consumer rows of `queryMsgTraceById`, avoiding false failures for `SubBefore` and producer events ([#15444](https://github.com/mxsm/rocketmq-rust/issues/15444)).
 - `consumerProgress -g` distinguishes an idle group (exit 0) from a missing one (66). `consumerConnection` reports an offline group with exit 66. An incomplete membership check returns 70 for either command ([#14982](https://github.com/mxsm/rocketmq-rust/issues/14982)).
