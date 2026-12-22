@@ -963,6 +963,74 @@ where
         (cq_min, cq_max)
     }
 
+    /// Read the committed prefix of a physical range. Each chunk belongs to a
+    /// single segment. A gap ends the prefix, whereas None means retention
+    /// invalidated the lookup and the caller must refresh its queue bounds.
+    pub(crate) async fn read_batch_range(
+        &self,
+        kind: FileSegmentType,
+        start: u64,
+        length: u64,
+    ) -> Result<Option<Vec<Bytes>>, StoreError> {
+        let Some(_active) = self.active() else {
+            return Ok(None);
+        };
+        let operation = StoreOperation::Read;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| error::request_invalid(operation))?;
+        let segments = {
+            let files = match kind {
+                FileSegmentType::CommitLog => self.commit_log_segments.lock(),
+                FileSegmentType::ConsumeQueue => self.consume_queue_segments.lock(),
+                FileSegmentType::Index => return Err(error::unsupported(operation)),
+            };
+            let first = files.partition_point(|file| file.committed_absolute_end() <= start);
+            files[first..]
+                .iter()
+                .take_while(|file| file.base_offset() < end)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let mut chunks = Vec::with_capacity(segments.len());
+        let mut cursor = start;
+        for segment in segments {
+            if segment.base_offset() > cursor {
+                break;
+            }
+            let limit = end.min(segment.committed_absolute_end());
+            if limit <= cursor {
+                continue;
+            }
+            let range = (cursor - segment.base_offset())..(limit - segment.base_offset());
+            let width = batch_cache_window(block_size(kind), range.start, range.end);
+            let read = self.read_ahead_cache.read(operation, &segment, range, width).await;
+            if !segment.contains_committed_range(cursor, 1) {
+                // A cache miss might have completed after cleanup invalidated this path.
+                self.read_ahead_cache.invalidate_path(segment.path());
+                return Ok(None);
+            }
+            let bytes = match read {
+                Ok(bytes) if bytes.is_empty() => return Ok(None),
+                Ok(bytes) => bytes,
+                Err(err)
+                    if std::error::Error::source(&err)
+                        .and_then(|source| source.downcast_ref::<std::io::Error>())
+                        .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    return Ok(None)
+                }
+                Err(err) => return Err(err),
+            };
+            if bytes.len() as u64 != limit - cursor {
+                return Err(error::state_corrupted(operation));
+            }
+            chunks.push(bytes);
+            cursor = limit;
+        }
+        Ok(Some(chunks))
+    }
+
     async fn read_from_segments(
         &self,
         operation: StoreOperation,
@@ -999,6 +1067,25 @@ where
             .await?;
         Ok(Some(bytes))
     }
+}
+
+/// Keep the usual block for small pulls. When a range straddles blocks,
+/// choose a single aligned window with its right edge at (or just past)
+/// the requested end. Bound extra read-ahead even late in a large segment.
+fn batch_cache_window(block: usize, start: u64, end: u64) -> usize {
+    let block = block as u64;
+    if start / block == (end - 1) / block {
+        return block as usize;
+    }
+    let target = block.max(end - start).saturating_mul(2);
+    let windows = (end / target).max(1);
+    let width = end.div_ceil(windows);
+    if start / width != (end - 1) / width {
+        // For extreme offsets, rounding can still put a boundary inside
+        // the range. Ask the cache for one exact uncached read in this case.
+        return 0;
+    }
+    usize::try_from(width).unwrap_or(0)
 }
 
 pub(super) fn segment_path(topic: &str, queue_id: i32, segment_type: FileSegmentType, base_offset: u64) -> String {

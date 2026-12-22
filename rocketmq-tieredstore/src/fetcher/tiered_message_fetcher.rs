@@ -16,12 +16,16 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use rocketmq_model::boundary_type::BoundaryType;
+use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 use rocketmq_store_api::StoreError;
+use rocketmq_store_api::StoreOperation;
 
 use crate::config::TieredStoreConfig;
+use crate::file::ConsumeQueueUnit;
+use crate::file::FileSegmentType;
 use crate::file::TieredFlatFileStore;
+use crate::file::CONSUME_QUEUE_UNIT_SIZE;
 use crate::provider::TieredStoreProvider;
-use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TieredGetMessageStatus {
@@ -175,90 +179,122 @@ where
             });
         }
 
-        let max_msg_nums = (max_msg_nums.max(1) as usize).min(self.config.read_ahead_message_count.max(1));
-        let mut messages = Vec::with_capacity(max_msg_nums.min(16));
-        let max_total_msg_size = self.config.read_ahead_message_size.max(1);
-        let mut total_msg_size = 0_usize;
-        let mut next_begin_offset = queue_offset;
-        for offset in queue_offset..max_offset {
-            if messages.len() >= max_msg_nums {
-                break;
+        let count = (max_msg_nums.max(1) as usize)
+            .min(self.config.read_ahead_message_count.max(1))
+            .min(usize::try_from(max_offset - queue_offset).unwrap_or(usize::MAX));
+        let unit_size = CONSUME_QUEUE_UNIT_SIZE as u64;
+        let byte_offset = (queue_offset as u64)
+            .checked_mul(unit_size)
+            .ok_or_else(|| crate::error::request_invalid(StoreOperation::Read))?;
+        let expired = || {
+            let min = flat_file.consume_queue_min_offset();
+            let max = flat_file.consume_queue_commit_offset();
+            TieredGetMessageResult {
+                status: if min >= max {
+                    TieredGetMessageStatus::NoMatchedMessage
+                } else if queue_offset < min {
+                    TieredGetMessageStatus::OffsetTooSmall
+                } else {
+                    TieredGetMessageStatus::OffsetFoundNull
+                },
+                min_offset: min,
+                max_offset: max,
+                next_begin_offset: min,
+                messages: Vec::new(),
             }
-            let Some(unit) = flat_file.read_consume_queue_unit(offset).await? else {
-                if let Some(next) = flat_file.next_queue_extent(offset) {
-                    if !messages.is_empty() {
-                        break;
-                    }
-                    return Ok(TieredGetMessageResult {
-                        status: TieredGetMessageStatus::OffsetFoundNull,
-                        messages,
-                        min_offset,
-                        max_offset,
-                        next_begin_offset: next,
-                    });
-                }
-                return Ok(TieredGetMessageResult {
-                    status: TieredGetMessageStatus::OffsetFoundNull,
-                    messages,
-                    min_offset,
-                    max_offset,
-                    next_begin_offset: offset,
-                });
-            };
+        };
+        let Some(chunks) = flat_file
+            .read_batch_range(FileSegmentType::ConsumeQueue, byte_offset, count as u64 * unit_size)
+            .await?
+        else {
+            return Ok(expired());
+        };
+        let mut result = TieredGetMessageResult {
+            status: TieredGetMessageStatus::Found,
+            min_offset,
+            max_offset,
+            next_begin_offset: queue_offset,
+            messages: Vec::new(),
+        };
+        let mut units = Vec::with_capacity(count.min(32));
+        let mut total = 0usize;
+        let mut limited = false;
+        let budget = self.config.read_ahead_message_size.max(1);
+        for raw in chunks
+            .iter()
+            .flat_map(|chunk| chunk.chunks_exact(CONSUME_QUEUE_UNIT_SIZE))
+        {
+            let unit = ConsumeQueueUnit::decode_slice(StoreOperation::Read, raw)?;
             if unit.commit_log_offset < 0 || unit.size <= 0 {
-                return Ok(TieredGetMessageResult {
-                    status: TieredGetMessageStatus::OffsetFoundNull,
-                    messages,
-                    min_offset,
-                    max_offset,
-                    next_begin_offset: offset,
-                });
-            }
-            let message_size = unit.size as usize;
-            if !messages.is_empty() && total_msg_size.saturating_add(message_size) > max_total_msg_size {
+                result.status = TieredGetMessageStatus::OffsetFoundNull;
                 break;
             }
-            match flat_file
-                .read_commit_log(unit.commit_log_offset as u64, message_size)
-                .await?
-            {
-                Some(message) => {
-                    total_msg_size = total_msg_size.saturating_add(message.len());
-                    messages.push(TieredMessage {
-                        queue_offset: offset,
-                        tags_code: unit.tags_code,
-                        bytes: message,
-                    });
-                    next_begin_offset = offset.saturating_add(1);
-                }
-                None => {
-                    return Ok(TieredGetMessageResult {
-                        status: TieredGetMessageStatus::OffsetFoundNull,
-                        messages,
-                        min_offset,
-                        max_offset,
-                        next_begin_offset: offset,
-                    });
-                }
+            // As on the local path, an oversized first message must make progress.
+            if !units.is_empty() && unit.size as usize > budget.saturating_sub(total) {
+                limited = true;
+                break;
+            }
+            total += unit.size as usize;
+            units.push(unit);
+        }
+        if units.len() < count && !limited && result.status == TieredGetMessageStatus::Found {
+            let gap = queue_offset + units.len() as i64;
+            let next = flat_file.next_queue_extent(gap);
+            if units.is_empty() {
+                result.status = TieredGetMessageStatus::OffsetFoundNull;
+                result.next_begin_offset = next.unwrap_or(gap);
+            } else if next.is_none() {
+                result.status = TieredGetMessageStatus::OffsetFoundNull;
             }
         }
 
-        if messages.is_empty() {
-            return Ok(TieredGetMessageResult {
-                status: TieredGetMessageStatus::NoMatchedMessage,
-                min_offset,
-                max_offset,
-                next_begin_offset,
-                ..TieredGetMessageResult::default()
-            });
+        // Usually the queue occupies a single run. A retry can leave
+        // unreferenced physical bytes, which must never enter the result.
+        result.messages.reserve(units.len());
+        for run in
+            units.chunk_by(|a, b| a.commit_log_offset.checked_add(i64::from(a.size)) == Some(b.commit_log_offset))
+        {
+            let (Some(first), Some(last)) = (run.first(), run.last()) else {
+                continue;
+            };
+            let start = first.commit_log_offset as u64;
+            let end = last.commit_log_offset as u64 + last.size as u64;
+            let Some(chunks) = flat_file
+                .read_batch_range(FileSegmentType::CommitLog, start, end - start)
+                .await?
+            else {
+                return Ok(expired());
+            };
+            let mut chunks = chunks.into_iter();
+            let mut remaining = Bytes::new();
+            for unit in run {
+                if remaining.is_empty() {
+                    remaining = chunks.next().unwrap_or_default();
+                }
+                // Individual messages never straddle a segment. Preserve a
+                // complete prefix when a later reference cannot be resolved.
+                if remaining.len() < unit.size as usize {
+                    result.status = TieredGetMessageStatus::OffsetFoundNull;
+                    return Ok(if queue_offset < flat_file.consume_queue_min_offset() {
+                        expired()
+                    } else {
+                        result
+                    });
+                }
+                // The store applies CQ tag matching before its CommitLog
+                // predicate and counts only matches against the client limit.
+                result.messages.push(TieredMessage {
+                    queue_offset: result.next_begin_offset,
+                    tags_code: unit.tags_code,
+                    bytes: remaining.split_to(unit.size as usize),
+                });
+                result.next_begin_offset += 1;
+            }
         }
-        Ok(TieredGetMessageResult {
-            status: TieredGetMessageStatus::Found,
-            messages,
-            min_offset,
-            max_offset,
-            next_begin_offset,
-        })
+        if queue_offset < flat_file.consume_queue_min_offset() {
+            return Ok(expired());
+        }
+        Ok(result)
     }
 }
 
@@ -397,8 +433,6 @@ mod tests {
     use super::*;
     use crate::config::TieredStoreConfig;
     use crate::dispatcher::TieredDispatchRequest;
-    use crate::file::ConsumeQueueUnit;
-    use crate::file::FileSegmentType;
     use crate::file::TieredFileSegment;
     use crate::file::TieredFlatFileStore;
     use crate::metadata::FileSegmentMetadata;
@@ -412,6 +446,9 @@ mod tests {
     struct CountingProvider {
         inner: MemoryProvider,
         reads: Arc<AtomicUsize>,
+        pause_at: Arc<AtomicUsize>,
+        entered: Arc<tokio::sync::Notify>,
+        resume: Arc<tokio::sync::Notify>,
     }
 
     impl CountingProvider {
@@ -458,7 +495,11 @@ mod tests {
             position: u64,
             length: usize,
         ) -> Result<Bytes, StoreError> {
-            self.reads.fetch_add(1, Ordering::AcqRel);
+            let n = self.reads.fetch_add(1, Ordering::AcqRel) + 1;
+            if self.pause_at.load(Ordering::Acquire) == n {
+                self.entered.notify_one();
+                self.resume.notified().await;
+            }
             self.inner.read(operation, path, position, length).await
         }
 
@@ -475,6 +516,251 @@ mod tests {
         async fn delete(&self, operation: rocketmq_store_api::StoreOperation, path: String) -> Result<(), StoreError> {
             self.inner.delete(operation, path).await
         }
+    }
+
+    async fn batch_fixture(
+        dir: &tempfile::TempDir,
+        config: TieredStoreConfig,
+        sizes: &[usize],
+    ) -> Result<(DefaultTieredMessageFetcher<CountingProvider>, CountingProvider), StoreError> {
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: dir.path().into(),
+            storage_provider_id: "memory".into(),
+            ..config
+        });
+        let provider = CountingProvider::default();
+        let files = Arc::new(TieredFlatFileStore::new(
+            config.clone(),
+            Arc::new(JsonMetadataStore::new(config.clone())),
+            provider.clone(),
+        ));
+        let file = files.get_or_create("Batch".into(), 0)?;
+        for (i, &size) in sizes.iter().enumerate() {
+            let timestamp = i as i64 + 1;
+            let body = Bytes::from(vec![i as u8; size]);
+            let offset = file.append_commit_log(body, timestamp).await?;
+            file.append_consume_queue(
+                i as i64 + 7,
+                ConsumeQueueUnit {
+                    commit_log_offset: offset as i64,
+                    size: size as i32,
+                    tags_code: 91 - i as i64,
+                },
+                timestamp,
+            )
+            .await?;
+        }
+        file.commit().await?;
+        provider.reset_reads();
+        Ok((DefaultTieredMessageFetcher::new(config, files), provider))
+    }
+
+    #[tokio::test]
+    async fn batch_read_crosses_three_logs_and_two_queues() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir().unwrap();
+        let (fetcher, provider) = batch_fixture(
+            &dir,
+            TieredStoreConfig {
+                read_ahead_cache_enable: false,
+                commit_log_segment_size: 16,
+                consume_queue_segment_size: 60,
+                ..Default::default()
+            },
+            &[8; 6],
+        )
+        .await?;
+        let result = fetcher.get_message("Batch".into(), 0, 7, 32).await?;
+        assert_eq!(result.status, TieredGetMessageStatus::Found);
+        assert_eq!(
+            (result.min_offset, result.max_offset, result.next_begin_offset),
+            (7, 13, 13)
+        );
+        assert_eq!(result.messages.len(), 6);
+        for (i, msg) in result.messages.iter().enumerate() {
+            assert_eq!(msg.bytes.as_ref(), &[i as u8; 8]);
+            assert_eq!(msg.tags_code, 91 - i as i64);
+            assert_eq!(msg.queue_offset, 7 + i as i64);
+        }
+        assert_eq!(provider.read_count(), 5);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batch_read_limits_io_before_the_next_segment_and_allows_an_oversize_first_message(
+    ) -> Result<(), StoreError> {
+        let dir = tempfile::tempdir().unwrap();
+        let (fetcher, provider) = batch_fixture(
+            &dir,
+            TieredStoreConfig {
+                read_ahead_cache_enable: false,
+                commit_log_segment_size: 16,
+                read_ahead_message_size: 12,
+                ..Default::default()
+            },
+            &[5, 7, 16, 1],
+        )
+        .await?;
+        for (start, count, bytes) in [(7, 2, 12), (8, 1, 7), (9, 1, 16)] {
+            provider.reset_reads();
+            let result = fetcher.get_message("Batch".into(), 0, start, 8).await?;
+            assert_eq!(result.next_begin_offset, start + count);
+            assert_eq!(result.messages.iter().map(|m| m.bytes.len()).sum::<usize>(), bytes);
+            assert_eq!(provider.read_count(), 2);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batch_read_uses_one_cache_window_even_across_a_block_boundary() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir().unwrap();
+        let (fetcher, provider) =
+            batch_fixture(&dir, TieredStoreConfig::default(), &[1_000_000, 32_000, 40_000]).await?;
+        for expected in [2, 0] {
+            provider.reset_reads();
+            let result = fetcher.get_message("Batch".into(), 0, 8, 2).await?;
+            assert_eq!(result.messages.len(), 2);
+            assert_eq!(result.messages[1].bytes.as_ref(), vec![2; 40_000]);
+            assert_eq!(provider.read_count(), expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batch_read_racing_retention_restarts_at_the_new_minimum() -> Result<(), StoreError> {
+        for (cache, stop) in [(false, 1), (true, 1), (false, 2), (true, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (fetcher, provider) = batch_fixture(
+                &dir,
+                TieredStoreConfig {
+                    read_ahead_cache_enable: cache,
+                    commit_log_segment_size: 24,
+                    consume_queue_segment_size: 60,
+                    file_reserved_time: std::time::Duration::from_millis(1),
+                    ..Default::default()
+                },
+                &[8; 6],
+            )
+            .await?;
+            let file = fetcher.flat_file_store.get("Batch", 0).unwrap();
+            provider.pause_at.store(stop, Ordering::Release);
+            let expire = async {
+                provider.entered.notified().await;
+                file.cleanup_expired(5).await.unwrap();
+                provider.resume.notify_one();
+            };
+            let (read, ()) = tokio::join!(fetcher.get_message("Batch".into(), 0, 7, 3), expire);
+            let result = read?;
+            assert!(result.messages.is_empty());
+            assert_eq!(
+                (result.min_offset, result.next_begin_offset, result.max_offset),
+                (10, 10, 13)
+            );
+            let retry = fetcher
+                .get_message("Batch".into(), 0, result.next_begin_offset, 3)
+                .await?;
+            assert_eq!(retry.messages.len(), 3);
+            assert_eq!(retry.messages[0].bytes.as_ref(), &[3; 8]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batch_read_matches_individual_reads_for_seeded_random_sizes_and_windows() -> Result<(), StoreError> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut seed = 0x63753_u32;
+        let mut number = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 8
+        };
+        let sizes = (0..113).map(|_| 1 + number() as usize % 97).collect::<Vec<_>>();
+        let (fetcher, _) = batch_fixture(
+            &dir,
+            TieredStoreConfig {
+                commit_log_segment_size: 217,
+                consume_queue_segment_size: 140,
+                read_ahead_message_size: 377,
+                read_ahead_message_count: 11,
+                read_ahead_cache_enable: false,
+                ..Default::default()
+            },
+            &sizes,
+        )
+        .await?;
+        let file = fetcher.flat_file_store.get("Batch", 0).unwrap();
+        for _ in 0..512 {
+            let start = i64::from(number() % 126);
+            let count = (number() % 27) as i32 - 3;
+            let mut messages = Vec::new();
+            let mut total = 0;
+            for offset in start..(start + i64::from(count.clamp(1, 11))).min(120) {
+                let Some(unit) = file.read_consume_queue_unit(offset).await? else {
+                    break;
+                };
+                let bytes = file
+                    .read_commit_log(unit.commit_log_offset as u64, unit.size as usize)
+                    .await?
+                    .unwrap();
+                if total > 0 && total + bytes.len() > 377 {
+                    break;
+                }
+                total += bytes.len();
+                messages.push(TieredMessage {
+                    queue_offset: offset,
+                    tags_code: unit.tags_code,
+                    bytes,
+                });
+            }
+            let status = match start {
+                ..7 => TieredGetMessageStatus::OffsetTooSmall,
+                120 => TieredGetMessageStatus::OffsetOverflowOne,
+                121.. => TieredGetMessageStatus::OffsetOverflowBadly,
+                _ => TieredGetMessageStatus::Found,
+            };
+            let actual = fetcher.get_message("Batch".into(), 0, start, count).await?;
+            assert_eq!(actual.status, status);
+            assert_eq!((actual.min_offset, actual.max_offset), (7, 120));
+            assert_eq!(actual.next_begin_offset, start.clamp(7, 120) + messages.len() as i64);
+            assert_eq!(actual.messages, messages);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batch_read_preserves_prefix_then_skips_a_logical_hole_and_stops_at_a_bad_reference(
+    ) -> Result<(), StoreError> {
+        let dir = tempfile::tempdir().unwrap();
+        let (fetcher, _) = batch_fixture(&dir, TieredStoreConfig::default(), &[4, 5]).await?;
+        let file = fetcher.flat_file_store.get("Batch", 0).unwrap();
+        file.roll_after_gap(15).await?;
+        let start = file.append_commit_log(Bytes::from_static(b"next"), 3).await?;
+        for (offset, pos) in [(15, start as i64), (16, 9999)] {
+            file.append_consume_queue(
+                offset,
+                ConsumeQueueUnit {
+                    commit_log_offset: pos,
+                    size: 4,
+                    tags_code: offset,
+                },
+                3,
+            )
+            .await?;
+        }
+        file.commit().await?;
+        let before = fetcher.get_message("Batch".into(), 0, 7, 32).await?;
+        assert_eq!(before.status, TieredGetMessageStatus::Found);
+        assert_eq!(before.messages.len(), 2);
+        assert_eq!(before.next_begin_offset, 9);
+        let gap = fetcher.get_message("Batch".into(), 0, 9, 32).await?;
+        assert_eq!(gap.status, TieredGetMessageStatus::OffsetFoundNull);
+        assert!(gap.messages.is_empty());
+        assert_eq!(gap.next_begin_offset, 15);
+        let after = fetcher.get_message("Batch".into(), 0, 15, 32).await?;
+        assert_eq!(after.status, TieredGetMessageStatus::OffsetFoundNull);
+        assert_eq!(after.next_begin_offset, 16);
+        assert_eq!(after.messages.len(), 1);
+        assert_eq!(after.messages[0].queue_offset, 15);
+        assert_eq!(after.messages[0].bytes.as_ref(), b"next");
+        Ok(())
     }
 
     async fn build_fetcher() -> Result<DefaultTieredMessageFetcher<MemoryProvider>, StoreError> {
