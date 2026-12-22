@@ -111,10 +111,6 @@ impl TopicQueueMappingManager {
         self.data_version.lock().clone()
     }
 
-    pub fn data_version_clone(&self) -> Arc<parking_lot::Mutex<DataVersion>> {
-        self.data_version.clone()
-    }
-
     pub(crate) fn rewrite_request_for_static_topic(
         command_factory: &RemotingCommandFactory,
         request_header: &mut impl TopicRequestHeaderTrait,
@@ -439,6 +435,28 @@ impl TopicQueueMappingManager {
             .await
             .map_err(|err| topic_queue_mapping_persist_failed(error_path.as_str(), err))?
             .map_err(crate::runtime_to_rocketmq_error)
+    }
+
+    /// Takes over the mappings of the master, unless the slave already has this version of them.
+    ///
+    /// Returns whether the table was replaced and has to be persisted.
+    pub(crate) fn replace_from_master(
+        &self,
+        mappings: HashMap<CheetahString, TopicQueueMappingDetail>,
+        master_version: &DataVersion,
+    ) -> bool {
+        let mut data_version = self.data_version.lock();
+        // Older slaves saved the version of the master without its mappings, so compare the size too.
+        if *data_version == *master_version && self.topic_queue_mapping_table.len() == mappings.len() {
+            return false;
+        }
+        self.topic_queue_mapping_table
+            .retain(|topic, _| mappings.contains_key(topic));
+        for (topic, mapping) in mappings {
+            self.topic_queue_mapping_table.insert(topic, Arc::new(mapping));
+        }
+        data_version.assign_new_one(master_version);
+        true
     }
 
     pub fn delete(&self, topic: &CheetahString) {
@@ -950,5 +968,48 @@ mod tests {
         let mapping = manager.get_topic_queue_mapping(topic.as_str()).unwrap();
         assert!(!mapping.hosted_queues.as_ref().unwrap().contains_key(&0));
         assert_eq!(manager.data_version.lock().get_state_version(), 0);
+    }
+
+    #[test]
+    fn replace_from_master_takes_over_mappings_and_version() {
+        let manager_with = |mappings: &[(&'static str, i64)]| {
+            let manager = TopicQueueMappingManager::new(Arc::new(BrokerConfig::default()));
+            for (topic, epoch) in mappings {
+                let mut mapping = TopicQueueMappingDetail::default();
+                mapping.topic_queue_mapping_info.epoch = *epoch;
+                manager
+                    .topic_queue_mapping_table
+                    .insert(CheetahString::from_static_str(topic), Arc::new(mapping));
+            }
+            manager
+        };
+        let master = manager_with(&[("kept", 2), ("added", 1)]);
+        master.data_version.lock().next_version();
+        let synchronize = |slave: &TopicQueueMappingManager| {
+            slave.replace_from_master(
+                master.snapshot_topic_queue_mapping_table().into_iter().collect(),
+                &master.data_version(),
+            )
+        };
+        let assert_same_as_master = |slave: &TopicQueueMappingManager| {
+            assert!(slave.data_version() == master.data_version());
+            assert_eq!(slave.topic_queue_mapping_table.len(), 2);
+            for topic in ["kept", "added"] {
+                assert_eq!(
+                    slave.get_topic_queue_mapping(topic),
+                    master.get_topic_queue_mapping(topic)
+                );
+            }
+        };
+
+        let slave = manager_with(&[("kept", 1), ("removed", 1)]);
+        assert!(synchronize(&slave));
+        assert_same_as_master(&slave);
+        assert!(!synchronize(&slave));
+
+        // An older slave has the version of the master but not its mappings.
+        slave.topic_queue_mapping_table.clear();
+        assert!(synchronize(&slave));
+        assert_same_as_master(&slave);
     }
 }
