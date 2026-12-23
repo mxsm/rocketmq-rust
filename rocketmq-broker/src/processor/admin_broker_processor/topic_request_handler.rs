@@ -62,6 +62,15 @@ use crate::processor::admin_broker_processor::broker_config_request_handler::Bro
 use crate::topic::manager::topic_config_manager::TopicConfigCasError;
 use crate::topic::manager::topic_config_manager::TopicConfigCompareAndSetStatus;
 
+/// Topic requests carry attribute changes, so a new message type arrives as `+message.type`.
+fn requests_mixed_message_type(topic_config: &TopicConfig) -> bool {
+    topic_config
+        .attributes
+        .get("+message.type")
+        .is_some_and(|value| value.eq_ignore_ascii_case(TopicMessageType::Mixed.as_str()))
+        || topic_config.get_topic_message_type() == TopicMessageType::Mixed
+}
+
 fn decode_topic_queue_mapping_detail(body: &[u8]) -> Result<TopicQueueMappingDetail, String> {
     match serde_json::from_slice::<TopicQueueMappingDetail>(body) {
         Ok(value) => Ok(value),
@@ -146,8 +155,7 @@ impl TopicRequestHandler {
             order: request_header.order,
             attributes,
         };
-        if topic_config.get_topic_message_type() == TopicMessageType::Mixed
-            && !broker_runtime_inner.broker_config().enable_mixed_message_type
+        if requests_mixed_message_type(&topic_config) && !broker_runtime_inner.broker_config().enable_mixed_message_type
         {
             return Ok(Some(
                 response
@@ -624,10 +632,6 @@ impl TopicRequestHandler {
             order: request_header.order,
             attributes,
         };
-        let update = broker_runtime_inner
-            .topic_config_manager()
-            .update_topic_config(topic_config, broker_runtime_inner.topic_config_state_machine_version());
-
         topic_queue_mapping_detail.topic_queue_mapping_info.topic = Some(topic.clone());
         if topic_queue_mapping_detail.topic_queue_mapping_info.total_queues <= 0 {
             topic_queue_mapping_detail.topic_queue_mapping_info.total_queues = request_header.write_queue_nums;
@@ -636,9 +640,20 @@ impl TopicRequestHandler {
             topic_queue_mapping_detail.topic_queue_mapping_info.bname =
                 Some(broker_runtime_inner.broker_config().broker_name().clone());
         }
-        broker_runtime_inner
+        // The mapping goes first: a rejected one must leave the topic as it was.
+        if let Err(error) = broker_runtime_inner
             .topic_queue_mapping_manager()
-            .update_topic_queue_mapping(topic_queue_mapping_detail);
+            .update_topic_queue_mapping(topic_queue_mapping_detail, request_header.force.unwrap_or(false))
+        {
+            return Ok(Some(
+                response
+                    .set_code(ResponseCode::SystemError)
+                    .set_remark(error.to_string()),
+            ));
+        }
+        let update = broker_runtime_inner
+            .topic_config_manager()
+            .update_topic_config(topic_config, broker_runtime_inner.topic_config_state_machine_version());
 
         broker_config_request_handler
             .persist_and_register_topic_updates(vec![update.topic_config], update.data_version)
@@ -688,7 +703,7 @@ impl TopicRequestHandler {
                         .set_remark(format!("The topic[{topic}] is conflict with system topic.",)),
                 ));
             }
-            if topic_config.get_topic_message_type() == TopicMessageType::Mixed
+            if requests_mixed_message_type(topic_config)
                 && !broker_runtime_inner.broker_config().enable_mixed_message_type
             {
                 return Ok(Some(
@@ -1193,6 +1208,7 @@ mod tests {
     use rocketmq_model::common::mix_all::METADATA_SCOPE_GLOBAL;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::protocol::body::create_topic_list_request_body::CreateTopicListRequestBody;
     use rocketmq_protocol::protocol::body::supervised_mutation::{
         ExpectedState, MutationPersistenceState, StateCasResultBody, SupervisedTopicConfig,
         SupervisedTopicConfigCasRequestBody,
@@ -1280,6 +1296,77 @@ mod tests {
             assert_eq!(detail.topic_queue_mapping_info.bname.as_deref(), Some(name));
             assert_eq!(detail.topic_queue_mapping_info.curr_id_map.unwrap().get(&0), Some(&9));
         }
+    }
+
+    fn create_topic_request(topic: &str, attributes: Option<&str>) -> RemotingCommand {
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::UpdateAndCreateTopic,
+            CreateTopicRequestHeader {
+                topic: CheetahString::from_slice(topic),
+                default_topic: CheetahString::from_static_str("TBW102"),
+                read_queue_nums: 1,
+                write_queue_nums: 1,
+                perm: 6,
+                topic_filter_type: CheetahString::from_static_str("SINGLE_TAG"),
+                topic_sys_flag: Some(0),
+                order: false,
+                attributes: attributes.map(CheetahString::from_slice),
+                force: None,
+                topic_request_header: None,
+            },
+        );
+        request.make_custom_header_to_net();
+        request
+    }
+
+    #[tokio::test]
+    async fn mixed_topics_are_refused_while_the_broker_does_not_support_them() {
+        let runtime = new_test_runtime("mixed-topic").await;
+        let admin = runtime.admin_runtime_for_test();
+        assert!(!admin.broker_config().enable_mixed_message_type);
+        let handler = TopicRequestHandler::new();
+        let broker_config_request_handler = BrokerConfigRequestHandler::new(admin.clone());
+        let metadata = AdminRequestMetadata::network_for_test("127.0.0.1:10911".parse().expect("test peer"));
+
+        let response = handler
+            .update_and_create_topic(
+                &broker_config_request_handler,
+                &metadata,
+                RequestCode::UpdateAndCreateTopic,
+                &mut create_topic_request("mixed-topic", Some("+message.type=MIXED")),
+            )
+            .await
+            .expect("create topic should run")
+            .expect("create topic should return a response");
+        assert_eq!(
+            response.remark().map(CheetahString::as_str),
+            Some("MIXED message type is not supported.")
+        );
+
+        let mut in_list = TopicConfig::with_queues("mixed-topic", 1, 1);
+        in_list.attributes.insert("+message.type".into(), "MIXED".into());
+        let body = CreateTopicListRequestBody {
+            topic_config_list: vec![in_list],
+        };
+        let mut request = RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateTopicList)
+            .set_body(body.encode().expect("encode topic list"));
+        let response = handler
+            .update_and_create_topic_list(
+                &broker_config_request_handler,
+                &metadata,
+                RequestCode::UpdateAndCreateTopicList,
+                &mut request,
+            )
+            .await
+            .expect("create topic list should run")
+            .expect("create topic list should return a response");
+        assert_eq!(
+            response.remark().map(CheetahString::as_str),
+            Some("MIXED message type is not supported.")
+        );
+        assert!(admin.topic_config_manager().get_topic_config("mixed-topic").is_none());
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
 
     #[tokio::test]

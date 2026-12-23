@@ -21,7 +21,9 @@ use super::PopLiteMessageProcessor;
 use crate::lite::lite_event_dispatcher::LiteEventBatch;
 use crate::lite::lite_event_dispatcher::LiteEventBatchExecution;
 
+#[derive(Debug, Default)]
 pub(crate) struct PopLiteCoreResult {
+    pub(crate) pop_time: Option<u64>,
     pub(crate) body: Option<Bytes>,
     pub(crate) fetched_count: i32,
     pub(crate) order_count_info: Option<CheetahString>,
@@ -37,7 +39,7 @@ where
         batch: LiteEventBatch,
     ) -> PopLiteCoreResult {
         let events = batch.event_names();
-        let (result, requeue_events) = self.execute_pop_lite_events(request_header, events).await;
+        let (result, requeue_events) = self.pop_from_events(request_header, events).await;
         let (max_event_count, delay_millis) = self.lite_dispatch_policy(&request_header.consumer_group);
         batch.complete_with_limit(&requeue_events, max_event_count, delay_millis);
         result
@@ -51,7 +53,7 @@ where
     ) -> PopLiteCoreResult {
         let batch = events.commit();
         let event_names = batch.event_names();
-        let (result, requeue_events) = self.execute_pop_lite_events(request_header, event_names).await;
+        let (result, requeue_events) = self.pop_from_events(request_header, event_names).await;
         let (max_event_count, delay_millis) = self.lite_dispatch_policy(&request_header.consumer_group);
         batch.complete_with_limit(&requeue_events, max_event_count, delay_millis);
         result
@@ -61,28 +63,6 @@ where
         &self,
         request_header: &PopLiteMessageRequestHeader,
     ) -> PopLiteCoreResult {
-        let (body, _, fetched_count, order_count_info) = self.pop_from_events(request_header, Vec::new()).await;
-        PopLiteCoreResult {
-            body,
-            fetched_count,
-            order_count_info,
-        }
-    }
-
-    async fn execute_pop_lite_events(
-        &self,
-        request_header: &PopLiteMessageRequestHeader,
-        events: Vec<CheetahString>,
-    ) -> (PopLiteCoreResult, std::collections::HashSet<CheetahString>) {
-        let (body, requeue_events, fetched_count, order_count_info) =
-            self.pop_from_events(request_header, events).await;
-        (
-            PopLiteCoreResult {
-                body,
-                fetched_count,
-                order_count_info,
-            },
-            requeue_events,
-        )
+        self.pop_from_events(request_header, Vec::new()).await.0
     }
 }

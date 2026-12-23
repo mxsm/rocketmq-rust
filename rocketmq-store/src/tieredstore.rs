@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use cheetah_string::CheetahString;
@@ -24,6 +27,8 @@ use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::DerivedRecordId;
 use rocketmq_store_api::StoreContractViolation;
 use rocketmq_store_local::consume_queue::extension::is_cq_ext_address;
+use rocketmq_tieredstore::dispatcher::local_source::LocalQueueSource;
+use rocketmq_tieredstore::dispatcher::pull::PullDispatcher;
 use rocketmq_tieredstore::dispatcher::TieredDispatchRequest;
 use rocketmq_tieredstore::fetcher::TieredGetMessageResult;
 use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
@@ -38,6 +43,7 @@ use rocketmq_tieredstore::TieredReadPolicy;
 use rocketmq_tieredstore::TieredReadSource;
 use rocketmq_tieredstore::TieredStore;
 use rocketmq_tieredstore::TieredStoreConfig;
+use rocketmq_tieredstore::TieredStoreProvider;
 use tracing::warn;
 
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
@@ -55,6 +61,7 @@ use crate::store_error::StoreError;
 use crate::store_error::StoreOperation;
 
 mod commit_log_reader;
+pub(crate) mod local_queue_source;
 
 use commit_log_reader::CommitLogReader;
 use tokio::sync::Notify;
@@ -114,10 +121,151 @@ pub(crate) fn route_tiered_read(
     RoutedRead { result, skipped_gap }
 }
 
+/// The last safe *physical* frontier. Even when every sampled queue had
+/// caught up, the next append can share the last segment of that sample.
+pub(crate) struct PullWalPin {
+    frontier: AtomicU64,
+    log: CommitLogReadHandle,
+    completed: Arc<AtomicI64>,
+    recovered: Box<dyn Fn() -> i64 + Send + Sync>,
+    queues: Arc<crate::queue::ConsumeQueueTable>,
+    source: Arc<dyn LocalQueueSource>,
+    group: TaskGroup,
+}
+
+impl PullWalPin {
+    pub(crate) fn new(
+        log: CommitLogReadHandle,
+        completed: Arc<AtomicI64>,
+        recovered: impl Fn() -> i64 + Send + Sync + 'static,
+        queues: Arc<crate::queue::ConsumeQueueTable>,
+        source: Arc<dyn LocalQueueSource>,
+        group: TaskGroup,
+    ) -> Self {
+        Self {
+            frontier: AtomicU64::new(u64::MAX),
+            log,
+            completed,
+            recovered: Box::new(recovered),
+            queues,
+            source,
+            group,
+        }
+    }
+
+    pub(crate) fn minimum_pinned_wal_segment(&self, segment_size: u64) -> Option<u64> {
+        let offset = self.frontier.load(Ordering::Acquire);
+        if offset == u64::MAX || segment_size == 0 {
+            return Some(0);
+        }
+        let end = self.log.get_max_offset();
+        if end < 0 {
+            return Some(0);
+        }
+        (offset < end as u64).then(|| offset / segment_size * segment_size)
+    }
+
+    async fn sample<P: TieredStoreProvider>(
+        &self,
+        pull: &PullDispatcher<P>,
+        recovered: i64,
+    ) -> Result<u64, StoreError> {
+        // Sample before inspecting the CQ. Notifications can precede local
+        // visibility, and new queues can arrive while a checkpoint is in flight.
+        let mut safe = self.completed.load(Ordering::Acquire).max(recovered).max(0);
+        let mut cursors = std::collections::HashMap::new();
+        for queue in pull.checkpointed_queues().await? {
+            cursors.insert((CheetahString::from(queue.topic), queue.queue_id), queue.max_offset);
+        }
+        let keys: Vec<_> = self
+            .queues
+            .lock()
+            .iter()
+            .flat_map(|(topic, queues)| queues.keys().map(move |&id| (topic.clone(), id)))
+            .collect();
+        for key in keys {
+            let (name, id) = &key;
+            let topic = name.as_str();
+            let id = *id;
+            if pull.watermarks().state(topic, id).is_none() {
+                continue;
+            }
+            let Some(range) = self.source.queue_range(topic, id) else {
+                // A concurrent deletion makes this sample inconclusive.
+                return Ok(0);
+            };
+            if range.min_offset < 0 || range.max_offset < range.min_offset {
+                return Ok(0);
+            }
+            // Until the first checkpoint protect even a buffered first group.
+            let cursor = cursors.get(&key).copied().unwrap_or(range.min_offset);
+            if cursor < range.min_offset || cursor >= range.max_offset {
+                // The dispatcher owns gap recording and resumption after expiry.
+                continue;
+            }
+            let units = self.source.read_units(topic, id, cursor, 1)?;
+            let [unit] = units.as_slice() else {
+                return Ok(0);
+            };
+            if unit.queue_offset != cursor || unit.commit_log_offset < 0 || unit.size <= 0 {
+                return Ok(0);
+            }
+            safe = safe.min(unit.commit_log_offset);
+        }
+        Ok(safe as u64)
+    }
+
+    pub(crate) async fn start<P: TieredStoreProvider>(
+        self: &Arc<Self>,
+        pull: Arc<PullDispatcher<P>>,
+    ) -> Result<(), StoreError> {
+        // Local-only queues wait for their first notification. Recovered queues
+        // must also drain writes that occurred while the uploader was offline.
+        for queue in pull.checkpointed_queues().await? {
+            let high = self
+                .source
+                .queue_range(&queue.topic, queue.queue_id)
+                .map_or(0, |range| range.max_offset);
+            pull.watermarks().notify(&queue.topic, queue.queue_id, high);
+        }
+        let recovered = (self.recovered)();
+        let pin = Arc::clone(self);
+        self.group
+            .spawn_cancellable_service("tiered-wal-pin", async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(1));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    ticker.tick().await;
+                    let next = match pin.sample(&pull, recovered).await {
+                        Ok(offset) => offset,
+                        Err(error) => {
+                            warn!(%error, "tiered WAL position unavailable, retaining all local segments");
+                            u64::MAX
+                        }
+                    };
+                    pin.frontier.store(next, Ordering::Release);
+                }
+            })
+            .map_err(|error| {
+                StoreError::new(&rocketmq_error::STORAGE_INTERNAL_FAILURE, StoreOperation::Start)
+                    .in_component(StoreComponent::TieredStore)
+                    .with_source(error)
+            })?;
+        Ok(())
+    }
+
+    pub(crate) async fn shutdown(&self) -> Result<(), StoreError> {
+        let report = self.group.shutdown(Duration::from_secs(5)).await;
+        self.frontier.store(u64::MAX, Ordering::Release);
+        crate::runtime::shutdown_report_result("tiered-wal-pin", report)
+    }
+}
+
 /// Store-facade decorator that composes Local fallback semantics with the Tiered owner.
 pub struct TieredStoreDecorator {
     store: Arc<TieredStore>,
     reader: Option<CommitLogReader>,
+    pin: Option<Arc<PullWalPin>>,
     pub(crate) read_gap_skips: AtomicU64,
 }
 
@@ -150,6 +298,7 @@ impl TieredStoreDecorator {
             store.map(|store| Self {
                 store: Arc::new(store),
                 reader: None,
+                pin: None,
                 read_gap_skips: AtomicU64::new(0),
             })
         })
@@ -178,20 +327,17 @@ impl TieredStoreDecorator {
         metrics: TieredStoreMetricsRecorder,
         parent_task_group: TaskGroup,
     ) -> Result<Self, StoreError> {
-        Self::new_planned_with_identity(plan, Default::default(), metrics, parent_task_group)
+        let store = TieredStore::new_planned_with_metrics(plan, metrics, parent_task_group)?;
+        Ok(Self::from_store(store, None))
     }
 
-    pub(crate) fn new_planned_with_identity(
-        plan: TieredProviderOpenPlan<rocketmq_tieredstore::provider::BuiltinTieredStoreProviderFactory>,
-        identity: rocketmq_tieredstore::store::TieredStoreIdentity,
-        metrics: TieredStoreMetricsRecorder,
-        parent_task_group: TaskGroup,
-    ) -> Result<Self, StoreError> {
-        TieredStore::new_planned_with_identity(plan, identity, metrics, parent_task_group).map(|store| Self {
+    pub(crate) fn from_store(store: TieredStore, pin: Option<Arc<PullWalPin>>) -> Self {
+        Self {
             store: Arc::new(store),
             reader: None,
+            pin,
             read_gap_skips: AtomicU64::new(0),
-        })
+        }
     }
 
     pub(crate) fn set_retry_resolver(
@@ -223,7 +369,9 @@ impl TieredStoreDecorator {
             recovery_offset,
             wake.clone(),
         ));
-        Arc::new(TieredCommitLogDispatcher { wake })
+        Arc::new(TieredCommitLogDispatcher::<rocketmq_tieredstore::ProviderKind>::Legacy(
+            wake,
+        ))
     }
 
     pub async fn load(&self) -> Result<(), StoreError> {
@@ -232,7 +380,9 @@ impl TieredStoreDecorator {
 
     pub async fn start(&self) -> Result<(), StoreError> {
         self.store.start().await?;
-        if let Some(reader) = &self.reader {
+        if let (Some(pin), Some(pull)) = (&self.pin, self.store.pull_dispatcher()) {
+            pin.start(pull.clone()).await?;
+        } else if let Some(reader) = &self.reader {
             reader
                 .start(self.store.dispatcher(), self.store.config().source_epoch)
                 .await?;
@@ -241,7 +391,12 @@ impl TieredStoreDecorator {
     }
 
     pub async fn shutdown(&self) -> Result<(), StoreError> {
-        self.store.shutdown().await
+        let pin_result = match &self.pin {
+            Some(pin) => pin.shutdown().await,
+            None => Ok(()),
+        };
+        self.store.shutdown().await?;
+        pin_result
     }
 
     pub(crate) fn cleanup_metrics(&self) -> rocketmq_tieredstore::file::flat_file_store::CleanupMetrics {
@@ -253,7 +408,10 @@ impl TieredStoreDecorator {
     }
 
     pub fn minimum_pinned_wal_segment(&self) -> Option<u64> {
-        self.store.dispatcher().health().minimum_pinned_wal_segment()
+        match &self.pin {
+            Some(pin) => pin.minimum_pinned_wal_segment(self.store.config().source_wal_segment_size),
+            None => self.store.dispatcher().health().minimum_pinned_wal_segment(),
+        }
     }
 
     /// Only the forced disk watermark may release tiered retention. Other
@@ -272,29 +430,49 @@ impl TieredStoreDecorator {
         first_available: i64,
         written: u64,
     ) -> rocketmq_protocol::protocol::body::store_progress::TieredWalPoint {
-        let health = self.store.dispatcher().health();
+        let health = self.pin.is_none().then(|| self.store.dispatcher().health());
         let config = self.store.config();
-        let pinned = health.minimum_pinned_wal_segment();
+        let pinned = match &self.pin {
+            Some(pin) => pin.minimum_pinned_wal_segment(config.source_wal_segment_size),
+            None => health.as_ref().and_then(|state| state.minimum_pinned_wal_segment()),
+        };
         let protected_wal_span_bytes = match (pinned, u64::try_from(first_available).ok()) {
             (Some(pin), Some(first)) => written.checked_sub(pin.max(first)),
             _ => None,
         };
         rocketmq_protocol::protocol::body::store_progress::TieredWalPoint {
-            retry_records: health.retry_count() as u64,
-            retry_source_bytes: health.retry_source_bytes(),
+            retry_records: health.as_ref().map_or(0, |state| state.retry_count() as u64),
+            retry_source_bytes: health.as_ref().map_or(0, |state| state.retry_source_bytes()),
             oldest_retry_age_millis: health
-                .oldest_retry_age_at(rocketmq_runtime::common::time_utils::current_millis())
+                .as_ref()
+                .and_then(|state| state.oldest_retry_age_at(rocketmq_runtime::common::time_utils::current_millis()))
                 .and_then(|age| u64::try_from(age.as_millis()).ok()),
             retry_max_bytes: config.retry_ledger_max_bytes.max(1),
             retry_max_age_millis: u64::try_from(config.retry_ledger_max_age.as_millis()).unwrap_or(u64::MAX),
             protected_wal_span_bytes,
-            cursor_source_epoch: health.cursor().map(|cursor| cursor.source_epoch()),
-            cursor_next_offset: health.cursor().map(|cursor| cursor.next_offset()),
+            cursor_source_epoch: health
+                .as_ref()
+                .and_then(|state| state.cursor())
+                .map(|cursor| cursor.source_epoch()),
+            cursor_next_offset: health
+                .as_ref()
+                .and_then(|state| state.cursor())
+                .map(|cursor| cursor.next_offset()),
         }
     }
 
     pub fn is_dispatch_ready(&self) -> bool {
-        self.store.dispatcher().health().is_ready()
+        self.dispatch_status().0
+    }
+
+    pub(crate) fn dispatch_status(&self) -> (bool, usize) {
+        match self.store.pull_dispatcher() {
+            Some(pull) => {
+                let blocked = pull.watermarks().summary().blocked;
+                (blocked == 0, blocked)
+            }
+            None => (self.store.dispatcher().health().is_ready(), 0),
+        }
     }
 
     /// Returns whether read routing depends on whether local data is in the page cache.
@@ -359,7 +537,7 @@ impl TieredStoreDecorator {
         match self
             .store
             .fetcher()
-            .get_message(topic.to_string(), queue_id, offset, max_msg_nums)
+            .get_message_for_group(group.as_str(), topic.to_string(), queue_id, offset, max_msg_nums)
             .await
         {
             Ok(fetched) => {
@@ -462,7 +640,6 @@ impl TieredStoreDecorator {
             .unwrap();
     }
 
-    #[cfg(test)]
     pub(crate) const fn inner(&self) -> &Arc<TieredStore> {
         &self.store
     }
@@ -601,25 +778,42 @@ fn map_tiered_get_status(status: TieredGetMessageStatus) -> GetMessageStatus {
 
 /// Reput only signals that another batch may soon be visible. Its published
 /// frontier, rather than any single lane's wakeup, bounds the reader.
-struct TieredCommitLogDispatcher {
-    wake: Arc<Notify>,
+pub(crate) enum TieredCommitLogDispatcher<P: TieredStoreProvider> {
+    Legacy(Arc<Notify>),
+    Pull(Arc<PullDispatcher<P>>),
 }
 
-impl CommitLogDispatcher for TieredCommitLogDispatcher {
+impl<P: TieredStoreProvider> CommitLogDispatcher for TieredCommitLogDispatcher<P> {
     fn supports_parallel_dispatch(&self) -> bool {
         true
     }
 
-    fn dispatch(&self, _: &mut DispatchRequest) {
-        self.wake.notify_one();
+    fn dispatch(&self, request: &mut DispatchRequest) {
+        match self {
+            Self::Legacy(wake) => wake.notify_one(),
+            Self::Pull(pull) => pull.watermarks().notify(
+                request.topic.as_str(),
+                request.queue_id,
+                request.consume_queue_offset.saturating_add(1),
+            ),
+        }
     }
 
-    fn dispatch_batch(&self, _: &mut [DispatchRequest]) {
-        self.wake.notify_one();
+    fn dispatch_batch(&self, requests: &mut [DispatchRequest]) {
+        match self {
+            Self::Legacy(wake) => wake.notify_one(),
+            Self::Pull(_) => {
+                for request in requests {
+                    self.dispatch(request);
+                }
+            }
+        }
     }
 
     fn dispatch_commit_log_blank(&self, _: i64, _: i64) {
-        self.wake.notify_one();
+        if let Self::Legacy(wake) = self {
+            wake.notify_one();
+        }
     }
 
     fn dispatch_progress_offset(&self, _: i64) -> Option<i64> {
@@ -1063,7 +1257,7 @@ mod tests {
     #[tokio::test]
     async fn dispatcher_wakes_without_waiting_for_data_or_rewinding_reput() {
         let wake = Arc::new(Notify::new());
-        let adapter = TieredCommitLogDispatcher { wake: wake.clone() };
+        let adapter = TieredCommitLogDispatcher::<rocketmq_tieredstore::ProviderKind>::Legacy(wake.clone());
         let mut request = DispatchRequest::default();
         adapter.dispatch(&mut request);
         wake.notified().await;

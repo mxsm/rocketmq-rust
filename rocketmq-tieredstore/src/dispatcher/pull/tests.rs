@@ -1,0 +1,775 @@
+// Copyright 2023 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use rocketmq_runtime::RuntimeContext;
+use rocketmq_store_api::{StoreError, StoreOperation};
+use tempfile::TempDir;
+use tokio::sync::Notify;
+use tokio::time::{advance, Instant};
+
+use super::{PullDispatcher, QueueState, QueueSummary};
+use crate::config::DispatchMode;
+use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource};
+use crate::fetcher::TieredGetMessageStatus;
+use crate::{
+    FileSegmentMetadata, FileSegmentType, MemoryProvider, TieredFileSegment, TieredLifecycle, TieredMessageFetcher,
+    TieredStore, TieredStoreConfig, TieredStoreProvider,
+};
+
+const TOPIC: &str = "Orders";
+
+#[derive(Default)]
+struct Source {
+    min: AtomicI64,
+    max: AtomicI64,
+    start: AtomicI64,
+    ranges: AtomicUsize,
+    reads: AtomicUsize,
+    skip: std::ops::Range<i64>,
+    invalid: AtomicBool,
+}
+impl LocalQueueSource for Source {
+    fn queue_range(&self, _: &str, _: i32) -> Option<LocalQueueRange> {
+        self.ranges.fetch_add(1, SeqCst);
+        Some(LocalQueueRange {
+            min_offset: self.min.load(SeqCst),
+            max_offset: self.max.load(SeqCst),
+        })
+    }
+    fn read_units(&self, _: &str, id: i32, from: i64, count: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
+        let base = from + i64::from(self.invalid.load(SeqCst));
+        Ok((base..base + count as i64)
+            .map(|offset| LocalCqUnit {
+                queue_offset: offset,
+                // Deliberately non-contiguous across physical file rolls.
+                commit_log_offset: offset * 4096 + i64::from(id) * 4,
+                size: 4,
+                tags_code: offset + 42,
+            })
+            .collect())
+    }
+    fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError> {
+        self.reads.fetch_add(1, SeqCst);
+        let offset = unit.queue_offset;
+        if self.skip.contains(&offset) {
+            return Ok(None);
+        }
+        Ok(Some(LocalMessage {
+            unit: *unit,
+            store_timestamp: 1000 * (1 + offset),
+            keys: Some(format!("key-{offset}")),
+            uniq_key: Some(format!("uniq-{offset}")),
+            bytes: Bytes::from(vec![offset as u8; 4]),
+        }))
+    }
+    fn offset_by_time(&self, _: &str, _: i32, timestamp: i64) -> i64 {
+        let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
+        assert!((120_000..125_000).contains(&(now - timestamp)));
+        self.start.load(SeqCst)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum Fault {
+    #[default]
+    None,
+    Fail,
+    TimeoutBefore,
+    TimeoutAfter,
+    Partial,
+    Stall,
+}
+#[derive(Clone, Default)]
+struct Provider {
+    inner: MemoryProvider,
+    writes: Arc<AtomicUsize>,
+    sizes: Arc<AtomicUsize>,
+    fail_size: Arc<AtomicBool>,
+    fault: Fault,
+    at: usize,
+    resume: Arc<Notify>,
+}
+impl TieredStoreProvider for Provider {
+    async fn create_segment(
+        &self,
+        _: StoreOperation,
+        path: String,
+        kind: FileSegmentType,
+        base: u64,
+        max_size: u64,
+    ) -> Result<TieredFileSegment<Self>, StoreError> {
+        Ok(TieredFileSegment::new(
+            path.clone(),
+            kind,
+            base,
+            max_size,
+            FileSegmentMetadata::new(path, kind, base),
+            self.clone(),
+        ))
+    }
+    async fn segment_size(&self, op: StoreOperation, path: String) -> Result<u64, StoreError> {
+        self.sizes.fetch_add(1, SeqCst);
+        if self.fail_size.swap(false, SeqCst) {
+            return Err(crate::error::unavailable(op));
+        }
+        self.inner.segment_size(op, path).await
+    }
+    async fn read(&self, op: StoreOperation, path: String, pos: u64, len: usize) -> Result<Bytes, StoreError> {
+        self.inner.read(op, path, pos, len).await
+    }
+    async fn write(&self, op: StoreOperation, path: String, pos: u64, data: Bytes) -> Result<usize, StoreError> {
+        let n = self.writes.fetch_add(1, SeqCst) + 1;
+        if self.at == n {
+            let timeout = || crate::error::contract_error(&rocketmq_error::STORAGE_OPERATION_TIMED_OUT, op);
+            match self.fault {
+                Fault::None => {}
+                Fault::Fail => return Err(crate::error::unavailable(op)),
+                Fault::TimeoutBefore => return Err(timeout()),
+                Fault::TimeoutAfter => {
+                    self.inner.write(op, path, pos, data).await?;
+                    return Err(timeout());
+                }
+                Fault::Partial => {
+                    self.inner.write(op, path, pos, data.slice(..1)).await?;
+                    return Err(timeout());
+                }
+                Fault::Stall => self.resume.notified().await,
+            }
+        }
+        self.inner.write(op, path, pos, data).await
+    }
+    async fn delete(&self, op: StoreOperation, path: String) -> Result<(), StoreError> {
+        self.inner.delete(op, path).await
+    }
+    async fn list(&self, op: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
+        self.inner.list(op, prefix).await
+    }
+}
+
+struct Fixture {
+    dir: TempDir,
+    runtime: RuntimeContext,
+    source: Arc<Source>,
+    provider: Provider,
+    config: TieredStoreConfig,
+}
+impl Fixture {
+    fn new(count: usize) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let config = TieredStoreConfig {
+            store_path_root_dir: dir.path().into(),
+            storage_provider_id: "memory".into(),
+            dispatch_mode: DispatchMode::Pull,
+            group_commit_count: count,
+            message_index_enable: false,
+            index_file_max_hash_slot_num: 8,
+            index_file_max_index_num: 128,
+            delete_file_enable: false,
+            metadata_flush_interval: Duration::from_secs(3600),
+            ..Default::default()
+        };
+        let source = Arc::new(Source {
+            max: AtomicI64::new(100),
+            ..Default::default()
+        });
+        Self {
+            dir,
+            runtime: RuntimeContext::from_current("pull"),
+            source,
+            provider: Provider::default(),
+            config,
+        }
+    }
+    fn build(&self) -> TieredStore<Provider> {
+        TieredStore::with_provider(
+            self.config.clone(),
+            self.provider.clone(),
+            self.runtime.root_group().clone(),
+        )
+        .unwrap()
+        .unwrap()
+    }
+    async fn open(&self) -> TieredStore<Provider> {
+        let store = self.build().with_local_source(Some(self.source.clone())).unwrap();
+        store.load().await.unwrap();
+        store.start().await.unwrap();
+        store
+    }
+    fn writes(&self) -> usize {
+        self.provider.writes.load(SeqCst)
+    }
+    fn reads(&self) -> usize {
+        self.source.reads.load(SeqCst)
+    }
+    fn snapshot(&self) -> serde_json::Value {
+        let data = std::fs::read(self.dir.path().join("config/tieredStoreMetadata.json")).unwrap();
+        serde_json::from_slice(&data).unwrap()
+    }
+}
+async fn until(condition: impl Fn() -> bool) {
+    for _ in 0..20_000 {
+        if condition() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("worker did not reach expected state");
+}
+fn pull(store: &TieredStore<Provider>) -> &PullDispatcher<Provider> {
+    store.pull_dispatcher().unwrap()
+}
+fn notify(store: &TieredStore<Provider>, high: i64) {
+    pull(store).watermarks().notify(TOPIC, 0, high);
+}
+async fn dispatched(store: &TieredStore<Provider>, n: u64) {
+    let metrics = store.metrics();
+    until(|| metrics.messages_dispatch_total() == n).await;
+}
+async fn ordered(store: &TieredStore<Provider>, from: i64, to: i64) {
+    let result = store.fetcher().get_message(TOPIC.into(), 0, from, 64).await.unwrap();
+    assert_eq!(result.messages.len(), (to - from) as usize);
+    assert_eq!(result.next_begin_offset, to);
+    for (offset, msg) in (from..to).zip(result.messages) {
+        assert_eq!(msg.queue_offset, offset);
+        assert_eq!(msg.tags_code, offset + 42);
+        assert_eq!(msg.bytes.as_ref(), &[offset as u8; 4]);
+    }
+}
+
+#[tokio::test]
+async fn pull_requires_explicit_opt_in_and_source() {
+    let mut f = Fixture::new(2);
+    assert!(f.build().with_local_source(None).unwrap().pull_dispatcher().is_none());
+    let defaults = TieredStoreConfig::default();
+    assert_eq!(defaults.group_commit_timeout, Duration::from_secs(30));
+    assert_eq!(defaults.dispatch_mode, DispatchMode::Legacy);
+    assert_eq!(defaults.dispatch_worker_count, 4);
+    assert_eq!(defaults.max_buffered_bytes, 64 * 1024 * 1024);
+    assert_eq!(defaults.shutdown_drain_timeout, Duration::from_secs(10));
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_value(&f.config).unwrap();
+        assert_eq!(json["dispatchMode"], "pull");
+        assert_eq!(serde_json::from_value::<TieredStoreConfig>(json).unwrap(), f.config);
+    }
+    f.config.dispatch_mode = DispatchMode::Legacy;
+    assert!(f
+        .build()
+        .with_local_source(Some(f.source.clone()))
+        .unwrap()
+        .pull_dispatcher()
+        .is_none());
+    f.config.dispatch_mode = DispatchMode::Pull;
+    f.config.dispatch_worker_count = 0;
+    assert!(f.build().with_local_source(Some(f.source.clone())).is_err());
+}
+
+#[tokio::test]
+async fn count_threshold_and_segment_rolls_preserve_logical_order() {
+    let mut f = Fixture::new(3);
+    f.config.commit_log_segment_size = 16;
+    f.config.consume_queue_segment_size = 100;
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 2);
+    until(|| f.reads() == 2).await;
+    assert_eq!(f.writes(), 0);
+    notify(&store, 9);
+    notify(&store, 3);
+    dispatched(&store, 9).await;
+    tokio::time::resume();
+    assert_eq!(f.writes(), 6);
+    ordered(&store, 0, 9).await;
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn size_threshold_and_oversize_singletons() {
+    for (size, writes) in [(8, 4), (3, 8)] {
+        let mut f = Fixture::new(100);
+        f.config.group_commit_size = size;
+        let store = f.open().await;
+        tokio::time::pause();
+        notify(&store, 4);
+        dispatched(&store, 4).await;
+        tokio::time::resume();
+        assert_eq!(f.writes(), writes);
+        ordered(&store, 0, 4).await;
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn deadline_runs_from_oldest_record_even_after_new_notifications() {
+    let mut f = Fixture::new(100);
+    // Keep virtual advances below the runtime's wall-clock service shutdown deadline.
+    f.config.group_commit_timeout = Duration::from_secs(2);
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 1);
+    until(|| f.reads() == 1).await;
+    advance(Duration::from_secs(1)).await;
+    notify(&store, 2);
+    until(|| f.reads() == 2).await;
+    assert_eq!(f.writes(), 0);
+    // Tokio timers round to a millisecond tick.
+    advance(Duration::from_millis(1001)).await;
+    dispatched(&store, 2).await;
+    assert_eq!(f.writes(), 2);
+    tokio::time::resume();
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn notification_ahead_of_cq_survives_until_last_record_is_visible() {
+    let f = Fixture::new(2);
+    f.source.max.store(0, SeqCst);
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 2);
+    until(|| f.source.ranges.load(SeqCst) > 0).await;
+    f.source.max.store(1, SeqCst);
+    advance(Duration::from_millis(20)).await;
+    until(|| f.reads() == 1).await;
+    f.source.max.store(2, SeqCst);
+    advance(Duration::from_millis(20)).await;
+    dispatched(&store, 2).await;
+    tokio::time::resume();
+    ordered(&store, 0, 2).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn distinct_shards_make_progress_independently_with_a_shared_byte_budget() {
+    for limit in [4, 8] {
+        let mut f = Fixture::new(1);
+        f.config.max_buffered_bytes = limit;
+        f.provider.at = 1;
+        f.provider.fault = Fault::Stall;
+        let store = f.open().await;
+        tokio::time::pause();
+        let marks = pull(&store).watermarks();
+        let other = (1..100)
+            .find(|&id| marks.shard(TOPIC, id) != marks.shard(TOPIC, 0))
+            .unwrap();
+        notify(&store, 1);
+        until(|| f.writes() == 1).await;
+        marks.notify(TOPIC, other, 1);
+        until(|| f.source.ranges.load(SeqCst) >= 2).await;
+        if limit == 4 {
+            assert_eq!(f.reads(), 1);
+            assert_eq!(f.writes(), 1);
+        } else {
+            dispatched(&store, 1).await;
+            assert_eq!(f.reads(), 2);
+            assert_eq!(f.writes(), 3);
+        }
+        assert_eq!(pull(&store).buffered_bytes(), 4);
+        f.provider.resume.notify_one();
+        until(|| pull(&store).buffered_bytes() == 0).await;
+        advance(Duration::from_millis(20)).await;
+        dispatched(&store, 2).await;
+        tokio::time::resume();
+        assert_eq!(marks.summary().healthy, 2);
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn backoff_reconciles_both_tails_without_resending_acknowledged_data() {
+    for at in [1, 2] {
+        for (fault, writes) in [(Fault::Fail, 3), (Fault::TimeoutBefore, 3), (Fault::TimeoutAfter, 2)] {
+            let mut f = Fixture::new(2);
+            f.provider.at = at;
+            f.provider.fault = fault;
+            let store = f.open().await;
+            tokio::time::pause();
+            let marks = pull(&store).watermarks();
+            notify(&store, 2);
+            until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Backoff { attempts: 1, .. }))).await;
+            let file = pull(&store).context.files.get(TOPIC, 0).unwrap();
+            assert_eq!(file.consume_queue_commit_offset(), 0);
+            assert_eq!(pull(&store).buffered_bytes(), 8);
+            assert_eq!(marks.summary().backoff, 1);
+            let sizes = f.provider.sizes.load(SeqCst);
+            f.provider.fail_size.store(true, SeqCst);
+            notify(&store, 4);
+            advance(Duration::from_millis(99)).await;
+            tokio::task::yield_now().await;
+            assert_eq!(f.writes(), at);
+            assert_eq!(f.provider.sizes.load(SeqCst), sizes);
+            let Some(QueueState::Backoff { until: retry, .. }) = marks.state(TOPIC, 0) else {
+                panic!("early retry")
+            };
+            assert_eq!(retry - Instant::now(), Duration::from_millis(1));
+            tokio::time::sleep_until(retry).await;
+            until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Backoff { attempts: 2, .. }))).await;
+            assert_eq!(f.writes(), at);
+            assert_eq!(file.consume_queue_commit_offset(), 0);
+            assert_eq!(f.reads(), 2);
+            let Some(QueueState::Backoff { until: retry, .. }) = marks.state(TOPIC, 0) else {
+                panic!("missing retry")
+            };
+            assert_eq!(retry - Instant::now(), Duration::from_millis(200));
+            tokio::time::sleep_until(retry).await;
+            dispatched(&store, 4).await;
+            tokio::time::resume();
+            assert_eq!(marks.summary().healthy, 1);
+            assert_eq!(f.writes(), writes + 2);
+            assert_eq!(file.consume_queue_commit_offset(), 4);
+            assert_eq!(file.commit_log_append_offset(), 16);
+            ordered(&store, 0, 4).await;
+            store.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn partial_object_and_noncontiguous_units_block_until_intervention() {
+    for inconsistent in [true, false] {
+        let mut f = Fixture::new(1);
+        if inconsistent {
+            f.source.invalid.store(true, SeqCst);
+        } else {
+            f.provider.fault = Fault::Partial;
+            f.provider.at = 1;
+        }
+        let store = f.open().await;
+        tokio::time::pause();
+        let marks = pull(&store).watermarks();
+        notify(&store, 1);
+        if !inconsistent {
+            until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Backoff { .. }))).await;
+            advance(Duration::from_millis(101)).await;
+        }
+        until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Blocked { .. }))).await;
+        f.source.invalid.store(false, SeqCst);
+        notify(&store, 2);
+        let before = f.source.ranges.load(SeqCst);
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(f.source.ranges.load(SeqCst), before);
+        tokio::task::yield_now().await;
+        tokio::time::resume();
+        assert_eq!(marks.summary().blocked, 1);
+        assert_eq!(f.writes(), usize::from(!inconsistent));
+        assert_eq!(pull(&store).buffered_bytes(), 0);
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn time_boundary_is_only_used_before_the_first_durable_commit() {
+    let f = Fixture::new(2);
+    f.source.min.store(3, SeqCst);
+    f.source.start.store(6, SeqCst);
+    let store = f.open().await;
+    notify(&store, 10);
+    dispatched(&store, 4).await;
+    ordered(&store, 6, 10).await;
+    store.shutdown().await.unwrap();
+    drop(store);
+    f.source.start.store(25, SeqCst);
+    let reopened = f.open().await;
+    notify(&reopened, 14);
+    dispatched(&reopened, 4).await;
+    assert_eq!(f.reads(), 8);
+    ordered(&reopened, 6, 14).await;
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn retention_and_missing_records_create_persistent_gaps_without_erasing_old_extents() {
+    let mut f = Fixture::new(2);
+    Arc::get_mut(&mut f.source).unwrap().skip = 8..10;
+    let store = f.open().await;
+    notify(&store, 2);
+    dispatched(&store, 2).await;
+    f.source.min.store(6, SeqCst);
+    notify(&store, 12);
+    dispatched(&store, 6).await;
+    assert_eq!(
+        pull(&store).watermarks().summary(),
+        QueueSummary {
+            degraded: 1,
+            gaps: 2,
+            ..Default::default()
+        }
+    );
+    ordered(&store, 0, 2).await;
+    ordered(&store, 6, 8).await;
+    ordered(&store, 10, 12).await;
+    store.shutdown().await.unwrap();
+    assert_eq!(
+        f.snapshot()["queues"]["Orders@0"]["gaps"],
+        serde_json::json!([[2, 6], [8, 10]])
+    );
+    drop(store);
+    let reopened = f.open().await;
+    notify(&reopened, 14);
+    dispatched(&reopened, 2).await;
+    assert_eq!(
+        pull(&reopened).watermarks().state(TOPIC, 0),
+        Some(QueueState::Degraded { gaps: 2 })
+    );
+    ordered(&reopened, 0, 2).await;
+    for (from, next) in [(2, 6), (5, 6), (8, 10), (9, 10)] {
+        let gap = reopened.fetcher().get_message(TOPIC.into(), 0, from, 1).await.unwrap();
+        assert_eq!(gap.status, TieredGetMessageStatus::OffsetFoundNull);
+        assert_eq!(gap.next_begin_offset, next);
+    }
+    ordered(&reopened, 10, 14).await;
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn gt2_burst_shares_one_cq_read_without_moving_the_oldest_deadline() {
+    let mut f = Fixture::new(64);
+    f.config.group_commit_timeout = Duration::from_millis(30);
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 1);
+    until(|| f.reads() == 1).await;
+    for high in 2..=32 {
+        notify(&store, high);
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(f.reads(), 1);
+    advance(Duration::from_millis(12)).await;
+    until(|| f.reads() == 32).await;
+    assert_eq!(f.source.ranges.load(SeqCst), 2);
+    advance(Duration::from_millis(20)).await;
+    dispatched(&store, 32).await;
+    tokio::time::resume();
+    ordered(&store, 0, 32).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn gt2_index_acknowledgement_retries_do_not_lose_keys_or_duplicate_records() {
+    for at in [3, 4] {
+        let mut f = Fixture::new(4);
+        f.config.message_index_enable = true;
+        f.provider.at = at;
+        f.provider.fault = Fault::TimeoutAfter;
+        let store = f.open().await;
+        tokio::time::pause();
+        notify(&store, 4);
+        if at == 3 {
+            until(|| pull(&store).watermarks().summary().backoff == 1).await;
+            advance(Duration::from_millis(110)).await;
+        }
+        dispatched(&store, 4).await;
+        tokio::time::resume();
+        assert_eq!(pull(&store).context.files.index_segment_count().await.unwrap(), 1);
+        ordered(&store, 0, 4).await;
+        let hits = store
+            .fetcher()
+            .query_message(TOPIC.into(), "key-1".into(), 10, 0, 10000)
+            .await
+            .unwrap();
+        assert_eq!(hits.values, [Bytes::from_static(&[1; 4])]);
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn gt2_indexed_group_does_not_issue_per_record_writes() {
+    let mut f = Fixture::new(64);
+    f.config.message_index_enable = true;
+    let store = f.open().await;
+    notify(&store, 64);
+    dispatched(&store, 64).await;
+    let writes = f.writes();
+    store.shutdown().await.unwrap();
+    let reopened = f.open().await;
+    for i in [0, 17, 63] {
+        for key in [format!("key-{i}"), format!("uniq-{i}")] {
+            let hits = reopened
+                .fetcher()
+                .query_message(TOPIC.to_owned(), key, 10, 0, i64::MAX)
+                .await
+                .unwrap();
+            assert_eq!(hits.values, vec![Bytes::from(vec![i as u8; 4])]);
+        }
+    }
+    reopened.shutdown().await.unwrap();
+    assert!(writes <= 4, "64 messages, 128 index keys required {writes} writes");
+}
+
+#[tokio::test]
+async fn gt2_restart_recovers_a_queue_waiting_behind_a_stalled_first_group() {
+    recover_stalled_queue(false).await;
+    recover_stalled_queue(true).await;
+}
+
+async fn recover_stalled_queue(checkpoint_before_stop: bool) {
+    let mut f = Fixture::new(2);
+    f.config.dispatch_worker_count = 1;
+    f.config.shutdown_drain_timeout = Duration::from_millis(50);
+    f.provider.at = 1;
+    f.provider.fault = Fault::Stall;
+    f.source.max.store(2, SeqCst);
+    let store = f.open().await;
+    notify(&store, 2);
+    until(|| f.writes() == 1).await;
+    pull(&store).watermarks().notify(TOPIC, 1, 2);
+    // Neither queue has an uploaded CQ entry. Only the first worker has run.
+    assert_eq!(f.reads(), 2);
+    if checkpoint_before_stop {
+        assert_eq!(pull(&store).checkpointed_queues().await.unwrap().len(), 2);
+    }
+    store.shutdown().await.unwrap();
+    assert!(pull(&store).shutdown_report().deferred);
+    drop(store);
+    f.source.start.store(2, SeqCst);
+    let reopened = f.open().await;
+    let dispatcher = pull(&reopened);
+    let recovered = dispatcher.checkpointed_queues().await.unwrap();
+    let mut ids: Vec<_> = recovered.iter().map(|q| q.queue_id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [0, 1], "a notified queue disappeared on restart");
+    for queue in recovered {
+        dispatcher.watermarks().notify(&queue.topic, queue.queue_id, 2);
+    }
+    dispatched(&reopened, 4).await;
+    for id in [0, 1] {
+        let records = reopened.fetcher().get_message(TOPIC.into(), id, 0, 2).await.unwrap();
+        assert_eq!(records.messages.len(), 2);
+        for (i, msg) in records.messages.iter().enumerate() {
+            assert_eq!(msg.queue_offset, i as i64);
+            assert_eq!(msg.bytes.as_ref(), &[i as u8; 4]);
+        }
+    }
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn keys_and_unique_keys_point_to_tiered_log_positions() {
+    let mut f = Fixture::new(2);
+    f.config.message_index_enable = true;
+    let store = f.open().await;
+    notify(&store, 4);
+    dispatched(&store, 4).await;
+    for key in ["key-3", "uniq-3"] {
+        let hits = store
+            .fetcher()
+            .query_message(TOPIC.to_owned(), key.into(), 10, 4000, 4000)
+            .await
+            .unwrap();
+        assert_eq!(hits.values, vec![Bytes::from_static(&[3; 4])]);
+    }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn system_and_lmq_topics_never_create_state() {
+    let f = Fixture::new(1);
+    let store = f.open().await;
+    let marks = pull(&store).watermarks();
+    for topic in ["SELF_TEST_TOPIC", "%LMQ%orders", "RMQ_SYS_TRANS_HALF_TOPIC"] {
+        marks.notify(topic, 0, 10);
+        assert_eq!(marks.state(topic, 0), None);
+    }
+    assert_eq!(marks.summary(), QueueSummary::default());
+    assert_eq!(f.reads(), 0);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_commits_partial_group_and_checkpoints_it() {
+    let f = Fixture::new(10);
+    let store = f.open().await;
+    notify(&store, 2);
+    until(|| f.reads() == 2).await;
+    assert_eq!(f.writes(), 0);
+    store.shutdown().await.unwrap();
+    assert_eq!(f.writes(), 2);
+    assert!(!pull(&store).shutdown_report().deferred);
+    assert_eq!(f.snapshot()["queues"]["Orders@0"]["consume_queue_end"], 2);
+}
+
+#[tokio::test]
+async fn shutdown_deadline_defers_stalled_upload_and_restart_replays_it() {
+    let mut f = Fixture::new(2);
+    f.provider.at = 1;
+    f.provider.fault = Fault::Stall;
+    f.config.shutdown_drain_timeout = Duration::from_millis(50);
+    let store = f.open().await;
+    notify(&store, 2);
+    until(|| f.writes() == 1).await;
+    let start = Instant::now();
+    tokio::time::timeout(Duration::from_secs(2), store.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(start.elapsed() >= f.config.shutdown_drain_timeout);
+    assert!(pull(&store).shutdown_report().deferred);
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    drop(store);
+    let reopened = f.open().await;
+    notify(&reopened, 2);
+    dispatched(&reopened, 2).await;
+    assert_eq!(f.reads(), 4);
+    ordered(&reopened, 0, 2).await;
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn recreated_topic_does_not_inherit_a_retired_buffer() {
+    let f = Fixture::new(2);
+    let store = f.open().await;
+    notify(&store, 1);
+    until(|| f.reads() == 1).await;
+    let deletions = store.topic_deletions();
+    store.request_topic_deletion(TOPIC);
+    until(|| !deletions.pending(TOPIC)).await;
+    notify(&store, 2);
+    dispatched(&store, 2).await;
+    assert_eq!(f.reads(), 3, "read both units of the new generation");
+    ordered(&store, 0, 2).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_in_a_gap_without_a_new_message_continues_at_the_recorded_end() {
+    let f = Fixture::new(2);
+    let store = f.open().await;
+    notify(&store, 2);
+    dispatched(&store, 2).await;
+    f.source.min.store(6, SeqCst);
+    f.source.max.store(6, SeqCst);
+    notify(&store, 6);
+    until(|| {
+        matches!(
+            pull(&store).watermarks().state(TOPIC, 0),
+            Some(QueueState::Degraded { gaps: 1 })
+        )
+    })
+    .await;
+    store.shutdown().await.unwrap();
+    drop(store);
+    f.source.max.store(8, SeqCst);
+    let reopened = f.open().await;
+    notify(&reopened, 8);
+    dispatched(&reopened, 2).await;
+    ordered(&reopened, 6, 8).await;
+    assert_eq!(f.reads(), 4);
+    reopened.shutdown().await.unwrap();
+}

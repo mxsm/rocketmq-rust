@@ -279,11 +279,13 @@ pub trait ConsumeMessageServiceTrait {
     /// * `core_pool_size` - The new core pool size.
     fn update_core_pool_size(&self, _core_pool_size: usize) {}
 
-    /// Gets the current core pool size of the service.
+    /// Returns the core pool size reported by this service.
     ///
     /// # Returns
     ///
-    /// The current core pool size.
+    /// The default implementation returns the logical CPU count from
+    /// `num_cpus::get()` without querying a worker pool. Implementations can
+    /// override this method to report their current concurrency limit.
     fn get_core_pool_size(&self) -> usize {
         num_cpus::get()
     }

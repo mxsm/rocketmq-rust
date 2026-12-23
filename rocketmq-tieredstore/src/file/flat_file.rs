@@ -27,6 +27,7 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
 use crate::config::TieredStoreConfig;
+use crate::dispatcher::pull::group_commit::{BatchWrite, WritePhase};
 use crate::error;
 use crate::fetcher::read_ahead_cache::block_size;
 use crate::fetcher::read_ahead_cache::ReadAheadCache;
@@ -289,6 +290,119 @@ where
         Ok(())
     }
 
+    /// Seal both tails before advancing to a new logical extent. Record the
+    /// missing interval even if no message after the gap is visible yet.
+    pub(crate) async fn record_pull_gap(&self, start: i64, end: i64) -> Result<u64, StoreError> {
+        if self.consume_queue_append_offset() < end {
+            self.roll_after_gap(end).await?;
+        }
+        self.refresh_queue_metadata().await?;
+        self.metadata_store
+            .record_queue_gap(&self.topic, self.queue_id, start, end)
+    }
+
+    /// Stage one buffer per tail. The pending queue write also keeps cleanup
+    /// away from a log whose acknowledgement was lost.
+    pub(crate) async fn append_group(&self, batch: &mut BatchWrite) -> Result<(), StoreError> {
+        let operation = StoreOperation::AppendDerived;
+        if batch.phase == WritePhase::Committed {
+            return Ok(());
+        }
+        let _writer = self.try_writer()?;
+        let mut retry = batch.phase != WritePhase::New;
+        if !retry {
+            let expected = self.consume_queue_append_offset();
+            if (expected != 0 && expected != batch.queue_start) || self.commit_log_append_offset() != batch.log_start {
+                return Err(error::state_corrupted(operation));
+            }
+            let queue_start = (batch.queue_start as u64)
+                .checked_mul(CONSUME_QUEUE_UNIT_SIZE as u64)
+                .ok_or_else(|| error::state_corrupted(operation))?;
+            let log = self
+                .ensure_writable_segment(
+                    FileSegmentType::CommitLog,
+                    self.config.commit_log_segment_size,
+                    batch.log_start,
+                    batch.log.len(),
+                )
+                .await?;
+            let queue = self
+                .ensure_writable_segment(
+                    FileSegmentType::ConsumeQueue,
+                    self.config.consume_queue_segment_size,
+                    queue_start,
+                    batch.queue.len(),
+                )
+                .await?;
+            if log.next_absolute_offset() != batch.log_start || queue.next_absolute_offset() != queue_start {
+                return Err(error::state_corrupted(operation));
+            }
+            log.append(batch.log.clone(), batch.earliest).await?;
+            queue.append(batch.queue.clone(), batch.earliest).await?;
+            batch.phase = WritePhase::Log;
+        }
+        loop {
+            let (segments, len, next) = match batch.phase {
+                WritePhase::Log => (&self.commit_log_segments, batch.log.len(), WritePhase::Queue),
+                WritePhase::Queue => (&self.consume_queue_segments, batch.queue.len(), WritePhase::Committed),
+                WritePhase::Committed => break,
+                WritePhase::New => return Err(error::state_corrupted(operation)),
+            };
+            let segment = segments
+                .lock()
+                .last()
+                .cloned()
+                .ok_or_else(|| error::state_corrupted(operation))?;
+            let end = segment.append_position();
+            let before = end
+                .checked_sub(len as u64)
+                .ok_or_else(|| error::state_corrupted(operation))?;
+            let acknowledged = if retry {
+                let actual = self.provider.segment_size(operation, segment.path().to_owned()).await?;
+                if actual == end {
+                    true
+                } else if actual == before && segment.commit_position() == before {
+                    false
+                } else {
+                    // A partial or externally extended object is not safe to replay.
+                    return Err(error::state_corrupted(operation));
+                }
+            } else {
+                false
+            };
+            if !acknowledged {
+                segment.commit().await?;
+            }
+            let mut metadata = segment.metadata();
+            // Rebuild the tail on an ambiguous acknowledgement to discard the
+            // retained pending bytes. Also preserve both timestamp extrema of
+            // a group even though FileSegment::append takes only one timestamp.
+            if acknowledged || batch.latest > metadata.end_timestamp {
+                metadata.size = end;
+                metadata.end_timestamp = metadata.end_timestamp.max(batch.latest);
+                let restored = Arc::new(TieredFileSegment::new_with_metrics(
+                    metadata.path.clone(),
+                    metadata.segment_type,
+                    metadata.base_offset,
+                    segment.max_size(),
+                    metadata.clone(),
+                    self.provider.clone(),
+                    self.metrics.clone(),
+                ));
+                let mut tails = segments.lock();
+                let tail = tails.last_mut().ok_or_else(|| error::state_corrupted(operation))?;
+                if !Arc::ptr_eq(tail, &segment) {
+                    return Err(error::state_corrupted(operation));
+                }
+                *tail = restored;
+            }
+            self.metadata_store.upsert_file_segment(metadata).await?;
+            retry = false;
+            batch.phase = next;
+        }
+        self.refresh_queue_metadata().await
+    }
+
     pub async fn commit(&self) -> Result<(), StoreError> {
         let _writer = match self.try_writer() {
             Ok(guard) => guard,
@@ -539,7 +653,9 @@ where
         if self.has_staged_writes() {
             return Ok(());
         }
-        let cutoff = now_millis.saturating_sub(self.config.file_reserved_time.as_millis() as i64);
+        let cutoff = self
+            .metadata_store
+            .retention_cutoff(&self.topic, now_millis, self.config.file_reserved_time);
         let cl = self.commit_log_segments.lock().last().cloned();
         let cq = self.consume_queue_segments.lock().last().cloned();
         for segment in [cl, cq].into_iter().flatten() {
@@ -963,6 +1079,74 @@ where
         (cq_min, cq_max)
     }
 
+    /// Read the committed prefix of a physical range. Each chunk belongs to a
+    /// single segment. A gap ends the prefix, whereas None means retention
+    /// invalidated the lookup and the caller must refresh its queue bounds.
+    pub(crate) async fn read_batch_range(
+        &self,
+        kind: FileSegmentType,
+        start: u64,
+        length: u64,
+    ) -> Result<Option<Vec<Bytes>>, StoreError> {
+        let Some(_active) = self.active() else {
+            return Ok(None);
+        };
+        let operation = StoreOperation::Read;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| error::request_invalid(operation))?;
+        let segments = {
+            let files = match kind {
+                FileSegmentType::CommitLog => self.commit_log_segments.lock(),
+                FileSegmentType::ConsumeQueue => self.consume_queue_segments.lock(),
+                FileSegmentType::Index => return Err(error::unsupported(operation)),
+            };
+            let first = files.partition_point(|file| file.committed_absolute_end() <= start);
+            files[first..]
+                .iter()
+                .take_while(|file| file.base_offset() < end)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let mut chunks = Vec::with_capacity(segments.len());
+        let mut cursor = start;
+        for segment in segments {
+            if segment.base_offset() > cursor {
+                break;
+            }
+            let limit = end.min(segment.committed_absolute_end());
+            if limit <= cursor {
+                continue;
+            }
+            let range = (cursor - segment.base_offset())..(limit - segment.base_offset());
+            let width = batch_cache_window(block_size(kind), range.start, range.end);
+            let read = self.read_ahead_cache.read(operation, &segment, range, width).await;
+            if !segment.contains_committed_range(cursor, 1) {
+                // A cache miss might have completed after cleanup invalidated this path.
+                self.read_ahead_cache.invalidate_path(segment.path());
+                return Ok(None);
+            }
+            let bytes = match read {
+                Ok(bytes) if bytes.is_empty() => return Ok(None),
+                Ok(bytes) => bytes,
+                Err(err)
+                    if std::error::Error::source(&err)
+                        .and_then(|source| source.downcast_ref::<std::io::Error>())
+                        .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    return Ok(None)
+                }
+                Err(err) => return Err(err),
+            };
+            if bytes.len() as u64 != limit - cursor {
+                return Err(error::state_corrupted(operation));
+            }
+            chunks.push(bytes);
+            cursor = limit;
+        }
+        Ok(Some(chunks))
+    }
+
     async fn read_from_segments(
         &self,
         operation: StoreOperation,
@@ -999,6 +1183,25 @@ where
             .await?;
         Ok(Some(bytes))
     }
+}
+
+/// Keep the usual block for small pulls. When a range straddles blocks,
+/// choose a single aligned window with its right edge at (or just past)
+/// the requested end. Bound extra read-ahead even late in a large segment.
+fn batch_cache_window(block: usize, start: u64, end: u64) -> usize {
+    let block = block as u64;
+    if start / block == (end - 1) / block {
+        return block as usize;
+    }
+    let target = block.max(end - start).saturating_mul(2);
+    let windows = (end / target).max(1);
+    let width = end.div_ceil(windows);
+    if start / width != (end - 1) / width {
+        // For extreme offsets, rounding can still put a boundary inside
+        // the range. Ask the cache for one exact uncached read in this case.
+        return 0;
+    }
+    usize::try_from(width).unwrap_or(0)
 }
 
 pub(super) fn segment_path(topic: &str, queue_id: i32, segment_type: FileSegmentType, base_offset: u64) -> String {

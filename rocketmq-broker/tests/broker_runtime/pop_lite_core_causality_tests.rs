@@ -14,6 +14,11 @@
 
 use super::*;
 use rocketmq_protocol::message::frame::FrameView;
+use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
+
+use crate::processor::pop_lite_message_processor::response::compose_pop_lite_response;
+use crate::processor::pop_lite_message_processor::response::PopLiteResponseKind;
+use crate::processor::pop_lite_message_processor::PopLiteVisibilityUpdate;
 
 #[tokio::test]
 async fn pop_lite_resume_core_real_store_causality_advances_offset_once() {
@@ -58,9 +63,42 @@ async fn pop_lite_resume_core_real_store_causality_advances_offset_once() {
     };
 
     let result = processor.execute_pop_lite_batch(&request_header, batch).await;
-    let body = result.body.expect("shared core should return the stored message");
-    let message = FrameView::parse(&body).expect("decode shared core message");
+    let body = result
+        .body
+        .as_ref()
+        .expect("shared core should return the stored message");
+    let message = FrameView::parse(body).expect("decode shared core message");
     assert_eq!(message.body(), b"lite-body");
+
+    // Cross a clock tick between delivery and composing the deferred reply.
+    let fetched_at = current_millis();
+    while current_millis() == fetched_at {
+        tokio::task::yield_now().await;
+    }
+    let reply = compose_pop_lite_response(
+        &application_remoting_command_factory(),
+        &request_header,
+        result,
+        PopLiteResponseKind::Found,
+    )
+    .unwrap();
+    let (mut head, _) = reply.into_embedded_response().into_parts();
+    head.make_custom_header_to_net();
+    let receipt = head
+        .decode_command_custom_header::<PopLiteMessageResponseHeader>()
+        .unwrap();
+    let update = processor
+        .change_order_visibility(
+            &lmq_name,
+            &group,
+            0,
+            receipt.pop_time as u64,
+            current_millis() + 60_000,
+            false,
+        )
+        .await;
+    assert_eq!(update, PopLiteVisibilityUpdate::Updated);
+
     assert_eq!(
         runtime
             .composition
