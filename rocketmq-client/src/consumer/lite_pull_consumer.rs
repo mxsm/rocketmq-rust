@@ -715,20 +715,19 @@ pub trait ConsumerOffsetControl: Send + Sync {
     /// [`commit`]: ConsumerOffsetControl::commit
     async fn commit_sync(&self);
 
-    /// Commits the provided offsets and optionally persists them to the broker.
-    ///
-    /// This function does not block the calling thread.
+    /// Commits the supplied offsets and optionally requests persistence.
     ///
     /// # Deprecation
     ///
-    /// This method is deprecated. The name implies synchronous behavior, but the underlying
-    /// implementation relies on a background thread to commit offsets rather than committing
-    /// synchronously. Use [`commit_with_map`] instead.
+    /// Use [`commit_with_map`] instead. `DefaultLitePullConsumer` awaits that
+    /// method with the same offsets and `persist` flag. By default, broadcasting
+    /// uses a local file and clustering uses the broker. This method returns no
+    /// persistence status.
     ///
     /// # Arguments
     ///
     /// * `offset_map` - A map from [`MessageQueue`] to the offset to commit.
-    /// * `persist` - When `true`, the committed offsets are persisted to the broker immediately.
+    /// * `persist` - When `true`, request persistence through the configured offset store.
     ///
     /// [`commit_with_map`]: ConsumerOffsetControl::commit_with_map
     async fn commit_sync_with_map(&self, offset_map: HashMap<MessageQueue, i64>, persist: bool);
@@ -742,14 +741,14 @@ pub trait ConsumerOffsetControl: Send + Sync {
     /// [`commit_sync`]: ConsumerOffsetControl::commit_sync
     async fn commit(&self);
 
-    /// Commits the provided offsets asynchronously, optionally persisting them to the broker.
+    /// Commits the provided offsets and optionally requests persistence through the configured offset store.
     ///
     /// This function does not block the calling thread.
     ///
     /// # Arguments
     ///
     /// * `offset_map` - A map from [`MessageQueue`] to the offset to commit.
-    /// * `persist` - When `true`, the committed offsets are persisted to the broker.
+    /// * `persist` - When `true`, request persistence through the configured offset store.
     async fn commit_with_map(&self, offset_map: HashMap<MessageQueue, i64>, persist: bool);
 
     /// Commits the offsets for the specified subset of assigned queues.
