@@ -14,7 +14,7 @@
 
 use super::admin::parse_lite_order_count_info_like_java;
 use super::admin::pop_msg_queue_offset_for_index;
-use super::admin::split_lite_dispatch_value;
+use super::admin::single_lite_dispatch_value;
 use super::callback_executor::ClientCallbackExecutor;
 use super::request_builder::notification_request;
 use super::response_decoder::notify_result_from_response;

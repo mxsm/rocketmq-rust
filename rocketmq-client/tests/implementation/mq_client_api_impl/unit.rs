@@ -623,9 +623,12 @@ fn parse_lite_order_count_info_matches_java_rules() {
 }
 
 #[test]
-fn split_lite_dispatch_value_drops_empty_segments_like_java_string_utils_split() {
-    assert_eq!(split_lite_dispatch_value("q0,,q1,"), vec!["q0", "q1"]);
-    assert!(split_lite_dispatch_value("").is_empty());
+fn lite_dispatch_requires_one_nonempty_segment() {
+    assert_eq!(single_lite_dispatch_value(",q0,,"), Some("q0"));
+    assert_eq!(single_lite_dispatch_value("42"), Some("42"));
+    assert_eq!(single_lite_dispatch_value("q0,,q1,"), None);
+    assert_eq!(single_lite_dispatch_value(",,"), None);
+    assert_eq!(single_lite_dispatch_value(""), None);
 }
 
 #[test]
