@@ -78,12 +78,12 @@ impl PopCheckPoint {
             return -1;
         }
 
-        // new version of checkpoint
-        let index = (ack_offset - self.start_offset) as usize;
-        if index >= self.queue_offset_diff.len() {
-            return -1;
-        }
-        self.queue_offset_diff[index]
+        // new version of checkpoint: the diffs can have gaps, so look up where this one is
+        let diff = ack_offset - self.start_offset;
+        self.queue_offset_diff
+            .iter()
+            .position(|&queue_offset_diff| i64::from(queue_offset_diff) == diff)
+            .map_or(-1, |index| index as i32)
     }
     pub fn ack_offset_by_index(&self, index: u8) -> i64 {
         // old version of checkpoint
@@ -320,6 +320,19 @@ mod tests {
             suspend: false,
         };
         assert_eq!(checkpoint.index_of_ack(5), -1);
+    }
+
+    #[test]
+    fn index_of_ack_looks_up_the_position_in_a_sparse_checkpoint() {
+        let checkpoint = PopCheckPoint {
+            start_offset: 10,
+            num: 2,
+            queue_offset_diff: vec![0, 2],
+            ..Default::default()
+        };
+        assert_eq!(checkpoint.index_of_ack(10), 0);
+        assert_eq!(checkpoint.index_of_ack(11), -1);
+        assert_eq!(checkpoint.index_of_ack(12), 1);
     }
 
     #[test]

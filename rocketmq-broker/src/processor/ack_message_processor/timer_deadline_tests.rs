@@ -394,6 +394,14 @@ async fn a_buffered_batch_ack_counts_only_the_offsets_its_checkpoint_holds() {
         ..Default::default()
     };
     fixture.merge.add_ck(&point, 0, -1, 1).await.unwrap();
+    // A filtered POP returned offsets 0 and 2 only.
+    let sparse = PopCheckPoint {
+        pop_time: pop_time + 1,
+        num: 2,
+        queue_offset_diff: vec![0, 2],
+        ..point.clone()
+    };
+    fixture.merge.add_ck(&sparse, 0, -1, 3).await.unwrap();
     let state = fixture.broker.runtime_state_mut();
     let stats = state.broker_stats_manager_handle();
     let cluster = state.broker_config().broker_identity.broker_cluster_name.clone();
@@ -408,7 +416,7 @@ async fn a_buffered_batch_ack_counts_only_the_offsets_its_checkpoint_holds() {
         AckMessagePopCapability::new(&fixture.processor),
         Vec::new(),
     ));
-    let batch = |bit_set: &str| -> BatchAck {
+    let batch = |pop_time: i64, bit_set: &str| -> BatchAck {
         serde_json::from_value(serde_json::json!({
             "c": "retirement-group", "t": "retirement-topic", "r": "0", "so": 0, "q": 0, "rq": 0,
             "pt": pop_time, "it": 60_000, "b": bit_set
@@ -422,7 +430,7 @@ async fn a_buffered_batch_ack_counts_only_the_offsets_its_checkpoint_holds() {
         .append_ack(
             None,
             &mut response,
-            Some(batch("Bg==")),
+            Some(batch(pop_time, "Bg==")),
             &"test".into(),
             Some(&"broker".into()),
         )
@@ -433,16 +441,42 @@ async fn a_buffered_batch_ack_counts_only_the_offsets_its_checkpoint_holds() {
         .append_ack(
             None,
             &mut response,
-            Some(batch("Aw==")),
+            Some(batch(pop_time, "Aw==")),
             &"test".into(),
             Some(&"broker".into()),
         )
         .await;
     let after_partial = ack_counts(&stats, &cluster);
+    // Bit 1 is offset 1, which the sparse checkpoint never delivered.
+    let skipped = processor
+        .append_ack(
+            None,
+            &mut response,
+            Some(batch(sparse.pop_time, "Ag==")),
+            &"test".into(),
+            Some(&"broker".into()),
+        )
+        .await;
+    let after_skipped = ack_counts(&stats, &cluster);
+    let bits_after_skipped = fixture.buffered_bits(&sparse);
+    // Bit 2 is offset 2, the second message of the sparse checkpoint.
+    let delivered = processor
+        .append_ack(
+            None,
+            &mut response,
+            Some(batch(sparse.pop_time, "BA==")),
+            &"test".into(),
+            Some(&"broker".into()),
+        )
+        .await;
+    let after_delivered = ack_counts(&stats, &cluster);
+    let bits_after_delivered = fixture.buffered_bits(&sparse);
     drop(processor);
     fixture.close().await;
 
-    assert!(invalid.is_ok() && partial.is_ok());
+    assert!(invalid.is_ok() && partial.is_ok() && skipped.is_ok() && delivered.is_ok());
     assert_eq!(after_invalid, [0, 0]);
     assert_eq!(after_partial, [1, 1]);
+    assert_eq!((after_skipped, bits_after_skipped), ([1, 1], 0));
+    assert_eq!((after_delivered, bits_after_delivered), ([2, 2], 0b10));
 }
