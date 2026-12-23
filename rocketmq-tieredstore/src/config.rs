@@ -57,6 +57,8 @@ pub struct TieredStoreConfig {
     pub delete_file_enable: bool,
     pub file_reserved_time: Duration,
     pub delete_file_interval: Duration,
+    /// Inactive flat-file handles are released after this duration. Zero disables eviction.
+    pub flat_file_idle_evict: Duration,
     pub commit_log_rolling_interval: Duration,
     pub commit_log_rolling_min_size: u64,
     pub dispatch_worker_count: usize,
@@ -101,6 +103,7 @@ impl Default for TieredStoreConfig {
             delete_file_enable: true,
             file_reserved_time: Duration::from_secs(72 * 60 * 60),
             delete_file_interval: Duration::from_secs(60 * 60),
+            flat_file_idle_evict: Duration::from_secs(30 * 60),
             commit_log_rolling_interval: Duration::from_secs(24 * 60 * 60),
             commit_log_rolling_min_size: 16 * 1024 * 1024,
             dispatch_worker_count: 4,

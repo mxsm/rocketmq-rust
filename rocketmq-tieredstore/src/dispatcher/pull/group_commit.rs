@@ -179,6 +179,9 @@ impl GroupCommit {
                 )
                 .await?;
         }
+        if let Some(first) = self.messages.first() {
+            files.record_group_latency(&signal.topic, signal.queue_id, first.store_timestamp);
+        }
         self.indexed = 0;
         self.messages.clear();
         self.pending = None;

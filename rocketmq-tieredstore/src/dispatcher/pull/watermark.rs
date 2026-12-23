@@ -112,6 +112,29 @@ impl QueueWatermarks {
         }
     }
 
+    pub(crate) fn queues(&self) -> Vec<(String, i32)> {
+        self.topics
+            .iter()
+            .flat_map(|topic| {
+                topic
+                    .value()
+                    .iter()
+                    .map(|q| (q.topic.clone(), q.queue_id))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    pub(crate) fn pending(&self, topic: &str, id: i32, end: i64) -> bool {
+        self.known(topic, id).is_some_and(|signal| {
+            signal.high.load(Ordering::Acquire) > end
+                || matches!(
+                    *signal.state.read(),
+                    QueueState::Backoff { .. } | QueueState::Blocked { .. }
+                )
+        })
+    }
+
     pub fn state(&self, topic: &str, queue_id: i32) -> Option<QueueState> {
         self.known(topic, queue_id).map(|q| *q.state.read())
     }
