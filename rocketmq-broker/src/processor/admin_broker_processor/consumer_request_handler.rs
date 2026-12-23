@@ -1340,7 +1340,10 @@ mod tests {
                         ..LogicQueueMappingItem::default()
                     }],
                 )]));
-                admin.topic_queue_mapping_manager().update_topic_queue_mapping(mapping);
+                admin
+                    .topic_queue_mapping_manager()
+                    .update_topic_queue_mapping(mapping, false)
+                    .expect("install static topic mapping");
             }
 
             // No topic in the request: the broker has to find the group's topics itself.
