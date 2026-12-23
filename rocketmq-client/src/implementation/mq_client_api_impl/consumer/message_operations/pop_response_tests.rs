@@ -336,3 +336,54 @@ async fn pop_unknown_status_and_incomplete_found_response_remain_errors() {
         "Found still requires delivery body/header and unknown status is not empty"
     );
 }
+
+#[tokio::test]
+async fn pop_lite_skipped_dispatch_keeps_the_next_order_count_aligned() {
+    let runtime = crate::runtime::test_client_runtime("pop-lite-counts");
+    let instance = MQClientInstance::new_arc(
+        ClientConfig::default(),
+        0,
+        "pop-lite-counts",
+        None,
+        runtime.component("instance"),
+        runtime.telemetry_handle().clone(),
+        runtime.pool().request_future_holder(),
+    );
+    let api = instance.get_mq_client_api_impl().unwrap();
+    let mut body = bytes::BytesMut::new();
+    for queue in ["a", "a,b", "c"] {
+        let mut message = StoredMessage {
+            topic: "parent".into(),
+            body: Some(bytes::Bytes::from_static(b"body")),
+            ..Default::default()
+        };
+        message
+            .properties
+            .set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, queue)
+            .unwrap();
+        message
+            .properties
+            .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, "15")
+            .unwrap();
+        encode_frame(&message, &mut body).unwrap();
+    }
+    let mut response = RemotingCommand::create_success_response_command_with_header(PopLiteMessageResponseHeader {
+        pop_time: 1700000000123,
+        invisible_time: 30000,
+        revive_qid: 2,
+        order_count_info: Some("3;5;0 7 9".into()),
+        ..Default::default()
+    })
+    .set_body(body.freeze());
+    response.make_custom_header_to_net();
+    let result = api.process_pop_lite_response(&"broker-a".into(), response, &"parent".into());
+    assert!(api.shutdown_graceful(Duration::from_secs(1)).await);
+    drop(api);
+    drop(instance);
+    assert!(runtime.shutdown().await.is_healthy());
+    let messages = result.unwrap().msg_found_list.unwrap();
+    assert_eq!(
+        messages.iter().map(|m| m.meta.reconsume_times).collect::<Vec<_>>(),
+        [3, 0, 9]
+    );
+}
