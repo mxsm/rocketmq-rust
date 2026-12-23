@@ -240,3 +240,62 @@ async fn single_segment_pull_reads_at_most_two_ranges_without_read_ahead() -> Di
     assert!(reads <= 2, "read the CQ and CommitLog once each, got {reads} reads");
     Ok(())
 }
+
+#[tokio::test]
+async fn pull_group_has_one_write_per_tail_and_no_metadata_persists_during_dispatch() -> DispatchResult<()> {
+    use rocketmq_observability::metrics::tiered_store::{TieredStoreMetrics, TieredStoreMetricsRecorder};
+    use rocketmq_tieredstore::dispatcher::pull::PullDispatcher;
+    use rocketmq_tieredstore::dispatcher::TieredTopicFilter;
+    use rocketmq_tieredstore::{DefaultTieredMessageFetcher, TieredMessageFetcher};
+
+    let root = tempfile::tempdir()?;
+    let config = Arc::new(TieredStoreConfig {
+        store_path_root_dir: root.path().into(),
+        message_index_enable: false,
+        delete_file_enable: false,
+        group_commit_count: io_budget::MESSAGES as usize,
+        ..Default::default()
+    });
+    let provider = PosixProvider::new(root.path().into());
+    let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+    let files = Arc::new(TieredFlatFileStore::new(
+        config.clone(),
+        metadata.clone(),
+        provider.clone(),
+    ));
+    let context = RuntimeContext::from_current("pull-io");
+    let metrics = Arc::new(TieredStoreMetrics::new(TieredStoreMetricsRecorder::noop()));
+    let pull = PullDispatcher::new(
+        config.clone(),
+        files.clone(),
+        Arc::new(io_budget::PullSource),
+        TieredTopicFilter::new(String::new(), String::new()),
+        metrics.clone(),
+        context.root_group().clone(),
+    )?;
+    pull.start()?;
+    let report = io_budget::measure(&metadata, &provider, io_budget::dispatch_pull(&pull, &metrics)).await?;
+    println!("pull index=false {report:?}");
+    assert_eq!(
+        report,
+        IoBudgetReport {
+            messages: io_budget::MESSAGES,
+            metadata_persists: 0,
+            provider_reads: 0,
+            provider_writes: 2,
+            provider_bytes_written: io_budget::MESSAGES * (1024 + 20)
+        }
+    );
+    assert!(!pull.shutdown().await?.deferred);
+    assert_eq!(metadata.successful_persist_count(), 1);
+    let fetcher = DefaultTieredMessageFetcher::new(config, files);
+    let last = fetcher
+        .get_message("TieredDispatch".into(), 0, io_budget::MESSAGES as i64 - 1, 1)
+        .await?;
+    assert_eq!(last.messages.len(), 1);
+    assert_eq!(
+        last.messages[0].bytes.as_ref(),
+        &[(io_budget::MESSAGES - 1) as u8; 1024]
+    );
+    Ok(())
+}

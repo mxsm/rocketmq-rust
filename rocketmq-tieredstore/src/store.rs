@@ -19,9 +19,12 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::TieredStoreConfig;
+use crate::config::{DispatchMode, TieredStoreConfig};
+use crate::dispatcher::local_source::LocalQueueSource;
+use crate::dispatcher::pull::PullDispatcher;
 use crate::dispatcher::DefaultTieredDispatcher;
 use crate::dispatcher::TieredDispatcher;
+use crate::dispatcher::TieredTopicFilter;
 use crate::factory::TieredProviderOpenPlan;
 use crate::factory::TieredStoreFactory;
 use crate::factory::TieredStoreOpenPlan;
@@ -54,7 +57,9 @@ where
     identity: TieredStoreIdentity,
     metadata_store: Arc<JsonMetadataStore>,
     flat_file_store: Arc<TieredFlatFileStore<P>>,
-    dispatcher: Arc<DefaultTieredDispatcher<P>>,
+    dispatcher: std::sync::OnceLock<Arc<DefaultTieredDispatcher<P>>>,
+    pull: Option<Arc<PullDispatcher<P>>>,
+    parent: TaskGroup,
     fetcher: Arc<DefaultTieredMessageFetcher<P>>,
     metrics: Arc<TieredStoreMetrics>,
     services: TieredServiceSet<P>,
@@ -228,13 +233,6 @@ where
                         .unwrap_or_default(),
                 ),
         );
-        let dispatcher = Arc::new(DefaultTieredDispatcher::new_with_metrics(
-            config.clone(),
-            flat_file_store.clone(),
-            shutdown.child_token(),
-            metrics.clone(),
-            parent_task_group.clone(),
-        ));
         let fetcher = Arc::new(DefaultTieredMessageFetcher::new_with_metrics(
             config.clone(),
             flat_file_store.clone(),
@@ -246,7 +244,9 @@ where
             identity: TieredStoreIdentity::default(),
             metadata_store,
             flat_file_store,
-            dispatcher,
+            dispatcher: std::sync::OnceLock::new(),
+            parent: parent_task_group.clone(),
+            pull: None,
             fetcher,
             metrics,
             services: TieredServiceSet::new(parent_task_group),
@@ -283,8 +283,38 @@ where
         &self.identity
     }
 
+    /// Select the dispatcher before loading the store. Standalone callers
+    /// without a local queue source retain the legacy path.
+    pub fn with_local_source(mut self, source: Option<Arc<dyn LocalQueueSource>>) -> Result<Self, StoreError> {
+        if let (DispatchMode::Pull, Some(source)) = (self.config.dispatch_mode, source) {
+            self.pull = Some(Arc::new(PullDispatcher::new(
+                self.config.clone(),
+                self.flat_file_store.clone(),
+                source,
+                TieredTopicFilter::new(self.identity.cluster_name.clone(), self.identity.broker_name.clone()),
+                self.metrics.clone(),
+                self.parent.clone(),
+            )?));
+        }
+        Ok(self)
+    }
+
+    pub fn pull_dispatcher(&self) -> Option<&Arc<PullDispatcher<P>>> {
+        self.pull.as_ref()
+    }
+
     pub fn dispatcher(&self) -> Arc<DefaultTieredDispatcher<P>> {
-        self.dispatcher.clone()
+        self.dispatcher
+            .get_or_init(|| {
+                Arc::new(DefaultTieredDispatcher::new_with_metrics(
+                    self.config.clone(),
+                    self.flat_file_store.clone(),
+                    self.shutdown.child_token(),
+                    self.metrics.clone(),
+                    self.parent.clone(),
+                ))
+            })
+            .clone()
     }
 
     pub fn fetcher(&self) -> Arc<DefaultTieredMessageFetcher<P>> {
@@ -327,11 +357,17 @@ where
     async fn load(&self) -> Result<(), StoreError> {
         let recover_service = CommitLogRecoverService::new(self.metadata_store.clone(), self.flat_file_store.clone());
         recover_service.recover().await?;
-        self.dispatcher.load_progress().await
+        if self.pull.is_none() {
+            self.dispatcher().load_progress().await?;
+        }
+        Ok(())
     }
 
     async fn start(&self) -> Result<(), StoreError> {
-        self.dispatcher.start().await?;
+        match &self.pull {
+            Some(pull) => pull.start()?,
+            None => self.dispatcher().start().await?,
+        }
         self.services
             .start_cleanup(
                 self.config.clone(),
@@ -344,7 +380,10 @@ where
     async fn shutdown(&self) -> Result<(), StoreError> {
         // The dispatcher drains intake, checkpoints data and cursor, then
         // closes its persistence admission before services are cancelled.
-        let dispatcher_result = self.dispatcher.shutdown().await;
+        let dispatcher_result = match &self.pull {
+            Some(pull) => pull.shutdown().await.map(|_| ()),
+            None => self.dispatcher().shutdown().await,
+        };
         self.shutdown.cancel();
         let services_result = self.services.shutdown().await;
         let persistence_result = self.metadata_store.drain_pending_writes().await;
@@ -358,7 +397,10 @@ where
     async fn destroy(&self) -> Result<(), StoreError> {
         self.flat_file_store.destroy().await?;
         self.metadata_store.destroy().await?;
-        self.dispatcher.destroy_progress().await
+        if self.pull.is_none() {
+            self.dispatcher().destroy_progress().await?;
+        }
+        Ok(())
     }
 }
 

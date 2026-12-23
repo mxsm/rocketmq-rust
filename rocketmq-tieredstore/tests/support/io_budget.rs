@@ -138,3 +138,60 @@ pub async fn measure(
     let messages = workload.await?;
     Ok(IoBudgetReport::between(messages, before, snapshot()))
 }
+
+use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
+use rocketmq_store_api::StoreError;
+use rocketmq_tieredstore::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource};
+use rocketmq_tieredstore::dispatcher::pull::PullDispatcher;
+
+/// Same data, keys and timestamps as the single-queue push workload.
+pub struct PullSource;
+
+impl LocalQueueSource for PullSource {
+    fn queue_range(&self, _: &str, _: i32) -> Option<LocalQueueRange> {
+        Some(LocalQueueRange {
+            min_offset: 0,
+            max_offset: MESSAGES as i64,
+        })
+    }
+    fn read_units(&self, _: &str, _: i32, from: i64, count: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
+        Ok((from..MESSAGES as i64)
+            .take(count)
+            .map(|i| LocalCqUnit {
+                queue_offset: i,
+                commit_log_offset: i * i64::from(MESSAGE_SIZE),
+                size: MESSAGE_SIZE as i32,
+                tags_code: 7,
+            })
+            .collect())
+    }
+    fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError> {
+        let i = unit.queue_offset;
+        Ok(Some(LocalMessage {
+            unit: *unit,
+            store_timestamp: 1_700_000_000_000 + i,
+            keys: Some(format!("key-{i:06}")),
+            uniq_key: Some(format!("uniq-{i:06}")),
+            bytes: Bytes::from(vec![i as u8; MESSAGE_SIZE as usize]),
+        }))
+    }
+    fn offset_by_time(&self, _: &str, _: i32, _: i64) -> i64 {
+        0
+    }
+}
+
+pub async fn dispatch_pull<P: TieredStoreProvider>(
+    dispatcher: &PullDispatcher<P>,
+    metrics: &TieredStoreMetrics,
+) -> DispatchResult<u64> {
+    let before = metrics.messages_dispatch_total();
+    dispatcher.watermarks().notify("TieredDispatch", 0, MESSAGES as i64);
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while metrics.messages_dispatch_total() - before < MESSAGES {
+            tokio::task::yield_now().await;
+        }
+        metrics.messages_dispatch_total() - before
+    })
+    .await
+    .map_err(Into::into)
+}
