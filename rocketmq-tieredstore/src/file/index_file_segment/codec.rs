@@ -153,32 +153,51 @@ pub(crate) fn encode_record(
     record: &IndexRecord,
     segment_begin_timestamp: i64,
 ) -> Result<Bytes, StoreError> {
-    let topic = record.entry.topic.as_bytes();
-    let key = record.entry.key.as_bytes();
+    let mut bytes = BytesMut::new();
+    encode_record_into(
+        operation,
+        &record.entry,
+        record.hash_code,
+        record.previous_offset,
+        segment_begin_timestamp,
+        &mut bytes,
+    )?;
+    Ok(bytes.freeze())
+}
+
+pub(crate) fn encode_record_into(
+    operation: StoreOperation,
+    entry: &TieredIndexEntry,
+    hash_code: u32,
+    previous_offset: u64,
+    segment_begin_timestamp: i64,
+    bytes: &mut BytesMut,
+) -> Result<(), StoreError> {
+    let topic = entry.topic.as_bytes();
+    let key = entry.key.as_bytes();
     if topic.len() > u16::MAX as usize || key.len() > u16::MAX as usize {
         return Err(error::request_invalid(operation));
     }
-    let time_diff = record
-        .entry
+    let time_diff = entry
         .store_timestamp
         .saturating_sub(segment_begin_timestamp)
         .saturating_div(1000)
         .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
 
-    let mut bytes = BytesMut::with_capacity(ITEM_HEADER_SIZE + topic.len() + key.len());
-    bytes.put_u32(record.hash_code);
-    bytes.put_i32(record.entry.queue_id);
-    bytes.put_i64(record.entry.queue_offset);
-    bytes.put_u64(record.entry.commit_log_offset);
-    bytes.put_u32(record.entry.message_size as u32);
+    bytes.reserve(ITEM_HEADER_SIZE + topic.len() + key.len());
+    bytes.put_u32(hash_code);
+    bytes.put_i32(entry.queue_id);
+    bytes.put_i64(entry.queue_offset);
+    bytes.put_u64(entry.commit_log_offset);
+    bytes.put_u32(entry.message_size as u32);
     bytes.put_i32(time_diff);
-    bytes.put_u64(record.previous_offset);
+    bytes.put_u64(previous_offset);
     bytes.put_u16(topic.len() as u16);
     bytes.put_u16(key.len() as u16);
     bytes.put_u32(0);
     bytes.put_slice(topic);
     bytes.put_slice(key);
-    Ok(bytes.freeze())
+    Ok(())
 }
 
 pub(crate) fn decode_segment_entries(operation: StoreOperation, bytes: &Bytes) -> Result<Vec<IndexRecord>, StoreError> {
