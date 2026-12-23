@@ -27,7 +27,7 @@ use crate::file::index_generation::IndexGenerationManager;
 use crate::file::index_generation::IndexGenerationMetadata;
 use crate::provider::TieredStoreProvider;
 
-mod codec;
+pub(crate) mod codec;
 
 use self::codec::decode_header;
 use self::codec::decode_record_header;
@@ -191,6 +191,120 @@ where
             self.raw_segment(self.delta_path())
         };
         target.append_entry_raw(entry).await
+    }
+
+    #[cfg(test)]
+    /// Write whole groups using the same segment and manifest codecs as the
+    /// single-entry writer. Queries never observe a partially built slot chain.
+    pub(crate) async fn append_group(
+        &self,
+        entries: Vec<TieredIndexEntry>,
+        atomic_manifest: bool,
+    ) -> Result<(), StoreError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let op = StoreOperation::AppendDerived;
+        let _guard = self.generation_lock.write().await;
+        let current = self.validated_current(op).await?;
+        let target = if current.id() == 0 {
+            self.raw_segment(current.path().to_owned())
+        } else {
+            self.raw_segment(self.delta_path())
+        };
+        let mut timestamps = target.load_manifest(op).await?;
+        for group in entries.chunks(self.max_index_items) {
+            let begin = group
+                .iter()
+                .map(|e| e.store_timestamp)
+                .min()
+                .ok_or_else(|| error::request_invalid(op))?;
+            // The file name must increase independently of the time base.
+            // Queues can publish out of order or share the same millisecond.
+            let name = match timestamps.last() {
+                Some(last) => begin.max(last.checked_add(1).ok_or_else(|| error::state_corrupted(op))?),
+                None => begin,
+            };
+            let bytes = self.encode_group(group, begin)?;
+            let path = target.segment_path(name);
+            let length = bytes.len();
+            if target.provider_write(op, path.clone(), 0, bytes).await? != length {
+                return Err(error::contract_error(&rocketmq_error::STORAGE_WRITE_FAILED, op));
+            }
+            self.provider.sync(op, path).await?;
+            timestamps.push(name);
+        }
+
+        // Publish once, after every referenced segment is complete. A direct
+        // provider without atomic replace can overwrite the growing manifest.
+        let path = target.manifest_path();
+        use std::fmt::Write;
+        let mut manifest = String::new();
+        for stamp in &timestamps {
+            writeln!(&mut manifest, "{stamp}").map_err(|_| error::internal_failure(op))?;
+        }
+        let size = manifest.len();
+        let data = Bytes::from(manifest);
+        let result = if atomic_manifest {
+            let started = std::time::Instant::now();
+            let result = self.provider.atomic_write(op, path.clone(), data).await;
+            self.metrics.record_provider_write(
+                &path,
+                if result.is_ok() { size as u64 } else { 0 },
+                result.is_ok(),
+                started.elapsed().as_millis() as u64,
+            );
+            result
+        } else {
+            match target.provider_write(op, path, 0, data).await {
+                Ok(n) if n == size => Ok(()),
+                Ok(_) => Err(error::contract_error(&rocketmq_error::STORAGE_WRITE_FAILED, op)),
+                Err(e) => Err(e),
+            }
+        };
+        if let Err(e) = result {
+            // Lost acknowledgement after publication must not duplicate a group.
+            if !matches!(target.load_manifest(op).await, Ok(actual) if actual == timestamps) {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn encode_group(&self, entries: &[TieredIndexEntry], begin: i64) -> Result<Bytes, StoreError> {
+        let op = StoreOperation::AppendDerived;
+        let slots = self.hash_slot_count.min(entries.len()).max(1);
+        let item_count = u32::try_from(entries.len()).map_err(|_| error::request_invalid(op))?;
+        let mut header = IndexSegmentHeader {
+            begin_timestamp: begin,
+            end_timestamp: begin,
+            occupied_slot_count: 0,
+            item_count,
+            hash_slot_count: u32::try_from(slots).map_err(|_| error::request_invalid(op))?,
+            // A legacy writer reopening the group must roll its own tail.
+            max_index_items: item_count,
+        };
+        let mut bytes = vec![0; item_base_position(slots)];
+        for entry in entries {
+            let hash_code = java_positive_hash(&format!("{}#{}", entry.topic, entry.key));
+            let position = slot_position(hash_code as usize % slots);
+            let previous_offset = (&bytes[position..position + SLOT_SIZE]).get_u64();
+            let next = bytes.len() as u64;
+            bytes[position..position + SLOT_SIZE].copy_from_slice(&next.to_be_bytes());
+            if previous_offset == 0 {
+                header.occupied_slot_count += 1;
+            }
+            header.end_timestamp = header.end_timestamp.max(entry.store_timestamp);
+            let record = IndexRecord {
+                entry: entry.clone(),
+                hash_code,
+                previous_offset,
+            };
+            bytes.extend_from_slice(&encode_record(op, &record, begin)?);
+        }
+        bytes[..HEADER_SIZE].copy_from_slice(&encode_header(&header));
+        Ok(Bytes::from(bytes))
     }
 
     async fn append_entry_raw(&self, entry: &TieredIndexEntry) -> Result<(), StoreError> {
@@ -558,11 +672,20 @@ where
             .read_slot(StoreOperation::Read, path, slot_position(slot_index))
             .await?;
         let mut result = Vec::new();
-        let mut remaining = 512;
-        while next_offset > 0 && remaining > 0 && result.len() < max_count {
+        let started = std::time::Instant::now();
+        while next_offset > 0 && result.len() < max_count {
+            if started.elapsed() >= std::time::Duration::from_secs(5) {
+                return Err(error::contract_error(
+                    &rocketmq_error::STORAGE_OPERATION_TIMED_OUT,
+                    StoreOperation::Read,
+                ));
+            }
             let Some(record) = self.read_record(path, next_offset, header.begin_timestamp).await? else {
                 break;
             };
+            if record.previous_offset >= next_offset {
+                return Err(error::state_corrupted(StoreOperation::Read));
+            }
             next_offset = record.previous_offset;
             if record.hash_code == hash_code
                 && record.entry.topic == topic
@@ -571,7 +694,6 @@ where
             {
                 result.push(record.entry);
             }
-            remaining -= 1;
         }
         Ok(result)
     }
@@ -947,6 +1069,36 @@ mod tests {
             message_size: 4,
             store_timestamp: timestamp,
         }
+    }
+
+    #[tokio::test]
+    async fn gt2_index_group_rolls_with_existing_segments_and_respects_generation_boundaries() -> Result<(), StoreError>
+    {
+        let provider = MemoryProvider::default();
+        let file = IndexFileSegment::with_limits(DEFAULT_INDEX_FILE_PATH.into(), provider.clone(), 1, 2);
+        file.append_entry(&entry("old", 4000)).await?;
+        file.append_group(vec![entry("a", 1000), entry("b", 2000), entry("c", 3000)], true)
+            .await?;
+        assert_eq!(file.segment_count().await?, 3);
+        for (key, time) in [("old", 4000), ("a", 1000), ("b", 2000), ("c", 3000)] {
+            assert_eq!(
+                file.query_entries("TopicA", key, 1, time, time).await?,
+                [entry(key, time)]
+            );
+        }
+        file.append_entry(&entry("legacy", 5000)).await?;
+        let all = file.load_entries().await?;
+        assert_eq!(all.len(), 5);
+        file.compact_entries(&all).await?;
+        file.append_group(vec![entry("new", 6000), entry("new", 7000)], true)
+            .await?;
+        let reopened = IndexFileSegment::with_limits(DEFAULT_INDEX_FILE_PATH.into(), provider, 1, 2);
+        assert_eq!(reopened.load_entries().await?.len(), 7);
+        assert_eq!(
+            reopened.query_entries("TopicA", "new", 3, 0, 8000).await?,
+            [entry("new", 6000), entry("new", 7000)]
+        );
+        Ok(())
     }
 
     #[tokio::test]

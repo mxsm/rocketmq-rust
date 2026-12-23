@@ -403,41 +403,36 @@ impl LocalFileMessageStore {
         result.set_min_offset(min_offset);
 
         #[cfg(feature = "tieredstore")]
-        if self
+        if let Some(tiered_store) = self
             .tiered_store
             .as_ref()
-            .is_some_and(|tiered_store| tiered_store.should_try_get_message(status, local_residency))
+            .filter(|store| store.should_try_get_message(status, local_residency))
         {
-            let local_available = local_residency != TieredLocalResidency::Missing;
-            if let Some(tiered_result) = match self.tiered_store.as_ref() {
-                Some(tiered_store) => {
-                    match tiered_store
-                        .get_message(
-                            group,
-                            topic,
-                            queue_id,
-                            offset,
-                            max_msg_nums,
-                            max_total_msg_size,
-                            message_filter.clone(),
-                            local_available,
-                        )
-                        .await
-                    {
-                        Ok(result) => result,
-                        Err(error) => {
-                            warn!(topic = %topic, queue_id, offset, error = %error, "fatal tiered read failure");
-                            return None;
-                        }
-                    }
+            let tiered = match tiered_store
+                .get_message(
+                    group,
+                    topic,
+                    queue_id,
+                    offset,
+                    max_msg_nums,
+                    max_total_msg_size,
+                    message_filter,
+                    local_residency != TieredLocalResidency::Missing,
+                )
+                .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    warn!(topic = %topic, queue_id, offset, error = %error, "fatal tiered read failure");
+                    return None;
                 }
-                None => None,
-            } {
-                if tiered_result.status() != Some(GetMessageStatus::NoMatchedLogicQueue) {
-                    result = tiered_result;
-                    status = result.status().unwrap_or(status);
-                }
+            };
+            let routed = crate::tieredstore::route_tiered_read(offset, result, tiered);
+            if routed.skipped_gap {
+                tiered_store.read_gap_skips.fetch_add(1, Ordering::Relaxed);
             }
+            result = routed.result;
+            status = result.status().unwrap_or(status);
         }
 
         if GetMessageStatus::Found == status {
@@ -528,30 +523,39 @@ impl LocalFileMessageStore {
         }
 
         #[cfg(feature = "tieredstore")]
-        if self
-            .tiered_store
-            .as_ref()
-            .is_some_and(|tiered_store| tiered_store.should_try_query(query_message_result.buffer_total_size == 0))
-        {
-            if let Some(tiered_store) = self.tiered_store.as_ref() {
-                match tiered_store
-                    .query_message(
-                        topic,
-                        key,
-                        max_num,
-                        begin_timestamp,
-                        end_timestamp,
-                        query_message_result.buffer_total_size > 0,
-                    )
-                    .await
-                {
-                    Ok(Some(mut tiered_result)) => {
-                        self.apply_runtime_index_safety(&mut tiered_result);
-                        return Some(tiered_result);
+        if let Some(tiered) = self.tiered_store.as_ref().filter(|tiered| {
+            query_message_result.message_maped_list.len() < max_num.max(0) as usize && tiered.should_try_query(true)
+        }) {
+            let local = !query_message_result.message_maped_list.is_empty();
+            // Ask for the full limit. Up to every local hit can also be present in the tiered index.
+            match tiered
+                .query_message(topic, key, max_num, begin_timestamp, end_timestamp, local)
+                .await
+            {
+                Ok(Some(mut remote)) if !local => {
+                    self.apply_runtime_index_safety(&mut remote);
+                    return Some(remote);
+                }
+                Ok(Some(remote)) => {
+                    for record in remote.message_maped_list {
+                        if query_message_result.message_maped_list.len() >= max_num as usize {
+                            break;
+                        }
+                        // Tiered storage preserves the physical CommitLog frame byte for byte.
+                        let Ok(frame) = record.try_get_buffer() else { continue };
+                        if !query_message_result
+                            .message_maped_list
+                            .iter()
+                            .any(|hit| hit.try_get_buffer().ok() == Some(frame))
+                        {
+                            query_message_result.add_message(record);
+                        }
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        warn!(topic = %topic, key = %key, error = %error, "fatal tiered query failure");
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(topic = %topic, error = %error, "tiered query failed");
+                    if !local {
                         return None;
                     }
                 }
@@ -673,6 +677,19 @@ impl MessageStoreReader for LocalFileMessageStore {
 
     #[inline]
     fn get_min_offset_in_queue(&self, topic: &CheetahString, queue_id: i32) -> i64 {
+        #[cfg(feature = "tieredstore")]
+        if let Some(tiered_min) = self
+            .tiered_store
+            .as_ref()
+            .and_then(|tiered| tiered.consume_queue_min_offset(topic.as_str(), queue_id))
+        {
+            let Some(queue) = self.get_consume_queue(topic, queue_id) else {
+                return tiered_min;
+            };
+            let queue = queue.read();
+            let local = queue.get_min_offset_in_queue()..queue.get_max_offset_in_queue();
+            return crate::tieredstore::merged_queue_min(local, tiered_min);
+        }
         self.consume_queue_store.get_min_offset_in_queue(topic, queue_id)
     }
 
@@ -765,12 +782,19 @@ impl MessageStoreReader for LocalFileMessageStore {
     }
 
     fn get_earliest_message_time(&self, topic: &CheetahString, queue_id: i32) -> i64 {
-        if let Some(logic_queue) = self.get_consume_queue(topic, queue_id) {
-            if let Some(cq) = logic_queue.read().get_earliest_unit_and_store_time() {
-                return cq.1;
-            }
+        let local = self
+            .get_consume_queue(topic, queue_id)
+            .and_then(|queue| queue.read().get_earliest_unit_and_store_time())
+            .map_or(-1, |(_, timestamp)| timestamp);
+        #[cfg(feature = "tieredstore")]
+        if let Some(timestamp) = self
+            .tiered_store
+            .as_ref()
+            .and_then(|tiered| tiered.earliest_message_timestamp(topic.as_str(), queue_id))
+        {
+            return if local < 0 { timestamp } else { local.min(timestamp) };
         }
-        -1
+        local
     }
 
     fn get_earliest_message_time_store(&self) -> i64 {
@@ -878,5 +902,229 @@ impl MessageStoreReader for LocalFileMessageStore {
     fn check_in_store_by_consume_offset(&self, topic: &CheetahString, queue_id: i32, consume_offset: i64) -> bool {
         let commit_log_offset = self.get_commit_log_offset_in_queue(topic, queue_id, consume_offset);
         commit_log_offset >= self.commit_log.get_min_offset()
+    }
+}
+
+#[cfg(all(test, feature = "tieredstore"))]
+mod tiered_routing_tests {
+    use rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy;
+    use rocketmq_tieredstore::TieredStorageLevel;
+    use rocketmq_tieredstore::TieredStoreConfig;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const TOPIC: &str = "ranges";
+
+    async fn store_with_ranges(root: &TempDir, level: TieredStorageLevel, local_min: usize) -> LocalFileMessageStore {
+        let config = MessageStoreConfig {
+            store_path_root_dir: root.path().to_string_lossy().to_string().into(),
+            ha_listen_port: 0,
+            flush_disk_type: FlushDiskType::AsyncFlush,
+            timer_wheel_enable: false,
+            tiered_store_config: Some(TieredStoreConfig {
+                storage_level: level,
+                store_path_root_dir: root.path().join("tiered"),
+                delete_file_enable: false,
+                read_ahead_cache_enable: false,
+                ..TieredStoreConfig::default()
+            }),
+            ..MessageStoreConfig::default()
+        };
+        if level.enabled() {
+            let seed = crate::tieredstore::History::new(config.tiered_store_config.clone().unwrap());
+            for offset in 0..21 {
+                seed.append(TOPIC, offset, Bytes::from(vec![offset as u8; 128]), 0, 1, None)
+                    .await;
+            }
+            seed.persist().await;
+        }
+        let mut store = LocalFileMessageStore::try_new(
+            Arc::new(config),
+            MicroBatchPolicy::disabled(1).unwrap(),
+            Arc::new(StoreRuntimeConfig::default()),
+            Arc::new(DashMap::new()),
+            None,
+            false,
+            crate::runtime::test_service_context("tiered-routing"),
+        )
+        .unwrap()
+        .unwrap();
+        store.wire_owned_root_dependencies().unwrap();
+        store.init().await.unwrap();
+        assert!(store.load().await);
+        store.start().await.unwrap();
+        if let Some(tiered) = store.tiered_store.as_ref() {
+            tiered.shutdown().await.unwrap();
+        }
+        write_local_range(&mut store, TOPIC, local_min).await;
+        store
+    }
+
+    async fn write_local_range(store: &mut LocalFileMessageStore, name: &'static str, local_min: usize) {
+        let end = 60.max(local_min + 1);
+        let topic = CheetahString::from_static_str(name);
+        let mut positions = Vec::new();
+        for offset in 0..end {
+            let mut msg = crate::append::test_message();
+            msg.message_mut().set_topic(topic.clone());
+            msg.metadata_mut().queue_id = 0;
+            msg.message_mut().set_body(Some(Bytes::from(vec![offset as u8; 64])));
+            let result = store.put_message(msg).await;
+            assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+            positions.push(result.append_message_result().unwrap().wrote_offset);
+        }
+        store.try_flush().unwrap();
+        assert!(
+            store
+                .reput_message_service
+                .notify_handle()
+                .wait_until_dispatched(Duration::from_secs(10))
+                .await
+        );
+        let queue = store.find_consume_queue(&topic, 0).unwrap();
+        queue.read().correct_min_offset(positions[local_min]);
+        assert_eq!(queue.read().get_min_offset_in_queue(), local_min as i64);
+        assert_eq!(queue.read().get_max_offset_in_queue(), end as i64);
+    }
+
+    #[tokio::test]
+    async fn tiered_minimum_preserves_the_local_cleanup_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = store_with_ranges(&root, TieredStorageLevel::NotInDisk, 100).await;
+        let topic = CheetahString::from_static_str(TOPIC);
+        assert_eq!(store.get_min_offset_in_queue(&topic, 0), 0);
+        assert_eq!(store.consume_queue_store.get_min_offset_in_queue(&topic, 0), 100);
+        assert_eq!(pull(&store, 21).await.next_begin_offset(), 100);
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn tiered_minimum_includes_the_earliest_committed_timestamp() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = store_with_ranges(&root, TieredStorageLevel::Force, 100).await;
+        let topic = CheetahString::from_static_str(TOPIC);
+        assert!(store.get_message_store_timestamp(&topic, 0, 100) > 1);
+        assert_eq!(store.get_earliest_message_time(&topic, 0), 1);
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn tiered_minimum_without_a_tiered_queue_keeps_local_values() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = store_with_ranges(&root, TieredStorageLevel::NotInMem, 0).await;
+        write_local_range(&mut store, "local-only", 7).await;
+        let topic = CheetahString::from_static_str("local-only");
+        let first = store.get_message_store_timestamp(&topic, 0, 7);
+        assert!(first > 0);
+        assert_eq!(store.get_min_offset_in_queue(&topic, 0), 7);
+        assert_eq!(store.get_earliest_message_time(&topic, 0), first);
+        assert_eq!(store.get_earliest_message_time(&topic, 1), -1);
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn tiered_minimum_with_tiering_disabled_keeps_local_values() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = store_with_ranges(&root, TieredStorageLevel::Disable, 5).await;
+        assert!(store.tiered_store.is_none());
+        let topic = CheetahString::from_static_str(TOPIC);
+        assert_eq!(store.get_min_offset_in_queue(&topic, 0), 5);
+        assert_eq!(
+            store.get_earliest_message_time(&topic, 0),
+            store.get_message_store_timestamp(&topic, 0, 5)
+        );
+        store.shutdown().await;
+    }
+
+    async fn pull(store: &LocalFileMessageStore, offset: i64) -> GetMessageResult {
+        store
+            .get_message(&"group".into(), &TOPIC.into(), 0, offset, 1, None)
+            .await
+            .unwrap()
+    }
+
+    async fn cross_gap(level: TieredStorageLevel) {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = store_with_ranges(&root, level, 42).await;
+        let mut samples = Vec::new();
+        for offset in [20, 21, 30, 59] {
+            let result = pull(&store, offset).await;
+            samples.push((offset, result.status().unwrap(), result.next_begin_offset()));
+        }
+        assert_eq!(
+            samples,
+            [
+                (20, GetMessageStatus::Found, 21),
+                (21, GetMessageStatus::OffsetTooSmall, 42),
+                (30, GetMessageStatus::OffsetTooSmall, 42),
+                (59, GetMessageStatus::Found, 60),
+            ]
+        );
+        let mut delivered = Vec::new();
+        let mut next = 0;
+        while next < 60 {
+            let result = pull(&store, next).await;
+            assert!(result.next_begin_offset() > next, "no progress at {next}");
+            if next == 21 {
+                assert_eq!(result.status(), Some(GetMessageStatus::OffsetTooSmall));
+                assert_eq!(result.next_begin_offset(), 42);
+            } else {
+                assert_eq!(result.status(), Some(GetMessageStatus::Found));
+                assert_eq!(result.message_queue_offset(), &[next as u64]);
+                assert!(result.message_mapped_list()[0]
+                    .get_buffer()
+                    .windows(64)
+                    .any(|bytes| bytes == [next as u8; 64]));
+                delivered.push(next);
+            }
+            next = result.next_begin_offset();
+        }
+        assert_eq!(delivered, (0..21).chain(42..60).collect::<Vec<_>>());
+        assert_eq!(pull(&store, 60).await.next_begin_offset(), 60);
+        assert_eq!(pull(&store, 61).await.next_begin_offset(), 60);
+        assert_eq!(
+            store
+                .tiered_store
+                .as_ref()
+                .unwrap()
+                .read_gap_skips
+                .load(Ordering::Relaxed),
+            3
+        );
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn not_in_disk_crosses_the_gap() {
+        cross_gap(TieredStorageLevel::NotInDisk).await;
+    }
+
+    #[tokio::test]
+    async fn not_in_mem_crosses_the_gap() {
+        cross_gap(TieredStorageLevel::NotInMem).await;
+    }
+
+    #[tokio::test]
+    async fn force_does_not_hide_the_local_suffix() {
+        cross_gap(TieredStorageLevel::Force).await;
+    }
+
+    #[tokio::test]
+    async fn recoverable_tiered_read_failure_keeps_a_valid_local_result() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = store_with_ranges(&root, TieredStorageLevel::Force, 0).await;
+        let tiered = pull(&store, 10).await;
+        assert_eq!(tiered.message_mapped_list()[0].get_buffer(), &[10; 128]);
+        std::fs::remove_file(root.path().join("tiered/ranges/0/commitlog/00000000000000000000")).unwrap();
+        let local = pull(&store, 10).await;
+        assert_eq!(local.status(), Some(GetMessageStatus::Found));
+        assert_eq!(local.message_queue_offset(), &[10]);
+        assert_eq!(local.next_begin_offset(), 11);
+        assert!(local.message_mapped_list()[0]
+            .get_buffer()
+            .windows(64)
+            .any(|bytes| bytes == [10; 64]));
+        store.shutdown().await;
     }
 }

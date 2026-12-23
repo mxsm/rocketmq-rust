@@ -148,7 +148,7 @@ impl AckMessageOrderCapability {
     ) -> Option<i64> {
         self.manager
             .upgrade()
-            .map(|manager| manager.commit_and_next(consume_group, topic, queue_id, queue_offset, pop_time))
+            .map(|manager| manager.commit_and_next(topic, consume_group, queue_id, queue_offset, pop_time))
     }
 
     fn check_block(
@@ -161,7 +161,7 @@ impl AckMessageOrderCapability {
     ) -> Option<bool> {
         self.manager
             .upgrade()
-            .map(|manager| manager.check_block(attempt_id, consume_group, topic, queue_id, invisible_time))
+            .map(|manager| manager.check_block(attempt_id, topic, consume_group, queue_id, invisible_time))
     }
 }
 
@@ -851,6 +851,8 @@ where
     }
 }
 
+#[cfg(test)]
+mod orderly_ack_tests;
 #[cfg(test)]
 mod timer_deadline_tests;
 

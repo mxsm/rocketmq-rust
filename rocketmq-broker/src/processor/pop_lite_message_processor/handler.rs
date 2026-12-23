@@ -236,11 +236,7 @@ where
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         Ok(ResponseAction::Reply(self.compose_pop_lite_response(
             request_header,
-            PopLiteCoreResult {
-                body: None,
-                fetched_count: 0,
-                order_count_info: None,
-            },
+            PopLiteCoreResult::default(),
             kind,
         )?))
     }

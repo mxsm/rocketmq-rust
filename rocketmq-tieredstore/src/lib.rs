@@ -18,6 +18,7 @@ pub mod error;
 pub mod factory;
 pub mod fetcher;
 pub mod file;
+mod index;
 pub mod lifecycle;
 pub mod metadata;
 pub mod provider;
@@ -28,11 +29,6 @@ pub mod store;
 
 pub use config::TieredStorageLevel;
 pub use config::TieredStoreConfig;
-pub use dispatcher::DefaultTieredDispatcher;
-pub use dispatcher::TieredDispatchHealth;
-pub use dispatcher::TieredDispatchReadiness;
-pub use dispatcher::TieredDispatchRequest;
-pub use dispatcher::TieredDispatcher;
 pub use factory::TieredProviderOpenPlan;
 pub use factory::TieredStoreFactory;
 pub use factory::TieredStoreOpenPlan;
@@ -97,7 +93,6 @@ pub mod bench_support {
     use serde::Serialize;
     use tokio_util::sync::CancellationToken;
 
-    use crate::dispatcher::TieredDispatcher;
     use crate::file::ConsumeQueueUnit;
     use crate::file::TieredFlatFileStore;
     use crate::file::CONSUME_QUEUE_UNIT_SIZE;
@@ -105,21 +100,9 @@ pub mod bench_support {
     use crate::provider::MemoryProvider;
     use crate::provider::TieredStoreProvider;
     use crate::service::TieredServiceSet;
-    use crate::TieredDispatchRequest;
     use crate::TieredStoreConfig;
 
     static NEXT_PROBE_ROOT_ID: AtomicU64 = AtomicU64::new(0);
-
-    #[derive(Clone, Debug, Serialize)]
-    pub struct TieredDispatcherLifecycleProbe {
-        pub request_count: usize,
-        pub task_count_before_shutdown: usize,
-        pub task_count_after_shutdown: usize,
-        pub shutdown_elapsed_us: u128,
-        pub last_message_read: bool,
-        pub shutdown_report: ShutdownReport,
-        pub healthy: bool,
-    }
 
     #[derive(Clone, Debug, Serialize)]
     pub struct TieredCleanupLifecycleProbe {
@@ -133,100 +116,6 @@ pub mod bench_support {
         pub scheduled_failures: u64,
         pub shutdown_report: Option<ShutdownReport>,
         pub healthy: bool,
-    }
-
-    pub async fn run_tiered_dispatcher_lifecycle_probe(
-        root: PathBuf,
-        request_count: usize,
-    ) -> Result<TieredDispatcherLifecycleProbe, StoreError> {
-        let _ = std::fs::remove_dir_all(&root);
-        create_probe_root(&root)?;
-
-        let config = Arc::new(TieredStoreConfig {
-            store_path_root_dir: root.clone(),
-            storage_provider_id: "memory".to_owned(),
-            commit_log_segment_size: 1024 * 1024,
-            consume_queue_segment_size: 64 * 1024,
-            max_pending_tasks: request_count.max(4),
-            ..TieredStoreConfig::default()
-        });
-        let flat_file_store = Arc::new(TieredFlatFileStore::new(
-            config.clone(),
-            Arc::new(JsonMetadataStore::new(config.clone())),
-            MemoryProvider::default(),
-        ));
-        let runtime = RuntimeContext::from_current("tiered-dispatcher-lifecycle-probe");
-        let dispatcher = crate::DefaultTieredDispatcher::new(
-            config,
-            flat_file_store.clone(),
-            CancellationToken::new(),
-            runtime.root_group().clone(),
-        );
-
-        dispatcher.start().await?;
-        for queue_offset in 0..request_count {
-            let body = format!("tiered-dispatch-{queue_offset}").into_bytes();
-            dispatcher
-                .dispatch(TieredDispatchRequest {
-                    topic: "BenchTopic".to_owned(),
-                    queue_id: 0,
-                    queue_offset: queue_offset as i64,
-                    commit_log_offset: queue_offset as i64 * 1024,
-                    message_size: body.len() as i32,
-                    tags_code: queue_offset as i64,
-                    store_timestamp: queue_offset as i64,
-                    keys: None,
-                    uniq_key: None,
-                    offset_id: None,
-                    sys_flag: 0,
-                    body: Some(Bytes::from(body)),
-                })
-                .await?;
-        }
-
-        let task_count_before_shutdown = dispatcher.task_count().await;
-        let shutdown_started_at = Instant::now();
-        let shutdown_report = dispatcher.shutdown_with_report().await?;
-        let shutdown_elapsed_us = shutdown_started_at.elapsed().as_micros();
-        let task_count_after_shutdown = dispatcher.task_count().await;
-        let last_message_read = if request_count == 0 {
-            true
-        } else {
-            let Some(flat_file) = flat_file_store.get("BenchTopic", 0) else {
-                let _ = std::fs::remove_dir_all(root);
-                return Ok(TieredDispatcherLifecycleProbe {
-                    request_count,
-                    task_count_before_shutdown,
-                    task_count_after_shutdown,
-                    shutdown_elapsed_us,
-                    last_message_read: false,
-                    healthy: false,
-                    shutdown_report,
-                });
-            };
-            flat_file
-                .read_message_by_queue_offset(request_count as i64 - 1)
-                .await?
-                .is_some()
-        };
-
-        let finished_tasks = shutdown_report.completed + shutdown_report.cancelled;
-        let healthy = shutdown_report.is_healthy()
-            && task_count_before_shutdown >= 2
-            && task_count_after_shutdown == 0
-            && (1..=task_count_before_shutdown).contains(&finished_tasks)
-            && last_message_read;
-
-        let _ = std::fs::remove_dir_all(root);
-        Ok(TieredDispatcherLifecycleProbe {
-            request_count,
-            task_count_before_shutdown,
-            task_count_after_shutdown,
-            shutdown_elapsed_us,
-            last_message_read,
-            shutdown_report,
-            healthy,
-        })
     }
 
     pub async fn run_tiered_cleanup_lifecycle_probe(root: PathBuf) -> Result<TieredCleanupLifecycleProbe, StoreError> {
@@ -369,22 +258,6 @@ mod bench_support_tests {
         assert!(std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<std::io::Error>())
             .is_some());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tiered_dispatcher_lifecycle_probe_reports_clean_shutdown() {
-        let probe =
-            super::bench_support::run_tiered_dispatcher_lifecycle_probe(super::bench_support::unique_probe_root(), 8)
-                .await
-                .expect("tiered dispatcher lifecycle probe should run");
-
-        assert!(probe.healthy, "{probe:?}");
-        assert_eq!(probe.task_count_after_shutdown, 0, "{probe:?}");
-        assert!(
-            probe.shutdown_report.is_healthy(),
-            "{}",
-            probe.shutdown_report.to_json()
-        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

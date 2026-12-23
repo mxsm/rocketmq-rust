@@ -172,7 +172,11 @@ impl SessionStateView {
         !self.is_closed() && *self.state_rx.borrow() == ConnectionState::Healthy
     }
 
-    /// Returns whether the session has stopped accepting inbound work.
+    /// Returns `true` if the close flag is set, the connection state is `Closed`,
+    /// or either lifecycle publisher has been dropped.
+    ///
+    /// With only a change from `Healthy` to `Degraded`, both this method
+    /// and [`Self::is_healthy`] return `false`.
     ///
     /// A response writer may finish already accepted work after this becomes
     /// `true`.

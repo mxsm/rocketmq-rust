@@ -556,17 +556,20 @@ pub trait MappedFile {
     /// An `u64` representing the timestamp of the last flush operation.
     fn get_last_flush_time(&self) -> u64;
 
-    /// Checks if a specific portion of the mapped file is loaded into memory.
+    /// Checks whether a byte range is loaded. The result for `DefaultMappedFile`
+    /// depends on the operating system.
     ///
-    /// This method is used to determine if a specified range of the mapped file has been loaded
-    /// into memory, which can be useful for optimizing access patterns or preloading data.
+    /// On Linux, `true` means the operating system reported every page in the
+    /// range as resident. On Windows and macOS, `true` means the read lease
+    /// and range are valid. This implementation skips the residency probe.
     ///
     /// # Arguments
     /// * `position` - The starting position of the range to check, as an `i64`.
     /// * `size` - The size of the range to check, in bytes, as a `usize`.
     ///
     /// # Returns
-    /// `true` if the specified range is loaded into memory; `false` otherwise.
+    /// Returns `false` if read admission fails, the range is empty or invalid,
+    /// or Linux cannot confirm that all pages are resident.
     fn is_loaded(&self, position: i64, size: usize) -> bool;
 
     fn init(

@@ -20,6 +20,7 @@ use crate::broker_error::BrokerResult as Result;
 use crate::config::broker_config::BrokerConfig;
 use crate::config::config_manager::ConfigManager;
 use cheetah_string::CheetahString;
+use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use rocketmq_error::SharedError;
 use rocketmq_protocol::code::response_code::ResponseCode;
@@ -31,6 +32,7 @@ use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFacto
 use rocketmq_protocol::protocol::static_topic::logic_queue_mapping_item::LogicQueueMappingItem;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_context::TopicQueueMappingContext;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMappingDetail;
+use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_utils::TopicQueueMappingUtils;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::BlockingExecutor;
@@ -235,27 +237,55 @@ impl TopicQueueMappingManager {
         self.topic_queue_mapping_table.get(topic).as_deref().cloned()
     }
 
-    pub fn update_topic_queue_mapping(&self, mut topic_queue_mapping_detail: TopicQueueMappingDetail) {
+    /// Installs the mapping an administrator sent for a static topic.
+    ///
+    /// Unless `force` is set, the new mapping has to be a successor of the current one: its epoch may
+    /// not go back and the items already published for a queue may not change. Queues that the new
+    /// mapping leaves out keep their current items, so an incomplete request never drops them.
+    pub fn update_topic_queue_mapping(
+        &self,
+        mut topic_queue_mapping_detail: TopicQueueMappingDetail,
+        force: bool,
+    ) -> Result<()> {
         let topic = topic_queue_mapping_detail
             .topic_queue_mapping_info
             .topic
             .clone()
             .unwrap_or_default();
         if topic.is_empty() {
-            return;
+            return Ok(());
         }
 
         if topic_queue_mapping_detail.topic_queue_mapping_info.bname.is_none() {
             topic_queue_mapping_detail.topic_queue_mapping_info.bname = Some(self.broker_config.broker_name().clone());
         }
-        if topic_queue_mapping_detail.hosted_queues.is_none() {
-            topic_queue_mapping_detail.hosted_queues = Some(std::collections::HashMap::new());
+        for items in topic_queue_mapping_detail
+            .hosted_queues
+            .get_or_insert_default()
+            .values()
+        {
+            TopicQueueMappingUtils::check_logic_queue_mapping_item_offset(items)?;
         }
 
-        self.topic_queue_mapping_table
-            .insert(topic, Arc::new(topic_queue_mapping_detail));
+        match self.topic_queue_mapping_table.entry(topic) {
+            Entry::Vacant(entry) => {
+                entry.insert(Arc::new(topic_queue_mapping_detail));
+            }
+            Entry::Occupied(mut entry) => {
+                let current = Arc::clone(entry.get());
+                if !force {
+                    ensure_mapping_successor(&current, &topic_queue_mapping_detail)?;
+                }
+                let hosted_queues = topic_queue_mapping_detail.hosted_queues.get_or_insert_default();
+                for (queue_id, items) in current.hosted_queues.iter().flatten() {
+                    hosted_queues.entry(*queue_id).or_insert_with(|| items.clone());
+                }
+                entry.insert(Arc::new(topic_queue_mapping_detail));
+            }
+        }
         self.data_version.lock().next_version();
         self.persist_after_mutation("update");
+        Ok(())
     }
 
     pub(crate) fn snapshot_topic_queue_mapping_table(&self) -> Vec<(CheetahString, TopicQueueMappingDetail)> {
@@ -433,6 +463,76 @@ impl TopicQueueMappingManager {
     }
 }
 
+fn ensure_mapping_successor(current: &TopicQueueMappingDetail, new: &TopicQueueMappingDetail) -> Result<()> {
+    let current_info = &current.topic_queue_mapping_info;
+    let new_info = &new.topic_queue_mapping_info;
+    if new_info.epoch < current_info.epoch {
+        return Err(crate::broker_error::invalid_argument(format!(
+            "Can't accept data with small epoch {} < {}",
+            new_info.epoch, current_info.epoch
+        )));
+    }
+    if new_info.scope != current_info.scope {
+        return Err(crate::broker_error::invalid_argument(format!(
+            "Can't accept data with unmatched scope {:?} != {:?}",
+            new_info.scope, current_info.scope
+        )));
+    }
+
+    let epoch_equal = new_info.epoch == current_info.epoch;
+    for (queue_id, current_items) in current.hosted_queues.iter().flatten() {
+        match new.hosted_queues.as_ref().and_then(|queues| queues.get(queue_id)) {
+            Some(new_items) => ensure_mapping_items_unchanged(current_items, new_items, epoch_equal)?,
+            None if epoch_equal => {
+                return Err(crate::broker_error::invalid_argument(
+                    "Cannot accept equal epoch with null data",
+                ));
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+fn ensure_mapping_items_unchanged(
+    current_items: &[LogicQueueMappingItem],
+    new_items: &[LogicQueueMappingItem],
+    epoch_equal: bool,
+) -> Result<()> {
+    let Some(current_leader) = current_items.last() else {
+        return Ok(());
+    };
+    let Some(new_leader) = new_items.last() else {
+        return Err(crate::broker_error::invalid_argument(
+            "The new item list is null or empty",
+        ));
+    };
+
+    // Items missing on one side are fine: the oldest ones are cleaned up over time, and a queue can
+    // be mapped back to a broker that hosted it before.
+    let same_segment = |left: &LogicQueueMappingItem, right: &LogicQueueMappingItem| {
+        left.bname == right.bname && left.queue_id == right.queue_id && left.start_offset == right.start_offset
+    };
+    for current in current_items {
+        let Some(new) = new_items.iter().find(|item| item.gen == current.gen) else {
+            continue;
+        };
+        if !same_segment(current, new) || (current.logic_offset != -1 && current.logic_offset != new.logic_offset) {
+            return Err(crate::broker_error::invalid_argument(format!(
+                "The published mapping item of generation {} can't be changed",
+                current.gen
+            )));
+        }
+    }
+
+    if epoch_equal && (new_leader.gen != current_leader.gen || !same_segment(current_leader, new_leader)) {
+        return Err(crate::broker_error::invalid_argument(
+            "The new leader is different but epoch equal",
+        ));
+    }
+    Ok(())
+}
+
 fn topic_queue_mapping_persist_failed(
     _path: &str,
     error: impl std::error::Error + Send + Sync + 'static,
@@ -568,7 +668,9 @@ mod tests {
         let mut detail = TopicQueueMappingDetail::default();
         detail.topic_queue_mapping_info.topic = Some(CheetahString::from_static_str("static-topic"));
 
-        manager.update_topic_queue_mapping(detail);
+        manager
+            .update_topic_queue_mapping(detail, false)
+            .expect("the first mapping should be accepted");
 
         let mapping = manager
             .get_topic_queue_mapping("static-topic")
@@ -578,6 +680,61 @@ mod tests {
             Some(broker_config.broker_name().as_str())
         );
         assert!(mapping.hosted_queues.is_some());
+    }
+
+    #[test]
+    fn update_topic_queue_mapping_only_accepts_successors_unless_forced() {
+        let manager = TopicQueueMappingManager::new(Arc::new(BrokerConfig::default()));
+        let item = |gen, logic_offset| LogicQueueMappingItem {
+            gen,
+            bname: Some("broker-a".into()),
+            logic_offset,
+            end_offset: -1,
+            ..Default::default()
+        };
+        let detail = |epoch, hosted_queues: Vec<(i32, Vec<LogicQueueMappingItem>)>| {
+            let mut detail = TopicQueueMappingDetail::default();
+            detail.topic_queue_mapping_info.topic = Some("static-topic".into());
+            detail.topic_queue_mapping_info.bname = Some("broker-a".into());
+            detail.topic_queue_mapping_info.epoch = epoch;
+            detail.hosted_queues = Some(hosted_queues.into_iter().collect());
+            detail
+        };
+        let hosted = || {
+            manager
+                .get_topic_queue_mapping("static-topic")
+                .and_then(|mapping| mapping.hosted_queues.clone())
+                .expect("mapping should exist")
+        };
+        let original = vec![(0, vec![item(0, 0)]), (1, vec![item(0, 0)])];
+        manager
+            .update_topic_queue_mapping(detail(5, original.clone()), false)
+            .expect("the first mapping should be accepted");
+
+        // A delayed request, a request that lost a queue and one that rewrites published history.
+        for rejected in [
+            detail(4, original.clone()),
+            detail(5, vec![(0, vec![item(0, 0)])]),
+            detail(6, vec![(0, vec![item(0, 100)]), (1, vec![item(0, 0)])]),
+        ] {
+            manager
+                .update_topic_queue_mapping(rejected, false)
+                .expect_err("a mapping that is no successor should be rejected");
+            assert_eq!(hosted(), original.iter().cloned().collect::<HashMap<_, _>>());
+        }
+
+        // A newer epoch may leave a queue out, which keeps its items.
+        manager
+            .update_topic_queue_mapping(detail(6, vec![(0, vec![item(0, 0), item(1, 50)])]), false)
+            .expect("a newer mapping should be accepted");
+        assert_eq!(hosted()[&0], vec![item(0, 0), item(1, 50)]);
+        assert_eq!(hosted()[&1], vec![item(0, 0)]);
+
+        manager
+            .update_topic_queue_mapping(detail(1, vec![(0, vec![item(0, 100)])]), true)
+            .expect("a forced mapping should be accepted");
+        assert_eq!(hosted()[&0], vec![item(0, 100)]);
+        assert_eq!(hosted()[&1], vec![item(0, 0)]);
     }
 
     #[test]

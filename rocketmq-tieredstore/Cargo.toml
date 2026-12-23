@@ -62,17 +62,18 @@ windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
 tempfile  = "3.27.0"
+tokio     = { workspace = true, features = ["test-util"] }
 
 [[bench]]
 name    = "tieredstore_bench"
 harness = false
 
 [[bench]]
-name              = "tieredstore_dispatcher_lifecycle_bench"
+name              = "tieredstore_cleanup_lifecycle_bench"
 harness           = false
 required-features = ["serde"]
 
 [[bench]]
-name              = "tieredstore_cleanup_lifecycle_bench"
+name              = "tieredstore_dispatch_bench"
 harness           = false
 required-features = ["serde"]
