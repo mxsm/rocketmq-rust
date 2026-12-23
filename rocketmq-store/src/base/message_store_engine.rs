@@ -347,9 +347,15 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         Ok(TimerRecallStatus::Unsupported)
     }
 
-    /// Registers a recall of a native timer before its tombstone is written. `Cancelled` means
-    /// the timer can still be stopped and the caller writes the tombstone; `TooLate` and
-    /// `NotFound` mean it cannot, and nothing was registered.
+    /// Attempts to register a native timer recall before its tombstone is written.
+    ///
+    /// The default implementation returns `Ok(TimerRecallStatus::Unsupported)`
+    /// without registering anything. The local file store returns `Unsupported`
+    /// outside native mode and `Retry` when the native timer service is unavailable
+    /// in native mode.
+    ///
+    /// `Cancelled` means the timer can still be stopped and the caller writes the
+    /// tombstone. `TooLate` and `NotFound` mean no recall was registered.
     fn register_native_timer_recall(
         &self,
         _registration: &TimerRecallRegistration,
