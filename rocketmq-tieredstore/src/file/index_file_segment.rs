@@ -21,9 +21,11 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
 use crate::error;
+#[cfg(test)]
 use crate::file::index_generation::encode_generation_metadata;
 use crate::file::index_generation::IndexGenerationLease;
 use crate::file::index_generation::IndexGenerationManager;
+#[cfg(test)]
 use crate::file::index_generation::IndexGenerationMetadata;
 use crate::provider::TieredStoreProvider;
 
@@ -35,6 +37,7 @@ use self::codec::decode_record_payload;
 use self::codec::decode_segment_entries;
 use self::codec::encode_header;
 use self::codec::encode_record;
+#[cfg(test)]
 use self::codec::encode_u64;
 use self::codec::generation_metadata;
 use self::codec::item_base_position;
@@ -85,11 +88,14 @@ where
     max_index_items: usize,
     generation_manager: Arc<IndexGenerationManager<P>>,
     generation_lock: Arc<tokio::sync::RwLock<()>>,
+    #[cfg(test)]
     validated_generation: Arc<parking_lot::RwLock<Option<u64>>>,
+    registered: Arc<std::sync::OnceLock<String>>,
     metrics: Arc<TieredStoreMetrics>,
     raw: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndexSegmentAppendResult {
     Appended,
@@ -129,7 +135,9 @@ where
             max_index_items: max_index_items.max(1),
             generation_manager,
             generation_lock: Arc::new(tokio::sync::RwLock::new(())),
+            #[cfg(test)]
             validated_generation: Arc::new(parking_lot::RwLock::new(None)),
+            registered: Arc::default(),
             metrics,
             raw: false,
         }
@@ -161,6 +169,7 @@ where
         result
     }
 
+    #[cfg(test)]
     async fn provider_write(
         &self,
         operation: StoreOperation,
@@ -179,6 +188,7 @@ where
         result
     }
 
+    #[cfg(test)]
     pub async fn append_entry(&self, entry: &TieredIndexEntry) -> Result<(), StoreError> {
         if self.raw {
             return self.append_entry_raw(entry).await;
@@ -271,8 +281,7 @@ where
         Ok(())
     }
 
-    #[cfg(test)]
-    fn encode_group(&self, entries: &[TieredIndexEntry], begin: i64) -> Result<Bytes, StoreError> {
+    pub(super) fn encode_group(&self, entries: &[TieredIndexEntry], begin: i64) -> Result<Bytes, StoreError> {
         let op = StoreOperation::AppendDerived;
         let slots = self.hash_slot_count.min(entries.len()).max(1);
         let item_count = u32::try_from(entries.len()).map_err(|_| error::request_invalid(op))?;
@@ -307,6 +316,7 @@ where
         Ok(Bytes::from(bytes))
     }
 
+    #[cfg(test)]
     async fn append_entry_raw(&self, entry: &TieredIndexEntry) -> Result<(), StoreError> {
         let mut segment_timestamps = self.load_manifest(StoreOperation::AppendDerived).await?;
         if segment_timestamps.is_empty() {
@@ -336,20 +346,21 @@ where
         ))
     }
 
-    pub async fn load_entries(&self) -> Result<Vec<TieredIndexEntry>, StoreError> {
+    #[cfg(test)]
+    pub async fn fixture_entries(&self) -> Result<Vec<TieredIndexEntry>, StoreError> {
         if self.raw {
-            return self.load_entries_raw(StoreOperation::Read).await;
+            return self.scan_segments(StoreOperation::Read).await;
         }
         let _guard = self.generation_lock.read().await;
         let current = self.validated_current(StoreOperation::Read).await?;
         let mut entries = self
             .raw_segment(current.path().to_owned())
-            .load_entries_raw(StoreOperation::Read)
+            .scan_segments(StoreOperation::Read)
             .await?;
         if current.id() > 0 {
             entries.extend(
                 self.raw_segment(self.delta_path())
-                    .load_entries_raw(StoreOperation::Read)
+                    .scan_segments(StoreOperation::Read)
                     .await?,
             );
         }
@@ -359,7 +370,60 @@ where
         Ok(entries)
     }
 
-    async fn load_entries_raw(&self, operation: StoreOperation) -> Result<Vec<TieredIndexEntry>, StoreError> {
+    // Registration binds the exact validated generation, including a fallback
+    // generation. Reopening the catalog never needs to rewrite CURRENT.
+    pub(super) fn bind_catalog(&self, path: &str) {
+        self.registered.get_or_init(|| path.to_owned());
+    }
+
+    async fn scan_lease(&self, lease: &IndexGenerationLease) -> Result<Vec<TieredIndexEntry>, StoreError> {
+        let entries = self
+            .raw_segment(lease.path().to_owned())
+            .scan_segments(StoreOperation::Load)
+            .await?;
+        if let Some(expected) = lease.metadata() {
+            if generation_metadata(lease.id(), &entries) != expected {
+                return Err(error::state_corrupted(StoreOperation::Load));
+            }
+        }
+        Ok(entries)
+    }
+
+    pub(super) async fn load_entries_for_registration(&self) -> Result<Option<crate::index::IndexObject>, StoreError> {
+        let op = StoreOperation::Load;
+        let mut current = self.generation_manager.current(op).await?;
+        let mut entries = match self.scan_lease(&current).await {
+            Ok(valid) => valid,
+            Err(err) if err.descriptor() == &rocketmq_error::STORAGE_STATE_CORRUPTED => {
+                current = self.generation_manager.previous(op).await?.ok_or(err)?;
+                self.scan_lease(&current).await?
+            }
+            Err(err) => return Err(err),
+        };
+        if current.id() > 0 {
+            entries.extend(self.raw_segment(self.delta_path()).scan_segments(op).await?);
+        }
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        normalize_entries(&mut entries);
+        Ok(Some(crate::index::IndexObject {
+            path: current.path().to_owned(),
+            begin_timestamp: entries
+                .iter()
+                .map(|e| e.store_timestamp)
+                .min()
+                .ok_or_else(|| error::state_corrupted(op))?,
+            end_timestamp: entries
+                .iter()
+                .map(|e| e.store_timestamp)
+                .max()
+                .ok_or_else(|| error::state_corrupted(op))?,
+            entry_count: u32::try_from(entries.len()).map_err(|_| error::capacity_exhausted(op))?,
+        }))
+    }
+
+    async fn scan_segments(&self, operation: StoreOperation) -> Result<Vec<TieredIndexEntry>, StoreError> {
         let mut entries = Vec::new();
         for timestamp in self.load_manifest(operation).await? {
             let path = self.segment_path(timestamp);
@@ -397,12 +461,20 @@ where
         }
 
         let _guard = self.generation_lock.read().await;
-        let current = self.validated_current(StoreOperation::Read).await?;
+        let path = match self.registered.get() {
+            Some(registered) => registered.clone(),
+            None => self
+                .generation_manager
+                .current(StoreOperation::Read)
+                .await?
+                .path()
+                .to_owned(),
+        };
         let mut result = self
-            .raw_segment(current.path().to_owned())
+            .raw_segment(path.clone())
             .query_entries_raw(topic, key, max_count, begin_time, end_time)
             .await?;
-        if current.id() > 0 && result.len() < max_count {
+        if path != self.directory && result.len() < max_count {
             result.extend(
                 self.raw_segment(self.delta_path())
                     .query_entries_raw(topic, key, max_count - result.len(), begin_time, end_time)
@@ -411,8 +483,6 @@ where
         }
         normalize_entries(&mut result);
         result.truncate(max_count);
-        drop(current);
-        self.generation_manager.cleanup_retired().await?;
         Ok(result)
     }
 
@@ -464,6 +534,7 @@ where
         Ok(result)
     }
 
+    #[cfg(test)]
     pub async fn compact_entries(&self, entries: &[TieredIndexEntry]) -> Result<(), StoreError> {
         if self.raw {
             return self.replace_entries_raw(entries).await;
@@ -489,7 +560,7 @@ where
         // The legacy index format stores timestamps as second deltas from the segment boundary.
         // Derive generation bounds and CRC from the persisted representation so validation does
         // not compare sub-second source timestamps with their compatible on-disk projection.
-        let persisted_entries = builder.load_entries_raw(StoreOperation::AppendDerived).await?;
+        let persisted_entries = builder.scan_segments(StoreOperation::AppendDerived).await?;
         let metadata = generation_metadata(generation, &persisted_entries);
         let metadata_path = self.generation_manager.metadata_path(&temporary_path);
         let encoded_metadata = encode_generation_metadata(metadata);
@@ -527,7 +598,7 @@ where
             return self.segment_count_raw().await;
         }
         let _guard = self.generation_lock.read().await;
-        let current = self.validated_current(StoreOperation::QueryOffset).await?;
+        let current = self.generation_manager.current(StoreOperation::QueryOffset).await?;
         let mut count = self.raw_segment(current.path().to_owned()).segment_count_raw().await?;
         if current.id() > 0 {
             count = count.saturating_add(self.raw_segment(self.delta_path()).segment_count_raw().await?);
@@ -539,6 +610,7 @@ where
         Ok(self.load_manifest(StoreOperation::QueryOffset).await?.len())
     }
 
+    #[cfg(test)]
     async fn replace_entries_raw(&self, entries: &[TieredIndexEntry]) -> Result<(), StoreError> {
         let old_segments = self.load_manifest(StoreOperation::AppendDerived).await?;
         for timestamp in old_segments {
@@ -557,6 +629,7 @@ where
         Ok(())
     }
 
+    #[cfg(test)]
     async fn try_append_to_segment(
         &self,
         path: &str,
@@ -614,6 +687,7 @@ where
         Ok(IndexSegmentAppendResult::Appended)
     }
 
+    #[cfg(test)]
     async fn ensure_segment_initialized(&self, path: &str, begin_timestamp: i64) -> Result<(), StoreError> {
         if self
             .provider
@@ -639,6 +713,7 @@ where
         decode_header(operation, &bytes)
     }
 
+    #[cfg(test)]
     async fn write_header(&self, path: &str, header: &IndexSegmentHeader) -> Result<(), StoreError> {
         self.provider_write(StoreOperation::AppendDerived, path.to_owned(), 0, encode_header(header))
             .await?;
@@ -752,6 +827,7 @@ where
         Ok(timestamps)
     }
 
+    #[cfg(test)]
     async fn persist_manifest(&self, timestamps: &[i64]) -> Result<(), StoreError> {
         let mut timestamps = timestamps.to_vec();
         timestamps.sort_unstable();
@@ -778,6 +854,7 @@ where
     ///
     /// The current delta remains readable so records appended after the previous generation are not
     /// lost.
+    #[cfg(test)]
     pub async fn rollback_to_previous_generation(&self) -> Result<bool, StoreError> {
         if self.raw {
             return Ok(false);
@@ -802,6 +879,7 @@ where
         Ok(self.generation_manager.current(StoreOperation::QueryOffset).await?.id())
     }
 
+    #[cfg(test)]
     async fn validated_current(&self, operation: StoreOperation) -> Result<IndexGenerationLease, StoreError> {
         let current = self.generation_manager.current(operation).await?;
         if *self.validated_generation.read() == Some(current.id()) {
@@ -833,6 +911,7 @@ where
         }
     }
 
+    #[cfg(test)]
     async fn validate_generation_lease(
         &self,
         operation: StoreOperation,
@@ -840,7 +919,7 @@ where
     ) -> Result<(), StoreError> {
         let Some(metadata) = generation.metadata() else {
             self.raw_segment(generation.path().to_owned())
-                .load_entries_raw(operation)
+                .scan_segments(operation)
                 .await?;
             return Ok(());
         };
@@ -848,6 +927,7 @@ where
             .await
     }
 
+    #[cfg(test)]
     async fn validate_generation_path(
         &self,
         operation: StoreOperation,
@@ -856,7 +936,7 @@ where
     ) -> Result<(), StoreError> {
         let entries = self
             .raw_segment(generation_path.to_owned())
-            .load_entries_raw(operation)
+            .scan_segments(operation)
             .await?;
         let actual = generation_metadata(expected.generation, &entries);
         if actual != expected {
@@ -865,6 +945,7 @@ where
         Ok(())
     }
 
+    #[cfg(test)]
     async fn sync_generation(&self, generation_path: &str) -> Result<(), StoreError> {
         for path in self
             .provider
@@ -886,7 +967,9 @@ where
             hash_slot_count: self.hash_slot_count,
             max_index_items: self.max_index_items,
             generation_lock: Arc::new(tokio::sync::RwLock::new(())),
+            #[cfg(test)]
             validated_generation: Arc::new(parking_lot::RwLock::new(None)),
+            registered: Arc::default(),
             metrics: self.metrics.clone(),
             raw: true,
         }
@@ -1087,13 +1170,13 @@ mod tests {
             );
         }
         file.append_entry(&entry("legacy", 5000)).await?;
-        let all = file.load_entries().await?;
+        let all = file.fixture_entries().await?;
         assert_eq!(all.len(), 5);
         file.compact_entries(&all).await?;
         file.append_group(vec![entry("new", 6000), entry("new", 7000)], true)
             .await?;
         let reopened = IndexFileSegment::with_limits(DEFAULT_INDEX_FILE_PATH.into(), provider, 1, 2);
-        assert_eq!(reopened.load_entries().await?.len(), 7);
+        assert_eq!(reopened.fixture_entries().await?.len(), 7);
         assert_eq!(
             reopened.query_entries("TopicA", "new", 3, 0, 8000).await?,
             [entry("new", 6000), entry("new", 7000)]
@@ -1108,10 +1191,10 @@ mod tests {
 
         index_file.append_entry(&entry("keyA", 100)).await?;
         index_file.append_entry(&entry("keyA", 200)).await?;
-        assert_eq!(index_file.load_entries().await?.len(), 2);
+        assert_eq!(index_file.fixture_entries().await?.len(), 2);
 
         index_file.compact_entries(&[entry("keyA", 200)]).await?;
-        let entries = index_file.load_entries().await?;
+        let entries = index_file.fixture_entries().await?;
         assert_eq!(entries, vec![entry("keyA", 200)]);
         Ok(())
     }
@@ -1126,7 +1209,7 @@ mod tests {
         index_file.append_entry(&entry("keyC", 3000)).await?;
 
         assert_eq!(index_file.segment_count().await?, 2);
-        assert_eq!(index_file.load_entries().await?.len(), 3);
+        assert_eq!(index_file.fixture_entries().await?.len(), 3);
         Ok(())
     }
 
@@ -1243,13 +1326,13 @@ mod tests {
             assert_eq!(index.current_generation_id().await?, 1);
 
             index.append_entry(&entry("new", 200)).await?;
-            let entries = index.load_entries().await?;
+            let entries = index.fixture_entries().await?;
             provider.set_fault(stage);
             assert!(index.compact_entries(&entries).await.is_err());
             drop(index);
 
             let restarted = IndexFileSegment::with_limits(DEFAULT_INDEX_FILE_PATH.to_owned(), provider.clone(), 8, 8);
-            assert_eq!(restarted.load_entries().await?.len(), 2, "stage {stage:?}");
+            assert_eq!(restarted.fixture_entries().await?.len(), 2, "stage {stage:?}");
             assert_eq!(restarted.current_generation_id().await?, 1, "stage {stage:?}");
             let orphan = format!("{DEFAULT_INDEX_FILE_PATH}/generations/gen-2");
             assert!(
@@ -1273,7 +1356,7 @@ mod tests {
         index.append_entry(&entry("two", 200)).await?;
         compact_current(&index).await?;
         index.append_entry(&entry("three", 300)).await?;
-        let entries = index.load_entries().await?;
+        let entries = index.fixture_entries().await?;
         provider.set_fault(FaultStage::Cleanup);
         assert!(index.compact_entries(&entries).await.is_err());
         assert_eq!(index.current_generation_id().await?, 3);
@@ -1285,7 +1368,7 @@ mod tests {
         drop(index);
 
         let restarted = IndexFileSegment::with_limits(DEFAULT_INDEX_FILE_PATH.to_owned(), provider.clone(), 8, 8);
-        assert_eq!(restarted.load_entries().await?.len(), 3);
+        assert_eq!(restarted.fixture_entries().await?.len(), 3);
         assert!(provider
             .list(StoreOperation::Load, generation_one.clone())
             .await?
@@ -1329,7 +1412,7 @@ mod tests {
         let transient = IndexFileSegment::with_limits(DEFAULT_INDEX_FILE_PATH.to_owned(), provider.clone(), 8, 8);
         assert_eq!(transient.current_generation_id().await?, 2);
         provider.set_fault(FaultStage::Read);
-        let error = transient.load_entries().await.unwrap_err();
+        let error = transient.fixture_entries().await.unwrap_err();
         assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_OPERATION_TIMED_OUT);
         assert_eq!(transient.current_generation_id().await?, 2);
         drop(transient);
@@ -1351,13 +1434,13 @@ mod tests {
             .await?;
 
         let corrupt = IndexFileSegment::with_limits(DEFAULT_INDEX_FILE_PATH.to_owned(), provider, 8, 8);
-        assert_eq!(corrupt.load_entries().await?, vec![entry("old", 100)]);
+        assert_eq!(corrupt.fixture_entries().await?, vec![entry("old", 100)]);
         assert_eq!(corrupt.current_generation_id().await?, 1);
         Ok(())
     }
 
     async fn compact_current(index: &IndexFileSegment<FaultProvider>) -> Result<(), StoreError> {
-        let entries = index.load_entries().await?;
+        let entries = index.fixture_entries().await?;
         index.compact_entries(&entries).await
     }
 }

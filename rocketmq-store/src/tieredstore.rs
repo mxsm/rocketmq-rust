@@ -723,7 +723,6 @@ impl<P: TieredStoreProvider> CommitLogDispatcher for TieredCommitLogDispatcher<P
 pub(crate) struct History {
     files: rocketmq_tieredstore::TieredFlatFileStore<rocketmq_tieredstore::PosixProvider>,
     metadata: Arc<rocketmq_tieredstore::JsonMetadataStore>,
-    index: rocketmq_tieredstore::IndexFileSegment<rocketmq_tieredstore::PosixProvider>,
 }
 
 #[cfg(test)]
@@ -731,18 +730,12 @@ impl History {
     // Write a pre-existing, tiered-only prefix before opening the broker.
     // This also permits reading historical topics excluded from new uploads.
     pub(crate) fn new(config: TieredStoreConfig) -> Self {
-        use rocketmq_tieredstore::{IndexFileSegment, JsonMetadataStore, PosixProvider, TieredFlatFileStore};
+        use rocketmq_tieredstore::{JsonMetadataStore, PosixProvider, TieredFlatFileStore};
         let provider = PosixProvider::new(config.store_path_root_dir.clone());
         let config = Arc::new(config);
         let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
-        let files = TieredFlatFileStore::new(config, metadata.clone(), provider.clone());
-        let index = IndexFileSegment::with_limits(
-            IndexFileSegment::<PosixProvider>::default_path().into(),
-            provider,
-            16,
-            64,
-        );
-        Self { files, metadata, index }
+        let files = TieredFlatFileStore::new(config, metadata.clone(), provider);
+        Self { files, metadata }
     }
 
     pub(crate) async fn append(
@@ -770,8 +763,8 @@ impl History {
         .unwrap();
         file.commit().await.unwrap();
         if let Some(key) = key {
-            self.index
-                .append_entry(&rocketmq_tieredstore::TieredIndexEntry {
+            self.files
+                .append_index_fixture(&[rocketmq_tieredstore::TieredIndexEntry {
                     topic: topic.into(),
                     key,
                     queue_id: 0,
@@ -779,7 +772,7 @@ impl History {
                     commit_log_offset: position,
                     message_size: size,
                     store_timestamp: timestamp,
-                })
+                }])
                 .await
                 .unwrap();
         }

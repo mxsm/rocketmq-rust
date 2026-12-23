@@ -268,6 +268,7 @@ pub(crate) fn decode_record_payload(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn encode_u64(value: u64) -> Bytes {
     let mut bytes = BytesMut::with_capacity(SLOT_SIZE);
     bytes.put_u64(value);

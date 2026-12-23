@@ -12,12 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[cfg(test)]
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bytes::Buf;
+#[cfg(test)]
 use bytes::BufMut;
 use bytes::Bytes;
+#[cfg(test)]
 use bytes::BytesMut;
 use parking_lot::RwLock;
 use rocketmq_store_api::StoreError;
@@ -104,6 +107,7 @@ struct IndexGenerationState {
     initialized: bool,
     current: Arc<IndexGeneration>,
     previous: Option<Arc<IndexGeneration>>,
+    #[cfg(test)]
     retired: Vec<Arc<IndexGeneration>>,
     next_generation: u64,
 }
@@ -136,6 +140,7 @@ where
                 initialized: false,
                 current: legacy,
                 previous: None,
+                #[cfg(test)]
                 retired: Vec::new(),
                 next_generation: 1,
             }),
@@ -160,11 +165,13 @@ where
             .map(|generation| IndexGenerationLease { generation }))
     }
 
+    #[cfg(test)]
     pub(crate) async fn next_generation(&self, operation: StoreOperation) -> Result<u64, StoreError> {
         self.ensure_initialized(operation).await?;
         Ok(self.state.read().next_generation)
     }
 
+    #[cfg(test)]
     pub(crate) fn temporary_path(&self, generation: u64) -> String {
         format!("{}/generations/gen-{generation}.tmp", self.directory)
     }
@@ -181,6 +188,7 @@ where
         format!("{generation_path}/GENERATION")
     }
 
+    #[cfg(test)]
     pub(crate) async fn publish(&self, metadata: IndexGenerationMetadata) -> Result<(), StoreError> {
         self.ensure_initialized(StoreOperation::AppendDerived).await?;
         let (old_current_id, next_generation) = {
@@ -220,6 +228,7 @@ where
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn rollback_to_previous(&self, operation: StoreOperation) -> Result<bool, StoreError> {
         self.ensure_initialized(operation).await?;
         let (current, previous, next_generation) = {
@@ -246,6 +255,7 @@ where
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(crate) async fn rollback_to_validated_previous(&self, operation: StoreOperation) -> Result<bool, StoreError> {
         self.ensure_initialized(operation).await?;
         let (current, previous, next_generation) = {
@@ -273,6 +283,7 @@ where
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(crate) async fn cleanup_retired(&self) -> Result<(), StoreError> {
         let deletable = {
             let mut state = self.state.write();
@@ -331,7 +342,9 @@ where
             state.next_generation = next_generation.max(1);
             state.initialized = true;
         }
-        self.cleanup_orphans_after_restart(operation).await
+        #[cfg(test)]
+        self.cleanup_orphans_after_restart(operation).await?;
+        Ok(())
     }
 
     async fn load_current_pointer(&self, operation: StoreOperation) -> Result<Option<CurrentPointer>, StoreError> {
@@ -377,6 +390,7 @@ where
         }))
     }
 
+    #[cfg(test)]
     async fn cleanup_orphans_after_restart(&self, operation: StoreOperation) -> Result<(), StoreError> {
         let prefix = format!("{}/generations", self.directory);
         let paths = self.provider.list(operation, prefix.clone()).await?;
@@ -425,6 +439,7 @@ struct CurrentPointer {
     next_generation: u64,
 }
 
+#[cfg(test)]
 pub(crate) fn encode_generation_metadata(metadata: IndexGenerationMetadata) -> Bytes {
     let mut bytes = BytesMut::with_capacity(GENERATION_METADATA_SIZE);
     bytes.put_u32(GENERATION_MAGIC);
@@ -483,6 +498,7 @@ pub(crate) fn decode_generation_metadata(
     Ok(metadata)
 }
 
+#[cfg(test)]
 fn encode_current(pointer: CurrentPointer) -> Bytes {
     let mut bytes = BytesMut::with_capacity(CURRENT_SIZE);
     bytes.put_u32(CURRENT_MAGIC);
@@ -526,6 +542,7 @@ fn decode_current(operation: StoreOperation, bytes: &Bytes) -> Result<CurrentPoi
     })
 }
 
+#[cfg(test)]
 fn parse_generation_id(path: &str) -> Option<u64> {
     let component = path.rsplit('/').next()?;
     if component.ends_with(".tmp") {

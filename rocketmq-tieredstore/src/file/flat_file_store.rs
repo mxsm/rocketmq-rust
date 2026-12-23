@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use dashmap::DashMap;
@@ -26,6 +27,7 @@ use crate::file::FileSegmentType;
 use crate::file::IndexFileSegment;
 use crate::file::TieredFlatFile;
 use crate::file::TieredIndexEntry;
+use crate::index::IndexObject;
 use crate::metadata::JsonMetadataStore;
 use crate::metadata::TieredMetadataStore;
 use crate::provider::TieredProviderCapabilities;
@@ -63,6 +65,8 @@ where
     pub(crate) deletions: Arc<TopicDeletions>,
     capabilities: TieredProviderCapabilities,
     index_updates: tokio::sync::RwLock<()>,
+    last_cleanup: AtomicI64,
+    deleted_topics: dashmap::DashSet<String>,
 }
 
 impl<P> TieredFlatFileStore<P>
@@ -111,6 +115,8 @@ where
             deletions: Arc::default(),
             capabilities: TieredProviderCapabilities::default(),
             index_updates: tokio::sync::RwLock::new(()),
+            last_cleanup: AtomicI64::new(i64::MIN),
+            deleted_topics: dashmap::DashSet::new(),
         }
     }
 
@@ -169,7 +175,7 @@ where
         }
         self.recover_index_file().await?;
         self.index.restore().await?;
-        let legacy = (self.index_file.segment_count().await? > 0).then_some(&self.index_file);
+        let legacy = self.metadata_store.legacy_index().map(|_| &self.index_file);
         let recovered: Vec<_> = self.files.iter().map(|f| f.value().clone()).collect();
         for file in recovered {
             self.index.recover_queue(&file, legacy).await?;
@@ -201,7 +207,7 @@ where
     }
 
     pub async fn index_segment_count(&self) -> Result<usize, StoreError> {
-        Ok(self.index_file.segment_count().await? + self.index.count().await)
+        Ok(self.index.count().await + usize::from(self.metadata_store.legacy_index().is_some()))
     }
 
     pub fn get_or_create(&self, topic: String, queue_id: i32) -> Result<Arc<TieredFlatFile<P>>, StoreError> {
@@ -216,6 +222,7 @@ where
             return Err(crate::error::unavailable(StoreOperation::AppendDerived));
         }
         let entry = entry.or_insert_with(|| {
+            self.deleted_topics.remove(&topic);
             Arc::new(TieredFlatFile::new_with_read_ahead_cache(
                 topic,
                 queue_id,
@@ -258,17 +265,9 @@ where
             }
         }
 
-        // Recreated queues can reuse physical offsets, so remove stale keys
-        // before admitting writes under this name again.
-        {
-            let _exclusive = self.index_updates.write().await;
-            let mut entries = self.index_entries_for_compaction().await?;
-            let previous = entries.len();
-            entries.retain(|entry| entry.topic != topic);
-            if entries.len() < previous {
-                self.index_file.compact_entries(&entries).await?;
-            }
-        }
+        // Immutable indexes can contain other topics. Hide the deleted name
+        // immediately and verify keys against the actual frame on recreation.
+        self.deleted_topics.insert(topic.to_owned());
         self.metadata_store.purge_topic(topic).await
     }
 
@@ -293,7 +292,8 @@ where
         if let Err(error) = self.metadata_store.purge_deleted_segments().await {
             failure = Some(error);
         }
-        if let Err(error) = self.compact_index_file(now_millis).await {
+        self.last_cleanup.fetch_max(now_millis, Ordering::Release);
+        if let Err(error) = self.expire_index_objects(now_millis).await {
             failure = Some(error);
         }
 
@@ -337,14 +337,14 @@ where
             return Ok(());
         }
 
-        let _shared = self
-            .index_updates
-            .try_read()
-            .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
-        for entry in entries {
-            self.index_file.append_entry(&entry).await?;
-        }
-        Ok(())
+        self.append_index_fixture(&entries).await
+    }
+
+    /// Seed an active index using the regular local builder for benchmarks
+    /// and cross-crate compatibility fixtures. No legacy writes are exposed.
+    #[doc(hidden)]
+    pub async fn append_index_fixture(&self, entries: &[TieredIndexEntry]) -> Result<(), StoreError> {
+        self.index.append(entries, &mut 0).await
     }
 
     pub(crate) async fn append_index_group(
@@ -370,7 +370,7 @@ where
         self.index.append(&entries, indexed).await
     }
 
-    pub(crate) async fn query_index_entries(
+    pub async fn query_index_entries(
         &self,
         topic: &str,
         key: &str,
@@ -378,64 +378,117 @@ where
         begin: i64,
         end: i64,
     ) -> Result<Vec<TieredIndexEntry>, StoreError> {
-        if max_num == 0 || topic.is_empty() || key.is_empty() || end < begin {
+        let _lease = self.index_updates.read().await;
+        let last = self.last_cleanup.load(Ordering::Acquire);
+        let begin = begin.max(
+            self.metadata_store
+                .retention_cutoff(topic, last, self.config.file_reserved_time),
+        );
+        if max_num == 0 || topic.is_empty() || key.is_empty() || end < begin || self.deleted_topics.contains(topic) {
             return Ok(Vec::new());
         }
 
         let mut hits = self.index.query(topic, key, max_num, begin, end).await?;
-        if hits.len() < max_num && self.index_file.segment_count().await? > 0 {
+        if hits.len() < max_num
+            && self
+                .metadata_store
+                .legacy_index()
+                .is_some_and(|o| o.begin_timestamp <= end && o.end_timestamp >= begin)
+        {
             hits.extend(self.index_file.query_entries(topic, key, max_num, begin, end).await?);
         }
         crate::index::merge(&mut hits, max_num);
         Ok(hits)
     }
 
-    async fn recover_index_file(&self) -> Result<(), StoreError> {
-        // Validate the authoritative file before retiring the old copy.
-        let populated = self.index_file.segment_count().await? > 0 && !self.index_file.load_entries().await?.is_empty();
-        self.metadata_store
-            .migrate_legacy_index(&self.index_file, populated)
-            .await
+    fn validate_object(&self, object: &IndexObject) -> Result<(), StoreError> {
+        let root = self.index_file.path();
+        let path = &object.path;
+        let valid = path == root
+            || path
+                .strip_prefix(root)
+                .and_then(|p| p.strip_prefix("/generations/gen-"))
+                .is_some_and(|n| n.parse::<u64>().is_ok_and(|id| id > 0 && id.to_string() == n))
+            || *path == format!("index/{:020}-{:020}", object.begin_timestamp, object.end_timestamp);
+        if !valid || object.end_timestamp < object.begin_timestamp || object.entry_count == 0 {
+            return Err(crate::error::state_corrupted(StoreOperation::Load));
+        }
+        Ok(())
     }
 
-    async fn compact_index_file(&self, now_millis: i64) -> Result<(), StoreError> {
-        let _exclusive = self.index_updates.write().await;
-        let mut entries = self.index_entries_for_compaction().await?;
-        let original_len = entries.len();
-        // Compaction entries are sorted by topic. Resolve the retention once
-        // per group, including topics that have no open flat files.
-        let mut group: Option<(String, i64)> = None;
-        entries.retain(|entry| {
-            if let Some((topic, cutoff)) = &group {
-                if *topic == entry.topic {
-                    return entry.store_timestamp >= *cutoff;
-                }
-            }
-            let cutoff = self
-                .metadata_store
-                .retention_cutoff(&entry.topic, now_millis, self.config.file_reserved_time);
-            group = Some((entry.topic.clone(), cutoff));
-            entry.store_timestamp >= cutoff
-        });
-        if entries.len() == original_len {
+    async fn recover_index_file(&self) -> Result<(), StoreError> {
+        for object in self.metadata_store.index_catalog() {
+            self.validate_object(&object)?;
+        }
+        if let Some(object) = self.metadata_store.legacy_index() {
+            self.index_file.bind_catalog(&object.path);
             return Ok(());
         }
-        self.index_file.compact_entries(&entries).await
+        if let Some(object) = self.index_file.load_entries_for_registration().await? {
+            self.index_file.bind_catalog(&object.path);
+            return self.metadata_store.migrate_legacy_index(vec![object]).await;
+        }
+        // Very old metadata-only snapshots have no provider index. Convert
+        // them directly to immutable files and checkpoint all of them together.
+        let mut entries = self.metadata_store.legacy_entries();
+        if entries.is_empty() {
+            return Ok(());
+        }
+        entries.sort_by_key(|e| e.store_timestamp);
+        let op = StoreOperation::Load;
+        let mut objects = self.metadata_store.index_catalog();
+        let start = objects.len();
+        for group in entries.chunks(self.config.index_file_max_index_num.max(1) as usize) {
+            let begin = group[0].store_timestamp;
+            let mut end = group[group.len() - 1].store_timestamp;
+            for object in &objects {
+                if object.begin_timestamp == begin && object.end_timestamp >= end {
+                    end = object
+                        .end_timestamp
+                        .checked_add(1)
+                        .ok_or_else(|| crate::error::capacity_exhausted(op))?;
+                }
+            }
+            let path = format!("index/{begin:020}-{end:020}");
+            let bytes = self.index_file.encode_group(group, begin)?;
+            let length = bytes.len();
+            if self.provider.write(op, path.clone(), 0, bytes).await? != length {
+                return Err(crate::error::contract_error(&rocketmq_error::STORAGE_WRITE_FAILED, op));
+            }
+            self.provider.sync(op, path.clone()).await?;
+            objects.push(IndexObject {
+                path,
+                begin_timestamp: begin,
+                end_timestamp: end,
+                entry_count: group.len() as u32,
+            });
+        }
+        self.metadata_store.migrate_legacy_index(objects.split_off(start)).await
     }
 
-    async fn index_entries_for_compaction(&self) -> Result<Vec<TieredIndexEntry>, StoreError> {
-        let mut entries = self.index_file.load_entries().await?;
-        entries.sort_by_key(|entry| {
-            (
-                entry.topic.clone(),
-                entry.key.clone(),
-                entry.store_timestamp,
-                entry.queue_id,
-                entry.queue_offset,
-            )
-        });
-        entries.dedup();
-        Ok(entries)
+    async fn expire_index_objects(&self, now: i64) -> Result<(), StoreError> {
+        let cutoff = now.saturating_sub(self.metadata_store.longest_retention(self.config.file_reserved_time));
+        let mut failure = None;
+        for object in self.metadata_store.index_catalog() {
+            if object.end_timestamp >= cutoff {
+                continue;
+            }
+            self.validate_object(&object)?;
+            let _lease = self.index_updates.write().await;
+            let op = StoreOperation::AppendDerived;
+            // Only the validated legacy directory can ever be removed recursively.
+            let result = if object.path.starts_with(self.index_file.path()) {
+                self.provider.delete_prefix(op, self.index_file.path().into()).await
+            } else {
+                self.provider.delete(op, object.path.clone()).await
+            };
+            if let Err(error) = result {
+                failure = Some(error);
+            } else if let Err(error) = self.metadata_store.forget_index(&object.path).await {
+                failure = Some(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     async fn recoverable_flat_file_keys(&self) -> Result<Vec<FlatFileKey>, StoreError> {
@@ -704,7 +757,13 @@ mod tests {
         }
         println!("index metadata bytes after 10 and 1000 messages = {sizes:?}");
         assert!(sizes[0].abs_diff(sizes[1]) < 1024);
-        assert_eq!(store.index_file.load_entries().await?.len(), 1000);
+        assert_eq!(
+            store
+                .query_index_entries("TopicA", "keyA", 1000, 0, i64::MAX)
+                .await?
+                .len(),
+            1000
+        );
         assert_eq!(metadata.successful_persist_count(), 2);
         Ok(())
     }
@@ -751,7 +810,7 @@ mod tests {
                 let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 assert!(json.get("index").is_none());
                 assert_eq!(metadata.successful_persist_count(), u64::from(!restart));
-                assert_eq!(store.index_file.segment_count().await?, 1);
+                assert_eq!(store.index_segment_count().await?, 1);
             }
         }
         Ok(())
@@ -778,8 +837,224 @@ mod tests {
         std::fs::remove_dir(blocker).unwrap();
         store.load().await?;
         assert_eq!(provider.list(StoreOperation::Load, "index".into()).await?, published);
-        assert_eq!(store.index_file.load_entries().await?.len(), entries.len());
+        let objects = metadata.index_catalog();
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].entry_count as usize, entries.len());
+        for entry in &entries {
+            assert_eq!(
+                store
+                    .query_index_entries(&entry.topic, &entry.key, 10, 0, i64::MAX)
+                    .await?,
+                std::slice::from_ref(entry)
+            );
+        }
         assert_eq!(metadata.successful_persist_count(), 1);
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn object_expiry_observes_the_longest_retention_and_strict_end_bound() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            file_reserved_time: Duration::from_secs(3600),
+            index_file_max_hash_slot_num: 16,
+            index_file_max_index_num: 2,
+            ..Default::default()
+        });
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        metadata.update_topic_retention("IdleTopic", 2);
+        let provider = MemoryProvider::default();
+        let store = TieredFlatFileStore::new(config, metadata.clone(), provider.clone());
+        let entries: Vec<_> = [10, 20, 30, 40, 50]
+            .into_iter()
+            .map(|stamp| {
+                let mut request = test_request(stamp, "key");
+                request.uniq_key = None;
+                request.queue_offset = stamp;
+                build_index_entries(&request, stamp as u64).remove(0)
+            })
+            .collect();
+        store.index.append(&entries, &mut 0).await?;
+        let objects = metadata.index_objects();
+        assert_eq!(objects.len(), 2);
+        store.cleanup_expired(7_200_020).await?;
+        assert_eq!(metadata.index_objects(), objects);
+        store.cleanup_expired(7_200_021).await?;
+        assert_eq!(metadata.index_objects(), objects[1..]);
+        assert_eq!(
+            provider
+                .segment_size(StoreOperation::Read, objects[0].path.clone())
+                .await?,
+            0
+        );
+        assert!(
+            provider
+                .segment_size(StoreOperation::Read, objects[1].path.clone())
+                .await?
+                > 0
+        );
+        assert_eq!(store.index.count().await, 2, "keep the active file");
+        metadata.update_topic_retention("IdleTopic", 0);
+        store.cleanup_expired(3_600_040).await?;
+        assert_eq!(metadata.index_objects(), objects[1..]);
+        store.cleanup_expired(3_600_041).await?;
+        assert!(metadata.index_objects().is_empty());
+        assert_eq!(store.index.count().await, 1);
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn object_expiry_legacy_registration_survives_restart_and_expires_once() -> Result<(), StoreError> {
+        for generation in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config = Arc::new(TieredStoreConfig {
+                file_reserved_time: Duration::from_millis(100),
+                ..(*index_config(root.path())).clone()
+            });
+            let provider = crate::PosixProvider::new(root.path().into());
+            let file = IndexFileSegment::with_limits(
+                IndexFileSegment::<crate::PosixProvider>::default_path().into(),
+                provider.clone(),
+                16,
+                8,
+            );
+            let values = build_index_entries(&test_request(1000, "key"), 0);
+            if generation {
+                file.compact_entries(&values).await?;
+            } else {
+                file.append_group(values.clone(), true).await?;
+            }
+            for first in [true, false] {
+                let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+                metadata.load().await?;
+                let store = TieredFlatFileStore::new(config.clone(), metadata.clone(), provider.clone());
+                let before = provider.io_snapshot();
+                store.load().await?;
+                if !first {
+                    assert_eq!(provider.io_snapshot().read_operations, before.read_operations);
+                }
+                let catalog = metadata.index_catalog();
+                assert_eq!(catalog.len(), 1);
+                let item = &catalog[0];
+                let expected = if generation {
+                    format!("{}/generations/gen-1", file.path())
+                } else {
+                    file.path().to_owned()
+                };
+                assert_eq!(item.path, expected);
+                assert_eq!(
+                    (item.begin_timestamp, item.end_timestamp, item.entry_count),
+                    (1000, 1000, 2)
+                );
+                assert_eq!(metadata.successful_persist_count(), u64::from(first));
+                assert_eq!(
+                    store.query_index_entries("TopicA", "key", 8, 0, 2000).await?,
+                    values[..1]
+                );
+                store.cleanup_expired(1100).await?;
+                assert_eq!(metadata.index_catalog(), catalog);
+                if !first {
+                    store.cleanup_expired(1101).await?;
+                    assert!(metadata.index_catalog().is_empty());
+                    assert!(provider
+                        .list(StoreOperation::Read, file.path().into())
+                        .await?
+                        .is_empty());
+                    assert!(store.query_index_entries("TopicA", "key", 8, 0, 2000).await?.is_empty());
+                }
+            }
+            let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+            metadata.load().await?;
+            let store = TieredFlatFileStore::new(config, metadata.clone(), provider);
+            store.load().await?;
+            assert!(metadata.index_catalog().is_empty());
+            assert_eq!(metadata.successful_persist_count(), 0);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn object_expiry_combines_generation_delta_sealed_and_active_hits() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            index_file_max_index_num: 2,
+            file_reserved_time: Duration::from_millis(100),
+            ..(*index_config(root.path())).clone()
+        });
+        let provider = MemoryProvider::default();
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let store = TieredFlatFileStore::new(config, metadata.clone(), provider.clone());
+        let values: Vec<_> = (1..=5)
+            .map(|n| {
+                let mut value = build_index_entries(&test_request(n * 1000, "key"), n as u64 * 4).remove(0);
+                value.queue_offset = n;
+                value
+            })
+            .collect();
+        store.index_file.compact_entries(&values[..1]).await?;
+        store.index_file.append_entry(&values[1]).await?;
+        store.load().await?;
+        let legacy = metadata.legacy_index().unwrap();
+        assert_eq!(
+            (legacy.begin_timestamp, legacy.end_timestamp, legacy.entry_count),
+            (1000, 2000, 2)
+        );
+        store.index.append(&values[2..], &mut 0).await?;
+        assert_eq!(store.query_index_entries("TopicA", "key", 8, 0, 6000).await?, values);
+        store.cleanup_expired(2100).await?;
+        assert!(metadata.legacy_index().is_some());
+        assert_eq!(
+            store.query_index_entries("TopicA", "key", 8, 0, 6000).await?,
+            values[1..]
+        );
+        store.cleanup_expired(2101).await?;
+        assert!(metadata.legacy_index().is_none());
+        assert_eq!(
+            store.query_index_entries("TopicA", "key", 8, 0, 6000).await?,
+            values[2..]
+        );
+        assert_eq!(provider.list(StoreOperation::Read, "index".into()).await?.len(), 1);
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn object_expiry_does_not_read_index_entries_during_cleanup() -> Result<(), StoreError> {
+        let mut samples = Vec::new();
+        for n in [10, 10_000] {
+            let root = tempfile::tempdir().unwrap();
+            let config = Arc::new(TieredStoreConfig {
+                index_file_max_index_num: 1024,
+                index_file_max_hash_slot_num: 2048,
+                ..(*index_config(root.path())).clone()
+            });
+            let provider = crate::PosixProvider::new(root.path().into());
+            let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+            let store = TieredFlatFileStore::new(config, metadata, provider.clone());
+            let entries: Vec<_> = (0..n)
+                .map(|id| {
+                    let mut entry = build_index_entries(&test_request(1000, "key"), id).remove(0);
+                    entry.queue_offset = id as i64;
+                    entry
+                })
+                .collect();
+            store.index_file.append_group(entries.clone(), true).await?;
+            store.load().await?;
+            store.index.append(&entries, &mut 0).await?;
+            let before = provider.io_snapshot();
+            store.cleanup_expired(1001).await?;
+            let after = provider.io_snapshot();
+            let reads = after.read_operations - before.read_operations;
+            let bytes = after.bytes_read - before.bytes_read;
+            println!("entries={n} cleanup reads={reads} bytes={bytes}");
+            samples.push((reads, bytes));
+            assert_eq!(after.write_operations, before.write_operations);
+        }
+        assert_eq!(samples, [(0, 0), (0, 0)]);
         Ok(())
     }
 
@@ -952,7 +1227,7 @@ mod tests {
             file_reserved_time: Duration::from_millis(10_000),
             storage_provider_id: "memory".to_owned(),
             index_file_max_hash_slot_num: 8,
-            index_file_max_index_num: 16,
+            index_file_max_index_num: 2,
             ..TieredStoreConfig::default()
         });
         let metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
@@ -980,9 +1255,11 @@ mod tests {
         let entries = store.query_index_entries("TopicA", "keyA", 10, 0, 500_000).await?;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].store_timestamp, 195_000);
-        let compacted_entries = store.index_file.load_entries().await?;
-        assert!(!compacted_entries.is_empty());
-        assert!(compacted_entries.iter().all(|entry| entry.store_timestamp >= 190_000));
+        let objects = store.metadata_store.index_objects();
+        assert_eq!(objects.len(), 1);
+        assert!(objects.iter().all(|object| object.begin_timestamp >= 190_000));
+        let remaining = store.provider.list(StoreOperation::Read, "index".into()).await?;
+        assert_eq!(remaining, [objects[0].path.clone()]);
         Ok(())
     }
 
@@ -1044,7 +1321,9 @@ mod tests {
         let store = TieredFlatFileStore::new(config.clone(), metadata_store, provider.clone());
 
         let request = test_request(100, "keyA");
-        store.append_index(&request, 0).await?;
+        for entry in build_index_entries(&request, 0) {
+            store.index_file.append_entry(&entry).await?;
+        }
 
         let reloaded_config = Arc::new(TieredStoreConfig {
             store_path_root_dir: temp_dir.path().join("metadata-b"),
@@ -1057,6 +1336,7 @@ mod tests {
         reloaded_metadata_store.load().await?;
         let reloaded_store = TieredFlatFileStore::new(reloaded_config, reloaded_metadata_store, provider);
 
+        reloaded_store.load().await?;
         let entries = reloaded_store.query_index_entries("TopicA", "keyA", 10, 0, 500).await?;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].store_timestamp, 100);
@@ -1094,7 +1374,7 @@ mod tests {
         reloaded_metadata_store.load().await?;
         let store = TieredFlatFileStore::new(config, reloaded_metadata_store, MemoryProvider::default());
         store.load().await?;
-        assert_eq!(store.index_file.segment_count().await?, 1);
+        assert_eq!(store.index_segment_count().await?, 1);
 
         let entries = store.query_index_entries("TopicA", "keyA", 10, 0, 500).await?;
 
