@@ -13,6 +13,7 @@
 // limitations under the License.
 
 pub mod config;
+mod crc;
 pub mod dispatcher;
 pub mod error;
 pub mod factory;

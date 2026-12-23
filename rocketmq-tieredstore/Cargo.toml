@@ -43,6 +43,7 @@ otel-metrics = ["rocketmq-observability/otel-metrics"]
 rocketmq-error = { workspace = true }
 rocketmq-model = { workspace = true }
 rocketmq-observability = { workspace = true }
+rocketmq-protocol = { workspace = true }
 rocketmq-runtime = { workspace = true }
 rocketmq-store-api = { workspace = true }
 

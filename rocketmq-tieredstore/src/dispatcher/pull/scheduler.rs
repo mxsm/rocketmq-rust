@@ -210,6 +210,17 @@ impl<P: TieredStoreProvider> Queue<P> {
                 self.batch.release(size);
                 return Err(invalid());
             }
+            if config.crc_check_enable {
+                if let Err(cause) = crate::crc::verify(&message.bytes) {
+                    self.batch.release(size);
+                    ctx.metrics.record_commit_failure();
+                    tracing::warn!(topic, queue_id = id, offset = next, "invalid local CommitLog frame");
+                    return Err(crate::error::state_corrupted_source(
+                        StoreOperation::AppendDerived,
+                        cause,
+                    ));
+                }
+            }
             self.batch.push(message);
             next += 1;
             if !config.group_commit || self.batch.size() >= max_bytes || self.batch.len() >= max_count {
@@ -280,9 +291,14 @@ impl<P: TieredStoreProvider> Queue<P> {
             Err(error) if error.descriptor() == &rocketmq_error::STORAGE_STATE_CORRUPTED => {
                 self.due = None;
                 self.batch = GroupCommit::new(ctx.used.clone());
-                QueueState::Blocked {
-                    reason: "inconsistent queue unit or segment length",
-                }
+                let reason = if std::error::Error::source(&error)
+                    .is_some_and(|source| source.is::<rocketmq_protocol::message::frame::FrameError>())
+                {
+                    "CorruptLocalMessage"
+                } else {
+                    "inconsistent queue unit or segment length"
+                };
+                QueueState::Blocked { reason }
             }
             Err(_) => {
                 ctx.metrics.record_commit_failure();
