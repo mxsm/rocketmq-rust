@@ -674,11 +674,14 @@ impl LocalFileMessageStore {
     pub(crate) fn tiered_store_open_plan(
         message_store_config: &MessageStoreConfig,
     ) -> Option<Option<BuiltinTieredOpenPlan>> {
-        let Some(config) = message_store_config.tiered_store_config.clone() else {
+        let Some(mut config) = message_store_config.tiered_store_config.clone() else {
             return Some(None);
         };
         if !config.storage_level.enabled() {
             return Some(None);
+        }
+        if config.store_path_root_dir == rocketmq_tieredstore::TieredStoreConfig::default().store_path_root_dir {
+            config.store_path_root_dir = PathBuf::from(message_store_config.store_path_root_dir.as_str());
         }
         if let Err(reason) = config.validate_copy_lag(message_store_config.file_reserved_time) {
             tracing::error!(
@@ -1787,9 +1790,9 @@ mod tiered_reader_tests {
             result.status,
             rocketmq_tieredstore::fetcher::TieredGetMessageStatus::NoMatchedLogicQueue
         );
-        assert!(!root.path().join("tiered").join(topic).exists());
+        assert!(!tiered.tiered_data_root().unwrap().join(topic).exists());
+        let path = tiered.tiered_state_root().join("config/tieredStoreMetadata.json");
         store.shutdown().await;
-        let path = root.path().join("tiered/config/tieredStoreMetadata.json");
         if path.exists() {
             assert!(!std::fs::read_to_string(path).unwrap().contains(topic));
         }
@@ -1818,10 +1821,11 @@ mod tiered_reader_tests {
         assert_eq!(tiered.pull_dispatcher().unwrap().watermarks().summary().blocked, 0);
         for topic in filtered {
             assert_eq!(tiered.consume_queue_min_offset(topic, 0), None, "{topic}");
-            assert!(!root.path().join("tiered").join(topic).exists());
+            assert!(!tiered.tiered_data_root().unwrap().join(topic).exists());
         }
+        let path = tiered.tiered_state_root().join("config/tieredStoreMetadata.json");
         store.shutdown().await;
-        let metadata = std::fs::read_to_string(root.path().join("tiered/config/tieredStoreMetadata.json")).unwrap();
+        let metadata = std::fs::read_to_string(path).unwrap();
         assert!(metadata.contains("orders"));
         for topic in filtered {
             assert!(!metadata.contains(topic), "{topic}");
@@ -1840,7 +1844,14 @@ mod tiered_reader_tests {
         local(&store, "Orders", 1).await;
         uploaded(&store, "Orders", 1).await;
 
-        let path = root.path().join("tiered/Orders/0/commitlog/00000000000000000000");
+        let path = store
+            .tiered_store
+            .as_ref()
+            .unwrap()
+            .inner()
+            .tiered_data_root()
+            .unwrap()
+            .join("Orders/0/COMMIT_LOG/cfcd208400000000000000000000");
         let original = Bytes::from(std::fs::read(&path).unwrap());
         let body = rocketmq_protocol::message::frame::FrameView::parse(&original)
             .unwrap()
@@ -1888,7 +1899,10 @@ mod tiered_reader_tests {
         let root = tempfile::tempdir().unwrap();
         let mut store = open(&root).await;
         let tiered = store.tiered_store.as_ref().unwrap().clone();
-        let blocker = root.path().join("tiered/config/tieredStoreMetadata.json.tmp");
+        let blocker = tiered
+            .inner()
+            .tiered_state_root()
+            .join("config/tieredStoreMetadata.json.tmp");
         std::fs::create_dir_all(&blocker).unwrap();
         send(&mut store, "A", 1).await;
         uploaded(&store, "A", 1).await;
@@ -2167,6 +2181,11 @@ mod tiered_reader_tests {
         pull_tail(tiered.inner(), "idle", 61).await;
         assert_eq!(tiered.inner().consume_queue_min_offset("local-only", 0), None);
         assert!(!root.path().join("tiered/config/tieredDispatchProgress.bin").exists());
+        assert!(!tiered
+            .inner()
+            .tiered_state_root()
+            .join("config/tieredDispatchProgress.bin")
+            .exists());
         restarted.shutdown().await;
     }
 

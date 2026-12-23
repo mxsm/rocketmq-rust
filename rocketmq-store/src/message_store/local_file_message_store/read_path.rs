@@ -1116,7 +1116,17 @@ mod tiered_routing_tests {
         let mut store = store_with_ranges(&root, TieredStorageLevel::Force, 0).await;
         let tiered = pull(&store, 10).await;
         assert_eq!(tiered.message_mapped_list()[0].get_buffer(), &[10; 128]);
-        std::fs::remove_file(root.path().join("tiered/ranges/0/commitlog/00000000000000000000")).unwrap();
+        std::fs::remove_file(
+            store
+                .tiered_store
+                .as_ref()
+                .unwrap()
+                .inner()
+                .tiered_data_root()
+                .unwrap()
+                .join("ranges/0/COMMIT_LOG/cfcd208400000000000000000000"),
+        )
+        .unwrap();
         let local = pull(&store, 10).await;
         assert_eq!(local.status(), Some(GetMessageStatus::Found));
         assert_eq!(local.message_queue_offset(), &[10]);

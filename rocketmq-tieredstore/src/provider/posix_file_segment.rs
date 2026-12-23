@@ -44,6 +44,7 @@ use crate::provider::TieredStoreProvider;
 #[derive(Clone)]
 pub struct PosixProvider {
     root: PathBuf,
+    pub(crate) layout: Option<Arc<crate::service::layout_migration::Layout>>,
     io_counters: Arc<PosixProviderIoCounters>,
 }
 
@@ -85,6 +86,7 @@ impl PosixProvider {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            layout: None,
             io_counters: Arc::new(PosixProviderIoCounters::default()),
         }
     }
@@ -120,6 +122,13 @@ impl PosixProvider {
 
     fn resolve_lexical(&self, operation: StoreOperation, path: &str) -> Result<(PathBuf, PathBuf), StoreError> {
         Self::validate_root(&self.root, operation)?;
+        let physical;
+        let path = if let Some(layout) = &self.layout {
+            physical = crate::file::path_codec::encode(layout.prefix()?, path);
+            physical.as_str()
+        } else {
+            path
+        };
         let provider_path = Path::new(path);
         let mut relative = PathBuf::new();
         for component in provider_path.components() {
@@ -462,7 +471,7 @@ impl TieredStoreProvider for PosixProvider {
     }
 
     async fn list(&self, operation: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
-        let root = if prefix.is_empty() && operation == StoreOperation::Load {
+        let root = if self.layout.is_none() && prefix.is_empty() && operation == StoreOperation::Load {
             Self::validate_root(&self.root, operation)?;
             self.root.clone()
         } else {
@@ -503,7 +512,14 @@ impl TieredStoreProvider for PosixProvider {
                 if metadata.is_dir() {
                     directories.push(path);
                 } else if metadata.is_file() {
-                    paths.push(relative_provider_path(operation, &self.root, &path)?);
+                    let relative = relative_provider_path(operation, &self.root, &path)?;
+                    if let Some(layout) = &self.layout {
+                        if let Some(key) = crate::file::path_codec::decode(layout.prefix()?, &relative) {
+                            paths.push(key);
+                        }
+                    } else {
+                        paths.push(relative);
+                    }
                 }
             }
         }
@@ -588,12 +604,12 @@ fn validate_path_metadata(
 }
 
 #[cfg(not(windows))]
-fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
 #[cfg(windows)]
-fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
 
     metadata.file_type().is_symlink()
@@ -616,7 +632,7 @@ fn relative_provider_path(operation: StoreOperation, root: &Path, path: &Path) -
 }
 
 #[cfg(unix)]
-async fn sync_directory(operation: StoreOperation, path: &Path) -> Result<(), StoreError> {
+pub(crate) async fn sync_directory(operation: StoreOperation, path: &Path) -> Result<(), StoreError> {
     let directory = OpenOptions::new()
         .read(true)
         .open(path)
@@ -635,23 +651,23 @@ impl std::fmt::Debug for PosixProvider {
 }
 
 #[cfg(windows)]
-async fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
+pub(crate) async fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
     // MoveFileExW/ReplaceFileW with WRITE_THROUGH provide the Windows metadata durability boundary.
     Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
-async fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
+pub(crate) async fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
 #[cfg(not(windows))]
-async fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) async fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
     tokio::fs::rename(source, destination).await
 }
 
 #[cfg(windows)]
-async fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) async fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
     let destination = wide_path(destination);
     let source = wide_path(source);
     // SAFETY: Both UTF-16 buffers are NUL-terminated and remain alive for the duration of MoveFileExW.

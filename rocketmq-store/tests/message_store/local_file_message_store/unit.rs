@@ -5104,7 +5104,6 @@ async fn tiered_query_rebuilds_missing_and_corrupt_tail_with_the_store_decoder()
     let topic = CheetahString::from_static_str("IndexRestore");
     let key = CheetahString::from_static_str("shared");
     let dir = root.path().join("tiered");
-    let active = dir.join("config/tiered-index/UNSEALED");
     let create = || {
         new_configured_test_store(
             &root,
@@ -5150,6 +5149,7 @@ async fn tiered_query_rebuilds_missing_and_corrupt_tail_with_the_store_decoder()
     })
     .await
     .unwrap();
+    let active = tiered.inner().tiered_state_root().join("config/tiered-index/UNSEALED");
     let expected = tiered
         .query_message(&topic, &key, 8, 0, i64::MAX, false)
         .await
@@ -5184,7 +5184,12 @@ async fn tiered_query_rebuilds_missing_and_corrupt_tail_with_the_store_decoder()
             .unwrap()
             .unwrap();
         assert_eq!(single.message_maped_list.len(), 1);
-        assert_eq!(std::fs::read_dir(dir.join("index")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(reader.inner().tiered_data_root().unwrap().join("rmq_sys_INDEX/0/INDEX"))
+                .unwrap()
+                .count(),
+            1
+        );
         reopened.shutdown().await;
     }
 }
