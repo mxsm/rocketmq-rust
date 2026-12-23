@@ -231,13 +231,16 @@ impl Fixture {
     }
 }
 async fn until(condition: impl Fn() -> bool) {
-    for _ in 0..20_000 {
-        if condition() {
-            return;
-        }
+    // Metadata syncs take real time even when a test pauses Tokio's clock.
+    let started = std::time::Instant::now();
+    let timeout = Duration::from_secs(5);
+    while !condition() {
+        assert!(
+            started.elapsed() < timeout,
+            "worker did not reach expected state within {timeout:?}"
+        );
         tokio::task::yield_now().await;
     }
-    panic!("worker did not reach expected state");
 }
 fn pull(store: &TieredStore<Provider>) -> &PullDispatcher<Provider> {
     store.pull_dispatcher().unwrap()
