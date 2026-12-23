@@ -682,6 +682,10 @@ impl TopicRequestHandler {
             topic_names, metadata
         );
         let response = RemotingCommand::create_java_default_error_response_command();
+        // Each entry is compared with what the batch has applied so far, so a later entry can
+        // still change a topic that an earlier one left alone or had already changed.
+        let mut topic_config_list = Vec::new();
+        let mut queued_configs = HashMap::new();
         for topic_config in request_body.topic_config_list.iter() {
             let topic = topic_config.topic_name.as_ref().unwrap().as_str();
             let result = TopicValidator::validate_topic(topic);
@@ -712,25 +716,36 @@ impl TopicRequestHandler {
                         .set_remark("MIXED message type is not supported.".to_string()),
                 ));
             }
-            let topic_config_origin = broker_runtime_inner.topic_config_manager().get_topic_config(topic);
-            if topic_config_origin.is_some() && topic_config.clone() == *topic_config_origin.unwrap() {
+            let unchanged = match queued_configs.get(topic) {
+                Some(&queued) => queued == topic_config,
+                None => broker_runtime_inner
+                    .topic_config_manager()
+                    .get_topic_config(topic)
+                    .is_some_and(|origin| *origin == *topic_config),
+            };
+            if unchanged {
                 info!(
                     "Broker receive request to update or create topic={}, but topicConfig has  no changes , so \
                      idempotent, caller address={}",
                     topic, metadata,
                 );
-                return Ok(Some(RemotingCommand::create_success_response_command()));
+            } else {
+                queued_configs.insert(topic, topic_config);
+                topic_config_list.push(topic_config.clone());
             }
         }
 
-        let mut topic_config_list = request_body.topic_config_list;
+        if topic_config_list.is_empty() {
+            return Ok(Some(RemotingCommand::create_success_response_command()));
+        }
         let (topic_config_list, data_version) = broker_runtime_inner.topic_config_manager().update_topic_config_list(
             topic_config_list.as_mut_slice(),
             broker_runtime_inner.topic_config_state_machine_version(),
         );
         broker_config_request_handler
             .persist_and_register_topic_updates(topic_config_list, data_version)
-            .await?;
+            .await
+            .and_then(topic_config_command_result)?;
         Ok(Some(RemotingCommand::create_success_response_command()))
     }
 
@@ -1439,6 +1454,90 @@ mod tests {
             .get_topic_queue_mapping("static-topic")
             .expect("mapping detail should be persisted");
         assert_eq!(mapping.topic_queue_mapping_info.topic.as_deref(), Some("static-topic"));
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn topic_list_with_an_unchanged_topic_still_creates_the_others() {
+        let runtime = new_test_runtime("topic-list").await;
+        let admin = runtime.admin_runtime_for_test();
+        let handler = TopicRequestHandler::new();
+        let broker_config_request_handler = BrokerConfigRequestHandler::new(admin.clone());
+        let existing = TopicConfig::with_queues("existing-topic", 2, 2);
+        admin.topic_config_manager().put_topic_config(existing.clone());
+
+        let body = CreateTopicListRequestBody {
+            topic_config_list: vec![existing, TopicConfig::with_queues("new-topic", 4, 4)],
+        };
+        let mut request = RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateTopicList)
+            .set_body(body.encode().expect("encode topic list"));
+        let response = handler
+            .update_and_create_topic_list(
+                &broker_config_request_handler,
+                &AdminRequestMetadata::network_for_test("127.0.0.1:10911".parse().expect("test peer")),
+                RequestCode::UpdateAndCreateTopicList,
+                &mut request,
+            )
+            .await
+            .expect("create topic list should run")
+            .expect("create topic list should return a response");
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        let created = admin
+            .topic_config_manager()
+            .get_topic_config("new-topic")
+            .expect("the new topic should be created");
+        assert_eq!(created.write_queue_nums, 4);
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn topic_list_applies_later_entries_of_an_unchanged_topic_in_order() {
+        let runtime = new_test_runtime("topic-list-duplicates").await;
+        let admin = runtime.admin_runtime_for_test();
+        let handler = TopicRequestHandler::new();
+        let broker_config_request_handler = BrokerConfigRequestHandler::new(admin.clone());
+        let existing = TopicConfig::with_queues("topic-a", 2, 2);
+        admin.topic_config_manager().put_topic_config(existing.clone());
+
+        let batches = [
+            vec![
+                existing,
+                TopicConfig::with_queues("topic-a", 4, 4),
+                TopicConfig::with_queues("topic-b", 4, 4),
+            ],
+            // The last entry equals the current config but must still undo the one before it.
+            vec![
+                TopicConfig::with_queues("topic-a", 6, 6),
+                TopicConfig::with_queues("topic-a", 4, 4),
+            ],
+        ];
+        for topic_config_list in batches {
+            let body = CreateTopicListRequestBody { topic_config_list };
+            let mut request = RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateTopicList)
+                .set_body(body.encode().expect("encode topic list"));
+            let response = handler
+                .update_and_create_topic_list(
+                    &broker_config_request_handler,
+                    &AdminRequestMetadata::network_for_test("127.0.0.1:10911".parse().expect("test peer")),
+                    RequestCode::UpdateAndCreateTopicList,
+                    &mut request,
+                )
+                .await
+                .expect("create topic list should run")
+                .expect("create topic list should return a response");
+
+            assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+            for topic in ["topic-a", "topic-b"] {
+                let config = admin
+                    .topic_config_manager()
+                    .get_topic_config(topic)
+                    .expect("the topic should exist");
+                assert_eq!(config.write_queue_nums, 4, "{topic}");
+            }
+        }
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
