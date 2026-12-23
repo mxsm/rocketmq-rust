@@ -95,7 +95,7 @@ impl ClientConfigBuilder {
         self
     }
 
-    /// Sets the concurrent heartbeat thread pool size
+    /// Sets the maximum number of concurrent broker heartbeat requests on the non-V2 path.
     pub fn concurrent_heartbeat_thread_pool_size(mut self, size: usize) -> Self {
         self.config.set_concurrent_heartbeat_thread_pool_size(size);
         self

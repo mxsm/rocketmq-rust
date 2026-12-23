@@ -71,9 +71,9 @@ pub struct ClientConfig {
     pub trace_topic: Option<CheetahString>,
     pub trace_msg_batch_num: usize,
     pub max_page_size_in_get_metadata: usize,
-    /// Thread pool size for concurrent heartbeat operations.
-    /// Only effective when enable_concurrent_heartbeat is true.
-    /// Default: number of CPU cores (matches Java: Runtime.getRuntime().availableProcessors())
+    /// Limits the number of broker heartbeat requests in flight when
+    /// `enable_concurrent_heartbeat` is true and `use_heartbeat_v2` is false.
+    /// Defaults to the CPU count. This setting does not resize a thread pool.
     // java client has this option, but we keep it for compatibility and future will remove it if it's not needed
     pub concurrent_heartbeat_thread_pool_size: usize,
     /// Pull request worker shard count for PullMessageService.
