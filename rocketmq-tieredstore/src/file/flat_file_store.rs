@@ -15,8 +15,10 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
+use crate::dispatcher::{local_source::LocalQueueSource, pull::QueueWatermarks};
+use crate::file::{FileSegment, TieredFileSegment};
 use dashmap::DashMap;
-use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
+use rocketmq_observability::metrics::tiered_store::{TieredDispatchBehind, TieredStoreMetrics};
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
@@ -41,6 +43,30 @@ struct FlatFileKey {
     queue_id: i32,
 }
 
+struct Dispatch {
+    source: std::sync::Weak<dyn LocalQueueSource>,
+    signals: std::sync::Weak<QueueWatermarks>,
+}
+
+enum OpenMode {
+    // Startup verifies provider extents, including data newer than the last snapshot.
+    Recover,
+    Read,
+    Append,
+}
+
+struct Resident<P: TieredStoreProvider> {
+    file: Option<Arc<TieredFlatFile<P>>>,
+    last_access: parking_lot::Mutex<tokio::time::Instant>,
+}
+
+impl<P: TieredStoreProvider> Resident<P> {
+    fn access(&self) -> Option<Arc<TieredFlatFile<P>>> {
+        *self.last_access.lock() = tokio::time::Instant::now();
+        self.file.clone()
+    }
+}
+
 /// Per-store cleanup gauges. The error is a bounded catalog code and is
 /// retained for diagnosis after a successful pass resets the failure count.
 #[derive(Clone, Copy, Debug, Default)]
@@ -58,7 +84,10 @@ where
     provider: P,
     metrics: Arc<TieredStoreMetrics>,
     pub(crate) read_ahead_cache: Arc<ReadAheadCache>,
-    files: DashMap<FlatFileKey, Arc<TieredFlatFile<P>>>,
+    files: DashMap<FlatFileKey, Resident<P>>,
+    dispatch: std::sync::OnceLock<Dispatch>,
+    #[cfg(test)]
+    pub(crate) latency_samples: parking_lot::Mutex<Vec<(i64, u64)>>,
     index_file: IndexFileSegment<P>,
     pub(crate) index: crate::index::LocalIndex<P>,
     cleanup_metrics: parking_lot::Mutex<CleanupMetrics>,
@@ -110,6 +139,9 @@ where
             metrics,
             read_ahead_cache,
             files: DashMap::new(),
+            dispatch: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            latency_samples: parking_lot::Mutex::default(),
             index_file,
             cleanup_metrics: parking_lot::Mutex::default(),
             deletions: Arc::default(),
@@ -170,26 +202,238 @@ where
         }
         let keys = self.recoverable_flat_file_keys().await?;
         for key in keys {
-            let flat_file = self.get_or_create(key.topic, key.queue_id)?;
+            let flat_file = self
+                .open_file(key, OpenMode::Recover)
+                .ok_or_else(|| crate::error::unavailable(StoreOperation::Load))?;
             flat_file.recover().await?;
         }
         self.recover_index_file().await?;
         self.index.restore().await?;
         let legacy = self.metadata_store.legacy_index().map(|_| &self.index_file);
-        let recovered: Vec<_> = self.files.iter().map(|f| f.value().clone()).collect();
+        let recovered: Vec<_> = self.files.iter().filter_map(|f| f.file.clone()).collect();
         for file in recovered {
             self.index.recover_queue(&file, legacy).await?;
         }
         Ok(())
     }
 
+    pub(crate) fn bind_dispatch(self: &Arc<Self>, source: &Arc<dyn LocalQueueSource>, signals: &Arc<QueueWatermarks>) {
+        self.dispatch.get_or_init(|| Dispatch {
+            source: Arc::downgrade(source),
+            signals: Arc::downgrade(signals),
+        });
+        let files = Arc::downgrade(self);
+        self.metrics.bind_dispatch_behind(move || {
+            let Some(files) = files.upgrade() else {
+                return Vec::new();
+            };
+            files.lag().unwrap_or_default()
+        });
+    }
+
+    fn lag(&self) -> Option<Vec<TieredDispatchBehind>> {
+        let dispatch = self.dispatch.get()?;
+        let source = dispatch.source.upgrade()?;
+        let queues = dispatch.signals.upgrade()?.queues();
+        // Never open a file or update its idle time while scraping a gauge.
+        Some(
+            queues
+                .into_iter()
+                .filter_map(|(topic, id)| {
+                    if self.deletions.pending(&topic) {
+                        return None;
+                    }
+                    let local = source.queue_range(&topic, id)?.max_offset;
+                    let (committed, _) = self.metadata_store.queue_ends(&topic, id);
+                    Some(TieredDispatchBehind::from_offsets(topic, id, local, committed))
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn record_group_latency(&self, topic: &str, id: i32, first_stamp: i64) {
+        let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
+        let latency = now.saturating_sub(first_stamp).max(0) as u64;
+        self.metrics
+            .record_dispatch_latency(topic, id, "consume_queue", latency);
+        #[cfg(test)]
+        self.latency_samples.lock().push((first_stamp, latency));
+    }
+
+    pub(crate) async fn evict_until_shutdown(&self, stop: &tokio_util::sync::CancellationToken) {
+        let idle = self.config.flat_file_idle_evict;
+        if idle.is_zero() {
+            return;
+        }
+        let mut ticks =
+            tokio::time::interval(idle.clamp(std::time::Duration::from_millis(1), std::time::Duration::from_secs(60)));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return,
+                _ = ticks.tick() => self.evict_idle_at(tokio::time::Instant::now()).await,
+            }
+        }
+    }
+
+    pub(crate) async fn evict_idle_at(&self, now: tokio::time::Instant) {
+        let idle = self.config.flat_file_idle_evict;
+        if idle.is_zero() {
+            return;
+        }
+        let candidates: Vec<_> = self
+            .files
+            .iter()
+            .filter(|entry| now.saturating_duration_since(*entry.last_access.lock()) >= idle)
+            .map(|entry| entry.key().clone())
+            .collect();
+        for key in candidates {
+            // The local CQ can be ahead of the worker, or the notification
+            // can arrive before the local CQ. Check both outside the map lock.
+            let (end, log_end) = self.metadata_store.queue_ends(&key.topic, key.queue_id);
+            if let Some(dispatch) = self.dispatch.get() {
+                if dispatch
+                    .signals
+                    .upgrade()
+                    .is_some_and(|s| s.pending(&key.topic, key.queue_id, end))
+                    || dispatch
+                        .source
+                        .upgrade()
+                        .and_then(|s| s.queue_range(&key.topic, key.queue_id))
+                        .is_some_and(|range| range.max_offset > end)
+                {
+                    continue;
+                }
+            }
+            let mut retired = None;
+            self.files.remove_if_mut(&key, |_, slot| {
+                if now.saturating_duration_since(*slot.last_access.lock()) < idle || self.deletions.pending(&key.topic)
+                {
+                    return false;
+                }
+                if slot.file.as_ref().is_some_and(|f| {
+                    f.has_staged_writes()
+                        || f.consume_queue_commit_offset() != end
+                        || f.commit_log_append_offset() != log_end
+                }) {
+                    return false;
+                }
+                let Some(file) = slot.file.take() else { return false };
+                // The entry lock excludes a new lookup. try_unwrap also
+                // excludes an outstanding reader, writer or Weak upgrade.
+                match Arc::try_unwrap(file) {
+                    Ok(file) => {
+                        retired = Some(file);
+                        true
+                    }
+                    Err(file) => {
+                        slot.file = Some(file);
+                        false
+                    }
+                }
+            });
+            if let Some(file) = retired {
+                file.retire().await;
+            }
+        }
+    }
+
     pub fn get(&self, topic: &str, queue_id: i32) -> Option<Arc<TieredFlatFile<P>>> {
-        let key = FlatFileKey {
-            topic: topic.to_owned(),
-            queue_id,
-        };
-        let file = self.files.get(&key)?;
-        (!self.deletions.pending(topic)).then(|| file.value().clone())
+        self.open_file(
+            FlatFileKey {
+                topic: topic.to_owned(),
+                queue_id,
+            },
+            OpenMode::Read,
+        )
+    }
+
+    fn open_file(&self, key: FlatFileKey, mode: OpenMode) -> Option<Arc<TieredFlatFile<P>>> {
+        if let Some(entry) = self.files.get(&key) {
+            return if self.deletions.pending(&key.topic) {
+                None
+            } else {
+                entry.access()
+            };
+        }
+        // Recheck deletion under the entry lock. A cold lookup and a
+        // concurrent append must publish exactly one live file generation.
+        let entry = self.files.entry(key.clone());
+        if self.deletions.pending(&key.topic) {
+            return None;
+        }
+        match entry {
+            dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().access(),
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let saved = match mode {
+                    OpenMode::Recover => None,
+                    OpenMode::Read => Some(self.metadata_store.committed_queue(&key.topic, key.queue_id)?),
+                    OpenMode::Append => self.metadata_store.committed_queue(&key.topic, key.queue_id),
+                };
+                self.deleted_topics.remove(&key.topic);
+                let mut file = TieredFlatFile::new_with_read_ahead_cache(
+                    key.topic,
+                    key.queue_id,
+                    self.config.clone(),
+                    self.metadata_store.clone(),
+                    self.provider.clone(),
+                    self.read_ahead_cache.clone(),
+                    self.metrics.clone(),
+                );
+                if let Some((queue, log_end)) = saved {
+                    self.restore_handles(&mut file, queue, log_end);
+                }
+                let file = Arc::new(file);
+                entry.insert(Resident {
+                    file: Some(file.clone()),
+                    last_access: parking_lot::Mutex::new(tokio::time::Instant::now()),
+                });
+                Some(file)
+            }
+        }
+    }
+
+    // Only idle, fully committed handles can be released. Reconstruct them
+    // from the live metadata catalog without a provider scan or tail repair.
+    fn restore_handles(&self, file: &mut TieredFlatFile<P>, queue: crate::TopicQueueMetadata, log_end: u64) {
+        *file.retained_cl_end.get_mut() = log_end;
+        *file.retained_cq_end.get_mut() = queue.max_offset;
+        for meta in self.metadata_store.queue_segments(&queue.topic, queue.queue_id) {
+            if meta.status == FileSegmentStatus::Deleted {
+                continue;
+            }
+            let (segments, size) = match meta.segment_type {
+                FileSegmentType::CommitLog => (file.commit_log_segments.get_mut(), self.config.commit_log_segment_size),
+                FileSegmentType::ConsumeQueue => (
+                    file.consume_queue_segments.get_mut(),
+                    self.config.consume_queue_segment_size,
+                ),
+                FileSegmentType::Index => continue,
+            };
+            segments.push(Arc::new(TieredFileSegment::new_with_metrics(
+                meta.path.clone(),
+                meta.segment_type,
+                meta.base_offset,
+                size,
+                meta,
+                self.provider.clone(),
+                self.metrics.clone(),
+            )));
+        }
+        if let Some(first) = file.consume_queue_segments.get_mut().first() {
+            if (first.base_offset() / crate::file::CONSUME_QUEUE_UNIT_SIZE as u64) < queue.min_offset as u64 {
+                *file.cq_floor.get_mut() = queue.min_offset;
+                if let Some(log) = file
+                    .commit_log_segments
+                    .get_mut()
+                    .iter()
+                    .find(|log| log.commit_position() > 0)
+                {
+                    *file.cq_floor_timestamp.get_mut() = log.min_timestamp();
+                }
+            }
+        }
     }
 
     pub(crate) fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
@@ -211,36 +455,15 @@ where
     }
 
     pub fn get_or_create(&self, topic: String, queue_id: i32) -> Result<Arc<TieredFlatFile<P>>, StoreError> {
-        let key = FlatFileKey {
-            topic: topic.clone(),
-            queue_id,
-        };
-        // Check under the map entry guard so an old writer cannot insert a
-        // new file between a successful watermark check and map removal.
-        let entry = self.files.entry(key);
-        if self.deletions.pending(&topic) {
-            return Err(crate::error::unavailable(StoreOperation::AppendDerived));
-        }
-        let entry = entry.or_insert_with(|| {
-            self.deleted_topics.remove(&topic);
-            Arc::new(TieredFlatFile::new_with_read_ahead_cache(
-                topic,
-                queue_id,
-                self.config.clone(),
-                self.metadata_store.clone(),
-                self.provider.clone(),
-                self.read_ahead_cache.clone(),
-                self.metrics.clone(),
-            ))
-        });
-        Ok(entry.value().clone())
+        self.open_file(FlatFileKey { topic, queue_id }, OpenMode::Append)
+            .ok_or_else(|| crate::error::unavailable(StoreOperation::AppendDerived))
     }
 
     pub(crate) async fn delete_topic(&self, topic: &str) -> Result<(), StoreError> {
         let mut retired = Vec::new();
         self.files.retain(|key, value| {
             if key.topic == topic {
-                retired.push(value.clone());
+                retired.extend(value.file.take());
                 return false;
             }
             true
@@ -276,7 +499,29 @@ where
     }
 
     pub async fn cleanup_expired(&self, now_millis: i64) -> Result<(), StoreError> {
-        let flat_files = self.files.iter().map(|entry| entry.value().clone()).collect::<Vec<_>>();
+        // Cold queues are still subject to retention. Reopen only those
+        // with an expired candidate, leaving other idle queues cold.
+        for segment in self.metadata_store.list_all_file_segments().await? {
+            if segment.status == FileSegmentStatus::Deleted || segment.end_timestamp == i64::MIN {
+                continue;
+            }
+            let Some(key) = flat_file_key_from_segment_path(&segment.path) else {
+                continue;
+            };
+            if !self.files.contains_key(&key)
+                && segment.end_timestamp
+                    < self
+                        .metadata_store
+                        .retention_cutoff(&key.topic, now_millis, self.config.file_reserved_time)
+            {
+                self.open_file(key, OpenMode::Read);
+            }
+        }
+        let flat_files = self
+            .files
+            .iter()
+            .filter_map(|entry| entry.file.clone())
+            .collect::<Vec<_>>();
         let mut failure = None;
         for flat_file in flat_files {
             if let Err(error) = flat_file.cleanup_expired(now_millis).await {
@@ -619,6 +864,65 @@ mod tests {
     use crate::provider::MemoryProvider;
     #[cfg(feature = "serde")]
     use crate::provider::TieredStoreProvider;
+
+    #[cfg(feature = "serde")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tiered_idle_concurrent_cold_reads_are_complete_and_staged_writes_are_pinned() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            storage_provider_id: "memory".into(),
+            ..Default::default()
+        });
+        let idle = config.flat_file_idle_evict;
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let files = Arc::new(TieredFlatFileStore::new(config, metadata, MemoryProvider::default()));
+        let file = files.get_or_create("A".into(), 0).unwrap();
+        file.append_commit_log(Bytes::from_static(b"data"), 123).await.unwrap();
+        file.append_consume_queue(
+            7,
+            ConsumeQueueUnit {
+                commit_log_offset: 0,
+                size: 4,
+                tags_code: 9,
+            },
+            123,
+        )
+        .await
+        .unwrap();
+        drop(file);
+        files.evict_idle_at(tokio::time::Instant::now() + idle).await;
+        assert_eq!(files.flat_file_count(), 1);
+        files.get("A", 0).unwrap().commit().await.unwrap();
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            let files = files.clone();
+            tasks.spawn(async move {
+                for _ in 0..64 {
+                    let handle = files.get("A", 0).unwrap();
+                    assert_eq!(
+                        (handle.consume_queue_min_offset(), handle.consume_queue_commit_offset()),
+                        (7, 8)
+                    );
+                    assert_eq!(
+                        handle.read_message_by_queue_offset(7).await.unwrap(),
+                        Some(Bytes::from_static(b"data"))
+                    );
+                    tokio::task::yield_now().await;
+                }
+            });
+        }
+        for _ in 0..64 {
+            files.evict_idle_at(tokio::time::Instant::now() + idle).await;
+            tokio::task::yield_now().await;
+        }
+        while let Some(task) = tasks.join_next().await {
+            task.unwrap();
+        }
+        files.evict_idle_at(tokio::time::Instant::now() + idle).await;
+        assert_eq!(files.flat_file_count(), 0);
+        assert_eq!(files.get("A", 0).unwrap().consume_queue_min_offset(), 7);
+    }
 
     #[cfg(feature = "serde")]
     #[tokio::test]

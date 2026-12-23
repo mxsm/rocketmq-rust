@@ -1039,3 +1039,160 @@ fn crc_skips_empty_bodies_like_local_recovery_and_rejects_short_frames() {
     crate::crc::verify(&Bytes::from(empty)).unwrap();
     assert!(crate::crc::verify(&Bytes::from_static(b"short")).is_err());
 }
+
+#[tokio::test]
+async fn tiered_idle_lag_observes_local_queues_without_counting_notifications() {
+    let f = Fixture::new(2);
+    f.source.max.store(7, SeqCst);
+    let store = f.open().await;
+    let marks = pull(&store).watermarks();
+    for _ in 0..3 {
+        marks.notify(TOPIC, 0, 2);
+        marks.notify(TOPIC, 1, 4);
+    }
+    dispatched(&store, 6).await;
+    let mut values = store.metrics().observable_values().dispatch_behind;
+    values.sort_by_key(|value| value.queue_id);
+    assert_eq!(values.len(), 2);
+    for (value, expected) in values.iter().zip([(0, 5), (1, 3)]) {
+        assert_eq!(value.topic, TOPIC);
+        assert_eq!(value.file_type, "consume_queue");
+        assert_eq!((value.queue_id, value.count), expected);
+    }
+    f.source.max.store(1, SeqCst);
+    assert!(store
+        .metrics()
+        .observable_values()
+        .dispatch_behind
+        .iter()
+        .all(|v| v.count == 0));
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tiered_idle_releases_cache_and_reloads_on_first_read_then_appends() {
+    let mut f = Fixture::new(2);
+    f.source.max.store(4, SeqCst);
+    f.config.read_ahead_cache_expire = Duration::from_secs(7200);
+    let store = f.open().await;
+    let files = &pull(&store).context.files;
+    notify(&store, 4);
+    dispatched(&store, 4).await;
+    ordered(&store, 0, 4).await;
+    assert!(files.read_ahead_cache.retained_bytes() > 0);
+    let old = Arc::downgrade(&files.get(TOPIC, 0).unwrap());
+    assert_eq!(f.config.flat_file_idle_evict, Duration::from_secs(1800));
+    let now = Instant::now();
+    files.evict_idle_at(now + Duration::from_secs(1799)).await;
+    assert_eq!(files.flat_file_count(), 1);
+    files.evict_idle_at(now + Duration::from_secs(1801)).await;
+    assert_eq!(files.flat_file_count(), 0);
+    assert!(old.upgrade().is_none());
+    assert_eq!(files.read_ahead_cache.retained_bytes(), 0);
+    let values = store.metrics().observable_values();
+    assert_eq!(values.dispatch_behind[0].count, 0);
+    assert_eq!(files.flat_file_count(), 0);
+    ordered(&store, 0, 4).await;
+    assert_eq!(files.flat_file_count(), 1);
+    f.source.max.store(6, SeqCst);
+    notify(&store, 6);
+    dispatched(&store, 6).await;
+    ordered(&store, 0, 6).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tiered_idle_keeps_pending_uploads_and_releases_only_after_the_last_reader() {
+    let mut f = Fixture::new(2);
+    f.source.max.store(3, SeqCst);
+    f.config.flat_file_idle_evict = Duration::from_millis(100);
+    let store = f.open().await;
+    let files = &pull(&store).context.files;
+    notify(&store, 3);
+    until(|| pull(&store).buffered_bytes() == 4 && store.metrics().messages_dispatch_total() == 2).await;
+    tokio::time::pause();
+    advance(Duration::from_millis(120)).await;
+    files.evict_idle_at(Instant::now()).await;
+    assert_eq!(files.flat_file_count(), 1);
+    assert_eq!(pull(&store).buffered_bytes(), 4);
+    f.source.max.store(4, SeqCst);
+    notify(&store, 4);
+    dispatched(&store, 4).await;
+    let file = files.get(TOPIC, 0).unwrap();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let reader = tokio::spawn(async move {
+        wait.await.unwrap();
+        file.read_message_by_queue_offset(3).await.unwrap()
+    });
+    advance(Duration::from_millis(120)).await;
+    files.evict_idle_at(Instant::now()).await;
+    assert_eq!(files.flat_file_count(), 1);
+    release.send(()).unwrap();
+    assert_eq!(reader.await.unwrap(), Some(Bytes::from_static(&[3; 4])));
+    advance(Duration::from_millis(120)).await;
+    until(|| files.flat_file_count() == 0).await;
+    tokio::time::resume();
+    ordered(&store, 0, 4).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tiered_idle_retention_trims_a_cold_queue_and_keeps_append_positions() {
+    let mut f = Fixture::new(2);
+    f.config.flat_file_idle_evict = Duration::from_millis(100);
+    f.config.file_reserved_time = Duration::from_millis(100);
+    f.config.commit_log_rolling_min_size = 8;
+    f.source.max.store(4, SeqCst);
+    let store = f.open().await;
+    let files = &pull(&store).context.files;
+    notify(&store, 4);
+    dispatched(&store, 4).await;
+    for cutoff in [2101, 4101] {
+        tokio::time::pause();
+        advance(Duration::from_millis(120)).await;
+        until(|| files.flat_file_count() == 0).await;
+        tokio::time::resume();
+        files.cleanup_expired(cutoff).await.unwrap();
+        tokio::time::pause();
+        advance(Duration::from_millis(120)).await;
+        until(|| files.flat_file_count() == 0).await;
+        tokio::time::resume();
+        if cutoff == 2101 {
+            assert_eq!(store.consume_queue_min_offset(TOPIC, 0), Some(2));
+            assert_eq!(store.earliest_message_timestamp(TOPIC, 0), Some(3000));
+            ordered(&store, 2, 4).await;
+        }
+    }
+    f.source.max.store(6, SeqCst);
+    notify(&store, 6);
+    dispatched(&store, 6).await;
+    ordered(&store, 4, 6).await;
+    assert_eq!(files.get(TOPIC, 0).unwrap().commit_log_append_offset(), 24);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tiered_idle_latency_uses_first_timestamp_once_per_successful_group_after_retry() {
+    let mut f = Fixture::new(2);
+    f.provider.at = 2;
+    f.provider.fault = Fault::Fail;
+    f.config.retry_backoff_initial = Duration::from_millis(10);
+    let store = f.open().await;
+    let files = &pull(&store).context.files;
+    let before = rocketmq_runtime::common::time_utils::current_millis();
+    tokio::time::pause();
+    notify(&store, 4);
+    until(|| pull(&store).watermarks().summary().backoff == 1).await;
+    assert!(files.latency_samples.lock().is_empty());
+    advance(Duration::from_millis(20)).await;
+    dispatched(&store, 4).await;
+    tokio::time::resume();
+    let after = rocketmq_runtime::common::time_utils::current_millis();
+    let samples = files.latency_samples.lock().clone();
+    assert_eq!(samples.len(), 2);
+    for ((stamp, latency), first) in samples.into_iter().zip([1000, 3000]) {
+        assert_eq!(stamp, first);
+        assert!((before..=after).contains(&(latency + first as u64)));
+    }
+    store.shutdown().await.unwrap();
+}

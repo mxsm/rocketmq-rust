@@ -78,7 +78,7 @@ impl MetadataFlushService {
                         }
                     }
                 };
-                tokio::join!(checkpoint, seals);
+                tokio::join!(checkpoint, seals, files.evict_until_shutdown(&shutdown));
             })
             .map_err(|source| crate::error::runtime_error(StoreOperation::Start, source))?;
         Ok(Self { owner, stop })

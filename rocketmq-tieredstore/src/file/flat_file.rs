@@ -121,14 +121,14 @@ where
     // deletion and readers can continue using their segment snapshots.
     cleanup_guard: tokio::sync::RwLock<()>,
     retired: tokio::sync::RwLock<bool>,
-    retained_cl_end: AtomicU64,
-    retained_cq_end: AtomicI64,
+    pub(super) retained_cl_end: AtomicU64,
+    pub(super) retained_cq_end: AtomicI64,
     // A time-rolled log can expire inside a still-live physical CQ segment.
     // Persist this logical boundary as the existing queue minimum.
-    cq_floor: AtomicI64,
-    cq_floor_timestamp: AtomicI64,
-    commit_log_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
-    consume_queue_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
+    pub(super) cq_floor: AtomicI64,
+    pub(super) cq_floor_timestamp: AtomicI64,
+    pub(super) commit_log_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
+    pub(super) consume_queue_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
 }
 
 impl<P> TieredFlatFile<P>
@@ -676,7 +676,7 @@ where
             .map_err(|_| error::unavailable(StoreOperation::AppendDerived))
     }
 
-    fn has_staged_writes(&self) -> bool {
+    pub(super) fn has_staged_writes(&self) -> bool {
         let pending = |segment: &Arc<TieredFileSegment<P>>| segment.append_position() != segment.commit_position();
         self.commit_log_segments.lock().last().is_some_and(pending)
             || self.consume_queue_segments.lock().last().is_some_and(pending)

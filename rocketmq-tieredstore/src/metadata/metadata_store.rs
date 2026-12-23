@@ -468,6 +468,27 @@ impl JsonMetadataStore {
             .collect()
     }
 
+    /// Synchronous access to a committed queue for in-process handle reload.
+    pub(crate) fn committed_queue(&self, topic: &str, id: i32) -> Option<(TopicQueueMetadata, u64)> {
+        let state = self.state.read();
+        let record = state.queues.get(&Self::queue_key(topic, id))?;
+        Some((record.queue.clone(), record.commit_log_end?))
+    }
+
+    pub(crate) fn queue_segments(&self, topic: &str, queue_id: i32) -> Vec<FileSegmentMetadata> {
+        let queue_prefix = format!("{topic}/{queue_id}/");
+        let mut segments = self
+            .state
+            .read()
+            .segments
+            .values()
+            .filter(|segment| segment.path.starts_with(&queue_prefix))
+            .cloned()
+            .collect::<Vec<_>>();
+        segments.sort_by_key(|segment| (segment.segment_type, segment.base_offset));
+        segments
+    }
+
     pub(crate) fn queue_ends(&self, topic: &str, queue_id: i32) -> (i64, u64) {
         self.state
             .read()
@@ -731,17 +752,7 @@ impl TieredMetadataStore for JsonMetadataStore {
     }
 
     async fn list_file_segments(&self, topic: &str, queue_id: i32) -> Result<Vec<FileSegmentMetadata>, StoreError> {
-        let queue_prefix = format!("{topic}/{queue_id}/");
-        let mut segments = self
-            .state
-            .read()
-            .segments
-            .values()
-            .filter(|segment| segment.path.starts_with(&queue_prefix))
-            .cloned()
-            .collect::<Vec<_>>();
-        segments.sort_by_key(|segment| (segment.segment_type, segment.base_offset));
-        Ok(segments)
+        Ok(self.queue_segments(topic, queue_id))
     }
 
     async fn list_all_file_segments(&self) -> Result<Vec<FileSegmentMetadata>, StoreError> {

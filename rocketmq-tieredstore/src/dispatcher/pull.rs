@@ -42,7 +42,7 @@ struct Context<P: TieredStoreProvider> {
     source: Arc<dyn LocalQueueSource>,
     config: Arc<TieredStoreConfig>,
     files: Arc<TieredFlatFileStore<P>>,
-    signals: QueueWatermarks,
+    signals: Arc<QueueWatermarks>,
     used: Arc<AtomicUsize>,
     metrics: Arc<TieredStoreMetrics>,
     stop: CancellationToken,
@@ -114,7 +114,12 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
         {
             return Err(crate::error::request_invalid(StoreOperation::Start));
         }
-        let signals = QueueWatermarks::new(filter, config.dispatch_worker_count, metrics.clone());
+        let signals = Arc::new(QueueWatermarks::new(
+            filter,
+            config.dispatch_worker_count,
+            metrics.clone(),
+        ));
+        files.bind_dispatch(&source, &signals);
         let context = Arc::new(Context {
             source,
             config,
