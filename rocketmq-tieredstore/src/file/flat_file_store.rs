@@ -475,7 +475,7 @@ where
         let prefix = format!("{topic}/");
         let operation = StoreOperation::AppendDerived;
         // Reserved roots may also contain checkpoints and the shared index.
-        let shared = matches!(topic, "config" | "index");
+        let shared = matches!(topic, "config" | "index" | "rmq_sys_INDEX");
         if !shared && self.capabilities.supports(TieredProviderCapability::PrefixDelete) {
             self.provider.delete_prefix(operation, prefix.clone()).await?;
         } else {

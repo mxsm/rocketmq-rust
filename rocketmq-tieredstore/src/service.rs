@@ -14,6 +14,7 @@
 
 pub mod cleanup_service;
 pub mod commit_log_recover_service;
+pub(crate) mod layout_migration;
 mod metadata_flush_service;
 mod topic_deletion_service;
 

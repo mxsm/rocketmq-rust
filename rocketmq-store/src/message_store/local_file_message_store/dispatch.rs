@@ -1654,8 +1654,8 @@ mod tiered_topic_deletion {
         let tiered = store.tiered_store.as_ref().unwrap().inner();
         until(|| {
             tiered.consume_queue_min_offset("TopicA", 0).is_none()
-                && !root.path().join("tiered/TopicA").exists()
-                && std::fs::read_to_string(root.path().join("tiered/config/tieredStoreMetadata.json"))
+                && !tiered.tiered_data_root().unwrap().join("TopicA").exists()
+                && std::fs::read_to_string(tiered.tiered_state_root().join("config/tieredStoreMetadata.json"))
                     .is_ok_and(|s| !s.contains("TopicA/") && !s.contains("\"TopicA\""))
         })
         .await;
@@ -1682,7 +1682,7 @@ mod tiered_topic_deletion {
         let tiered = store.tiered_store.as_ref().unwrap().inner();
         until(|| {
             tiered.consume_queue_min_offset("tiered-only", 0).is_none()
-                && !root.path().join("tiered/tiered-only").exists()
+                && !tiered.tiered_data_root().unwrap().join("tiered-only").exists()
         })
         .await;
         store.shutdown().await;
@@ -1703,8 +1703,11 @@ mod tiered_topic_deletion {
         );
         assert_eq!(store.clean_unused_topic(&HashSet::from(["retain".into()])), 0);
         let tiered = store.tiered_store.as_ref().unwrap().inner();
-        until(|| tiered.consume_queue_min_offset("unused", 0).is_none() && !root.path().join("tiered/unused").exists())
-            .await;
+        until(|| {
+            tiered.consume_queue_min_offset("unused", 0).is_none()
+                && !tiered.tiered_data_root().unwrap().join("unused").exists()
+        })
+        .await;
         for topic in ["retain", "rmq_sys_legacy", "%LMQ%legacy"] {
             assert_eq!(tiered.consume_queue_min_offset(topic, 0), Some(0));
         }

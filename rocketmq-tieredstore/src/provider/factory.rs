@@ -158,7 +158,14 @@ impl TieredStoreProviderFactory for PosixProviderFactory {
     }
 
     fn create(&self, plan: &TieredStoreOpenPlan) -> Result<Self::Provider, StoreError> {
-        Ok(PosixProvider::new(plan.config().store_path_root_dir.clone()))
+        let config = plan.config();
+        let root = config
+            .tiered_store_file_path
+            .as_ref()
+            .filter(|_| config.tiered_layout != crate::config::TieredLayout::Legacy)
+            .unwrap_or(&config.store_path_root_dir);
+        PosixProvider::validate_root(root, rocketmq_store_api::StoreOperation::Start)?;
+        Ok(PosixProvider::new(root.clone()))
     }
 }
 
@@ -217,6 +224,16 @@ impl TieredStoreProviderFactory for BuiltinTieredStoreProviderFactory {
     }
 
     fn create(&self, plan: &TieredStoreOpenPlan) -> Result<Self::Provider, StoreError> {
+        self.create_with_layout(plan, None)
+    }
+}
+
+impl BuiltinTieredStoreProviderFactory {
+    pub(crate) fn create_with_layout(
+        &self,
+        plan: &TieredStoreOpenPlan,
+        layout: Option<std::sync::Arc<crate::service::layout_migration::Layout>>,
+    ) -> Result<ProviderKind, StoreError> {
         let config = plan.config();
         let up = config.upload_rate_limit_bytes_per_second;
         let down = config.download_rate_limit_bytes_per_second;
@@ -224,7 +241,8 @@ impl TieredStoreProviderFactory for BuiltinTieredStoreProviderFactory {
         // providers and never allocate a bucket, read a clock or take a lock.
         match self {
             Self::Posix(factory) => {
-                let provider = factory.create(plan)?;
+                let mut provider = factory.create(plan)?;
+                provider.layout = layout;
                 Ok(if up == 0 && down == 0 {
                     ProviderKind::Posix(provider)
                 } else {

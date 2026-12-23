@@ -43,6 +43,8 @@ use crate::runtime::PersistenceOperation;
 const METADATA_FORMAT: &str = "rocketmq-tiered-metadata";
 #[cfg(feature = "serde")]
 const METADATA_VERSION: u32 = 2;
+#[cfg(feature = "serde")]
+const NAMESPACED_VERSION: u32 = 3;
 
 #[cfg(feature = "serde")]
 fn legacy_version() -> u32 {
@@ -336,6 +338,44 @@ impl JsonMetadataStore {
             Some(persistence) => persistence.run(write).await,
             None => write.await,
         }
+    }
+
+    #[cfg(feature = "serde")]
+    fn decode_state(&self, data: &[u8], max_version: u32) -> Result<MetadataState, StoreError> {
+        let mut state = serde_json::from_slice::<MetadataState>(data)
+            .map_err(|source| error::state_corrupted_source(StoreOperation::Load, source))?;
+        if state.format != METADATA_FORMAT || !(1..=max_version).contains(&state.version) {
+            return Err(error::state_corrupted(StoreOperation::Load));
+        }
+        match (&state.provider, &self.expected_provider) {
+            (Some(stored), Some(expected)) if stored != expected => {
+                return Err(error::state_corrupted(StoreOperation::Load));
+            }
+            (None, Some(expected)) => state.provider = Some(expected.clone()),
+            _ => {}
+        }
+        state.version = state.version.max(METADATA_VERSION);
+        Ok(state)
+    }
+
+    pub(crate) fn validate_legacy(&self, data: &[u8]) -> Result<(), StoreError> {
+        #[cfg(feature = "serde")]
+        self.decode_state(data, METADATA_VERSION)?;
+        #[cfg(not(feature = "serde"))]
+        let _ = data;
+        Ok(())
+    }
+
+    pub(crate) async fn publish_layout(&self) -> Result<(), StoreError> {
+        #[cfg(feature = "serde")]
+        {
+            let mut state = self.state.write();
+            if state.version != NAMESPACED_VERSION {
+                state.version = NAMESPACED_VERSION;
+                state.revision += 1;
+            }
+        }
+        self.flush().await
     }
 
     pub fn new(config: Arc<TieredStoreConfig>) -> Self {
@@ -672,19 +712,7 @@ impl TieredMetadataStore for JsonMetadataStore {
             let data = fs::read(&self.path)
                 .await
                 .map_err(|source| error::io_failed(StoreOperation::Load, source))?;
-            let mut state = serde_json::from_slice::<MetadataState>(&data)
-                .map_err(|source| error::state_corrupted_source(StoreOperation::Load, source))?;
-            if state.format != METADATA_FORMAT || !(1..=METADATA_VERSION).contains(&state.version) {
-                return Err(error::state_corrupted(StoreOperation::Load));
-            }
-            match (&state.provider, &self.expected_provider) {
-                (Some(stored), Some(expected)) if stored != expected => {
-                    return Err(error::state_corrupted(StoreOperation::Load));
-                }
-                (None, Some(expected)) => state.provider = Some(expected.clone()),
-                _ => {}
-            }
-            state.version = METADATA_VERSION;
+            let state = self.decode_state(&data, NAMESPACED_VERSION)?;
             *self.state.write() = state;
             self.flushed.store(0, Ordering::Release);
         }

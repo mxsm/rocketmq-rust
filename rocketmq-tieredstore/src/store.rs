@@ -53,6 +53,7 @@ where
 {
     config: Arc<TieredStoreConfig>,
     identity: TieredStoreIdentity,
+    layout: Option<Arc<crate::service::layout_migration::Layout>>,
     metadata_store: Arc<JsonMetadataStore>,
     flat_file_store: Arc<TieredFlatFileStore<P>>,
     pull: Option<Arc<PullDispatcher<P>>>,
@@ -134,7 +135,19 @@ impl TieredStore<ProviderKind> {
         metrics: TieredStoreMetricsRecorder,
         parent_task_group: TaskGroup,
     ) -> Result<Self, StoreError> {
-        let mut store = Self::new_planned_with_metrics(plan, metrics, parent_task_group)?;
+        let (plan, factory) = plan.into_parts();
+        let layout = crate::service::layout_migration::Layout::plan(plan.config(), &identity)?;
+        let provider = factory.create_with_layout(&plan, layout.clone())?;
+        let (mut config, descriptor) = plan.into_parts();
+        let original = config.clone();
+        if let Some(layout) = &layout {
+            // Keep mutable checkpoints and the active index local even when
+            // two brokers point their tiered objects at one shared volume.
+            config.store_path_root_dir = layout.state_root();
+        }
+        let mut store = Self::build(config, provider, descriptor, metrics, parent_task_group)?;
+        store.config = Arc::new(original);
+        store.layout = layout;
         store.identity = identity;
         Ok(store)
     }
@@ -239,6 +252,7 @@ where
         Ok(Self {
             config,
             identity: TieredStoreIdentity::default(),
+            layout: None,
             metadata_store,
             flat_file_store,
             parent: parent_task_group.clone(),
@@ -273,6 +287,18 @@ where
     /// Includes topics whose local consume queues have already expired.
     pub fn topic_names(&self) -> std::collections::HashSet<String> {
         self.flat_file_store.topic_names()
+    }
+
+    /// Root of the broker-local checkpoint and active index, independent of shared data storage.
+    pub fn tiered_state_root(&self) -> std::path::PathBuf {
+        self.layout
+            .as_ref()
+            .map_or_else(|| self.config.store_path_root_dir.clone(), |layout| layout.state_root())
+    }
+
+    /// Resolved namespace after loading a broker-owned POSIX store.
+    pub fn tiered_data_root(&self) -> Option<std::path::PathBuf> {
+        self.layout.as_ref().and_then(|layout| layout.data_root().ok())
     }
 
     pub const fn identity(&self) -> &TieredStoreIdentity {
@@ -342,8 +368,15 @@ where
     P: TieredStoreProvider,
 {
     async fn load(&self) -> Result<(), StoreError> {
+        if let Some(layout) = &self.layout {
+            layout.prepare(&self.metadata_store).await?;
+        }
         let recover_service = CommitLogRecoverService::new(self.metadata_store.clone(), self.flat_file_store.clone());
         recover_service.recover().await?;
+        if let Some(layout) = &self.layout {
+            self.metadata_store.publish_layout().await?;
+            layout.finish().await?;
+        }
         if let Some(pull) = &self.pull {
             pull.reconcile_loaded().await?;
         }
@@ -527,3 +560,7 @@ mod store_api_tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "serde"))]
+#[path = "service/layout_migration/tests.rs"]
+mod layout_tests;

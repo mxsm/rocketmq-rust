@@ -39,12 +39,26 @@ impl TieredStorageLevel {
     }
 }
 
+/// Physical paths for broker-owned POSIX storage.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub enum TieredLayout {
+    #[default]
+    V2,
+    /// Keep the original unscoped storePathRootDir and skip migration.
+    Legacy,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 pub struct TieredStoreConfig {
     pub storage_level: TieredStorageLevel,
     pub store_path_root_dir: PathBuf,
+    /// Shared POSIX base. New broker deployments default to storePathRootDir/tiered.
+    pub tiered_store_file_path: Option<PathBuf>,
+    pub tiered_layout: TieredLayout,
     pub commit_log_segment_size: u64,
     pub consume_queue_segment_size: u64,
     pub index_file_max_hash_slot_num: u32,
@@ -119,6 +133,8 @@ impl Default for TieredStoreConfig {
         Self {
             storage_level: TieredStorageLevel::NotInDisk,
             store_path_root_dir: default_store_root(),
+            tiered_store_file_path: None,
+            tiered_layout: TieredLayout::default(),
             commit_log_segment_size: 1024 * 1024 * 1024,
             consume_queue_segment_size: 100 * 1024 * 1024,
             index_file_max_hash_slot_num: 5_000_000,
