@@ -27,6 +27,15 @@ use crate::provider::TieredStoreProvider;
 
 use super::watermark::Watermark;
 
+/// As in FlatMessageFile, time rolls apply only to the commit log. A busy
+/// queue below the minimum size keeps its tail open even after the interval.
+pub(crate) fn time_roll_due(config: &TieredStoreConfig, now: i64, earliest: i64, size: u64) -> bool {
+    size >= config.commit_log_rolling_min_size
+        && earliest != i64::MAX
+        && now >= earliest
+        && Duration::from_millis(now.abs_diff(earliest)) >= config.commit_log_rolling_interval
+}
+
 /// Owns the byte reservation even while the provider is backing off.
 pub(super) struct GroupCommit {
     used: Arc<AtomicUsize>,
