@@ -208,7 +208,11 @@ pub struct ControllerConfig {
     /// Node id for this controller process (optional in shared config)
     pub node_id: u64,
 
-    /// Listen address for RPC/raft on this node
+    /// Local remoting address for this Controller.
+    ///
+    /// For legacy configurations, `local_raft_addr()` falls back to this address
+    /// when neither `raft_listen_addr` nor a Raft peer entry for this node is
+    /// available. DNS peer endpoints require a separate Raft listener.
     pub listen_addr: SocketAddr,
 
     /// Peer list used for raft bootstrapping
