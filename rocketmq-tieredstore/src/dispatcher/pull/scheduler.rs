@@ -131,6 +131,9 @@ struct Queue<P: TieredStoreProvider> {
     gaps: u64,
     due: Option<Instant>,
     next_read: Option<Instant>,
+    // First blocked queue offset and its exclusive physical end. Never
+    // retain a mapped CQ page or message while waiting for local durability.
+    unconfirmed: Option<(i64, i64)>,
 }
 
 fn invalid() -> StoreError {
@@ -216,6 +219,7 @@ impl<P: TieredStoreProvider> Queue<P> {
         let generation = Arc::downgrade(&file);
         if !self.generation.ptr_eq(&generation) {
             self.generation = generation;
+            self.unconfirmed = None;
             self.batch = GroupCommit::new(ctx.used.clone());
             self.lag = (config.copy_lag_millis > 0).then(|| Box::new(CopyLag::new()));
             self.initial = None;
@@ -313,6 +317,16 @@ impl<P: TieredStoreProvider> Queue<P> {
         if draining || !ctx.signals.master.load(Ordering::Acquire) {
             return Ok(None);
         }
+        // A newer queue high watermark cannot make this head durable.
+        // Check the file generation, batch deadline and retention above
+        // before reusing the bound. Re-read the page on confirmation.
+        let upload_limit = ctx.source.upload_limit();
+        if let Some((offset, end)) = self.unconfirmed {
+            if cursor == offset && upload_limit < end {
+                return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
+            }
+            self.unconfirmed = None;
+        }
         let units = ctx.source.read_units(topic, id, cursor, limit)?;
         if units.is_empty() {
             return Ok(retry());
@@ -340,7 +354,6 @@ impl<P: TieredStoreProvider> Queue<P> {
                 .physical_start
                 .compare_exchange(physical_start, 0, Ordering::AcqRel, Ordering::Acquire);
         }
-        let upload_limit = ctx.source.upload_limit();
         let mut next = cursor;
         let mut full = false;
         let mut delayed_until = None;
@@ -364,10 +377,8 @@ impl<P: TieredStoreProvider> Queue<P> {
                 .checked_add(i64::from(unit.size))
                 .ok_or_else(invalid)?;
             if physical_end > upload_limit {
-                // Do not turn each local flush into a partial remote write.
-                let next_check = Instant::now() + RECHECK;
-                let due = self.batch.deadline(config.group_commit_timeout);
-                return Ok(Some(due.map_or(next_check, |t| t.min(next_check))));
+                self.unconfirmed = Some((unit.queue_offset, physical_end));
+                return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
             }
             let size = unit.size as usize;
             if size > config.max_buffered_bytes {
@@ -455,6 +466,11 @@ impl<P: TieredStoreProvider> Queue<P> {
         Ok(deadline)
     }
 
+    fn confirmation_retry(&self, timeout: Duration) -> Instant {
+        let check = Instant::now() + RECHECK;
+        self.batch.deadline(timeout).map_or(check, |due| due.min(check))
+    }
+
     async fn drive(&mut self, ctx: &Context<P>, draining: bool) {
         let now = Instant::now();
         // Coalesce a burst of small notifications while a partial group is
@@ -466,11 +482,15 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.batch = GroupCommit::new(ctx.used.clone());
             self.generation = Weak::new();
             self.next_read = None;
+            self.unconfirmed = None;
             self.due = Some(now);
             *self.signal.state.write() = QueueState::Healthy;
         }
         let reviewing = *self.signal.review.lock() != lineage::IDLE;
         if !draining && !reviewing && self.signal.dirty.load(Ordering::Acquire) {
+            if self.unconfirmed.is_some() && self.due.is_some_and(|due| now < due) {
+                return;
+            }
             if let (Some(next), Some(due)) = (self.next_read, self.due) {
                 if now < next
                     && now < due
@@ -555,6 +575,7 @@ pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usi
             gaps: 0,
             due: None,
             next_read: None,
+            unconfirmed: None,
         }));
         let draining = stop.is_cancelled();
         let mut next = None;
