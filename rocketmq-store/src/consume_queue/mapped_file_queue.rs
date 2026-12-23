@@ -1597,7 +1597,11 @@ impl MappedFileQueue {
     /// * `offset` - Target offset to reset to
     ///
     /// # Returns
-    /// true if reset succeeded, false if offset is too far back
+    ///
+    /// Returns `true` when the reset succeeds. Returns `false` if the offset is
+    /// more than two file sizes behind the write position, the queue cannot
+    /// submit all required retirements, legacy removal is disallowed or
+    /// incomplete, or the target file's positions cannot be truncated.
     pub fn reset_offset(&self, offset: i64) -> bool {
         let _maintenance_guard = self.runtime_state.commit_lock().lock();
         let last_file = self.get_last_mapped_file().map(|mapped_file| {

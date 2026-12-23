@@ -27,6 +27,7 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
 use crate::config::TieredStoreConfig;
+use crate::dispatcher::pull::group_commit::{BatchWrite, WritePhase};
 use crate::error;
 use crate::fetcher::read_ahead_cache::block_size;
 use crate::fetcher::read_ahead_cache::ReadAheadCache;
@@ -287,6 +288,119 @@ where
             .await?;
         segment.append(unit.encode(), store_timestamp).await?;
         Ok(())
+    }
+
+    /// Seal both tails before advancing to a new logical extent. Record the
+    /// missing interval even if no message after the gap is visible yet.
+    pub(crate) async fn record_pull_gap(&self, start: i64, end: i64) -> Result<u64, StoreError> {
+        if self.consume_queue_append_offset() < end {
+            self.roll_after_gap(end).await?;
+        }
+        self.refresh_queue_metadata().await?;
+        self.metadata_store
+            .record_queue_gap(&self.topic, self.queue_id, start, end)
+    }
+
+    /// Stage one buffer per tail. The pending queue write also keeps cleanup
+    /// away from a log whose acknowledgement was lost.
+    pub(crate) async fn append_group(&self, batch: &mut BatchWrite) -> Result<(), StoreError> {
+        let operation = StoreOperation::AppendDerived;
+        if batch.phase == WritePhase::Committed {
+            return Ok(());
+        }
+        let _writer = self.try_writer()?;
+        let mut retry = batch.phase != WritePhase::New;
+        if !retry {
+            let expected = self.consume_queue_append_offset();
+            if (expected != 0 && expected != batch.queue_start) || self.commit_log_append_offset() != batch.log_start {
+                return Err(error::state_corrupted(operation));
+            }
+            let queue_start = (batch.queue_start as u64)
+                .checked_mul(CONSUME_QUEUE_UNIT_SIZE as u64)
+                .ok_or_else(|| error::state_corrupted(operation))?;
+            let log = self
+                .ensure_writable_segment(
+                    FileSegmentType::CommitLog,
+                    self.config.commit_log_segment_size,
+                    batch.log_start,
+                    batch.log.len(),
+                )
+                .await?;
+            let queue = self
+                .ensure_writable_segment(
+                    FileSegmentType::ConsumeQueue,
+                    self.config.consume_queue_segment_size,
+                    queue_start,
+                    batch.queue.len(),
+                )
+                .await?;
+            if log.next_absolute_offset() != batch.log_start || queue.next_absolute_offset() != queue_start {
+                return Err(error::state_corrupted(operation));
+            }
+            log.append(batch.log.clone(), batch.earliest).await?;
+            queue.append(batch.queue.clone(), batch.earliest).await?;
+            batch.phase = WritePhase::Log;
+        }
+        loop {
+            let (segments, len, next) = match batch.phase {
+                WritePhase::Log => (&self.commit_log_segments, batch.log.len(), WritePhase::Queue),
+                WritePhase::Queue => (&self.consume_queue_segments, batch.queue.len(), WritePhase::Committed),
+                WritePhase::Committed => break,
+                WritePhase::New => return Err(error::state_corrupted(operation)),
+            };
+            let segment = segments
+                .lock()
+                .last()
+                .cloned()
+                .ok_or_else(|| error::state_corrupted(operation))?;
+            let end = segment.append_position();
+            let before = end
+                .checked_sub(len as u64)
+                .ok_or_else(|| error::state_corrupted(operation))?;
+            let acknowledged = if retry {
+                let actual = self.provider.segment_size(operation, segment.path().to_owned()).await?;
+                if actual == end {
+                    true
+                } else if actual == before && segment.commit_position() == before {
+                    false
+                } else {
+                    // A partial or externally extended object is not safe to replay.
+                    return Err(error::state_corrupted(operation));
+                }
+            } else {
+                false
+            };
+            if !acknowledged {
+                segment.commit().await?;
+            }
+            let mut metadata = segment.metadata();
+            // Rebuild the tail on an ambiguous acknowledgement to discard the
+            // retained pending bytes. Also preserve both timestamp extrema of
+            // a group even though FileSegment::append takes only one timestamp.
+            if acknowledged || batch.latest > metadata.end_timestamp {
+                metadata.size = end;
+                metadata.end_timestamp = metadata.end_timestamp.max(batch.latest);
+                let restored = Arc::new(TieredFileSegment::new_with_metrics(
+                    metadata.path.clone(),
+                    metadata.segment_type,
+                    metadata.base_offset,
+                    segment.max_size(),
+                    metadata.clone(),
+                    self.provider.clone(),
+                    self.metrics.clone(),
+                ));
+                let mut tails = segments.lock();
+                let tail = tails.last_mut().ok_or_else(|| error::state_corrupted(operation))?;
+                if !Arc::ptr_eq(tail, &segment) {
+                    return Err(error::state_corrupted(operation));
+                }
+                *tail = restored;
+            }
+            self.metadata_store.upsert_file_segment(metadata).await?;
+            retry = false;
+            batch.phase = next;
+        }
+        self.refresh_queue_metadata().await
     }
 
     pub async fn commit(&self) -> Result<(), StoreError> {

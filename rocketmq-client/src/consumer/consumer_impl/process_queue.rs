@@ -175,12 +175,15 @@ impl ProcessQueue {
         self.locked.store(locked, Ordering::Release);
     }
 
+    // The clock can step back past a stored timestamp, so both checks saturate: a timestamp in the
+    // future has not expired.
     pub(crate) fn is_pull_expired(&self) -> bool {
-        (current_millis() - self.last_pull_timestamp.load(Ordering::Acquire)) > *PULL_MAX_IDLE_TIME
+        current_millis().saturating_sub(self.last_pull_timestamp.load(Ordering::Acquire)) > *PULL_MAX_IDLE_TIME
     }
 
     pub(crate) fn is_lock_expired(&self) -> bool {
-        (current_millis() - self.last_lock_timestamp.load(Ordering::Acquire)) > *REBALANCE_LOCK_MAX_LIVE_TIME
+        current_millis().saturating_sub(self.last_lock_timestamp.load(Ordering::Acquire))
+            > *REBALANCE_LOCK_MAX_LIVE_TIME
     }
 
     pub(crate) fn inc_try_unlock_times(&self) {
@@ -746,6 +749,21 @@ mod tests {
             messages.push(Arc::new(msg));
         }
         messages
+    }
+
+    #[test]
+    fn a_timestamp_ahead_of_the_clock_has_not_expired() {
+        let process_queue = ProcessQueue::new();
+        let ahead = current_millis() + 10_000;
+        process_queue.set_last_pull_timestamp(ahead);
+        process_queue.set_last_lock_timestamp(ahead);
+        assert!(!process_queue.is_pull_expired());
+        assert!(!process_queue.is_lock_expired());
+
+        process_queue.set_last_pull_timestamp(0);
+        process_queue.set_last_lock_timestamp(0);
+        assert!(process_queue.is_pull_expired());
+        assert!(process_queue.is_lock_expired());
     }
 
     fn create_test_messages_with_offsets(offsets: &[i64]) -> Vec<Arc<StoredMessage>> {

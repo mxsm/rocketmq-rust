@@ -120,6 +120,9 @@ struct PersistedQueue {
     consume_queue_end: Option<i64>,
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     commit_log_end: Option<u64>,
+    // Sparse, half-open queue offset ranges. Old snapshots have no gaps.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    gaps: Vec<[i64; 2]>,
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
@@ -435,19 +438,80 @@ impl JsonMetadataStore {
             .unwrap_or_default()
     }
 
+    /// Keep a notified but empty queue discoverable across a restart. An
+    /// in-flight checkpoint must never replace a worker's newer queue end.
+    pub(crate) fn register_pull_queue(&self, topic: &str, queue_id: i32, start: i64) -> i64 {
+        let key = Self::queue_key(topic, queue_id);
+        let mut state = self.state.write();
+        if let Some(record) = state.queues.get(&key) {
+            return record.consume_queue_end.unwrap_or(record.queue.max_offset);
+        }
+        let queue = TopicQueueMetadata {
+            topic: topic.to_owned(),
+            queue_id,
+            min_offset: start,
+            max_offset: start,
+            update_timestamp: rocketmq_runtime::common::time_utils::current_millis() as i64,
+        };
+        state.queues.insert(
+            key,
+            PersistedQueue {
+                queue,
+                consume_queue_end: None,
+                commit_log_end: None,
+                gaps: Vec::new(),
+            },
+        );
+        state.revision += 1;
+        start
+    }
+
+    pub(crate) fn queue_gap_summary(&self, topic: &str, queue_id: i32) -> (u64, i64) {
+        self.state
+            .read()
+            .queues
+            .get(&Self::queue_key(topic, queue_id))
+            .map_or((0, 0), |row| {
+                (row.gaps.len() as u64, row.gaps.last().map_or(0, |range| range[1]))
+            })
+    }
+
+    pub(crate) fn record_queue_gap(&self, topic: &str, queue_id: i32, start: i64, end: i64) -> Result<u64, StoreError> {
+        let mut state = self.state.write();
+        let row = state
+            .queues
+            .get_mut(&Self::queue_key(topic, queue_id))
+            .ok_or_else(|| error::state_corrupted(StoreOperation::AppendDerived))?;
+        match row.gaps.last_mut() {
+            Some(last) if last[1] >= start => last[1] = last[1].max(end),
+            _ => row.gaps.push([start, end]),
+        }
+        let count = row.gaps.len() as u64;
+        state.revision += 1;
+        Ok(count)
+    }
+
     pub(crate) async fn persist_queue_ends(
         &self,
         queue: TopicQueueMetadata,
         commit_log_end: u64,
     ) -> Result<(), StoreError> {
         let key = Self::queue_key(&queue.topic, queue.queue_id);
-        let record = PersistedQueue {
-            consume_queue_end: Some(queue.max_offset),
-            commit_log_end: Some(commit_log_end),
-            queue,
-        };
         let mut state = self.state.write();
-        state.queues.insert(key, record);
+        let gaps = state
+            .queues
+            .get_mut(&key)
+            .map(|row| std::mem::take(&mut row.gaps))
+            .unwrap_or_default();
+        state.queues.insert(
+            key,
+            PersistedQueue {
+                consume_queue_end: Some(queue.max_offset),
+                commit_log_end: Some(commit_log_end),
+                queue,
+                gaps,
+            },
+        );
         state.revision += 1;
         Ok(())
     }
@@ -614,6 +678,7 @@ impl TieredMetadataStore for JsonMetadataStore {
                         queue: metadata,
                         consume_queue_end: None,
                         commit_log_end: None,
+                        gaps: Vec::new(),
                     },
                 );
             }

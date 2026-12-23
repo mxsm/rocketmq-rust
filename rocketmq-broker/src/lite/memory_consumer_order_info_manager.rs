@@ -52,8 +52,13 @@ impl MemoryConsumerOrderInfoManager {
     }
 
     pub(crate) fn clear_block(&self, topic: &CheetahString, group: &CheetahString, queue_id: i32) {
-        if let Some(queues) = self.table.lock().get_mut(&build_key(topic, group)) {
+        let key = build_key(topic, group);
+        let mut table = self.table.lock();
+        if let Some(queues) = table.get_mut(&key) {
             queues.remove(&queue_id);
+            if queues.is_empty() {
+                table.remove(&key);
+            }
         }
     }
 
@@ -199,6 +204,30 @@ mod tests {
 
         assert!(builder.ends_with("0 0 0"));
         assert_eq!(manager.order_info_count(), 1);
+    }
+
+    #[test]
+    fn clearing_the_last_queue_removes_the_lite_order_entry() {
+        let manager = MemoryConsumerOrderInfoManager::default();
+        let topic = CheetahString::from_static_str("%LMQ%$parent$child-a");
+        let group = CheetahString::from_static_str("group-a");
+        for queue_id in [0, 1] {
+            manager.update(
+                "attempt-1".into(),
+                &topic,
+                &group,
+                queue_id,
+                1,
+                30_000,
+                vec![10],
+                &mut String::new(),
+            );
+        }
+
+        manager.clear_block(&topic, &group, 0);
+        assert_eq!(manager.order_info_count(), 1);
+        manager.clear_block(&topic, &group, 1);
+        assert_eq!(manager.order_info_count(), 0);
     }
 
     #[test]

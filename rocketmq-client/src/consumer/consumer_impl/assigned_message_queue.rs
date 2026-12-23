@@ -92,7 +92,11 @@ impl AssignedMessageQueue {
         }
     }
 
-    /// Updates assigned queues for one topic, leaving assignments of other topics untouched.
+    /// Drops queues for `topic` that are missing from `assigned` and keeps
+    /// existing queues for other topics.
+    ///
+    /// Every queue in `assigned` is inserted if missing, regardless of its topic.
+    /// Pass only queues for `topic` to limit the update to that topic.
     pub async fn update_assigned_message_queue_for_topic<I>(&self, topic: &str, assigned: I)
     where
         I: IntoIterator<Item = MessageQueue>,

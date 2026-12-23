@@ -56,7 +56,7 @@ where
     pub(crate) metadata_store: Arc<JsonMetadataStore>,
     provider: P,
     metrics: Arc<TieredStoreMetrics>,
-    read_ahead_cache: Arc<ReadAheadCache>,
+    pub(crate) read_ahead_cache: Arc<ReadAheadCache>,
     files: DashMap<FlatFileKey, Arc<TieredFlatFile<P>>>,
     index_file: IndexFileSegment<P>,
     cleanup_metrics: parking_lot::Mutex<CleanupMetrics>,
@@ -85,11 +85,7 @@ where
         metrics: Arc<TieredStoreMetrics>,
     ) -> Self {
         metadata_store.bind_provider(&provider);
-        let read_ahead_cache = Arc::new(ReadAheadCache::new(
-            config.read_ahead_cache_enable,
-            config.read_ahead_cache_max_bytes,
-            config.read_ahead_cache_expire,
-        ));
+        let read_ahead_cache = Arc::new(ReadAheadCache::configured(&config, metrics.clone()));
         let index_file = IndexFileSegment::with_limits_and_metrics(
             IndexFileSegment::<P>::default_path().to_owned(),
             provider.clone(),
@@ -370,6 +366,44 @@ where
         Ok(())
     }
 
+    pub(crate) async fn append_index_group(
+        &self,
+        topic: &str,
+        queue_id: i32,
+        mut offset: u64,
+        messages: &[crate::dispatcher::local_source::LocalMessage],
+    ) -> Result<(), StoreError> {
+        let mut entries = Vec::with_capacity(messages.len());
+        for message in messages {
+            if message.store_timestamp >= 0 {
+                let keys = collect_index_keys(message.keys.as_deref(), message.uniq_key.as_deref(), None);
+                entries.extend(keys.into_iter().map(|key| TieredIndexEntry {
+                    topic: topic.to_owned(),
+                    key,
+                    queue_id,
+                    queue_offset: message.unit.queue_offset,
+                    commit_log_offset: offset,
+                    message_size: message.unit.size as usize,
+                    store_timestamp: message.store_timestamp,
+                }));
+            }
+            offset += message.unit.size as u64;
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let _shared = self
+            .index_updates
+            .try_read()
+            .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
+        self.index_file
+            .append_group(
+                entries,
+                self.capabilities.supports(TieredProviderCapability::AtomicWrite),
+            )
+            .await
+    }
+
     pub(crate) async fn query_index_entries(
         &self,
         topic: &str,
@@ -486,31 +520,35 @@ fn flat_file_key_from_segment_path(path: &str) -> Option<FlatFileKey> {
 }
 
 fn build_index_entries(request: &TieredDispatchRequest, tiered_commit_log_offset: u64) -> Vec<TieredIndexEntry> {
-    collect_index_keys(request)
-        .into_iter()
-        .map(|key| TieredIndexEntry {
-            topic: request.topic.clone(),
-            key,
-            queue_id: request.queue_id,
-            queue_offset: request.queue_offset,
-            commit_log_offset: tiered_commit_log_offset,
-            message_size: request.message_size as usize,
-            store_timestamp: request.store_timestamp,
-        })
-        .collect()
+    collect_index_keys(
+        request.keys.as_deref(),
+        request.uniq_key.as_deref(),
+        request.offset_id.as_deref(),
+    )
+    .into_iter()
+    .map(|key| TieredIndexEntry {
+        topic: request.topic.clone(),
+        key,
+        queue_id: request.queue_id,
+        queue_offset: request.queue_offset,
+        commit_log_offset: tiered_commit_log_offset,
+        message_size: request.message_size as usize,
+        store_timestamp: request.store_timestamp,
+    })
+    .collect()
 }
 
-fn collect_index_keys(request: &TieredDispatchRequest) -> Vec<String> {
+fn collect_index_keys(raw_keys: Option<&str>, uniq_key: Option<&str>, offset_id: Option<&str>) -> Vec<String> {
     let mut keys = Vec::new();
-    if let Some(raw_keys) = &request.keys {
+    if let Some(raw_keys) = raw_keys {
         for key in raw_keys.split_whitespace() {
             push_unique_key(&mut keys, key);
         }
     }
-    if let Some(uniq_key) = &request.uniq_key {
+    if let Some(uniq_key) = uniq_key {
         push_unique_key(&mut keys, uniq_key);
     }
-    if let Some(offset_id) = &request.offset_id {
+    if let Some(offset_id) = offset_id {
         push_unique_key(&mut keys, offset_id);
     }
     keys

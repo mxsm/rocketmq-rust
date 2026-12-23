@@ -93,6 +93,7 @@ pub trait TieredMessageFetcher: Send + Sync {
     ) -> Result<TieredQueryResult<Bytes>, StoreError>;
 }
 
+#[derive(Clone)]
 pub struct DefaultTieredMessageFetcher<P>
 where
     P: TieredStoreProvider,
@@ -124,6 +125,140 @@ where
 
     pub fn metrics(&self) -> Arc<TieredStoreMetrics> {
         self.metrics.clone()
+    }
+
+    /// The store bridge supplies the consumer group for sequential prediction.
+    /// Standalone reads can reuse payloads without influencing that history.
+    pub async fn get_message_for_group(
+        &self,
+        group: &str,
+        topic: String,
+        queue_id: i32,
+        queue_offset: i64,
+        max_msg_nums: i32,
+    ) -> Result<TieredGetMessageResult, StoreError> {
+        self.metrics.record_fetch_request();
+        let started = std::time::Instant::now();
+        let result = self
+            .fetch(group, Arc::from(topic), queue_id, queue_offset, max_msg_nums)
+            .await;
+        let success = result.as_ref().is_ok_and(|r| r.status == TieredGetMessageStatus::Found);
+        self.metrics
+            .record_api_latency("get_message", success, started.elapsed().as_millis() as u64);
+        result
+    }
+
+    async fn fetch(
+        &self,
+        group: &str,
+        topic: Arc<str>,
+        id: i32,
+        start: i64,
+        requested: i32,
+    ) -> Result<TieredGetMessageResult, StoreError> {
+        let cache = &self.flat_file_store.read_ahead_cache;
+        let limit = requested
+            .max(1)
+            .min(i32::try_from(self.config.read_ahead_message_count.max(1)).unwrap_or(i32::MAX));
+        if !cache.enabled() {
+            return cache
+                .remote
+                .read(self.get_message_inner(&topic, id, start, limit))
+                .await;
+        }
+        let epoch = cache.epoch();
+        let mut cached = None;
+        if let Some(file) = self.flat_file_store.get(&topic, id) {
+            let min = file.consume_queue_min_offset();
+            let max = file.consume_queue_commit_offset();
+            if (min..max).contains(&start) {
+                let count = (max - start).min(i64::from(limit)) as usize;
+                if let Some(messages) =
+                    cache.lookup(&topic, id, start, count, self.config.read_ahead_message_size.max(1))
+                {
+                    if cache.epoch() == epoch && file.active().is_some() && file.consume_queue_min_offset() <= start {
+                        cached = Some(TieredGetMessageResult {
+                            status: TieredGetMessageStatus::Found,
+                            next_begin_offset: start + messages.len() as i64,
+                            messages,
+                            min_offset: min,
+                            max_offset: max,
+                        });
+                    }
+                }
+            }
+        }
+        let result = if let Some(hit) = cached {
+            self.metrics
+                .record_read_ahead_cache_hit(true, hit.messages.len() as u64);
+            hit
+        } else {
+            // Include the adjacent batch in the initial coalesced read. This
+            // seeds the next request before the first sequential pair exists.
+            let window = if group.is_empty() {
+                limit
+            } else {
+                limit.saturating_mul(2)
+            };
+            let mut fetched = cache
+                .remote
+                .read(async {
+                    match self.get_message_inner(&topic, id, start, window).await {
+                        Err(_) if window > limit => self.get_message_inner(&topic, id, start, limit).await,
+                        other => other,
+                    }
+                })
+                .await?;
+            let delivered = fetched.messages.len().min(limit as usize);
+            cache.publish(epoch, &topic, id, &fetched.messages, delivered);
+            if fetched.messages.len() > delivered
+                || (delivered == limit as usize
+                    && fetched.status == TieredGetMessageStatus::OffsetFoundNull
+                    && window > limit)
+            {
+                fetched.messages.truncate(delivered);
+                fetched.next_begin_offset = start + delivered as i64;
+                fetched.status = TieredGetMessageStatus::Found;
+            }
+            fetched
+        };
+        self.metrics
+            .record_read_ahead_cache_access(!result.messages.is_empty(), result.messages.len() as u64);
+        let next = result.next_begin_offset;
+        if !result.messages.is_empty()
+            && epoch == cache.epoch()
+            && cache.remote.sequential(group, &topic, id, start, next)
+        {
+            // Allow time for two remote reads and admission of the next
+            // window. Keep room for both the current and next windows and
+            // their underlying ranges. The cache enforces the exact byte cap.
+            let bytes = result.messages.iter().map(|m| m.bytes.len()).sum::<usize>();
+            let average = bytes.div_ceil(result.messages.len()).max(1);
+            let capacity =
+                (self.config.read_ahead_cache_max_bytes / 4 / average).min(self.config.read_ahead_message_count);
+            let window = limit
+                .saturating_mul(16)
+                .min(i32::try_from(capacity).unwrap_or(i32::MAX));
+            if window == 0 {
+                return Ok(result);
+            }
+            let lead = (i64::from(window) / 2).max(1);
+            let end = next.saturating_add(lead).min(result.max_offset);
+            if let Some(from) = cache.prefetch_start(&topic, id, next..end) {
+                let fetcher = self.clone();
+                cache
+                    .remote
+                    .schedule((topic.clone(), id), self.metrics.clone(), async move {
+                        let batch = fetcher.get_message_inner(&topic, id, from, window).await?;
+                        fetcher
+                            .flat_file_store
+                            .read_ahead_cache
+                            .publish(epoch, &topic, id, &batch.messages, 0);
+                        Ok(())
+                    });
+            }
+        }
+        Ok(result)
     }
 
     async fn get_message_inner(
@@ -309,18 +444,8 @@ where
         queue_offset: i64,
         max_msg_nums: i32,
     ) -> Result<TieredGetMessageResult, StoreError> {
-        self.metrics.record_fetch_request();
-        let started = std::time::Instant::now();
-        let result = self
-            .get_message_inner(&topic, queue_id, queue_offset, max_msg_nums)
-            .await;
-        let success = result
-            .as_ref()
-            .map(|fetched| fetched.status == TieredGetMessageStatus::Found)
-            .unwrap_or(false);
-        self.metrics
-            .record_api_latency("get_message", success, started.elapsed().as_millis() as u64);
-        result
+        self.get_message_for_group("", topic, queue_id, queue_offset, max_msg_nums)
+            .await
     }
 
     async fn get_message_timestamp(&self, topic: String, queue_id: i32, queue_offset: i64) -> Result<i64, StoreError> {
@@ -333,8 +458,10 @@ where
         let timestamp = if queue_offset.saturating_add(1) == flat_file.consume_queue_commit_offset() {
             flat_file.max_store_timestamp()
         } else {
-            flat_file
-                .read_message_store_timestamp(queue_offset)
+            self.flat_file_store
+                .read_ahead_cache
+                .remote
+                .read(flat_file.read_message_store_timestamp(queue_offset))
                 .await?
                 .unwrap_or(-1)
         };
@@ -367,8 +494,11 @@ where
             );
             return Ok(-1);
         };
-        let result = flat_file
-            .queue_offset_by_time_with_boundary(timestamp_millis, boundary_type)
+        let result = self
+            .flat_file_store
+            .read_ahead_cache
+            .remote
+            .read(flat_file.queue_offset_by_time_with_boundary(timestamp_millis, boundary_type))
             .await;
         self.metrics.record_api_latency(
             "get_offset_by_time_with_boundary",
@@ -387,36 +517,42 @@ where
         end: i64,
     ) -> Result<TieredQueryResult<Bytes>, StoreError> {
         let started = std::time::Instant::now();
-        let max_num = max_num.max(0) as usize;
-        let entries = self
-            .flat_file_store
-            .query_index_entries(&topic, &key, max_num, begin, end)
-            .await?;
-        if entries.is_empty() {
-            self.metrics
-                .record_api_latency("query_message", false, started.elapsed().as_millis() as u64);
-            return Ok(TieredQueryResult::default());
-        }
+        self.flat_file_store
+            .read_ahead_cache
+            .remote
+            .read(async {
+                let max_num = max_num.max(0) as usize;
+                let entries = self
+                    .flat_file_store
+                    .query_index_entries(&topic, &key, max_num, begin, end)
+                    .await?;
+                if entries.is_empty() {
+                    self.metrics
+                        .record_api_latency("query_message", false, started.elapsed().as_millis() as u64);
+                    return Ok(TieredQueryResult::default());
+                }
 
-        let mut values = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if values.len() >= max_num {
-                break;
-            }
-            let Some(flat_file) = self.flat_file_store.get(&entry.topic, entry.queue_id) else {
-                continue;
-            };
-            if let Some(message) = flat_file
-                .read_commit_log(entry.commit_log_offset, entry.message_size)
-                .await?
-            {
-                values.push(message);
-            }
-        }
-        let success = !values.is_empty();
-        self.metrics
-            .record_api_latency("query_message", success, started.elapsed().as_millis() as u64);
-        Ok(TieredQueryResult { values })
+                let mut values = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    if values.len() >= max_num {
+                        break;
+                    }
+                    let Some(flat_file) = self.flat_file_store.get(&entry.topic, entry.queue_id) else {
+                        continue;
+                    };
+                    if let Some(message) = flat_file
+                        .read_commit_log(entry.commit_log_offset, entry.message_size)
+                        .await?
+                    {
+                        values.push(message);
+                    }
+                }
+                let success = !values.is_empty();
+                self.metrics
+                    .record_api_latency("query_message", success, started.elapsed().as_millis() as u64);
+                Ok(TieredQueryResult { values })
+            })
+            .await
     }
 }
 
@@ -447,6 +583,8 @@ mod tests {
         inner: MemoryProvider,
         reads: Arc<AtomicUsize>,
         pause_at: Arc<AtomicUsize>,
+        fail_at: Arc<AtomicUsize>,
+        delayed: Arc<std::sync::atomic::AtomicBool>,
         entered: Arc<tokio::sync::Notify>,
         resume: Arc<tokio::sync::Notify>,
     }
@@ -496,6 +634,13 @@ mod tests {
             length: usize,
         ) -> Result<Bytes, StoreError> {
             let n = self.reads.fetch_add(1, Ordering::AcqRel) + 1;
+            if self.delayed.load(Ordering::Acquire) {
+                // Let the consumer issue another pull while each range is outstanding.
+                tokio::task::yield_now().await;
+            }
+            if n == self.fail_at.load(Ordering::Acquire) {
+                return Err(crate::error::unavailable(operation));
+            }
             if self.pause_at.load(Ordering::Acquire) == n {
                 self.entered.notify_one();
                 self.resume.notified().await;
@@ -1261,6 +1406,282 @@ mod tests {
             .await?;
 
         assert_eq!(result.values, vec![message]);
+        Ok(())
+    }
+
+    async fn start_prefetch(
+        fetcher: &DefaultTieredMessageFetcher<CountingProvider>,
+        runtime: &rocketmq_runtime::RuntimeContext,
+    ) -> crate::service::TieredServiceSet<CountingProvider> {
+        let services = crate::service::TieredServiceSet::new(runtime.root_group().clone());
+        services
+            .start_cleanup(
+                fetcher.config.clone(),
+                fetcher.flat_file_store.clone(),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        services
+    }
+
+    async fn pull(
+        fetcher: &DefaultTieredMessageFetcher<CountingProvider>,
+        group: &str,
+        start: i64,
+        count: i32,
+    ) -> TieredGetMessageResult {
+        let result = fetcher
+            .get_message_for_group(group, "Batch".into(), 0, start, count)
+            .await
+            .unwrap();
+        assert_eq!(result.status, TieredGetMessageStatus::Found);
+        assert_eq!(result.next_begin_offset, start + i64::from(count));
+        for (offset, record) in (start..result.next_begin_offset).zip(&result.messages) {
+            assert_eq!(record.queue_offset, offset);
+            assert_eq!(record.tags_code, 98 - offset);
+            assert_eq!(record.bytes[0], (offset - 7) as u8);
+        }
+        assert_eq!(result.messages.len(), count as usize);
+        result
+    }
+
+    #[tokio::test]
+    async fn sequential_group_serves_nine_subsequent_batches_from_cached_messages() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("sequential");
+        let (fetcher, provider) = batch_fixture(
+            &root,
+            TieredStoreConfig {
+                delete_file_enable: false,
+                ..Default::default()
+            },
+            &[1024; 320],
+        )
+        .await?;
+        let services = start_prefetch(&fetcher, &runtime).await;
+        let metrics = fetcher.metrics();
+        pull(&fetcher, "A", 7, 32).await;
+        assert_eq!(provider.read_count(), 2);
+        let base = metrics.read_ahead_cache_access_total();
+        let hits = metrics.read_ahead_cache_hit_total();
+        for batch in 1..10 {
+            pull(&fetcher, "A", 7 + batch * 32, 32).await;
+            // Give the service its turn on the single-thread runtime.
+            tokio::task::yield_now().await;
+        }
+        let accesses = metrics.read_ahead_cache_access_total() - base;
+        let hits = metrics.read_ahead_cache_hit_total() - hits;
+        println!(
+            "Sequential batches 2 to 10: {hits}/{accesses} message hits, {} provider reads total",
+            provider.read_count()
+        );
+        assert_eq!(accesses, 288);
+        assert!(hits * 10 >= accesses * 9);
+        assert_eq!(provider.read_count(), 4);
+        assert!(fetcher.flat_file_store.read_ahead_cache.retained_bytes() <= fetcher.config.read_ahead_cache_max_bytes);
+        assert_eq!(services.task_count().await, 2);
+        fetcher.flat_file_store.delete_topic("Batch").await?;
+        assert_eq!(fetcher.flat_file_store.read_ahead_cache.retained_bytes(), 0);
+        assert!(fetcher
+            .get_message_for_group("A", "Batch".into(), 0, 7, 1)
+            .await?
+            .messages
+            .is_empty());
+        services.shutdown().await?;
+        assert_eq!(services.task_count().await, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sustained_pulls_across_delayed_windows() -> Result<(), StoreError> {
+        const BATCHES: usize = 96;
+        const COUNT: usize = 32;
+        let root = tempfile::tempdir().unwrap();
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("sustained");
+        let (fetcher, provider) = batch_fixture(
+            &root,
+            TieredStoreConfig {
+                delete_file_enable: false,
+                read_ahead_cache_max_bytes: 2 * 1024 * 1024,
+                ..Default::default()
+            },
+            &[1024; BATCHES * COUNT],
+        )
+        .await?;
+        let services = start_prefetch(&fetcher, &runtime).await;
+        let metrics = fetcher.metrics();
+        provider.delayed.store(true, Ordering::Release);
+        for batch in 0..BATCHES {
+            pull(&fetcher, "Steady", 7 + (batch * COUNT) as i64, COUNT as i32).await;
+            assert!(
+                fetcher.flat_file_store.read_ahead_cache.retained_bytes() <= fetcher.config.read_ahead_cache_max_bytes
+            );
+            tokio::task::yield_now().await;
+        }
+        let hits = metrics.read_ahead_cache_hit_total();
+        let accesses = metrics.read_ahead_cache_access_total();
+        println!(
+            "Sustained sequential pulls: {hits}/{accesses} message hits, {} provider reads",
+            provider.read_count()
+        );
+        services.shutdown().await?;
+        assert_eq!(services.task_count().await, 0);
+        assert_eq!(accesses, (COUNT * BATCHES) as u64);
+        assert!(hits * 10 >= accesses * 9);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn random_starts_or_a_different_group_do_not_prefetch() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("random");
+        let (fetcher, provider) = batch_fixture(
+            &root,
+            TieredStoreConfig {
+                delete_file_enable: false,
+                ..Default::default()
+            },
+            &[64; 64],
+        )
+        .await?;
+        let services = start_prefetch(&fetcher, &runtime).await;
+        for (group, offset, expected) in [("A", 7, 2), ("B", 9, 2), ("A", 19, 4), ("A", 29, 6), ("B", 31, 6)] {
+            pull(&fetcher, group, offset, 2).await;
+            tokio::task::yield_now().await;
+            assert_eq!(provider.read_count(), expected);
+        }
+        pull(&fetcher, "A", 31, 2).await;
+        tokio::task::yield_now().await;
+        assert_eq!(provider.read_count(), 8);
+        services.shutdown().await
+    }
+
+    #[tokio::test]
+    async fn failed_prefetch_does_not_poison_the_next_foreground_read() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("failure");
+        let (fetcher, provider) = batch_fixture(
+            &root,
+            TieredStoreConfig {
+                delete_file_enable: false,
+                ..Default::default()
+            },
+            &[64; 64],
+        )
+        .await?;
+        let services = start_prefetch(&fetcher, &runtime).await;
+        provider.fail_at.store(3, Ordering::Release);
+        pull(&fetcher, "A", 7, 2).await;
+        pull(&fetcher, "A", 9, 2).await;
+        tokio::task::yield_now().await;
+        assert_eq!(provider.read_count(), 3);
+        assert_eq!(services.task_count().await, 2);
+        pull(&fetcher, "A", 11, 2).await;
+        assert_eq!(provider.read_count(), 5);
+        services.shutdown().await
+    }
+
+    #[tokio::test]
+    async fn prefetch_uses_the_foreground_permit_but_cached_reads_still_work() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("concurrency");
+        let (fetcher, provider) = batch_fixture(
+            &root,
+            TieredStoreConfig {
+                delete_file_enable: false,
+                remote_read_concurrency: 1,
+                ..Default::default()
+            },
+            &[64; 64],
+        )
+        .await?;
+        let services = start_prefetch(&fetcher, &runtime).await;
+        provider.pause_at.store(3, Ordering::Release);
+        pull(&fetcher, "A", 7, 2).await;
+        pull(&fetcher, "A", 9, 2).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), provider.entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(services.task_count().await, 3);
+        pull(&fetcher, "B", 7, 2).await;
+        let mut unrelated = Box::pin(pull(&fetcher, "C", 48, 2));
+        tokio::select! {
+            biased;
+            _=&mut unrelated=>panic!("the outstanding prefetch owns the only permit"),
+            _=tokio::task::yield_now()=>{}
+        }
+        assert_eq!(provider.read_count(), 3);
+        provider.resume.notify_one();
+        unrelated.await;
+        assert_eq!(provider.read_count(), 6);
+        services.shutdown().await
+    }
+
+    #[tokio::test]
+    async fn stalled_prefetch_times_out_or_is_cancelled_by_shutdown() -> Result<(), StoreError> {
+        use std::time::Duration;
+        for shutdown in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let runtime = rocketmq_runtime::RuntimeContext::from_current("deadline");
+            let (fetcher, provider) = batch_fixture(
+                &root,
+                TieredStoreConfig {
+                    delete_file_enable: false,
+                    remote_read_concurrency: 1,
+                    remote_read_timeout: Duration::from_millis(300),
+                    ..Default::default()
+                },
+                &[64; 64],
+            )
+            .await?;
+            let services = start_prefetch(&fetcher, &runtime).await;
+            provider.pause_at.store(3, Ordering::Release);
+            tokio::time::pause();
+            pull(&fetcher, "A", 7, 2).await;
+            pull(&fetcher, "A", 9, 2).await;
+            tokio::time::timeout(Duration::from_secs(1), provider.entered.notified())
+                .await
+                .unwrap();
+            assert_eq!(services.task_count().await, 3);
+            if !shutdown {
+                tokio::time::advance(Duration::from_millis(301)).await;
+                tokio::task::yield_now().await;
+                assert_eq!(services.task_count().await, 2);
+                pull(&fetcher, "A", 11, 2).await;
+            }
+            tokio::time::resume();
+            services.shutdown().await?;
+            assert_eq!(services.task_count().await, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foreground_remote_timeout_is_eligible_for_local_fallback() -> Result<(), StoreError> {
+        use crate::{TieredReadErrorDisposition, TieredReadPolicy};
+        let root = tempfile::tempdir().unwrap();
+        let (fetcher, provider) = batch_fixture(
+            &root,
+            TieredStoreConfig {
+                remote_read_concurrency: 1,
+                ..Default::default()
+            },
+            &[64; 10],
+        )
+        .await?;
+        provider.pause_at.store(1, Ordering::Release);
+        let err = fetcher.get_message("Batch".into(), 0, 7, 1).await.unwrap_err();
+        assert_eq!(err.descriptor(), &rocketmq_error::STORAGE_OPERATION_TIMED_OUT);
+        assert_eq!(
+            TieredReadPolicy::classify_error(&err, true),
+            TieredReadErrorDisposition::FallbackToLocal
+        );
+        assert_eq!(
+            TieredReadPolicy::classify_error(&err, false),
+            TieredReadErrorDisposition::Fatal
+        );
+        pull(&fetcher, "A", 7, 1).await;
         Ok(())
     }
 }

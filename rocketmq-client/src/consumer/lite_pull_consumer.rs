@@ -35,8 +35,8 @@ use crate::consumer::topic_message_queue_change_listener::TopicMessageQueueChang
 ///
 /// Unlike the push consumer, the caller drives message retrieval through [`poll`] or
 /// [`poll_with_timeout`], and may manage offsets manually when auto-commit is disabled.
-/// Queue assignment can be controlled either by subscribing to topics (broker-side rebalance)
-/// or by calling [`assign`] directly (client-controlled assignment).
+/// When you subscribe to topics, the default LitePull consumer rebalances
+/// queues on the client. To choose the queues yourself, call [`assign`].
 ///
 /// All methods are asynchronous and do not block the calling thread.
 ///
