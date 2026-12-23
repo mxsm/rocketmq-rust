@@ -29,9 +29,13 @@ use crate::ha::ha_connection_state::HAConnectionState;
 /// multi-threaded Tokio tasks.
 #[trait_variant::make(Send)]
 pub trait HAConnection: Sync {
-    /// Start the HA connection
+    /// Starts the connection's asynchronous socket read and write services.
+    /// The connection tracks both tasks in its runtime task group for shutdown.
     ///
-    /// This initiates the connection threads and begins processing.
+    /// # Errors
+    ///
+    /// Returns an error if the connection is already running or a required
+    /// service or socket cannot be initialized.
     async fn start(&mut self) -> Result<(), StoreError>;
 
     /// Shutdown the HA connection gracefully
