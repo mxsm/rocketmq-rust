@@ -350,7 +350,14 @@ impl<MS: BrokerReadWriteStore> PeekMessageProcessor<MS> {
 
         if need_retry {
             rest_num = self
-                .peek_retry_topic(&request_header, &mut get_message_result, random_q, revive_qid, pop_time)
+                .peek_retry_topic(
+                    &request_header,
+                    &mut get_message_result,
+                    random_q,
+                    rest_num,
+                    revive_qid,
+                    pop_time,
+                )
                 .await;
         }
 
@@ -385,26 +392,35 @@ impl<MS: BrokerReadWriteStore> PeekMessageProcessor<MS> {
 
         if !need_retry && get_message_result.message_mapped_list().len() < request_header.max_msg_nums as usize {
             rest_num = self
-                .peek_retry_topic(&request_header, &mut get_message_result, random_q, revive_qid, pop_time)
+                .peek_retry_topic(
+                    &request_header,
+                    &mut get_message_result,
+                    random_q,
+                    rest_num,
+                    revive_qid,
+                    pop_time,
+                )
                 .await;
         }
 
         if !get_message_result.message_mapped_list().is_empty() {
             response = response.set_code(ResponseCode::Success);
+            get_message_result.set_status(Some(GetMessageStatus::Found));
         } else {
             response = response.set_code(ResponseCode::PullNotFound);
+            get_message_result.set_status(Some(GetMessageStatus::NoMessageInQueue));
         }
 
         if let Some(response_header) = response.read_custom_header_mut::<PopMessageResponseHeader>() {
             response_header.rest_num = rest_num as u64;
         }
 
-        response = response.set_remark(format!(
-            "{:?}",
+        response = response.set_remark(
             get_message_result
                 .status()
                 .unwrap_or(GetMessageStatus::NoMessageInQueue)
-        ));
+                .as_str(),
+        );
 
         match response.code_ref() {
             &code if code == ResponseCode::Success as i32 => {
@@ -469,11 +485,10 @@ impl<MS: BrokerReadWriteStore> PeekMessageProcessor<MS> {
         request_header: &PeekMessageRequestHeader,
         get_message_result: &mut GetMessageResult,
         random_q: u32,
+        mut rest_num: i64,
         revive_qid: i32,
         pop_time: i64,
     ) -> i64 {
-        let mut rest_num = 0i64;
-
         let retry_policy = self.context.retry_policies.retry_policy(&request_header.consumer_group);
         for retry_topic in
             retry_policy.read_topics(request_header.topic.as_str(), request_header.consumer_group.as_str())
@@ -782,6 +797,75 @@ mod tests {
             },
         );
         PeekMessageProcessor::new(context)
+    }
+
+    #[tokio::test]
+    async fn peek_reports_the_remaining_messages_whichever_topic_it_reads_first() {
+        use crate::broker_runtime::BrokerRuntime;
+
+        let topic = CheetahString::from_static_str("orders");
+        let group = CheetahString::from_static_str("group");
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("peek-rest-num").await;
+        runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        let empty_topic = CheetahString::from_static_str("returns");
+        runtime.seed_pop_topic_and_group_for_test(&empty_topic, &group);
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        for _ in 0..3 {
+            let message = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"body"));
+            assert!(admin.put_message(message).await.unwrap().is_ok());
+        }
+        runtime.reput_message_store_once_for_test().await;
+        let pop_processor = runtime.pop_message_processor_for_test();
+        let state = runtime.runtime_state_mut();
+        let processor = PeekMessageProcessor::new(PeekMessageProcessorContext::new(
+            PeekMessagePolicy::from_config(&state.broker_config(), state.broker_permission_state()),
+            state.pop_policy_state(),
+            state.topic_config_manager_handle(),
+            state.subscription_group_manager().config_lookup(),
+            state.consumer_offset_manager_handle().query_capability(),
+            state.broker_stats_manager_handle(),
+            PeekMessageStoreCapability::new(&state.escape_bridge()),
+            PeekPopOffsetCapability::new(pop_processor.pop_buffer_merge_service()),
+        ));
+
+        // The first peek reads the retry topic first, the second reads it last.
+        for _ in 0..2 {
+            let header = PeekMessageRequestHeader {
+                consumer_group: group.clone(),
+                topic: topic.clone(),
+                queue_id: 0,
+                max_msg_nums: 8,
+                ..Default::default()
+            };
+            let mut request = RemotingCommand::create_request_command(RequestCode::PeekMessage, header);
+            request.make_custom_header_to_net();
+            let response = processor.process_command(&mut request, "test").await.unwrap().unwrap();
+            assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+            assert_eq!(response.remark().map(CheetahString::as_str), Some("FOUND"));
+            let header = response.read_custom_header_ref::<PopMessageResponseHeader>().unwrap();
+            assert_eq!(header.rest_num, 3);
+        }
+
+        let header = PeekMessageRequestHeader {
+            consumer_group: group.clone(),
+            topic: empty_topic,
+            queue_id: 0,
+            max_msg_nums: 8,
+            ..Default::default()
+        };
+        let mut request = RemotingCommand::create_request_command(RequestCode::PeekMessage, header);
+        request.make_custom_header_to_net();
+        let response = processor.process_command(&mut request, "test").await.unwrap().unwrap();
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::PullNotFound);
+        assert_eq!(
+            response.remark().map(CheetahString::as_str),
+            Some("NO_MESSAGE_IN_QUEUE")
+        );
+        drop(processor);
+        drop(pop_processor);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
     }
 
     #[test]

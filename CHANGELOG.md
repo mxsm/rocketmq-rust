@@ -224,6 +224,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(protocol):** Read topic routes and cluster information from Java 4.9.8 NameServers that omit `enableActingMaster` ([#15287](https://github.com/mxsm/rocketmq-rust/issues/15287)).
 - **fix(protocol):** Read queue offsets from older Java brokers that omit `topicPutTps` in topic statistics. The missing rate defaults to zero ([#15268](https://github.com/mxsm/rocketmq-rust/issues/15268)).
 - **fix(protocol):** Cap large Lite subscription quotas at the maximum 32-bit value so they no longer wrap to a smaller limit ([#15216](https://github.com/mxsm/rocketmq-rust/issues/15216)).
+- **fix(broker):** Keep the remaining message count of the topic when PeekMessage also reads the retry topic, and return the matching status as the remark ([#15568](https://github.com/mxsm/rocketmq-rust/issues/15568)).
 - **fix(protocol):** Use the default retry delays when a custom schedule is empty. Looking up a delay previously panicked ([#15175](https://github.com/mxsm/rocketmq-rust/issues/15175)).
 - **fix(protocol):** Read sync state from a Java Controller even when a broker group has no elected master yet ([#15082](https://github.com/mxsm/rocketmq-rust/issues/15082)).
 - **fix(protocol):** Rust clients now encode batch ACK bitmaps as Base64 strings in JSON so Java brokers can read them ([#14954](https://github.com/mxsm/rocketmq-rust/issues/14954)).
