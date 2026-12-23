@@ -15,6 +15,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rocketmq_store_api::{StoreError, StoreOperation};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
@@ -61,6 +63,11 @@ pub struct TieredStoreConfig {
     pub flat_file_idle_evict: Duration,
     pub commit_log_rolling_interval: Duration,
     pub commit_log_rolling_min_size: u64,
+    /// Minimum message age before upload. Zero disables the delay.
+    pub copy_lag_millis: u64,
+    /// Upload whole records early until at most this many bytes remain in
+    /// the local queue. Zero disables the backlog override.
+    pub copy_lag_bytes: u64,
     pub dispatch_worker_count: usize,
     pub max_buffered_bytes: usize,
     pub shutdown_drain_timeout: Duration,
@@ -90,6 +97,23 @@ pub struct TieredStoreConfig {
     pub crc_check_enable: bool,
 }
 
+impl TieredStoreConfig {
+    /// The broker owns local retention. The tiered retention period is independent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid startup request when a positive delay reaches or
+    /// exceeds the local CommitLog retention period.
+    pub fn validate_copy_lag(&self, local_retention_hours: usize) -> Result<(), StoreError> {
+        if self.copy_lag_millis != 0 && u128::from(self.copy_lag_millis) >= local_retention_hours as u128 * 3_600_000 {
+            return Err(crate::error::request_invalid(StoreOperation::Start).with_boxed_source(
+                "copyLagMillis must be smaller than local CommitLog retention (fileReservedTime in hours)".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Default for TieredStoreConfig {
     fn default() -> Self {
         Self {
@@ -110,6 +134,8 @@ impl Default for TieredStoreConfig {
             flat_file_idle_evict: Duration::from_secs(30 * 60),
             commit_log_rolling_interval: Duration::from_secs(24 * 60 * 60),
             commit_log_rolling_min_size: 16 * 1024 * 1024,
+            copy_lag_millis: 0,
+            copy_lag_bytes: 0,
             dispatch_worker_count: 4,
             max_buffered_bytes: 64 * 1024 * 1024,
             shutdown_drain_timeout: Duration::from_secs(10),
@@ -191,6 +217,22 @@ mod tests {
         for key in old.as_object().unwrap().keys().filter(|k| *k != "storageProviderId") {
             assert!(serialized.get(key).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn copy_lag_defaults_and_retention_units() {
+        let mut config = TieredStoreConfig::default();
+        assert_eq!((config.copy_lag_millis, config.copy_lag_bytes), (0, 0));
+        config.validate_copy_lag(0).unwrap();
+        config.copy_lag_millis = 3_600_000;
+        let error = config.validate_copy_lag(1).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_REQUEST_INVALID);
+        assert_eq!(error.operation(), StoreOperation::Start);
+        let reason = std::error::Error::source(&error).unwrap().to_string();
+        assert!(reason.contains("copyLagMillis") && reason.contains("fileReservedTime"));
+        config.validate_copy_lag(2).unwrap();
+        config.copy_lag_millis = u64::MAX;
+        assert!(config.validate_copy_lag(72).is_err());
     }
 
     #[test]

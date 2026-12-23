@@ -16,21 +16,115 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::time::Instant;
 
 use super::group_commit::GroupCommit;
 use super::watermark::Watermark;
 use super::{Context, QueueState};
+use crate::dispatcher::local_source::LocalMessage;
 use crate::file::{TieredFlatFile, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
 
 const RECHECK: Duration = Duration::from_millis(10);
 
+/// Only allocated when upload delay is enabled. Retain a count for the
+/// half-open CQ range [from, to), never the delayed messages themselves.
+struct CopyLag {
+    epoch_ms: u64,
+    started: Instant,
+    age_deadline: Option<(i64, Instant)>,
+    from: i64,
+    to: i64,
+    bytes: u64,
+}
+
+impl CopyLag {
+    fn new() -> Self {
+        Self {
+            epoch_ms: current_millis(),
+            started: Instant::now(),
+            age_deadline: None,
+            from: 0,
+            to: 0,
+            bytes: 0,
+        }
+    }
+
+    fn wait_until<P: TieredStoreProvider>(
+        &mut self,
+        ctx: &Context<P>,
+        signal: &Watermark,
+        message: &LocalMessage,
+        local_max: i64,
+    ) -> Result<Option<Instant>, StoreError> {
+        let now = Instant::now();
+        // Map broker timestamps onto the scheduler's monotonic clock.
+        let elapsed = now.duration_since(self.started).as_millis() as i128;
+        let now_ms = (i128::from(self.epoch_ms) + elapsed).max(i128::from(current_millis()));
+        let remaining = i128::from(message.store_timestamp) + i128::from(ctx.config.copy_lag_millis) - now_ms;
+        let offset = message.unit.queue_offset;
+        let limit = ctx.config.copy_lag_bytes;
+        if self.from != offset || self.to > local_max {
+            self.from = offset;
+            self.to = offset;
+            self.bytes = 0;
+        }
+
+        if remaining > 0 {
+            // An extreme timestamp must not overflow Instant. Re-evaluate
+            // very long delays at least daily, even without a new signal.
+            let due = now + Duration::from_millis(remaining.min(86_400_000) as u64);
+            if limit == 0 {
+                self.age_deadline = Some((offset, due));
+                return Ok(Some(due));
+            }
+            // Physical spans include other queues and file padding. Accumulate
+            // one bounded page of CQ sizes per turn and reuse it across groups.
+            if self.bytes <= limit && self.to < local_max {
+                let count = (local_max - self.to).min(1024) as usize;
+                let units = ctx.source.read_units(&signal.topic, signal.queue_id, self.to, count)?;
+                if units.is_empty() || units.first().is_some_and(|unit| unit.queue_offset > self.to) {
+                    return Ok(Some(due.min(now + RECHECK)));
+                }
+                if units.len() > count {
+                    return Err(invalid());
+                }
+                for unit in units {
+                    if unit.queue_offset != self.to || unit.size <= 0 {
+                        return Err(invalid());
+                    }
+                    self.bytes = self.bytes.checked_add(unit.size as u64).ok_or_else(invalid)?;
+                    self.to += 1;
+                }
+            }
+            if self.bytes <= limit {
+                if self.to < local_max {
+                    return Ok(Some(now));
+                }
+                // Notification may precede local visibility. The next CQ
+                // entry could release the head well before its age deadline.
+                return Ok(Some(if signal.high.load(Ordering::Acquire) > local_max {
+                    due.min(now + RECHECK)
+                } else {
+                    due
+                }));
+            }
+        }
+        if self.from < self.to {
+            self.bytes = self.bytes.checked_sub(message.unit.size as u64).ok_or_else(invalid)?;
+            self.from += 1;
+        }
+        Ok(None)
+    }
+}
+
 struct Queue<P: TieredStoreProvider> {
     generation: Weak<TieredFlatFile<P>>,
     signal: Arc<Watermark>,
     batch: GroupCommit,
+    lag: Option<Box<CopyLag>>,
     initial: Option<i64>,
     gaps: u64,
     due: Option<Instant>,
@@ -84,6 +178,7 @@ impl<P: TieredStoreProvider> Queue<P> {
         if !self.generation.ptr_eq(&generation) {
             self.generation = generation;
             self.batch = GroupCommit::new(ctx.used.clone());
+            self.lag = (config.copy_lag_millis > 0).then(|| Box::new(CopyLag::new()));
             self.initial = None;
             self.gaps = 0;
         }
@@ -141,6 +236,14 @@ impl<P: TieredStoreProvider> Queue<P> {
             });
         }
 
+        // Without a byte override a new tail cannot release this head.
+        // Recheck generation and local retention above, but avoid pulling
+        // the same CQ page and frame for every notification during the wait.
+        if let Some((offset, due)) = self.lag.as_ref().and_then(|lag| lag.age_deadline) {
+            if cursor == offset && Instant::now() < due {
+                return Ok(Some(due));
+            }
+        }
         let max_count = config
             .group_commit_count
             .min((config.consume_queue_segment_size / CONSUME_QUEUE_UNIT_SIZE as u64) as usize);
@@ -162,6 +265,7 @@ impl<P: TieredStoreProvider> Queue<P> {
         }
         let mut next = cursor;
         let mut full = false;
+        let mut delayed_until = None;
         for unit in units {
             // Local retention may have advanced between queue_range and
             // read_units. Recheck the range before declaring a broken CQ.
@@ -210,6 +314,15 @@ impl<P: TieredStoreProvider> Queue<P> {
                 self.batch.release(size);
                 return Err(invalid());
             }
+            if let Some(lag) = &mut self.lag {
+                let wait = lag.wait_until(ctx, &self.signal, &message, range.max_offset);
+                if !matches!(wait, Ok(None)) {
+                    self.batch.release(size);
+                    delayed_until = wait?;
+                    full = self.batch.len() > 0;
+                    break;
+                }
+            }
             if config.crc_check_enable {
                 if let Err(cause) = crate::crc::verify(&message.bytes) {
                     self.batch.release(size);
@@ -229,6 +342,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             }
         }
         if full
+            || (self.lag.is_some() && next == end)
             || self
                 .batch
                 .deadline(config.group_commit_timeout)
@@ -237,7 +351,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.flush(ctx, &file).await?;
         }
         if next < end {
-            return Ok(Some(Instant::now()));
+            return Ok(Some(delayed_until.unwrap_or_else(Instant::now)));
         }
         let deadline = self.batch.deadline(config.group_commit_timeout);
         if high > range.max_offset {
@@ -328,6 +442,7 @@ pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usi
             signal,
             generation: Weak::new(),
             batch: GroupCommit::new(ctx.used.clone()),
+            lag: None,
             initial: None,
             gaps: 0,
             due: None,
