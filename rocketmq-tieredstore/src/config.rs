@@ -83,6 +83,10 @@ pub struct TieredStoreConfig {
     pub read_ahead_cache_after_read_expire: Duration,
     pub remote_read_concurrency: usize,
     pub remote_read_timeout: Duration,
+    /// Shared upload budget in bytes per second. Zero is unlimited.
+    pub upload_rate_limit_bytes_per_second: u64,
+    /// Shared download budget in bytes per second. Zero is unlimited.
+    pub download_rate_limit_bytes_per_second: u64,
     pub crc_check_enable: bool,
 }
 
@@ -125,6 +129,8 @@ impl Default for TieredStoreConfig {
             read_ahead_cache_after_read_expire: Duration::from_secs(10),
             remote_read_concurrency: 16,
             remote_read_timeout: Duration::from_secs(5),
+            upload_rate_limit_bytes_per_second: 0,
+            download_rate_limit_bytes_per_second: 0,
             crc_check_enable: false,
         }
     }
