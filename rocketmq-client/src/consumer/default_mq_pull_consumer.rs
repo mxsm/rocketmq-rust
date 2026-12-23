@@ -354,8 +354,10 @@ impl DefaultMQPullConsumer {
     ///
     /// # Errors
     ///
-    /// Returns an error before scheduling when validation, lifecycle, route resolution, or the
-    /// initial transport request fails. Later failures are delivered to the callback.
+    /// Returns an error if request preparation fails before scheduling, for
+    /// example during validation, client state checks or broker lookup.
+    /// The pull request runs in the background. Transport and response
+    /// processing errors are reported through the callback's `on_exception`.
     pub async fn pull_async<C>(
         &self,
         message_queue: &MessageQueue,
@@ -383,8 +385,10 @@ impl DefaultMQPullConsumer {
     ///
     /// # Errors
     ///
-    /// Returns an error before scheduling when validation, lifecycle, route resolution, or the
-    /// initial transport request fails. Later failures are delivered to the callback.
+    /// Returns an error if request preparation fails before scheduling, for
+    /// example during validation, client state checks or broker lookup.
+    /// The pull request runs in the background. Transport and response
+    /// processing errors are reported through the callback's `on_exception`.
     pub async fn pull_async_with_selector<C>(
         &self,
         message_queue: &MessageQueue,
@@ -441,8 +445,10 @@ impl DefaultMQPullConsumer {
     ///
     /// # Errors
     ///
-    /// Returns an error before scheduling when validation, lifecycle, route resolution, or the
-    /// initial transport request fails. Later failures are delivered to the callback.
+    /// Returns an error if request preparation fails before scheduling, for
+    /// example during validation, client state checks or broker lookup.
+    /// The pull request runs in the background. Transport and response
+    /// processing errors are reported through the callback's `on_exception`.
     pub async fn pull_async_with_options<C>(&self, options: PullOptions, callback: C) -> ClientResult<()>
     where
         C: ClassicPullCallback,
@@ -454,8 +460,10 @@ impl DefaultMQPullConsumer {
     ///
     /// # Errors
     ///
-    /// Returns an error before scheduling when validation, lifecycle, route resolution, or the
-    /// initial transport request fails. Later failures are delivered to the callback.
+    /// Returns an error if request preparation fails before scheduling, for
+    /// example during validation, client state checks or broker lookup.
+    /// The pull request runs in the background. Transport and response
+    /// processing errors are reported through the callback's `on_exception`.
     pub async fn pull_block_if_not_found_async<C>(
         &self,
         message_queue: &MessageQueue,
