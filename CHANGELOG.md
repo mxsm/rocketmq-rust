@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store-local):** Correct the `# Errors` sections of six private `MappedBuffer` helpers: they return `MappedFileViolation::OutOfBounds`, not a `MappedFileFailure` variant that does not exist ([#15549](https://github.com/mxsm/rocketmq-rust/issues/15549)).
 - **refactor(transport):** Name the non-`Completed` delivery result `completion_without_receipt` in `DeferredResponder::respond_in_request_span`, so the reply observation arm without a delivery receipt is distinct from the `Completed(receipt)` arm ([#15399](https://github.com/mxsm/rocketmq-rust/issues/15399)).
 - **docs(store):** Document that `MessageStoreEngine::get_ha_service` returns `None` when the store has no initialized HA service, and that the local file store does not expose a pending service ([#15604](https://github.com/mxsm/rocketmq-rust/issues/15604)).
 - **docs(transport):** Rename the `callback_outcome` helper in the `RemotingRequest::protocol_no_response` example to `no_reply_for_handled_callback`, so the name states that the callback already handled the request and the handler therefore sends no reply ([#15404](https://github.com/mxsm/rocketmq-rust/issues/15404)).
