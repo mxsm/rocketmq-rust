@@ -1812,6 +1812,39 @@ mod tiered_reader_tests {
     }
 
     #[tokio::test]
+    async fn tiered_crc_failure_returns_the_intact_local_frame() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = tiered_config(&root, None);
+        config.crc_check_enable = true;
+        config.read_ahead_cache_enable = false;
+        let mut store = load_with(&root, Some(config)).await;
+        store.start().await.unwrap();
+        send(&mut store, "Orders", 1).await;
+        local(&store, "Orders", 1).await;
+        uploaded(&store, "Orders", 1).await;
+
+        let path = root.path().join("tiered/Orders/0/commitlog/00000000000000000000");
+        let original = Bytes::from(std::fs::read(&path).unwrap());
+        let body = rocketmq_protocol::message::frame::FrameView::parse(&original)
+            .unwrap()
+            .layout()
+            .body
+            .clone();
+        let mut damaged = original.to_vec();
+        damaged[body.start] ^= 1;
+        std::fs::write(path, damaged).unwrap();
+
+        let result = store
+            .get_message(&"group".into(), &"Orders".into(), 0, 0, 1, None)
+            .await
+            .unwrap();
+        assert_eq!(result.message_count(), 1);
+        assert_eq!(result.message_mapped_list()[0].get_buffer(), original.as_ref());
+        assert!(store.tiered_store.as_ref().unwrap().inner().fetcher().crc_failures() > 0);
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn file_rolls_do_not_stop_local_or_tiered_dispatch() {
         let root = tempfile::tempdir().unwrap();
         let mut store = open(&root).await;

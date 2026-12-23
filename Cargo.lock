@@ -5098,6 +5098,7 @@ dependencies = [
  "rocketmq-error",
  "rocketmq-model",
  "rocketmq-observability",
+ "rocketmq-protocol",
  "rocketmq-runtime",
  "rocketmq-store-api",
  "serde",

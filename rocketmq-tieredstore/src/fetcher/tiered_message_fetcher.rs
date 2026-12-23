@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -101,6 +102,7 @@ where
     config: Arc<TieredStoreConfig>,
     flat_file_store: Arc<TieredFlatFileStore<P>>,
     metrics: Arc<TieredStoreMetrics>,
+    crc_failures: Arc<AtomicU64>,
 }
 
 impl<P> DefaultTieredMessageFetcher<P>
@@ -120,7 +122,26 @@ where
             config,
             flat_file_store,
             metrics,
+            crc_failures: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Number of invalid frames rejected by this fetcher, including prefetch
+    /// attempts and key queries. Clones share the same counter.
+    pub fn crc_failures(&self) -> u64 {
+        self.crc_failures.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn verify_frame(&self, bytes: &Bytes) -> Result<(), StoreError> {
+        if self.config.crc_check_enable {
+            crate::crc::verify(bytes).map_err(|cause| {
+                self.crc_failures.fetch_add(1, Ordering::Relaxed);
+                // The existing read policy falls back only with a local copy.
+                crate::error::source_error(&rocketmq_error::STORAGE_READ_FAILED, StoreOperation::Read, cause)
+            })?;
+        }
+        Ok(())
     }
 
     pub fn metrics(&self) -> Arc<TieredStoreMetrics> {
@@ -418,10 +439,12 @@ where
                 }
                 // The store applies CQ tag matching before its CommitLog
                 // predicate and counts only matches against the client limit.
+                let bytes = remaining.split_to(unit.size as usize);
+                self.verify_frame(&bytes)?;
                 result.messages.push(TieredMessage {
                     queue_offset: result.next_begin_offset,
                     tags_code: unit.tags_code,
-                    bytes: remaining.split_to(unit.size as usize),
+                    bytes,
                 });
                 result.next_begin_offset += 1;
             }
@@ -544,6 +567,7 @@ where
                         .read_commit_log(entry.commit_log_offset, entry.message_size)
                         .await?
                     {
+                        self.verify_frame(&message)?;
                         if self.flat_file_store.index.matches(&entry, &message)? {
                             values.push(message);
                         }

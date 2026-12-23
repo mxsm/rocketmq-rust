@@ -41,6 +41,7 @@ struct Source {
     ranges: AtomicUsize,
     reads: AtomicUsize,
     skip: std::ops::Range<i64>,
+    frames: Vec<Bytes>,
     invalid: AtomicBool,
 }
 impl LocalQueueSource for Source {
@@ -58,7 +59,7 @@ impl LocalQueueSource for Source {
                 queue_offset: offset,
                 // Deliberately non-contiguous across physical file rolls.
                 commit_log_offset: offset * 4096 + i64::from(id) * 4,
-                size: 4,
+                size: self.frames.get(offset as usize).map_or(4, |frame| frame.len() as i32),
                 tags_code: offset + 42,
             })
             .collect())
@@ -74,7 +75,11 @@ impl LocalQueueSource for Source {
             store_timestamp: 1000 * (1 + offset),
             keys: Some(format!("key-{offset}")),
             uniq_key: Some(format!("uniq-{offset}")),
-            bytes: Bytes::from(vec![offset as u8; 4]),
+            bytes: self
+                .frames
+                .get(offset as usize)
+                .cloned()
+                .unwrap_or_else(|| Bytes::from(vec![offset as u8; 4])),
         }))
     }
     fn offset_by_time(&self, _: &str, _: i32, timestamp: i64) -> i64 {
@@ -889,4 +894,148 @@ async fn time_roll_retries_failed_log_deletion_across_a_restart() {
     assert_eq!(file.next_queue_extent(-1), Some(2));
     ordered(&reopened, 2, 4).await;
     reopened.shutdown().await.unwrap();
+}
+
+fn frame(body: &[u8], flags: i32) -> Bytes {
+    use bytes::{BufMut, BytesMut};
+    let mut frame = BytesMut::zeroed(88);
+    frame[4..8].copy_from_slice(&rocketmq_model::common::message::MESSAGE_MAGIC_CODE_V1.to_be_bytes());
+    frame[8..12].copy_from_slice(&rocketmq_model::utils::crc32_utils::crc32(body).to_be_bytes());
+    frame[36..40].copy_from_slice(&flags.to_be_bytes());
+    frame[84..88].copy_from_slice(&(body.len() as i32).to_be_bytes());
+    frame.put_slice(body);
+    frame.put_u8(TOPIC.len() as u8);
+    frame.put_slice(TOPIC.as_bytes());
+    frame.put_u16(0);
+    let len = frame.len();
+    frame[..4].copy_from_slice(&(len as i32).to_be_bytes());
+    frame.freeze()
+}
+
+fn crc_fixture(frames: Vec<Bytes>) -> Fixture {
+    let mut f = Fixture::new(frames.len());
+    f.config.crc_check_enable = true;
+    f.source.max.store(frames.len() as i64, SeqCst);
+    Arc::get_mut(&mut f.source).unwrap().frames = frames;
+    f
+}
+
+#[tokio::test]
+async fn crc_corrupt_local_body_blocks_the_whole_group_before_upload() {
+    let mut damaged = frame(b"second", 0).to_vec();
+    damaged[88] ^= 1;
+    let f = crc_fixture(vec![frame(b"first", 0), damaged.into()]);
+    let store = f.open().await;
+    let marks = pull(&store).watermarks();
+    notify(&store, 2);
+    until(|| marks.summary().blocked == 1 || f.writes() > 0).await;
+    assert_eq!(f.writes(), 0);
+    assert_eq!(
+        marks.state(TOPIC, 0),
+        Some(QueueState::Blocked {
+            reason: "CorruptLocalMessage"
+        })
+    );
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    assert_eq!(store.metrics().commit_failures(), 1);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn crc_corrupt_provider_body_falls_back_before_cache_or_query_delivery() {
+    use crate::read_policy::{TieredReadErrorDisposition, TieredReadPolicy};
+    let mut f = crc_fixture(vec![frame(b"local", 0)]);
+    f.config.message_index_enable = true;
+    let store = f.open().await;
+    notify(&store, 1);
+    dispatched(&store, 1).await;
+    let path = segments(&f, "commitlog").await.remove(0);
+    f.provider
+        .inner
+        .write(StoreOperation::AppendDerived, path, 88, Bytes::from_static(b"L"))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let error = store.fetcher().get_message(TOPIC.into(), 0, 0, 1).await.unwrap_err();
+        assert_eq!(
+            TieredReadPolicy::classify_error(&error, true),
+            TieredReadErrorDisposition::FallbackToLocal
+        );
+        assert_eq!(
+            TieredReadPolicy::classify_error(&error, false),
+            TieredReadErrorDisposition::Fatal
+        );
+    }
+    let error = store
+        .fetcher()
+        .query_message(TOPIC.into(), "key-0".into(), 1, 0, i64::MAX)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        TieredReadPolicy::classify_error(&error, true),
+        TieredReadErrorDisposition::FallbackToLocal
+    );
+    assert_eq!(store.fetcher().crc_failures(), 3);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn crc_accepts_plain_compressed_and_inner_batch_wire_bodies() {
+    use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+    // Zlib stream for "stored message" and two encoded single-byte inner messages.
+    let compressed = b"x\x9c+.\xc9/JMQ\xc8M-.NLO\x05\x00*\x86\x05\x97";
+    let mut batch = Vec::new();
+    for value in [1, 2] {
+        batch.extend_from_slice(&23_i32.to_be_bytes());
+        batch.extend_from_slice(&[0; 12]);
+        batch.extend_from_slice(&1_i32.to_be_bytes());
+        batch.extend_from_slice(&[value, 0, 0]);
+    }
+    let f = crc_fixture(vec![
+        frame(b"plain", 0),
+        frame(compressed, MessageSysFlag::COMPRESSED_FLAG),
+        frame(&batch, MessageSysFlag::INNER_BATCH_FLAG),
+    ]);
+    let store = f.open().await;
+    notify(&store, 3);
+    dispatched(&store, 3).await;
+    let result = store.fetcher().get_message(TOPIC.into(), 0, 0, 3).await.unwrap();
+    assert_eq!(result.messages.len(), 3);
+    for (found, expected) in result.messages.into_iter().zip(&f.source.frames) {
+        assert_eq!(found.bytes, *expected);
+    }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn crc_default_avoids_the_verifier_on_upload_and_read() {
+    let mut f = Fixture::new(1);
+    assert!(!f.config.crc_check_enable);
+    Arc::get_mut(&mut f.source).unwrap().frames = vec![frame(b"wire", 0)];
+    let store = f.open().await;
+    crate::crc::CHECKS.set(0);
+    notify(&store, 1);
+    dispatched(&store, 1).await;
+    assert_eq!(
+        store
+            .fetcher()
+            .get_message(TOPIC.into(), 0, 0, 1)
+            .await
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+    assert_eq!(crate::crc::CHECKS.get(), 0);
+    crate::crc::verify(&f.source.frames[0]).unwrap();
+    assert_eq!(crate::crc::CHECKS.get(), 1);
+    store.shutdown().await.unwrap();
+}
+
+#[test]
+fn crc_skips_empty_bodies_like_local_recovery_and_rejects_short_frames() {
+    let mut empty = frame(b"", 0).to_vec();
+    empty[8] ^= 1;
+    crate::crc::verify(&Bytes::from(empty)).unwrap();
+    assert!(crate::crc::verify(&Bytes::from_static(b"short")).is_err());
 }
