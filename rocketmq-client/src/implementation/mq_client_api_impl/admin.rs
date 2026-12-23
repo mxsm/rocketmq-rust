@@ -4548,11 +4548,12 @@ pub(super) fn query_correction_offset_request(
     command_factory.create_request_command(RequestCode::QueryCorrectionOffset, request_header)
 }
 
-pub(super) fn split_lite_dispatch_value(value: &str) -> Vec<&str> {
-    value
+pub(super) fn single_lite_dispatch_value(value: &str) -> Option<&str> {
+    let mut segments = value
         .split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER)
-        .filter(|segment| !segment.is_empty())
-        .collect()
+        .filter(|segment| !segment.is_empty());
+    let first = segments.next()?;
+    segments.next().is_none().then_some(first)
 }
 
 pub(super) fn parse_lite_order_count_info_like_java(

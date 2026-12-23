@@ -14,6 +14,13 @@
 
 pub mod cleanup_service;
 pub mod commit_log_recover_service;
+mod metadata_flush_service;
+mod topic_deletion_service;
+
+use metadata_flush_service::MetadataFlushService;
+
+use topic_deletion_service::TopicDeletionService;
+pub use topic_deletion_service::TopicDeletions;
 
 use std::sync::Arc;
 
@@ -39,6 +46,9 @@ pub struct TieredServiceSet<P>
 where
     P: TieredStoreProvider,
 {
+    deletion: tokio::sync::Mutex<Option<TopicDeletionService>>,
+    metadata: tokio::sync::Mutex<Option<MetadataFlushService>>,
+    prefetch: runtime::TaskOperationOwner,
     cleanup_owner: tokio::sync::Mutex<Option<runtime::TaskOperationOwner>>,
     cleanup_schedule: tokio::sync::Mutex<Option<ScheduledTaskGroup>>,
     cleanup_shutdown: tokio::sync::Mutex<Option<CancellationToken>>,
@@ -53,6 +63,9 @@ where
 {
     pub fn new(parent_task_group: TaskGroup) -> Self {
         Self {
+            deletion: tokio::sync::Mutex::new(None),
+            metadata: tokio::sync::Mutex::new(None),
+            prefetch: runtime::TaskOperationOwner::new(parent_task_group.clone(), TaskKind::Service),
             cleanup_owner: tokio::sync::Mutex::new(None),
             cleanup_schedule: tokio::sync::Mutex::new(None),
             cleanup_shutdown: tokio::sync::Mutex::new(None),
@@ -68,6 +81,29 @@ where
         flat_file_store: Arc<TieredFlatFileStore<P>>,
         shutdown: CancellationToken,
     ) -> Result<(), StoreError> {
+        flat_file_store.read_ahead_cache.remote.bind(self.prefetch.clone())?;
+        {
+            let mut service = self.metadata.lock().await;
+            if service.is_none() {
+                *service = Some(MetadataFlushService::start(
+                    self.parent_task_group.clone(),
+                    flat_file_store.metadata_store.clone(),
+                    config.metadata_flush_interval,
+                    shutdown.child_token(),
+                )?);
+            }
+        }
+        // Explicit deletion is independent of the periodic expiry setting.
+        {
+            let mut deletion = self.deletion.lock().await;
+            if deletion.is_none() {
+                *deletion = Some(TopicDeletionService::start(
+                    self.parent_task_group.clone(),
+                    flat_file_store.clone(),
+                    shutdown.child_token(),
+                )?);
+            }
+        }
         if !config.delete_file_enable {
             return Ok(());
         }
@@ -90,6 +126,25 @@ where
     }
 
     pub async fn shutdown_with_report(&self) -> Result<Option<ShutdownReport>, StoreError> {
+        let prefetch_result = self
+            .prefetch
+            .shutdown_report("rocketmq-tieredstore.prefetch", std::time::Duration::from_secs(5))
+            .await
+            .and_then(|report| runtime::shutdown_report_result("tiered prefetch", report));
+        let flush_result = if let Some(service) = self.metadata.lock().await.take() {
+            service.shutdown().await
+        } else {
+            Ok(())
+        };
+        let deletion_result = if let Some(service) = self.deletion.lock().await.take() {
+            service
+                .owner
+                .shutdown_report("rocketmq-tieredstore.topic-deletion", std::time::Duration::from_secs(5))
+                .await
+                .and_then(|report| runtime::shutdown_report_result("tiered topic deletion", report))
+        } else {
+            Ok(())
+        };
         if let Some(shutdown) = self.cleanup_shutdown.lock().await.take() {
             shutdown.cancel();
         }
@@ -103,6 +158,9 @@ where
             shutdown_report = Some(report);
         }
         let cleanup_error = self.cleanup_error.lock().await.take();
+        prefetch_result?;
+        flush_result?;
+        deletion_result?;
         cleanup_worker_result(cleanup_error)?;
         Ok(shutdown_report)
     }
@@ -122,7 +180,19 @@ where
             .as_ref()
             .map(|scheduled_tasks| scheduled_tasks.group().task_count())
             .unwrap_or_default();
-        root_task_count + scheduled_task_count
+        let deletion_count = self
+            .deletion
+            .lock()
+            .await
+            .as_ref()
+            .map_or(0, |service| service.owner.task_count());
+        let flush_count = self
+            .metadata
+            .lock()
+            .await
+            .as_ref()
+            .map_or(0, |service| service.owner.task_count());
+        root_task_count + scheduled_task_count + deletion_count + flush_count + self.prefetch.task_count()
     }
 
     pub async fn cleanup_schedule_snapshot(&self) -> Vec<ScheduledTaskSnapshot> {

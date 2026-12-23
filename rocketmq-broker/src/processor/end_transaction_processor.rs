@@ -405,9 +405,8 @@ where
                 }
                 // Validation failed, return error response
                 return Ok(Some(res));
-            } else {
-                OperationResult::default()
             }
+            result
         } else if MessageSysFlag::TRANSACTION_ROLLBACK_TYPE == request_header.commit_or_rollback {
             let result = self
                 .transactional_message_service
@@ -791,6 +790,52 @@ mod tests {
 
         assert_eq!(ResponseCode::from(plan.response_code()), ResponseCode::IllegalOperation);
         assert_eq!(plan.body_len(), 0);
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn ending_a_transaction_without_its_half_message_reports_the_failure() {
+        let mut runtime = new_test_runtime("missing-half-message").await;
+        let processor = {
+            let inner = runtime.runtime_state_mut();
+            let transactional_message_service = inner
+                .transactional_message_service()
+                .cloned()
+                .expect("transactional message service should be initialized");
+            let escape_bridge = inner.escape_bridge();
+            EndTransactionProcessor::new(
+                transactional_message_service,
+                EndTransactionProcessorContext::new(
+                    EndTransactionPolicy::from_configs(&inner.broker_config(), &inner.message_store_config()),
+                    EndTransactionStoreCapability::new(&escape_bridge),
+                    inner.broker_stats_manager_handle(),
+                    None,
+                ),
+            )
+        };
+        for commit_or_rollback in [
+            MessageSysFlag::TRANSACTION_COMMIT_TYPE,
+            MessageSysFlag::TRANSACTION_ROLLBACK_TYPE,
+        ] {
+            let mut request = RemotingCommand::create_request_command(
+                RequestCode::EndTransaction,
+                EndTransactionRequestHeader {
+                    producer_group: "producer-group".into(),
+                    commit_log_offset: 5150,
+                    commit_or_rollback,
+                    msg_id: "message-id".into(),
+                    ..Default::default()
+                },
+            );
+            request.make_custom_header_to_net();
+            let response = processor.process_command(&mut request).await.unwrap().unwrap();
+            assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
+            assert_eq!(
+                response.remark().map(CheetahString::as_str),
+                Some("Find prepared transaction message failed")
+            );
+        }
+
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
 

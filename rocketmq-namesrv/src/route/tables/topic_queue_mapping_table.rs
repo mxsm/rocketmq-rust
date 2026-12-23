@@ -38,9 +38,10 @@ use crate::route::types::TopicName;
 /// topics to be partitioned across multiple brokers with custom queue mappings.
 ///
 /// # Performance
-/// - Read operations: O(1) average for topic, O(1) for broker lookup
-/// - Write operations: O(1) average, per-topic lock
-/// - Concurrent access: DashMap sharding plus per-topic mutation guards
+/// - Looking up a topic in the outer `DashMap` takes O(1) on average.
+/// - Within a topic with `b` brokers, finding, inserting or removing a broker
+///   takes O(b) in the worst case.
+/// - The outer map's shard lock protects the topic's broker vector.
 ///
 /// # Example
 /// ```no_run
