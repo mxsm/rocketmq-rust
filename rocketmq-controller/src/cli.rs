@@ -15,20 +15,19 @@
 //! Command Line Interface Module for RocketMQ Controller
 //!
 //! This module provides CLI argument parsing and configuration loading for the RocketMQ Controller.
-//! Uses the `config` crate (via `parse_config_file`) to support multiple configuration formats
-//! including TOML, JSON, YAML, etc.
+//! The Controller uses the `config` crate to load TOML, JSON and YAML files.
 //!
 //! # Examples
 //!
 //! ```bash
 //! # Start with config file
-//! rocketmq-controller --config-file ./conf/controller.toml
+//! rocketmq-controller-rust --config-file ./conf/controller.toml
 //!
 //! # Print configuration and exit
-//! rocketmq-controller --print-config-item
+//! rocketmq-controller-rust --print-config-item
 //!
 //! # Show help
-//! rocketmq-controller --help
+//! rocketmq-controller-rust --help
 //! ```
 
 use std::path::Path;
