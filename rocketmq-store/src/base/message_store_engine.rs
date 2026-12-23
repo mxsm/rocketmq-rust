@@ -786,7 +786,10 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// between master and slave nodes.
     ///
     /// # Returns
-    /// A reference to the `GeneralHAService` instance.
+    ///
+    /// Returns a reference to the initialized HA service, or `None` if the store
+    /// has no initialized HA service. In the local file store, a pending service
+    /// is not exposed by this method.
     fn get_ha_service(&self) -> Option<&GeneralHAService>;
 
     /// Get HA runtime information using the current commit log max offset.
