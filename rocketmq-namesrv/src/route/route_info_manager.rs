@@ -2266,7 +2266,9 @@ impl RouteInfoManager {
     /// * `broker_addr` - Network address of the broker
     ///
     /// # Returns
-    /// `Some(DataVersion)` if broker is found and alive, `None` otherwise
+    /// Returns a clone of the stored `DataVersion` if the live table contains
+    /// an entry for this cluster and broker address, or `None` if it is absent.
+    /// This lookup does not check the heartbeat timeout or session state.
     pub fn query_broker_topic_config(
         &self,
         cluster_name: CheetahString,
