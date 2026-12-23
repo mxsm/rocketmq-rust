@@ -771,6 +771,21 @@ where
         topics
     }
 
+    /// The topics for which the group has a committed or a pull offset. A group that has pulled
+    /// but not committed anything yet only has the latter.
+    pub(crate) fn which_topic_by_consumer_including_pulled(&self, group: &CheetahString) -> HashSet<CheetahString> {
+        let mut topics = self.which_topic_by_consumer(group);
+        let read_guard = self.consumer_offset_wrapper.pull_offset_table.read();
+        for key in read_guard.keys() {
+            if let Some((topic, key_group)) = split_topic_group_key(key) {
+                if key_group == group.as_str() {
+                    topics.insert(CheetahString::from_slice(topic));
+                }
+            }
+        }
+        topics
+    }
+
     pub fn offset_table_snapshot(&self) -> HashMap<CheetahString, HashMap<i32, i64>> {
         self.consumer_offset_wrapper.offset_table.read().clone()
     }

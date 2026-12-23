@@ -140,7 +140,7 @@ impl ConsumerRequestHandler {
         if !topic_list_provided && request_header.get_topic().is_empty() {
             topics = broker_runtime_inner
                 .consumer_offset_manager()
-                .which_topic_by_consumer(request_header.get_consumer_group());
+                .which_topic_by_consumer_including_pulled(request_header.get_consumer_group());
         } else if !topic_list_provided {
             topics.insert(request_header.get_topic().clone());
         }
@@ -258,7 +258,7 @@ impl ConsumerRequestHandler {
             let group = entry.key().clone();
             let topics = broker_runtime_inner
                 .consumer_offset_manager()
-                .which_topic_by_consumer(&group);
+                .which_topic_by_consumer_including_pulled(&group);
             let mut consume_stats_list = Vec::new();
 
             for topic in topics {
@@ -1274,6 +1274,64 @@ mod tests {
             GetConsumeStatsRequestHeader {
                 consumer_group: group,
                 topic,
+                topic_list: None,
+                topic_request_header: None,
+            },
+        );
+        request.make_custom_header_to_net();
+        let mut response = handler
+            .get_consume_stats(&admin, RequestCode::GetConsumeStats, &mut request)
+            .await
+            .expect("get consume stats should succeed")
+            .expect("get consume stats should return response");
+        let stats = ConsumeStats::decode(response.take_body().expect("consume stats body").as_ref())
+            .expect("decode consume stats body");
+        assert_eq!(stats.compute_inflight_total_diff(), 4);
+
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::GetBrokerConsumeStats,
+            GetConsumeStatsInBrokerHeader { is_order: false },
+        );
+        request.make_custom_header_to_net();
+        let mut response = handler
+            .get_broker_consume_stats(&admin, RequestCode::GetBrokerConsumeStats, &mut request)
+            .await
+            .expect("get broker consume stats should succeed")
+            .expect("get broker consume stats should return response");
+        let stats = ConsumeStatsList::decode(response.take_body().expect("broker consume stats body").as_ref())
+            .expect("decode broker consume stats body");
+        assert_eq!(stats.total_inflight_diff, 4);
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn consume_stats_include_a_topic_that_was_pulled_but_never_committed() {
+        let runtime = new_test_runtime("consume-stats-pull-only").await;
+        let admin = runtime.admin_runtime_for_test();
+        let topic = CheetahString::from_static_str("topic-a");
+        let group = CheetahString::from_static_str("group-a");
+        let _ = admin
+            .topic_config_manager()
+            .update_topic_config(TopicConfig::with_queues("topic-a", 1, 1), 0);
+        let mut group_config =
+            rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig::new(
+                group.clone(),
+            );
+        admin
+            .subscription_group_manager()
+            .update_subscription_group_config(&mut group_config);
+        admin
+            .consumer_offset_manager()
+            .commit_pull_offset("127.0.0.1:10000".parse().unwrap(), &group, &topic, 0, 4);
+
+        let handler = ConsumerRequestHandler::new();
+        // No topic in the request: the broker has to find the group's topics itself.
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::GetConsumeStats,
+            GetConsumeStatsRequestHeader {
+                consumer_group: group,
+                topic: CheetahString::empty(),
                 topic_list: None,
                 topic_request_header: None,
             },
