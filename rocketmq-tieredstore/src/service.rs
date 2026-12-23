@@ -48,6 +48,7 @@ where
 {
     deletion: tokio::sync::Mutex<Option<TopicDeletionService>>,
     metadata: tokio::sync::Mutex<Option<MetadataFlushService>>,
+    prefetch: runtime::TaskOperationOwner,
     cleanup_owner: tokio::sync::Mutex<Option<runtime::TaskOperationOwner>>,
     cleanup_schedule: tokio::sync::Mutex<Option<ScheduledTaskGroup>>,
     cleanup_shutdown: tokio::sync::Mutex<Option<CancellationToken>>,
@@ -64,6 +65,7 @@ where
         Self {
             deletion: tokio::sync::Mutex::new(None),
             metadata: tokio::sync::Mutex::new(None),
+            prefetch: runtime::TaskOperationOwner::new(parent_task_group.clone(), TaskKind::Service),
             cleanup_owner: tokio::sync::Mutex::new(None),
             cleanup_schedule: tokio::sync::Mutex::new(None),
             cleanup_shutdown: tokio::sync::Mutex::new(None),
@@ -79,6 +81,7 @@ where
         flat_file_store: Arc<TieredFlatFileStore<P>>,
         shutdown: CancellationToken,
     ) -> Result<(), StoreError> {
+        flat_file_store.read_ahead_cache.remote.bind(self.prefetch.clone())?;
         {
             let mut service = self.metadata.lock().await;
             if service.is_none() {
@@ -123,6 +126,11 @@ where
     }
 
     pub async fn shutdown_with_report(&self) -> Result<Option<ShutdownReport>, StoreError> {
+        let prefetch_result = self
+            .prefetch
+            .shutdown_report("rocketmq-tieredstore.prefetch", std::time::Duration::from_secs(5))
+            .await
+            .and_then(|report| runtime::shutdown_report_result("tiered prefetch", report));
         let flush_result = if let Some(service) = self.metadata.lock().await.take() {
             service.shutdown().await
         } else {
@@ -150,6 +158,7 @@ where
             shutdown_report = Some(report);
         }
         let cleanup_error = self.cleanup_error.lock().await.take();
+        prefetch_result?;
         flush_result?;
         deletion_result?;
         cleanup_worker_result(cleanup_error)?;
@@ -183,7 +192,7 @@ where
             .await
             .as_ref()
             .map_or(0, |service| service.owner.task_count());
-        root_task_count + scheduled_task_count + deletion_count + flush_count
+        root_task_count + scheduled_task_count + deletion_count + flush_count + self.prefetch.task_count()
     }
 
     pub async fn cleanup_schedule_snapshot(&self) -> Vec<ScheduledTaskSnapshot> {

@@ -360,7 +360,7 @@ impl TieredStoreDecorator {
         match self
             .store
             .fetcher()
-            .get_message(topic.to_string(), queue_id, offset, max_msg_nums)
+            .get_message_for_group(group.as_str(), topic.to_string(), queue_id, offset, max_msg_nums)
             .await
         {
             Ok(fetched) => {

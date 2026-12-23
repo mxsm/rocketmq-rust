@@ -56,7 +56,7 @@ where
     pub(crate) metadata_store: Arc<JsonMetadataStore>,
     provider: P,
     metrics: Arc<TieredStoreMetrics>,
-    read_ahead_cache: Arc<ReadAheadCache>,
+    pub(crate) read_ahead_cache: Arc<ReadAheadCache>,
     files: DashMap<FlatFileKey, Arc<TieredFlatFile<P>>>,
     index_file: IndexFileSegment<P>,
     cleanup_metrics: parking_lot::Mutex<CleanupMetrics>,
@@ -85,11 +85,7 @@ where
         metrics: Arc<TieredStoreMetrics>,
     ) -> Self {
         metadata_store.bind_provider(&provider);
-        let read_ahead_cache = Arc::new(ReadAheadCache::new(
-            config.read_ahead_cache_enable,
-            config.read_ahead_cache_max_bytes,
-            config.read_ahead_cache_expire,
-        ));
+        let read_ahead_cache = Arc::new(ReadAheadCache::configured(&config, metrics.clone()));
         let index_file = IndexFileSegment::with_limits_and_metrics(
             IndexFileSegment::<P>::default_path().to_owned(),
             provider.clone(),

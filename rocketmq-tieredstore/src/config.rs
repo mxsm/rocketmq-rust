@@ -98,6 +98,10 @@ pub struct TieredStoreConfig {
     pub read_ahead_message_count: usize,
     pub read_ahead_message_size: usize,
     pub read_ahead_cache_expire: Duration,
+    pub read_ahead_cache_create_expire: Duration,
+    pub read_ahead_cache_after_read_expire: Duration,
+    pub remote_read_concurrency: usize,
+    pub remote_read_timeout: Duration,
     pub crc_check_enable: bool,
 }
 
@@ -142,6 +146,10 @@ impl Default for TieredStoreConfig {
             read_ahead_message_count: 4096,
             read_ahead_message_size: 16 * 1024 * 1024,
             read_ahead_cache_expire: Duration::from_secs(15),
+            read_ahead_cache_create_expire: Duration::from_secs(180),
+            read_ahead_cache_after_read_expire: Duration::from_secs(10),
+            remote_read_concurrency: 16,
+            remote_read_timeout: Duration::from_secs(5),
             crc_check_enable: false,
         }
     }
