@@ -5097,6 +5097,190 @@ async fn get_ha_runtime_info_reports_current_commitlog_max_offset() {
     assert_eq!(ha_runtime_info.in_sync_slave_nums, 0);
 }
 
+#[cfg(feature = "tieredstore")]
+#[tokio::test]
+async fn tiered_query_rebuilds_missing_and_corrupt_tail_with_the_store_decoder() {
+    let root = tempdir().unwrap();
+    let topic = CheetahString::from_static_str("IndexRestore");
+    let key = CheetahString::from_static_str("shared");
+    let dir = root.path().join("tiered");
+    let active = dir.join("config/tiered-index/UNSEALED");
+    let create = || {
+        new_configured_test_store(
+            &root,
+            MessageStoreConfig {
+                ha_listen_port: 0,
+                flush_disk_type: FlushDiskType::AsyncFlush,
+                mapped_file_size_commit_log: 64 * 1024,
+                mapped_file_size_consume_queue: 20 * 100,
+                tiered_store_config: Some(TieredStoreConfig {
+                    storage_level: TieredStorageLevel::NotInDisk,
+                    storage_provider_id: "posix".into(),
+                    store_path_root_dir: dir.clone(),
+                    delete_file_enable: false,
+                    index_file_max_hash_slot_num: 32,
+                    index_file_max_index_num: 4,
+                    group_commit_count: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let mut store = create();
+    store.init().await.unwrap();
+    assert!(store.load().await);
+    store.start().await.unwrap();
+    for i in 0..3 {
+        let mut message = crate::append::test_message();
+        message.message_mut().set_topic(topic.clone());
+        message.metadata_mut().queue_id = 0;
+        message.message_mut().set_body(Some(Bytes::from(vec![i; 100])));
+        message.message_mut().set_keys(format!("shared single-{i}")).unwrap();
+        assert_eq!(
+            store.put_message(message).await.put_message_status(),
+            PutMessageStatus::PutOk
+        );
+    }
+    let tiered = store.tiered_store.as_ref().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while tiered.metrics().messages_dispatch_total() != 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let expected = tiered
+        .query_message(&topic, &key, 8, 0, i64::MAX, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(expected.message_maped_list.len(), 3);
+    let frames = expected.get_message_data().unwrap();
+    drop(expected);
+    store.shutdown().await;
+    drop(store);
+    let before = std::fs::read(&active).unwrap();
+    for damaged in [false, true] {
+        if damaged {
+            std::fs::write(&active, &before[..before.len() - 1]).unwrap();
+        } else {
+            std::fs::remove_file(&active).unwrap();
+        }
+        let mut reopened = create();
+        reopened.init().await.unwrap();
+        assert!(reopened.load().await);
+        let reader = reopened.tiered_store.as_ref().unwrap();
+        let result = reader
+            .query_message(&topic, &key, 8, 0, i64::MAX, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.get_message_data().unwrap(), frames);
+        assert_eq!(std::fs::read(&active).unwrap(), before);
+        let single = reader
+            .query_message(&topic, &"single-2".into(), 8, 0, i64::MAX, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(single.message_maped_list.len(), 1);
+        assert_eq!(std::fs::read_dir(dir.join("index")).unwrap().count(), 1);
+        reopened.shutdown().await;
+    }
+}
+
+#[cfg(feature = "tieredstore")]
+#[tokio::test]
+async fn tiered_query_fills_partial_local_hits_without_repeating_uploaded_records() {
+    let root = tempdir().unwrap();
+    let topic = CheetahString::from_static_str("HistoryTopic");
+    let key = CheetahString::from_static_str("shared");
+    let tiered = TieredStoreConfig {
+        storage_level: TieredStorageLevel::NotInDisk,
+        storage_provider_id: "posix".into(),
+        store_path_root_dir: root.path().join("tieredstore"),
+        delete_file_enable: false,
+        group_commit_count: 1,
+        ..Default::default()
+    };
+    let history = crate::tieredstore::History::new(tiered.clone());
+    let mut store = new_configured_test_store(
+        &root,
+        MessageStoreConfig {
+            ha_listen_port: 0,
+            flush_disk_type: FlushDiskType::AsyncFlush,
+            tiered_store_config: Some(tiered),
+            ..Default::default()
+        },
+    );
+    store.init().await.unwrap();
+    let old = encode_tiered_test_message(
+        &store,
+        &topic,
+        0,
+        125,
+        1000,
+        Bytes::from_static(b"historical"),
+        Some(key.clone()),
+    );
+    history.append(&topic, 0, old, 0, 1000, Some(key.to_string())).await;
+    history.persist().await;
+    drop(history);
+    assert!(store.load().await);
+    store.start().await.unwrap();
+    let mut message = crate::append::test_message();
+    message.message_mut().set_topic(topic.clone());
+    message.metadata_mut().queue_id = 1;
+    message.message_mut().set_body(Some(Bytes::from_static(b"recent")));
+    message.message_mut().set_keys(key.clone()).unwrap();
+    assert_eq!(
+        store.put_message(message).await.put_message_status(),
+        PutMessageStatus::PutOk
+    );
+    assert!(
+        store
+            .reput_message_service
+            .notify_handle()
+            .wait_until_dispatched(Duration::from_secs(10))
+            .await
+    );
+    assert_eq!(
+        store
+            .index_service
+            .query_offset(&topic, &key, 8, 0, i64::MAX)
+            .get_phy_offsets()
+            .len(),
+        1
+    );
+    let tiered = store.tiered_store.as_ref().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if tiered
+                .query_message(&topic, &key, 8, 0, i64::MAX, true)
+                .await
+                .unwrap()
+                .is_some_and(|result| result.message_maped_list.len() == 2)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both messages present in tiered storage");
+    for limit in [8, 2, 1] {
+        let result = store.query_message(&topic, &key, limit, 0, i64::MAX).await.unwrap();
+        let data = result.get_message_data().unwrap();
+        let records = rocketmq_protocol::message::frame::decode_batch_with_policy(&data, Default::default()).unwrap();
+        assert_eq!(records.len(), limit.min(2) as usize);
+        assert_eq!(records[0].body().unwrap().as_ref(), b"recent");
+        if limit > 1 {
+            assert_eq!(records[1].body().unwrap().as_ref(), b"historical");
+        }
+    }
+    store.shutdown().await;
+}
+
 #[tokio::test]
 async fn query_message_returns_each_physical_record_once_for_repeated_keys() {
     let temp_dir = tempdir().unwrap();

@@ -58,6 +58,7 @@ where
     pub(crate) read_ahead_cache: Arc<ReadAheadCache>,
     files: DashMap<FlatFileKey, Arc<TieredFlatFile<P>>>,
     index_file: IndexFileSegment<P>,
+    pub(crate) index: crate::index::LocalIndex<P>,
     cleanup_metrics: parking_lot::Mutex<CleanupMetrics>,
     pub(crate) deletions: Arc<TopicDeletions>,
     capabilities: TieredProviderCapabilities,
@@ -93,6 +94,12 @@ where
             metrics.clone(),
         );
         Self {
+            index: crate::index::LocalIndex::new(
+                config.clone(),
+                provider.clone(),
+                metadata_store.clone(),
+                metrics.clone(),
+            ),
             config,
             metadata_store,
             provider,
@@ -161,6 +168,12 @@ where
             flat_file.recover().await?;
         }
         self.recover_index_file().await?;
+        self.index.restore().await?;
+        let legacy = (self.index_file.segment_count().await? > 0).then_some(&self.index_file);
+        let recovered: Vec<_> = self.files.iter().map(|f| f.value().clone()).collect();
+        for file in recovered {
+            self.index.recover_queue(&file, legacy).await?;
+        }
         Ok(())
     }
 
@@ -188,7 +201,7 @@ where
     }
 
     pub async fn index_segment_count(&self) -> Result<usize, StoreError> {
-        self.index_file.segment_count().await
+        Ok(self.index_file.segment_count().await? + self.index.count().await)
     }
 
     pub fn get_or_create(&self, topic: String, queue_id: i32) -> Result<Arc<TieredFlatFile<P>>, StoreError> {
@@ -340,21 +353,11 @@ where
         queue_id: i32,
         mut offset: u64,
         messages: &[crate::dispatcher::local_source::LocalMessage],
+        indexed: &mut usize,
     ) -> Result<(), StoreError> {
         let mut entries = Vec::with_capacity(messages.len());
         for message in messages {
-            if message.store_timestamp >= 0 {
-                let keys = collect_index_keys(message.keys.as_deref(), message.uniq_key.as_deref(), None);
-                entries.extend(keys.into_iter().map(|key| TieredIndexEntry {
-                    topic: topic.to_owned(),
-                    key,
-                    queue_id,
-                    queue_offset: message.unit.queue_offset,
-                    commit_log_offset: offset,
-                    message_size: message.unit.size as usize,
-                    store_timestamp: message.store_timestamp,
-                }));
-            }
+            crate::index::collect(&mut entries, topic, queue_id, offset, message);
             offset += message.unit.size as u64;
         }
         if entries.is_empty() {
@@ -364,12 +367,7 @@ where
             .index_updates
             .try_read()
             .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
-        self.index_file
-            .append_group(
-                entries,
-                self.capabilities.supports(TieredProviderCapability::AtomicWrite),
-            )
-            .await
+        self.index.append(&entries, indexed).await
     }
 
     pub(crate) async fn query_index_entries(
@@ -384,11 +382,12 @@ where
             return Ok(Vec::new());
         }
 
-        if self.index_file.segment_count().await? == 0 {
-            return Ok(Vec::new());
+        let mut hits = self.index.query(topic, key, max_num, begin, end).await?;
+        if hits.len() < max_num && self.index_file.segment_count().await? > 0 {
+            hits.extend(self.index_file.query_entries(topic, key, max_num, begin, end).await?);
         }
-
-        self.index_file.query_entries(topic, key, max_num, begin, end).await
+        crate::index::merge(&mut hits, max_num);
+        Ok(hits)
     }
 
     async fn recover_index_file(&self) -> Result<(), StoreError> {
@@ -520,7 +519,11 @@ fn build_index_entries(request: &IndexFixture, tiered_commit_log_offset: u64) ->
     .collect()
 }
 
-fn collect_index_keys(raw_keys: Option<&str>, uniq_key: Option<&str>, offset_id: Option<&str>) -> Vec<String> {
+pub(crate) fn collect_index_keys(
+    raw_keys: Option<&str>,
+    uniq_key: Option<&str>,
+    offset_id: Option<&str>,
+) -> Vec<String> {
     let mut keys = Vec::new();
     if let Some(raw_keys) = raw_keys {
         for key in raw_keys.split_whitespace() {

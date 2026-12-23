@@ -561,18 +561,21 @@ async fn gt2_index_acknowledgement_retries_do_not_lose_keys_or_duplicate_records
     for at in [3, 4] {
         let mut f = Fixture::new(4);
         f.config.message_index_enable = true;
+        // The third and fourth writes now publish whole objects. Make the
+        // second scenario split one group, then lose the second acknowledgment.
+        f.config.index_file_max_index_num = if at == 3 { 8 } else { 4 };
+        f.config.index_file_max_hash_slot_num = 32;
         f.provider.at = at;
         f.provider.fault = Fault::TimeoutAfter;
         let store = f.open().await;
         tokio::time::pause();
         notify(&store, 4);
-        if at == 3 {
-            until(|| pull(&store).watermarks().summary().backoff == 1).await;
-            advance(Duration::from_millis(110)).await;
-        }
+        until(|| pull(&store).watermarks().summary().backoff == 1).await;
+        advance(Duration::from_millis(110)).await;
         dispatched(&store, 4).await;
         tokio::time::resume();
-        assert_eq!(pull(&store).context.files.index_segment_count().await.unwrap(), 1);
+        assert_eq!(pull(&store).context.files.index_segment_count().await.unwrap(), at - 2);
+        assert_eq!(f.writes(), at + 1);
         ordered(&store, 0, 4).await;
         let hits = store
             .fetcher()
@@ -588,6 +591,7 @@ async fn gt2_index_acknowledgement_retries_do_not_lose_keys_or_duplicate_records
 async fn gt2_indexed_group_does_not_issue_per_record_writes() {
     let mut f = Fixture::new(64);
     f.config.message_index_enable = true;
+    f.config.index_file_max_hash_slot_num = 256;
     let store = f.open().await;
     notify(&store, 64);
     dispatched(&store, 64).await;
@@ -605,7 +609,7 @@ async fn gt2_indexed_group_does_not_issue_per_record_writes() {
         }
     }
     reopened.shutdown().await.unwrap();
-    assert!(writes <= 4, "64 messages, 128 index keys required {writes} writes");
+    assert_eq!(writes, 3, "two data tails and one full index object");
 }
 
 #[tokio::test]

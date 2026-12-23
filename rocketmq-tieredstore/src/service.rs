@@ -87,7 +87,7 @@ where
             if service.is_none() {
                 *service = Some(MetadataFlushService::start(
                     self.parent_task_group.clone(),
-                    flat_file_store.metadata_store.clone(),
+                    flat_file_store.clone(),
                     config.metadata_flush_interval,
                     shutdown.child_token(),
                 )?);

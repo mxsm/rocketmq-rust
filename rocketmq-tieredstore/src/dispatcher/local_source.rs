@@ -62,6 +62,13 @@ pub trait LocalQueueSource: Send + Sync {
     /// Return None in that case so the dispatcher can handle the gap.
     fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError>;
 
+    /// Reuse the broker's CommitLog parser on a retained tiered frame.
+    /// The unit's physical position is now relative to the tiered queue.
+    /// Synthetic sources without a CommitLog codec can omit the decoder.
+    fn decode_index_message(&self, _unit: &LocalCqUnit, _bytes: Bytes) -> Result<Option<LocalMessage>, StoreError> {
+        Ok(None)
+    }
+
     /// Returns the lower time boundary within the local range, or zero for an absent queue.
     fn offset_by_time(&self, topic: &str, queue_id: i32, timestamp_millis: i64) -> i64;
 }

@@ -283,6 +283,11 @@ where
     /// a source supports recovery and queries and has no upload workers.
     pub fn with_local_source(mut self, source: Option<Arc<dyn LocalQueueSource>>) -> Result<Self, StoreError> {
         if let Some(source) = source {
+            self.flat_file_store
+                .index
+                .source
+                .set(source.clone())
+                .map_err(|_| crate::error::request_invalid(StoreOperation::Load))?;
             self.pull = Some(Arc::new(PullDispatcher::new(
                 self.config.clone(),
                 self.flat_file_store.clone(),

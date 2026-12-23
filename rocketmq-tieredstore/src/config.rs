@@ -47,6 +47,8 @@ pub struct TieredStoreConfig {
     pub consume_queue_segment_size: u64,
     pub index_file_max_hash_slot_num: u32,
     pub index_file_max_index_num: u32,
+    /// Maximum age of an active local index before publication.
+    pub index_seal_interval: Duration,
     pub message_index_enable: bool,
     pub storage_provider_id: String,
     pub metadata_provider: String,
@@ -91,6 +93,7 @@ impl Default for TieredStoreConfig {
             consume_queue_segment_size: 100 * 1024 * 1024,
             index_file_max_hash_slot_num: 5_000_000,
             index_file_max_index_num: 20_000_000,
+            index_seal_interval: Duration::from_secs(3600),
             message_index_enable: true,
             storage_provider_id: "posix".to_owned(),
             metadata_provider: "json".to_owned(),

@@ -1,0 +1,254 @@
+// Copyright 2023 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::{IndexFileSegment, MemoryProvider, PosixProvider, TieredMetadataStore};
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn fixture(root: &TempDir, slots: u32, count: u32) -> LocalIndex<PosixProvider> {
+    let config = Arc::new(TieredStoreConfig {
+        store_path_root_dir: root.path().into(),
+        index_file_max_index_num: count,
+        index_file_max_hash_slot_num: slots,
+        ..Default::default()
+    });
+    LocalIndex::new(
+        config.clone(),
+        PosixProvider::new(root.path().into()),
+        Arc::new(JsonMetadataStore::new(config)),
+        Arc::default(),
+    )
+}
+
+fn entry(key: &str, offset: i64) -> TieredIndexEntry {
+    TieredIndexEntry {
+        topic: "Topic".into(),
+        key: key.into(),
+        queue_id: 0,
+        queue_offset: offset,
+        commit_log_offset: offset as u64 * 8,
+        message_size: 8,
+        store_timestamp: (offset + 1) * 1000,
+    }
+}
+
+#[tokio::test]
+async fn collision_chain_returns_oldest_key_beyond_512() -> Result<(), StoreError> {
+    let legacy = IndexFileSegment::with_limits("index".into(), MemoryProvider::default(), 1, 1024);
+    legacy.append_entry(&entry("oldest", 0)).await?;
+    let mut entries = vec![entry("oldest", 0)];
+    // All records collide modulo two, only one of the two slots is occupied.
+    for offset in 1..=520 {
+        let other = entry("oldestAA", offset);
+        legacy.append_entry(&other).await?;
+        entries.push(other);
+    }
+    assert_eq!(
+        legacy.query_entries("Topic", "oldest", 1, 0, i64::MAX).await?,
+        [entry("oldest", 0)]
+    );
+    let root = tempfile::tempdir().unwrap();
+    let index = fixture(&root, 2, 522);
+    index.append(&entries, &mut 0).await?;
+    assert_eq!(
+        index.query("Topic", "oldest", 1, 0, i64::MAX).await?,
+        [entries[0].clone()]
+    );
+    assert_eq!(index.provider.io_snapshot().write_operations, 0);
+    index.append(&[entry("oldestAA", 521)], &mut 0).await?;
+    assert!(!index.path.exists());
+    assert_eq!(
+        index.query("Topic", "oldest", 1, 0, i64::MAX).await?,
+        [entries[0].clone()]
+    );
+    assert_eq!(index.provider.io_snapshot().write_operations, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn differential_across_active_and_sealed_files() -> Result<(), StoreError> {
+    let root = tempfile::tempdir().unwrap();
+    let index = fixture(&root, 32, 8);
+    let legacy = IndexFileSegment::with_limits("legacy".into(), MemoryProvider::default(), 32, 8);
+    let keys = ["apple", "🍎", "Aa", "BB", "missing"];
+    let entries: Vec<_> = (0..22).map(|n| entry(keys[n as usize % 4], n)).collect();
+    for item in &entries {
+        legacy.append_entry(item).await?;
+    }
+    for group in entries.chunks(5) {
+        index.append(group, &mut 0).await?;
+    }
+    let io = index.provider.io_snapshot();
+    assert_eq!((io.read_operations, io.write_operations), (0, 2));
+    assert_eq!(index.metadata.index_objects().len(), 2);
+    assert!(index.path.exists());
+    let restored = fixture(&root, 32, 8);
+    restored.metadata.load().await?;
+    restored.restore().await?;
+    for key in keys {
+        for (begin, end) in [
+            (0, i64::MAX),
+            (1000, 1000),
+            (5001, 16000),
+            (13000, 20000),
+            (21000, 22000),
+            (30000, 40000),
+        ] {
+            for limit in [1, 2, 4, 32] {
+                let expected = legacy.query_entries("Topic", key, limit, begin, end).await?;
+                let result = restored.query("Topic", key, limit, begin, end).await?;
+                assert_eq!(result, expected, "{key} {limit} {begin} {end}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn exact_ranges_skip_non_overlapping_objects_and_never_read_whole_files() -> Result<(), StoreError> {
+    let root = tempfile::tempdir().unwrap();
+    let index = fixture(&root, 4096, 2);
+    index
+        .append(
+            &[
+                entry("x", 0),
+                entry("y", 1),
+                entry("x", 2),
+                entry("y", 3),
+                entry("z", 4),
+            ],
+            &mut 0,
+        )
+        .await?;
+    assert_eq!(index.query("Topic", "z", 10, 5000, 5100).await?, [entry("z", 4)]);
+    assert_eq!(index.provider.io_snapshot().read_operations, 0);
+    assert_eq!(index.query("Topic", "x", 10, 1000, 1000).await?, [entry("x", 0)]);
+    let io = index.provider.io_snapshot();
+    assert_eq!(io.read_operations, 4);
+    assert_eq!(io.bytes_read, 40 + 8 + 48 + 6);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn elapsed_time_and_slot_occupancy_seal_independent_of_count() -> Result<(), StoreError> {
+    let root = tempfile::tempdir().unwrap();
+    let index = fixture(&root, 8, 100);
+    index.append(&[entry("key", 0)], &mut 0).await?;
+    tokio::time::advance(Duration::from_secs(3599)).await;
+    index.seal_due().await?;
+    assert!(index.path.exists());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    index.seal_due().await?;
+    assert!(!index.path.exists());
+    let by_slot = fixture(&root, 1, 100);
+    by_slot.metadata.load().await?;
+    let mut entries = vec![entry("key", 1), entry("key", 2), entry("key", 3)];
+    for e in &mut entries {
+        e.store_timestamp = 1000;
+    }
+    by_slot.append(&entries, &mut 0).await?;
+    assert_eq!(by_slot.count().await, 4);
+    entries.insert(0, entry("key", 0));
+    assert_eq!(by_slot.query("Topic", "key", 10, 1000, 1000).await?, entries);
+    assert_eq!(by_slot.provider.io_snapshot().write_operations, 3);
+    assert_eq!(
+        by_slot.metadata.index_objects()[0].path,
+        "index/00000000000000001000-00000000000000001000"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reopen_before_upload_and_after_upload_before_checkpoint() -> Result<(), StoreError> {
+    for uploaded in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let index = fixture(&root, 16, 2);
+        let items = [entry("A", 0), entry("A", 1)];
+        index.append(&items[..1], &mut 0).await?;
+        let obstacle = root.path().join("config/tieredStoreMetadata.json.tmp");
+        if uploaded {
+            std::fs::create_dir(&obstacle).unwrap();
+            assert!(index.append(&items[1..], &mut 0).await.is_err());
+            assert_eq!(index.provider.io_snapshot().write_operations, 1);
+            assert!(!root.path().join("config/tieredStoreMetadata.json").exists());
+            assert_eq!(index.query("Topic", "A", 8, 0, i64::MAX).await?, items);
+            std::fs::remove_dir(&obstacle).unwrap();
+        }
+        assert!(index.path.exists());
+        drop(index);
+        let restored = fixture(&root, 16, 2);
+        restored.metadata.load().await?;
+        restored.restore().await?;
+        if uploaded {
+            restored.seal_due().await?;
+        } else {
+            restored.append(&items[1..], &mut 0).await?;
+        }
+        assert_eq!(restored.count().await, 1);
+        assert!(!restored.path.exists());
+        let reopened = fixture(&root, 16, 2);
+        reopened.metadata.load().await?;
+        reopened.restore().await?;
+        assert_eq!(reopened.metadata.index_objects().len(), 1);
+        assert_eq!(reopened.query("Topic", "A", 8, 0, i64::MAX).await?, items);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn crash_after_durable_catalog_does_not_publish_the_same_object_twice() -> Result<(), StoreError> {
+    let root = tempfile::tempdir().unwrap();
+    let index = fixture(&root, 32, 2);
+    let items = [entry("A", 0), entry("A", 1)];
+    index.append(&items, &mut 0).await?;
+    let object = index.metadata.index_objects().pop().unwrap();
+    // Model death between the durable metadata rename and local unlink.
+    std::fs::copy(root.path().join(&object.path), &index.path).unwrap();
+    let restored = fixture(&root, 32, 2);
+    restored.metadata.load().await?;
+    restored.restore().await?;
+    restored.seal_due().await?;
+    assert_eq!(restored.count().await, 1);
+    assert!(!restored.path.exists());
+    assert_eq!(restored.provider.io_snapshot().write_operations, 0);
+    assert_eq!(restored.query("Topic", "A", 8, 0, i64::MAX).await?, items);
+    Ok(())
+}
+
+#[tokio::test]
+async fn out_of_order_queues_only_publish_when_the_file_is_full() -> Result<(), StoreError> {
+    let root = tempfile::tempdir().unwrap();
+    let index = fixture(&root, 32, 4);
+    let mut batch = [entry("key", 9), entry("key", 1), entry("key", 4), entry("key", 2)];
+    for (id, record) in batch.iter_mut().enumerate() {
+        record.queue_id = id as i32;
+    }
+    for item in &batch[..3] {
+        index.append(std::slice::from_ref(item), &mut 0).await?;
+    }
+    assert_eq!(index.provider.io_snapshot().write_operations, 0);
+    assert_eq!(index.query("Topic", "key", 8, 2000, 2000).await?, [batch[1].clone()]);
+    drop(index);
+    let restored = fixture(&root, 32, 4);
+    restored.restore().await?;
+    restored.append(&batch[3..], &mut 0).await?;
+    assert_eq!(restored.provider.io_snapshot().write_operations, 1);
+    assert_eq!(restored.metadata.index_objects()[0].begin_timestamp, 2000);
+    assert_eq!(restored.metadata.index_objects()[0].end_timestamp, 10000);
+    assert_eq!(restored.query("Topic", "key", 8, 2000, 2000).await?, [batch[1].clone()]);
+    batch.sort_by_key(|e| e.store_timestamp);
+    assert_eq!(restored.query("Topic", "key", 8, 0, 10000).await?, batch);
+    Ok(())
+}

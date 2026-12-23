@@ -27,7 +27,7 @@ use crate::file::index_generation::IndexGenerationManager;
 use crate::file::index_generation::IndexGenerationMetadata;
 use crate::provider::TieredStoreProvider;
 
-mod codec;
+pub(crate) mod codec;
 
 use self::codec::decode_header;
 use self::codec::decode_record_header;
@@ -193,6 +193,7 @@ where
         target.append_entry_raw(entry).await
     }
 
+    #[cfg(test)]
     /// Write whole groups using the same segment and manifest codecs as the
     /// single-entry writer. Queries never observe a partially built slot chain.
     pub(crate) async fn append_group(
@@ -270,6 +271,7 @@ where
         Ok(())
     }
 
+    #[cfg(test)]
     fn encode_group(&self, entries: &[TieredIndexEntry], begin: i64) -> Result<Bytes, StoreError> {
         let op = StoreOperation::AppendDerived;
         let slots = self.hash_slot_count.min(entries.len()).max(1);
@@ -670,11 +672,20 @@ where
             .read_slot(StoreOperation::Read, path, slot_position(slot_index))
             .await?;
         let mut result = Vec::new();
-        let mut remaining = 512;
-        while next_offset > 0 && remaining > 0 && result.len() < max_count {
+        let started = std::time::Instant::now();
+        while next_offset > 0 && result.len() < max_count {
+            if started.elapsed() >= std::time::Duration::from_secs(5) {
+                return Err(error::contract_error(
+                    &rocketmq_error::STORAGE_OPERATION_TIMED_OUT,
+                    StoreOperation::Read,
+                ));
+            }
             let Some(record) = self.read_record(path, next_offset, header.begin_timestamp).await? else {
                 break;
             };
+            if record.previous_offset >= next_offset {
+                return Err(error::state_corrupted(StoreOperation::Read));
+            }
             next_offset = record.previous_offset;
             if record.hash_code == hash_code
                 && record.entry.topic == topic
@@ -683,7 +694,6 @@ where
             {
                 result.push(record.entry);
             }
-            remaining -= 1;
         }
         Ok(result)
     }

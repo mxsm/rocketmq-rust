@@ -18,6 +18,7 @@ pub mod error;
 pub mod factory;
 pub mod fetcher;
 pub mod file;
+mod index;
 pub mod lifecycle;
 pub mod metadata;
 pub mod provider;

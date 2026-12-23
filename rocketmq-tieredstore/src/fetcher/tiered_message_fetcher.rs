@@ -544,7 +544,9 @@ where
                         .read_commit_log(entry.commit_log_offset, entry.message_size)
                         .await?
                     {
-                        values.push(message);
+                        if self.flat_file_store.index.matches(&entry, &message)? {
+                            values.push(message);
+                        }
                     }
                 }
                 let success = !values.is_empty();
