@@ -297,6 +297,21 @@ impl Layout {
         Ok(())
     }
 
+    pub(crate) async fn bind_prefix(&self, migrating: bool) -> Result<(), StoreError> {
+        let prefix = if self.explicit.is_some() {
+            self.namespace.clone()
+        } else if migrating || exists(&self.local.join(&self.namespace)).await? {
+            tracing::warn!("existing tiered layout detected, retaining the original storage root");
+            self.namespace.clone()
+        } else {
+            format!("tiered/{}", self.namespace)
+        };
+        if *self.prefix.get_or_init(|| prefix.clone()) != prefix {
+            return Err(corrupt());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn prepare(&self, metadata: &JsonMetadataStore) -> Result<(), StoreError> {
         let old = self.local.join("config");
         let new = self.state_root().join("config");
@@ -311,17 +326,7 @@ impl Layout {
         } else {
             (self.discover().await?, 0)
         };
-        let prefix = if self.explicit.is_some() {
-            self.namespace.clone()
-        } else if moves.is_some() || exists(&self.local.join(&self.namespace)).await? {
-            tracing::warn!("existing tiered layout detected, retaining the original storage root");
-            self.namespace.clone()
-        } else {
-            format!("tiered/{}", self.namespace)
-        };
-        if *self.prefix.get_or_init(|| prefix.clone()) != prefix {
-            return Err(corrupt());
-        }
+        self.bind_prefix(moves.is_some()).await?;
         let destination = self.data_root()?;
         if moves.as_ref().is_some_and(|m| m.destination != destination) {
             return Err(corrupt());

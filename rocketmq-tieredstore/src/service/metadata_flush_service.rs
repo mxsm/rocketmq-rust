@@ -55,6 +55,9 @@ impl MetadataFlushService {
                             biased;
                             _=shutdown.cancelled()=>break,
                             _=timer.tick()=> {
+                                if !files.may_write() {
+                                    continue;
+                                }
                                 if let Err(error)=files.metadata_store.flush().await {
                                     tracing::warn!(code=?error.descriptor().code(),"tiered metadata checkpoint failed");
                                 }
@@ -71,6 +74,9 @@ impl MetadataFlushService {
                             biased;
                             _=shutdown.cancelled()=>break,
                             _=seal_timer.tick()=> {
+                                if !files.may_write() {
+                                    continue;
+                                }
                                 if let Err(error) = files.index.seal_due().await {
                                     tracing::warn!(code=?error.descriptor().code(),"tiered index publication failed");
                                 }

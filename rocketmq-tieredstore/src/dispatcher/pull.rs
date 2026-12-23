@@ -17,6 +17,7 @@
 pub(crate) mod group_commit;
 mod lineage;
 mod queue_state;
+mod role;
 mod scheduler;
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,7 @@ struct Context<P: TieredStoreProvider> {
     repairs: AtomicU64,
     metrics: Arc<TieredStoreMetrics>,
     stop: CancellationToken,
+    role: role::Role,
 }
 
 impl<P: TieredStoreProvider> Context<P> {
@@ -94,7 +96,6 @@ pub struct PullDispatcher<P: TieredStoreProvider> {
     context: Arc<Context<P>>,
     owner: TaskOperationOwner,
     started: AtomicBool,
-    deferred: AtomicBool,
 }
 
 impl<P: TieredStoreProvider> PullDispatcher<P> {
@@ -123,6 +124,7 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
             metrics.clone(),
         ));
         files.bind_dispatch(&source, &signals);
+        let stop = group.cancellation_token().child_token();
         let context = Arc::new(Context {
             source,
             config,
@@ -131,13 +133,13 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
             used: Arc::default(),
             repairs: AtomicU64::default(),
             metrics,
-            stop: group.cancellation_token().child_token(),
+            role: role::Role::new(&stop),
+            stop,
         });
         Ok(Self {
             context,
             owner: TaskOperationOwner::new(group, TaskKind::Service),
             started: AtomicBool::new(false),
-            deferred: AtomicBool::new(false),
         })
     }
 
@@ -151,14 +153,18 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
     pub async fn checkpointed_queues(&self) -> Result<Vec<crate::TopicQueueMetadata>, StoreError> {
         use crate::TieredMetadataStore;
 
-        self.context.register_pending();
+        if self.is_master() {
+            self.context.register_pending();
+        }
         let metadata = &self.context.files.metadata_store;
         let mut queues = metadata.list_queues().await?;
         for queue in &mut queues {
             let (_, gap_end) = metadata.queue_gap_summary(&queue.topic, queue.queue_id);
             queue.max_offset = queue.max_offset.max(gap_end);
         }
-        metadata.flush().await?;
+        if self.is_master() {
+            metadata.flush().await?;
+        }
         Ok(queues)
     }
 
@@ -168,7 +174,7 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
 
     pub fn shutdown_report(&self) -> PullShutdownReport {
         PullShutdownReport {
-            deferred: self.deferred.load(Ordering::Acquire),
+            deferred: self.context.role.deferred.load(Ordering::Acquire),
         }
     }
 
@@ -176,35 +182,41 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
         if self.started.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        for index in 0..self.context.signals.shards.len() {
-            if let Err(err) = self.owner.task_group().spawn_draining_operation(
-                self.owner.operation(),
-                "tiered-pull-worker",
-                scheduler::run(self.context.clone(), index),
-            ) {
-                self.context.stop.cancel();
-                self.owner.cancel();
-                return Err(crate::error::runtime_error(StoreOperation::Start, err));
-            }
+        let group = self.owner.task_group();
+        if let Err(err) = group.spawn_draining_operation(
+            self.owner.operation(),
+            "tiered-role-supervisor",
+            role::supervise(self.context.clone(), group.clone()),
+        ) {
+            self.context.stop.cancel();
+            self.owner.cancel();
+            return Err(crate::error::runtime_error(StoreOperation::Start, err));
         }
         Ok(())
     }
 
     pub async fn shutdown(&self) -> Result<PullShutdownReport, StoreError> {
-        if self.started.swap(false, Ordering::AcqRel) {
+        if self.started.swap(false, Ordering::AcqRel) && self.is_master() {
             self.context.register_pending();
         }
         self.context.stop.cancel();
         let joined = self
             .owner
             .operation()
-            .wait(self.owner.task_group(), self.context.config.shutdown_drain_timeout)
+            // The inner deadline bounds data I/O. Allow the supervisor to
+            // confirm aborted workers before returning to the parent.
+            .wait(
+                self.owner.task_group(),
+                self.context.config.shutdown_drain_timeout + std::time::Duration::from_secs(1),
+            )
             .await
             .map_err(|error| crate::error::runtime_error(StoreOperation::Shutdown, error))?;
         if !joined {
-            self.deferred.store(true, Ordering::Release);
+            self.context.role.deferred.store(true, Ordering::Release);
         }
-        self.context.files.metadata_store.flush().await?;
+        if self.is_master() {
+            self.context.files.metadata_store.flush().await?;
+        }
         Ok(self.shutdown_report())
     }
 }

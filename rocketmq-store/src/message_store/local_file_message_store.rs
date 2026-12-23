@@ -2355,8 +2355,8 @@ impl MessageStoreEngine for LocalFileMessageStore {
         self.commit_log.sync_broker_role(broker_role);
         self.refresh_controller_confirm_offset_after_role_change();
         #[cfg(feature = "tieredstore")]
-        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
-            pull.local_history_changed(None);
+        if let Some(tiered) = &self.tiered_store {
+            tiered.change_role(broker_role != BrokerRole::Slave);
         }
         self.sync_timer_message_store_role();
         #[cfg(feature = "extended_timeline")]
@@ -2385,8 +2385,8 @@ impl MessageStoreEngine for LocalFileMessageStore {
         self.commit_log.sync_broker_role(broker_role);
         self.refresh_controller_confirm_offset_after_role_change();
         #[cfg(feature = "tieredstore")]
-        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
-            pull.local_history_changed(None);
+        if let Some(tiered) = &self.tiered_store {
+            tiered.change_role(broker_role != BrokerRole::Slave);
         }
         self.sync_timer_message_store_role();
         Ok(true)

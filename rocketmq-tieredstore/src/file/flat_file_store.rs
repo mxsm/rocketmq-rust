@@ -231,6 +231,22 @@ where
         });
     }
 
+    pub(crate) fn may_write(&self) -> bool {
+        self.dispatch.get().is_none_or(|d| {
+            d.signals
+                .upgrade()
+                .is_some_and(|s| s.master.load(std::sync::atomic::Ordering::Acquire))
+        })
+    }
+
+    pub(crate) async fn wait_for_master(&self) {
+        if let Some(signals) = self.dispatch.get().and_then(|d| d.signals.upgrade()) {
+            while !signals.master.load(std::sync::atomic::Ordering::Acquire) {
+                signals.promoted.notified().await;
+            }
+        }
+    }
+
     fn lag(&self) -> Option<Vec<TieredDispatchBehind>> {
         let dispatch = self.dispatch.get()?;
         let source = dispatch.source.upgrade()?;
@@ -504,6 +520,9 @@ where
     }
 
     pub async fn cleanup_expired(&self, now_millis: i64) -> Result<(), StoreError> {
+        if !self.may_write() {
+            return Ok(());
+        }
         // Cold queues are still subject to retention. Reopen only those
         // with an expired candidate, leaving other idle queues cold.
         for segment in self.metadata_store.list_all_file_segments().await? {

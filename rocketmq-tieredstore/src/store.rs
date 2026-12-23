@@ -371,6 +371,16 @@ where
     P: TieredStoreProvider,
 {
     async fn load(&self) -> Result<(), StoreError> {
+        if let Some(pull) = self.pull.as_ref().filter(|p| !p.is_master()) {
+            // Open committed handles lazily. Scanning or repairing the shared
+            // directory here could adopt another broker's uncheckpointed tail.
+            if let Some(layout) = &self.layout {
+                layout.bind_prefix(false).await?;
+            }
+            self.metadata_store.load().await?;
+            pull.standby_loaded(self.layout.is_some());
+            return Ok(());
+        }
         if let Some(layout) = &self.layout {
             layout.prepare(&self.metadata_store).await?;
         }

@@ -1650,3 +1650,135 @@ async fn topic_switch_late_cq_publication_does_not_replay_disabled_writes() {
     store.shutdown().await.unwrap();
     assert_eq!(f.reads(), 1);
 }
+
+async fn start_replica(f: &Fixture) -> TieredStore<Provider> {
+    let store = f.build().with_local_source(Some(f.source.clone())).unwrap();
+    pull(&store).set_master(false);
+    store.load().await.unwrap();
+    store.start().await.unwrap();
+    store
+}
+
+#[tokio::test]
+async fn role_replica_does_not_adopt_or_delete_the_masters_files() {
+    let primary = Fixture::new(2);
+    primary.source.max.store(2, SeqCst);
+    let master = primary.open().await;
+    notify(&master, 2);
+    dispatched(&master, 2).await;
+    let mut standby = Fixture::new(2);
+    standby.provider.inner = primary.provider.inner.clone();
+    standby.source.max.store(2, SeqCst);
+    let replica = start_replica(&standby).await;
+    notify(&replica, 2);
+    assert_eq!(replica.consume_queue_min_offset(TOPIC, 0), None);
+    let page = replica.fetcher().get_message(TOPIC.into(), 0, 0, 2).await.unwrap();
+    assert!(page.messages.is_empty());
+    replica.topic_deletions().bind_source(|| 8192);
+    replica.request_topic_deletion(TOPIC);
+    tokio::time::pause();
+    advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    assert!(replica.topic_deletions().pending(TOPIC));
+    assert_eq!(standby.reads(), 0);
+    assert_eq!(standby.writes(), 0);
+    assert!(!pull(&replica).holds_wal_pin());
+    ordered(&master, 0, 2).await;
+
+    // Hand off a fresh queue on the same provider to the other broker.
+    pull(&master).set_master(false);
+    until(|| !pull(&master).holds_wal_pin()).await;
+    let previous = primary.writes();
+    pull(&replica).set_master(true);
+    for store in [&master, &replica] {
+        pull(store).watermarks().notify("Returns", 0, 2);
+    }
+    dispatched(&replica, 2).await;
+    until(|| !replica.topic_deletions().pending(TOPIC)).await;
+    assert_eq!(standby.writes(), 2);
+    assert_eq!(primary.writes(), previous);
+    assert_eq!(master.metrics().messages_dispatch_total(), 2);
+    replica.shutdown().await.unwrap();
+    master.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn role_first_promotion_uses_the_two_minute_offset_and_keeps_replica_notifications() {
+    let f = Fixture::new(2);
+    f.source.max.store(7, SeqCst);
+    f.source.start.store(5, SeqCst);
+    let store = start_replica(&f).await;
+    notify(&store, 7);
+    let dispatcher = pull(&store);
+    assert!(dispatcher.checkpointed_queues().await.unwrap().is_empty());
+    assert!(!f.dir.path().join("config/tieredStoreMetadata.json").exists());
+    dispatcher.set_master(true);
+    dispatched(&store, 2).await;
+    dispatcher.set_master(false);
+    until(|| !dispatcher.holds_wal_pin()).await;
+    assert_eq!(f.snapshot()["queues"]["Orders@0"]["consume_queue_end"], 7);
+    ordered(&store, 5, 7).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn role_repeated_handoffs_wait_for_inflight_commit_and_never_duplicate_a_group() {
+    let mut f = Fixture::new(2);
+    f.provider.at = 1;
+    f.provider.fault = Fault::Stall;
+    f.source.max.store(2, SeqCst);
+    let store = f.open().await;
+    notify(&store, 2);
+    until(|| f.writes() == 1).await;
+    let dispatcher = pull(&store);
+    dispatcher.set_master(false);
+    assert!(dispatcher.holds_wal_pin());
+    f.source.max.store(4, SeqCst);
+    notify(&store, 4);
+    for _ in 0..10 {
+        dispatcher.set_master(true);
+        dispatcher.set_master(false);
+        tokio::task::yield_now().await;
+    }
+    assert_eq!((f.reads(), f.writes()), (2, 1));
+    f.provider.resume.notify_one();
+    until(|| !dispatcher.holds_wal_pin()).await;
+    assert_eq!((f.reads(), f.writes()), (2, 2));
+    assert_eq!(f.snapshot()["queues"]["Orders@0"]["consume_queue_end"], 2);
+    for end in (4..=12).step_by(2) {
+        f.source.max.store(end, SeqCst);
+        notify(&store, end);
+        dispatcher.set_master(true);
+        dispatcher.set_master(true);
+        dispatched(&store, end as u64).await;
+        dispatcher.set_master(false);
+        dispatcher.set_master(false);
+        until(|| !dispatcher.holds_wal_pin()).await;
+        assert_eq!(f.writes(), end as usize);
+    }
+    ordered(&store, 0, 12).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn role_demotion_deadline_releases_the_pin_and_promotion_replays_a_stalled_group() {
+    let mut f = Fixture::new(2);
+    f.config.shutdown_drain_timeout = Duration::from_millis(50);
+    f.provider.at = 1;
+    f.provider.fault = Fault::Stall;
+    f.source.max.store(2, SeqCst);
+    let store = f.open().await;
+    notify(&store, 2);
+    until(|| f.writes() == 1).await;
+    let dispatcher = pull(&store);
+    let start = Instant::now();
+    dispatcher.set_master(false);
+    until(|| !dispatcher.holds_wal_pin()).await;
+    assert!(start.elapsed() >= f.config.shutdown_drain_timeout);
+    assert!(dispatcher.shutdown_report().deferred);
+    assert_eq!(dispatcher.buffered_bytes(), 0);
+    dispatcher.set_master(true);
+    dispatched(&store, 2).await;
+    ordered(&store, 0, 2).await;
+    store.shutdown().await.unwrap();
+}

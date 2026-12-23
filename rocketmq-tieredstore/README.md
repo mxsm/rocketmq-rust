@@ -197,6 +197,20 @@ the old contract. The existing `Sync + Clone + 'static` bounds remain in place.
    length blocks that queue. A missing local range is recorded as a gap
    before uploads resume in a new segment.
 
+### Broker role changes
+
+Only a master runs upload workers. On demotion the broker stops reading new
+messages, drains buffered groups within `shutdownDrainTimeout`, checkpoints
+the queue ends and releases its tiered WAL pin. An interrupted group can be
+replayed from the local log on promotion. A slave can serve tiered reads from
+its local checkpoint. It never discovers queues by scanning shared storage.
+
+A promoted broker resumes from its own tiered metadata. Without that metadata
+it starts at the offset for **two minutes ago**, bounded by local retention.
+It cannot guarantee continuity with uploads from the previous master. Remote
+metadata and writer fencing are deferred to the object storage phase. A role
+change alone cannot protect shared objects against a split brain.
+
 ### Read Path
 
 `DefaultTieredMessageFetcher` resolves reads through the flat-file store:
