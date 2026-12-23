@@ -533,9 +533,9 @@ pub struct TimerMessageStore {
     pub curr_queue_offset: AtomicI64,
     pub last_enqueue_but_expired_time: u64,
     pub last_enqueue_but_expired_store_time: u64,
-    /// When the enqueue stage last read a timer source, and the store time of that source.
+    /// When the enqueue stage last read a timer source, and how long that source had waited then.
     last_source_read_time_ms: AtomicI64,
-    last_source_store_time_ms: AtomicI64,
+    last_source_wait_ms: AtomicI64,
     pub timer_metrics: TimerMetrics,
     store_context: Option<TimerStoreContext>,
     message_store_config: Arc<MessageStoreConfig>,
@@ -1088,9 +1088,7 @@ impl TimerMessageStore {
         let since_read_ms = now_ms.saturating_sub(self.last_source_read_time_ms.load(Ordering::Acquire));
         // A read time ahead of the clock means the clock moved back, so that read is not recent.
         if (0..2000).contains(&since_read_ms) {
-            now_ms
-                .saturating_sub(self.last_source_store_time_ms.load(Ordering::Relaxed))
-                .max(0)
+            self.last_source_wait_ms.load(Ordering::Relaxed)
         } else {
             0
         }
@@ -1285,7 +1283,7 @@ impl TimerMessageStore {
             last_enqueue_but_expired_time: 0,
             last_enqueue_but_expired_store_time: 0,
             last_source_read_time_ms: AtomicI64::new(0),
-            last_source_store_time_ms: AtomicI64::new(0),
+            last_source_wait_ms: AtomicI64::new(0),
             timer_metrics: TimerMetrics::new(Some(timer_metrics_path)),
             store_context: None,
             message_store_config,
@@ -2312,12 +2310,14 @@ impl TimerMessageStore {
         };
         let mut owned_elsewhere = 0usize;
         let mut overdue_timers = Vec::new();
+        // The frames have just been read, which can be well after the batch started.
+        let read_time_ms = self.clock.read().wall_time_ms();
 
         for (cq_unit, frame) in batch.into_iter().zip(frames) {
             if let TimerSourceRead::Frame { message, .. } = &frame {
-                self.last_source_store_time_ms
-                    .store(message.meta.store_timestamp, Ordering::Relaxed);
-                self.last_source_read_time_ms.store(wall_time_ms, Ordering::Release);
+                let waited_ms = read_time_ms.saturating_sub(message.meta.store_timestamp).max(0);
+                self.last_source_wait_ms.store(waited_ms, Ordering::Relaxed);
+                self.last_source_read_time_ms.store(read_time_ms, Ordering::Release);
             }
             let frame = match overdue_bound {
                 Some(bound) => match self.check_overdue(frame, cq_unit.queue_offset, bound) {
@@ -5551,7 +5551,16 @@ mod tests {
         assert_eq!(timer_message_store.get_enqueue_behind_millis(), 5_500);
         assert_eq!(timer_message_store.get_enqueue_behind(), 5);
 
-        clock.advance(2_000);
+        // The wait was measured at the read, so it does not grow while the read is still recent.
+        clock.advance(1_200);
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 5_500);
+
+        // A query clock behind the read time means the clock moved back.
+        timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp + 1_000)));
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
+        timer_message_store.set_clock(clock.clone());
+
+        clock.advance(800);
         assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
         assert_eq!(timer_message_store.get_enqueue_behind(), 0);
     }
@@ -5578,9 +5587,8 @@ mod tests {
         timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp - 5_000)));
         assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
         assert_eq!(timer_message_store.get_enqueue_behind(), 0);
+        // The negative wait seen at the read stays zero once the clock catches up.
         timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp + 500)));
-        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 500);
-        timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp - 1_500)));
         assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
     }
 
