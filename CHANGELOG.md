@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(transport):** Explain when `TransportClient` reuses the selected NameServer: while the cached endpoint and session stay healthy, the client returns that session without ranking; otherwise it ranks eligible candidates by latency and errors and tries those with healthy cached sessions first ([#15677](https://github.com/mxsm/rocketmq-rust/issues/15677)).
 - **docs(controller):** Replace the ignored crate-level usage example with a `no_run` example that compiles against the current `ControllerManager` constructor and lifecycle, taking the caller's service context, telemetry handle, and shutdown signal ([#15620](https://github.com/mxsm/rocketmq-rust/issues/15620)).
 - **docs(controller):** Clarify that `controller_thread_pool_nums` stores a request-thread count for configuration compatibility, and that the standalone Rust Controller sizes its workers from its runtime profile instead ([#15630](https://github.com/mxsm/rocketmq-rust/issues/15630)).
 - **docs(client):** Clarify that `AssignedMessageQueue::update_assigned_message_queue_for_topic` drops missing queues only for the given topic, while every queue in `assigned` is inserted regardless of its topic ([#15605](https://github.com/mxsm/rocketmq-rust/issues/15605)).
