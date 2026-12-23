@@ -75,6 +75,11 @@ impl AsyncRetryTarget {
     }
 }
 
+pub(super) struct SendResultSource<'a> {
+    pub(super) outgoing: &'a Outgoing,
+    pub(super) namespace: Option<&'a CheetahString>,
+}
+
 /// IDs that remain available after the async send releases the caller's message.
 pub(super) struct SendResultIds {
     envelope_id: Option<CheetahString>,
@@ -496,7 +501,7 @@ impl MQClientAPIImpl {
     pub(super) fn process_send_response(
         &self,
         broker_name: &CheetahString,
-        msg: &Outgoing,
+        source: SendResultSource<'_>,
         response: &RemotingCommand,
         addr: &CheetahString,
     ) -> crate::ClientResult<SendResult> {
@@ -515,9 +520,9 @@ impl MQClientAPIImpl {
             }
         };
         let response_header = response.decode_command_custom_header_fast::<SendMessageResponseHeader>()?;
-        SendResultIds::from_outgoing(msg).build_result(
-            msg.message().topic(),
-            self.client_config.get_namespace_v2(),
+        SendResultIds::from_outgoing(source.outgoing).build_result(
+            source.outgoing.message().topic(),
+            source.namespace,
             broker_name,
             send_status,
             &response_header,
