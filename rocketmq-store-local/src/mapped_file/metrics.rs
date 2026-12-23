@@ -518,11 +518,12 @@ impl MappedFileMetrics {
             .unwrap_or(Duration::ZERO)
     }
 
-    /// Calculates the percentage of zero-copy reads.
+    /// Estimates the percentage of reads that used zero-copy access.
     ///
-    /// # Returns
-    ///
-    /// Percentage (0.0 - 100.0) of reads that were zero-copy
+    /// Returns `0.0` if the sampled total read count is zero. Otherwise,
+    /// returns the sampled zero-copy count divided by the sampled total,
+    /// multiplied by 100. Concurrent reads can make this estimate exceed
+    /// 100% because the counters are sampled separately.
     pub fn zero_copy_read_percentage(&self) -> f64 {
         let total = self.total_reads();
         if total > 0 {
