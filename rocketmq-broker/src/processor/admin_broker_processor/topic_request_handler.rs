@@ -1050,6 +1050,7 @@ impl TopicRequestHandler {
             map.insert(message_queue, topic_offset);
         }
         topic_stats_table.set_offset_table(map);
+        topic_stats_table.set_topic_put_tps(broker_runtime_inner.broker_stats_manager().tps_topic_put_nums(topic));
         Ok(Some(
             RemotingCommand::create_success_response_command().set_body(topic_stats_table.encode_java_compatible()?),
         ))
@@ -1208,6 +1209,7 @@ mod tests {
     use rocketmq_model::common::mix_all::METADATA_SCOPE_GLOBAL;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::protocol::admin::topic_stats_table::TopicStatsTable;
     use rocketmq_protocol::protocol::body::create_topic_list_request_body::CreateTopicListRequestBody;
     use rocketmq_protocol::protocol::body::supervised_mutation::{
         ExpectedState, MutationPersistenceState, StateCasResultBody, SupervisedTopicConfig,
@@ -1215,6 +1217,7 @@ mod tests {
     };
     use rocketmq_protocol::protocol::header::create_topic_request_header::CreateTopicRequestHeader;
     use rocketmq_protocol::protocol::header::get_topic_config_request_header::GetTopicConfigRequestHeader;
+    use rocketmq_protocol::protocol::header::get_topic_stats_request_header::GetTopicStatsRequestHeader;
     use rocketmq_protocol::protocol::header::update_topic_config_cas_request_header::UpdateTopicConfigCasRequestHeader;
     use rocketmq_protocol::protocol::header::update_topic_config_cas_response_header::UpdateTopicConfigCasResponseHeader;
     use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
@@ -1739,6 +1742,40 @@ mod tests {
         assert_eq!(ResponseCode::Success, ResponseCode::from(response.code()));
         assert!(admin.topic_config_manager().select_topic_config(&topic_a).is_none());
         assert!(admin.topic_config_manager().select_topic_config(&topic_b).is_none());
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn topic_stats_report_the_put_tps() {
+        let runtime = new_test_runtime("topic-put-tps").await;
+        let admin = runtime.admin_runtime_for_test();
+        admin
+            .topic_config_manager()
+            .put_topic_config(TopicConfig::with_queues("topic-a", 1, 1));
+        let stats = admin.broker_stats_manager();
+        stats.inc_topic_put_nums("topic-a", 100, 1);
+        stats
+            .get_stats_item("TOPIC_PUT_NUMS", "topic-a")
+            .expect("the put should be counted")
+            .sampling_in_seconds();
+
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::GetTopicStatsInfo,
+            GetTopicStatsRequestHeader {
+                topic: "topic-a".into(),
+                topic_request_header: None,
+            },
+        );
+        request.make_custom_header_to_net();
+        let mut response = TopicRequestHandler::new()
+            .get_topic_stats_info(&admin, RequestCode::GetTopicStatsInfo, &mut request)
+            .await
+            .expect("get topic stats should run")
+            .expect("get topic stats should return a response");
+        let table = TopicStatsTable::decode(response.take_body().expect("topic stats body").as_ref())
+            .expect("decode topic stats");
+        assert!(table.get_topic_put_tps() > 0.0);
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
