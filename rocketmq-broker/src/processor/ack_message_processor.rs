@@ -219,10 +219,8 @@ impl<MS: BrokerReadWriteStore> AckMessagePopCapability<MS> {
         }
     }
 
-    fn add_ack(&self, revive_queue_id: i32, ack: &dyn AckMessage) -> bool {
-        self.merge_service
-            .upgrade()
-            .is_some_and(|service| service.add_ack(revive_queue_id, ack))
+    fn accept_ack(&self, revive_queue_id: i32, ack: &dyn AckMessage) -> Option<usize> {
+        self.merge_service.upgrade()?.accept_ack(revive_queue_id, ack)
     }
 
     fn notify_message_arriving(&self, topic: &CheetahString, queue_id: i32, consumer_group: &CheetahString) -> bool {
@@ -481,7 +479,7 @@ where
                 ),
             ));
         };
-        if request_header.offset < min_offset || request_header.offset > max_offset {
+        if request_header.offset < min_offset || request_header.offset >= max_offset {
             let error_msg = format!(
                 "request offset not in queue offset range, request offset: {}, min offset: {}, max offset: {}",
                 request_header.offset, min_offset, max_offset
@@ -628,7 +626,7 @@ where
                     break;
                 }
                 let offset = batch_ack.start_offset + i as i64;
-                if offset < min_offset || offset > max_offset {
+                if offset < min_offset || offset >= max_offset {
                     continue;
                 }
                 if r_qid == POP_ORDER_REVIVE_QUEUE {
@@ -678,7 +676,7 @@ where
         ack_msg.set_ack_offset(ack_offset);
         ack_msg.set_pop_time(pop_time);
         ack_msg.set_broker_name(broker_name);
-        if self.context.pop.add_ack(r_qid, ack_msg.as_ref()) {
+        if let Some(accepted) = self.context.pop.accept_ack(r_qid, ack_msg.as_ref()) {
             self.context.inflight_counter.decrement_in_flight_message_num(
                 &topic,
                 &consume_group,
@@ -686,7 +684,9 @@ where
                 qid,
                 ack_count as i64,
             );
-            self.count_acks(&consume_group, &topic, ack_count);
+            if accepted > 0 {
+                self.count_acks(&consume_group, &topic, accepted);
+            }
             return Ok(());
         }
         let (body, tag) = if let Some(batch) = ack_msg.as_any().downcast_ref::<BatchAckMsg>() {
@@ -1048,7 +1048,7 @@ mod tests {
         assert_eq!(offset.query_offset(&group, &topic, 0), None);
         assert_eq!(offset.has_offset_reset(group.as_str(), topic.as_str(), 0), None);
         assert!(!offset.commit_offset(CheetahString::empty(), &group, &topic, 0, 1));
-        assert!(!pop.add_ack(0, &AckMsg::default()));
+        assert_eq!(pop.accept_ack(0, &AckMsg::default()), None);
         assert!(!pop.notify_message_arriving(&topic, 0, &group));
         assert_eq!(order.commit_and_next(&group, &topic, 0, 0, 0), None);
         assert_eq!(order.check_block(&CheetahString::empty(), &group, &topic, 0, 1), None);
