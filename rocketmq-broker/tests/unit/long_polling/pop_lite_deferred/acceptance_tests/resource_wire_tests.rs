@@ -62,11 +62,7 @@ fn polling_full_reply(request: &RemotingRequest) -> crate::broker_error::BrokerR
     compose_pop_lite_response(
         &application_remoting_command_factory(),
         &request_header,
-        PopLiteCoreResult {
-            body: None,
-            fetched_count: 0,
-            order_count_info: None,
-        },
+        PopLiteCoreResult::default(),
         PopLiteResponseKind::PollingFull,
     )
     .map(ResponseAction::Reply)
