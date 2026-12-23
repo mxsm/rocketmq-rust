@@ -1839,8 +1839,11 @@ mod tiered_reader_tests {
         send(&mut store, "role", 1).await;
         local(&store, "role", 3).await;
         uploaded(&store, "role", 3).await;
-        assert_eq!(tiered.inner().metrics().messages_dispatch_total(), 1);
+        // The CQ becomes readable inside the commit, before the worker
+        // publishes its count. Join it before asserting the final total.
         store.shutdown().await;
+        assert!(!tiered.inner().pull_dispatcher().unwrap().shutdown_report().deferred);
+        assert_eq!(tiered.inner().metrics().messages_dispatch_total(), 1);
     }
 
     #[tokio::test]

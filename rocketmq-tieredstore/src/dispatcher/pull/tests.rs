@@ -39,6 +39,7 @@ struct Source {
     max: AtomicI64,
     start: AtomicI64,
     ranges: AtomicUsize,
+    units: AtomicUsize,
     reads: AtomicUsize,
     skip: std::ops::Range<i64>,
     frames: Vec<Bytes>,
@@ -55,6 +56,7 @@ impl LocalQueueSource for Source {
         })
     }
     fn read_units(&self, _: &str, id: i32, from: i64, count: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
+        self.units.fetch_add(count, SeqCst);
         let base = from + i64::from(self.invalid.load(SeqCst));
         Ok((base..base + count as i64)
             .map(|offset| LocalCqUnit {
@@ -1780,5 +1782,62 @@ async fn role_demotion_deadline_releases_the_pin_and_promotion_replays_a_stalled
     dispatcher.set_master(true);
     dispatched(&store, 2).await;
     ordered(&store, 0, 2).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn gt2_confirmation_wait_does_not_rescan_an_ineligible_page() {
+    let mut f = Fixture::new(64);
+    f.source.max.store(64, SeqCst);
+    Arc::get_mut(&mut f.source).unwrap().limit = Some(AtomicI64::new(3));
+    let limit = f.source.limit.as_ref().unwrap();
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 32);
+    until(|| f.source.units.load(SeqCst) >= 32).await;
+    for end in 33..=64 {
+        notify(&store, end);
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..4 {
+        advance(Duration::from_millis(11)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!((f.reads(), f.writes()), (0, 0));
+    assert_eq!(f.source.units.load(SeqCst), 32, "only the initial CQ page is needed");
+    limit.store(i64::MAX, SeqCst);
+    advance(Duration::from_millis(11)).await;
+    tokio::time::resume();
+    dispatched(&store, 64).await;
+    ordered(&store, 0, 64).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn gt2_confirmation_wait_preserves_the_deadline_and_rechecks_local_retention() {
+    let mut f = Fixture::new(4);
+    f.source.max.store(4, SeqCst);
+    f.config.group_commit_timeout = Duration::from_millis(30);
+    Arc::get_mut(&mut f.source).unwrap().limit = Some(AtomicI64::new(4));
+    let limit = f.source.limit.as_ref().unwrap();
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 4);
+    until(|| f.reads() == 1).await;
+    for _ in 0..4 {
+        advance(Duration::from_millis(11)).await;
+        tokio::task::yield_now().await;
+    }
+    dispatched(&store, 1).await;
+    assert_eq!(f.source.units.load(SeqCst), 4, "do not reread the unconfirmed tail");
+    f.source.min.store(2, SeqCst);
+    limit.store(i64::MAX, SeqCst);
+    advance(Duration::from_millis(11)).await;
+    tokio::time::resume();
+    dispatched(&store, 3).await;
+    let gap = store.fetcher().get_message(TOPIC.into(), 0, 1, 1).await.unwrap();
+    assert!(gap.messages.is_empty());
+    assert_eq!(gap.next_begin_offset, 2);
+    ordered(&store, 2, 4).await;
     store.shutdown().await.unwrap();
 }
