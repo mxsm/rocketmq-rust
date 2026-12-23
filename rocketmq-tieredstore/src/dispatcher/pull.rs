@@ -1,0 +1,148 @@
+// Copyright 2023 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Pull-based queue dispatch. Only local notifications run on the reput path.
+
+pub(crate) mod group_commit;
+mod queue_state;
+mod scheduler;
+#[cfg(test)]
+mod tests;
+mod watermark;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
+use rocketmq_runtime::{TaskGroup, TaskKind};
+use rocketmq_store_api::{StoreError, StoreOperation};
+use tokio_util::sync::CancellationToken;
+
+use crate::config::TieredStoreConfig;
+use crate::dispatcher::local_source::LocalQueueSource;
+use crate::dispatcher::TieredTopicFilter;
+use crate::file::{TieredFlatFileStore, CONSUME_QUEUE_UNIT_SIZE};
+use crate::provider::TieredStoreProvider;
+use crate::runtime::TaskOperationOwner;
+pub use queue_state::{QueueState, QueueSummary};
+pub use watermark::QueueWatermarks;
+
+struct Context<P: TieredStoreProvider> {
+    source: Arc<dyn LocalQueueSource>,
+    config: Arc<TieredStoreConfig>,
+    files: Arc<TieredFlatFileStore<P>>,
+    signals: QueueWatermarks,
+    used: Arc<AtomicUsize>,
+    metrics: Arc<TieredStoreMetrics>,
+    stop: CancellationToken,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct PullShutdownReport {
+    /// A worker exceeded the drain deadline. The local source remains authoritative.
+    pub deferred: bool,
+}
+
+pub struct PullDispatcher<P: TieredStoreProvider> {
+    context: Arc<Context<P>>,
+    owner: TaskOperationOwner,
+    started: AtomicBool,
+    deferred: AtomicBool,
+}
+
+impl<P: TieredStoreProvider> PullDispatcher<P> {
+    pub fn new(
+        config: Arc<TieredStoreConfig>,
+        files: Arc<TieredFlatFileStore<P>>,
+        source: Arc<dyn LocalQueueSource>,
+        filter: TieredTopicFilter,
+        metrics: Arc<TieredStoreMetrics>,
+        group: TaskGroup,
+    ) -> Result<Self, StoreError> {
+        if config.dispatch_worker_count == 0
+            || config.max_buffered_bytes == 0
+            || config.group_commit_count == 0
+            || config.group_commit_size == 0
+            || config.consume_queue_segment_size < CONSUME_QUEUE_UNIT_SIZE as u64
+            || config.commit_log_segment_size == 0
+            || config.retry_backoff_initial.is_zero()
+            || config.retry_backoff_max < config.retry_backoff_initial
+        {
+            return Err(crate::error::request_invalid(StoreOperation::Start));
+        }
+        let signals = QueueWatermarks::new(filter, config.dispatch_worker_count);
+        let context = Arc::new(Context {
+            source,
+            config,
+            files,
+            signals,
+            used: Arc::default(),
+            metrics,
+            stop: group.cancellation_token().child_token(),
+        });
+        Ok(Self {
+            context,
+            owner: TaskOperationOwner::new(group, TaskKind::Service),
+            started: AtomicBool::new(false),
+            deferred: AtomicBool::new(false),
+        })
+    }
+
+    pub fn watermarks(&self) -> &QueueWatermarks {
+        &self.context.signals
+    }
+
+    pub fn buffered_bytes(&self) -> usize {
+        self.context.used.load(Ordering::Acquire)
+    }
+
+    pub fn shutdown_report(&self) -> PullShutdownReport {
+        PullShutdownReport {
+            deferred: self.deferred.load(Ordering::Acquire),
+        }
+    }
+
+    pub fn start(&self) -> Result<(), StoreError> {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        for index in 0..self.context.signals.shards.len() {
+            if let Err(err) = self.owner.task_group().spawn_draining_operation(
+                self.owner.operation(),
+                "tiered-pull-worker",
+                scheduler::run(self.context.clone(), index),
+            ) {
+                self.context.stop.cancel();
+                self.owner.cancel();
+                return Err(crate::error::runtime_error(StoreOperation::Start, err));
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn shutdown(&self) -> Result<PullShutdownReport, StoreError> {
+        self.context.stop.cancel();
+        let joined = self
+            .owner
+            .operation()
+            .wait(self.owner.task_group(), self.context.config.shutdown_drain_timeout)
+            .await
+            .map_err(|error| crate::error::runtime_error(StoreOperation::Shutdown, error))?;
+        if !joined {
+            self.deferred.store(true, Ordering::Release);
+        }
+        self.context.files.metadata_store.flush().await?;
+        Ok(self.shutdown_report())
+    }
+}

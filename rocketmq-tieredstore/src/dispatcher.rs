@@ -16,6 +16,7 @@ pub mod dispatch_request;
 pub mod local_source;
 pub(crate) mod progress;
 mod progress_persistence;
+pub mod pull;
 pub mod tiered_dispatcher;
 mod topic_filter;
 
