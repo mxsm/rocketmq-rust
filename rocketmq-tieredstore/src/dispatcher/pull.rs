@@ -30,7 +30,7 @@ use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::TieredStoreConfig;
-use crate::dispatcher::local_source::LocalQueueSource;
+use crate::dispatcher::local_source::{LocalQueueRange, LocalQueueSource};
 use crate::dispatcher::TieredTopicFilter;
 use crate::file::{TieredFlatFileStore, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
@@ -46,6 +46,39 @@ struct Context<P: TieredStoreProvider> {
     used: Arc<AtomicUsize>,
     metrics: Arc<TieredStoreMetrics>,
     stop: CancellationToken,
+}
+
+impl<P: TieredStoreProvider> Context<P> {
+    fn start_offset(&self, topic: &str, id: i32, range: LocalQueueRange) -> i64 {
+        let timestamp = rocketmq_runtime::common::time_utils::current_millis().saturating_sub(120_000);
+        let start = self
+            .source
+            .offset_by_time(topic, id, timestamp as i64)
+            .clamp(range.min_offset, range.max_offset);
+        self.files.metadata_store.register_pull_queue(topic, id, start)
+    }
+
+    fn register_pending(&self) {
+        let pending = std::mem::take(&mut *self.signals.new_queues.lock());
+        for signal in pending {
+            let topic = signal.topic.as_str();
+            let id = signal.queue_id;
+            if self.files.deletions.pending(topic)
+                || self.files.deletions.skips(topic, 0)
+                || self
+                    .files
+                    .get(topic, id)
+                    .is_some_and(|file| file.consume_queue_commit_offset() > 0)
+            {
+                continue;
+            }
+            if let Some(range) = self.source.queue_range(topic, id) {
+                if range.min_offset >= 0 && range.min_offset <= range.max_offset {
+                    self.start_offset(topic, id, range);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -109,6 +142,7 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
     pub async fn checkpointed_queues(&self) -> Result<Vec<crate::TopicQueueMetadata>, StoreError> {
         use crate::TieredMetadataStore;
 
+        self.context.register_pending();
         let metadata = &self.context.files.metadata_store;
         let mut queues = metadata.list_queues().await?;
         for queue in &mut queues {
@@ -148,6 +182,9 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
     }
 
     pub async fn shutdown(&self) -> Result<PullShutdownReport, StoreError> {
+        if self.started.swap(false, Ordering::AcqRel) {
+            self.context.register_pending();
+        }
         self.context.stop.cancel();
         let joined = self
             .owner

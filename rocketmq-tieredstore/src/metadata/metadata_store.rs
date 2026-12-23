@@ -438,6 +438,34 @@ impl JsonMetadataStore {
             .unwrap_or_default()
     }
 
+    /// Keep a notified but empty queue discoverable across a restart. An
+    /// in-flight checkpoint must never replace a worker's newer queue end.
+    pub(crate) fn register_pull_queue(&self, topic: &str, queue_id: i32, start: i64) -> i64 {
+        let key = Self::queue_key(topic, queue_id);
+        let mut state = self.state.write();
+        if let Some(record) = state.queues.get(&key) {
+            return record.consume_queue_end.unwrap_or(record.queue.max_offset);
+        }
+        let queue = TopicQueueMetadata {
+            topic: topic.to_owned(),
+            queue_id,
+            min_offset: start,
+            max_offset: start,
+            update_timestamp: rocketmq_runtime::common::time_utils::current_millis() as i64,
+        };
+        state.queues.insert(
+            key,
+            PersistedQueue {
+                queue,
+                consume_queue_end: None,
+                commit_log_end: None,
+                gaps: Vec::new(),
+            },
+        );
+        state.revision += 1;
+        start
+    }
+
     pub(crate) fn queue_gap_summary(&self, topic: &str, queue_id: i32) -> (u64, i64) {
         self.state
             .read()

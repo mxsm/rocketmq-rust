@@ -22,7 +22,6 @@ use tokio::time::Instant;
 
 use crate::config::TieredStoreConfig;
 use crate::dispatcher::local_source::LocalMessage;
-use crate::dispatcher::TieredDispatchRequest;
 use crate::file::{TieredFlatFile, TieredFlatFileStore, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
 
@@ -35,7 +34,6 @@ pub(super) struct GroupCommit {
     oldest: Option<Instant>,
     messages: Vec<LocalMessage>,
     pending: Option<BatchWrite>,
-    indexed: usize,
 }
 
 pub(crate) struct BatchWrite {
@@ -64,7 +62,6 @@ impl GroupCommit {
             oldest: None,
             messages: Vec::new(),
             pending: None,
-            indexed: 0,
         }
     }
 
@@ -78,6 +75,13 @@ impl GroupCommit {
     pub fn size(&self) -> usize {
         self.bytes
     }
+    pub fn can_coalesce(&self, high: i64, limit: usize) -> bool {
+        self.pending.is_none()
+            && self.messages.first().is_some_and(|first| {
+                usize::try_from(high.saturating_sub(first.unit.queue_offset)).is_ok_and(|count| count < limit)
+            })
+    }
+
     pub fn sealed(&self) -> bool {
         self.pending.is_some()
     }
@@ -154,43 +158,12 @@ impl GroupCommit {
             .ok_or_else(|| crate::error::state_corrupted(StoreOperation::AppendDerived))?;
         file.append_group(write).await?;
         if config.message_index_enable {
-            let mut offset = write.log_start;
-            let mut request = TieredDispatchRequest {
-                topic: signal.topic.clone(),
-                queue_id: signal.queue_id,
-                queue_offset: 0,
-                commit_log_offset: 0,
-                message_size: 0,
-                tags_code: 0,
-                store_timestamp: 0,
-                keys: None,
-                uniq_key: None,
-                offset_id: None,
-                sys_flag: 0,
-                body: None,
-            };
-            for (index, msg) in self.messages.iter_mut().enumerate() {
-                if index >= self.indexed {
-                    request.queue_offset = msg.unit.queue_offset;
-                    request.commit_log_offset = msg.unit.commit_log_offset;
-                    request.message_size = msg.unit.size;
-                    request.tags_code = msg.unit.tags_code;
-                    request.store_timestamp = msg.store_timestamp;
-                    request.keys = msg.keys.take();
-                    request.uniq_key = msg.uniq_key.take();
-                    if let Err(err) = files.append_index(&request, offset).await {
-                        msg.keys = request.keys.take();
-                        msg.uniq_key = request.uniq_key.take();
-                        return Err(err);
-                    }
-                    self.indexed += 1;
-                }
-                offset += msg.unit.size as u64;
-            }
+            files
+                .append_index_group(&signal.topic, signal.queue_id, write.log_start, &self.messages)
+                .await?;
         }
         self.messages.clear();
         self.pending = None;
-        self.indexed = 0;
         self.oldest = None;
         self.release(self.bytes);
         Ok(())

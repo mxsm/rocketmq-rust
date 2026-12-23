@@ -27,6 +27,7 @@ use crate::dispatcher::TieredTopicFilter;
 pub(super) struct Watermark {
     pub topic: String,
     pub queue_id: i32,
+    shard: usize,
     pub high: AtomicI64,
     pub dirty: AtomicBool,
     pub state: RwLock<QueueState>,
@@ -43,6 +44,9 @@ pub(super) struct Shard {
 pub struct QueueWatermarks {
     topics: DashMap<String, DashMap<i32, Arc<Watermark>>>,
     filter: TieredTopicFilter,
+    // A saturated worker may never dequeue a new signal before shutdown.
+    // The checkpoint owner consumes this list independently of the shards.
+    pub(super) new_queues: Mutex<Vec<Arc<Watermark>>>,
     pub(super) shards: Vec<Shard>,
 }
 
@@ -50,6 +54,7 @@ impl QueueWatermarks {
     pub(super) fn new(filter: TieredTopicFilter, workers: usize) -> Self {
         Self {
             topics: DashMap::new(),
+            new_queues: Mutex::default(),
             filter,
             shards: (0..workers).map(|_| Shard::default()).collect(),
         }
@@ -73,7 +78,6 @@ impl QueueWatermarks {
         if queue_id < 0 || max_offset_exclusive < 0 {
             return;
         }
-        let shard = &self.shards[self.shard(topic, queue_id)];
         let signal = match self.known(topic, queue_id) {
             Some(existing) => existing,
             None => {
@@ -82,14 +86,17 @@ impl QueueWatermarks {
                 }
                 let queues = self.topics.entry(topic.to_owned()).or_default();
                 let entry = queues.entry(queue_id).or_insert_with(|| {
+                    let shard = self.shard(topic, queue_id);
                     let signal = Arc::new(Watermark {
+                        shard,
                         topic: topic.to_owned(),
                         queue_id,
                         high: AtomicI64::new(0),
                         dirty: AtomicBool::new(false),
                         state: RwLock::default(),
                     });
-                    shard.incoming.lock().push(signal.clone());
+                    self.new_queues.lock().push(signal.clone());
+                    self.shards[shard].incoming.lock().push(signal.clone());
                     signal
                 });
                 entry.value().clone()
@@ -97,7 +104,7 @@ impl QueueWatermarks {
         };
         signal.high.fetch_max(max_offset_exclusive, Ordering::Release);
         if !signal.dirty.swap(true, Ordering::AcqRel) {
-            shard.wake.notify_one();
+            self.shards[signal.shard].wake.notify_one();
         }
     }
 
