@@ -16,6 +16,7 @@ pub mod factory;
 pub mod memory_file_segment;
 pub mod posix_file_segment;
 pub mod provider_impl;
+pub mod rate_limited;
 
 use bytes::Bytes;
 use rocketmq_store_api::StoreError;
@@ -36,6 +37,7 @@ pub use memory_file_segment::MemoryProvider;
 pub use posix_file_segment::PosixProvider;
 pub use posix_file_segment::PosixProviderIoSnapshot;
 pub use provider_impl::ProviderKind;
+pub use rate_limited::RateLimitedProvider;
 
 #[trait_variant::make(Send)]
 pub trait TieredStoreProvider: Sync + Clone + 'static {

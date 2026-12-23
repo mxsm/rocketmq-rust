@@ -189,7 +189,11 @@ impl<M: MappedMemory> SelectMappedBufferResult<M> {
 
     /// Creates a mapped-file selection with an owned read lease protecting the snapshot source.
     ///
-    /// Returns `None` when the snapshot is too large or the mapped file no longer admits reads.
+    /// Returns `None` if the snapshot length does not fit in `i32`, a read lease
+    /// is unavailable, or the snapshot cannot be verified against the file.
+    ///
+    /// `start_offset` must equal the file's base offset plus `file_offset`.
+    /// The entire range must fit in the file and its bytes must match `bytes`.
     pub fn try_from_mapped_snapshot(
         start_offset: u64,
         file_offset: u64,

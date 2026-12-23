@@ -99,6 +99,18 @@ impl BrokerRuntime {
             )),
         };
         self.bind_message_store_provider();
+        #[cfg(feature = "tieredstore")]
+        if result.is_ok() {
+            let store = self.composition.state.escape_bridge().store_capability();
+            self.composition
+                .state
+                .topic_config_manager()
+                .bind_tiered_topics(move |topic, hours, policy| {
+                    store
+                        .with_store(|store| store.update_tiered_topic(topic, hours, policy))
+                        .unwrap_or(false)
+                });
+        }
         result
     }
 

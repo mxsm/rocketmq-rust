@@ -106,9 +106,10 @@ pub struct ControllerConfig {
     /// Default: 5000 (5 seconds)
     pub scan_not_active_broker_interval: u64,
 
-    /// Number of threads to handle broker or operation requests (like REGISTER_BROKER)
-    ///
-    /// Default: 16
+    /// Stores the request-thread count for Controller configuration compatibility.
+    /// The value defaults to 16 and must be positive. The standalone Rust
+    /// Controller uses its runtime profile to size workers independently of
+    /// this setting.
     pub controller_thread_pool_nums: usize,
 
     /// Capacity of queue to hold client requests
@@ -207,7 +208,11 @@ pub struct ControllerConfig {
     /// Node id for this controller process (optional in shared config)
     pub node_id: u64,
 
-    /// Listen address for RPC/raft on this node
+    /// Local remoting address for this Controller.
+    ///
+    /// For legacy configurations, `local_raft_addr()` falls back to this address
+    /// when neither `raft_listen_addr` nor a Raft peer entry for this node is
+    /// available. DNS peer endpoints require a separate Raft listener.
     pub listen_addr: SocketAddr,
 
     /// Peer list used for raft bootstrapping
@@ -405,7 +410,7 @@ impl ControllerConfig {
         self
     }
 
-    /// Set controller thread pool size
+    /// Sets the stored request-thread count in the Controller configuration.
     pub fn with_controller_thread_pool_nums(mut self, nums: usize) -> Self {
         self.controller_thread_pool_nums = nums;
         self

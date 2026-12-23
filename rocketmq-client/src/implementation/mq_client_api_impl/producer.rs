@@ -16,6 +16,7 @@ use rocketmq_model::message::Outgoing;
 
 use super::callback_executor::ClientCallbackExecutor;
 use super::producer_retry::SendResultIds;
+use super::producer_retry::SendResultSource;
 use super::request_builder::heartbeat_request;
 use super::*;
 use crate::producer::default_mq_producer::ProducerConfig;
@@ -43,13 +44,17 @@ impl MQClientAPIImpl {
         producer: &DefaultMQProducerImpl,
     ) -> Result<Option<SendResult>, RetryInput> {
         let request = plan.build_request(request_header, self.remoting_command_factory());
+        let source = SendResultSource {
+            outgoing: msg,
+            namespace: plan.result_namespace.as_ref(),
+        };
         match communication_mode {
             CommunicationMode::Sync => {
                 if deadline.is_expired() {
                     return Err(crate::ClientError::timeout("sendMessage", deadline.budget_millis()).into());
                 }
                 let result = self
-                    .send_message_sync(addr, broker_name, msg, deadline, request)
+                    .send_message_sync(addr, broker_name, source, deadline, request)
                     .await?;
                 Ok(Some(result))
             }
@@ -60,7 +65,7 @@ impl MQClientAPIImpl {
                 self.send_message_async(
                     addr,
                     broker_name,
-                    msg,
+                    source,
                     deadline,
                     request,
                     send_callback,
@@ -140,7 +145,7 @@ impl MQClientAPIImpl {
         &self,
         addr: &CheetahString,
         broker_name: &CheetahString,
-        msg: &Outgoing,
+        source: SendResultSource<'_>,
         deadline: RequestDeadline,
         request: RemotingCommand,
     ) -> Result<SendResult, RetryInput> {
@@ -159,7 +164,7 @@ impl MQClientAPIImpl {
             | ResponseCode::FlushSlaveTimeout
             | ResponseCode::SlaveNotAvailable
             | ResponseCode::Success => self
-                .process_send_response(broker_name, msg, &response, addr)
+                .process_send_response(broker_name, source, &response, addr)
                 .map_err(RetryInput::from),
             _ => Err(RetryInput::Response {
                 code: response.code(),
@@ -177,7 +182,7 @@ impl MQClientAPIImpl {
         &self,
         addr: &CheetahString,
         broker_name: &CheetahString,
-        msg: &Outgoing,
+        source: SendResultSource<'_>,
         deadline: RequestDeadline,
         request: RemotingCommand,
         send_callback: Option<ArcSendCallback>,
@@ -187,8 +192,8 @@ impl MQClientAPIImpl {
         context: &mut Option<SendMessageContext<'_>>,
         producer: &DefaultMQProducerImpl,
     ) {
-        let msg_topic = msg.message().topic().clone();
-        let result_ids = SendResultIds::from_outgoing(msg);
+        let msg_topic = source.outgoing.message().topic().clone();
+        let result_ids = SendResultIds::from_outgoing(source.outgoing);
 
         // Clone all necessary data for background task
         let remoting_client = self.remoting_client.clone();
@@ -225,6 +230,7 @@ impl MQClientAPIImpl {
             current_addr,
             current_broker_name,
             msg_topic,
+            source.namespace,
             result_ids,
             deadline,
             current_request,
@@ -253,6 +259,7 @@ impl MQClientAPIImpl {
         mut current_addr: CheetahString,
         mut current_broker_name: CheetahString,
         msg_topic: CheetahString,
+        result_namespace: Option<&CheetahString>,
         result_ids: SendResultIds,
         deadline: RequestDeadline,
         current_request: RemotingCommand,
@@ -399,7 +406,7 @@ impl MQClientAPIImpl {
                         Ok(response_header) => {
                             let send_result = match result_ids.build_result(
                                 &msg_topic,
-                                client_config.get_namespace_v2(),
+                                result_namespace,
                                 &current_broker_name,
                                 send_status,
                                 &response_header,

@@ -213,7 +213,9 @@ pub trait BrokerHeartbeatManager: Send + Sync {
 
     /// Handle canonical broker session closure.
     ///
-    /// This removes the broker registered to the closed session and notifies listeners.
+    /// Removes every broker registration still owned by the closed session and
+    /// notifies listeners for each removal. Registrations that have moved to a
+    /// newer session remain active.
     ///
     /// # Arguments
     ///

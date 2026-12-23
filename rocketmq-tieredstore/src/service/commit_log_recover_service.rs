@@ -136,6 +136,7 @@ mod tests {
             .upsert_file_segment(consume_queue_metadata.clone())
             .await?;
 
+        metadata_store.flush().await?;
         let reloaded_metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
         let flat_file_store = Arc::new(TieredFlatFileStore::new(
             config,

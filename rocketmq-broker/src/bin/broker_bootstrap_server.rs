@@ -713,7 +713,11 @@ fn print_all_tieredstore_config(config: &MessageStoreConfig) {
     println!("      messageIndexEnable: {}", tiered_store_config.message_index_enable);
     println!("      deleteFileEnable: {}", tiered_store_config.delete_file_enable);
     println!("      groupCommit: {}", tiered_store_config.group_commit);
-    println!("      maxPendingTasks: {}", tiered_store_config.max_pending_tasks);
+    println!(
+        "      dispatchWorkerCount: {}",
+        tiered_store_config.dispatch_worker_count
+    );
+    println!("      maxBufferedBytes: {}", tiered_store_config.max_buffered_bytes);
     println!(
         "      readAheadCacheEnable: {}",
         tiered_store_config.read_ahead_cache_enable

@@ -103,13 +103,14 @@ pub trait BooleanExpression: Send + Sync + Expression {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// let expr = SomeExpression::new();
-    /// let context = MessageEvaluationContext::new();
+    /// ```rust
+    /// use rocketmq_filter::expression::{
+    ///     AlwaysFalseExpression, AlwaysTrueExpression, BooleanExpression, MessageEvaluationContext,
+    /// };
     ///
-    /// if expr.matches(&context) {
-    ///     println!("Expression matched!");
-    /// }
+    /// let context = MessageEvaluationContext::new();
+    /// assert!(AlwaysTrueExpression.matches(&context));
+    /// assert!(!AlwaysFalseExpression.matches(&context));
     /// ```
     fn matches(&self, context: &dyn EvaluationContext) -> bool;
 }

@@ -608,24 +608,21 @@ fn query_correction_offset_request_joins_filter_groups_like_java() {
 
 #[test]
 fn parse_lite_order_count_info_matches_java_rules() {
-    assert_eq!(
-        parse_lite_order_count_info_like_java(Some(&CheetahString::from_static_str("1;0 7 3;bad")), 3),
-        Some(vec![1, 3, 0])
-    );
-    assert_eq!(
-        parse_lite_order_count_info_like_java(Some(&CheetahString::from_static_str("1;2")), 3),
-        None
-    );
-    assert_eq!(
-        parse_lite_order_count_info_like_java(Some(&CheetahString::from_static_str("")), 0),
-        None
-    );
+    let header = CheetahString::from_static_str("1;0 7 3;bad;0 7 4 extra;0 9;0  -2");
+    let counts = parse_lite_order_count_info_like_java(Some(&header), 6).unwrap();
+    assert!(counts.eq([1, 3, 0, 0, 0, -2]));
+    assert!(parse_lite_order_count_info_like_java(Some(&header), 5).is_none());
+    assert!(parse_lite_order_count_info_like_java(Some(&header), 7).is_none());
+    assert!(parse_lite_order_count_info_like_java(Some(&CheetahString::new()), 0).is_none());
 }
 
 #[test]
-fn split_lite_dispatch_value_drops_empty_segments_like_java_string_utils_split() {
-    assert_eq!(split_lite_dispatch_value("q0,,q1,"), vec!["q0", "q1"]);
-    assert!(split_lite_dispatch_value("").is_empty());
+fn lite_dispatch_requires_one_nonempty_segment() {
+    assert_eq!(single_lite_dispatch_value(",q0,,"), Some("q0"));
+    assert_eq!(single_lite_dispatch_value("42"), Some("42"));
+    assert_eq!(single_lite_dispatch_value("q0,,q1,"), None);
+    assert_eq!(single_lite_dispatch_value(",,"), None);
+    assert_eq!(single_lite_dispatch_value(""), None);
 }
 
 #[test]

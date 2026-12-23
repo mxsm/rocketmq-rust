@@ -44,6 +44,7 @@ use crate::lite::memory_consumer_order_info_manager::LiteOrderVisibilityUpdate;
 use crate::lite::memory_consumer_order_info_manager::MemoryConsumerOrderInfoManager;
 use crate::long_polling::pop_lite_deferred::service::PopLiteDeferredService;
 use crate::offset::manager::consumer_offset_manager::ConsumerOffsetManager;
+use crate::processor::pop_lite_message_processor::core::PopLiteCoreResult;
 use crate::processor::pop_message_processor::QueueLockManager;
 use crate::subscription::manager::subscription_group_manager::SubscriptionGroupConfigLookup;
 use crate::topic::manager::topic_config_manager::TopicConfigManager;
@@ -509,14 +510,15 @@ impl<MS: BrokerReadWriteStore> PopLiteMessageProcessor<MS> {
         &self,
         request_header: &PopLiteMessageRequestHeader,
         pending_events: Vec<CheetahString>,
-    ) -> (Option<Bytes>, HashSet<CheetahString>, i32, Option<CheetahString>) {
+    ) -> (PopLiteCoreResult, HashSet<CheetahString>) {
         if !self.context.message_store.is_available() {
-            return (None, HashSet::new(), 0, None);
+            return (PopLiteCoreResult::default(), HashSet::new());
         }
 
         let mut remaining = request_header.max_msg_num;
         let mut body = BytesMut::new();
         let mut fetched_count = 0;
+        let mut pop_time = None;
         let mut requeue_events = HashSet::new();
         let mut order_count_infos = Vec::new();
         let mut event_iter = pending_events.into_iter();
@@ -537,7 +539,7 @@ impl<MS: BrokerReadWriteStore> PopLiteMessageProcessor<MS> {
             };
 
             let result = self
-                .pop_from_lmq(request_header, &attempt_id, &lmq_name, remaining)
+                .pop_from_lmq(request_header, &attempt_id, &lmq_name, remaining, &mut pop_time)
                 .await;
             drop(queue_lock);
 
@@ -577,7 +579,15 @@ impl<MS: BrokerReadWriteStore> PopLiteMessageProcessor<MS> {
         let body = if body.is_empty() { None } else { Some(body.freeze()) };
         let order_count_info =
             (!order_count_infos.is_empty()).then(|| CheetahString::from_string(order_count_infos.join(";")));
-        (body, requeue_events, fetched_count, order_count_info)
+        (
+            PopLiteCoreResult {
+                body,
+                fetched_count,
+                order_count_info,
+                pop_time,
+            },
+            requeue_events,
+        )
     }
 
     async fn pop_from_lmq(
@@ -586,6 +596,7 @@ impl<MS: BrokerReadWriteStore> PopLiteMessageProcessor<MS> {
         attempt_id: &CheetahString,
         lmq_name: &CheetahString,
         remaining: i32,
+        pop_time: &mut Option<u64>,
     ) -> PopLmqResult {
         if self.consumer_order_info_manager.check_block(
             attempt_id,
@@ -622,7 +633,8 @@ impl<MS: BrokerReadWriteStore> PopLiteMessageProcessor<MS> {
             lmq_name,
             &request_header.consumer_group,
             0,
-            current_millis(),
+            // All queues in a response share the timestamp used to validate visibility changes.
+            *pop_time.get_or_insert_with(current_millis),
             request_header.invisible_time as u64,
             get_message_result.message_queue_offset().clone(),
             &mut order_count_info,

@@ -130,7 +130,10 @@ impl EndpointCompletionTestHook {
 /// - **NameServer failover**. If a connection attempt fails, the client can try another
 ///   candidate within the original deadline. It does not replay a written request on
 ///   another NameServer.
-/// - **Smart Routing**: Selects healthiest nameserver based on latency/errors
+/// - **NameServer selection**. The client reuses the selected NameServer while its
+///   endpoint and session remain healthy. When it needs a new selection, it ranks
+///   eligible candidates by latency and errors, then tries those with healthy
+///   cached sessions first.
 /// - **Request Multiplexing**: Multiple concurrent requests per connection
 /// - **Graceful Shutdown**: Drains in-flight requests before closing
 ///

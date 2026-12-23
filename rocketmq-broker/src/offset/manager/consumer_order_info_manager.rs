@@ -410,21 +410,21 @@ impl OrderInfo {
     ///
     /// An encoded offset vector with the first element stored verbatim and
     /// subsequent elements stored relative to it.
-    pub fn build_offset_list(queue_offset_list: Vec<u64>) -> Vec<u64> {
-        if queue_offset_list.is_empty() {
-            return Vec::new();
+    pub fn build_offset_list(mut queue_offset_list: Vec<u64>) -> Vec<u64> {
+        if let Some((&mut first, rest)) = queue_offset_list.split_first_mut() {
+            for offset in rest {
+                *offset -= first;
+            }
         }
-        let mut simple = Vec::new();
-        if queue_offset_list.len() == 1 {
-            simple.extend(queue_offset_list);
-            return simple;
-        }
-        let first = queue_offset_list[0];
-        simple.push(first);
-        for item in queue_offset_list.iter().skip(1) {
-            simple.push(*item - first);
-        }
-        simple
+        queue_offset_list
+    }
+
+    /// Whether `attempt_id` names the attempt that popped this batch.
+    ///
+    /// Clients that do not send an attempt ID leave it empty, and an empty ID never matches:
+    /// two of their pops are separate attempts.
+    fn is_same_attempt(&self, attempt_id: &str) -> bool {
+        !attempt_id.is_empty() && self.attempt_id == attempt_id
     }
 
     /// Determines if the current order info needs to be blocked based on the attempt ID
@@ -442,7 +442,7 @@ impl OrderInfo {
         if self.offset_list.is_empty() {
             return false;
         }
-        if self.attempt_id == attempt_id {
+        if self.is_same_attempt(attempt_id) {
             return false;
         }
         let num = self.offset_list.len();
@@ -544,7 +544,7 @@ impl OrderInfo {
         prev_offset_consumed_count: HashMap<u64, i32>,
     ) {
         let mut offset_consumed_count = HashMap::new();
-        if pre_attempt_id == self.attempt_id {
+        if self.is_same_attempt(pre_attempt_id) {
             self.offset_consumed_count = prev_offset_consumed_count;
             return;
         }
@@ -693,6 +693,37 @@ mod tests {
             attempt_id: "test".to_string(),
         };
         assert_eq!(order_info.get_next_offset(), -2);
+    }
+
+    #[test]
+    fn pops_without_an_attempt_id_block_each_other_and_count_redeliveries() {
+        let (manager, _, _) = test_manager();
+        let topic = CheetahString::from_static_str("topic-a");
+        let group = CheetahString::from_static_str("group-a");
+        let no_attempt = CheetahString::empty();
+        let pop = |order_count: &mut String| {
+            manager.update(
+                no_attempt.clone(),
+                false,
+                &topic,
+                &group,
+                0,
+                current_millis(),
+                30_000,
+                vec![100],
+                order_count,
+            )
+        };
+
+        let mut first = String::new();
+        pop(&mut first);
+        assert!(manager.check_block(&no_attempt, &topic, &group, 0, 30_000));
+
+        // The same message popped again, after its invisible time ended, is a redelivery.
+        let mut second = String::new();
+        pop(&mut second);
+        assert_eq!(first, "0 0 0");
+        assert_eq!(second, "0 qo0%100 1;0 0 1");
     }
 
     #[test]

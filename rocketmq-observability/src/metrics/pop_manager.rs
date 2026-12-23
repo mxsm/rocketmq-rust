@@ -97,9 +97,10 @@ impl AttributesBuilderSupplier for BrokerAttributesSupplier {
 // Metric View Configuration
 // ============================================================================
 
-/// Get the histogram bucket boundaries for pop buffer scan time
-/// These buckets are used for the histogram aggregation
-/// Equivalent to Java's rpcCostTimeBuckets in getMetricsView()
+/// Returns suggested POP buffer scan histogram boundaries in milliseconds:
+/// 1, 10, 100, 1000, 2000 and 3000.
+/// `PopMetricsManager` does not apply these boundaries when it builds
+/// the histogram.
 pub fn get_pop_buffer_scan_time_buckets() -> Vec<f64> {
     vec![
         Duration::from_millis(1).as_millis() as f64,

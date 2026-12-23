@@ -24,7 +24,6 @@ use criterion::criterion_main;
 use criterion::Criterion;
 use rocketmq_store_api::StoreError;
 use rocketmq_tieredstore::file::ConsumeQueueUnit;
-use rocketmq_tieredstore::file::IndexFileSegment;
 use rocketmq_tieredstore::file::TieredFlatFileStore;
 use rocketmq_tieredstore::file::TieredIndexEntry;
 use rocketmq_tieredstore::metadata::JsonMetadataStore;
@@ -44,7 +43,6 @@ fn bench_flat_file_append_commit(c: &mut Criterion) {
         commit_log_segment_size: 1024 * 1024,
         consume_queue_segment_size: 20 * 1024,
         file_reserved_time: Duration::from_secs(60 * 60),
-        max_pending_tasks: 65_536,
         ..TieredStoreConfig::default()
     });
     let metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));
@@ -104,30 +102,25 @@ fn bench_index_query(c: &mut Criterion) {
         index_file_max_index_num: 65_536,
         ..TieredStoreConfig::default()
     };
-    let index_file = IndexFileSegment::with_limits(
-        IndexFileSegment::<MemoryProvider>::default_path().to_owned(),
+    let config = Arc::new(config);
+    let index_file = TieredFlatFileStore::new(
+        config.clone(),
+        Arc::new(JsonMetadataStore::new(config)),
         MemoryProvider::default(),
-        config.index_file_max_hash_slot_num as usize,
-        config.index_file_max_index_num as usize,
     );
-
-    runtime
-        .block_on(async {
-            for i in 0..10_000 {
-                index_file
-                    .append_entry(&TieredIndexEntry {
-                        topic: "BenchTopic".to_owned(),
-                        key: format!("key-{}", i % 128),
-                        queue_id: 0,
-                        queue_offset: i,
-                        commit_log_offset: i as u64 * 1024,
-                        message_size: 1024,
-                        store_timestamp: i,
-                    })
-                    .await?;
-            }
-            Ok::<(), StoreError>(())
+    let entries: Vec<_> = (0..10_000)
+        .map(|i| TieredIndexEntry {
+            topic: "BenchTopic".to_owned(),
+            key: format!("key-{}", i % 128),
+            queue_id: 0,
+            queue_offset: i,
+            commit_log_offset: i as u64 * 1024,
+            message_size: 1024,
+            store_timestamp: i,
         })
+        .collect();
+    runtime
+        .block_on(index_file.append_index_fixture(&entries))
         .unwrap_or_else(|error| panic!("failed to seed index benchmark: {error}"));
 
     c.bench_function("tieredstore_memory_index_query_10k", |b| {
@@ -135,7 +128,7 @@ fn bench_index_query(c: &mut Criterion) {
             runtime
                 .block_on(async {
                     let entries = index_file
-                        .query_entries(black_box("BenchTopic"), black_box("key-42"), 32, 0, i64::MAX)
+                        .query_index_entries(black_box("BenchTopic"), black_box("key-42"), 32, 0, i64::MAX)
                         .await?;
                     black_box(entries);
                     Ok::<(), StoreError>(())
