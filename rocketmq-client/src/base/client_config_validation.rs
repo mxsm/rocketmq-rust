@@ -203,10 +203,7 @@ impl ClientConfigValidator {
         Ok(())
     }
 
-    /// Validate concurrent heartbeat thread pool size
-    ///
-    /// Ensures the thread pool size is greater than 0 and doesn't exceed
-    /// a reasonable maximum (CPU cores * 4).
+    /// Checks that the heartbeat concurrency limit is at least one and at most four times the CPU count.
     pub fn validate_concurrent_heartbeat_thread_pool_size(size: usize) -> ClientResult<()> {
         if size == 0 {
             return Err(ClientError::config_invalid(
