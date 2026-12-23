@@ -103,6 +103,22 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
         &self.context.signals
     }
 
+    /// Return a lower bound on durable queue ends, including recorded gaps.
+    /// Snapshot before flushing so concurrent appends cannot advance the WAL
+    /// pin beyond the generation that reached storage.
+    pub async fn checkpointed_queues(&self) -> Result<Vec<crate::TopicQueueMetadata>, StoreError> {
+        use crate::TieredMetadataStore;
+
+        let metadata = &self.context.files.metadata_store;
+        let mut queues = metadata.list_queues().await?;
+        for queue in &mut queues {
+            let (_, gap_end) = metadata.queue_gap_summary(&queue.topic, queue.queue_id);
+            queue.max_offset = queue.max_offset.max(gap_end);
+        }
+        metadata.flush().await?;
+        Ok(queues)
+    }
+
     pub fn buffered_bytes(&self) -> usize {
         self.context.used.load(Ordering::Acquire)
     }

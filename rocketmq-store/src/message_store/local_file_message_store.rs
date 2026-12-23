@@ -1612,10 +1612,11 @@ impl MessageStoreEngine for LocalFileMessageStore {
         #[cfg(feature = "tieredstore")]
         if let Some(tiered_store) = self.tiered_store.as_ref() {
             result.insert("tieredStoreConfigured".to_string(), "true".to_string());
-            result.insert(
-                "tieredDispatchReady".to_string(),
-                tiered_store.is_dispatch_ready().to_string(),
-            );
+            let (ready, blocked) = tiered_store.dispatch_status();
+            result.insert("tieredDispatchReady".to_string(), ready.to_string());
+            if tiered_store.inner().pull_dispatcher().is_some() {
+                result.insert("tieredBlockedQueues".to_string(), blocked.to_string());
+            }
             let cleanup = tiered_store.cleanup_metrics();
             result.insert(
                 "tieredCleanupConsecutiveFailures".to_string(),
