@@ -1573,36 +1573,25 @@ impl DefaultMQPushConsumerImpl {
             self.dead_letter_undecodable(&record, message_queue).await;
         }
         if pop_result.pop_status == PopStatus::Found {
-            let msg_vec = pop_result.msg_found_list.take().unwrap_or_default();
-            let msg_list_filter_again =
-                if !subscription_data.tags_set.is_empty() && !subscription_data.class_filter_mode {
-                    let mut msg_vec_again = Vec::with_capacity(msg_vec.len());
-                    for msg in msg_vec {
-                        if let Some(tag) = msg.tags() {
-                            if subscription_data.tags_set.contains(tag) {
-                                msg_vec_again.push(msg);
-                            }
-                        }
-                    }
-                    msg_vec_again
-                } else {
-                    msg_vec
-                };
+            let mut messages = pop_result.msg_found_list.take().unwrap_or_default();
+            if !subscription_data.tags_set.is_empty() && !subscription_data.class_filter_mode {
+                messages.retain(|msg| msg.tags().is_some_and(|tag| subscription_data.tags_set.contains(tag)));
+            }
             let filter_message_hooks = self.component_snapshot(&self.filter_message_hook_list);
             if !filter_message_hooks.is_empty() {
                 let context = FilterMessageContext {
                     consumer_group: Some(self.consumer_config_snapshot().consumer_group.to_string()),
                     mq: Some(message_queue),
                     unit_mode: self.consumer_config_snapshot().unit_mode,
-                    msg_list: &msg_list_filter_again,
+                    msg_list: &messages,
                     ..Default::default()
                 };
                 for hook in &filter_message_hooks {
                     hook.filter_message(&context);
                 }
             }
-            let mut final_msg_list = Vec::with_capacity(msg_list_filter_again.len());
-            for mut msg in msg_list_filter_again {
+            let mut final_msg_list = Vec::with_capacity(messages.len());
+            for mut msg in messages {
                 if msg.meta.reconsume_times > self.get_max_reconsume_times() {
                     let consumer_group = self.consumer_config_snapshot().consumer_group().clone();
                     self.ack_async(&msg, &consumer_group).await;
@@ -2499,6 +2488,42 @@ mod tests {
         let consumer = new_unstarted_impl();
         consumer.set_service_state(ServiceState::Running);
         consumer
+    }
+
+    #[tokio::test]
+    async fn pop_tag_filter_keeps_matching_messages_in_broker_order() {
+        let messages = [Some("blue"), None, Some("red"), Some("green")]
+            .into_iter()
+            .enumerate()
+            .map(|(offset, tag)| {
+                let mut message = crate::consumer::consumer_impl::process_queue::fixture_message(offset as i64);
+                if let Some(tag) = tag {
+                    message.properties.set(MessageConst::PROPERTY_TAGS, tag).unwrap();
+                }
+                message
+            })
+            .collect();
+        let subscription = SubscriptionData {
+            tags_set: ["green".into(), "blue".into()].into(),
+            ..Default::default()
+        };
+        let result = new_unstarted_impl()
+            .process_pop_result(
+                PopResult {
+                    msg_found_list: Some(messages),
+                    pop_status: PopStatus::Found,
+                    ..Default::default()
+                },
+                &MessageQueue::from_parts("TopicA", "broker-a", 0),
+                &subscription,
+            )
+            .await;
+
+        let messages = result.msg_found_list.unwrap();
+        assert_eq!(
+            messages.iter().map(StoredMessage::queue_offset).collect::<Vec<_>>(),
+            [0, 3]
+        );
     }
 
     #[tokio::test]
