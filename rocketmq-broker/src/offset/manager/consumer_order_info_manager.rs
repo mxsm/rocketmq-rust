@@ -410,21 +410,13 @@ impl OrderInfo {
     ///
     /// An encoded offset vector with the first element stored verbatim and
     /// subsequent elements stored relative to it.
-    pub fn build_offset_list(queue_offset_list: Vec<u64>) -> Vec<u64> {
-        if queue_offset_list.is_empty() {
-            return Vec::new();
+    pub fn build_offset_list(mut queue_offset_list: Vec<u64>) -> Vec<u64> {
+        if let Some((&mut first, rest)) = queue_offset_list.split_first_mut() {
+            for offset in rest {
+                *offset -= first;
+            }
         }
-        let mut simple = Vec::new();
-        if queue_offset_list.len() == 1 {
-            simple.extend(queue_offset_list);
-            return simple;
-        }
-        let first = queue_offset_list[0];
-        simple.push(first);
-        for item in queue_offset_list.iter().skip(1) {
-            simple.push(*item - first);
-        }
-        simple
+        queue_offset_list
     }
 
     /// Whether `attempt_id` names the attempt that popped this batch.
