@@ -523,30 +523,39 @@ impl LocalFileMessageStore {
         }
 
         #[cfg(feature = "tieredstore")]
-        if self
-            .tiered_store
-            .as_ref()
-            .is_some_and(|tiered_store| tiered_store.should_try_query(query_message_result.buffer_total_size == 0))
-        {
-            if let Some(tiered_store) = self.tiered_store.as_ref() {
-                match tiered_store
-                    .query_message(
-                        topic,
-                        key,
-                        max_num,
-                        begin_timestamp,
-                        end_timestamp,
-                        query_message_result.buffer_total_size > 0,
-                    )
-                    .await
-                {
-                    Ok(Some(mut tiered_result)) => {
-                        self.apply_runtime_index_safety(&mut tiered_result);
-                        return Some(tiered_result);
+        if let Some(tiered) = self.tiered_store.as_ref().filter(|tiered| {
+            query_message_result.message_maped_list.len() < max_num.max(0) as usize && tiered.should_try_query(true)
+        }) {
+            let local = !query_message_result.message_maped_list.is_empty();
+            // Ask for the full limit. Up to every local hit can also be present in the tiered index.
+            match tiered
+                .query_message(topic, key, max_num, begin_timestamp, end_timestamp, local)
+                .await
+            {
+                Ok(Some(mut remote)) if !local => {
+                    self.apply_runtime_index_safety(&mut remote);
+                    return Some(remote);
+                }
+                Ok(Some(remote)) => {
+                    for record in remote.message_maped_list {
+                        if query_message_result.message_maped_list.len() >= max_num as usize {
+                            break;
+                        }
+                        // Tiered storage preserves the physical CommitLog frame byte for byte.
+                        let Ok(frame) = record.try_get_buffer() else { continue };
+                        if !query_message_result
+                            .message_maped_list
+                            .iter()
+                            .any(|hit| hit.try_get_buffer().ok() == Some(frame))
+                        {
+                            query_message_result.add_message(record);
+                        }
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        warn!(topic = %topic, key = %key, error = %error, "fatal tiered query failure");
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(topic = %topic, error = %error, "tiered query failed");
+                    if !local {
                         return None;
                     }
                 }

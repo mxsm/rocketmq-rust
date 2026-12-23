@@ -34,6 +34,7 @@ pub(super) struct GroupCommit {
     oldest: Option<Instant>,
     messages: Vec<LocalMessage>,
     pending: Option<BatchWrite>,
+    indexed: usize,
 }
 
 pub(crate) struct BatchWrite {
@@ -62,6 +63,7 @@ impl GroupCommit {
             oldest: None,
             messages: Vec::new(),
             pending: None,
+            indexed: 0,
         }
     }
 
@@ -159,9 +161,16 @@ impl GroupCommit {
         file.append_group(write).await?;
         if config.message_index_enable {
             files
-                .append_index_group(&signal.topic, signal.queue_id, write.log_start, &self.messages)
+                .append_index_group(
+                    &signal.topic,
+                    signal.queue_id,
+                    write.log_start,
+                    &self.messages,
+                    &mut self.indexed,
+                )
                 .await?;
         }
+        self.indexed = 0;
         self.messages.clear();
         self.pending = None;
         self.oldest = None;

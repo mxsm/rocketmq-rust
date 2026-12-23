@@ -22,9 +22,9 @@ use rocketmq_store_api::StoreOperation;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
-use crate::metadata::JsonMetadataStore;
 use crate::runtime;
 use crate::runtime::TaskOperationOwner;
+use crate::{TieredFlatFileStore, TieredStoreProvider};
 
 pub(super) struct MetadataFlushService {
     pub(super) owner: TaskOperationOwner,
@@ -32,9 +32,9 @@ pub(super) struct MetadataFlushService {
 }
 
 impl MetadataFlushService {
-    pub(super) fn start(
+    pub(super) fn start<P: TieredStoreProvider>(
         group: TaskGroup,
-        metadata: Arc<JsonMetadataStore>,
+        files: Arc<TieredFlatFileStore<P>>,
         interval: Duration,
         stop: CancellationToken,
     ) -> Result<Self, StoreError> {
@@ -49,17 +49,36 @@ impl MetadataFlushService {
         owner
             .task_group()
             .spawn_operation(owner.operation(), "tiered-metadata-flush", async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _=shutdown.cancelled()=>break,
-                        _=timer.tick()=> {
-                            if let Err(error)=metadata.flush().await {
-                                tracing::warn!(code=?error.descriptor().code(),"tiered metadata checkpoint failed");
+                let checkpoint = async {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _=shutdown.cancelled()=>break,
+                            _=timer.tick()=> {
+                                if let Err(error)=files.metadata_store.flush().await {
+                                    tracing::warn!(code=?error.descriptor().code(),"tiered metadata checkpoint failed");
+                                }
                             }
                         }
                     }
-                }
+                };
+                // A slow index upload cannot delay the next metadata checkpoint.
+                let seals = async {
+                    let mut seal_timer = tokio::time::interval(files.index.tick_interval());
+                    seal_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _=shutdown.cancelled()=>break,
+                            _=seal_timer.tick()=> {
+                                if let Err(error) = files.index.seal_due().await {
+                                    tracing::warn!(code=?error.descriptor().code(),"tiered index publication failed");
+                                }
+                            }
+                        }
+                    }
+                };
+                tokio::join!(checkpoint, seals);
             })
             .map_err(|source| crate::error::runtime_error(StoreOperation::Start, source))?;
         Ok(Self { owner, stop })

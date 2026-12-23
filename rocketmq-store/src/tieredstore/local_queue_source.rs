@@ -44,6 +44,36 @@ pub(crate) struct StoreLocalQueueSource {
 }
 
 impl StoreLocalQueueSource {
+    fn parse_index_message(
+        &self,
+        unit: &LocalCqUnit,
+        bytes: bytes::Bytes,
+        expected: Option<i64>,
+    ) -> Result<Option<LocalMessage>, StoreError> {
+        let request = check_message_and_return_size(
+            &mut bytes.clone(),
+            false,
+            false,
+            false,
+            &self.config,
+            self.max_delay_level,
+            &self.delay_levels,
+        );
+        if !request.success
+            || request.msg_size != unit.size
+            || expected.is_some_and(|offset| offset != request.commit_log_offset)
+        {
+            return Err(corrupt_record());
+        }
+        Ok(Some(LocalMessage {
+            unit: *unit,
+            store_timestamp: request.store_timestamp,
+            keys: (!request.keys.is_empty()).then(|| request.keys.to_string()),
+            uniq_key: request.uniq_key.map(|key| key.to_string()),
+            bytes,
+        }))
+    }
+
     pub(crate) fn new(
         queues: &ConsumeQueueStore,
         log: CommitLogReadHandle,
@@ -133,25 +163,25 @@ impl LocalQueueSource for StoreLocalQueueSource {
                 .in_component(StoreComponent::TieredStore)
                 .with_source(error)
         })?;
-        let request = check_message_and_return_size(
-            &mut bytes.clone(),
-            false,
-            false,
-            false,
-            &self.config,
-            self.max_delay_level,
-            &self.delay_levels,
-        );
-        if !request.success || request.msg_size != unit.size || request.commit_log_offset != offset {
-            return Err(corrupt_record());
+        self.parse_index_message(unit, bytes, Some(offset))
+    }
+
+    fn decode_index_message(
+        &self,
+        unit: &LocalCqUnit,
+        bytes: bytes::Bytes,
+    ) -> Result<Option<LocalMessage>, StoreError> {
+        // Earlier direct writers could store opaque history without index
+        // fields. Only broker frames are input to the CommitLog parser.
+        let magic = bytes
+            .get(4..8)
+            .and_then(|word| word.try_into().ok())
+            .map(i32::from_be_bytes);
+        if magic.is_none_or(|code| rocketmq_model::common::message::MessageVersion::value_of_magic_code(code).is_err())
+        {
+            return Ok(None);
         }
-        Ok(Some(LocalMessage {
-            unit: *unit,
-            store_timestamp: request.store_timestamp,
-            keys: (!request.keys.is_empty()).then(|| request.keys.to_string()),
-            uniq_key: request.uniq_key.map(|key| key.to_string()),
-            bytes,
-        }))
+        self.parse_index_message(unit, bytes, None)
     }
 
     fn offset_by_time(&self, topic: &str, queue_id: i32, timestamp_millis: i64) -> i64 {

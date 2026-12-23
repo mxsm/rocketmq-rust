@@ -31,6 +31,7 @@ use crate::config::TieredStoreConfig;
 use crate::error;
 use crate::file::IndexFileSegment;
 use crate::file::TieredIndexEntry;
+use crate::index::IndexObject;
 use crate::metadata::FileSegmentMetadata;
 use crate::metadata::TopicMetadata;
 use crate::metadata::TopicQueueMetadata;
@@ -137,6 +138,8 @@ struct MetadataState {
     topics: HashMap<String, TopicMetadata>,
     queues: HashMap<String, PersistedQueue>,
     segments: HashMap<String, FileSegmentMetadata>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    index_objects: Vec<IndexObject>,
     // Retain the old map only until its index generation is published.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "HashMap::is_empty"))]
     index: HashMap<String, Vec<TieredIndexEntry>>,
@@ -166,6 +169,7 @@ impl MetadataState {
             queues: HashMap::new(),
             segments: HashMap::new(),
             index: HashMap::new(),
+            index_objects: Vec::new(),
             revision: 0,
             pending_sync: HashMap::new(),
         }
@@ -388,6 +392,25 @@ impl JsonMetadataStore {
             state.segments.retain(|_, segment| !segment.path.starts_with(&prefix));
         }
         self.persist().await
+    }
+
+    pub(crate) fn index_objects(&self) -> Vec<IndexObject> {
+        self.state.read().index_objects.clone()
+    }
+
+    pub(crate) async fn publish_index(&self, object: &IndexObject) -> Result<(), StoreError> {
+        {
+            let mut state = self.state.write();
+            if let Some(previous) = state.index_objects.iter().find(|o| o.path == object.path) {
+                if previous != object {
+                    return Err(error::state_corrupted(StoreOperation::AppendDerived));
+                }
+            } else {
+                state.index_objects.push(object.clone());
+                state.revision += 1;
+            }
+        }
+        self.flush().await
     }
 
     pub(crate) fn topic_names(&self) -> std::collections::HashSet<String> {
