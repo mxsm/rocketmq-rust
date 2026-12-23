@@ -307,7 +307,9 @@ impl ConsumeMessagePopOrderlyService {
         if !self.consume_request_set.insert(key.clone()) {
             return;
         }
+        request.process_queue.inc_found_msg(request.msgs.len());
         let registered = RegisteredRequest {
+            pending_acks: request.msgs.len(),
             request,
             _registration: PopRegistration {
                 key,
@@ -547,7 +549,15 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopOrderlyService {
                     let retry = request.request.run(Arc::clone(&service)).await;
                     drop(permit);
                     match retry {
-                        Some(after) => ConsumeDisposition::Retry { item: request, after },
+                        Some(after) => {
+                            let remaining = request.request.msgs.len();
+                            request
+                                .request
+                                .process_queue
+                                .dec_found_msg(request.pending_acks - remaining);
+                            request.pending_acks = remaining;
+                            ConsumeDisposition::Retry { item: request, after }
+                        }
                         None => ConsumeDisposition::Complete,
                     }
                 }
@@ -760,6 +770,8 @@ impl Drop for PopRegistration {
 }
 
 struct RegisteredRequest {
+    // Retry processing temporarily takes the messages across awaits. Cancellation must still release them.
+    pending_acks: usize,
     request: ConsumeRequest,
     _registration: PopRegistration,
 }
@@ -767,7 +779,7 @@ struct RegisteredRequest {
 impl Drop for RegisteredRequest {
     fn drop(&mut self) {
         // Completion, rejected admission, and cancellation release the same batch owner.
-        self.request.process_queue.dec_found_msg(self.request.msgs.len());
+        self.request.process_queue.dec_found_msg(self.pending_acks);
     }
 }
 
@@ -898,9 +910,7 @@ impl ConsumeRequest {
             // Successfully acknowledged receipts must never re-enter the listener.
             None
         } else {
-            let previous = msgs.len();
             let retry = consume_message_pop_orderly_service.check_reconsume_times(msgs).await;
-            self.process_queue.dec_found_msg(previous - msgs.len());
             if !retry {
                 return None;
             }
@@ -1271,7 +1281,6 @@ mod tests {
         let message = Arc::new(StoredMessage::default());
         let first = ConsumeRequest::new(pq.clone(), message_queue(), vec![message.clone()]);
         let key = first.key();
-        pq.inc_found_msg(1);
         service.submit_consume_request(service.clone(), first, false).await;
         assert_eq!(Arc::strong_count(&message), 2, "only scheduler owns the payload");
         pq.set_last_pop_timestamp(1);
@@ -1288,6 +1297,7 @@ mod tests {
             "existing same-key admission behavior is preserved"
         );
         assert_eq!(service.consume_scheduler.queued(), 1);
+        assert_eq!(pq.get_wai_ack_msg_count(), 1);
         service.start(service.clone());
         service.shutdown(100).await;
         assert!(service.consume_request_set.is_empty());
