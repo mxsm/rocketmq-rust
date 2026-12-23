@@ -913,10 +913,12 @@ impl MQClientAPIImpl {
         let Some(messages) = pop_result.msg_found_list.as_mut() else {
             return Ok(pop_result);
         };
-        let order_count_list =
+        let mut order_counts =
             parse_lite_order_count_info_like_java(response_header.order_count_info.as_ref(), messages.len());
         let first_pop_time = cheetah_from_integer(response_header.pop_time);
-        for (index, message) in messages.iter_mut().enumerate() {
+        for message in messages.iter_mut() {
+            // A skipped dispatch still occupies its position in the order count header.
+            let order_count = order_counts.as_mut().and_then(Iterator::next).unwrap_or_default();
             let dispatch = message
                 .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                 .unwrap_or_default();
@@ -952,11 +954,7 @@ impl MQClientAPIImpl {
                     .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
             }
 
-            message.meta.reconsume_times = order_count_list
-                .as_ref()
-                .and_then(|counts| counts.get(index))
-                .copied()
-                .unwrap_or_default();
+            message.meta.reconsume_times = order_count;
             message.meta.queue_offset = queue_offset;
         }
         Ok(pop_result)
