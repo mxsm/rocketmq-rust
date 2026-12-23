@@ -233,6 +233,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(model):** Show how to compute a CRC-32 checksum over a borrowed subslice ([#13868](https://github.com/mxsm/rocketmq-rust/issues/13868)).
 - **docs(model):** Document the midnight fallback for tokens that do not parse as integers in `is_it_time_to_do` ([#13879](https://github.com/mxsm/rocketmq-rust/issues/13879)).
 - **docs(store):** Clarify that the HA replica acknowledgement count includes the local leader ([#13796](https://github.com/mxsm/rocketmq-rust/issues/13796)).
+- **fix(broker):** Refuse to create a topic with `+message.type=MIXED` while `enableMixedMessageType` is off; the check looked for the attribute without its `+` sign ([#15562](https://github.com/mxsm/rocketmq-rust/issues/15562)).
 - **docs(client):** Clarify when the LitePull per-queue cache size threshold delays a pull ([#13869](https://github.com/mxsm/rocketmq-rust/issues/13869)).
 - **docs(transport):** Clarify deadline reuse and broker-name selection in queue-aware RPCs ([#13799](https://github.com/mxsm/rocketmq-rust/issues/13799)).
 - **docs(transport):** Document the shared request deadline and error cases for `ChannelInner::send_wait_response` ([#13870](https://github.com/mxsm/rocketmq-rust/issues/13870)).
