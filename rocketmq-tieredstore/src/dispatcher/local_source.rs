@@ -62,6 +62,12 @@ pub trait LocalQueueSource: Send + Sync {
     /// Return None in that case so the dispatcher can handle the gap.
     fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError>;
 
+    /// Exclusive physical bound for uploads. Sources without a volatile
+    /// tail expose only durable, confirmed entries.
+    fn upload_limit(&self) -> i64 {
+        i64::MAX
+    }
+
     /// Reuse the broker's CommitLog parser on a retained tiered frame.
     /// The unit's physical position is now relative to the tiered queue.
     /// Synthetic sources without a CommitLog codec can omit the decoder.

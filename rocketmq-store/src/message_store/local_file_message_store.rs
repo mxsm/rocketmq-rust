@@ -2340,6 +2340,10 @@ impl MessageStoreEngine for LocalFileMessageStore {
         let previous_role = self.store_runtime_state.broker_role();
         self.commit_log.sync_broker_role(broker_role);
         self.refresh_controller_confirm_offset_after_role_change();
+        #[cfg(feature = "tieredstore")]
+        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
+            pull.local_history_changed(None);
+        }
         self.sync_timer_message_store_role();
         #[cfg(feature = "extended_timeline")]
         if let Err(error) = self.sync_extended_timeline_controller_role(previous_role, broker_role, 0) {
@@ -2366,6 +2370,10 @@ impl MessageStoreEngine for LocalFileMessageStore {
         }
         self.commit_log.sync_broker_role(broker_role);
         self.refresh_controller_confirm_offset_after_role_change();
+        #[cfg(feature = "tieredstore")]
+        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
+            pull.local_history_changed(None);
+        }
         self.sync_timer_message_store_role();
         Ok(true)
     }
@@ -2449,6 +2457,10 @@ impl MessageStoreEngine for LocalFileMessageStore {
         }
         let mut consume_queue_store = self.consume_queue_store.clone();
         consume_queue_store.recover_offset_table(self.commit_log.get_min_offset());
+        #[cfg(feature = "tieredstore")]
+        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
+            pull.local_history_changed(Some(offset_to_truncate));
+        }
         Ok(true)
     }
 

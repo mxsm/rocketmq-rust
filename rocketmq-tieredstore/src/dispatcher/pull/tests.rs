@@ -43,6 +43,7 @@ struct Source {
     skip: std::ops::Range<i64>,
     frames: Vec<Bytes>,
     stamps: Vec<i64>,
+    limit: Option<AtomicI64>,
     invalid: AtomicBool,
 }
 impl LocalQueueSource for Source {
@@ -83,6 +84,10 @@ impl LocalQueueSource for Source {
                 .unwrap_or_else(|| Bytes::from(vec![offset as u8; 4])),
         }))
     }
+    fn upload_limit(&self) -> i64 {
+        self.limit.as_ref().map_or(i64::MAX, |limit| limit.load(SeqCst))
+    }
+
     fn offset_by_time(&self, _: &str, _: i32, timestamp: i64) -> i64 {
         let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
         assert!((120_000..125_000).contains(&(now - timestamp)));
@@ -1343,4 +1348,196 @@ async fn copy_lag_age_only_notifications_do_not_reread_the_waiting_head() {
     tokio::time::resume();
     ordered(&store, 0, 8).await;
     store.shutdown().await.unwrap();
+}
+
+fn history(bodies: &[&[u8]], stamps: Vec<i64>) -> Arc<Source> {
+    let frames = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| {
+            let mut bytes = frame(body, 0).to_vec();
+            bytes[20..28].copy_from_slice(&(i as i64).to_be_bytes());
+            bytes[28..36].copy_from_slice(&(4096 * i as i64).to_be_bytes());
+            bytes[56..64].copy_from_slice(&stamps[i].to_be_bytes());
+            Bytes::from(bytes)
+        })
+        .collect();
+    Arc::new(Source {
+        frames,
+        stamps,
+        max: AtomicI64::new(bodies.len() as i64),
+        ..Default::default()
+    })
+}
+
+async fn check_lineage(replacements: &[&[u8]], stamps: Vec<i64>, common: i64) {
+    let mut f = Fixture::new(1);
+    f.source = history(&[b"old0", b"old1", b"old2"], vec![100, 200, 300]);
+    let original = f.open().await;
+    notify(&original, 3);
+    dispatched(&original, 3).await;
+    original.shutdown().await.unwrap();
+    drop(original);
+    let before = f.writes();
+    f.source = history(replacements, stamps);
+    let end = replacements.len() as i64;
+    let reopened = f.build().with_local_source(Some(f.source.clone())).unwrap();
+    reopened.load().await.unwrap();
+    let file = pull(&reopened).context.files.get(TOPIC, 0).unwrap();
+    assert_eq!(
+        file.consume_queue_commit_offset(),
+        common,
+        "stale tail visible after recovery"
+    );
+    assert!(file.read_message_by_queue_offset(common).await.unwrap().is_none());
+    reopened.start().await.unwrap();
+    notify(&reopened, end);
+    dispatched(&reopened, (end - common) as u64).await;
+    let read = reopened.fetcher().get_message(TOPIC.into(), 0, 0, 10).await.unwrap();
+    assert_eq!(read.max_offset, end);
+    assert_eq!(read.messages.len(), replacements.len());
+    for (msg, expected) in read.messages.iter().zip(&f.source.frames) {
+        assert_eq!(msg.bytes, *expected);
+    }
+    reopened.shutdown().await.unwrap();
+    if common == 3 {
+        assert_eq!(before, f.writes(), "unchanged queue uploaded on restart");
+    }
+    drop(file);
+    drop(reopened);
+    let again = f.open().await;
+    let file = pull(&again).context.files.get(TOPIC, 0).unwrap();
+    assert_eq!(file.consume_queue_commit_offset(), end);
+    for (offset, expected) in f.source.frames.iter().enumerate() {
+        assert_eq!(
+            file.read_message_by_queue_offset(offset as i64).await.unwrap().as_ref(),
+            Some(expected)
+        );
+    }
+    again.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn lineage_replays_equal_size_replacements() {
+    check_lineage(&[b"old0", b"new1", b"new2"], vec![100, 400, 500], 1).await;
+}
+
+#[tokio::test]
+async fn lineage_replays_different_size_replacements() {
+    check_lineage(&[b"old0", b"longer1", b"new"], vec![100, 200, 300], 1).await;
+}
+
+#[tokio::test]
+async fn lineage_replaces_the_entire_queue_with_matching_offsets_sizes_and_timestamps() {
+    check_lineage(&[b"new0", b"new1", b"new2"], vec![100, 200, 300], 0).await;
+}
+
+#[tokio::test]
+async fn lineage_hides_truncated_tail_without_further_writes() {
+    check_lineage(&[b"old0"], vec![100], 1).await;
+}
+
+#[tokio::test]
+async fn lineage_does_not_upload_matching_queue_on_restart() {
+    check_lineage(&[b"old0", b"old1", b"old2"], vec![100, 200, 300], 3).await;
+}
+
+#[tokio::test]
+async fn lineage_role_change_rechecks_cached_history_and_preserves_displaced_objects_until_expiry() {
+    let mut f = Fixture::new(1);
+    f.config.consume_queue_segment_size = 20;
+    f.source = history(&[b"old0", b"old1", b"old2"], vec![100, 200, 300]);
+    let store = f.open().await;
+    notify(&store, 3);
+    dispatched(&store, 3).await;
+    let dispatcher = pull(&store);
+    let file = dispatcher.context.files.get(TOPIC, 0).unwrap();
+    let old = file.read_consume_queue_unit(1).await.unwrap().unwrap();
+    let cached = store.fetcher().get_message(TOPIC.into(), 0, 1, 1).await.unwrap();
+    assert_eq!(cached.messages[0].bytes, f.source.frames[1]);
+    let before = f
+        .provider
+        .list(StoreOperation::Read, format!("{TOPIC}/0/"))
+        .await
+        .unwrap();
+    f.source.max.store(1, SeqCst);
+    dispatcher.local_history_changed(None);
+    let stale = store.fetcher().get_message(TOPIC.into(), 0, 1, 1).await.unwrap();
+    assert!(stale.messages.is_empty());
+    until(|| dispatcher.lineage_repairs() == 1).await;
+    assert!(file
+        .read_commit_log(old.commit_log_offset as u64, old.size as usize)
+        .await
+        .unwrap()
+        .is_none());
+    f.source.max.store(3, SeqCst);
+    notify(&store, 3);
+    dispatched(&store, 5).await;
+    let paths = f
+        .provider
+        .list(StoreOperation::Read, format!("{TOPIC}/0/"))
+        .await
+        .unwrap();
+    assert!(paths.len() > before.len());
+    assert!(before.iter().all(|p| paths.contains(p)));
+    assert!(
+        file.read_consume_queue_unit(1)
+            .await
+            .unwrap()
+            .unwrap()
+            .commit_log_offset
+            > old.commit_log_offset
+    );
+    store.shutdown().await.unwrap();
+    drop(file);
+    drop(store);
+    let reopened = f.open().await;
+    let file = pull(&reopened).context.files.get(TOPIC, 0).unwrap();
+    assert_eq!(pull(&reopened).lineage_repairs(), 0);
+    assert_eq!(
+        file.read_message_by_queue_offset(1).await.unwrap().unwrap(),
+        f.source.frames[1]
+    );
+    assert!(file
+        .read_commit_log(old.commit_log_offset as u64, old.size as usize)
+        .await
+        .unwrap()
+        .is_none());
+    file.cleanup_expired(i64::MAX).await.unwrap();
+    assert!(f
+        .provider
+        .list(StoreOperation::Read, format!("{TOPIC}/0/"))
+        .await
+        .unwrap()
+        .is_empty());
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn lineage_waits_for_durable_confirmed_end_without_a_second_notification() {
+    let mut f = Fixture::new(2);
+    f.config.group_commit_timeout = Duration::from_millis(20);
+    Arc::get_mut(&mut f.source).unwrap().limit = Some(AtomicI64::new(3));
+    let limit = f.source.limit.as_ref().unwrap();
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 2);
+    until(|| f.source.ranges.load(SeqCst) != 0).await;
+    assert_eq!(f.reads(), 0);
+    limit.store(4, SeqCst);
+    advance(Duration::from_millis(11)).await;
+    until(|| f.reads() == 1).await;
+    assert_eq!(f.writes(), 0);
+    advance(Duration::from_millis(21)).await;
+    dispatched(&store, 1).await;
+    assert_eq!(f.reads(), 1);
+    limit.store(4099, SeqCst);
+    advance(Duration::from_millis(11)).await;
+    assert_eq!(store.metrics().messages_dispatch_total(), 1);
+    limit.store(4100, SeqCst);
+    advance(Duration::from_millis(11)).await;
+    until(|| f.reads() == 2).await;
+    tokio::time::resume();
+    store.shutdown().await.unwrap();
+    assert_eq!(store.metrics().messages_dispatch_total(), 2);
 }

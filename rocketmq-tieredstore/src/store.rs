@@ -344,6 +344,9 @@ where
     async fn load(&self) -> Result<(), StoreError> {
         let recover_service = CommitLogRecoverService::new(self.metadata_store.clone(), self.flat_file_store.clone());
         recover_service.recover().await?;
+        if let Some(pull) = &self.pull {
+            pull.reconcile_loaded().await?;
+        }
         // Only retire the legacy checkpoint after successful data recovery.
         let path = self
             .config

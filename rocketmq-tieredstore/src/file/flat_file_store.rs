@@ -400,7 +400,7 @@ where
         *file.retained_cl_end.get_mut() = log_end;
         *file.retained_cq_end.get_mut() = queue.max_offset;
         for meta in self.metadata_store.queue_segments(&queue.topic, queue.queue_id) {
-            if meta.status == FileSegmentStatus::Deleted {
+            if meta.status == FileSegmentStatus::Deleted || file.restore_retired(&meta) {
                 continue;
             }
             let (segments, size) = match meta.segment_type {

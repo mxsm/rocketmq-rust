@@ -30,6 +30,8 @@ pub(super) struct Watermark {
     pub queue_id: i32,
     shard: usize,
     pub high: AtomicI64,
+    // Only a history change or the queue worker holds this, never across I/O.
+    pub review: Mutex<i64>,
     pub dirty: AtomicBool,
     pub state: RwLock<QueueState>,
 }
@@ -69,7 +71,7 @@ impl QueueWatermarks {
         hash.finish() as usize % self.shards.len()
     }
 
-    fn known(&self, topic: &str, queue_id: i32) -> Option<Arc<Watermark>> {
+    pub(super) fn known(&self, topic: &str, queue_id: i32) -> Option<Arc<Watermark>> {
         self.topics
             .get(topic)?
             .get(&queue_id)
@@ -95,6 +97,7 @@ impl QueueWatermarks {
                         topic: topic.to_owned(),
                         queue_id,
                         high: AtomicI64::new(0),
+                        review: Mutex::new(super::lineage::IDLE),
                         dirty: AtomicBool::new(false),
                         state: RwLock::default(),
                     });
@@ -107,6 +110,10 @@ impl QueueWatermarks {
         };
         self.metrics.record_dispatch_request();
         signal.high.fetch_max(max_offset_exclusive, Ordering::Release);
+        self.wake(&signal);
+    }
+
+    pub(super) fn wake(&self, signal: &Watermark) {
         if !signal.dirty.swap(true, Ordering::AcqRel) {
             self.shards[signal.shard].wake.notify_one();
         }
@@ -127,7 +134,8 @@ impl QueueWatermarks {
 
     pub(crate) fn pending(&self, topic: &str, id: i32, end: i64) -> bool {
         self.known(topic, id).is_some_and(|signal| {
-            signal.high.load(Ordering::Acquire) > end
+            *signal.review.lock() != super::lineage::IDLE
+                || signal.high.load(Ordering::Acquire) > end
                 || matches!(
                     *signal.state.read(),
                     QueueState::Backoff { .. } | QueueState::Blocked { .. }

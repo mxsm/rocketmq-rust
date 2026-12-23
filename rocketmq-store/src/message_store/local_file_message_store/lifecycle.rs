@@ -508,6 +508,15 @@ impl LocalFileMessageStore {
                 error!("index service load failed; aborting message store recovery");
                 return false;
             }
+            //recover commit log and consume queue
+            let phase_started = Instant::now();
+            let recovered = self.recover(last_exit_ok).await;
+            phase_ms.recover = elapsed_millis(phase_started);
+            if !recovered {
+                error!("message store recovery cleanup failed; aborting load");
+                return false;
+            }
+            // Compare tiered history only after the local CQ and CommitLog agree.
             #[cfg(feature = "tieredstore")]
             if result {
                 if let Some(tiered_store) = self.tiered_store.as_ref() {
@@ -518,14 +527,6 @@ impl LocalFileMessageStore {
                 }
             }
 
-            //recover commit log and consume queue
-            let phase_started = Instant::now();
-            let recovered = self.recover(last_exit_ok).await;
-            phase_ms.recover = elapsed_millis(phase_started);
-            if !recovered {
-                error!("message store recovery cleanup failed; aborting load");
-                return false;
-            }
             if self.message_store_config.enable_compaction {
                 self.compaction_store.finish_recovery(self.get_max_phy_offset());
             }

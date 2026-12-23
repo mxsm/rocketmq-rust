@@ -21,6 +21,7 @@ use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::time::Instant;
 
 use super::group_commit::GroupCommit;
+use super::lineage;
 use super::watermark::Watermark;
 use super::{Context, QueueState};
 use crate::dispatcher::local_source::LocalMessage;
@@ -169,6 +170,32 @@ impl<P: TieredStoreProvider> Queue<P> {
             }
         }
         let file = ctx.files.get_or_create(topic.to_owned(), id)?;
+        let review = std::mem::replace(&mut *self.signal.review.lock(), lineage::IDLE);
+        if review != lineage::IDLE {
+            self.batch = GroupCommit::new(ctx.used.clone());
+            self.generation = Weak::new();
+            let result = async {
+                lineage::reconcile(ctx, &file, review).await?;
+                // Retry a failed checkpoint even if the in-memory tail has
+                // already moved and the comparison now succeeds.
+                ctx.files.metadata_store.flush().await
+            }
+            .await;
+            {
+                let mut pending = self.signal.review.lock();
+                if let Err(error) = result {
+                    *pending = (*pending).min(review);
+                    return Err(error);
+                }
+                if *pending != lineage::IDLE {
+                    return Ok(Some(Instant::now()));
+                }
+                file.fence_lineage(false);
+            }
+            if let Some(range) = ctx.source.queue_range(topic, id) {
+                self.signal.high.fetch_max(range.max_offset, Ordering::AcqRel);
+            }
+        }
         let Some(_active) = file.active() else {
             return Ok(retry());
         };
@@ -263,6 +290,7 @@ impl<P: TieredStoreProvider> Queue<P> {
         if units.len() > limit {
             return Err(invalid());
         }
+        let upload_limit = ctx.source.upload_limit();
         let mut next = cursor;
         let mut full = false;
         let mut delayed_until = None;
@@ -277,6 +305,16 @@ impl<P: TieredStoreProvider> Queue<P> {
             }
             if ctx.files.deletions.skips(topic, unit.commit_log_offset) {
                 return Ok(retry());
+            }
+            let physical_end = unit
+                .commit_log_offset
+                .checked_add(i64::from(unit.size))
+                .ok_or_else(invalid)?;
+            if physical_end > upload_limit {
+                // Do not turn each local flush into a partial remote write.
+                let next_check = Instant::now() + RECHECK;
+                let due = self.batch.deadline(config.group_commit_timeout);
+                return Ok(Some(due.map_or(next_check, |t| t.min(next_check))));
             }
             let size = unit.size as usize;
             if size > config.max_buffered_bytes {
@@ -369,7 +407,8 @@ impl<P: TieredStoreProvider> Queue<P> {
         // Coalesce a burst of small notifications while a partial group is
         // already open. Keep the dirty bit set to avoid a wake for every
         // send. A full group, an elapsed deadline and shutdown take priority.
-        if !draining && self.signal.dirty.load(Ordering::Acquire) {
+        let reviewing = *self.signal.review.lock() != lineage::IDLE;
+        if !draining && !reviewing && self.signal.dirty.load(Ordering::Acquire) {
             if let (Some(next), Some(due)) = (self.next_read, self.due) {
                 if now < next
                     && now < due
@@ -384,7 +423,7 @@ impl<P: TieredStoreProvider> Queue<P> {
         }
         let dirty = self.signal.dirty.swap(false, Ordering::AcqRel);
         let previous = *self.signal.state.read();
-        if matches!(previous, QueueState::Blocked { .. })
+        if (!reviewing && matches!(previous, QueueState::Blocked { .. }))
             || matches!(previous, QueueState::Backoff {until,..} if now < until && !draining)
         {
             return;
