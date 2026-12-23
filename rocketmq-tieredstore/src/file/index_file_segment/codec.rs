@@ -26,41 +26,41 @@ use crate::file::index_generation::crc32;
 use crate::file::index_generation::IndexGenerationMetadata;
 
 const BEGIN_MAGIC_CODE: u32 = 0xCCDD_EEFF ^ (1_880_681_586_u32 + 4);
-pub(super) const HEADER_SIZE: usize = 40;
-pub(super) const SLOT_SIZE: usize = 8;
-pub(super) const ITEM_HEADER_SIZE: usize = 48;
+pub(crate) const HEADER_SIZE: usize = 40;
+pub(crate) const SLOT_SIZE: usize = 8;
+pub(crate) const ITEM_HEADER_SIZE: usize = 48;
 
 #[derive(Debug, Clone)]
-pub(super) struct IndexSegmentHeader {
-    pub(super) begin_timestamp: i64,
-    pub(super) end_timestamp: i64,
-    pub(super) occupied_slot_count: u32,
-    pub(super) item_count: u32,
-    pub(super) hash_slot_count: u32,
-    pub(super) max_index_items: u32,
+pub(crate) struct IndexSegmentHeader {
+    pub(crate) begin_timestamp: i64,
+    pub(crate) end_timestamp: i64,
+    pub(crate) occupied_slot_count: u32,
+    pub(crate) item_count: u32,
+    pub(crate) hash_slot_count: u32,
+    pub(crate) max_index_items: u32,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct IndexRecord {
-    pub(super) entry: TieredIndexEntry,
-    pub(super) hash_code: u32,
-    pub(super) previous_offset: u64,
+pub(crate) struct IndexRecord {
+    pub(crate) entry: TieredIndexEntry,
+    pub(crate) hash_code: u32,
+    pub(crate) previous_offset: u64,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct IndexRecordHeader {
-    pub(super) hash_code: u32,
-    pub(super) queue_id: i32,
-    pub(super) queue_offset: i64,
-    pub(super) commit_log_offset: u64,
-    pub(super) message_size: usize,
-    pub(super) time_diff: i32,
-    pub(super) previous_offset: u64,
-    pub(super) topic_len: usize,
-    pub(super) key_len: usize,
+pub(crate) struct IndexRecordHeader {
+    pub(crate) hash_code: u32,
+    pub(crate) queue_id: i32,
+    pub(crate) queue_offset: i64,
+    pub(crate) commit_log_offset: u64,
+    pub(crate) message_size: usize,
+    pub(crate) time_diff: i32,
+    pub(crate) previous_offset: u64,
+    pub(crate) topic_len: usize,
+    pub(crate) key_len: usize,
 }
 
-pub(super) fn normalize_entries(entries: &mut Vec<TieredIndexEntry>) {
+pub(crate) fn normalize_entries(entries: &mut Vec<TieredIndexEntry>) {
     entries.sort_by(|left, right| {
         left.topic
             .cmp(&right.topic)
@@ -74,7 +74,7 @@ pub(super) fn normalize_entries(entries: &mut Vec<TieredIndexEntry>) {
     entries.dedup();
 }
 
-pub(super) fn generation_metadata(generation: u64, entries: &[TieredIndexEntry]) -> IndexGenerationMetadata {
+pub(crate) fn generation_metadata(generation: u64, entries: &[TieredIndexEntry]) -> IndexGenerationMetadata {
     if entries.is_empty() {
         return IndexGenerationMetadata::empty(generation);
     }
@@ -109,7 +109,7 @@ pub(super) fn generation_metadata(generation: u64, entries: &[TieredIndexEntry])
     }
 }
 
-pub(super) fn encode_header(header: &IndexSegmentHeader) -> Bytes {
+pub(crate) fn encode_header(header: &IndexSegmentHeader) -> Bytes {
     let mut bytes = BytesMut::with_capacity(HEADER_SIZE);
     bytes.put_u32(BEGIN_MAGIC_CODE);
     bytes.put_i64(header.begin_timestamp);
@@ -122,7 +122,7 @@ pub(super) fn encode_header(header: &IndexSegmentHeader) -> Bytes {
     bytes.freeze()
 }
 
-pub(super) fn decode_header(operation: StoreOperation, bytes: &Bytes) -> Result<IndexSegmentHeader, StoreError> {
+pub(crate) fn decode_header(operation: StoreOperation, bytes: &Bytes) -> Result<IndexSegmentHeader, StoreError> {
     if bytes.len() < HEADER_SIZE {
         return Err(error::state_corrupted(operation));
     }
@@ -148,7 +148,7 @@ pub(super) fn decode_header(operation: StoreOperation, bytes: &Bytes) -> Result<
     })
 }
 
-pub(super) fn encode_record(
+pub(crate) fn encode_record(
     operation: StoreOperation,
     record: &IndexRecord,
     segment_begin_timestamp: i64,
@@ -181,7 +181,7 @@ pub(super) fn encode_record(
     Ok(bytes.freeze())
 }
 
-pub(super) fn decode_segment_entries(operation: StoreOperation, bytes: &Bytes) -> Result<Vec<IndexRecord>, StoreError> {
+pub(crate) fn decode_segment_entries(operation: StoreOperation, bytes: &Bytes) -> Result<Vec<IndexRecord>, StoreError> {
     let header = decode_header(operation, bytes)?;
     let mut position = item_base_position(header.hash_slot_count as usize);
     let mut records = Vec::with_capacity(header.item_count as usize);
@@ -208,7 +208,7 @@ pub(super) fn decode_segment_entries(operation: StoreOperation, bytes: &Bytes) -
     Ok(records)
 }
 
-pub(super) fn decode_record_header(operation: StoreOperation, bytes: &Bytes) -> Result<IndexRecordHeader, StoreError> {
+pub(crate) fn decode_record_header(operation: StoreOperation, bytes: &Bytes) -> Result<IndexRecordHeader, StoreError> {
     if bytes.len() < ITEM_HEADER_SIZE {
         return Err(error::state_corrupted(operation));
     }
@@ -236,7 +236,7 @@ pub(super) fn decode_record_header(operation: StoreOperation, bytes: &Bytes) -> 
     })
 }
 
-pub(super) fn decode_record_payload(
+pub(crate) fn decode_record_payload(
     operation: StoreOperation,
     header: IndexRecordHeader,
     payload: &Bytes,
@@ -268,20 +268,20 @@ pub(super) fn decode_record_payload(
     })
 }
 
-pub(super) fn encode_u64(value: u64) -> Bytes {
+pub(crate) fn encode_u64(value: u64) -> Bytes {
     let mut bytes = BytesMut::with_capacity(SLOT_SIZE);
     bytes.put_u64(value);
     bytes.freeze()
 }
 
-pub(super) fn slot_position(slot_index: usize) -> usize {
+pub(crate) fn slot_position(slot_index: usize) -> usize {
     HEADER_SIZE + slot_index.saturating_mul(SLOT_SIZE)
 }
 
-pub(super) fn item_base_position(hash_slot_count: usize) -> usize {
+pub(crate) fn item_base_position(hash_slot_count: usize) -> usize {
     HEADER_SIZE + hash_slot_count.saturating_mul(SLOT_SIZE)
 }
 
-pub(super) fn java_positive_hash(key: &str) -> u32 {
+pub(crate) fn java_positive_hash(key: &str) -> u32 {
     JavaStringHasher::hash_str(key).unsigned_abs()
 }

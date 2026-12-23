@@ -18,24 +18,20 @@ used by `rocketmq-store`.
 
 ## Architecture
 
-![rocketmq-tieredstore architecture](../resources/tieredstore-architecture.svg)
+The broker publishes an exclusive end offset for each local ConsumeQueue.
+Workers read queue entries and encoded CommitLog records through
+`LocalQueueSource`. A slow provider can delay a queue without holding up
+local dispatch.
 
-The tiered store is organized around six main areas:
+```text
+Local reput -> queue watermarks -> pull workers -> tiered CommitLog + ConsumeQueue
+                                       |                         |
+                                  local source             index + metadata
+```
 
-- **`TieredStore`**: the composition root that wires configuration, metadata,
-  flat files, dispatcher, fetcher, recovery, cleanup, and shutdown tokens.
-- **Dispatcher path**: accepts `TieredDispatchRequest` values, validates message
-  body size, appends message bytes to CommitLog segments, writes ConsumeQueue
-  units, commits metadata, and builds key/unique-key indexes.
-- **Fetcher path**: reads messages by topic, queue, and logical queue offset;
-  resolves offsets by store timestamp; and queries messages by key or unique
-  key.
-- **Flat-file model**: manages topic/queue flat files backed by CommitLog,
-  ConsumeQueue, and Index file segments.
-- **Metadata model**: persists topics, queues, file segments, and index entries
-  through `JsonMetadataStore`.
-- **Provider model**: stores segment bytes through `TieredStoreProvider`
-  implementations. The bundled providers are POSIX files and in-memory storage.
+`TieredStore` owns the dispatcher, fetcher, recovery and cleanup services.
+`JsonMetadataStore` checkpoints queue ends and segment metadata. Index files
+hold the message keys. The bundled providers use POSIX files or memory.
 
 ## Capabilities
 
@@ -45,8 +41,7 @@ The tiered store is organized around six main areas:
   ConsumeQueue units.
 - Query tiered messages by queue offset, store timestamp boundary, key, or
   unique key.
-- Persist and recover metadata for topics, queues, file segments, and index
-  entries.
+- Recover topic, queue and segment metadata and reopen key indexes.
 - Recover flat files after restart and reconcile half-committed segment sizes
   against the provider's real segment size.
 - Clean expired segments and index metadata according to retention settings.
@@ -75,66 +70,21 @@ Configuration migration: rename `tieredStoreConfig.backendProvider` to
 `tieredStoreConfig.storageProviderId`. The old key is ignored, leaving the default
 `"posix"` provider unless the new key is set.
 
-Create a store with the in-memory provider, dispatch one message, drain the
-dispatcher on shutdown, and fetch the message by queue offset:
+For an embedded writer, supply a local source before calling `load` and
+`start`. The source exposes a queue range, a time lookup, queue units and
+encoded records. Notify the dispatcher after making records available locally.
 
 ```rust
-use rocketmq_runtime::TaskGroup;
-use rocketmq_store_api::StoreError;
-use rocketmq_tieredstore::{
-    TieredDispatchRequest, TieredDispatcher, TieredLifecycle, TieredMessageFetcher,
-    TieredStorageLevel, TieredStore, TieredStoreConfig,
-};
-
-async fn example(parent_task_group: TaskGroup) -> Result<(), StoreError> {
-    let Some(store) = TieredStore::new(
-        TieredStoreConfig {
-            storage_level: TieredStorageLevel::Force,
-            storage_provider_id: "memory".to_owned(),
-            max_pending_tasks: 16,
-            ..TieredStoreConfig::default()
-        },
-        parent_task_group,
-    )?
-    else {
-        return Ok(());
-    };
-
-    store.load().await?;
-    store.start().await?;
-
-    let body = b"hello-tieredstore".to_vec();
-    store
-        .dispatcher()
-        .dispatch(TieredDispatchRequest {
-            topic: "ExampleTopic".to_owned(),
-            queue_id: 0,
-            queue_offset: 0,
-            commit_log_offset: 0,
-            message_size: body.len() as i32,
-            tags_code: 0,
-            store_timestamp: 1_700_000_000,
-            keys: Some("example-key".to_owned()),
-            uniq_key: Some("example-uniq".to_owned()),
-            offset_id: None,
-            sys_flag: 0,
-            body: Some(body.into()),
-        })
-        .await?;
-
-    store.shutdown().await?;
-
-    let fetched = store
-        .fetcher()
-        .get_message("ExampleTopic".to_owned(), 0, 0, 1)
-        .await?;
-
-    assert_eq!(fetched.messages.len(), 1);
-    Ok(())
-}
+let store = store.with_local_source(Some(source))?;
+store.load().await?;
+store.start().await?;
+let pull = store.pull_dispatcher().expect("source attached");
+pull.watermarks().notify("ExampleTopic", 0, 1);
 ```
 
-Run the bundled example:
+The notification makes offset zero eligible for upload. It returns before
+the upload completes. The [complete example](examples/basic_memory_tieredstore.rs)
+sets `group_commit_count` to one, waits for the commit and verifies the bytes.
 
 ```bash
 cargo run -p rocketmq-tieredstore --example basic_memory_tieredstore
@@ -205,7 +155,7 @@ requests.
 | Area | Important Types |
 | --- | --- |
 | Composition | `TieredStore`, `TieredStoreConfig`, `TieredStorageLevel`, `TieredLifecycle` |
-| Dispatch | `TieredDispatcher`, `DefaultTieredDispatcher`, `TieredDispatchRequest` |
+| Dispatch | `LocalQueueSource`, `PullDispatcher`, `QueueWatermarks`, `QueueState` |
 | Fetch | `TieredMessageFetcher`, `DefaultTieredMessageFetcher`, `TieredGetMessageResult`, `TieredQueryResult` |
 | Flat files | `TieredFlatFileStore`, `TieredFlatFile`, `TieredFileSegment`, `FileSegmentType`, `FileSegmentStatus` |
 | Segments | `CommitLogSegment`, `ConsumeQueueSegment`, `IndexFileSegment`, `ConsumeQueueUnit`, `TieredIndexEntry` |
@@ -235,16 +185,17 @@ the old contract. The existing `Sync + Clone + 'static` bounds remain in place.
 
 ### Write Path
 
-1. `rocketmq-store` or an embedding component converts CommitLog dispatch data
-   into `TieredDispatchRequest`.
-2. `DefaultTieredDispatcher` accepts the request through a bounded Tokio channel.
-3. The dispatcher validates topic, queue id, queue offset, message size, and
-   body length.
-4. `TieredFlatFile` appends message bytes into a CommitLog segment and writes a
-   ConsumeQueue unit that points back to the tiered CommitLog offset.
-5. `TieredFlatFileStore` writes key and unique-key entries when indexing is
-   enabled.
-6. `JsonMetadataStore` persists queue and segment metadata.
+1. Local reput publishes a queue end. Repeated notifications coalesce.
+2. A worker resumes at the committed tiered queue end. A new queue starts
+   at the local offset for two minutes ago, bounded by the available range.
+3. Workers share `maxBufferedBytes` (64 MiB by default). Each queue commits
+   on the first limit reached, 4,096 messages, 4 MiB or 30 seconds by default.
+4. The worker appends the CommitLog group and its ConsumeQueue units, then
+   indexes the keys when enabled. A checkpoint syncs both tails before
+   publishing their metadata.
+5. A transient error triggers per-queue backoff. An inconsistent object
+   length blocks that queue. A missing local range is recorded as a gap
+   before uploads resume in a new segment.
 
 ### Read Path
 
@@ -274,24 +225,22 @@ Metadata is persisted at:
 
 ## Integration With `rocketmq-store`
 
-The `rocketmq-store` crate owns broker-local CommitLog dispatch. Its optional
-tieredstore adapter converts store `DispatchRequest` values into
-`TieredDispatchRequest` values and forwards them to `DefaultTieredDispatcher`.
-This keeps the tiered storage crate independent while preserving a clear broker
-integration point.
+The store adapter supplies the local queue source and protects the earliest
+unuploaded CommitLog segment. Until the first reliable checkpoint it protects
+all local segments. The broker reports blocked queues in `tieredBlockedQueues`.
+A standalone store without a local source can recover and serve reads.
 
 ## Reliability and Recovery
 
-- `TieredLifecycle::load` runs `CommitLogRecoverService`, loads JSON metadata,
-  reconstructs flat files, and recovers index entries.
-- Recovery corrects segment metadata when the metadata size differs from the
-  provider's real segment size.
-- `TieredLifecycle::start` starts the dispatcher and cleanup service when
-  deletion is enabled.
-- `TieredLifecycle::shutdown` cancels background work, drains queued dispatch
-  requests, and shuts down flat-file state.
-- POSIX persistence tests cover restart recovery, queue-offset fetch, timestamp
-  lookup, key query, and unique-key query.
+- Pull dispatch is the only upload path. Old configuration files still load.
+  The keys `dispatchMode`, `maxPendingTasks`, `maxPendingBytes`, `retryLedger*`,
+  `sourceEpoch` and `sourceWalSegmentSize` are ignored.
+- Startup recovers existing flat files and indexes. After successful recovery
+  it removes `config/tieredDispatchProgress.bin` and logs the removal once.
+- Shutdown allows up to `shutdownDrainTimeout` for buffered groups and then
+  flushes metadata. Known unfinished queues resume from local data on restart.
+- The broker protects unuploaded bytes during normal expiry. Forced cleanup
+  may create a gap. Reads in a gap move to the next readable offset.
 
 ## Crate Layout
 
@@ -299,7 +248,7 @@ integration point.
 rocketmq-tieredstore/
   src/config.rs                 storage policy, provider selection, retention, read-ahead settings
   src/store.rs                  TieredStore composition root and lifecycle wiring
-  src/dispatcher/               dispatch request model and async dispatcher
+  src/dispatcher/               local source, watermarks and pull workers
   src/fetcher/                  queue-offset, timestamp, and key query fetcher
   src/file/                     flat files, CommitLog, ConsumeQueue, Index segments
   src/metadata/                 JSON metadata store and metadata records
@@ -325,6 +274,7 @@ fetch performance:
 
 ```bash
 cargo bench -p rocketmq-tieredstore --bench tieredstore_bench
+cargo bench -p rocketmq-tieredstore --bench tieredstore_dispatch_bench
 ```
 
 Run broader workspace validation when changing provider traits, dispatch
@@ -337,10 +287,7 @@ semantics, or `rocketmq-store` integration behavior.
   providers can be added behind `TieredStoreProvider`.
 - Metadata currently uses `JsonMetadataStore` when the `serde` feature is
   enabled.
-- Dispatch is asynchronous and bounded by `max_pending_tasks`; shutdown drains
-  queued requests before returning.
-- `TieredDispatchRequest` requires a message body whose length matches
-  `message_size`.
+- The local source must keep encoded records available until checkpointed.
 - The `rocketmq-store` integration is deliberately an adapter boundary so the
   tiered store remains independently testable.
 

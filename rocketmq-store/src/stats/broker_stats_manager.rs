@@ -1008,6 +1008,14 @@ impl BrokerStatsManager {
     }
 
     #[inline]
+    pub fn tps_topic_put_nums(&self, topic: &str) -> f64 {
+        match self.stats_table.get(Stats::TOPIC_PUT_NUMS) {
+            Some(stats) => stats.get_stats_data_in_minute(topic).get_tps(),
+            None => 0.0,
+        }
+    }
+
+    #[inline]
     pub fn tps_group_get_nums(&self, group: &str, topic: &str) -> f64 {
         let stats_key = build_stats_key(Some(topic), Some(group));
         match self.stats_table.get(Stats::GROUP_GET_NUMS) {
