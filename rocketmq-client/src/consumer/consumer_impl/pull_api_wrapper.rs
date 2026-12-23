@@ -531,8 +531,10 @@ impl PullAPIWrapper {
         self.connect_broker_by_user.load(Ordering::Acquire)
     }
 
-    /// Sets whether to always connect to the broker identified by [`default_broker_id`] instead of
-    /// using the pull-from-which-node recommendation table.
+    /// Sets whether pulls use [`default_broker_id`] as the initial broker ID
+    /// instead of consulting the queue recommendation table.
+    /// Address lookup can still fall back to another broker ID if the requested
+    /// ID is missing.
     ///
     /// [`default_broker_id`]: PullAPIWrapper::default_broker_id
     pub fn set_connect_broker_by_user(&self, connect_broker_by_user: bool) {
