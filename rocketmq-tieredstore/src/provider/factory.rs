@@ -20,6 +20,7 @@ use crate::factory::TieredStoreOpenPlan;
 use crate::provider::MemoryProvider;
 use crate::provider::PosixProvider;
 use crate::provider::ProviderKind;
+use crate::provider::RateLimitedProvider;
 use crate::provider::TieredStoreProvider;
 
 /// Optional provider operation declared at the startup composition boundary.
@@ -216,9 +217,28 @@ impl TieredStoreProviderFactory for BuiltinTieredStoreProviderFactory {
     }
 
     fn create(&self, plan: &TieredStoreOpenPlan) -> Result<Self::Provider, StoreError> {
+        let config = plan.config();
+        let up = config.upload_rate_limit_bytes_per_second;
+        let down = config.download_rate_limit_bytes_per_second;
+        // Select once at startup. The unmetered cases keep their original
+        // providers and never allocate a bucket, read a clock or take a lock.
         match self {
-            Self::Posix(factory) => factory.create(plan).map(ProviderKind::Posix),
-            Self::Memory(factory) => factory.create(plan).map(ProviderKind::Memory),
+            Self::Posix(factory) => {
+                let provider = factory.create(plan)?;
+                Ok(if up == 0 && down == 0 {
+                    ProviderKind::Posix(provider)
+                } else {
+                    ProviderKind::LimitedPosix(RateLimitedProvider::new(provider, up, down))
+                })
+            }
+            Self::Memory(factory) => {
+                let provider = factory.create(plan)?;
+                Ok(if up == 0 && down == 0 {
+                    ProviderKind::Memory(provider)
+                } else {
+                    ProviderKind::LimitedMemory(RateLimitedProvider::new(provider, up, down))
+                })
+            }
         }
     }
 }
@@ -229,4 +249,91 @@ const fn indexed_provider_capabilities() -> TieredProviderCapabilities {
         .with(TieredProviderCapability::AtomicRename)
         .with(TieredProviderCapability::PrefixListing)
         .with(TieredProviderCapability::PrefixDelete)
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod rate_limit_tests {
+    use super::*;
+    use crate::TieredStoreConfig;
+    use bytes::Bytes;
+    use rocketmq_store_api::StoreOperation;
+    use tokio::time::{Duration, Instant};
+
+    const MB: usize = 1_000_000;
+
+    fn memory(upload: usize, download: usize) -> ProviderKind {
+        let config: TieredStoreConfig = serde_json::from_value(serde_json::json!({
+            "storageProviderId": "memory",
+            "uploadRateLimitBytesPerSecond": upload,
+            "downloadRateLimitBytesPerSecond": download,
+        }))
+        .unwrap();
+        ProviderKind::from_config(&config).unwrap().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rate_limit_single_oversize_upload_takes_five_seconds() {
+        let provider = memory(MB, 0);
+        let start = Instant::now();
+        let data = Bytes::from(vec![7; 5 * MB]);
+        let n = provider
+            .write(StoreOperation::AppendDerived, "log".into(), 0, data.clone())
+            .await
+            .unwrap();
+        assert_eq!(n, data.len());
+        let elapsed = start.elapsed();
+        println!("single {n}-byte write at {MB} B/s took {elapsed:?}");
+        assert!(
+            (Duration::from_millis(4750)..=Duration::from_millis(5250)).contains(&elapsed),
+            "{elapsed:?}"
+        );
+        assert_eq!(
+            provider.read(StoreOperation::Read, "log".into(), 0, n).await.unwrap(),
+            data
+        );
+        assert_eq!(start.elapsed(), elapsed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rate_limit_download_only_does_not_delay_writes() {
+        let provider = memory(0, MB);
+        let start = Instant::now();
+        let data = Bytes::from(vec![5; 2 * MB]);
+        provider
+            .atomic_write(StoreOperation::AppendDerived, "index".into(), data.clone())
+            .await
+            .unwrap();
+        assert!(start.elapsed().is_zero());
+        assert_eq!(
+            provider
+                .read(StoreOperation::Read, "index".into(), 0, data.len())
+                .await
+                .unwrap(),
+            data
+        );
+        assert!((Duration::from_millis(1900)..=Duration::from_millis(2100)).contains(&start.elapsed()));
+    }
+
+    #[test]
+    fn rate_limit_posix_selection_preserves_the_persistence_contract() {
+        let config = TieredStoreConfig {
+            download_rate_limit_bytes_per_second: 1,
+            ..Default::default()
+        };
+        let factory = BuiltinTieredStoreProviderFactory::select(&config).unwrap();
+        assert_eq!(factory.descriptor(), PosixProviderFactory.descriptor());
+        assert!(matches!(
+            ProviderKind::from_config(&config).unwrap(),
+            Some(ProviderKind::LimitedPosix(_))
+        ));
+    }
+
+    #[test]
+    fn rate_limit_zero_preserves_original_factory_variants() {
+        assert!(matches!(memory(0, 0), ProviderKind::Memory(_)));
+        assert!(matches!(
+            ProviderKind::from_config(&TieredStoreConfig::default()).unwrap(),
+            Some(ProviderKind::Posix(_))
+        ));
+    }
 }
