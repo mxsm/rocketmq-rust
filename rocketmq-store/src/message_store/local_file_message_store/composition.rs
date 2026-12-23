@@ -680,6 +680,15 @@ impl LocalFileMessageStore {
         if !config.storage_level.enabled() {
             return Some(None);
         }
+        if let Err(reason) = config.validate_copy_lag(message_store_config.file_reserved_time) {
+            tracing::error!(
+                copy_lag_millis = config.copy_lag_millis,
+                file_reserved_time = message_store_config.file_reserved_time,
+                error = %reason,
+                "copyLagMillis must be smaller than local CommitLog retention (fileReservedTime in hours)"
+            );
+            return None;
+        }
         let factory = BuiltinTieredStoreProviderFactory::select(&config)?;
         TieredProviderOpenPlan::try_new(config, factory).map(Some)
     }
@@ -1650,13 +1659,21 @@ mod tiered_reader_tests {
     }
 
     async fn load_with(root: &TempDir, tiered_store_config: Option<TieredStoreConfig>) -> LocalFileMessageStore {
+        load_with_retention(root, tiered_store_config, 0).await
+    }
+
+    async fn load_with_retention(
+        root: &TempDir,
+        tiered_store_config: Option<TieredStoreConfig>,
+        file_reserved_time: usize,
+    ) -> LocalFileMessageStore {
         let config = MessageStoreConfig {
             store_path_root_dir: root.path().to_string_lossy().to_string().into(),
             mapped_file_size_commit_log: FILE_SIZE as _,
             ha_listen_port: 0,
             flush_disk_type: FlushDiskType::AsyncFlush,
             timer_wheel_enable: false,
-            file_reserved_time: 0,
+            file_reserved_time,
             delete_when: "99".into(),
             delete_commit_log_files_interval: 0,
             destroy_mapped_file_interval_forcibly: 0,
@@ -2007,6 +2024,87 @@ mod tiered_reader_tests {
         })
         .await
         .expect("idle queue never caught up");
+    }
+
+    #[test]
+    fn tiered_copy_lag_must_be_less_than_local_retention_before_open() {
+        let root = tempfile::tempdir().unwrap();
+        for (hours, millis, valid) in [
+            (0, 0, true),
+            (0, 1, false),
+            (1, 3_599_999, true),
+            (1, 3_600_000, false),
+            (1, 3_600_001, false),
+        ] {
+            let mut tiered = serde_json::to_value(tiered_config(&root, None)).unwrap();
+            tiered["copyLagMillis"] = serde_json::json!(millis);
+            let config = MessageStoreConfig {
+                file_reserved_time: hours,
+                tiered_store_config: Some(serde_json::from_value(tiered).unwrap()),
+                ..Default::default()
+            };
+            assert_eq!(
+                LocalFileMessageStore::tiered_store_open_plan(&config).is_some(),
+                valid,
+                "{hours}h / {millis}ms"
+            );
+        }
+        assert!(!root.path().join("tiered").exists());
+    }
+
+    #[tokio::test]
+    async fn tiered_copy_lag_pins_unuploaded_files_and_recovers_the_waiting_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = tiered_config(&root, Some(1 << 20));
+        config.copy_lag_millis = 60_000;
+        config.copy_lag_bytes = 90_000;
+        let mut store = load_with_retention(&root, Some(config), 1).await;
+        store.start().await.unwrap();
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        until(|| tiered.minimum_pinned_wal_segment().is_none()).await;
+        send(&mut store, "lag", 60).await;
+        local(&store, "lag", 60).await;
+        assert!(store.commit_log.get_max_offset() > (2 * FILE_SIZE) as i64);
+
+        // Wait for the sampler to move past the first file, up to the
+        // unuploaded suffix. Expiry must leave that entire suffix readable.
+        until(|| tiered.minimum_pinned_wal_segment() == Some(FILE_SIZE)).await;
+        let pull = tiered.inner().pull_dispatcher().unwrap();
+        let queues = pull.checkpointed_queues().await.unwrap();
+        let cursor = queues
+            .iter()
+            .find(|q| q.topic == "lag" && q.queue_id == 0)
+            .unwrap()
+            .max_offset;
+        assert!((1..60).contains(&cursor));
+        assert_eq!(pull.buffered_bytes(), 0);
+        let topic = CheetahString::from_static_str("lag");
+        let position = store.get_commit_log_offset_in_queue(&topic, 0, cursor);
+        assert_eq!(position as u64 / FILE_SIZE, 1);
+        let deleted =
+            store
+                .commit_log
+                .delete_expired_files_by_time_before(0, 0, 0, false, 10, tiered.cleanup_pin(false));
+        assert_eq!(deleted, 1);
+        assert_eq!(store.get_min_phy_offset(), FILE_SIZE as i64);
+        for offset in cursor..60 {
+            let result = store
+                .get_message(&"group".into(), &topic, 0, offset, 1, None)
+                .await
+                .unwrap();
+            assert_eq!(result.message_queue_offset(), &[offset as u64]);
+        }
+        store.shutdown().await;
+        assert_eq!(tiered.inner().metrics().messages_dispatch_total(), cursor as u64);
+        drop(tiered);
+        drop(store);
+
+        // Removing the delay on restart must release the pin without a new send.
+        let mut restarted = open_with(&root, Some(1 << 20)).await;
+        let tiered = restarted.tiered_store.as_ref().unwrap();
+        pull_tail(tiered.inner(), "lag", 60).await;
+        until(|| tiered.minimum_pinned_wal_segment().is_none()).await;
+        restarted.shutdown().await;
     }
 
     #[tokio::test]

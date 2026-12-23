@@ -42,6 +42,7 @@ struct Source {
     reads: AtomicUsize,
     skip: std::ops::Range<i64>,
     frames: Vec<Bytes>,
+    stamps: Vec<i64>,
     invalid: AtomicBool,
 }
 impl LocalQueueSource for Source {
@@ -72,7 +73,7 @@ impl LocalQueueSource for Source {
         }
         Ok(Some(LocalMessage {
             unit: *unit,
-            store_timestamp: 1000 * (1 + offset),
+            store_timestamp: self.stamps.get(offset as usize).copied().unwrap_or(1000 * (1 + offset)),
             keys: Some(format!("key-{offset}")),
             uniq_key: Some(format!("uniq-{offset}")),
             bytes: self
@@ -1194,5 +1195,149 @@ async fn tiered_idle_latency_uses_first_timestamp_once_per_successful_group_afte
         assert_eq!(stamp, first);
         assert!((before..=after).contains(&(latency + first as u64)));
     }
+    store.shutdown().await.unwrap();
+}
+
+#[cfg(feature = "serde")]
+fn copy_lag_fixture(count: usize, delay: u64, bytes: u64, stamps: Vec<i64>) -> Fixture {
+    let mut f = Fixture::new(count);
+    let mut config = serde_json::to_value(&f.config).unwrap();
+    config["copyLagMillis"] = delay.into();
+    config["copyLagBytes"] = bytes.into();
+    f.config = serde_json::from_value(config).unwrap();
+    f.source.max.store(stamps.len() as i64, SeqCst);
+    Arc::get_mut(&mut f.source).unwrap().stamps = stamps;
+    f
+}
+
+#[cfg(feature = "serde")]
+#[tokio::test]
+async fn copy_lag_wakes_without_another_notification_and_holds_no_buffers() {
+    let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
+    let f = copy_lag_fixture(2, 1500, 0, vec![now; 2]);
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 2);
+    until(|| f.reads() > 0).await;
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(f.writes(), 0);
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    advance(Duration::from_millis(501)).await;
+    dispatched(&store, 2).await;
+    tokio::time::resume();
+    ordered(&store, 0, 2).await;
+    store.shutdown().await.unwrap();
+}
+
+#[cfg(feature = "serde")]
+#[tokio::test]
+async fn copy_lag_uploads_only_excess_queue_bytes_even_across_group_boundaries() {
+    let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
+    // Each record is four bytes, separated by 4096 physical bytes. The
+    // physical span includes other queues and is not this queue's backlog.
+    let f = copy_lag_fixture(2, 60_000, 8, vec![now; 8]);
+    f.source.max.store(6, SeqCst);
+    let store = f.open().await;
+    notify(&store, 6);
+    until(|| f.reads() >= 5).await;
+    assert_eq!(store.metrics().messages_dispatch_total(), 4);
+    ordered(&store, 0, 4).await;
+    f.source.max.store(8, SeqCst);
+    notify(&store, 8);
+    until(|| f.reads() >= 8).await;
+    assert_eq!(store.metrics().messages_dispatch_total(), 6);
+    ordered(&store, 0, 6).await;
+    store.shutdown().await.unwrap();
+    assert_eq!(store.metrics().messages_dispatch_total(), 6);
+}
+
+#[tokio::test]
+async fn copy_lag_never_skips_a_young_head_and_flushes_the_eligible_prefix() {
+    let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
+    let mut f = Fixture::new(16);
+    f.config.copy_lag_millis = 1500;
+    Arc::get_mut(&mut f.source).unwrap().stamps = vec![now - 2000, now, now - 3000];
+    f.source.max.store(3, SeqCst);
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 3);
+    dispatched(&store, 1).await;
+    assert_eq!(f.reads(), 2);
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    advance(Duration::from_millis(1501)).await;
+    dispatched(&store, 3).await;
+    tokio::time::resume();
+    ordered(&store, 0, 3).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn copy_lag_byte_override_counts_partial_pages_and_rechecks_early_notifications() {
+    let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
+    let mut f = Fixture::new(8);
+    f.config.copy_lag_millis = 60_000;
+    f.config.copy_lag_bytes = 4099;
+    Arc::get_mut(&mut f.source).unwrap().stamps = vec![now; 1026];
+    f.source.max.store(1024, SeqCst);
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 1026);
+    until(|| f.reads() > 0).await;
+    assert_eq!(f.writes(), 0);
+    // The CQ catches up after the notification. Five excess bytes release
+    // exactly two four-byte frames, including the last partial record.
+    f.source.max.store(1026, SeqCst);
+    advance(Duration::from_millis(11)).await;
+    dispatched(&store, 2).await;
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    tokio::time::resume();
+    ordered(&store, 0, 2).await;
+    store.shutdown().await.unwrap();
+    assert_eq!(store.metrics().messages_dispatch_total(), 2);
+}
+
+#[tokio::test]
+async fn copy_lag_zero_delay_keeps_normal_batching_even_for_future_timestamps() {
+    for bytes in [0, 64] {
+        let mut f = Fixture::new(2);
+        f.config.copy_lag_bytes = bytes;
+        Arc::get_mut(&mut f.source).unwrap().stamps = vec![i64::MAX; 2];
+        let store = f.open().await;
+        tokio::time::pause();
+        notify(&store, 1);
+        until(|| f.reads() == 1).await;
+        assert_eq!(f.writes(), 0);
+        assert_eq!(pull(&store).buffered_bytes(), 4);
+        notify(&store, 2);
+        dispatched(&store, 2).await;
+        tokio::time::resume();
+        assert_eq!(f.reads(), 2);
+        assert_eq!(f.writes(), 2);
+        ordered(&store, 0, 2).await;
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn copy_lag_age_only_notifications_do_not_reread_the_waiting_head() {
+    let now = rocketmq_runtime::common::time_utils::current_millis() as i64;
+    let mut f = Fixture::new(8);
+    f.config.copy_lag_millis = 1500;
+    Arc::get_mut(&mut f.source).unwrap().stamps = vec![now; 8];
+    let store = f.open().await;
+    tokio::time::pause();
+    for high in 1..=8 {
+        let before = f.source.ranges.load(SeqCst);
+        f.source.max.store(high, SeqCst);
+        notify(&store, high);
+        until(|| f.source.ranges.load(SeqCst) > before).await;
+        assert_eq!(f.reads(), 1);
+        assert_eq!(pull(&store).buffered_bytes(), 0);
+    }
+    assert_eq!(f.writes(), 0);
+    advance(Duration::from_millis(1501)).await;
+    dispatched(&store, 8).await;
+    tokio::time::resume();
+    ordered(&store, 0, 8).await;
     store.shutdown().await.unwrap();
 }
