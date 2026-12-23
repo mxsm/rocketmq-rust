@@ -415,12 +415,12 @@ impl<MS: BrokerReadWriteStore> PeekMessageProcessor<MS> {
             response_header.rest_num = rest_num as u64;
         }
 
-        response = response.set_remark(format!(
-            "{:?}",
+        response = response.set_remark(
             get_message_result
                 .status()
                 .unwrap_or(GetMessageStatus::NoMessageInQueue)
-        ));
+                .as_str(),
+        );
 
         match response.code_ref() {
             &code if code == ResponseCode::Success as i32 => {
@@ -807,6 +807,8 @@ mod tests {
         let group = CheetahString::from_static_str("group");
         let mut runtime = BrokerRuntime::new_commit_log_readback_test("peek-rest-num").await;
         runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        let empty_topic = CheetahString::from_static_str("returns");
+        runtime.seed_pop_topic_and_group_for_test(&empty_topic, &group);
         runtime.start_message_store_for_test().await.unwrap();
         let admin = runtime.admin_runtime_for_test();
         for _ in 0..3 {
@@ -840,10 +842,26 @@ mod tests {
             request.make_custom_header_to_net();
             let response = processor.process_command(&mut request, "test").await.unwrap().unwrap();
             assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
-            assert_eq!(response.remark().map(CheetahString::as_str), Some("Found"));
+            assert_eq!(response.remark().map(CheetahString::as_str), Some("FOUND"));
             let header = response.read_custom_header_ref::<PopMessageResponseHeader>().unwrap();
             assert_eq!(header.rest_num, 3);
         }
+
+        let header = PeekMessageRequestHeader {
+            consumer_group: group.clone(),
+            topic: empty_topic,
+            queue_id: 0,
+            max_msg_nums: 8,
+            ..Default::default()
+        };
+        let mut request = RemotingCommand::create_request_command(RequestCode::PeekMessage, header);
+        request.make_custom_header_to_net();
+        let response = processor.process_command(&mut request, "test").await.unwrap().unwrap();
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::PullNotFound);
+        assert_eq!(
+            response.remark().map(CheetahString::as_str),
+            Some("NO_MESSAGE_IN_QUEUE")
+        );
         drop(processor);
         drop(pop_processor);
         drop(admin);
