@@ -44,6 +44,53 @@ fn entry(key: &str, offset: i64) -> TieredIndexEntry {
     }
 }
 
+#[test]
+fn fresh_slots_do_not_require_head_reads_across_groups_or_restore() -> Result<(), StoreError> {
+    use super::builder::HEAD_READS;
+
+    let root = TempDir::new().unwrap();
+    let index = fixture(&root, 262_144, 10_000);
+    let mut active = Builder::new(&index.config, 1000);
+    // Four decimal digits yield distinct Java hashes within this table.
+    let entries: Vec<_> = (0..4096).map(|i| entry(&format!("{i:04}"), i)).collect();
+    HEAD_READS.set(0);
+    for group in entries.chunks(1024) {
+        assert_eq!(active.append(&index.path, group)?, group.len());
+    }
+    assert_eq!(active.header.occupied_slot_count, 4096);
+    let fresh = HEAD_READS.replace(0);
+    let mut restored = Builder::restore(&index.path)?.unwrap();
+    // Recovery must verify the on-disk links before trusting the table.
+    assert_eq!(HEAD_READS.replace(0), 4096);
+    let more = [entry("4096", 4096), entry("0000", 4097), entry("0000", 4098)];
+    assert_eq!(restored.append(&index.path, &more)?, more.len());
+    let mixed = HEAD_READS.replace(0);
+    let checked = Builder::restore(&index.path)?.unwrap();
+    assert_eq!(checked.header.occupied_slot_count, 4097);
+    assert_eq!(checked.header.item_count, 4099);
+    assert_eq!((fresh, mixed), (0, 1));
+    Ok(())
+}
+
+#[test]
+fn rejected_group_does_not_publish_slot_state() -> Result<(), StoreError> {
+    use super::builder::HEAD_READS;
+
+    let root = TempDir::new().unwrap();
+    let index = fixture(&root, 128, 16);
+    let mut active = Builder::new(&index.config, 1000);
+    active.append(&index.path, &[entry("A", 0)])?;
+    let before = std::fs::read(&index.path).unwrap();
+    let invalid = entry(&"k".repeat(usize::from(u16::MAX) + 1), 2);
+    assert!(active.append(&index.path, &[entry("B", 1), invalid]).is_err());
+    assert_eq!(std::fs::read(&index.path).unwrap(), before);
+    HEAD_READS.set(0);
+    assert_eq!(active.append(&index.path, &[entry("B", 1)])?, 1);
+    assert_eq!(HEAD_READS.replace(0), 0);
+    assert_eq!(Builder::restore(&index.path)?.unwrap().header.occupied_slot_count, 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn collision_chain_returns_oldest_key_beyond_512() -> Result<(), StoreError> {
     let legacy = IndexFileSegment::with_limits("index".into(), MemoryProvider::default(), 1, 1024);
