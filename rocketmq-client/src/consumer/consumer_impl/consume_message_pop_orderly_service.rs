@@ -839,6 +839,10 @@ impl ConsumeRequest {
             .fetch_lock_object_with_sharding_key(&self.message_queue, self.sharding_key_index)
             .await;
         let _guard = lock.lock().await;
+        // Rebalance can revoke the queue while this request waits for the lock.
+        if self.process_queue.is_dropped() {
+            return None;
+        }
 
         let msgs = &mut self.msgs;
 
@@ -1321,10 +1325,9 @@ mod tests {
         assert!(request.run(service).await.is_none());
         assert_eq!(request.msgs[0].reconsume_times(), 0);
     }
-    #[tokio::test]
-    async fn successful_pop_listener_completes_without_retrying_acknowledged_payload() {
+
+    fn request_with_live_receipt() -> ConsumeRequest {
         use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
-        let service = Arc::new(new_service(None));
         let mut request = consume_request();
         let mut msg = StoredMessage::default();
         msg.properties
@@ -1342,7 +1345,39 @@ mod tests {
             )
             .unwrap();
         request.msgs.push(Arc::new(msg));
-        assert!(request.run(service.clone()).await.is_none());
+        request
+    }
+
+    #[tokio::test]
+    async fn dropped_queue_skips_listener_after_waiting_for_orderly_lock() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let listener_calls = calls.clone();
+        let mut service = new_service(None);
+        service.message_listener = Arc::new(move |_: &[&StoredMessage], _: &mut ConsumeOrderlyContext| {
+            listener_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(ConsumeOrderlyStatus::Success)
+        });
+        let mut request = request_with_live_receipt();
+        let queue = request.process_queue.clone();
+        let lock = service
+            .message_queue_lock
+            .fetch_lock_object_with_sharding_key(&request.message_queue, request.sharding_key_index)
+            .await;
+        let guard = lock.lock().await;
+        let mut run = std::pin::pin!(request.run(Arc::new(service)));
+        assert!(futures::poll!(run.as_mut()).is_pending());
+        queue.set_dropped(true);
+        drop(guard);
+
+        assert!(run.await.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn successful_pop_listener_completes_without_retrying_acknowledged_payload() {
+        let service = Arc::new(new_service(None));
+        let mut request = request_with_live_receipt();
+        assert!(request.run(service).await.is_none());
         assert_eq!(request.msgs[0].reconsume_times(), 0);
     }
 }
