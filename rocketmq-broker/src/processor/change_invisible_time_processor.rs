@@ -389,7 +389,8 @@ where
                 ),
             ));
         };
-        if request_header.offset < mix_offset || request_header.offset > max_offset {
+        // max_offset is the next offset to be written, so no message has it yet.
+        if request_header.offset < mix_offset || request_header.offset >= max_offset {
             let info = format!(
                 "request offset[{}] not in queue offset range[{}-{}], topic:[{}] consumer:[{}]",
                 request_header.offset, mix_offset, max_offset, request_header.topic, request_source
@@ -573,6 +574,18 @@ where
         Ok(Some(put_message_result))
     }
 
+    /// Success for a message the group has already passed. As in RocketMQ Java, the response still
+    /// carries its header, which clients require to decode it.
+    fn unchanged_order_response(&self) -> RemotingCommand {
+        self.context
+            .command_factory
+            .create_success_response_command_with_header(ChangeInvisibleTimeResponseHeader {
+                pop_time: 0,
+                revive_qid: 0,
+                invisible_time: 0,
+            })
+    }
+
     async fn process_change_invisible_time_for_order(
         &self,
         request_header: &ChangeInvisibleTimeRequestHeader,
@@ -585,25 +598,31 @@ where
             request_header.queue_id,
         );
         if old_offset > request_header.offset {
-            return Ok(Some(self.context.command_factory.create_success_response_command()));
+            return Ok(Some(self.unchanged_order_response()));
         }
-        while !self
-            .context
-            .queue_lock_manager
-            .try_lock(
-                &request_header.consumer_group,
-                &request_header.topic,
-                request_header.queue_id,
-            )
-            .await
-        {}
+        // The key is the one POP and orderly acks lock. The lease releases it on every return.
+        let lock_key = CheetahString::from_string(QueueLockManager::build_lock_key(
+            &request_header.topic,
+            &request_header.consumer_group,
+            request_header.queue_id,
+        ));
+        let queue_lock = loop {
+            if let Some(lease) = self
+                .context
+                .queue_lock_manager
+                .try_acquire_with_key(lock_key.clone())
+                .await
+            {
+                break lease;
+            }
+        };
         let old_offset = self.context.consumer_offset_query.query_offset(
             &request_header.consumer_group,
             &request_header.topic,
             request_header.queue_id,
         );
         if old_offset > request_header.offset {
-            return Ok(Some(self.context.command_factory.create_success_response_command()));
+            return Ok(Some(self.unchanged_order_response()));
         }
         let next_visible_time = current_millis() + request_header.invisible_time as u64;
         let updated = self.context.consumer_order_info.update_next_visible_time(
@@ -620,14 +639,7 @@ where
             revive_qid,
             invisible_time: (next_visible_time as i64) - pop_time,
         };
-        self.context
-            .queue_lock_manager
-            .unlock(
-                &request_header.consumer_group,
-                &request_header.topic,
-                request_header.queue_id,
-            )
-            .await;
+        drop(queue_lock);
         if !updated {
             return Ok(Some(
                 self.context.command_factory.create_response_command_with_code_remark(
@@ -731,6 +743,8 @@ where
     }
 }
 
+#[cfg(test)]
+mod orderly_visibility_tests;
 #[cfg(test)]
 mod timer_deadline_tests;
 
