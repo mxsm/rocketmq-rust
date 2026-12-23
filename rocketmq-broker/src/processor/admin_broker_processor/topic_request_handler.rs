@@ -632,10 +632,6 @@ impl TopicRequestHandler {
             order: request_header.order,
             attributes,
         };
-        let update = broker_runtime_inner
-            .topic_config_manager()
-            .update_topic_config(topic_config, broker_runtime_inner.topic_config_state_machine_version());
-
         topic_queue_mapping_detail.topic_queue_mapping_info.topic = Some(topic.clone());
         if topic_queue_mapping_detail.topic_queue_mapping_info.total_queues <= 0 {
             topic_queue_mapping_detail.topic_queue_mapping_info.total_queues = request_header.write_queue_nums;
@@ -644,9 +640,20 @@ impl TopicRequestHandler {
             topic_queue_mapping_detail.topic_queue_mapping_info.bname =
                 Some(broker_runtime_inner.broker_config().broker_name().clone());
         }
-        broker_runtime_inner
+        // The mapping goes first: a rejected one must leave the topic as it was.
+        if let Err(error) = broker_runtime_inner
             .topic_queue_mapping_manager()
-            .update_topic_queue_mapping(topic_queue_mapping_detail);
+            .update_topic_queue_mapping(topic_queue_mapping_detail, request_header.force.unwrap_or(false))
+        {
+            return Ok(Some(
+                response
+                    .set_code(ResponseCode::SystemError)
+                    .set_remark(error.to_string()),
+            ));
+        }
+        let update = broker_runtime_inner
+            .topic_config_manager()
+            .update_topic_config(topic_config, broker_runtime_inner.topic_config_state_machine_version());
 
         broker_config_request_handler
             .persist_and_register_topic_updates(vec![update.topic_config], update.data_version)

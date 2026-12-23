@@ -249,6 +249,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(proxy):** Local consumers can wait for an incoming message, acknowledge its POP receipt, and forward it to the dead-letter queue using its client ID. Both Proxy providers resolve the exact receipt position before forwarding ([#13466](https://github.com/mxsm/rocketmq-rust/issues/13466)).
 
 - **fix(store):** Keep ordinary messages and inner batches readable on batch consume queues. Store the assigned batch base in new CommitLog frames and recover it from the header of older Rust frames ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
+- **fix(broker):** Reject a static topic mapping with an older epoch, a different scope or changed history unless `force` is set, and keep the queues that a request leaves out ([#15551](https://github.com/mxsm/rocketmq-rust/issues/15551)).
 - **fix(store):** Derive CommitLog IPv6 flags from the born and store hosts for single and batch messages ([#13459](https://github.com/mxsm/rocketmq-rust/issues/13459)).
 - **fix(model):** Decode message properties with Java's empty-value and duplicate-key semantics consistently across model and protocol readers ([#13456](https://github.com/mxsm/rocketmq-rust/issues/13456)).
 - **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
