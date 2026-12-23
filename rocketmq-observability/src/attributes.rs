@@ -63,7 +63,20 @@ impl MetricAttributes {
         Self::default()
     }
 
-    /// Returns the set with a string attribute appended.
+    /// With `otel-metrics` enabled, appends a string attribute and returns the set.
+    /// Without that feature, discards the key and value and returns the set unchanged.
+    ///
+    /// ```rust
+    /// use rocketmq_observability::MetricAttributes;
+    ///
+    /// let empty = MetricAttributes::new();
+    /// let attrs = empty.clone().with("topic", "TopicA");
+    /// if cfg!(feature = "otel-metrics") {
+    ///     assert_ne!(attrs, empty);
+    /// } else {
+    ///     assert_eq!(attrs, empty);
+    /// }
+    /// ```
     #[must_use]
     pub fn with(self, key: &'static str, value: impl Into<String>) -> Self {
         #[cfg(feature = "otel-metrics")]
