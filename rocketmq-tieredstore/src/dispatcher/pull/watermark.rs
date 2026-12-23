@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use parking_lot::{Mutex, RwLock};
+use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 use tokio::sync::Notify;
 
 use super::{QueueState, QueueSummary};
@@ -44,6 +45,7 @@ pub(super) struct Shard {
 pub struct QueueWatermarks {
     topics: DashMap<String, DashMap<i32, Arc<Watermark>>>,
     filter: TieredTopicFilter,
+    metrics: Arc<TieredStoreMetrics>,
     // A saturated worker may never dequeue a new signal before shutdown.
     // The checkpoint owner consumes this list independently of the shards.
     pub(super) new_queues: Mutex<Vec<Arc<Watermark>>>,
@@ -51,11 +53,12 @@ pub struct QueueWatermarks {
 }
 
 impl QueueWatermarks {
-    pub(super) fn new(filter: TieredTopicFilter, workers: usize) -> Self {
+    pub(super) fn new(filter: TieredTopicFilter, workers: usize, metrics: Arc<TieredStoreMetrics>) -> Self {
         Self {
             topics: DashMap::new(),
             new_queues: Mutex::default(),
             filter,
+            metrics,
             shards: (0..workers).map(|_| Shard::default()).collect(),
         }
     }
@@ -102,6 +105,7 @@ impl QueueWatermarks {
                 entry.value().clone()
             }
         };
+        self.metrics.record_dispatch_request();
         signal.high.fetch_max(max_offset_exclusive, Ordering::Release);
         if !signal.dirty.swap(true, Ordering::AcqRel) {
             self.shards[signal.shard].wake.notify_one();

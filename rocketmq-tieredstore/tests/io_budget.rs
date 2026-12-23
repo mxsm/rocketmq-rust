@@ -14,12 +14,12 @@
 
 use std::sync::Arc;
 
+use rocketmq_observability::metrics::tiered_store::{TieredStoreMetrics, TieredStoreMetricsRecorder};
 use rocketmq_runtime::RuntimeContext;
-use rocketmq_tieredstore::DefaultTieredDispatcher;
+use rocketmq_tieredstore::dispatcher::{pull::PullDispatcher, TieredTopicFilter};
 use rocketmq_tieredstore::JsonMetadataStore;
 use rocketmq_tieredstore::PosixProvider;
 use rocketmq_tieredstore::PosixProviderIoSnapshot;
-use rocketmq_tieredstore::TieredDispatcher;
 use rocketmq_tieredstore::TieredFlatFileStore;
 use rocketmq_tieredstore::TieredStoreConfig;
 use tokio_util::sync::CancellationToken;
@@ -36,6 +36,7 @@ async fn posix_report(index: bool) -> DispatchResult<IoBudgetReport> {
         store_path_root_dir: root.path().to_path_buf(),
         storage_provider_id: "posix".into(),
         message_index_enable: index,
+        group_commit_count: io_budget::MESSAGES as usize,
         delete_file_enable: false,
         ..TieredStoreConfig::default()
     });
@@ -47,15 +48,27 @@ async fn posix_report(index: bool) -> DispatchResult<IoBudgetReport> {
         metadata.clone(),
         provider.clone(),
     ));
-    let dispatcher = DefaultTieredDispatcher::new(
-        config.clone(),
+    let source = Arc::new(io_budget::PullSource {
+        messages: io_budget::MESSAGES,
+        queues: 1,
+    });
+    let metrics = Arc::new(TieredStoreMetrics::new(TieredStoreMetricsRecorder::noop()));
+    let dispatcher = PullDispatcher::new(
+        config,
         files,
-        CancellationToken::new(),
+        source.clone(),
+        TieredTopicFilter::new(String::new(), String::new()),
+        metrics.clone(),
         context.root_group().clone(),
-    );
-    dispatcher.start().await?;
-    let result = io_budget::measure(&metadata, &provider, io_budget::dispatch(&dispatcher, &config, 1)).await;
-    dispatcher.shutdown().await?;
+    )?;
+    dispatcher.start()?;
+    let result = io_budget::measure(
+        &metadata,
+        &provider,
+        io_budget::dispatch_pull(&dispatcher, &metrics, &source, false),
+    )
+    .await;
+    assert!(!dispatcher.shutdown().await?.deferred);
     result
 }
 
@@ -110,16 +123,13 @@ fn report_uses_counter_deltas_and_fractional_per_message_costs() {
 
 #[tokio::test(start_paused = true)]
 async fn a_thousand_messages_need_no_per_message_metadata_writes() -> DispatchResult<()> {
-    use rocketmq_store_api::DerivedRecordId;
-    use rocketmq_tieredstore::TieredDispatchRequest;
-
     let root = tempfile::tempdir()?;
     let config = Arc::new(TieredStoreConfig {
         store_path_root_dir: root.path().into(),
         storage_provider_id: "posix".into(),
         message_index_enable: false,
         delete_file_enable: false,
-        source_wal_segment_size: 4,
+        group_commit_count: 1_000,
         ..TieredStoreConfig::default()
     });
     let context = RuntimeContext::from_current("tieredstore-io-batch");
@@ -129,61 +139,48 @@ async fn a_thousand_messages_need_no_per_message_metadata_writes() -> DispatchRe
         metadata.clone(),
         PosixProvider::new(root.path().into()),
     ));
-    let dispatcher = DefaultTieredDispatcher::new(
+    let source = Arc::new(io_budget::PullSource {
+        messages: 1_000,
+        queues: 1,
+    });
+    let metrics = Arc::new(TieredStoreMetrics::new(TieredStoreMetricsRecorder::noop()));
+    let dispatcher = PullDispatcher::new(
         config.clone(),
         files.clone(),
-        CancellationToken::new(),
+        source.clone(),
+        TieredTopicFilter::new(String::new(), String::new()),
+        metrics.clone(),
         context.root_group().clone(),
+    )?;
+    dispatcher.start()?;
+    assert_eq!(
+        io_budget::dispatch_pull(&dispatcher, &metrics, &source, false).await?,
+        1_000
     );
-    dispatcher.start().await?;
-    for i in 0..1_000 {
-        let record = DerivedRecordId::try_new(config.source_epoch, i * 4, 4).unwrap();
-        dispatcher
-            .dispatch_derived(
-                record,
-                TieredDispatchRequest {
-                    topic: "Budget".into(),
-                    queue_id: 0,
-                    queue_offset: i as i64,
-                    commit_log_offset: (i * 4) as i64,
-                    message_size: 4,
-                    tags_code: 1,
-                    store_timestamp: i as i64,
-                    keys: None,
-                    uniq_key: None,
-                    offset_id: None,
-                    sys_flag: 0,
-                    body: Some(bytes::Bytes::from_static(b"data")),
-                },
-            )
-            .await?;
-    }
-    while dispatcher
-        .health()
-        .cursor()
-        .is_none_or(|cursor| cursor.next_offset() != 4_000)
-    {
-        assert!(dispatcher.health().is_ready());
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(dispatcher.metrics().messages_dispatch_total(), 1_000);
+    assert_eq!(dispatcher.watermarks().summary().blocked, 0);
+    assert_eq!(
+        files.get("TieredDispatch", 0).unwrap().consume_queue_commit_offset(),
+        1_000
+    );
     assert_eq!(metadata.successful_persist_count(), 0);
-    assert_eq!(dispatcher.health().minimum_pinned_wal_segment(), Some(0));
     let services = rocketmq_tieredstore::service::TieredServiceSet::new(context.root_group().clone());
     services.start_cleanup(config, files, CancellationToken::new()).await?;
     tokio::time::advance(std::time::Duration::from_millis(999)).await;
     tokio::task::yield_now().await;
     assert_eq!(metadata.successful_persist_count(), 0);
     tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    while dispatcher.health().minimum_pinned_wal_segment() != Some(4_000) {
-        assert!(dispatcher.health().is_ready());
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while metadata.successful_persist_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(dispatcher.checkpointed_queues().await?[0].max_offset, 1000);
     assert_eq!(metadata.successful_persist_count(), 1);
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     assert_eq!(metadata.successful_persist_count(), 1);
-    dispatcher.shutdown().await?;
+    assert!(!dispatcher.shutdown().await?.deferred);
     services.shutdown().await?;
     assert_eq!(services.task_count().await, 0);
     assert_eq!(metadata.successful_persist_count(), 1);
@@ -243,9 +240,6 @@ async fn single_segment_pull_reads_at_most_two_ranges_without_read_ahead() -> Di
 
 #[tokio::test]
 async fn pull_group_has_one_write_per_tail_and_no_metadata_persists_during_dispatch() -> DispatchResult<()> {
-    use rocketmq_observability::metrics::tiered_store::{TieredStoreMetrics, TieredStoreMetricsRecorder};
-    use rocketmq_tieredstore::dispatcher::pull::PullDispatcher;
-    use rocketmq_tieredstore::dispatcher::TieredTopicFilter;
     use rocketmq_tieredstore::{DefaultTieredMessageFetcher, TieredMessageFetcher};
 
     let root = tempfile::tempdir()?;
@@ -265,16 +259,25 @@ async fn pull_group_has_one_write_per_tail_and_no_metadata_persists_during_dispa
     ));
     let context = RuntimeContext::from_current("pull-io");
     let metrics = Arc::new(TieredStoreMetrics::new(TieredStoreMetricsRecorder::noop()));
+    let source = Arc::new(io_budget::PullSource {
+        messages: io_budget::MESSAGES,
+        queues: 1,
+    });
     let pull = PullDispatcher::new(
         config.clone(),
         files.clone(),
-        Arc::new(io_budget::PullSource),
+        source.clone(),
         TieredTopicFilter::new(String::new(), String::new()),
         metrics.clone(),
         context.root_group().clone(),
     )?;
     pull.start()?;
-    let report = io_budget::measure(&metadata, &provider, io_budget::dispatch_pull(&pull, &metrics)).await?;
+    let report = io_budget::measure(
+        &metadata,
+        &provider,
+        io_budget::dispatch_pull(&pull, &metrics, &source, true),
+    )
+    .await?;
     println!("pull index=false {report:?}");
     assert_eq!(
         report,

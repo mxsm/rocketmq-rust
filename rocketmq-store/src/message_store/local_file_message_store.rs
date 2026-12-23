@@ -185,8 +185,6 @@ use crate::store_path_config_helper::get_store_path_batch_consume_queue;
 use crate::store_path_config_helper::get_store_path_consume_queue;
 use crate::store_path_config_helper::get_store_path_consume_queue_ext;
 #[cfg(feature = "tieredstore")]
-use crate::tieredstore::resolve_tiered_dispatch_body_with_reader;
-#[cfg(feature = "tieredstore")]
 use crate::tieredstore::TieredStoreDecorator;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::clock::SystemTimerClock;
@@ -1614,9 +1612,7 @@ impl MessageStoreEngine for LocalFileMessageStore {
             result.insert("tieredStoreConfigured".to_string(), "true".to_string());
             let (ready, blocked) = tiered_store.dispatch_status();
             result.insert("tieredDispatchReady".to_string(), ready.to_string());
-            if tiered_store.inner().pull_dispatcher().is_some() {
-                result.insert("tieredBlockedQueues".to_string(), blocked.to_string());
-            }
+            result.insert("tieredBlockedQueues".to_string(), blocked.to_string());
             let cleanup = tiered_store.cleanup_metrics();
             result.insert(
                 "tieredCleanupConsecutiveFailures".to_string(),

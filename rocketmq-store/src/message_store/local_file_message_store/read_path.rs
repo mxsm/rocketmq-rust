@@ -899,8 +899,6 @@ impl MessageStoreReader for LocalFileMessageStore {
 #[cfg(all(test, feature = "tieredstore"))]
 mod tiered_routing_tests {
     use rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy;
-    use rocketmq_tieredstore::TieredDispatchRequest;
-    use rocketmq_tieredstore::TieredDispatcher;
     use rocketmq_tieredstore::TieredStorageLevel;
     use rocketmq_tieredstore::TieredStoreConfig;
     use tempfile::TempDir;
@@ -924,6 +922,14 @@ mod tiered_routing_tests {
             }),
             ..MessageStoreConfig::default()
         };
+        if level.enabled() {
+            let seed = crate::tieredstore::History::new(config.tiered_store_config.clone().unwrap());
+            for offset in 0..21 {
+                seed.append(TOPIC, offset, Bytes::from(vec![offset as u8; 128]), 0, 1, None)
+                    .await;
+            }
+            seed.persist().await;
+        }
         let mut store = LocalFileMessageStore::try_new(
             Arc::new(config),
             MicroBatchPolicy::disabled(1).unwrap(),
@@ -940,35 +946,10 @@ mod tiered_routing_tests {
         assert!(store.load().await);
         store.start().await.unwrap();
         if let Some(tiered) = store.tiered_store.as_ref() {
-            seed_tiered_prefix(tiered).await;
+            tiered.shutdown().await.unwrap();
         }
         write_local_range(&mut store, TOPIC, local_min).await;
         store
-    }
-
-    async fn seed_tiered_prefix(tiered: &crate::tieredstore::TieredStoreDecorator) {
-        let dispatcher = tiered.inner().dispatcher();
-        for offset in 0..21 {
-            dispatcher
-                .dispatch(TieredDispatchRequest {
-                    topic: TOPIC.to_owned(),
-                    queue_id: 0,
-                    queue_offset: offset,
-                    commit_log_offset: offset * 128,
-                    message_size: 128,
-                    tags_code: 0,
-                    store_timestamp: 1,
-                    keys: None,
-                    uniq_key: None,
-                    offset_id: None,
-                    sys_flag: 0,
-                    body: Some(Bytes::from(vec![offset as u8; 128])),
-                })
-                .await
-                .unwrap();
-        }
-        // Drain the tiered prefix and freeze it before writing the local suffix.
-        tiered.shutdown().await.unwrap();
     }
 
     async fn write_local_range(store: &mut LocalFileMessageStore, name: &'static str, local_min: usize) {

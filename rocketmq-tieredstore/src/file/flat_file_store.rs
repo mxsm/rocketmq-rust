@@ -20,7 +20,6 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
 use crate::config::TieredStoreConfig;
-use crate::dispatcher::TieredDispatchRequest;
 use crate::fetcher::read_ahead_cache::ReadAheadCache;
 use crate::file::FileSegmentStatus;
 use crate::file::FileSegmentType;
@@ -193,35 +192,6 @@ where
     }
 
     pub fn get_or_create(&self, topic: String, queue_id: i32) -> Result<Arc<TieredFlatFile<P>>, StoreError> {
-        self.open_file(topic, queue_id, None)
-            .ok()
-            .flatten()
-            .ok_or_else(|| crate::error::unavailable(StoreOperation::AppendDerived))
-    }
-
-    pub(crate) async fn for_dispatch(
-        &self,
-        request: &TieredDispatchRequest,
-    ) -> Result<Option<Arc<TieredFlatFile<P>>>, StoreError> {
-        loop {
-            match self.open_file(request.topic.clone(), request.queue_id, Some(request.commit_log_offset)) {
-                Ok(file) => return Ok(file),
-                // Only a recreated topic must wait. Recheck the watermark in
-                // case the new generation was deleted while this one drained.
-                Err(done) => tokio::select! {
-                    _ = done.cancelled() => {}
-                    _ = self.deletions.stopped.cancelled() => return Err(crate::error::unavailable(StoreOperation::AppendDerived)),
-                },
-            }
-        }
-    }
-
-    fn open_file(
-        &self,
-        topic: String,
-        queue_id: i32,
-        source_offset: Option<i64>,
-    ) -> Result<Option<Arc<TieredFlatFile<P>>>, tokio_util::sync::CancellationToken> {
         let key = FlatFileKey {
             topic: topic.clone(),
             queue_id,
@@ -229,11 +199,8 @@ where
         // Check under the map entry guard so an old writer cannot insert a
         // new file between a successful watermark check and map removal.
         let entry = self.files.entry(key);
-        if source_offset.is_some_and(|offset| self.deletions.skips(&topic, offset)) {
-            return Ok(None);
-        }
-        if let Some(done) = self.deletions.completion(&topic) {
-            return Err(done);
+        if self.deletions.pending(&topic) {
+            return Err(crate::error::unavailable(StoreOperation::AppendDerived));
         }
         let entry = entry.or_insert_with(|| {
             Arc::new(TieredFlatFile::new_with_read_ahead_cache(
@@ -246,7 +213,7 @@ where
                 self.metrics.clone(),
             ))
         });
-        Ok(Some(entry.value().clone()))
+        Ok(entry.value().clone())
     }
 
     pub(crate) async fn delete_topic(&self, topic: &str) -> Result<(), StoreError> {
@@ -342,9 +309,10 @@ where
         Ok(())
     }
 
-    pub async fn append_index(
+    #[cfg(test)]
+    pub(crate) async fn append_index(
         &self,
-        request: &TieredDispatchRequest,
+        request: &IndexFixture,
         tiered_commit_log_offset: u64,
     ) -> Result<(), StoreError> {
         if !self.config.message_index_enable || request.store_timestamp < 0 || request.message_size <= 0 {
@@ -519,7 +487,21 @@ fn flat_file_key_from_segment_path(path: &str) -> Option<FlatFileKey> {
     }
 }
 
-fn build_index_entries(request: &TieredDispatchRequest, tiered_commit_log_offset: u64) -> Vec<TieredIndexEntry> {
+/// Input for tests that write old single-entry index segments.
+#[cfg(test)]
+pub(crate) struct IndexFixture {
+    pub topic: String,
+    pub queue_id: i32,
+    pub queue_offset: i64,
+    pub message_size: i32,
+    pub store_timestamp: i64,
+    pub keys: Option<String>,
+    pub uniq_key: Option<String>,
+    pub offset_id: Option<String>,
+}
+
+#[cfg(test)]
+fn build_index_entries(request: &IndexFixture, tiered_commit_log_offset: u64) -> Vec<TieredIndexEntry> {
     collect_index_keys(
         request.keys.as_deref(),
         request.uniq_key.as_deref(),
@@ -699,7 +681,6 @@ mod tests {
             let mut request = test_request(stamp, "keyA");
             request.uniq_key = None;
             request.queue_offset = offset;
-            request.commit_log_offset = 4 * offset;
             let position = file.append_commit_log(Bytes::from_static(b"data"), stamp).await?;
             file.append_consume_queue(
                 offset,
@@ -799,20 +780,16 @@ mod tests {
         Ok(())
     }
 
-    fn test_request(timestamp: i64, keys: &str) -> TieredDispatchRequest {
-        TieredDispatchRequest {
+    fn test_request(timestamp: i64, keys: &str) -> IndexFixture {
+        IndexFixture {
             topic: "TopicA".to_owned(),
             queue_id: 0,
             queue_offset: 1,
-            commit_log_offset: 0,
             message_size: 4,
-            tags_code: 0,
             store_timestamp: timestamp,
             keys: Some(keys.to_owned()),
             uniq_key: Some("uniqA".to_owned()),
             offset_id: None,
-            sys_flag: 0,
-            body: None,
         }
     }
 

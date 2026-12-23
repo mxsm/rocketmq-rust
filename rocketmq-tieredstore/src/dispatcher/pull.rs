@@ -114,7 +114,7 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
         {
             return Err(crate::error::request_invalid(StoreOperation::Start));
         }
-        let signals = QueueWatermarks::new(filter, config.dispatch_worker_count);
+        let signals = QueueWatermarks::new(filter, config.dispatch_worker_count, metrics.clone());
         let context = Arc::new(Context {
             source,
             config,

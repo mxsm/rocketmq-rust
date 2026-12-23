@@ -60,6 +60,20 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.generation = Weak::new();
             return Ok(retry());
         }
+        // A delayed signal can outlive a purge. Do not recreate a deleted
+        // topic until its local queue actually belongs to a new generation.
+        if ctx.files.deletions.skips(topic, 0) && ctx.files.get(topic, id).is_none() {
+            let Some(range) = ctx.source.queue_range(topic, id) else {
+                return Ok(None);
+            };
+            let first = ctx.source.read_units(topic, id, range.min_offset, 1)?;
+            if first
+                .first()
+                .is_none_or(|unit| ctx.files.deletions.skips(topic, unit.commit_log_offset))
+            {
+                return Ok(None);
+            }
+        }
         let file = ctx.files.get_or_create(topic.to_owned(), id)?;
         let Some(_active) = file.active() else {
             return Ok(retry());

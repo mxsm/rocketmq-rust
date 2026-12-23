@@ -14,14 +14,15 @@
 
 #![cfg(feature = "serde")]
 
+#[path = "support/local_source.rs"]
+mod local_source;
+
 use bytes::Bytes;
 use bytes::BytesMut;
 use rocketmq_model::boundary_type::BoundaryType;
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_store_api::StoreError;
 use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
-use rocketmq_tieredstore::TieredDispatchRequest;
-use rocketmq_tieredstore::TieredDispatcher;
 use rocketmq_tieredstore::TieredLifecycle;
 use rocketmq_tieredstore::TieredMessageFetcher;
 use rocketmq_tieredstore::TieredStorageLevel;
@@ -48,7 +49,7 @@ async fn posix_store_recovers_dispatched_messages_and_index_after_restart() -> R
         consume_queue_segment_size: 80,
         index_file_max_hash_slot_num: 16,
         index_file_max_index_num: 64,
-        max_pending_tasks: 8,
+        group_commit_count: 1,
         ..TieredStoreConfig::default()
     };
     let topic = "TopicA".to_owned();
@@ -60,25 +61,15 @@ async fn posix_store_recovers_dispatched_messages_and_index_after_restart() -> R
     let context = RuntimeContext::from_current("tiered-posix-persistence-test");
     let store =
         TieredStore::new(config.clone(), context.root_group().clone())?.expect("valid POSIX persistence configuration");
+    let store = store.with_local_source(Some(std::sync::Arc::new(local_source::Records(vec![message.clone()]))))?;
     store.load().await?;
     store.start().await?;
     store
-        .dispatcher()
-        .dispatch(TieredDispatchRequest {
-            topic: topic.clone(),
-            queue_id,
-            queue_offset,
-            commit_log_offset: 0,
-            message_size: message.len() as i32,
-            tags_code: 0,
-            store_timestamp,
-            keys: Some("keyA".to_owned()),
-            uniq_key: Some("uniqA".to_owned()),
-            offset_id: None,
-            sys_flag: 0,
-            body: Some(message.clone()),
-        })
-        .await?;
+        .pull_dispatcher()
+        .unwrap()
+        .watermarks()
+        .notify(&topic, queue_id, 1);
+    local_source::until(|| store.metrics().messages_dispatch_total() == 1).await;
     store.shutdown().await?;
 
     let provider_before_restart = provider_file_snapshot(&config.store_path_root_dir)?;

@@ -13,23 +13,25 @@ dispatch 与 fetch 模型，用于把较旧消息或符合策略的消息移动�
 
 ## 架构
 
-![rocketmq-tieredstore architecture](../resources/tieredstore-architecture.svg)
+Broker 为每个本地 ConsumeQueue 发布下一条待写消息的位点。后台任务通过
+`LocalQueueSource` 读取消费队列条目和完整的 CommitLog 记录。存储端写入变慢时，
+受影响的队列独立等待，本地派发可以继续。
 
-tiered store 主要由六个部分组成：
+```text
+本地 reput -> 队列水位 -> 拉取任务 -> 分层 CommitLog 和 ConsumeQueue
+                             |                    |
+                         本地数据源            索引和元数据
+```
 
-- **`TieredStore`**：组合根，负责装配配置、metadata、flat files、dispatcher、fetcher、recovery、cleanup 和 shutdown token。
-- **Dispatcher path**：接收 `TieredDispatchRequest`，校验消息体大小，将消息字节追加到 CommitLog segment，写入 ConsumeQueue unit，提交 metadata，并构建 key/unique-key index。
-- **Fetcher path**：按 topic、queue 和逻辑 queue offset 读取消息；按 store timestamp 解析 offset；按 key 或 unique key 查询消息。
-- **Flat-file model**：管理 topic/queue 维度的 flat files，底层由 CommitLog、ConsumeQueue 和 Index file segments 组成。
-- **Metadata model**：通过 `JsonMetadataStore` 持久化 topics、queues、file segments 和 index entries。
-- **Provider model**：通过 `TieredStoreProvider` 实现保存 segment 字节。内置 provider 包括 POSIX 文件和内存存储。
+`TieredStore` 负责派发、读取、恢复和清理。队列位点和段信息由 `JsonMetadataStore` 持久化，
+消息键保存在索引文件中。内置存储后端支持 POSIX 文件和内存。
 
 ## 能力
 
 - 将消息体和队列元数据分发到 tiered CommitLog 与 ConsumeQueue segments。
 - 通过固定 20 字节的 ConsumeQueue unit 保持 RocketMQ 逻辑 queue offset。
 - 按 queue offset、store timestamp boundary、key 或 unique key 查询 tiered messages。
-- 持久化并恢复 topic、queue、file segment 和 index entry metadata。
+- 恢复 Topic、队列和段的元数据，重新打开索引文件。
 - 重启后恢复 flat files，并根据 provider 的真实 segment size 修正半提交 segment metadata。
 - 按保留策略清理过期 segment 和 index metadata。
 - 通过 `TieredStorageLevel` 选择分级存储策略。
@@ -55,65 +57,20 @@ rocketmq-tieredstore = { path = "../rocketmq-tieredstore" }
 配置迁移：将 `tieredStoreConfig.backendProvider` 改为
 `tieredStoreConfig.storageProviderId`。旧键会被忽略；未设置新键时使用默认的 `"posix"` provider。
 
-使用 memory provider 创建 store、分发一条消息、通过 shutdown drain dispatcher，然后按 queue offset 读取消息：
+嵌入使用时，在 `load` 和 `start` 之前传入本地数据源。数据源提供队列范围、按时间查询位点、
+读取消费队列条目和读取完整消息的能力。消息在本地可读后，通知派发器新的队列末尾。
 
 ```rust
-use rocketmq_runtime::TaskGroup;
-use rocketmq_store_api::StoreError;
-use rocketmq_tieredstore::{
-    TieredDispatchRequest, TieredDispatcher, TieredLifecycle, TieredMessageFetcher,
-    TieredStorageLevel, TieredStore, TieredStoreConfig,
-};
-
-async fn example(parent_task_group: TaskGroup) -> Result<(), StoreError> {
-    let Some(store) = TieredStore::new(
-        TieredStoreConfig {
-            storage_level: TieredStorageLevel::Force,
-            storage_provider_id: "memory".to_owned(),
-            max_pending_tasks: 16,
-            ..TieredStoreConfig::default()
-        },
-        parent_task_group,
-    )?
-    else {
-        return Ok(());
-    };
-
-    store.load().await?;
-    store.start().await?;
-
-    let body = b"hello-tieredstore".to_vec();
-    store
-        .dispatcher()
-        .dispatch(TieredDispatchRequest {
-            topic: "ExampleTopic".to_owned(),
-            queue_id: 0,
-            queue_offset: 0,
-            commit_log_offset: 0,
-            message_size: body.len() as i32,
-            tags_code: 0,
-            store_timestamp: 1_700_000_000,
-            keys: Some("example-key".to_owned()),
-            uniq_key: Some("example-uniq".to_owned()),
-            offset_id: None,
-            sys_flag: 0,
-            body: Some(body.into()),
-        })
-        .await?;
-
-    store.shutdown().await?;
-
-    let fetched = store
-        .fetcher()
-        .get_message("ExampleTopic".to_owned(), 0, 0, 1)
-        .await?;
-
-    assert_eq!(fetched.messages.len(), 1);
-    Ok(())
-}
+let store = store.with_local_source(Some(source))?;
+store.load().await?;
+store.start().await?;
+let pull = store.pull_dispatcher().expect("source attached");
+pull.watermarks().notify("ExampleTopic", 0, 1);
 ```
 
-运行内置示例：
+这里的 1 表示位点 0 已可上传。通知返回时，上传可能仍在进行。
+[完整示例](examples/basic_memory_tieredstore.rs) 将 `group_commit_count` 设为 1，
+等待提交后读回并核对消息。
 
 ```bash
 cargo run -p rocketmq-tieredstore --example basic_memory_tieredstore
@@ -181,7 +138,7 @@ let Some(store) = TieredStore::new(
 | 领域 | 重要类型 |
 | --- | --- |
 | 组合根 | `TieredStore`, `TieredStoreConfig`, `TieredStorageLevel`, `TieredLifecycle` |
-| Dispatch | `TieredDispatcher`, `DefaultTieredDispatcher`, `TieredDispatchRequest` |
+| Dispatch | `LocalQueueSource`, `PullDispatcher`, `QueueWatermarks`, `QueueState` |
 | Fetch | `TieredMessageFetcher`, `DefaultTieredMessageFetcher`, `TieredGetMessageResult`, `TieredQueryResult` |
 | Flat files | `TieredFlatFileStore`, `TieredFlatFile`, `TieredFileSegment`, `FileSegmentType`, `FileSegmentStatus` |
 | Segments | `CommitLogSegment`, `ConsumeQueueSegment`, `IndexFileSegment`, `ConsumeQueueUnit`, `TieredIndexEntry` |
@@ -208,12 +165,11 @@ FileSegment API 迁移：`FileSegment` trait 现在直接通过
 
 ### 写入路径
 
-1. `rocketmq-store` 或嵌入方把 CommitLog dispatch 数据转换为 `TieredDispatchRequest`。
-2. `DefaultTieredDispatcher` 通过有界 Tokio channel 接收 request。
-3. dispatcher 校验 topic、queue id、queue offset、message size 和 body length。
-4. `TieredFlatFile` 将消息字节追加到 CommitLog segment，并写入指向 tiered CommitLog offset 的 ConsumeQueue unit。
-5. 启用索引时，`TieredFlatFileStore` 写入 key 和 unique-key entries。
-6. `JsonMetadataStore` 持久化 queue 和 segment metadata。
+1. 本地 reput 发布队列末尾，同一队列的多次通知可以合并。
+2. 后台任务从分层消费队列的已提交末尾继续读取。新队列从两分钟前的本地位点开始，起点限制在本地可用范围内。
+3. 所有队列共享 `maxBufferedBytes`，默认 64 MiB。每个队列在条数、字节数或等待时间任一达到上限时提交，默认值分别为 4,096 条、4 MiB 和 30 秒。
+4. 按批写入 CommitLog 和 ConsumeQueue，启用索引时再写入消息键。持久化元数据前先同步两类文件。
+5. 遇到临时错误时，受影响的队列独立退避。对象长度不一致时，该队列停止重试。本地数据缺失时，先记录空洞，再开新段继续上传。
 
 ### 读取路径
 
@@ -241,17 +197,16 @@ Metadata 持久化在：
 
 ## 与 `rocketmq-store` 集成
 
-`rocketmq-store` 负责 broker 本地 CommitLog dispatch。它的可选 tieredstore adapter 会把 store
-`DispatchRequest` 转换为 `TieredDispatchRequest`，并转发给 `DefaultTieredDispatcher`。
-这种方式让 tiered storage crate 保持独立，同时保留清晰的 broker 集成点。
+Store 适配器提供本地数据源，并保护最早一条未上传消息所在的 CommitLog 段。
+首次获得可靠位点前，所有本地段均受保护。Broker 通过 `tieredBlockedQueues` 报告阻塞队列数。
+没有绑定本地数据源的独立实例仍可恢复数据并提供读取服务。
 
 ## 可靠性与恢复
 
-- `TieredLifecycle::load` 会运行 `CommitLogRecoverService`，加载 JSON metadata，重建 flat files，并恢复 index entries。
-- 当 metadata size 与 provider 真实 segment size 不一致时，恢复流程会修正 segment metadata。
-- `TieredLifecycle::start` 启动 dispatcher，并在启用删除时启动 cleanup service。
-- `TieredLifecycle::shutdown` 取消后台任务，drain 已排队的 dispatch requests，并关闭 flat-file state。
-- POSIX persistence tests 覆盖重启恢复、queue-offset fetch、timestamp lookup、key query 和 unique-key query。
+- 上传统一使用拉取模式。旧配置文件仍可加载，`dispatchMode`、`maxPendingTasks`、`maxPendingBytes`、`retryLedger*`、`sourceEpoch` 和 `sourceWalSegmentSize` 会被忽略。
+- 启动时恢复现有数据段和索引。恢复成功后删除旧的 `config/tieredDispatchProgress.bin`，并记录一次删除日志。
+- 关闭时最多等待 `shutdownDrainTimeout` 让缓冲数据完成提交，随后持久化元数据。重启后，已知队列从本地继续读取未上传数据。
+- 普通过期清理会保留未上传的本地文件。强制清理可能产生空洞，读取时会跳到下一个可读位点。
 
 ## Crate 结构
 
@@ -259,7 +214,7 @@ Metadata 持久化在：
 rocketmq-tieredstore/
   src/config.rs                 storage policy、provider selection、retention、read-ahead settings
   src/store.rs                  TieredStore 组合根和 lifecycle wiring
-  src/dispatcher/               dispatch request model 和 async dispatcher
+  src/dispatcher/               本地数据源、队列水位和拉取任务
   src/fetcher/                  queue-offset、timestamp 和 key query fetcher
   src/file/                     flat files、CommitLog、ConsumeQueue、Index segments
   src/metadata/                 JSON metadata store 和 metadata records
@@ -284,6 +239,7 @@ cargo fmt -p rocketmq-tieredstore -- --check
 
 ```bash
 cargo bench -p rocketmq-tieredstore --bench tieredstore_bench
+cargo bench -p rocketmq-tieredstore --bench tieredstore_dispatch_bench
 ```
 
 当修改 provider trait、dispatch 语义或 `rocketmq-store` 集成行为时，应运行更大范围的工作区验证。
@@ -293,8 +249,7 @@ cargo bench -p rocketmq-tieredstore --bench tieredstore_bench
 - 该 crate 实现 tiered storage layer，不是 broker 进程。
 - 内置 provider 是 POSIX 文件和 in-memory storage。远端对象存储 provider 可以通过 `TieredStoreProvider` 扩展。
 - metadata 当前在启用 `serde` feature 时使用 `JsonMetadataStore`。
-- dispatch 是异步的，并受 `max_pending_tasks` 限制；shutdown 返回前会 drain 已排队请求。
-- `TieredDispatchRequest` 需要携带消息体，并且 body length 必须与 `message_size` 匹配。
+- 在对应位点持久化前，本地数据源需要保留完整的消息记录。
 - `rocketmq-store` 集成被设计为 adapter boundary，以便 tiered store 保持可独立测试。
 
 ## 许可证

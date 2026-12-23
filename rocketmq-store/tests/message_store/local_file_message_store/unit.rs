@@ -60,12 +60,6 @@ use rocketmq_store_api::WriteLeaseToken;
 #[cfg(feature = "tieredstore")]
 use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
 #[cfg(feature = "tieredstore")]
-use rocketmq_tieredstore::TieredDispatchRequest;
-#[cfg(feature = "tieredstore")]
-use rocketmq_tieredstore::TieredDispatcher;
-#[cfg(feature = "tieredstore")]
-use rocketmq_tieredstore::TieredLifecycle;
-#[cfg(feature = "tieredstore")]
 use rocketmq_tieredstore::TieredMessageFetcher;
 #[cfg(feature = "tieredstore")]
 use rocketmq_tieredstore::TieredStorageLevel;
@@ -2135,7 +2129,7 @@ async fn tieredstore_write_path_dispatches_commitlog_reput_messages() {
                 storage_level: TieredStorageLevel::Force,
                 storage_provider_id: "memory".to_string(),
                 store_path_root_dir: temp_dir.path().join("tieredstore"),
-                max_pending_tasks: 16,
+                group_commit_count: 1,
                 ..TieredStoreConfig::default()
             }),
             ..MessageStoreConfig::default()
@@ -2151,7 +2145,11 @@ async fn tieredstore_write_path_dispatches_commitlog_reput_messages() {
         .clone();
     tiered_store.start().await.expect("start tieredstore dispatcher");
 
-    let put_result = store.put_message(build_test_message(&topic, body.clone())).await;
+    // Duplication preserves the producer timestamp. A default timestamp of
+    // zero would place this record before the initial two-minute window.
+    let mut message = build_test_message(&topic, body.clone());
+    message.set_store_timestamp(rocketmq_runtime::common::time_utils::current_millis() as i64);
+    let put_result = store.put_message(message).await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     let append_result = put_result
         .append_message_result()
@@ -2160,23 +2158,29 @@ async fn tieredstore_write_path_dispatches_commitlog_reput_messages() {
     store
         .reput_message_service
         .set_reput_from_offset(append_result.wrote_offset);
-    store.reput_once().await;
-    // Reput only wakes the independent reader. Publish durable bytes and
-    // synchronize with its checkpoint before exercising shutdown.
-    let end = store.try_flush().unwrap().durable as u64;
+    // Drive manual reput with the durable, confirmed local prefix available.
+    let end = store.try_flush().unwrap().durable;
     assert!(end > 0);
+    store.set_confirm_offset(end);
+    store.reput_once().await;
+    assert_eq!(
+        store.consume_queue_store.get_max_offset_in_queue(&topic, 0),
+        queue_offset + 1
+    );
+    assert!(tiered_store
+        .inner()
+        .pull_dispatcher()
+        .unwrap()
+        .watermarks()
+        .state(&topic, 0)
+        .is_some());
     tokio::time::timeout(Duration::from_secs(10), async {
-        let dispatcher = tiered_store.inner().dispatcher();
-        while dispatcher
-            .health()
-            .cursor()
-            .is_none_or(|cursor| cursor.next_offset() != end)
-        {
+        while tiered_store.metrics().messages_dispatch_total() < 1 {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("tiered reader caught up to flushed reput");
+    .expect("tiered pull caught up to flushed reput");
     tiered_store.shutdown().await.expect("shutdown tieredstore dispatcher");
 
     let fetched = tiered_store
@@ -2212,10 +2216,10 @@ async fn tieredstore_read_path_falls_back_when_local_queue_is_missing() {
             timer_wheel_enable: false,
             tiered_store_config: Some(TieredStoreConfig {
                 storage_level: TieredStorageLevel::Force,
-                storage_provider_id: "memory".to_string(),
+                storage_provider_id: "posix".to_string(),
                 store_path_root_dir: temp_dir.path().join("tieredstore"),
                 delete_file_enable: false,
-                max_pending_tasks: 16,
+                group_commit_count: 1,
                 ..TieredStoreConfig::default()
             }),
             ..MessageStoreConfig::default()
@@ -2223,9 +2227,6 @@ async fn tieredstore_read_path_falls_back_when_local_queue_is_missing() {
     );
 
     store.init().await.expect("init tieredstore-enabled store");
-    assert!(store.load().await, "load tieredstore-enabled store");
-    store.start().await.expect("start tieredstore-enabled store");
-
     let encoded = encode_tiered_test_message(
         &store,
         &topic,
@@ -2235,35 +2236,25 @@ async fn tieredstore_read_path_falls_back_when_local_queue_is_missing() {
         body.clone(),
         Some(key.clone()),
     );
+    let history = crate::tieredstore::History::new(store.message_store_config.tiered_store_config.clone().unwrap());
+    history
+        .append(
+            topic.as_str(),
+            queue_offset,
+            encoded,
+            0,
+            store_timestamp,
+            Some(key.to_string()),
+        )
+        .await;
+    history.persist().await;
+    assert!(store.load().await, "load tieredstore-enabled store");
+    store.start().await.expect("start tieredstore-enabled store");
     let tiered_store = store
         .tiered_store
         .as_ref()
         .expect("tieredstore should be initialized")
         .clone();
-    tiered_store
-        .inner()
-        .dispatcher()
-        .dispatch(TieredDispatchRequest {
-            topic: topic.to_string(),
-            queue_id: 0,
-            queue_offset,
-            commit_log_offset: 0,
-            message_size: encoded.len() as i32,
-            tags_code: 0,
-            store_timestamp,
-            keys: Some(key.to_string()),
-            uniq_key: None,
-            offset_id: None,
-            sys_flag: 0,
-            body: Some(encoded),
-        })
-        .await
-        .expect("dispatch directly to tieredstore");
-    tiered_store
-        .shutdown()
-        .await
-        .expect("shutdown tieredstore dispatcher after direct dispatch");
-
     let mut get_result = None;
     for _ in 0..50 {
         if let Some(result) = store.get_message(&group, &topic, 0, queue_offset, 1, None).await {

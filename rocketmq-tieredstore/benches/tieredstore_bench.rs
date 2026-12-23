@@ -44,7 +44,6 @@ fn bench_flat_file_append_commit(c: &mut Criterion) {
         commit_log_segment_size: 1024 * 1024,
         consume_queue_segment_size: 20 * 1024,
         file_reserved_time: Duration::from_secs(60 * 60),
-        max_pending_tasks: 65_536,
         ..TieredStoreConfig::default()
     });
     let metadata_store = Arc::new(JsonMetadataStore::new(config.clone()));

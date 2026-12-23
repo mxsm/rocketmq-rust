@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::dispatcher::progress::TieredProgressTracker;
 use crate::file::FileSegmentType;
 use crate::provider::TieredStoreProvider;
 use std::collections::HashMap;
@@ -21,7 +20,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::sync::Weak;
 
 use parking_lot::RwLock;
 use rocketmq_runtime::TaskGroup;
@@ -188,7 +186,6 @@ pub struct JsonMetadataStore {
     successful_persists: Arc<AtomicU64>,
     flushed: Arc<AtomicU64>,
     sync_segment: OnceLock<Arc<SyncSegment>>,
-    progress: RwLock<Weak<TieredProgressTracker>>,
     persistence: Option<PersistenceOperation>,
     #[cfg(all(test, feature = "serde"))]
     commit_gate: Option<Arc<CommitGate>>,
@@ -250,21 +247,8 @@ impl JsonMetadataStore {
         });
     }
 
-    pub(crate) fn bind_progress(&self, progress: &Arc<TieredProgressTracker>) {
-        *self.progress.write() = Arc::downgrade(progress);
-    }
-
-    /// Checkpoint a consistent prefix. The tracker serializes cursor changes
-    /// before the snapshot is captured, including immediate retry checkpoints.
+    /// Sync dirty segments before publishing the durable queue ends.
     pub async fn flush(&self) -> Result<(), StoreError> {
-        let tracker = self.progress.read().upgrade();
-        match tracker {
-            Some(progress) => progress.flush().await,
-            None => self.flush_metadata().await,
-        }
-    }
-
-    pub(crate) async fn flush_metadata(&self) -> Result<(), StoreError> {
         if self.state.read().revision == self.flushed.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -370,7 +354,6 @@ impl JsonMetadataStore {
             successful_persists: Arc::new(AtomicU64::new(0)),
             flushed: Arc::new(AtomicU64::new(0)),
             sync_segment: OnceLock::new(),
-            progress: RwLock::new(Weak::new()),
             persistence: None,
             #[cfg(all(test, feature = "serde"))]
             commit_gate: None,
@@ -882,18 +865,13 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[tokio::test]
-    async fn checkpoint_syncs_both_segments_before_metadata_then_publishes_the_cursor() -> Result<(), StoreError> {
-        use crate::dispatcher::progress::TieredProgressTracker;
-        use crate::dispatcher::TieredDispatchHealth;
+    async fn checkpoint_syncs_both_segments_before_publishing_the_queue_end() -> Result<(), StoreError> {
         use crate::provider::TieredStoreProvider;
-        use rocketmq_store_api::DerivedRecordId;
         use rocketmq_store_api::StoreOperation;
-        use tokio_util::sync::CancellationToken;
 
         let root = tempfile::tempdir().unwrap();
         let config = Arc::new(TieredStoreConfig {
             store_path_root_dir: root.path().into(),
-            source_wal_segment_size: 4,
             ..Default::default()
         });
         let mut metadata = JsonMetadataStore::new(config.clone());
@@ -918,16 +896,6 @@ mod tests {
             })
         });
         let metadata = Arc::new(metadata);
-        let context = rocketmq_runtime::RuntimeContext::from_current("tiered-flush-order");
-        let health = Arc::new(parking_lot::RwLock::new(TieredDispatchHealth::initial()));
-        let tracker = Arc::new(TieredProgressTracker::new(
-            &config,
-            health.clone(),
-            context.root_group().clone(),
-            CancellationToken::new(),
-            metadata.clone(),
-        ));
-        metadata.bind_progress(&tracker);
         let file = crate::file::TieredFlatFile::new("Order".into(), 0, config.clone(), metadata.clone(), provider);
         file.append_commit_log(bytes::Bytes::from_static(b"data"), 1).await?;
         file.append_consume_queue(
@@ -941,11 +909,6 @@ mod tests {
         )
         .await?;
         file.commit().await?;
-        tracker
-            .record_success(DerivedRecordId::try_new(config.source_epoch, 0, 4).unwrap(), 1)
-            .await?;
-        assert_eq!(health.read().minimum_pinned_wal_segment(), Some(0));
-        let blocker = checkpoint.with_extension("bin.tmp");
         let verify = async {
             gate.entered.notified().await;
             assert_eq!(
@@ -955,22 +918,15 @@ mod tests {
                     "Order/0/consumequeue/00000000000000000000"
                 ]
             );
-            assert!(!checkpoint.exists() && !blocker.exists());
-            std::fs::create_dir(&blocker).unwrap();
+            assert!(!checkpoint.exists() && !metadata.path.exists());
             gate.release.notify_one();
-            while health.read().persistence_failures() == 0 {
-                tokio::task::yield_now().await;
-            }
-            assert!(metadata.path.exists());
-            assert_eq!(metadata.successful_persist_count(), 1);
-            assert!(!checkpoint.exists());
-            assert_eq!(health.read().minimum_pinned_wal_segment(), Some(0));
-            std::fs::remove_dir(&blocker).unwrap();
         };
         let (result, ()) = tokio::join!(metadata.flush(), verify);
         result?;
-        assert!(checkpoint.exists());
-        assert_eq!(health.read().minimum_pinned_wal_segment(), Some(4));
+        assert!(!checkpoint.exists());
+        let recovered = JsonMetadataStore::new(config);
+        recovered.load().await?;
+        assert_eq!(recovered.list_queues().await?[0].max_offset, 1);
         assert_eq!(metadata.successful_persist_count(), 1);
         Ok(())
     }

@@ -16,67 +16,14 @@ use std::future::Future;
 use std::time::Duration;
 
 use bytes::Bytes;
-use rocketmq_store_api::DerivedRecordId;
-use rocketmq_tieredstore::DefaultTieredDispatcher;
 use rocketmq_tieredstore::JsonMetadataStore;
 use rocketmq_tieredstore::PosixProvider;
 use rocketmq_tieredstore::PosixProviderIoSnapshot;
-use rocketmq_tieredstore::TieredDispatchRequest;
-use rocketmq_tieredstore::TieredDispatcher;
-use rocketmq_tieredstore::TieredStoreConfig;
 use rocketmq_tieredstore::TieredStoreProvider;
 
 pub const MESSAGES: u64 = 200;
 const MESSAGE_SIZE: u32 = 1024;
 pub type DispatchResult<T> = Result<T, Box<dyn std::error::Error>>;
-
-/// Submit the same records in the benchmark and the I/O report. Queue offsets
-/// are local to each queue, while the source cursor follows physical order.
-pub async fn dispatch<P: TieredStoreProvider>(
-    dispatcher: &DefaultTieredDispatcher<P>,
-    config: &TieredStoreConfig,
-    queues: u64,
-) -> DispatchResult<u64> {
-    let size = u64::from(MESSAGE_SIZE);
-    let metrics = dispatcher.metrics();
-    let before = metrics.messages_dispatch_total();
-    for i in 0..MESSAGES {
-        let record = DerivedRecordId::try_new(config.source_epoch, i * size, MESSAGE_SIZE)
-            .expect("the fixed-size dispatch workload has valid source offsets");
-        let request = TieredDispatchRequest {
-            topic: "TieredDispatch".into(),
-            queue_id: (i % queues) as i32,
-            queue_offset: (i / queues) as i64,
-            commit_log_offset: (i * size) as i64,
-            message_size: MESSAGE_SIZE as i32,
-            tags_code: 7,
-            store_timestamp: 1_700_000_000_000 + i as i64,
-            keys: Some(format!("key-{i:06}")),
-            uniq_key: Some(format!("uniq-{i:06}")),
-            offset_id: None,
-            sys_flag: 0,
-            body: Some(Bytes::from(vec![i as u8; MESSAGE_SIZE as usize])),
-        };
-        dispatcher.dispatch_derived(record, request).await?;
-    }
-
-    // A full channel can drain before the last index write and checkpoint.
-    // Shutdown has a separate short grace period and is not the completion signal.
-    tokio::time::timeout(Duration::from_secs(120), async {
-        loop {
-            let health = dispatcher.health();
-            if health.cursor().is_some_and(|c| c.next_offset() == MESSAGES * size)
-                && health.retry_count() == 0
-                && health.is_ready()
-            {
-                return metrics.messages_dispatch_total() - before;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .map_err(Into::into)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoBudgetReport {
@@ -144,29 +91,39 @@ use rocketmq_store_api::StoreError;
 use rocketmq_tieredstore::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource};
 use rocketmq_tieredstore::dispatcher::pull::PullDispatcher;
 
-/// Same data, keys and timestamps as the single-queue push workload.
-pub struct PullSource;
+/// Interleave physical records across queues while preserving the original
+/// 200-message workload, payloads, keys and timestamps.
+pub struct PullSource {
+    pub messages: u64,
+    pub queues: u64,
+}
+
+impl PullSource {
+    pub fn end(&self, id: i32) -> i64 {
+        self.messages.saturating_sub(id as u64).div_ceil(self.queues) as i64
+    }
+}
 
 impl LocalQueueSource for PullSource {
-    fn queue_range(&self, _: &str, _: i32) -> Option<LocalQueueRange> {
+    fn queue_range(&self, _: &str, id: i32) -> Option<LocalQueueRange> {
         Some(LocalQueueRange {
             min_offset: 0,
-            max_offset: MESSAGES as i64,
+            max_offset: self.end(id),
         })
     }
-    fn read_units(&self, _: &str, _: i32, from: i64, count: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
-        Ok((from..MESSAGES as i64)
+    fn read_units(&self, _: &str, id: i32, from: i64, count: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
+        Ok((from..self.end(id))
             .take(count)
             .map(|i| LocalCqUnit {
                 queue_offset: i,
-                commit_log_offset: i * i64::from(MESSAGE_SIZE),
+                commit_log_offset: (i * self.queues as i64 + i64::from(id)) * i64::from(MESSAGE_SIZE),
                 size: MESSAGE_SIZE as i32,
                 tags_code: 7,
             })
             .collect())
     }
     fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError> {
-        let i = unit.queue_offset;
+        let i = unit.commit_log_offset / i64::from(MESSAGE_SIZE);
         Ok(Some(LocalMessage {
             unit: *unit,
             store_timestamp: 1_700_000_000_000 + i,
@@ -183,11 +140,25 @@ impl LocalQueueSource for PullSource {
 pub async fn dispatch_pull<P: TieredStoreProvider>(
     dispatcher: &PullDispatcher<P>,
     metrics: &TieredStoreMetrics,
+    source: &PullSource,
+    coalesced: bool,
 ) -> DispatchResult<u64> {
     let before = metrics.messages_dispatch_total();
-    dispatcher.watermarks().notify("TieredDispatch", 0, MESSAGES as i64);
+    if coalesced {
+        for id in 0..source.queues as i32 {
+            dispatcher.watermarks().notify("TieredDispatch", id, source.end(id));
+        }
+    } else {
+        for i in 0..source.messages {
+            dispatcher.watermarks().notify(
+                "TieredDispatch",
+                (i % source.queues) as i32,
+                (i / source.queues) as i64 + 1,
+            );
+        }
+    }
     tokio::time::timeout(Duration::from_secs(120), async {
-        while metrics.messages_dispatch_total() - before < MESSAGES {
+        while metrics.messages_dispatch_total() - before < source.messages {
             tokio::task::yield_now().await;
         }
         metrics.messages_dispatch_total() - before

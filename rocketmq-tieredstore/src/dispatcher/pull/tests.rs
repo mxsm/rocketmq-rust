@@ -24,7 +24,6 @@ use tokio::sync::Notify;
 use tokio::time::{advance, Instant};
 
 use super::{PullDispatcher, QueueState, QueueSummary};
-use crate::config::DispatchMode;
 use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource};
 use crate::fetcher::TieredGetMessageStatus;
 use crate::{
@@ -175,7 +174,6 @@ impl Fixture {
         let config = TieredStoreConfig {
             store_path_root_dir: dir.path().into(),
             storage_provider_id: "memory".into(),
-            dispatch_mode: DispatchMode::Pull,
             group_commit_count: count,
             message_index_enable: false,
             index_file_max_hash_slot_num: 8,
@@ -253,29 +251,26 @@ async fn ordered(store: &TieredStore<Provider>, from: i64, to: i64) {
 }
 
 #[tokio::test]
-async fn pull_requires_explicit_opt_in_and_source() {
+async fn pull_starts_with_a_source_and_requires_valid_limits() {
     let mut f = Fixture::new(2);
     assert!(f.build().with_local_source(None).unwrap().pull_dispatcher().is_none());
     let defaults = TieredStoreConfig::default();
     assert_eq!(defaults.group_commit_timeout, Duration::from_secs(30));
-    assert_eq!(defaults.dispatch_mode, DispatchMode::Legacy);
     assert_eq!(defaults.dispatch_worker_count, 4);
     assert_eq!(defaults.max_buffered_bytes, 64 * 1024 * 1024);
     assert_eq!(defaults.shutdown_drain_timeout, Duration::from_secs(10));
     #[cfg(feature = "serde")]
     {
         let json = serde_json::to_value(&f.config).unwrap();
-        assert_eq!(json["dispatchMode"], "pull");
+        assert!(json.get("dispatchMode").is_none());
         assert_eq!(serde_json::from_value::<TieredStoreConfig>(json).unwrap(), f.config);
     }
-    f.config.dispatch_mode = DispatchMode::Legacy;
     assert!(f
         .build()
         .with_local_source(Some(f.source.clone()))
         .unwrap()
         .pull_dispatcher()
-        .is_none());
-    f.config.dispatch_mode = DispatchMode::Pull;
+        .is_some());
     f.config.dispatch_worker_count = 0;
     assert!(f.build().with_local_source(Some(f.source.clone())).is_err());
 }

@@ -24,12 +24,9 @@ use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetricsRecorder;
 use rocketmq_runtime::TaskGroup;
-use rocketmq_store_api::DerivedRecordId;
-use rocketmq_store_api::StoreContractViolation;
 use rocketmq_store_local::consume_queue::extension::is_cq_ext_address;
 use rocketmq_tieredstore::dispatcher::local_source::LocalQueueSource;
 use rocketmq_tieredstore::dispatcher::pull::PullDispatcher;
-use rocketmq_tieredstore::dispatcher::TieredDispatchRequest;
 use rocketmq_tieredstore::fetcher::TieredGetMessageResult;
 use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
 use rocketmq_tieredstore::fetcher::TieredQueryResult;
@@ -54,17 +51,12 @@ use crate::base::query_message_result::QueryMessageResult;
 use crate::base::select_result::SelectMappedBufferCacheState;
 use crate::base::select_result::SelectMappedBufferResult;
 use crate::filter::ArcMessageFilter;
-use crate::log_file::commit_log::CommitLog;
 use crate::log_file::commit_log::CommitLogReadHandle;
 use crate::store_error::StoreComponent;
 use crate::store_error::StoreError;
 use crate::store_error::StoreOperation;
 
-mod commit_log_reader;
 pub(crate) mod local_queue_source;
-
-use commit_log_reader::CommitLogReader;
-use tokio::sync::Notify;
 
 pub(crate) struct RoutedRead {
     pub(crate) result: GetMessageResult,
@@ -125,6 +117,7 @@ pub(crate) fn route_tiered_read(
 /// caught up, the next append can share the last segment of that sample.
 pub(crate) struct PullWalPin {
     frontier: AtomicU64,
+    segment_size: u64,
     log: CommitLogReadHandle,
     completed: Arc<AtomicI64>,
     recovered: Box<dyn Fn() -> i64 + Send + Sync>,
@@ -136,6 +129,7 @@ pub(crate) struct PullWalPin {
 impl PullWalPin {
     pub(crate) fn new(
         log: CommitLogReadHandle,
+        segment_size: u64,
         completed: Arc<AtomicI64>,
         recovered: impl Fn() -> i64 + Send + Sync + 'static,
         queues: Arc<crate::queue::ConsumeQueueTable>,
@@ -144,6 +138,7 @@ impl PullWalPin {
     ) -> Self {
         Self {
             frontier: AtomicU64::new(u64::MAX),
+            segment_size,
             log,
             completed,
             recovered: Box::new(recovered),
@@ -153,7 +148,8 @@ impl PullWalPin {
         }
     }
 
-    pub(crate) fn minimum_pinned_wal_segment(&self, segment_size: u64) -> Option<u64> {
+    pub(crate) fn minimum_pinned_wal_segment(&self) -> Option<u64> {
+        let segment_size = self.segment_size;
         let offset = self.frontier.load(Ordering::Acquire);
         if offset == u64::MAX || segment_size == 0 {
             return Some(0);
@@ -264,7 +260,6 @@ impl PullWalPin {
 /// Store-facade decorator that composes Local fallback semantics with the Tiered owner.
 pub struct TieredStoreDecorator {
     store: Arc<TieredStore>,
-    reader: Option<CommitLogReader>,
     pin: Option<Arc<PullWalPin>>,
     pub(crate) read_gap_skips: AtomicU64,
 }
@@ -297,7 +292,6 @@ impl TieredStoreDecorator {
         TieredStore::new_with_metrics(config, metrics, parent_task_group).map(|store| {
             store.map(|store| Self {
                 store: Arc::new(store),
-                reader: None,
                 pin: None,
                 read_gap_skips: AtomicU64::new(0),
             })
@@ -334,44 +328,9 @@ impl TieredStoreDecorator {
     pub(crate) fn from_store(store: TieredStore, pin: Option<Arc<PullWalPin>>) -> Self {
         Self {
             store: Arc::new(store),
-            reader: None,
             pin,
             read_gap_skips: AtomicU64::new(0),
         }
-    }
-
-    pub(crate) fn set_retry_resolver(
-        &self,
-        resolve: impl Fn(&DispatchRequest) -> Option<Bytes> + Send + Sync + 'static,
-    ) {
-        self.store
-            .dispatcher()
-            .set_retry_payload_resolver(Arc::new(move |offset, length| {
-                resolve(&DispatchRequest {
-                    commit_log_offset: i64::try_from(offset).ok()?,
-                    msg_size: i32::try_from(length).ok()?,
-                    ..DispatchRequest::default()
-                })
-            }));
-    }
-
-    pub(crate) fn commit_log_dispatcher(
-        &mut self,
-        commit_log: CommitLogReadHandle,
-        completed: Arc<std::sync::atomic::AtomicI64>,
-        recovery_offset: impl Fn() -> i64 + Send + Sync + 'static,
-    ) -> Arc<dyn CommitLogDispatcher> {
-        let wake = Arc::new(Notify::new());
-        self.reader = Some(CommitLogReader::new(
-            commit_log,
-            &self.store,
-            completed,
-            recovery_offset,
-            wake.clone(),
-        ));
-        Arc::new(TieredCommitLogDispatcher::<rocketmq_tieredstore::ProviderKind>::Legacy(
-            wake,
-        ))
     }
 
     pub async fn load(&self) -> Result<(), StoreError> {
@@ -382,10 +341,6 @@ impl TieredStoreDecorator {
         self.store.start().await?;
         if let (Some(pin), Some(pull)) = (&self.pin, self.store.pull_dispatcher()) {
             pin.start(pull.clone()).await?;
-        } else if let Some(reader) = &self.reader {
-            reader
-                .start(self.store.dispatcher(), self.store.config().source_epoch)
-                .await?;
         }
         Ok(())
     }
@@ -399,6 +354,27 @@ impl TieredStoreDecorator {
         pin_result
     }
 
+    fn topic_filter(&self) -> rocketmq_tieredstore::dispatcher::TieredTopicFilter {
+        let identity = self.store.identity();
+        rocketmq_tieredstore::dispatcher::TieredTopicFilter::new(
+            identity.cluster_name.clone(),
+            identity.broker_name.clone(),
+        )
+    }
+
+    pub(crate) fn request_topic_deletion(&self, topic: &str, unused: bool) {
+        if !unused || !self.topic_filter().should_skip(topic) {
+            self.store.request_topic_deletion(topic);
+        }
+    }
+
+    pub(crate) fn topic_names(&self) -> std::collections::HashSet<String> {
+        let mut names = self.store.topic_names();
+        let filter = self.topic_filter();
+        names.retain(|name| !filter.should_skip(name));
+        names
+    }
+
     pub(crate) fn cleanup_metrics(&self) -> rocketmq_tieredstore::file::flat_file_store::CleanupMetrics {
         self.store.cleanup_metrics()
     }
@@ -408,10 +384,7 @@ impl TieredStoreDecorator {
     }
 
     pub fn minimum_pinned_wal_segment(&self) -> Option<u64> {
-        match &self.pin {
-            Some(pin) => pin.minimum_pinned_wal_segment(self.store.config().source_wal_segment_size),
-            None => self.store.dispatcher().health().minimum_pinned_wal_segment(),
-        }
+        self.pin.as_ref().and_then(|pin| pin.minimum_pinned_wal_segment())
     }
 
     /// Only the forced disk watermark may release tiered retention. Other
@@ -430,34 +403,21 @@ impl TieredStoreDecorator {
         first_available: i64,
         written: u64,
     ) -> rocketmq_protocol::protocol::body::store_progress::TieredWalPoint {
-        let health = self.pin.is_none().then(|| self.store.dispatcher().health());
-        let config = self.store.config();
-        let pinned = match &self.pin {
-            Some(pin) => pin.minimum_pinned_wal_segment(config.source_wal_segment_size),
-            None => health.as_ref().and_then(|state| state.minimum_pinned_wal_segment()),
-        };
+        let pinned = self.minimum_pinned_wal_segment();
         let protected_wal_span_bytes = match (pinned, u64::try_from(first_available).ok()) {
             (Some(pin), Some(first)) => written.checked_sub(pin.max(first)),
             _ => None,
         };
         rocketmq_protocol::protocol::body::store_progress::TieredWalPoint {
-            retry_records: health.as_ref().map_or(0, |state| state.retry_count() as u64),
-            retry_source_bytes: health.as_ref().map_or(0, |state| state.retry_source_bytes()),
-            oldest_retry_age_millis: health
-                .as_ref()
-                .and_then(|state| state.oldest_retry_age_at(rocketmq_runtime::common::time_utils::current_millis()))
-                .and_then(|age| u64::try_from(age.as_millis()).ok()),
-            retry_max_bytes: config.retry_ledger_max_bytes.max(1),
-            retry_max_age_millis: u64::try_from(config.retry_ledger_max_age.as_millis()).unwrap_or(u64::MAX),
+            // Preserve the wire schema for older admin clients.
+            retry_records: 0,
+            retry_source_bytes: 0,
+            oldest_retry_age_millis: None,
+            retry_max_bytes: 0,
+            retry_max_age_millis: 0,
             protected_wal_span_bytes,
-            cursor_source_epoch: health
-                .as_ref()
-                .and_then(|state| state.cursor())
-                .map(|cursor| cursor.source_epoch()),
-            cursor_next_offset: health
-                .as_ref()
-                .and_then(|state| state.cursor())
-                .map(|cursor| cursor.next_offset()),
+            cursor_source_epoch: None,
+            cursor_next_offset: None,
         }
     }
 
@@ -471,7 +431,7 @@ impl TieredStoreDecorator {
                 let blocked = pull.watermarks().summary().blocked;
                 (blocked == 0, blocked)
             }
-            None => (self.store.dispatcher().health().is_ready(), 0),
+            None => (false, 0),
         }
     }
 
@@ -630,16 +590,6 @@ impl TieredStoreDecorator {
             .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn start_test_reader<P: rocketmq_tieredstore::TieredStoreProvider>(&self, store: &TieredStore<P>) {
-        self.reader
-            .as_ref()
-            .unwrap()
-            .start(store.dispatcher(), store.config().source_epoch)
-            .await
-            .unwrap();
-    }
-
     pub(crate) const fn inner(&self) -> &Arc<TieredStore> {
         &self.store
     }
@@ -732,34 +682,6 @@ impl TieredStoreDecorator {
     }
 }
 
-pub fn resolve_tiered_dispatch_body(commit_log: &CommitLog, request: &DispatchRequest) -> Option<Bytes> {
-    resolve_tiered_dispatch_body_with(request, |offset, size| commit_log.get_message(offset, size))
-}
-
-pub(crate) fn resolve_tiered_dispatch_body_with_reader(
-    commit_log: &CommitLogReadHandle,
-    request: &DispatchRequest,
-) -> Option<Bytes> {
-    resolve_tiered_dispatch_body_with(request, |offset, size| commit_log.get_message(offset, size))
-}
-
-fn resolve_tiered_dispatch_body_with(
-    request: &DispatchRequest,
-    read_message: impl FnOnce(i64, i32) -> Option<SelectMappedBufferResult>,
-) -> Option<Bytes> {
-    if request.commit_log_offset < 0 || request.msg_size <= 0 {
-        return None;
-    }
-
-    let size = usize::try_from(request.msg_size).ok()?;
-    let result = read_message(request.commit_log_offset, request.msg_size)?;
-    let bytes = result.get_bytes()?;
-    if bytes.len() < size {
-        return None;
-    }
-    Some(bytes.slice(..size))
-}
-
 fn select_result_from_tiered_message(message: Bytes) -> Option<SelectMappedBufferResult> {
     SelectMappedBufferResult::from_bytes_with_metadata(0, 0, message, false, SelectMappedBufferCacheState::Unknown)
 }
@@ -776,12 +698,8 @@ fn map_tiered_get_status(status: TieredGetMessageStatus) -> GetMessageStatus {
     }
 }
 
-/// Reput only signals that another batch may soon be visible. Its published
-/// frontier, rather than any single lane's wakeup, bounds the reader.
-pub(crate) enum TieredCommitLogDispatcher<P: TieredStoreProvider> {
-    Legacy(Arc<Notify>),
-    Pull(Arc<PullDispatcher<P>>),
-}
+/// Reput publishes exclusive queue ends. Local dispatch owns the WAL frontier.
+pub(crate) struct TieredCommitLogDispatcher<P: TieredStoreProvider>(pub(crate) Arc<PullDispatcher<P>>);
 
 impl<P: TieredStoreProvider> CommitLogDispatcher for TieredCommitLogDispatcher<P> {
     fn supports_parallel_dispatch(&self) -> bool {
@@ -789,31 +707,11 @@ impl<P: TieredStoreProvider> CommitLogDispatcher for TieredCommitLogDispatcher<P
     }
 
     fn dispatch(&self, request: &mut DispatchRequest) {
-        match self {
-            Self::Legacy(wake) => wake.notify_one(),
-            Self::Pull(pull) => pull.watermarks().notify(
-                request.topic.as_str(),
-                request.queue_id,
-                request.consume_queue_offset.saturating_add(1),
-            ),
-        }
-    }
-
-    fn dispatch_batch(&self, requests: &mut [DispatchRequest]) {
-        match self {
-            Self::Legacy(wake) => wake.notify_one(),
-            Self::Pull(_) => {
-                for request in requests {
-                    self.dispatch(request);
-                }
-            }
-        }
-    }
-
-    fn dispatch_commit_log_blank(&self, _: i64, _: i64) {
-        if let Self::Legacy(wake) = self {
-            wake.notify_one();
-        }
+        self.0.watermarks().notify(
+            request.topic.as_str(),
+            request.queue_id,
+            request.consume_queue_offset.saturating_add(1),
+        );
     }
 
     fn dispatch_progress_offset(&self, _: i64) -> Option<i64> {
@@ -821,42 +719,79 @@ impl<P: TieredStoreProvider> CommitLogDispatcher for TieredCommitLogDispatcher<P
     }
 }
 
-fn derived_record(epoch: u64, offset: i64, length: i64) -> Result<DerivedRecordId, StoreError> {
-    let offset = u64::try_from(offset).map_err(|_| tiered_request_invalid())?;
-    let length = u32::try_from(length).map_err(|_| tiered_request_invalid())?;
-    DerivedRecordId::try_new(epoch, offset, length).map_err(tiered_contract)
+#[cfg(test)]
+pub(crate) struct History {
+    files: rocketmq_tieredstore::TieredFlatFileStore<rocketmq_tieredstore::PosixProvider>,
+    metadata: Arc<rocketmq_tieredstore::JsonMetadataStore>,
+    index: rocketmq_tieredstore::IndexFileSegment<rocketmq_tieredstore::PosixProvider>,
 }
 
-fn tiered_request_invalid() -> StoreError {
-    StoreError::new(&rocketmq_error::STORAGE_REQUEST_INVALID, StoreOperation::AppendDerived)
-        .in_component(StoreComponent::TieredStore)
-}
+#[cfg(test)]
+impl History {
+    // Write a pre-existing, tiered-only prefix before opening the broker.
+    // This also permits reading historical topics excluded from new uploads.
+    pub(crate) fn new(config: TieredStoreConfig) -> Self {
+        use rocketmq_tieredstore::{IndexFileSegment, JsonMetadataStore, PosixProvider, TieredFlatFileStore};
+        let provider = PosixProvider::new(config.store_path_root_dir.clone());
+        let config = Arc::new(config);
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let files = TieredFlatFileStore::new(config, metadata.clone(), provider.clone());
+        let index = IndexFileSegment::with_limits(
+            IndexFileSegment::<PosixProvider>::default_path().into(),
+            provider,
+            16,
+            64,
+        );
+        Self { files, metadata, index }
+    }
 
-fn tiered_contract(source: StoreContractViolation) -> StoreError {
-    tiered_request_invalid().with_source(source)
-}
+    pub(crate) async fn append(
+        &self,
+        topic: &str,
+        offset: i64,
+        body: Bytes,
+        tag: i64,
+        timestamp: i64,
+        key: Option<String>,
+    ) {
+        let file = self.files.get_or_create(topic.into(), 0).unwrap();
+        let size = body.len();
+        let position = file.append_commit_log(body, timestamp).await.unwrap();
+        file.append_consume_queue(
+            offset,
+            rocketmq_tieredstore::file::ConsumeQueueUnit {
+                commit_log_offset: position as i64,
+                size: size as i32,
+                tags_code: tag,
+            },
+            timestamp,
+        )
+        .await
+        .unwrap();
+        file.commit().await.unwrap();
+        if let Some(key) = key {
+            self.index
+                .append_entry(&rocketmq_tieredstore::TieredIndexEntry {
+                    topic: topic.into(),
+                    key,
+                    queue_id: 0,
+                    queue_offset: offset,
+                    commit_log_offset: position,
+                    message_size: size,
+                    store_timestamp: timestamp,
+                })
+                .await
+                .unwrap();
+        }
+    }
 
-pub fn to_tiered_dispatch_request(dispatch_request: &DispatchRequest, body: Bytes) -> TieredDispatchRequest {
-    let keys = dispatch_request.keys.to_string();
-    TieredDispatchRequest {
-        topic: dispatch_request.topic.to_string(),
-        queue_id: dispatch_request.queue_id,
-        queue_offset: dispatch_request.consume_queue_offset,
-        commit_log_offset: dispatch_request.commit_log_offset,
-        message_size: dispatch_request.msg_size,
-        tags_code: dispatch_request.tags_code,
-        store_timestamp: dispatch_request.store_timestamp,
-        keys: (!keys.is_empty()).then_some(keys),
-        uniq_key: dispatch_request.uniq_key.as_ref().map(ToString::to_string),
-        offset_id: dispatch_request.offset_id.as_ref().map(ToString::to_string),
-        sys_flag: dispatch_request.sys_flag,
-        body: Some(body),
+    pub(crate) async fn persist(&self) {
+        self.metadata.flush().await.unwrap();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error as _;
 
     use bytes::Bytes;
     use cheetah_string::CheetahString;
@@ -917,44 +852,31 @@ mod tests {
         async fn pull(filter: Option<Subscription>, limit: i32) -> GetMessageResult {
             let root = tempfile::tempdir().unwrap();
             let runtime = rocketmq_runtime::RuntimeContext::from_current("tiered-filter");
-            let store = TieredStore::new(
-                TieredStoreConfig {
-                    storage_level: TieredStorageLevel::Force,
-                    storage_provider_id: "memory".to_owned(),
-                    store_path_root_dir: root.path().into(),
-                    ..TieredStoreConfig::default()
-                },
-                runtime.root_group().clone(),
-            )
-            .unwrap()
-            .unwrap();
-            store.load().await.unwrap();
-            store.start().await.unwrap();
-            let dispatcher = store.dispatcher();
+            let config = TieredStoreConfig {
+                storage_level: TieredStorageLevel::Force,
+                store_path_root_dir: root.path().into(),
+                ..TieredStoreConfig::default()
+            };
+            let history = History::new(config.clone());
             for (offset, name, body) in [
                 (0, "TagA", b"price=10"),
                 (1, "TagB", b"price=20"),
                 (2, "TagA", b"price=30"),
             ] {
-                let request = DispatchRequest {
-                    topic: "prices".into(),
-                    commit_log_offset: offset * 8,
-                    msg_size: 8,
-                    consume_queue_offset: offset,
-                    tags_code: tags_string2tags_code(Some(&CheetahString::from(name))),
-                    success: true,
-                    ..DispatchRequest::default()
-                };
-                commit_log_reader::submit(
-                    &dispatcher,
-                    derived_record(0, request.commit_log_offset, 8).unwrap(),
-                    &request,
-                    Bytes::from_static(body),
-                )
-                .await
-                .unwrap();
+                history
+                    .append(
+                        "prices",
+                        offset,
+                        Bytes::from_static(body),
+                        tags_string2tags_code(Some(&CheetahString::from(name))),
+                        offset,
+                        None,
+                    )
+                    .await;
             }
-            store.shutdown().await.unwrap();
+            history.persist().await;
+            let store = TieredStore::new(config, runtime.root_group().clone()).unwrap().unwrap();
+            store.load().await.unwrap();
             let fetched = store.fetcher().get_message("prices".into(), 0, 0, limit).await.unwrap();
             TieredStoreDecorator::to_store_get_message_result(
                 fetched,
@@ -1209,178 +1131,5 @@ mod tests {
             assert_eq!(read.result.min_offset(), expected_min);
             assert_eq!(read.result.next_begin_offset(), 8);
         }
-    }
-
-    #[test]
-    fn converts_store_dispatch_request_to_tiered_request() {
-        let dispatch_request = DispatchRequest {
-            topic: CheetahString::from("TopicA"),
-            queue_id: 1,
-            commit_log_offset: 1024,
-            msg_size: 4,
-            tags_code: 7,
-            store_timestamp: 100,
-            consume_queue_offset: 9,
-            keys: CheetahString::from("keyA"),
-            success: true,
-            uniq_key: Some(CheetahString::from("uniqA")),
-            offset_id: Some(CheetahString::from("offsetA")),
-            ..DispatchRequest::default()
-        };
-
-        let tiered_request = to_tiered_dispatch_request(&dispatch_request, Bytes::from_static(b"test"));
-
-        assert_eq!(tiered_request.topic, "TopicA");
-        assert_eq!(tiered_request.queue_id, 1);
-        assert_eq!(tiered_request.queue_offset, 9);
-        assert_eq!(tiered_request.commit_log_offset, 1024);
-        assert_eq!(tiered_request.message_size, 4);
-        assert_eq!(tiered_request.tags_code, 7);
-        assert_eq!(tiered_request.store_timestamp, 100);
-        assert_eq!(tiered_request.keys.as_deref(), Some("keyA"));
-        assert_eq!(tiered_request.uniq_key.as_deref(), Some("uniqA"));
-        assert_eq!(tiered_request.offset_id.as_deref(), Some("offsetA"));
-        assert_eq!(tiered_request.body, Some(Bytes::from_static(b"test")));
-    }
-
-    #[test]
-    fn dispatcher_derived_record_preserves_contract_violation_source() {
-        let error = derived_record(0, 1, 0).expect_err("an empty derived record must fail");
-        assert_eq!(
-            Some(&StoreContractViolation::DerivedRecordEmpty),
-            error
-                .source()
-                .and_then(|source| source.downcast_ref::<StoreContractViolation>())
-        );
-    }
-
-    #[tokio::test]
-    async fn dispatcher_wakes_without_waiting_for_data_or_rewinding_reput() {
-        let wake = Arc::new(Notify::new());
-        let adapter = TieredCommitLogDispatcher::<rocketmq_tieredstore::ProviderKind>::Legacy(wake.clone());
-        let mut request = DispatchRequest::default();
-        adapter.dispatch(&mut request);
-        wake.notified().await;
-        adapter.dispatch_async(&mut request).await;
-        wake.notified().await;
-        adapter.dispatch_commit_log_blank(10, 64);
-        wake.notified().await;
-        assert_eq!(adapter.dispatch_progress_offset(0), None);
-    }
-
-    #[tokio::test]
-    async fn dispatcher_adapter_writes_commitlog_and_consumequeue_to_tieredstore() -> Result<(), StoreError> {
-        let temp_dir = tempfile::tempdir().map_err(|source| {
-            StoreError::new(&rocketmq_error::STORAGE_IO_FAILED, StoreOperation::Load)
-                .in_component(StoreComponent::TieredStore)
-                .with_source(source)
-        })?;
-        let runtime = rocketmq_runtime::RuntimeContext::from_current("tieredstore-adapter-test");
-        let tiered_store = TieredStore::new(
-            TieredStoreConfig {
-                storage_level: TieredStorageLevel::Force,
-                storage_provider_id: "memory".to_owned(),
-                store_path_root_dir: temp_dir.path().join("tieredstore"),
-                max_pending_tasks: 8,
-                ..TieredStoreConfig::default()
-            },
-            runtime.root_group().clone(),
-        )?
-        .expect("valid tiered store configuration");
-        tiered_store.load().await?;
-        tiered_store.start().await?;
-
-        let body = Bytes::from_static(b"adapter-dispatched-body");
-        let dispatch_request = DispatchRequest {
-            topic: CheetahString::from("TopicA"),
-            queue_id: 0,
-            commit_log_offset: 1024,
-            msg_size: body.len() as i32,
-            tags_code: 7,
-            store_timestamp: 100,
-            consume_queue_offset: 0,
-            keys: CheetahString::from("keyA"),
-            success: true,
-            uniq_key: Some(CheetahString::from("uniqA")),
-            offset_id: Some(CheetahString::from("offsetA")),
-            sys_flag: 0,
-            ..DispatchRequest::default()
-        };
-
-        let record = derived_record(
-            0,
-            dispatch_request.commit_log_offset,
-            i64::from(dispatch_request.msg_size),
-        )?;
-        let dispatcher = tiered_store.dispatcher();
-        commit_log_reader::submit(&dispatcher, record, &dispatch_request, body.clone()).await?;
-        tiered_store.shutdown().await?;
-
-        let fetched = tiered_store.fetcher().get_message("TopicA".to_owned(), 0, 0, 1).await?;
-        assert_eq!(fetched.status, TieredGetMessageStatus::Found);
-        assert_eq!(
-            fetched.messages,
-            vec![TieredMessage {
-                queue_offset: 0,
-                tags_code: 7,
-                bytes: body
-            }]
-        );
-        Ok(())
-    }
-    #[tokio::test]
-    async fn invalid_records_advance_the_cursor_without_inserting_queue_entries() {
-        let root = tempfile::tempdir().unwrap();
-        let runtime = rocketmq_runtime::RuntimeContext::from_current("tiered-skips");
-        let store = TieredStore::new(
-            TieredStoreConfig {
-                storage_level: TieredStorageLevel::Force,
-                storage_provider_id: "memory".to_owned(),
-                store_path_root_dir: root.path().into(),
-                ..TieredStoreConfig::default()
-            },
-            runtime.root_group().clone(),
-        )
-        .unwrap()
-        .unwrap();
-        store.load().await.unwrap();
-        store.start().await.unwrap();
-        let dispatcher = store.dispatcher();
-        for (offset, queue_offset, success) in [(0, 0, true), (4, -1, true), (8, 1, false), (12, 1, true)] {
-            let request = DispatchRequest {
-                topic: "records".into(),
-                commit_log_offset: offset,
-                msg_size: 4,
-                consume_queue_offset: queue_offset,
-                success,
-                ..DispatchRequest::default()
-            };
-            commit_log_reader::submit(
-                &dispatcher,
-                derived_record(0, offset, 4).unwrap(),
-                &request,
-                Bytes::from(vec![offset as u8; 4]),
-            )
-            .await
-            .unwrap();
-        }
-        store.shutdown().await.unwrap();
-        assert_eq!(dispatcher.health().cursor().unwrap().next_offset(), 16);
-        let found = store.fetcher().get_message("records".into(), 0, 0, 4).await.unwrap();
-        assert_eq!(
-            found.messages,
-            vec![
-                TieredMessage {
-                    queue_offset: 0,
-                    tags_code: 0,
-                    bytes: Bytes::from_static(&[0; 4])
-                },
-                TieredMessage {
-                    queue_offset: 1,
-                    tags_code: 0,
-                    bytes: Bytes::from_static(&[12; 4])
-                },
-            ]
-        );
     }
 }

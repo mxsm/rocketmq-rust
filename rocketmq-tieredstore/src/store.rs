@@ -19,11 +19,9 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{DispatchMode, TieredStoreConfig};
+use crate::config::TieredStoreConfig;
 use crate::dispatcher::local_source::LocalQueueSource;
 use crate::dispatcher::pull::PullDispatcher;
-use crate::dispatcher::DefaultTieredDispatcher;
-use crate::dispatcher::TieredDispatcher;
 use crate::dispatcher::TieredTopicFilter;
 use crate::factory::TieredProviderOpenPlan;
 use crate::factory::TieredStoreFactory;
@@ -57,7 +55,6 @@ where
     identity: TieredStoreIdentity,
     metadata_store: Arc<JsonMetadataStore>,
     flat_file_store: Arc<TieredFlatFileStore<P>>,
-    dispatcher: std::sync::OnceLock<Arc<DefaultTieredDispatcher<P>>>,
     pull: Option<Arc<PullDispatcher<P>>>,
     parent: TaskGroup,
     fetcher: Arc<DefaultTieredMessageFetcher<P>>,
@@ -126,7 +123,7 @@ impl TieredStore<ProviderKind> {
         TieredStoreFactory::open_planned_with_metrics(plan, metrics, parent_task_group)
     }
 
-    /// Opens the broker-owned store with the identity used by its dispatch reader.
+    /// Opens the broker-owned store with the identity used by its topic filter.
     ///
     /// # Errors
     ///
@@ -244,7 +241,6 @@ where
             identity: TieredStoreIdentity::default(),
             metadata_store,
             flat_file_store,
-            dispatcher: std::sync::OnceLock::new(),
             parent: parent_task_group.clone(),
             pull: None,
             fetcher,
@@ -269,7 +265,7 @@ where
         self.flat_file_store.deletions.request(topic);
     }
 
-    /// Shared watermark for the source reader and the queued worker.
+    /// Shared deletion watermark for local and tiered queues.
     pub fn topic_deletions(&self) -> Arc<crate::service::TopicDeletions> {
         self.flat_file_store.deletions.clone()
     }
@@ -283,10 +279,10 @@ where
         &self.identity
     }
 
-    /// Select the dispatcher before loading the store. Standalone callers
-    /// without a local queue source retain the legacy path.
+    /// Attach a local queue source before loading. A standalone store without
+    /// a source supports recovery and queries and has no upload workers.
     pub fn with_local_source(mut self, source: Option<Arc<dyn LocalQueueSource>>) -> Result<Self, StoreError> {
-        if let (DispatchMode::Pull, Some(source)) = (self.config.dispatch_mode, source) {
+        if let Some(source) = source {
             self.pull = Some(Arc::new(PullDispatcher::new(
                 self.config.clone(),
                 self.flat_file_store.clone(),
@@ -301,20 +297,6 @@ where
 
     pub fn pull_dispatcher(&self) -> Option<&Arc<PullDispatcher<P>>> {
         self.pull.as_ref()
-    }
-
-    pub fn dispatcher(&self) -> Arc<DefaultTieredDispatcher<P>> {
-        self.dispatcher
-            .get_or_init(|| {
-                Arc::new(DefaultTieredDispatcher::new_with_metrics(
-                    self.config.clone(),
-                    self.flat_file_store.clone(),
-                    self.shutdown.child_token(),
-                    self.metrics.clone(),
-                    self.parent.clone(),
-                ))
-            })
-            .clone()
     }
 
     pub fn fetcher(&self) -> Arc<DefaultTieredMessageFetcher<P>> {
@@ -357,16 +339,23 @@ where
     async fn load(&self) -> Result<(), StoreError> {
         let recover_service = CommitLogRecoverService::new(self.metadata_store.clone(), self.flat_file_store.clone());
         recover_service.recover().await?;
-        if self.pull.is_none() {
-            self.dispatcher().load_progress().await?;
+        // Only retire the legacy checkpoint after successful data recovery.
+        let path = self
+            .config
+            .store_path_root_dir
+            .join("config")
+            .join("tieredDispatchProgress.bin");
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => tracing::info!("removed obsolete tiered dispatch progress file"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(crate::error::io_failed(StoreOperation::Load, e)),
         }
         Ok(())
     }
 
     async fn start(&self) -> Result<(), StoreError> {
-        match &self.pull {
-            Some(pull) => pull.start()?,
-            None => self.dispatcher().start().await?,
+        if let Some(pull) = &self.pull {
+            pull.start()?;
         }
         self.services
             .start_cleanup(
@@ -378,11 +367,9 @@ where
     }
 
     async fn shutdown(&self) -> Result<(), StoreError> {
-        // The dispatcher drains intake, checkpoints data and cursor, then
-        // closes its persistence admission before services are cancelled.
         let dispatcher_result = match &self.pull {
             Some(pull) => pull.shutdown().await.map(|_| ()),
-            None => self.dispatcher().shutdown().await,
+            None => Ok(()),
         };
         self.shutdown.cancel();
         let services_result = self.services.shutdown().await;
@@ -396,11 +383,7 @@ where
 
     async fn destroy(&self) -> Result<(), StoreError> {
         self.flat_file_store.destroy().await?;
-        self.metadata_store.destroy().await?;
-        if self.pull.is_none() {
-            self.dispatcher().destroy_progress().await?;
-        }
-        Ok(())
+        self.metadata_store.destroy().await
     }
 }
 
