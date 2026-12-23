@@ -13,8 +13,6 @@
 // limitations under the License.
 
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicI64;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -44,21 +42,13 @@ pub struct TopicDeletions {
     topics: DashMap<String, Deletion>,
     queue: Mutex<VecDeque<String>>,
     wake: Notify,
-    pub(crate) stopped: CancellationToken,
     source_end: OnceLock<Box<dyn Fn() -> i64 + Send + Sync>>,
-    observed_end: AtomicI64,
 }
 
 impl TopicDeletions {
     /// Bind the CommitLog's exclusive maximum before starting the reader.
     pub fn bind_source(&self, end: impl Fn() -> i64 + Send + Sync + 'static) {
         self.source_end.get_or_init(|| Box::new(end));
-    }
-
-    pub(crate) fn observe(&self, end: i64) {
-        if self.source_end.get().is_none() {
-            self.observed_end.fetch_max(end, Ordering::Relaxed);
-        }
     }
 
     pub fn skips(&self, topic: &str, offset: i64) -> bool {
@@ -69,19 +59,12 @@ impl TopicDeletions {
         self.topics.get(topic).is_some_and(|state| state.pending.is_some())
     }
 
-    pub(crate) fn completion(&self, topic: &str) -> Option<CancellationToken> {
-        self.topics.get(topic).and_then(|state| state.pending.clone())
-    }
-
     pub(crate) fn request(&self, topic: &str) {
         // A topic must name one directory. Never admit the provider root.
         if topic.trim().is_empty() || matches!(topic, "." | "..") || topic.contains(['/', '\\', '\0', ':']) {
             return;
         }
-        let end = self
-            .source_end
-            .get()
-            .map_or_else(|| self.observed_end.load(Ordering::Relaxed), |end| end());
+        let end = self.source_end.get().map_or(0, |end| end());
         let mut state = self.topics.entry(topic.to_owned()).or_default();
         state.end = state.end.max(end);
         if state.pending.is_none() {
@@ -112,11 +95,9 @@ impl TopicDeletionService {
         shutdown: CancellationToken,
     ) -> Result<Self, StoreError> {
         let owner = TaskOperationOwner::new(group, TaskKind::Service);
-        let stopped = files.deletions.stopped.clone().drop_guard();
         owner
             .task_group()
             .spawn_operation(owner.operation(), "tiered-topic-deletion", async move {
-                let _stopped = stopped;
                 tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => {}
@@ -157,14 +138,11 @@ impl TopicDeletionService {
 mod tests {
     use bytes::Bytes;
     use rocketmq_runtime::RuntimeContext;
-    use rocketmq_store_api::DerivedRecordId;
 
     use super::*;
     use crate::metadata::JsonMetadataStore;
     use crate::provider::MemoryProvider;
     use crate::service::TieredServiceSet;
-    use crate::TieredDispatchReadiness;
-    use crate::TieredDispatchRequest;
     use crate::TieredLifecycle;
     use crate::TieredMessageFetcher;
     use crate::TieredStore;
@@ -174,6 +152,7 @@ mod tests {
         TieredStoreConfig {
             storage_provider_id: "memory".into(),
             store_path_root_dir: root.path().into(),
+            group_commit_count: 1,
             delete_file_enable: false,
             ..TieredStoreConfig::default()
         }
@@ -189,48 +168,76 @@ mod tests {
         .unwrap();
     }
 
+    use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct Source(AtomicI64);
+    impl LocalQueueSource for Source {
+        fn queue_range(&self, _: &str, _: i32) -> Option<LocalQueueRange> {
+            Some(LocalQueueRange {
+                min_offset: 0,
+                max_offset: 1,
+            })
+        }
+        fn offset_by_time(&self, _: &str, _: i32, _: i64) -> i64 {
+            0
+        }
+        fn read_units(&self, topic: &str, _: i32, from: i64, count: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
+            let offset = if topic == "B" {
+                4
+            } else {
+                self.0.load(Ordering::Acquire)
+            };
+            Ok((from..1)
+                .take(count)
+                .map(|queue_offset| LocalCqUnit {
+                    queue_offset,
+                    commit_log_offset: offset,
+                    size: 4,
+                    tags_code: 0,
+                })
+                .collect())
+        }
+        fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError> {
+            Ok(Some(LocalMessage {
+                unit: *unit,
+                store_timestamp: 100,
+                keys: None,
+                uniq_key: None,
+                bytes: Bytes::from_static(match unit.commit_log_offset {
+                    0 => b"past",
+                    4 => b"live",
+                    _ => b"next",
+                }),
+            }))
+        }
+    }
+
     #[tokio::test]
-    async fn queued_old_generation_only_advances_progress() -> Result<(), StoreError> {
+    async fn queued_old_generation_cannot_recreate_purged_files() -> Result<(), StoreError> {
         let root = tempfile::tempdir().unwrap();
         let context = RuntimeContext::from_current("tiered-queued-delete");
-        let store = TieredStore::new(config(&root), context.root_group().clone())?.unwrap();
+        let source = Arc::new(Source(AtomicI64::new(0)));
+        let store = TieredStore::new(config(&root), context.root_group().clone())?
+            .unwrap()
+            .with_local_source(Some(source.clone()))?;
         store.load().await?;
-        let dispatcher = store.dispatcher();
-        let enqueue = |topic: &str, offset: u64, body: &'static [u8]| {
-            dispatcher.try_dispatch_derived(
-                DerivedRecordId::try_new(store.config().source_epoch, offset, 4).unwrap(),
-                TieredDispatchRequest {
-                    topic: topic.into(),
-                    queue_id: 0,
-                    queue_offset: 0,
-                    commit_log_offset: offset as i64,
-                    message_size: 4,
-                    tags_code: 0,
-                    store_timestamp: 100,
-                    keys: None,
-                    uniq_key: None,
-                    offset_id: None,
-                    sys_flag: 0,
-                    body: Some(Bytes::from_static(body)),
-                },
-            )
-        };
-        // Queue before starting the worker so deletion deterministically wins.
-        enqueue("A", 0, b"past")?;
+        store.topic_deletions().bind_source(|| 4);
+        let marks = store.pull_dispatcher().unwrap().watermarks();
+        marks.notify("A", 0, 1);
         store.request_topic_deletion("A");
         store.request_topic_deletion("A");
-        enqueue("B", 4, b"live")?;
+        marks.notify("B", 0, 1);
         store.start().await?;
-        let caught_up = |end| dispatcher.health().cursor().is_some_and(|c| c.next_offset() == end);
-        until(|| caught_up(8) && !store.topic_deletions().pending("A")).await;
-        assert_eq!(dispatcher.health().readiness(), TieredDispatchReadiness::Healthy);
+        until(|| store.consume_queue_min_offset("B", 0) == Some(0) && !store.topic_deletions().pending("A")).await;
+        assert_eq!(marks.summary().blocked, 0);
         assert_eq!(store.consume_queue_min_offset("A", 0), None);
-        assert_eq!(store.consume_queue_min_offset("B", 0), Some(0));
         assert!(!store.topic_names().contains("A"));
         assert!(store.topic_deletions().skips("A", 3));
         assert!(!store.topic_deletions().skips("A", 4));
-        enqueue("A", 8, b"next")?;
-        until(|| caught_up(12)).await;
+        source.0.store(8, Ordering::Release);
+        marks.notify("A", 0, 1);
+        until(|| store.consume_queue_min_offset("A", 0) == Some(0)).await;
         let fetched = store.fetcher().get_message("A".into(), 0, 0, 2).await?;
         assert_eq!(fetched.messages.len(), 1);
         assert_eq!(&fetched.messages[0].bytes[..], b"next");
@@ -241,27 +248,15 @@ mod tests {
     async fn recreation_at_the_watermark_can_be_queued_before_the_purge_runs() -> Result<(), StoreError> {
         let root = tempfile::tempdir().unwrap();
         let context = RuntimeContext::from_current("tiered-fast-recreation");
-        let store = TieredStore::new(config(&root), context.root_group().clone())?.unwrap();
+        let store = TieredStore::new(config(&root), context.root_group().clone())?
+            .unwrap()
+            .with_local_source(Some(Arc::new(Source(AtomicI64::new(20)))))?;
         store.load().await?;
-        let dispatcher = store.dispatcher();
         store.topic_deletions().bind_source(|| 20);
         store.request_topic_deletion("A");
-        dispatcher.try_dispatch(TieredDispatchRequest {
-            topic: "A".into(),
-            queue_id: 0,
-            queue_offset: 0,
-            commit_log_offset: 20,
-            message_size: 4,
-            tags_code: 0,
-            store_timestamp: 20,
-            keys: None,
-            uniq_key: None,
-            offset_id: None,
-            sys_flag: 0,
-            body: Some(Bytes::from_static(b"next")),
-        })?;
+        store.pull_dispatcher().unwrap().watermarks().notify("A", 0, 1);
         store.start().await?;
-        until(|| store.consume_queue_min_offset("A", 0).is_some() || !dispatcher.health().is_ready()).await;
+        until(|| store.consume_queue_min_offset("A", 0) == Some(0)).await;
         assert_eq!(store.consume_queue_min_offset("A", 0), Some(0));
         store.shutdown().await
     }

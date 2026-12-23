@@ -198,13 +198,8 @@ fn valid_config(config: &TieredStoreConfig, descriptor: Option<TieredProviderDes
         || config.consume_queue_segment_size == 0
         || config.index_file_max_hash_slot_num == 0
         || config.index_file_max_index_num == 0
-        || config.max_pending_tasks == 0
-        || config.max_pending_bytes == 0
-        || config.retry_ledger_max_entries == 0
-        || config.retry_ledger_max_bytes == 0
         || config.retry_backoff_initial.is_zero()
         || config.retry_backoff_max < config.retry_backoff_initial
-        || config.source_wal_segment_size == 0
         || config.read_ahead_cache_max_bytes == 0
         || config.read_ahead_message_count == 0
         || config.read_ahead_message_size == 0

@@ -568,7 +568,7 @@ mod tests {
 
     use super::*;
     use crate::config::TieredStoreConfig;
-    use crate::dispatcher::TieredDispatchRequest;
+    use crate::file::flat_file_store::IndexFixture;
     use crate::file::TieredFileSegment;
     use crate::file::TieredFlatFileStore;
     use crate::metadata::FileSegmentMetadata;
@@ -1036,19 +1036,15 @@ mod tests {
             flat_file.commit().await?;
             flat_file_store
                 .append_index(
-                    &TieredDispatchRequest {
+                    &IndexFixture {
                         topic: "TopicA".to_owned(),
                         queue_id: 0,
                         queue_offset,
-                        commit_log_offset: 0,
                         message_size: body.len() as i32,
-                        tags_code: 1,
                         store_timestamp: timestamp,
                         keys: keys.map(str::to_owned),
                         uniq_key: uniq_key.map(str::to_owned),
                         offset_id: None,
-                        sys_flag: 0,
-                        body: Some(body),
                     },
                     commit_log_offset,
                 )
@@ -1373,19 +1369,15 @@ mod tests {
         flat_file.commit().await?;
         flat_file_store
             .append_index(
-                &TieredDispatchRequest {
+                &IndexFixture {
                     topic: "TopicA".to_owned(),
                     queue_id: 0,
                     queue_offset: 3,
-                    commit_log_offset: 0,
                     message_size: message.len() as i32,
-                    tags_code: 1,
                     store_timestamp: 100,
                     keys: Some("keyA".to_owned()),
                     uniq_key: None,
                     offset_id: None,
-                    sys_flag: 0,
-                    body: Some(message.clone()),
                 },
                 commit_log_offset,
             )

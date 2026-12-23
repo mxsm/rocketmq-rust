@@ -1613,12 +1613,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_without_a_snapshot_discovers_orphan_segments_and_times() -> Result<(), StoreError> {
-        use crate::dispatcher::DefaultTieredDispatcher;
-        use crate::dispatcher::TieredDispatchRequest;
-        use crate::dispatcher::TieredDispatcher;
         use crate::file::TieredFlatFileStore;
-        use rocketmq_store_api::DerivedRecordId;
-        use tokio_util::sync::CancellationToken;
         let root = tempfile::tempdir().unwrap();
         let config = Arc::new(TieredStoreConfig {
             store_path_root_dir: root.path().into(),
@@ -1653,42 +1648,12 @@ mod tests {
         for segment in segments {
             assert_eq!((segment.begin_timestamp, segment.end_timestamp), (100, 102));
         }
-        // The source checkpoint did not advance before the crash. Replaying
-        // the same queue offsets must not append a second copy.
-        let runtime = rocketmq_runtime::RuntimeContext::from_current("tiered-replay");
-        let dispatcher = DefaultTieredDispatcher::new(
-            config.clone(),
-            Arc::new(files),
-            CancellationToken::new(),
-            runtime.root_group().clone(),
-        );
-        dispatcher.start().await?;
-        for offset in 0..3 {
-            let record = DerivedRecordId::try_new(config.source_epoch, offset * 65, 65).unwrap();
-            let stamp = 100 + offset as i64;
-            dispatcher
-                .dispatch_derived(
-                    record,
-                    TieredDispatchRequest {
-                        topic: "Crash".into(),
-                        queue_id: 3,
-                        queue_offset: offset as i64,
-                        commit_log_offset: (offset * 65) as i64,
-                        message_size: 65,
-                        tags_code: 1,
-                        store_timestamp: stamp,
-                        keys: None,
-                        uniq_key: None,
-                        offset_id: None,
-                        sys_flag: 0,
-                        body: Some(message_with_store_timestamp(stamp, b"x")),
-                    },
-                )
-                .await?;
-        }
-        dispatcher.shutdown().await?;
-        assert_eq!(dispatcher.health().cursor().unwrap().next_offset(), 195);
-        assert_eq!(dispatcher.health().retry_count(), 0);
+        // A second recovery must discover the same durable end even before
+        // the metadata checkpoint gets a chance to run.
+        files.load().await?;
+        let reopened = files.get("Crash", 3).unwrap();
+        assert_eq!(reopened.commit_log_append_offset(), 195);
+        assert_eq!(reopened.consume_queue_commit_offset(), 3);
         assert_eq!(file.commit_log_append_offset(), 195);
         assert_eq!(file.consume_queue_commit_offset(), 3);
         Ok(())

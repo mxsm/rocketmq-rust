@@ -37,15 +37,6 @@ impl TieredStorageLevel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-pub enum DispatchMode {
-    #[default]
-    Legacy,
-    Pull,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
@@ -66,7 +57,6 @@ pub struct TieredStoreConfig {
     pub delete_file_interval: Duration,
     pub commit_log_rolling_interval: Duration,
     pub commit_log_rolling_min_size: u64,
-    pub dispatch_mode: DispatchMode,
     pub dispatch_worker_count: usize,
     pub max_buffered_bytes: usize,
     pub shutdown_drain_timeout: Duration,
@@ -75,23 +65,10 @@ pub struct TieredStoreConfig {
     pub group_commit_count: usize,
     pub group_commit_size: usize,
     pub max_group_commit_count: usize,
-    pub max_pending_tasks: usize,
-    /// CommitLog epoch used to distinguish reused physical offset namespaces.
-    pub source_epoch: u64,
-    /// Maximum encoded message bytes admitted to the bounded dispatch channel.
-    pub max_pending_bytes: usize,
-    /// Maximum failed records retained in the payload-free retry ledger.
-    pub retry_ledger_max_entries: usize,
-    /// Maximum source-WAL bytes represented by retry ledger records.
-    pub retry_ledger_max_bytes: u64,
-    /// Maximum age of the oldest retry before Tiered readiness fails closed.
-    pub retry_ledger_max_age: Duration,
     /// Initial per-partition retry delay.
     pub retry_backoff_initial: Duration,
     /// Maximum per-partition retry delay.
     pub retry_backoff_max: Duration,
-    /// Source CommitLog segment size used to expose the minimum WAL pin.
-    pub source_wal_segment_size: u64,
     pub read_ahead_cache_enable: bool,
     /// Global byte budget for Tiered ConsumeQueue and CommitLog read-ahead blocks.
     pub read_ahead_cache_max_bytes: usize,
@@ -123,7 +100,6 @@ impl Default for TieredStoreConfig {
             delete_file_interval: Duration::from_secs(60 * 60),
             commit_log_rolling_interval: Duration::from_secs(24 * 60 * 60),
             commit_log_rolling_min_size: 16 * 1024 * 1024,
-            dispatch_mode: DispatchMode::Legacy,
             dispatch_worker_count: 4,
             max_buffered_bytes: 64 * 1024 * 1024,
             shutdown_drain_timeout: Duration::from_secs(10),
@@ -132,15 +108,8 @@ impl Default for TieredStoreConfig {
             group_commit_count: 4096,
             group_commit_size: 4 * 1024 * 1024,
             max_group_commit_count: 10_000,
-            max_pending_tasks: 10_000,
-            source_epoch: 0,
-            max_pending_bytes: 64 * 1024 * 1024,
-            retry_ledger_max_entries: 10_000,
-            retry_ledger_max_bytes: 256 * 1024 * 1024,
-            retry_ledger_max_age: Duration::from_secs(24 * 60 * 60),
             retry_backoff_initial: Duration::from_millis(100),
             retry_backoff_max: Duration::from_secs(30),
-            source_wal_segment_size: 1024 * 1024 * 1024,
             read_ahead_cache_enable: true,
             read_ahead_cache_max_bytes: 64 * 1024 * 1024,
             read_ahead_message_count: 4096,
@@ -194,6 +163,24 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "serde")]
+    #[test]
+    fn legacy_dispatch_keys_are_ignored_on_upgrade() {
+        let old = serde_json::json!({
+            "storageProviderId":"posix", "dispatchMode":"legacy",
+            "maxPendingTasks":0, "maxPendingBytes":0,
+            "sourceEpoch":42, "sourceWalSegmentSize":0,
+            "retryLedgerMaxEntries":0, "retryLedgerMaxBytes":0,
+            "retryLedgerMaxAge":{"secs":0,"nanos":0}
+        });
+        let config: TieredStoreConfig = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(config, TieredStoreConfig::default());
+        let serialized = serde_json::to_value(config).unwrap();
+        for key in old.as_object().unwrap().keys().filter(|k| *k != "storageProviderId") {
+            assert!(serialized.get(key).is_none(), "{key}");
+        }
+    }
+
     #[test]
     fn default_config_matches_java_tieredstore_defaults() {
         let config = TieredStoreConfig::default();
@@ -215,15 +202,8 @@ mod tests {
         assert_eq!(config.group_commit_count, 4096);
         assert_eq!(config.group_commit_size, 4 * 1024 * 1024);
         assert_eq!(config.max_group_commit_count, 10_000);
-        assert_eq!(config.max_pending_tasks, 10_000);
-        assert_eq!(config.source_epoch, 0);
-        assert_eq!(config.max_pending_bytes, 64 * 1024 * 1024);
-        assert_eq!(config.retry_ledger_max_entries, 10_000);
-        assert_eq!(config.retry_ledger_max_bytes, 256 * 1024 * 1024);
-        assert_eq!(config.retry_ledger_max_age, Duration::from_secs(24 * 60 * 60));
         assert_eq!(config.retry_backoff_initial, Duration::from_millis(100));
         assert_eq!(config.retry_backoff_max, Duration::from_secs(30));
-        assert_eq!(config.source_wal_segment_size, 1024 * 1024 * 1024);
         assert!(config.read_ahead_cache_enable);
         assert_eq!(config.read_ahead_cache_max_bytes, 64 * 1024 * 1024);
         assert_eq!(config.read_ahead_message_count, 4096);
