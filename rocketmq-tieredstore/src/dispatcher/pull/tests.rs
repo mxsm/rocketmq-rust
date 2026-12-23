@@ -100,6 +100,7 @@ struct Provider {
     writes: Arc<AtomicUsize>,
     sizes: Arc<AtomicUsize>,
     fail_size: Arc<AtomicBool>,
+    fail_delete: Arc<AtomicBool>,
     fault: Fault,
     at: usize,
     resume: Arc<Notify>,
@@ -154,6 +155,9 @@ impl TieredStoreProvider for Provider {
         self.inner.write(op, path, pos, data).await
     }
     async fn delete(&self, op: StoreOperation, path: String) -> Result<(), StoreError> {
+        if self.fail_delete.swap(false, SeqCst) {
+            return Err(crate::error::unavailable(op));
+        }
         self.inner.delete(op, path).await
     }
     async fn list(&self, op: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
@@ -770,5 +774,119 @@ async fn restart_in_a_gap_without_a_new_message_continues_at_the_recorded_end() 
     dispatched(&reopened, 2).await;
     ordered(&reopened, 6, 8).await;
     assert_eq!(f.reads(), 4);
+    reopened.shutdown().await.unwrap();
+}
+
+#[test]
+fn time_roll_includes_the_exact_boundary_and_rejects_empty_and_future_logs() {
+    use super::group_commit::time_roll_due;
+    let config = TieredStoreConfig {
+        commit_log_rolling_min_size: 8,
+        commit_log_rolling_interval: Duration::from_millis(10),
+        ..Default::default()
+    };
+    assert!(time_roll_due(&config, 30, 20, 8));
+    assert!(!time_roll_due(&config, 29, 20, 8));
+    assert!(!time_roll_due(&config, 30, 20, 7));
+    assert!(!time_roll_due(&config, 30, 31, 8));
+    assert!(!time_roll_due(&config, i64::MAX, i64::MAX, 8));
+}
+
+async fn segments(f: &Fixture, name: &str) -> Vec<String> {
+    let mut paths = f
+        .provider
+        .list(StoreOperation::Read, format!("{TOPIC}/0/{name}/"))
+        .await
+        .unwrap();
+    paths.sort();
+    paths
+}
+
+#[tokio::test]
+async fn time_roll_requires_both_size_and_age() {
+    for (size, age) in [(9, Duration::ZERO), (8, Duration::MAX)] {
+        let mut f = Fixture::new(2);
+        f.config.commit_log_rolling_min_size = size;
+        f.config.commit_log_rolling_interval = age;
+        let store = f.open().await;
+        notify(&store, 4);
+        dispatched(&store, 4).await;
+        assert_eq!(segments(&f, "commitlog").await.len(), 1);
+        ordered(&store, 0, 4).await;
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn time_roll_seals_only_the_log_and_expires_the_prefix_after_restart() {
+    let mut f = Fixture::new(2);
+    f.source.max.store(4, SeqCst);
+    f.config.file_reserved_time = Duration::from_millis(100);
+    f.config.commit_log_rolling_min_size = 8;
+    let store = f.open().await;
+    notify(&store, 4);
+    dispatched(&store, 4).await;
+    let logs = segments(&f, "commitlog").await;
+    assert_eq!(logs.len(), 2);
+    assert!(logs[1].ends_with("00000000000000000008"));
+    assert_eq!(segments(&f, "consumequeue").await.len(), 1);
+    let snapshot = f.snapshot();
+    assert!(snapshot["segments"]
+        .as_object()
+        .unwrap()
+        .values()
+        .any(|row| row["path"] == logs[0] && row["status"] == "Sealed" && row["size"] == 8));
+    ordered(&store, 0, 4).await;
+    let file = pull(&store).context.files.get(TOPIC, 0).unwrap();
+    file.cleanup_expired(2101).await.unwrap();
+    assert_eq!(segments(&f, "commitlog").await, logs[1..]);
+    assert_eq!(file.consume_queue_min_offset(), 2);
+    assert!(file.read_consume_queue_unit(1).await.unwrap().is_none());
+    ordered(&store, 2, 4).await;
+    store.shutdown().await.unwrap();
+
+    let reopened = f.open().await;
+    let file = pull(&reopened).context.files.get(TOPIC, 0).unwrap();
+    assert_eq!(file.consume_queue_min_offset(), 2);
+    assert_eq!(
+        pull(&reopened).context.files.earliest_message_timestamp(TOPIC, 0),
+        Some(3000)
+    );
+    assert!(file.read_message_by_queue_offset(0).await.unwrap().is_none());
+    ordered(&reopened, 2, 4).await;
+    file.cleanup_expired(4101).await.unwrap();
+    assert!(segments(&f, "commitlog").await.is_empty());
+    assert!(segments(&f, "consumequeue").await.is_empty());
+    assert_eq!(file.consume_queue_min_offset(), 4);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn time_roll_retries_failed_log_deletion_across_a_restart() {
+    let mut f = Fixture::new(2);
+    f.source.max.store(4, SeqCst);
+    f.config.file_reserved_time = Duration::from_millis(100);
+    f.config.commit_log_rolling_min_size = 8;
+    let store = f.open().await;
+    notify(&store, 4);
+    dispatched(&store, 4).await;
+    let file = pull(&store).context.files.get(TOPIC, 0).unwrap();
+    f.provider.fail_delete.store(true, SeqCst);
+    assert!(file.cleanup_expired(2101).await.is_err());
+    assert_eq!(segments(&f, "commitlog").await.len(), 2);
+    assert_eq!(f.snapshot()["queues"]["Orders@0"]["min_offset"], 2);
+    ordered(&store, 2, 4).await;
+    store.shutdown().await.unwrap();
+
+    let reopened = f.open().await;
+    let file = pull(&reopened).context.files.get(TOPIC, 0).unwrap();
+    assert_eq!(
+        pull(&reopened).context.files.earliest_message_timestamp(TOPIC, 0),
+        Some(3000)
+    );
+    file.cleanup_expired(2101).await.unwrap();
+    assert_eq!(segments(&f, "commitlog").await.len(), 1);
+    assert_eq!(file.next_queue_extent(-1), Some(2));
+    ordered(&reopened, 2, 4).await;
     reopened.shutdown().await.unwrap();
 }

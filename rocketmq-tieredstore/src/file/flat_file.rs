@@ -27,7 +27,7 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
 use crate::config::TieredStoreConfig;
-use crate::dispatcher::pull::group_commit::{BatchWrite, WritePhase};
+use crate::dispatcher::pull::group_commit::{time_roll_due, BatchWrite, WritePhase};
 use crate::error;
 use crate::fetcher::read_ahead_cache::block_size;
 use crate::fetcher::read_ahead_cache::ReadAheadCache;
@@ -123,6 +123,10 @@ where
     retired: tokio::sync::RwLock<bool>,
     retained_cl_end: AtomicU64,
     retained_cq_end: AtomicI64,
+    // A time-rolled log can expire inside a still-live physical CQ segment.
+    // Persist this logical boundary as the existing queue minimum.
+    cq_floor: AtomicI64,
+    cq_floor_timestamp: AtomicI64,
     commit_log_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
     consume_queue_segments: Mutex<Vec<Arc<TieredFileSegment<P>>>>,
 }
@@ -176,6 +180,8 @@ where
             retired: tokio::sync::RwLock::new(false),
             retained_cl_end: AtomicU64::new(0),
             retained_cq_end: AtomicI64::new(0),
+            cq_floor: AtomicI64::new(0),
+            cq_floor_timestamp: AtomicI64::new(i64::MAX),
             commit_log_segments: Mutex::new(Vec::new()),
             consume_queue_segments: Mutex::new(Vec::new()),
         }
@@ -236,10 +242,7 @@ where
         let cl = self.commit_log_segments.lock().last().cloned();
         let cq = self.consume_queue_segments.lock().last().cloned();
         for segment in [cl, cq].into_iter().flatten() {
-            segment.commit().await?;
-            segment.seal().await?;
-            self.metadata_store.upsert_file_segment(segment.metadata()).await?;
-            self.metadata_store.flush().await?;
+            self.seal_segment(&segment).await?;
         }
         // The next CL append allocates its segment at the sealed end.
         self.ensure_writable_segment(
@@ -258,6 +261,7 @@ where
             .iter()
             .filter(|segment| segment.commit_position() >= CONSUME_QUEUE_UNIT_SIZE as u64)
             .map(|segment| (segment.base_offset() / CONSUME_QUEUE_UNIT_SIZE as u64) as i64)
+            .map(|base| base.max(self.cq_floor.load(Ordering::Acquire)))
             .find(|base| *base > offset)
     }
 
@@ -459,6 +463,22 @@ where
                 last: None,
             });
         }
+        // Only a persisted prefix inside the first CQ can cover deleted
+        // log bytes. Every subsequent reference still needs full validation.
+        if let (Some(first), Some(queue)) = (
+            queues.first_mut(),
+            self.metadata_store.get_queue(&self.topic, self.queue_id).await?,
+        ) {
+            let unit = CONSUME_QUEUE_UNIT_SIZE as u64;
+            let base = first.metadata.base_offset / unit;
+            let skip = (queue.min_offset.max(0) as u64)
+                .saturating_sub(base)
+                .saturating_mul(unit);
+            if skip > 0 && skip < first.actual && skip < first.metadata.size {
+                first.committed = skip;
+                self.cq_floor.store(queue.min_offset, Ordering::Release);
+            }
+        }
         let mut clipped = false;
         for queue in &mut queues {
             if self.scan_queue(queue, &mut logs).await? {
@@ -480,6 +500,14 @@ where
             .store(if retained { cl_end } else { 0 }, Ordering::Release);
         let mut cl = Vec::new();
         let mut cq = Vec::new();
+        // The minimum was checkpointed before deletion. A crash or a failed
+        // delete can leave older sealed logs awaiting the next cleanup.
+        let first_live_log = queues
+            .first()
+            .and_then(|q| q.first)
+            .filter(|_| self.cq_floor.load(Ordering::Acquire) > 0)
+            .map(|reference| logs[reference.index].metadata.base_offset);
+
         for mut segment in logs.iter().chain(&queues).cloned() {
             let target = match segment.metadata.segment_type {
                 FileSegmentType::ConsumeQueue => &mut cq,
@@ -500,7 +528,14 @@ where
                 }
             }
             let mut metadata = segment.metadata;
-            let pending_expiry = retained && segment.committed == 0 && metadata.status == FileSegmentStatus::Sealed;
+            let trimmed_log = metadata.segment_type == FileSegmentType::CommitLog
+                && first_live_log.is_some_and(|base| metadata.base_offset < base);
+            let pending_expiry =
+                (retained || trimmed_log) && segment.committed == 0 && metadata.status == FileSegmentStatus::Sealed;
+            if metadata.segment_type == FileSegmentType::CommitLog && first_live_log == Some(metadata.base_offset) {
+                self.cq_floor_timestamp
+                    .store(metadata.begin_timestamp, Ordering::Release);
+            }
             if !pending_expiry && (segment.committed < segment.actual || segment.committed < metadata.size) {
                 metadata.status = FileSegmentStatus::New;
             }
@@ -598,11 +633,16 @@ where
     }
 
     pub(super) fn first_queue_timestamp(&self) -> Option<i64> {
-        self.consume_queue_segments
+        let first = self
+            .consume_queue_segments
             .lock()
             .iter()
             .find(|segment| segment.commit_position() >= CONSUME_QUEUE_UNIT_SIZE as u64)
-            .map(|segment| segment.min_timestamp())
+            .cloned()?;
+        if self.cq_floor.load(Ordering::Acquire) > (first.base_offset() / CONSUME_QUEUE_UNIT_SIZE as u64) as i64 {
+            return Some(self.cq_floor_timestamp.load(Ordering::Acquire));
+        }
+        Some(first.min_timestamp())
     }
 
     pub fn consume_queue_min_offset(&self) -> i64 {
@@ -611,6 +651,7 @@ where
             .first()
             .map(|segment| (segment.base_offset() / CONSUME_QUEUE_UNIT_SIZE as u64) as i64)
             .unwrap_or_else(|| self.retained_cq_end.load(Ordering::Acquire))
+            .max(self.cq_floor.load(Ordering::Acquire))
     }
 
     pub fn consume_queue_append_offset(&self) -> i64 {
@@ -681,6 +722,9 @@ where
                 failure = Some(error);
             }
         }
+        if failure.is_none() && !expired_cl.is_empty() {
+            self.expire_log_prefix(cutoff).await?;
+        }
         self.refresh_queue_metadata().await?;
         if !expired_cl.is_empty() {
             let retained = self.retained_commit_log_ranges().await?;
@@ -700,12 +744,20 @@ where
         failure.map_or(Ok(()), Err)
     }
 
+    async fn seal_segment(&self, segment: &TieredFileSegment<P>) -> Result<(), StoreError> {
+        if segment.metadata().status == FileSegmentStatus::New {
+            segment.commit().await?;
+            segment.seal().await?;
+        }
+        // Retry the checkpoint even if a previous attempt sealed in memory.
+        self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+        self.metadata_store.flush().await
+    }
+
     async fn seal_if_expired(&self, segment: &TieredFileSegment<P>, cutoff: i64) -> Result<(), StoreError> {
         let newest = segment.max_timestamp();
         if newest != i64::MIN && newest < cutoff && segment.metadata().status == FileSegmentStatus::New {
-            segment.seal().await?;
-            self.metadata_store.upsert_file_segment(segment.metadata()).await?;
-            self.metadata_store.flush().await?;
+            self.seal_segment(segment).await?;
         }
         Ok(())
     }
@@ -722,6 +774,9 @@ where
     ) -> Result<Option<ConsumeQueueUnit>, StoreError> {
         if queue_offset < 0 {
             return Err(error::request_invalid(operation));
+        }
+        if queue_offset < self.cq_floor.load(Ordering::Acquire) {
+            return Ok(None);
         }
         let byte_offset = (queue_offset as u64).saturating_mul(CONSUME_QUEUE_UNIT_SIZE as u64);
         let Some(bytes) = self
@@ -903,13 +958,17 @@ where
             }
         };
         if let Some(segment) = existing {
-            if segment.can_hold(absolute_offset, append_len) {
+            let time_roll = segment_type == FileSegmentType::CommitLog
+                && time_roll_due(
+                    &self.config,
+                    current_time_millis(),
+                    segment.min_timestamp(),
+                    segment.append_position(),
+                );
+            if !time_roll && segment.can_hold(absolute_offset, append_len) {
                 return Ok(segment);
             }
-            segment.commit().await?;
-            segment.seal().await?;
-            self.metadata_store.upsert_file_segment(segment.metadata()).await?;
-            self.metadata_store.flush().await?;
+            self.seal_segment(&segment).await?;
         }
 
         let path = segment_path(&self.topic, self.queue_id, segment_type, absolute_offset);
@@ -1026,6 +1085,64 @@ where
             .await
     }
 
+    // Java exposes the greater of the CQ base and the first live log's
+    // queue offset. Locate the same boundary without decoding payloads.
+    // Never trim past a live log or a CQ whose deletion needs a retry.
+    async fn expire_log_prefix(&self, cutoff: i64) -> Result<(), StoreError> {
+        let Some(boundary) = self
+            .commit_log_segments
+            .lock()
+            .iter()
+            .take_while(|log| log.is_expired_sealed(cutoff))
+            .last()
+            .filter(|log| {
+                time_roll_due(
+                    &self.config,
+                    log.metadata().seal_timestamp,
+                    log.min_timestamp(),
+                    log.commit_position(),
+                )
+            })
+            .map(|log| log.committed_absolute_end())
+        else {
+            return Ok(());
+        };
+        let Some(queue) = self.consume_queue_segments.lock().first().cloned() else {
+            return Ok(());
+        };
+        let min = self.consume_queue_min_offset();
+        let end = (queue.committed_absolute_end() / CONSUME_QUEUE_UNIT_SIZE as u64) as i64;
+        let mut low = min;
+        let mut high = end;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let unit = self
+                .read_consume_queue_unit_with_operation(StoreOperation::AppendDerived, mid)
+                .await?
+                .filter(|unit| unit.commit_log_offset >= 0 && unit.size > 0)
+                .ok_or_else(|| error::state_corrupted(StoreOperation::AppendDerived))?;
+            if (unit.commit_log_offset as u64) < boundary {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        if low > min && low < end {
+            let stamp = self
+                .commit_log_segments
+                .lock()
+                .iter()
+                .find(|log| log.base_offset() >= boundary)
+                .map(|log| log.min_timestamp())
+                .ok_or_else(|| error::state_corrupted(StoreOperation::AppendDerived))?;
+            self.cq_floor_timestamp.store(stamp, Ordering::Release);
+            self.cq_floor.store(low, Ordering::Release);
+            self.refresh_queue_metadata().await?;
+            self.metadata_store.flush().await?;
+        }
+        Ok(())
+    }
+
     // Failed CQ deletes may leave several disjoint ranges. Protect each one
     // while allowing unrelated CL segments on either side to expire.
     async fn retained_commit_log_ranges(&self) -> Result<Vec<std::ops::Range<u64>>, StoreError> {
@@ -1049,8 +1166,10 @@ where
                     .await?;
                 ConsumeQueueUnit::decode_slice(StoreOperation::AppendDerived, bytes.as_ref())
             };
-            let first = read_unit(0).await?;
-            let last = if segment.commit_position() > unit_size {
+            let floor = (self.cq_floor.load(Ordering::Acquire) as u64).saturating_mul(unit_size);
+            let start = floor.saturating_sub(segment.base_offset());
+            let first = read_unit(start).await?;
+            let last = if segment.commit_position() > start + unit_size {
                 read_unit(segment.commit_position() - unit_size).await?
             } else {
                 first
