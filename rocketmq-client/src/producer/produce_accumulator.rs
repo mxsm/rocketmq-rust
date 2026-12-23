@@ -628,21 +628,21 @@ fn split_send_results(mut send_result: SendResult, count: usize) -> crate::Clien
         return Err(crate::mq_client_err!("sendResult is illegal"));
     };
 
-    let msg_ids = msg_id.as_str().split(',').collect::<Vec<_>>();
-    let offset_msg_ids = offset_msg_id.split(',').collect::<Vec<_>>();
-    if msg_ids.len() != count || offset_msg_ids.len() != count {
+    let msg_ids = msg_id.as_str().split(',');
+    let offset_msg_ids = offset_msg_id.split(',');
+    if msg_ids.clone().count() != count || offset_msg_ids.clone().count() != count {
         return Err(crate::mq_client_err!("sendResult is illegal"));
     }
 
-    Ok((0..count)
-        .map(|index| {
-            let mut result = send_result.clone();
-            result.msg_id = Some(CheetahString::from_slice(msg_ids[index]));
-            result.offset_msg_id = Some(offset_msg_ids[index].to_string());
-            result.queue_offset += index as u64;
-            result
-        })
-        .collect())
+    let mut results = Vec::with_capacity(count);
+    for (index, (id, offset_id)) in msg_ids.zip(offset_msg_ids).enumerate() {
+        let mut result = send_result.clone();
+        result.msg_id = Some(CheetahString::from_slice(id));
+        result.offset_msg_id = Some(offset_id.to_owned());
+        result.queue_offset += index as u64;
+        results.push(result);
+    }
+    Ok(results)
 }
 
 fn build_message_batch(
