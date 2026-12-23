@@ -1011,6 +1011,7 @@ const fn consumer_request_failure_response() -> (ResponseCode, &'static str) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::time::SystemTime;
@@ -1045,6 +1046,8 @@ mod tests {
     use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
     use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandDefaults;
     use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
+    use rocketmq_protocol::protocol::static_topic::logic_queue_mapping_item::LogicQueueMappingItem;
+    use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMappingDetail;
     use rocketmq_protocol::protocol::RemotingDeserializable;
     use rocketmq_protocol::protocol::SerializeType;
     use rocketmq_store::BrokerAdminStore;
@@ -1326,39 +1329,61 @@ mod tests {
             .commit_pull_offset("127.0.0.1:10000".parse().unwrap(), &group, &topic, 0, 4);
 
         let handler = ConsumerRequestHandler::new();
-        // No topic in the request: the broker has to find the group's topics itself.
-        let mut request = RemotingCommand::create_request_command(
-            RequestCode::GetConsumeStats,
-            GetConsumeStatsRequestHeader {
-                consumer_group: group,
-                topic: CheetahString::empty(),
-                topic_list: None,
-                topic_request_header: None,
-            },
-        );
-        request.make_custom_header_to_net();
-        let mut response = handler
-            .get_consume_stats(&admin, RequestCode::GetConsumeStats, &mut request)
-            .await
-            .expect("get consume stats should succeed")
-            .expect("get consume stats should return response");
-        let stats = ConsumeStats::decode(response.take_body().expect("consume stats body").as_ref())
-            .expect("decode consume stats body");
-        assert_eq!(stats.compute_inflight_total_diff(), 4);
+        for static_topic in [false, true] {
+            if static_topic {
+                let mut mapping = TopicQueueMappingDetail::default();
+                mapping.topic_queue_mapping_info.topic = Some(topic.clone());
+                mapping.hosted_queues = Some(HashMap::from([(
+                    0,
+                    vec![LogicQueueMappingItem {
+                        bname: Some(admin.broker_config().broker_name().clone()),
+                        ..LogicQueueMappingItem::default()
+                    }],
+                )]));
+                admin.topic_queue_mapping_manager().update_topic_queue_mapping(mapping);
+            }
 
-        let mut request = RemotingCommand::create_request_command(
-            RequestCode::GetBrokerConsumeStats,
-            GetConsumeStatsInBrokerHeader { is_order: false },
-        );
-        request.make_custom_header_to_net();
-        let mut response = handler
-            .get_broker_consume_stats(&admin, RequestCode::GetBrokerConsumeStats, &mut request)
-            .await
-            .expect("get broker consume stats should succeed")
-            .expect("get broker consume stats should return response");
-        let stats = ConsumeStatsList::decode(response.take_body().expect("broker consume stats body").as_ref())
-            .expect("decode broker consume stats body");
-        assert_eq!(stats.total_inflight_diff, 4);
+            // No topic in the request: the broker has to find the group's topics itself.
+            let mut request = RemotingCommand::create_request_command(
+                RequestCode::GetConsumeStats,
+                GetConsumeStatsRequestHeader {
+                    consumer_group: group.clone(),
+                    topic: CheetahString::empty(),
+                    topic_list: None,
+                    topic_request_header: None,
+                },
+            );
+            request.make_custom_header_to_net();
+            let mut response = handler
+                .get_consume_stats(&admin, RequestCode::GetConsumeStats, &mut request)
+                .await
+                .expect("get consume stats should succeed")
+                .expect("get consume stats should return response");
+            let stats = ConsumeStats::decode(response.take_body().expect("consume stats body").as_ref())
+                .expect("decode consume stats body");
+            assert_eq!(stats.compute_inflight_total_diff(), 4);
+            // A static topic keeps -1 for a queue without a commit.
+            let wire_consumer_offsets: Vec<i64> = stats
+                .get_offset_table()
+                .values()
+                .map(|offset| offset.get_consumer_offset())
+                .collect();
+            assert_eq!(wire_consumer_offsets, vec![if static_topic { -1 } else { 0 }]);
+
+            let mut request = RemotingCommand::create_request_command(
+                RequestCode::GetBrokerConsumeStats,
+                GetConsumeStatsInBrokerHeader { is_order: false },
+            );
+            request.make_custom_header_to_net();
+            let mut response = handler
+                .get_broker_consume_stats(&admin, RequestCode::GetBrokerConsumeStats, &mut request)
+                .await
+                .expect("get broker consume stats should succeed")
+                .expect("get broker consume stats should return response");
+            let stats = ConsumeStatsList::decode(response.take_body().expect("broker consume stats body").as_ref())
+                .expect("decode broker consume stats body");
+            assert_eq!(stats.total_inflight_diff, 4);
+        }
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }

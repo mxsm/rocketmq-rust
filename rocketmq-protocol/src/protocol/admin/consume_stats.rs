@@ -141,7 +141,8 @@ impl ConsumeStats {
     pub fn compute_inflight_total_diff(&self) -> i64 {
         self.offset_table
             .values()
-            .map(|value| value.get_pull_offset() - value.get_consumer_offset())
+            // -1 marks a queue with no commit or pull yet (static topics keep it), which counts as offset 0.
+            .map(|value| value.get_pull_offset().max(0) - value.get_consumer_offset().max(0))
             .sum()
     }
 
@@ -483,6 +484,19 @@ mod tests {
         assert_eq!(stats.get_offset_table().len(), 2);
         assert_eq!(stats.compute_total_diff(), 150);
         assert_eq!(stats.compute_inflight_total_diff(), 80);
+    }
+
+    #[test]
+    fn inflight_diff_counts_a_queue_without_a_commit_from_zero() {
+        let mut stats = ConsumeStats::new();
+        stats
+            .get_offset_table_mut()
+            .insert(create_mq("topic_a", 0), create_offset_wrapper(4, -1, 4));
+        stats
+            .get_offset_table_mut()
+            .insert(create_mq("topic_a", 1), create_offset_wrapper(0, -1, -1));
+
+        assert_eq!(stats.compute_inflight_total_diff(), 4);
     }
 
     #[test]
