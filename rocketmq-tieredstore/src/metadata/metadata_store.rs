@@ -146,6 +146,11 @@ struct MetadataState {
 }
 
 impl MetadataState {
+    fn upsert_topic(&mut self, metadata: TopicMetadata) {
+        self.topics.insert(metadata.topic.clone(), metadata);
+        self.revision += 1;
+    }
+
     fn new(provider: Option<PersistedProviderContract>) -> Self {
         #[cfg(not(feature = "serde"))]
         let _ = provider;
@@ -194,6 +199,44 @@ struct CommitGate {
 }
 
 impl JsonMetadataStore {
+    /// Publish an in-memory change in the same revision stream as queue updates.
+    /// The Broker publishes topic snapshots synchronously. Only the periodic
+    /// checkpoint performs I/O.
+    pub(crate) fn update_topic_retention(&self, topic: &str, reserve_hours: i64) {
+        let millis = if reserve_hours > 0 {
+            reserve_hours.saturating_mul(3_600_000)
+        } else {
+            reserve_hours
+        };
+        let mut state = self.state.write();
+        let previous = state.topics.get(topic);
+        if previous.is_some_and(|record| record.reserve_time_millis == millis) {
+            return;
+        }
+        let record = TopicMetadata {
+            topic_id: previous.map_or(0, |record| record.topic_id),
+            topic: topic.to_owned(),
+            reserve_time_millis: millis,
+            status: previous.map_or(0, |record| record.status),
+            update_timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| i64::try_from(time.as_millis()).unwrap_or(i64::MAX)),
+        };
+        state.upsert_topic(record);
+    }
+
+    pub(crate) fn retention_cutoff(&self, topic: &str, now: i64, global: std::time::Duration) -> i64 {
+        let retention = self
+            .state
+            .read()
+            .topics
+            .get(topic)
+            .map(|record| record.reserve_time_millis)
+            .filter(|millis| *millis > 0)
+            .unwrap_or_else(|| i64::try_from(global.as_millis()).unwrap_or(i64::MAX));
+        now.saturating_sub(retention)
+    }
+
     pub(crate) fn bind_provider<P: TieredStoreProvider>(&self, provider: &P) {
         self.sync_segment.get_or_init(|| {
             let provider = provider.clone();
@@ -525,9 +568,7 @@ impl TieredMetadataStore for JsonMetadataStore {
     }
 
     async fn upsert_topic(&self, metadata: TopicMetadata) -> Result<(), StoreError> {
-        let mut state = self.state.write();
-        state.topics.insert(metadata.topic.clone(), metadata);
-        state.revision += 1;
+        self.state.write().upsert_topic(metadata);
         Ok(())
     }
 
@@ -667,6 +708,47 @@ mod tests {
     use crate::metadata::TopicMetadata;
     #[cfg(feature = "serde")]
     use crate::metadata::TopicQueueMetadata;
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn topic_retention_persists_hours_without_changing_identity_or_dirtying_duplicate_updates(
+    ) -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            ..Default::default()
+        });
+        let store = JsonMetadataStore::new(config.clone());
+        store
+            .upsert_topic(TopicMetadata {
+                topic: "Orders".into(),
+                topic_id: 9,
+                status: 3,
+                reserve_time_millis: -1,
+                update_timestamp: 0,
+            })
+            .await?;
+        store.update_topic_retention("Orders", 2);
+        store.update_topic_retention("Overflow", i64::MAX);
+        store.update_topic_retention("Default", -1);
+        store.flush().await?;
+        store.update_topic_retention("Orders", 2);
+        store.flush().await?;
+        assert_eq!(store.successful_persist_count(), 1);
+        let restored = JsonMetadataStore::new(config);
+        restored.load().await?;
+        let topic = restored.get_topic("Orders").await?.unwrap();
+        assert_eq!(
+            (topic.topic_id, topic.status, topic.reserve_time_millis),
+            (9, 3, 7_200_000)
+        );
+        assert_eq!(
+            restored.get_topic("Overflow").await?.unwrap().reserve_time_millis,
+            i64::MAX
+        );
+        assert_eq!(restored.get_topic("Default").await?.unwrap().reserve_time_millis, -1);
+        Ok(())
+    }
 
     #[cfg(feature = "serde")]
     #[tokio::test]

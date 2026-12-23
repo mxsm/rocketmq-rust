@@ -898,6 +898,23 @@ fn notify_message_arrive_for_multi_dispatch(
     }
 }
 
+#[cfg(feature = "tieredstore")]
+impl crate::store_ports::MessageStore {
+    /// Record the topic retention without I/O. False means tiered storage is disabled.
+    pub fn update_tiered_topic(&self, topic: &str, reserve_hours: i64) -> bool {
+        let local = match self {
+            Self::LocalFileStore(store) => store.as_ref(),
+            #[cfg(feature = "rocksdb_store")]
+            Self::RocksDBStore(store) => store.local_file_store(),
+        };
+        let Some(tiered) = &local.tiered_store else {
+            return false;
+        };
+        tiered.inner().update_tiered_topic(topic, reserve_hours);
+        true
+    }
+}
+
 impl LocalFileMessageStore {
     pub(crate) async fn begin_release_checkpoint(
         &self,

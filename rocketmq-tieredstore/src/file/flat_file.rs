@@ -539,7 +539,9 @@ where
         if self.has_staged_writes() {
             return Ok(());
         }
-        let cutoff = now_millis.saturating_sub(self.config.file_reserved_time.as_millis() as i64);
+        let cutoff = self
+            .metadata_store
+            .retention_cutoff(&self.topic, now_millis, self.config.file_reserved_time);
         let cl = self.commit_log_segments.lock().last().cloned();
         let cq = self.consume_queue_segments.lock().last().cloned();
         for segment in [cl, cq].into_iter().flatten() {

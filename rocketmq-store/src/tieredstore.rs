@@ -463,7 +463,6 @@ impl TieredStoreDecorator {
             .unwrap();
     }
 
-    #[cfg(test)]
     pub(crate) const fn inner(&self) -> &Arc<TieredStore> {
         &self.store
     }
