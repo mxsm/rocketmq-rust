@@ -137,6 +137,59 @@ impl TargetedRouteFixture {
 }
 
 #[tokio::test]
+async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
+    let fixture = TargetedRouteFixture::start().await;
+    let mut runtime = fixture.producer.runtime_snapshot().as_ref().clone();
+    runtime.client_config.set_namespace("tenant".into());
+    let topic = runtime.client_config.with_namespace("Orders");
+    let queue = MessageQueue::from_parts(topic.clone(), "broker-a", 2);
+    let mut receipts = Vec::new();
+
+    for mode in [CommunicationMode::Sync, CommunicationMode::Async] {
+        fixture.accept_send(2);
+        let mut msg = Outgoing::Single(
+            Message::builder()
+                .topic(topic.clone())
+                .body_slice(b"order")
+                .build_unchecked(),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let callback: ArcSendCallback = Arc::new(move |result: Option<&SendResult>, _: Option<&ClientError>| {
+            tx.try_send(result.cloned()).unwrap();
+        });
+        let result = fixture
+            .producer
+            .send_kernel_impl_with_runtime(
+                &mut msg,
+                &queue,
+                mode,
+                (mode == CommunicationMode::Async).then_some(callback),
+                None,
+                RequestDeadline::from_timeout_millis(2_000),
+                &runtime,
+            )
+            .await
+            .unwrap();
+        let receipt = match result {
+            Some(result) => result,
+            None => tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        };
+        receipts.push(receipt.message_queue.unwrap());
+    }
+    let processor = fixture.processor.clone();
+    fixture.shutdown().await;
+    assert_eq!(
+        *processor.topics.lock().unwrap(),
+        [CheetahString::from("tenant%Orders")]
+    );
+    assert_eq!(receipts, vec![MessageQueue::from_parts("Orders", "broker-a", 2); 2]);
+}
+
+#[tokio::test]
 async fn targeted_queue_send_loads_a_cold_route_and_reuses_the_cached_address() {
     let fixture = TargetedRouteFixture::start().await;
     fixture.accept_send(2);
