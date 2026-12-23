@@ -387,6 +387,16 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         .await
     }
 
+    /// The checkpoints queued for one consumer queue, oldest first.
+    #[cfg(test)]
+    pub(crate) async fn queued_checkpoints(&self, lock_key: &CheetahString) -> Vec<Arc<PopCheckPoint>> {
+        let Some(queue) = self.commit_offsets.get(lock_key).map(|queue| Arc::clone(queue.get())) else {
+            return Vec::new();
+        };
+        let queue = queue.lock().await;
+        queue.iter().map(|wrapper| Arc::clone(wrapper.get_ck())).collect()
+    }
+
     pub fn clear_offset_queue(&self, lock_key: &CheetahString) {
         self.commit_offsets.remove(lock_key);
     }

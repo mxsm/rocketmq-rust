@@ -560,7 +560,6 @@ where
         };
         let atomic_rest_num = AtomicI64::new(rest_num);
         let atomic_offset = AtomicI64::new(offset);
-        let final_offset = offset;
 
         let result = match get_message_result_inner {
             None => None,
@@ -609,6 +608,9 @@ where
                 }
             }
         };
+        // The batch starts at the corrected offset when the stored one was out of range, so the commit,
+        // the checkpoint and the response have to start there too.
+        let final_offset = atomic_offset.load(Ordering::Acquire);
         match result {
             None => {
                 let max_offset = match self.context.store.max_offset(topic, queue_id) {
@@ -1405,6 +1407,8 @@ mod tests {
         let group = CheetahString::from_static_str("group");
         let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-corrected-offset").await;
         runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        let ordered_group = CheetahString::from_static_str("ordered-group");
+        runtime.seed_pop_topic_and_group_for_test(&topic, &ordered_group);
         runtime.start_message_store_for_test().await.unwrap();
         let admin = runtime.admin_runtime_for_test();
         let mut physical_offset = 0;
@@ -1426,9 +1430,32 @@ mod tests {
             .offsets
             .commit_offset("test".into(), &group, &topic, 0, 0);
 
-        let (result, rest_num) = pop_from_queue(&processor, &topic, &group, false).await;
+        let mut corrected_start = String::new();
+        ExtraInfoUtil::build_start_offset_info(&mut corrected_start, &topic, 0, 2);
+
+        let (result, rest_num, start_offset_info) = pop_from_queue(&processor, &topic, &group, false).await;
         assert_eq!(result.message_count(), 1);
         assert_eq!(rest_num, 0);
+        assert_eq!(start_offset_info, corrected_start);
+        let lock_key = CheetahString::from_string(KeyBuilder::build_polling_key(&topic, &group, 0));
+        let checkpoints = processor.pop_buffer_merge_service.queued_checkpoints(&lock_key).await;
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(checkpoints[0].start_offset, 2);
+        assert_eq!(checkpoints[0].index_of_ack(2), 0);
+        drop(result);
+
+        processor
+            .context
+            .offsets
+            .commit_offset("test".into(), &ordered_group, &topic, 0, 0);
+        let (result, _, start_offset_info) = pop_from_queue(&processor, &topic, &ordered_group, true).await;
+        assert_eq!(result.message_count(), 1);
+        assert_eq!(start_offset_info, corrected_start);
+        // An ordered POP keeps the start of the batch as the committed offset until it is acked.
+        assert_eq!(
+            admin.consumer_offset_manager().query_offset(&ordered_group, &topic, 0),
+            2
+        );
         drop(result);
         drop(processor);
         drop(admin);
@@ -1463,7 +1490,7 @@ mod tests {
         topic: &CheetahString,
         group: &CheetahString,
         order: bool,
-    ) -> (GetMessageResult, i64) {
+    ) -> (GetMessageResult, i64, String) {
         let header = PopMessageRequestHeader {
             consumer_group: group.clone(),
             topic: topic.clone(),
@@ -1480,6 +1507,7 @@ mod tests {
             topic_request_header: None,
         };
         let mut result = GetMessageResult::new();
+        let mut start_offset_info = String::new();
         let rest_num = processor
             .pop_msg_from_queue(
                 topic,
@@ -1493,12 +1521,12 @@ mod tests {
                 PopCallerHost::Retained(&"test".into()),
                 current_millis(),
                 None,
-                &mut String::new(),
+                &mut start_offset_info,
                 &mut String::new(),
                 &mut String::new(),
             )
             .await;
-        (result, rest_num)
+        (result, rest_num, start_offset_info)
     }
 
     fn temp_test_root(label: &str) -> PathBuf {
