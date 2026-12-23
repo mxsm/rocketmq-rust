@@ -15,13 +15,14 @@
 //! Pull-based queue dispatch. Only local notifications run on the reput path.
 
 pub(crate) mod group_commit;
+mod lineage;
 mod queue_state;
 mod scheduler;
 #[cfg(test)]
 mod tests;
 mod watermark;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
@@ -44,6 +45,7 @@ struct Context<P: TieredStoreProvider> {
     files: Arc<TieredFlatFileStore<P>>,
     signals: Arc<QueueWatermarks>,
     used: Arc<AtomicUsize>,
+    repairs: AtomicU64,
     metrics: Arc<TieredStoreMetrics>,
     stop: CancellationToken,
 }
@@ -126,6 +128,7 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
             files,
             signals,
             used: Arc::default(),
+            repairs: AtomicU64::default(),
             metrics,
             stop: group.cancellation_token().child_token(),
         });

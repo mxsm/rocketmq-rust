@@ -166,6 +166,10 @@ impl LocalQueueSource for StoreLocalQueueSource {
         self.parse_index_message(unit, bytes, Some(offset))
     }
 
+    fn upload_limit(&self) -> i64 {
+        self.log.get_flushed_where().min(self.log.get_confirm_offset())
+    }
+
     fn decode_index_message(
         &self,
         unit: &LocalCqUnit,

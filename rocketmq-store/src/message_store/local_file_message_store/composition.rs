@@ -2053,6 +2053,40 @@ mod tiered_reader_tests {
     }
 
     #[tokio::test]
+    async fn tiered_lineage_live_truncation_fences_cached_reads_and_survives_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open_with(&root, Some(1 << 20)).await;
+        let topic = CheetahString::from_static_str("history");
+        send(&mut store, "history", 4).await;
+        local(&store, "history", 4).await;
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        let pull = tiered.inner().pull_dispatcher().unwrap();
+        pull_tail(tiered.inner(), "history", 4).await;
+        let cut = store.get_commit_log_offset_in_queue(&topic, 0, 2);
+        assert!(cut > 0);
+        assert!(store.truncate_files(cut).unwrap());
+        let old = tiered
+            .inner()
+            .fetcher()
+            .get_message("history".into(), 0, 3, 1)
+            .await
+            .unwrap();
+        assert!(old.messages.is_empty());
+        until(|| pull.lineage_repairs() == 1).await;
+        pull_tail(tiered.inner(), "history", 2).await;
+        assert_eq!(store.get_max_offset_in_queue(&topic, 0), 2);
+        store.shutdown().await;
+        drop(tiered);
+        drop(store);
+        let mut reopened = open_with(&root, Some(1 << 20)).await;
+        let tiered = reopened.tiered_store.as_ref().unwrap().clone();
+        pull_tail(tiered.inner(), "history", 2).await;
+        assert_eq!(tiered.inner().pull_dispatcher().unwrap().lineage_repairs(), 0);
+        assert_eq!(tiered.metrics().messages_dispatch_total(), 0);
+        reopened.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn tiered_copy_lag_pins_unuploaded_files_and_recovers_the_waiting_queue() {
         let root = tempfile::tempdir().unwrap();
         let mut config = tiered_config(&root, Some(1 << 20));
@@ -2291,6 +2325,9 @@ mod tiered_reader_tests {
         tokio::time::timeout(DEADLINE, provider.entered.notified())
             .await
             .unwrap();
+        // send numbers bodies from the local CQ. It must be able to
+        // publish the entire first group even while tiered I/O is stalled.
+        local(&store, "stalled", 128).await;
         send(&mut store, "stalled", 1872).await;
         local(&store, "stalled", 2000).await;
         let group = CheetahString::from_static_str("local-reader");

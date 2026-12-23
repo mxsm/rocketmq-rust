@@ -581,6 +581,32 @@ impl JsonMetadataStore {
         Ok(())
     }
 
+    /// Publish a shortened logical suffix and both queue ends as one
+    /// revision. A periodic checkpoint must never see half of a rewind.
+    pub(crate) fn rewind_queue(&self, queue: TopicQueueMetadata, log_end: u64, sealed: Vec<FileSegmentMetadata>) {
+        let mut state = self.state.write();
+        let key = Self::queue_key(&queue.topic, queue.queue_id);
+        for segment in sealed {
+            let id = Self::segment_key(&segment.path, segment.base_offset);
+            state.segments.insert(id, segment);
+        }
+        let mut gaps = state.queues.remove(&key).map(|old| old.gaps).unwrap_or_default();
+        gaps.retain(|gap| gap[0] < queue.max_offset);
+        if let Some(last) = gaps.last_mut() {
+            last[1] = last[1].min(queue.max_offset);
+        }
+        state.queues.insert(
+            key,
+            PersistedQueue {
+                consume_queue_end: Some(queue.max_offset),
+                commit_log_end: Some(log_end),
+                queue,
+                gaps,
+            },
+        );
+        state.revision += 1;
+    }
+
     pub(crate) async fn purge_deleted_segments(&self) -> Result<(), StoreError> {
         let changed = {
             let mut state = self.state.write();

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -121,6 +122,8 @@ where
     // deletion and readers can continue using their segment snapshots.
     cleanup_guard: tokio::sync::RwLock<()>,
     retired: tokio::sync::RwLock<bool>,
+    reviewing: AtomicBool,
+    displaced: Mutex<Vec<FileSegmentMetadata>>,
     pub(super) retained_cl_end: AtomicU64,
     pub(super) retained_cq_end: AtomicI64,
     // A time-rolled log can expire inside a still-live physical CQ segment.
@@ -178,6 +181,8 @@ where
             read_ahead_cache,
             cleanup_guard: tokio::sync::RwLock::new(()),
             retired: tokio::sync::RwLock::new(false),
+            reviewing: AtomicBool::new(false),
+            displaced: Mutex::default(),
             retained_cl_end: AtomicU64::new(0),
             retained_cq_end: AtomicI64::new(0),
             cq_floor: AtomicI64::new(0),
@@ -190,7 +195,183 @@ where
     // Readers and dispatch operations never wait for a deletion. The service
     // waits for operations that already hold a reference before it reuses paths.
     pub(crate) fn active(&self) -> Option<tokio::sync::RwLockReadGuard<'_, bool>> {
+        if self.reviewing.load(Ordering::Acquire) {
+            return None;
+        }
         self.retired.try_read().ok().filter(|retired| !**retired)
+    }
+
+    // Ordinary reads are fenced immediately on a local history change. Only
+    // the serialized lineage check can inspect the old tail while fenced.
+    pub(crate) fn fence_lineage(&self, pending: bool) {
+        self.reviewing.store(pending, Ordering::Release);
+    }
+
+    pub(crate) async fn lineage_guard(
+        &self,
+    ) -> Option<(
+        tokio::sync::RwLockReadGuard<'_, bool>,
+        tokio::sync::RwLockWriteGuard<'_, ()>,
+    )> {
+        let live = self.retired.read().await;
+        if *live {
+            return None;
+        }
+        Some((live, self.cleanup_guard.write().await))
+    }
+
+    pub(crate) fn previous_entry(&self, next: i64) -> Option<i64> {
+        let width = CONSUME_QUEUE_UNIT_SIZE as u64;
+        let floor = self.consume_queue_min_offset();
+        self.consume_queue_segments.lock().iter().rev().find_map(|segment| {
+            let end = next.min((segment.committed_absolute_end() / width) as i64);
+            (end > floor.max((segment.base_offset() / width) as i64)).then_some(end - 1)
+        })
+    }
+
+    pub(crate) async fn lineage_message(&self, offset: i64) -> Result<Option<(ConsumeQueueUnit, Bytes)>, StoreError> {
+        let op = StoreOperation::Load;
+        let position = (offset as u64).saturating_mul(CONSUME_QUEUE_UNIT_SIZE as u64);
+        let Some(raw) = self
+            .read_committed(op, FileSegmentType::ConsumeQueue, position, CONSUME_QUEUE_UNIT_SIZE)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let unit = ConsumeQueueUnit::decode(op, raw)?;
+        if unit.commit_log_offset < 0 || unit.size <= 0 {
+            return Err(error::state_corrupted(op));
+        }
+        Ok(self
+            .read_committed(
+                op,
+                FileSegmentType::CommitLog,
+                unit.commit_log_offset as u64,
+                unit.size as usize,
+            )
+            .await?
+            .map(|bytes| (unit, bytes)))
+    }
+
+    /// A sealed segment's size is its visible prefix. Zero visible bytes
+    /// retain the physical object solely for expiry and diagnosis.
+    pub(super) fn restore_retired(&self, metadata: &FileSegmentMetadata) -> bool {
+        if metadata.status != FileSegmentStatus::Sealed || metadata.size != 0 {
+            return false;
+        }
+        self.displaced.lock().push(metadata.clone());
+        true
+    }
+
+    /// Keep physical log positions monotone to prevent old key hits from
+    /// aliasing a replacement record. Only the logical queue end rewinds.
+    pub(crate) async fn invalidate_tail(&self, next: i64, log_end: u64) -> Result<(), StoreError> {
+        let physical_end = self.commit_log_append_offset();
+        let queue_end = (next as u64)
+            .checked_mul(CONSUME_QUEUE_UNIT_SIZE as u64)
+            .ok_or_else(|| error::state_corrupted(StoreOperation::Load))?;
+        let now = current_time_millis();
+        let mut updates = Vec::new();
+        for (segments, limit) in [
+            (&self.consume_queue_segments, queue_end),
+            (&self.commit_log_segments, log_end),
+        ] {
+            segments.lock().retain_mut(|segment| {
+                let mut meta = segment.metadata();
+                if meta.status == FileSegmentStatus::Sealed && segment.committed_absolute_end() <= limit {
+                    return true;
+                }
+                meta.status = FileSegmentStatus::Sealed;
+                meta.seal_timestamp = now;
+                meta.size = segment.commit_position().min(limit.saturating_sub(meta.base_offset));
+                if meta.end_timestamp == i64::MIN {
+                    meta.end_timestamp = now;
+                }
+                segment.mark_deleted();
+                self.read_ahead_cache.invalidate_path(&meta.path);
+                updates.push(meta.clone());
+                if self.restore_retired(&meta) {
+                    return false;
+                }
+                *segment = Arc::new(TieredFileSegment::new_with_metrics(
+                    meta.path.clone(),
+                    meta.segment_type,
+                    meta.base_offset,
+                    segment.max_size(),
+                    meta,
+                    self.provider.clone(),
+                    self.metrics.clone(),
+                ));
+                true
+            });
+        }
+        self.retained_cl_end.store(physical_end, Ordering::Release);
+        self.retained_cq_end.store(next, Ordering::Release);
+        self.cq_floor.fetch_min(next, Ordering::AcqRel);
+        self.metadata_store.rewind_queue(
+            TopicQueueMetadata {
+                topic: self.topic.clone(),
+                queue_id: self.queue_id,
+                min_offset: self.consume_queue_min_offset(),
+                max_offset: next,
+                update_timestamp: now,
+            },
+            physical_end,
+            updates,
+        );
+        self.metadata_store.flush().await
+    }
+
+    // A second fork can start exactly at a previously sealed CQ base.
+    // Keep its original file intact. Allocate a free numeric provider key
+    // and checkpoint its logical base before writing any replacement bytes.
+    fn fresh_path(&self, kind: FileSegmentType, base: u64) -> Result<(String, bool), StoreError> {
+        let mut key = base;
+        let mut path = segment_path(&self.topic, self.queue_id, kind, base);
+        if !self.displaced.lock().iter().any(|meta| meta.path == path) {
+            return Ok((path, false));
+        }
+        let active = match kind {
+            FileSegmentType::ConsumeQueue => &self.consume_queue_segments,
+            FileSegmentType::CommitLog => &self.commit_log_segments,
+            FileSegmentType::Index => return Err(error::unsupported(StoreOperation::AppendDerived)),
+        };
+        loop {
+            key = key
+                .checked_add(1)
+                .ok_or_else(|| error::capacity_exhausted(StoreOperation::AppendDerived))?;
+            if kind == FileSegmentType::ConsumeQueue && key.is_multiple_of(CONSUME_QUEUE_UNIT_SIZE as u64) {
+                continue;
+            }
+            path = segment_path(&self.topic, self.queue_id, kind, key);
+            if active.lock().iter().any(|segment| segment.path() == path) {
+                continue;
+            }
+            if !self.displaced.lock().iter().any(|meta| meta.path == path) {
+                break;
+            }
+        }
+        Ok((path, true))
+    }
+
+    async fn expire_displaced(&self, cutoff: i64) -> Result<(), StoreError> {
+        let expired: Vec<_> = self
+            .displaced
+            .lock()
+            .iter()
+            .filter(|meta| meta.end_timestamp < cutoff)
+            .cloned()
+            .collect();
+        for meta in expired {
+            self.provider
+                .delete(StoreOperation::AppendDerived, meta.path.clone())
+                .await?;
+            self.metadata_store
+                .mark_file_segment_deleted(&meta.path, meta.base_offset)
+                .await?;
+            self.displaced.lock().retain(|old| old.path != meta.path);
+        }
+        Ok(())
     }
 
     pub(super) async fn retire(&self) {
@@ -443,13 +624,19 @@ where
             .list_file_segments(&self.topic, self.queue_id)
             .await?
         {
-            if metadata.status == FileSegmentStatus::Deleted {
+            if metadata.status == FileSegmentStatus::Deleted || self.restore_retired(&metadata) {
                 continue;
             }
             let actual = self
                 .provider
                 .segment_size(StoreOperation::Load, metadata.path.clone())
                 .await?;
+            // A sealed prefix can deliberately be shorter than its object.
+            let actual = if metadata.status == FileSegmentStatus::Sealed {
+                actual.min(metadata.size)
+            } else {
+                actual
+            };
             let segments = match metadata.segment_type {
                 FileSegmentType::CommitLog => &mut logs,
                 FileSegmentType::ConsumeQueue => &mut queues,
@@ -676,7 +863,7 @@ where
             .map_err(|_| error::unavailable(StoreOperation::AppendDerived))
     }
 
-    pub(super) fn has_staged_writes(&self) -> bool {
+    pub(crate) fn has_staged_writes(&self) -> bool {
         let pending = |segment: &Arc<TieredFileSegment<P>>| segment.append_position() != segment.commit_position();
         self.commit_log_segments.lock().last().is_some_and(pending)
             || self.consume_queue_segments.lock().last().is_some_and(pending)
@@ -703,6 +890,7 @@ where
             self.seal_if_expired(&segment, cutoff).await?;
         }
 
+        self.expire_displaced(cutoff).await?;
         let expired_cq = self.expired_segments(FileSegmentType::ConsumeQueue, cutoff);
         let expired_cl = self.expired_segments(FileSegmentType::CommitLog, cutoff);
         if expired_cq.is_empty() && expired_cl.is_empty() {
@@ -971,7 +1159,7 @@ where
             self.seal_segment(&segment).await?;
         }
 
-        let path = segment_path(&self.topic, self.queue_id, segment_type, absolute_offset);
+        let (path, checkpoint) = self.fresh_path(segment_type, absolute_offset)?;
         let segment = Arc::new(
             self.provider
                 .create_segment(
@@ -985,6 +1173,9 @@ where
                 .with_metrics(self.metrics.clone()),
         );
         self.metadata_store.upsert_file_segment(segment.metadata()).await?;
+        if checkpoint {
+            self.metadata_store.flush().await?;
+        }
         match segment_type {
             FileSegmentType::CommitLog => {
                 let mut segments = self.commit_log_segments.lock();
@@ -1276,6 +1467,17 @@ where
         let Some(_active) = self.active() else {
             return Ok(None);
         };
+        self.read_committed(operation, segment_type, absolute_offset, length)
+            .await
+    }
+
+    async fn read_committed(
+        &self,
+        operation: StoreOperation,
+        segment_type: FileSegmentType,
+        absolute_offset: u64,
+        length: usize,
+    ) -> Result<Option<Bytes>, StoreError> {
         if length == 0 {
             return Ok(Some(Bytes::new()));
         }
