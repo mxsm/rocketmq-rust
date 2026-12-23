@@ -71,7 +71,9 @@ impl PullOptions {
         Ok(options)
     }
 
-    /// Sets the maximum response payload size accepted from the broker.
+    /// Sets the requested byte limit for a pull batch.
+    /// The broker can return a larger first message. This option does
+    /// not enforce a client-side limit on the response payload.
     pub fn max_size_in_bytes(mut self, max_size_in_bytes: i32) -> Self {
         self.max_size_in_bytes = max_size_in_bytes;
         self
@@ -151,7 +153,7 @@ impl PullOptions {
         self.max_messages
     }
 
-    /// Returns the maximum response payload size.
+    /// Returns the byte limit requested for the pull batch.
     pub fn max_size_in_bytes_value(&self) -> i32 {
         self.max_size_in_bytes
     }
