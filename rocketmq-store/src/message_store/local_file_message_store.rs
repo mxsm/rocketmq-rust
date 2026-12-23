@@ -898,6 +898,23 @@ fn notify_message_arrive_for_multi_dispatch(
     }
 }
 
+#[cfg(feature = "tieredstore")]
+impl crate::store_ports::MessageStore {
+    /// Record the topic retention without I/O. False means tiered storage is disabled.
+    pub fn update_tiered_topic(&self, topic: &str, reserve_hours: i64) -> bool {
+        let local = match self {
+            Self::LocalFileStore(store) => store.as_ref(),
+            #[cfg(feature = "rocksdb_store")]
+            Self::RocksDBStore(store) => store.local_file_store(),
+        };
+        let Some(tiered) = &local.tiered_store else {
+            return false;
+        };
+        tiered.inner().update_tiered_topic(topic, reserve_hours);
+        true
+    }
+}
+
 impl LocalFileMessageStore {
     pub(crate) async fn begin_release_checkpoint(
         &self,
@@ -1595,9 +1612,19 @@ impl MessageStoreEngine for LocalFileMessageStore {
         #[cfg(feature = "tieredstore")]
         if let Some(tiered_store) = self.tiered_store.as_ref() {
             result.insert("tieredStoreConfigured".to_string(), "true".to_string());
+            let (ready, blocked) = tiered_store.dispatch_status();
+            result.insert("tieredDispatchReady".to_string(), ready.to_string());
+            if tiered_store.inner().pull_dispatcher().is_some() {
+                result.insert("tieredBlockedQueues".to_string(), blocked.to_string());
+            }
+            let cleanup = tiered_store.cleanup_metrics();
             result.insert(
-                "tieredDispatchReady".to_string(),
-                tiered_store.is_dispatch_ready().to_string(),
+                "tieredCleanupConsecutiveFailures".to_string(),
+                cleanup.consecutive_failures.to_string(),
+            );
+            result.insert(
+                "tieredCleanupLastError".to_string(),
+                cleanup.last_error.unwrap_or_default().to_string(),
             );
             result.insert(
                 "tieredMinimumPinnedWalSegment".to_string(),
@@ -1954,7 +1981,7 @@ impl MessageStoreEngine for LocalFileMessageStore {
 
     fn delete_topics(&self, delete_topics: Vec<&CheetahString>) -> i32 {
         let delete_topics = delete_topics.into_iter().cloned().collect::<Vec<_>>();
-        self.delete_topics_inner(&delete_topics)
+        self.delete_topics_inner(&delete_topics, false)
     }
 
     fn clean_unused_topic(&self, retain_topics: &HashSet<String>) -> i32 {
@@ -1970,7 +1997,23 @@ impl MessageStoreEngine for LocalFileMessageStore {
             })
             .cloned()
             .collect::<Vec<_>>();
-        self.delete_topics_inner(&topics_to_delete)
+        #[cfg(feature = "tieredstore")]
+        let topics_to_delete = if let Some(tiered) = &self.tiered_store {
+            let mut names = tiered.topic_names();
+            for topic in &topics_to_delete {
+                names.remove(topic.as_str());
+            }
+            let mut topics = topics_to_delete;
+            topics.extend(
+                names
+                    .difference(retain_topics)
+                    .map(|name| CheetahString::from(name.as_str())),
+            );
+            topics
+        } else {
+            topics_to_delete
+        };
+        self.delete_topics_inner(&topics_to_delete, true)
     }
 
     fn clean_expired_consumer_queue(&self) {

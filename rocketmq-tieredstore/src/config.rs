@@ -37,6 +37,15 @@ impl TieredStorageLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub enum DispatchMode {
+    #[default]
+    Legacy,
+    Pull,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
@@ -50,11 +59,17 @@ pub struct TieredStoreConfig {
     pub message_index_enable: bool,
     pub storage_provider_id: String,
     pub metadata_provider: String,
+    /// Period between durable metadata and dispatch checkpoints.
+    pub metadata_flush_interval: Duration,
     pub delete_file_enable: bool,
     pub file_reserved_time: Duration,
     pub delete_file_interval: Duration,
     pub commit_log_rolling_interval: Duration,
     pub commit_log_rolling_min_size: u64,
+    pub dispatch_mode: DispatchMode,
+    pub dispatch_worker_count: usize,
+    pub max_buffered_bytes: usize,
+    pub shutdown_drain_timeout: Duration,
     pub group_commit: bool,
     pub group_commit_timeout: Duration,
     pub group_commit_count: usize,
@@ -83,6 +98,10 @@ pub struct TieredStoreConfig {
     pub read_ahead_message_count: usize,
     pub read_ahead_message_size: usize,
     pub read_ahead_cache_expire: Duration,
+    pub read_ahead_cache_create_expire: Duration,
+    pub read_ahead_cache_after_read_expire: Duration,
+    pub remote_read_concurrency: usize,
+    pub remote_read_timeout: Duration,
     pub crc_check_enable: bool,
 }
 
@@ -98,11 +117,16 @@ impl Default for TieredStoreConfig {
             message_index_enable: true,
             storage_provider_id: "posix".to_owned(),
             metadata_provider: "json".to_owned(),
+            metadata_flush_interval: Duration::from_secs(1),
             delete_file_enable: true,
             file_reserved_time: Duration::from_secs(72 * 60 * 60),
             delete_file_interval: Duration::from_secs(60 * 60),
             commit_log_rolling_interval: Duration::from_secs(24 * 60 * 60),
             commit_log_rolling_min_size: 16 * 1024 * 1024,
+            dispatch_mode: DispatchMode::Legacy,
+            dispatch_worker_count: 4,
+            max_buffered_bytes: 64 * 1024 * 1024,
+            shutdown_drain_timeout: Duration::from_secs(10),
             group_commit: true,
             group_commit_timeout: Duration::from_secs(30),
             group_commit_count: 4096,
@@ -122,6 +146,10 @@ impl Default for TieredStoreConfig {
             read_ahead_message_count: 4096,
             read_ahead_message_size: 16 * 1024 * 1024,
             read_ahead_cache_expire: Duration::from_secs(15),
+            read_ahead_cache_create_expire: Duration::from_secs(180),
+            read_ahead_cache_after_read_expire: Duration::from_secs(10),
+            remote_read_concurrency: 16,
+            remote_read_timeout: Duration::from_secs(5),
             crc_check_enable: false,
         }
     }
@@ -177,6 +205,7 @@ mod tests {
         assert_eq!(config.index_file_max_index_num, 20_000_000);
         assert!(config.message_index_enable);
         assert!(config.delete_file_enable);
+        assert_eq!(config.metadata_flush_interval, Duration::from_secs(1));
         assert_eq!(config.file_reserved_time, Duration::from_secs(72 * 60 * 60));
         assert_eq!(config.delete_file_interval, Duration::from_secs(60 * 60));
         assert_eq!(config.commit_log_rolling_interval, Duration::from_secs(24 * 60 * 60));

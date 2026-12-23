@@ -304,7 +304,8 @@ async fn timeout_ledger_survives_restart_without_payload_and_releases_wal_pin() 
         .fetcher()
         .get_message("RetryTopic".to_owned(), 0, 0, 1)
         .await?;
-    assert_eq!(fetched.messages, vec![body]);
+    assert_eq!(fetched.messages.len(), 1);
+    assert_eq!(fetched.messages[0].bytes, body);
     restarted.shutdown().await
 }
 
@@ -353,7 +354,8 @@ async fn partial_provider_write_resumes_and_duplicate_commit_is_idempotent() -> 
         .await?;
     tokio::time::sleep(Duration::from_millis(25)).await;
     let fetched = store.fetcher().get_message("RetryTopic".to_owned(), 0, 0, 2).await?;
-    assert_eq!(fetched.messages, vec![body]);
+    assert_eq!(fetched.messages.len(), 1);
+    assert_eq!(fetched.messages[0].bytes, body);
     assert_eq!(store.dispatcher().health().retry_count(), 0);
     assert_eq!(store.dispatcher().health().minimum_pinned_offset(), None);
     store.shutdown().await
@@ -401,7 +403,8 @@ async fn failed_partition_is_isolated_after_retry_is_durable() -> Result<(), Sto
     })
     .await;
     let fetched = store.fetcher().get_message("HealthyTopic".to_owned(), 1, 0, 1).await?;
-    assert_eq!(fetched.messages, vec![body]);
+    assert_eq!(fetched.messages.len(), 1);
+    assert_eq!(fetched.messages[0].bytes, body);
     assert_eq!(store.dispatcher().health().minimum_pinned_offset(), Some(0));
     store.shutdown().await
 }

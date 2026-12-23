@@ -152,7 +152,9 @@ impl PutMessagePreflight {
         self.running_flags.get_flag_bits()
     }
 
-    /// Returns whether the commit-log lock has exceeded the configured busy timeout.
+    /// Returns `true` when the elapsed time since the recorded commit-log lock
+    /// start is strictly greater than `busy_timeout_millis` and strictly less
+    /// than `10_000_000` milliseconds.
     pub fn is_os_page_cache_busy(&self, busy_timeout_millis: u64) -> bool {
         let begin = self.begin_time_in_lock.load(Ordering::Relaxed);
         let elapsed = current_millis().saturating_sub(begin);
@@ -786,7 +788,10 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// between master and slave nodes.
     ///
     /// # Returns
-    /// A reference to the `GeneralHAService` instance.
+    ///
+    /// Returns a reference to the initialized HA service, or `None` if the store
+    /// has no initialized HA service. In the local file store, a pending service
+    /// is not exposed by this method.
     fn get_ha_service(&self) -> Option<&GeneralHAService>;
 
     /// Get HA runtime information using the current commit log max offset.

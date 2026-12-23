@@ -107,7 +107,7 @@ async fn posix_store_recovers_dispatched_messages_and_index_after_restart() -> R
         .with_source(source)
     })?;
     assert_eq!(metadata["format"], "rocketmq-tiered-metadata");
-    assert_eq!(metadata["version"], 1);
+    assert_eq!(metadata["version"], 2);
     assert_eq!(metadata["provider"]["id"], "posix");
     assert_eq!(metadata["provider"]["format"], "rocketmq-tiered-posix");
     assert_eq!(metadata["provider"]["version"], 1);
@@ -125,7 +125,9 @@ async fn posix_store_recovers_dispatched_messages_and_index_after_restart() -> R
         .get_message(topic.clone(), queue_id, queue_offset, 1)
         .await?;
     assert_eq!(fetched.status, TieredGetMessageStatus::Found);
-    assert_eq!(fetched.messages, vec![message.clone()]);
+    assert_eq!(fetched.messages.len(), 1);
+    assert_eq!(fetched.messages[0].queue_offset, queue_offset);
+    assert_eq!(fetched.messages[0].bytes, message);
     assert_eq!(
         reloaded
             .fetcher()

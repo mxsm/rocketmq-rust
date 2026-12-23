@@ -353,19 +353,11 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                     continue;
                 }
                 let mut delay = 0;
-                if let Some(ref sort_list) = consume_revive_obj.sort_list {
-                    if !sort_list.is_empty() {
-                        // revive_time is pop_time + invisible_time and may still be in the future.
-                        delay = current_millis().saturating_sub(sort_list[0].get_revive_time() as u64) / 1000;
-                        service
-                            .current_revive_message_timestamp
-                            .store(sort_list[0].get_revive_time(), Ordering::Release);
-                        slow = 1;
-                    }
-                } else {
-                    service
-                        .current_revive_message_timestamp
-                        .store(current_millis() as i64, Ordering::Release);
+                let first_revive_time = service.record_revive_progress(&consume_revive_obj);
+                if let Some(revive_time) = first_revive_time {
+                    // revive_time is pop_time + invisible_time and may still be in the future.
+                    delay = current_millis().saturating_sub(revive_time as u64) / 1000;
+                    slow = 1;
                 }
                 if service.context.policy.snapshot().enable_pop_log {
                     info!(
@@ -374,7 +366,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                     );
                 }
 
-                if consume_revive_obj.sort_list.is_none() || consume_revive_obj.sort_list.as_ref().unwrap().is_empty() {
+                if first_revive_time.is_none() {
                     tokio::select! {
                         _ = cancellation_token.cancelled() => break,
                         _ = tokio::time::sleep(tokio::time::Duration::from_millis(
@@ -414,6 +406,21 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
             }
         }
         self.running.store(false, Ordering::Release);
+    }
+
+    /// Records the revive time of the first checkpoint a scan found, or the current time when the
+    /// scan found none, so the reported revive latency does not keep an old checkpoint's time.
+    fn record_revive_progress(&self, consume_revive_obj: &ConsumeReviveObj) -> Option<i64> {
+        let first_revive_time = consume_revive_obj
+            .sort_list
+            .as_ref()
+            .and_then(|sort_list| sort_list.first())
+            .map(PopCheckPoint::get_revive_time);
+        self.current_revive_message_timestamp.store(
+            first_revive_time.unwrap_or_else(|| current_millis() as i64),
+            Ordering::Release,
+        );
+        first_revive_time
     }
 
     async fn consume_revive_message(&self, consume_revive_obj: &mut ConsumeReviveObj) {
@@ -1098,7 +1105,8 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
             .max_offset(&self.revive_topic, self.queue_id)
             .unwrap_or(0);
         let revive_offset = self.revive_offset.load(Ordering::Acquire);
-        let diff = max_offset - revive_offset;
+        // The next pull offset is revive_offset + 1.
+        let diff = max_offset - revive_offset - 1;
         std::cmp::max(0, diff)
     }
 
@@ -1457,6 +1465,53 @@ mod tests {
             0
         );
         drop(store);
+        drop(service);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
+
+    #[tokio::test]
+    async fn revive_lag_drops_to_zero_after_a_scan_without_checkpoints() {
+        use crate::broker_runtime::BrokerRuntime;
+
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-revive-lag").await;
+        runtime.start_message_store_for_test().await.unwrap();
+        let revive_topic = CheetahString::from_static_str("revive");
+        let admin = runtime.admin_runtime_for_test();
+        for _ in 0..3 {
+            let record = crate::test_support::append_message(revive_topic.clone(), bytes::Bytes::from_static(b"{}"));
+            assert!(admin.put_message(record).await.unwrap().is_ok());
+        }
+        runtime.reput_message_store_once_for_test().await;
+        let service = Arc::new(PopReviveService::new(
+            revive_topic,
+            0,
+            runtime.pop_revive_context_for_test(),
+        ));
+        service.set_should_run_pop_revive(true);
+
+        let revive_time = current_millis() as i64 - 60_000;
+        let mut scan = ConsumeReviveObj::new();
+        scan.sort_list = Some(vec![PopCheckPoint {
+            pop_time: revive_time,
+            ..Default::default()
+        }]);
+        assert_eq!(service.record_revive_progress(&scan), Some(revive_time));
+        assert_eq!(service.get_revive_behind_messages(), 3);
+        assert!(service.get_revive_behind_millis() >= 60_000);
+
+        service.revive_offset.store(2, Ordering::Release);
+        assert_eq!(service.get_revive_behind_messages(), 0);
+        assert_eq!(service.get_revive_behind_millis(), 0);
+
+        let mut idle_scan = ConsumeReviveObj::new();
+        idle_scan.old_offset = 0;
+        PopReviveService::merge_and_revive(service.clone(), &mut idle_scan)
+            .await
+            .unwrap();
+        assert_eq!(service.record_revive_progress(&idle_scan), None);
+        assert_eq!(service.get_revive_behind_messages(), 2);
+        assert!(service.get_revive_behind_millis() < 60_000);
         drop(service);
         drop(admin);
         runtime.finish_commit_log_readback_test().await;

@@ -51,10 +51,16 @@ pub use crate::dispatcher::progress::TieredDispatchReadiness;
 type DispatcherTaskErrorSlot = Arc<tokio::sync::Mutex<Option<StoreError>>>;
 type RetryPayloadResolver = dyn Fn(u64, u32) -> Option<Bytes> + Send + Sync;
 
-struct QueuedDispatch {
-    request: TieredDispatchRequest,
-    record: Option<DerivedRecordId>,
-    _byte_permit: OwnedSemaphorePermit,
+// All cursor changes pass through the worker in CommitLog order, including
+// records which have no tiered payload.
+enum QueuedDispatch {
+    Advance(DerivedRecordId),
+    Gap(u64),
+    Message {
+        request: TieredDispatchRequest,
+        record: Option<DerivedRecordId>,
+        _byte_permit: OwnedSemaphorePermit,
+    },
 }
 
 #[allow(async_fn_in_trait)]
@@ -142,7 +148,10 @@ where
             &config,
             progress_health.clone(),
             parent_task_group.clone(),
+            shutdown.clone(),
+            flat_file_store.metadata_store.clone(),
         ));
+        flat_file_store.metadata_store.bind_progress(&progress);
         Self {
             config,
             flat_file_store,
@@ -160,6 +169,62 @@ where
             progress_health,
             retry_payload_resolver: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Starts the local source under the dispatcher's operation. Only this task
+    /// waits for the initial durable checkpoint or for a full dispatch queue.
+    pub async fn start_reader<F, Fut>(
+        &self,
+        start: u64,
+        minimum: impl Fn() -> u64 + Send + Sync + 'static,
+        read: F,
+    ) -> Result<(), StoreError>
+    where
+        F: FnOnce(u64) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<(), StoreError>> + Send + 'static,
+    {
+        if self.health().readiness() == TieredDispatchReadiness::CursorInvariantViolated {
+            return Ok(());
+        }
+        let guard = self.task_owner.lock().await;
+        let owner = guard
+            .as_ref()
+            .ok_or_else(|| crate::error::unavailable(StoreOperation::Start))?;
+        self.progress.register_source(minimum)?;
+        let progress = self.progress.clone();
+        let shutdown = self.shutdown.clone();
+        let sender = self.sender.clone();
+        owner
+            .task_group()
+            .spawn_operation(owner.operation(), "tiered-commit-log-reader", async move {
+                let run = async {
+                    let cursor = progress.initialize(start, current_time_millis()).await?;
+                    read(cursor).await
+                };
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => {}
+                    _ = sender.closed() => {}
+                    result = run => {
+                        if let Err(error) = result {
+                            progress.mark_unready(TieredDispatchReadiness::CursorInvariantViolated);
+                            tracing::error!(code = ?error.descriptor().code(), "tiered CommitLog reader stopped");
+                        }
+                    }
+                }
+            })
+            .map_err(|error| dispatcher_startup_failed("spawn CommitLog reader", error))?;
+        Ok(())
+    }
+
+    /// Enqueues a validated padding or skipped record without writing data.
+    pub async fn advance_source(&self, record: DerivedRecordId) -> Result<(), StoreError> {
+        self.enqueue(QueuedDispatch::Advance(record)).await
+    }
+
+    /// The local CommitLog no longer contains bytes before this position.
+    pub async fn source_gap(&self, minimum: u64) -> Result<(), StoreError> {
+        self.enqueue(QueuedDispatch::Gap(minimum)).await
     }
 
     /// Configures the CommitLog reader used to reconstruct payload for durable retry records.
@@ -202,7 +267,9 @@ where
 
     pub async fn shutdown_with_report(&self) -> Result<ShutdownReport, StoreError> {
         let result = self.stop_tasks().await;
+        let checkpoint = self.progress.flush().await;
         self.progress.drain_pending_writes().await?;
+        checkpoint?;
         result
     }
 
@@ -263,7 +330,7 @@ where
         }
         let byte_permit = self.try_acquire_bytes(&request)?;
         self.sender
-            .try_send(QueuedDispatch {
+            .try_send(QueuedDispatch::Message {
                 request,
                 record: None,
                 _byte_permit: byte_permit,
@@ -288,7 +355,7 @@ where
         self.validate_record(record, &request)?;
         let byte_permit = self.try_acquire_bytes(&request)?;
         self.sender
-            .try_send(QueuedDispatch {
+            .try_send(QueuedDispatch::Message {
                 request,
                 record: Some(record),
                 _byte_permit: byte_permit,
@@ -303,10 +370,8 @@ where
             .map_err(|_| crate::error::request_invalid(StoreOperation::AppendDerived))?;
         let request_length = u32::try_from(request.message_size)
             .map_err(|_| crate::error::request_invalid(StoreOperation::AppendDerived))?;
-        if record.source_epoch() != self.config.source_epoch
-            || record.physical_offset() != request_offset
-            || record.length() != request_length
-        {
+        self.progress.validate_epoch(record)?;
+        if record.physical_offset() != request_offset || record.length() != request_length {
             return Err(crate::error::request_invalid(StoreOperation::AppendDerived));
         }
         Ok(())
@@ -318,6 +383,11 @@ where
     }
 
     fn try_acquire_bytes(&self, request: &TieredDispatchRequest) -> Result<OwnedSemaphorePermit, StoreError> {
+        self.flat_file_store.deletions.observe(
+            request
+                .commit_log_offset
+                .saturating_add(i64::from(request.message_size)),
+        );
         let bytes = Self::request_byte_count(request)?;
         if bytes > self.pending_byte_capacity {
             return Err(crate::error::capacity_exhausted(StoreOperation::AppendDerived));
@@ -329,10 +399,13 @@ where
     }
 
     async fn acquire_bytes(&self, request: &TieredDispatchRequest) -> Result<OwnedSemaphorePermit, StoreError> {
-        let bytes = Self::request_byte_count(request)?;
-        if bytes > self.pending_byte_capacity {
-            return Err(crate::error::capacity_exhausted(StoreOperation::AppendDerived));
-        }
+        // An oversized record occupies the whole budget by itself.
+        self.flat_file_store.deletions.observe(
+            request
+                .commit_log_offset
+                .saturating_add(i64::from(request.message_size)),
+        );
+        let bytes = Self::request_byte_count(request)?.min(self.pending_byte_capacity);
         tokio::select! {
             biased;
             _ = self.shutdown.cancelled() => Err(crate::error::unavailable(StoreOperation::AppendDerived)),
@@ -421,8 +494,19 @@ where
         queued: QueuedDispatch,
         shutdown: &CancellationToken,
     ) -> Result<(), StoreError> {
-        let Some(record) = queued.record else {
-            return Self::dispatch_one(flat_file_store, permits, metrics, queued.request).await;
+        let (request, record, _byte_permit) = match queued {
+            QueuedDispatch::Advance(record) => {
+                return progress.record_success(record, current_time_millis()).await;
+            }
+            QueuedDispatch::Gap(minimum) => return progress.resume_at(minimum, current_time_millis()).await,
+            QueuedDispatch::Message {
+                request,
+                record,
+                _byte_permit,
+            } => (request, record, _byte_permit),
+        };
+        let Some(record) = record else {
+            return Self::dispatch_one(flat_file_store, permits, metrics, request, None).await;
         };
         let disposition = progress.classify(record).await?;
         match disposition {
@@ -455,7 +539,8 @@ where
                 flat_file_store.clone(),
                 permits.clone(),
                 metrics.clone(),
-                queued.request.clone(),
+                request.clone(),
+                Some(&progress),
             )
             .await;
             match result {
@@ -465,7 +550,7 @@ where
                 }
                 Err(error) => {
                     let now_millis = current_time_millis();
-                    match progress.record_failure(record, &queued.request, now_millis).await? {
+                    match progress.record_failure(record, &request, now_millis).await? {
                         Ok(RetryLedgerRecordResult::Recorded | RetryLedgerRecordResult::AlreadyCommitted) => {
                             tracing::warn!(
                                 descriptor = ?error.descriptor().code(),
@@ -514,6 +599,7 @@ where
         retry_payload_resolver: Arc<RwLock<Option<Arc<RetryPayloadResolver>>>>,
     ) -> Result<(), StoreError> {
         let now_millis = current_time_millis();
+        progress.retire_missing_retries(now_millis).await?;
         let retries = progress.due_retries(now_millis).await;
         if retries.is_empty() {
             return Ok(());
@@ -530,7 +616,15 @@ where
                 continue;
             };
             let request = retry.request_with_body(body);
-            match Self::dispatch_one(flat_file_store.clone(), permits.clone(), metrics.clone(), request).await {
+            match Self::dispatch_one(
+                flat_file_store.clone(),
+                permits.clone(),
+                metrics.clone(),
+                request,
+                Some(&progress),
+            )
+            .await
+            {
                 Ok(()) => progress.record_retry_success(record, current_time_millis()).await?,
                 Err(error) => {
                     tracing::warn!(
@@ -552,6 +646,7 @@ where
         permits: Arc<Semaphore>,
         metrics: Arc<TieredStoreMetrics>,
         request: TieredDispatchRequest,
+        progress: Option<&TieredProgressTracker>,
     ) -> Result<(), StoreError> {
         let started = std::time::Instant::now();
         metrics.record_dispatch_dequeued();
@@ -559,7 +654,7 @@ where
             .acquire_owned()
             .await
             .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
-        let result = Self::dispatch_one_inner(flat_file_store, &request).await;
+        let result = Self::dispatch_one_inner(flat_file_store, &request, progress).await;
         match &result {
             Ok(()) => {
                 metrics.record_messages_dispatch(&request.topic, request.queue_id, "commitlog", 1);
@@ -578,24 +673,40 @@ where
     async fn dispatch_one_inner(
         flat_file_store: Arc<TieredFlatFileStore<P>>,
         request: &TieredDispatchRequest,
+        progress: Option<&TieredProgressTracker>,
     ) -> Result<(), StoreError> {
-        let file = flat_file_store.get_or_create(request.topic.clone(), request.queue_id)?;
+        let Some(file) = flat_file_store.for_dispatch(request).await? else {
+            return Ok(());
+        };
+        let Some(_active) = file.active() else {
+            return Ok(());
+        };
         // Complete any provider write that failed after staging bytes. This makes an in-process
         // partial write retry resume the same destination range instead of appending a duplicate.
         file.commit().await?;
         let consume_queue_min_offset = file.consume_queue_min_offset();
         let consume_queue_commit_offset = file.consume_queue_commit_offset();
-        if consume_queue_commit_offset > consume_queue_min_offset {
-            if request.queue_offset < consume_queue_commit_offset {
-                let unit = file
-                    .read_consume_queue_unit_with_operation(StoreOperation::AppendDerived, request.queue_offset)
-                    .await?
-                    .ok_or_else(|| crate::error::state_corrupted(StoreOperation::AppendDerived))?;
-                let tiered_offset = u64::try_from(unit.commit_log_offset)
-                    .map_err(|_| crate::error::state_corrupted(StoreOperation::AppendDerived))?;
-                return flat_file_store.append_index(request, tiered_offset).await;
-            }
-            if request.queue_offset > consume_queue_commit_offset {
+        if consume_queue_commit_offset > consume_queue_min_offset && request.queue_offset < consume_queue_commit_offset
+        {
+            let unit = file
+                .read_consume_queue_unit_with_operation(StoreOperation::AppendDerived, request.queue_offset)
+                .await?
+                .ok_or_else(|| crate::error::state_corrupted(StoreOperation::AppendDerived))?;
+            let tiered_offset = u64::try_from(unit.commit_log_offset)
+                .map_err(|_| crate::error::state_corrupted(StoreOperation::AppendDerived))?;
+            return flat_file_store.append_index(request, tiered_offset).await;
+        }
+        if request.queue_offset > consume_queue_commit_offset {
+            // An outstanding write to this queue is not a source gap. Keep
+            // later entries retryable until their predecessor has committed.
+            if let Some(progress) = progress {
+                if progress.has_earlier_retry(request).await {
+                    return Err(crate::error::unavailable(StoreOperation::AppendDerived));
+                }
+                if consume_queue_commit_offset > consume_queue_min_offset {
+                    file.roll_after_gap(request.queue_offset).await?;
+                }
+            } else if consume_queue_commit_offset > consume_queue_min_offset {
                 return Err(crate::error::request_invalid(StoreOperation::AppendDerived));
             }
         }
@@ -633,7 +744,7 @@ where
             return Ok(());
         }
         let byte_permit = self.acquire_bytes(&request).await?;
-        self.enqueue(QueuedDispatch {
+        self.enqueue(QueuedDispatch::Message {
             request,
             record: None,
             _byte_permit: byte_permit,
@@ -653,7 +764,7 @@ where
         }
         self.validate_record(record, &request)?;
         let byte_permit = self.acquire_bytes(&request).await?;
-        self.enqueue(QueuedDispatch {
+        self.enqueue(QueuedDispatch::Message {
             request,
             record: Some(record),
             _byte_permit: byte_permit,
@@ -665,12 +776,16 @@ where
 
     async fn start(&self) -> Result<(), StoreError> {
         self.load_progress().await?;
+        if self.health().readiness() == TieredDispatchReadiness::CursorInvariantViolated {
+            return Ok(());
+        }
         let mut receiver_guard = self.receiver.lock().await;
         let Some(receiver) = receiver_guard.take() else {
             return Ok(());
         };
         let owner = runtime::TaskOperationOwner::new(self.parent_task_group.clone(), TaskKind::Service);
         let task_error = self.task_error.clone();
+        let shutdown_for_error = self.shutdown.clone();
         let flat_file_store = self.flat_file_store.clone();
         let permits = self.permits.clone();
         let shutdown = self.shutdown.clone();
@@ -708,7 +823,11 @@ where
                 )
                 .await
                 {
-                    progress.mark_unready(TieredDispatchReadiness::DispatcherFailed);
+                    if shutdown_for_error.is_cancelled() && progress.persistence_failed() {
+                        return;
+                    }
+                    progress.mark_unready_if_healthy(TieredDispatchReadiness::DispatcherFailed);
+                    tracing::error!(code = ?error.descriptor().code(), "tiered dispatch worker stopped");
                     *task_error.lock().await = Some(error);
                 }
             })
