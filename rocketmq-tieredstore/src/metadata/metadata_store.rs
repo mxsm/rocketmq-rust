@@ -29,7 +29,7 @@ use tokio::fs;
 
 use crate::config::TieredStoreConfig;
 use crate::error;
-use crate::file::IndexFileSegment;
+use crate::file::index_file_segment::DEFAULT_INDEX_FILE_PATH;
 use crate::file::TieredIndexEntry;
 use crate::index::IndexObject;
 use crate::metadata::FileSegmentMetadata;
@@ -394,8 +394,46 @@ impl JsonMetadataStore {
         self.persist().await
     }
 
-    pub(crate) fn index_objects(&self) -> Vec<IndexObject> {
+    pub(crate) fn index_catalog(&self) -> Vec<IndexObject> {
         self.state.read().index_objects.clone()
+    }
+
+    pub(crate) fn index_objects(&self) -> Vec<IndexObject> {
+        self.state
+            .read()
+            .index_objects
+            .iter()
+            .filter(|o| !o.path.starts_with(DEFAULT_INDEX_FILE_PATH))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn legacy_index(&self) -> Option<IndexObject> {
+        self.state
+            .read()
+            .index_objects
+            .iter()
+            .find(|o| o.path.starts_with(DEFAULT_INDEX_FILE_PATH))
+            .cloned()
+    }
+
+    pub(crate) async fn forget_index(&self, path: &str) -> Result<(), StoreError> {
+        {
+            let mut state = self.state.write();
+            state.index_objects.retain(|o| o.path != path);
+            state.revision += 1;
+        }
+        self.flush().await
+    }
+
+    pub(crate) fn longest_retention(&self, global: std::time::Duration) -> i64 {
+        let millis = i64::try_from(global.as_millis()).unwrap_or(i64::MAX);
+        self.state
+            .read()
+            .topics
+            .values()
+            .map(|record| record.reserve_time_millis)
+            .fold(millis, i64::max)
     }
 
     pub(crate) async fn publish_index(&self, object: &IndexObject) -> Result<(), StoreError> {
@@ -549,38 +587,29 @@ impl JsonMetadataStore {
         format!("{path}@{base_offset:020}")
     }
 
-    /// Runs during load before dispatch and cleanup are admitted. Never
-    /// clear the migration source until the index generation is durable.
-    pub(crate) async fn migrate_legacy_index<P: TieredStoreProvider>(
-        &self,
-        index: &IndexFileSegment<P>,
-        populated: bool,
-    ) -> Result<(), StoreError> {
-        let count: usize = self.state.read().index.values().map(Vec::len).sum();
-        if count == 0 {
-            return Ok(());
-        }
-        if !populated {
-            let entries: Vec<_> = self.state.read().index.values().flatten().cloned().collect();
-            index.compact_entries(&entries).await?;
-        }
-        let legacy = {
+    pub(crate) fn legacy_entries(&self) -> Vec<TieredIndexEntry> {
+        self.state.read().index.values().flatten().cloned().collect()
+    }
+
+    /// Publish the migration and retire the old JSON entries in a single checkpoint.
+    pub(crate) async fn migrate_legacy_index(&self, objects: Vec<IndexObject>) -> Result<(), StoreError> {
+        let (previous, legacy) = {
             let mut state = self.state.write();
+            if objects.is_empty() && state.index.is_empty() {
+                return Ok(());
+            }
+            let previous = state.index_objects.len();
+            state.index_objects.extend(objects);
             state.revision += 1;
-            std::mem::take(&mut state.index)
+            (previous, std::mem::take(&mut state.index))
         };
         if let Err(error) = self.flush().await {
-            // Retrying in this process can reuse the published generation.
             let mut state = self.state.write();
             state.index = legacy;
+            state.index_objects.truncate(previous);
             state.revision += 1;
             return Err(error);
         }
-        tracing::info!(
-            entries = count,
-            rebuilt = !populated,
-            "retired legacy tiered index metadata"
-        );
         Ok(())
     }
 }

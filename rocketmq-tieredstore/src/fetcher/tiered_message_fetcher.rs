@@ -1000,7 +1000,8 @@ mod tests {
         Ok(DefaultTieredMessageFetcher::new(config, flat_file_store))
     }
 
-    async fn build_query_fetcher() -> Result<DefaultTieredMessageFetcher<MemoryProvider>, StoreError> {
+    async fn build_query_fetcher(
+    ) -> Result<(tempfile::TempDir, DefaultTieredMessageFetcher<MemoryProvider>), StoreError> {
         let temp_dir = tempfile::tempdir().map_err(|source| {
             crate::error::source_error(
                 &rocketmq_error::STORAGE_INTERNAL_FAILURE,
@@ -1053,7 +1054,7 @@ mod tests {
                 .await?;
         }
 
-        Ok(DefaultTieredMessageFetcher::new(config, flat_file_store))
+        Ok((temp_dir, DefaultTieredMessageFetcher::new(config, flat_file_store)))
     }
 
     fn message_with_store_timestamp(timestamp: i64) -> Bytes {
@@ -1295,7 +1296,7 @@ mod tests {
 
     #[tokio::test]
     async fn queries_messages_by_key_and_time_range() -> Result<(), StoreError> {
-        let fetcher = build_query_fetcher().await?;
+        let (_root, fetcher) = build_query_fetcher().await?;
 
         let result = fetcher
             .query_message("TopicA".to_owned(), "keyA".to_owned(), 10, 0, 250)
@@ -1310,7 +1311,7 @@ mod tests {
 
     #[tokio::test]
     async fn queries_messages_by_uniq_key() -> Result<(), StoreError> {
-        let fetcher = build_query_fetcher().await?;
+        let (_root, fetcher) = build_query_fetcher().await?;
 
         let result = fetcher
             .query_message("TopicA".to_owned(), "uniqB".to_owned(), 10, 0, 500)
@@ -1322,7 +1323,7 @@ mod tests {
 
     #[tokio::test]
     async fn query_message_respects_max_num() -> Result<(), StoreError> {
-        let fetcher = build_query_fetcher().await?;
+        let (_root, fetcher) = build_query_fetcher().await?;
 
         let result = fetcher
             .query_message("TopicA".to_owned(), "keyA".to_owned(), 1, 0, 500)

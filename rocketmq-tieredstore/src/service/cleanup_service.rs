@@ -221,7 +221,7 @@ mod tests {
         }
 
         async fn delete(&self, op: StoreOperation, path: String) -> Result<(), StoreError> {
-            if path == FAULT_PATH {
+            if path == FAULT_PATH || path.starts_with("index/") {
                 let previous = self.attempts.fetch_add(1, Ordering::SeqCst);
                 if previous < self.failures.load(Ordering::SeqCst) {
                     return Err(crate::error::unavailable(op));
@@ -270,6 +270,59 @@ mod tests {
         .await?;
         file.commit().await?;
         Ok(cl)
+    }
+
+    #[tokio::test]
+    async fn object_expiry_keeps_failed_deletions_in_the_catalog_until_retry() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            index_file_max_index_num: 1,
+            index_file_max_hash_slot_num: 4,
+            ..(*cleanup_config(&root)).clone()
+        });
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let provider = DeleteFaults::default();
+        provider.failures.store(1, Ordering::SeqCst);
+        let store = Arc::new(TieredFlatFileStore::new(
+            config.clone(),
+            metadata.clone(),
+            provider.clone(),
+        ));
+        for n in 1..=2 {
+            store
+                .append_index_fixture(&[crate::TieredIndexEntry {
+                    topic: "Fault".into(),
+                    key: "key".into(),
+                    queue_id: 0,
+                    queue_offset: n,
+                    commit_log_offset: 4 * n as u64,
+                    message_size: 4,
+                    store_timestamp: n * 1000,
+                }])
+                .await?;
+        }
+        let objects = metadata.index_objects();
+        let service = CleanupService::new(config, store.clone(), CancellationToken::new());
+        assert!(service.cleanup_once().await.is_err());
+        assert_eq!(provider.attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(metadata.index_objects(), objects[..1]);
+        assert!(
+            provider
+                .segment_size(StoreOperation::Read, objects[0].path.clone())
+                .await?
+                > 0
+        );
+        assert_eq!(
+            provider
+                .segment_size(StoreOperation::Read, objects[1].path.clone())
+                .await?,
+            0
+        );
+        service.cleanup_once().await?;
+        assert_eq!(provider.attempts.load(Ordering::SeqCst), 3);
+        assert_eq!(store.cleanup_metrics().consecutive_failures, 0);
+        assert!(metadata.index_objects().is_empty());
+        Ok(())
     }
 
     #[tokio::test]
