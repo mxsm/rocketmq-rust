@@ -65,7 +65,8 @@ impl<P: TieredStoreProvider> Context<P> {
         for signal in pending {
             let topic = signal.topic.as_str();
             let id = signal.queue_id;
-            if self.files.deletions.pending(topic)
+            if signal.resume.load(Ordering::Acquire) < 0
+                || self.files.deletions.pending(topic)
                 || self.files.deletions.skips(topic, 0)
                 || self
                     .files

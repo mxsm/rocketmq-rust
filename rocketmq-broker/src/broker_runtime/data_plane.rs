@@ -105,9 +105,9 @@ impl BrokerRuntime {
             self.composition
                 .state
                 .topic_config_manager()
-                .bind_tiered_topics(move |topic, hours| {
+                .bind_tiered_topics(move |topic, hours, policy| {
                     store
-                        .with_store(|store| store.update_tiered_topic(topic, hours))
+                        .with_store(|store| store.update_tiered_topic(topic, hours, policy))
                         .unwrap_or(false)
                 });
         }

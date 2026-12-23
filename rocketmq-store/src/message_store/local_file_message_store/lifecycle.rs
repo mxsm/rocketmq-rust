@@ -520,6 +520,15 @@ impl LocalFileMessageStore {
             #[cfg(feature = "tieredstore")]
             if result {
                 if let Some(tiered_store) = self.tiered_store.as_ref() {
+                    // Install disabled topics before recovered cursors can
+                    // wake upload workers. The broker publishes live updates
+                    // through the same policy after startup.
+                    if let Some(pull) = tiered_store.inner().pull_dispatcher() {
+                        use rocketmq_model::common::attribute::topic_attributes::TopicAttributes;
+                        for entry in self.topic_config_table.iter() {
+                            pull.set_topic_policy(entry.key(), TopicAttributes::tiered_policy(&entry.attributes));
+                        }
+                    }
                     if let Err(error) = tiered_store.load().await {
                         error!("tieredstore load failed: {}", error);
                         return false;

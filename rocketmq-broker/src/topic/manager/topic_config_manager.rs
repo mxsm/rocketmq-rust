@@ -57,7 +57,10 @@ use crate::metrics::broker_metrics_manager::BrokerMetricsManager;
 use crate::topic::manager::full_registration::FullRegistrationSnapshot;
 
 #[cfg(feature = "tieredstore")]
-type TieredTopicUpdate = dyn Fn(&str, i64) -> bool + Send + Sync;
+use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy;
+
+#[cfg(feature = "tieredstore")]
+type TieredTopicUpdate = dyn Fn(&str, i64, TieredTopicPolicy) -> bool + Send + Sync;
 
 pub(crate) struct TopicConfigManager {
     #[cfg(feature = "tieredstore")]
@@ -409,7 +412,7 @@ impl TopicConfigManager {
             let hours = value
                 .and_then(|raw| raw.parse::<i64>().ok())
                 .unwrap_or_else(|| attribute.default_value());
-            if update(topic, hours) {
+            if update(topic, hours, TopicAttributes::tiered_policy(&config.attributes)) {
                 return;
             }
         }
@@ -421,7 +424,10 @@ impl TopicConfigManager {
     /// Serialize the initial replay with generation publication so an update
     /// cannot be lost or overwritten by an older startup snapshot.
     #[cfg(feature = "tieredstore")]
-    pub(crate) fn bind_tiered_topics(&self, update: impl Fn(&str, i64) -> bool + Send + Sync + 'static) {
+    pub(crate) fn bind_tiered_topics(
+        &self,
+        update: impl Fn(&str, i64, TieredTopicPolicy) -> bool + Send + Sync + 'static,
+    ) {
         let _transition = self.metadata_transition.lock();
         *self.tiered_update.write() = Some(Box::new(update));
         for (topic, config) in self.topic_config_snapshot.load().iter() {
@@ -1703,6 +1709,30 @@ mod tests {
         assert_eq!(second.data_version.counter(), 2);
     }
 
+    #[cfg(feature = "tieredstore")]
+    #[test]
+    fn tiered_topic_switch_replays_before_applying_updates_and_removal() {
+        use super::TieredTopicPolicy::*;
+        let (_dir, manager) = test_topic_config_manager();
+        let mut initial = TopicConfig::with_queues("Orders", 1, 1);
+        initial.attributes.insert("tiered.enable".into(), "false".into());
+        manager.put_topic_config(initial);
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let capture = seen.clone();
+        manager.bind_tiered_topics(move |topic, _, policy| {
+            if topic == "Orders" {
+                capture.lock().push(policy);
+            }
+            true
+        });
+        for (name, value) in [("+tiered.disable.policy", "delete"), ("-tiered.enable", "")] {
+            let mut config = TopicConfig::with_queues("Orders", 1, 1);
+            config.attributes.insert(name.into(), value.into());
+            manager.update_topic_config(config, 0);
+        }
+        assert_eq!(seen.lock().as_slice(), &[Retain, Delete, Enabled]);
+    }
+
     #[test]
     fn tiered_retention_accepts_reserve_time_without_an_active_store() {
         let (_dir, manager) = test_topic_config_manager();
@@ -1723,7 +1753,7 @@ mod tests {
         manager.put_topic_config(TopicConfig::with_queues("Global", 1, 1));
         let changes = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let captured = changes.clone();
-        manager.bind_tiered_topics(move |topic, hours| {
+        manager.bind_tiered_topics(move |topic, hours, _| {
             captured.lock().push((topic.to_owned(), hours));
             true
         });
@@ -1792,7 +1822,9 @@ mod tests {
         store.start().await.unwrap();
         let store = Arc::new(store);
         let weak = Arc::downgrade(&store);
-        manager.bind_tiered_topics(move |name, hours| weak.upgrade().unwrap().update_tiered_topic(name, hours));
+        manager.bind_tiered_topics(move |name, hours, policy| {
+            weak.upgrade().unwrap().update_tiered_topic(name, hours, policy)
+        });
         let mut created = TopicConfig::with_queues("Created", 1, 1);
         created.attributes.insert("+reserve.time".into(), "6".into());
         manager.update_topic_config(created, 0);

@@ -234,13 +234,14 @@ where
     fn lag(&self) -> Option<Vec<TieredDispatchBehind>> {
         let dispatch = self.dispatch.get()?;
         let source = dispatch.source.upgrade()?;
-        let queues = dispatch.signals.upgrade()?.queues();
+        let signals = dispatch.signals.upgrade()?;
+        let queues = signals.queues();
         // Never open a file or update its idle time while scraping a gauge.
         Some(
             queues
                 .into_iter()
                 .filter_map(|(topic, id)| {
-                    if self.deletions.pending(&topic) {
+                    if self.deletions.pending(&topic) || signals.disabled(&topic) {
                         return None;
                     }
                     let local = source.queue_range(&topic, id)?.max_offset;
@@ -292,7 +293,11 @@ where
             // The local CQ can be ahead of the worker, or the notification
             // can arrive before the local CQ. Check both outside the map lock.
             let (end, log_end) = self.metadata_store.queue_ends(&key.topic, key.queue_id);
-            if let Some(dispatch) = self.dispatch.get() {
+            if let Some(dispatch) = self
+                .dispatch
+                .get()
+                .filter(|d| d.signals.upgrade().is_none_or(|s| !s.disabled(&key.topic)))
+            {
                 if dispatch
                     .signals
                     .upgrade()

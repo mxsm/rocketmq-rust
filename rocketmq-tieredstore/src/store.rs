@@ -277,6 +277,9 @@ where
     /// Fence the current topic generation and enqueue its purge without doing I/O.
     pub fn request_topic_deletion(&self, topic: &str) {
         self.flat_file_store.deletions.request(topic);
+        if let Some(pull) = &self.pull {
+            pull.watermarks().forget_policy(topic);
+        }
     }
 
     /// Shared deletion watermark for local and tiered queues.

@@ -1541,3 +1541,112 @@ async fn lineage_waits_for_durable_confirmed_end_without_a_second_notification()
     store.shutdown().await.unwrap();
     assert_eq!(store.metrics().messages_dispatch_total(), 2);
 }
+
+#[tokio::test]
+async fn topic_switch_retain_preserves_prior_reads_and_skips_disabled_interval_after_restart() {
+    use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy::*;
+    let f = Fixture::new(1);
+    let store = f.open().await;
+    let dispatcher = pull(&store);
+    notify(&store, 2);
+    dispatched(&store, 2).await;
+    let writes = f.writes();
+    dispatcher.set_topic_policy(TOPIC, Retain);
+    notify(&store, 5);
+    assert!(dispatcher.watermarks().state(TOPIC, 0).is_none());
+    ordered(&store, 0, 2).await;
+    dispatcher.watermarks().notify("another", 0, 1);
+    dispatched(&store, 3).await;
+    assert_eq!(f.writes(), writes + 2);
+    dispatcher.set_topic_policy(TOPIC, Enabled);
+    notify(&store, 6);
+    dispatched(&store, 4).await;
+    let file = dispatcher.context.files.get(TOPIC, 0).unwrap();
+    for i in 2..5 {
+        assert!(file.read_message_by_queue_offset(i).await.unwrap().is_none());
+    }
+    ordered(&store, 5, 6).await;
+    assert_eq!(
+        dispatcher.context.files.metadata_store.queue_gap_summary(TOPIC, 0),
+        (1, 5)
+    );
+    store.shutdown().await.unwrap();
+    drop(store);
+    let reopened = f.open().await;
+    notify(&reopened, 7);
+    dispatched(&reopened, 1).await;
+    ordered(&reopened, 0, 2).await;
+    ordered(&reopened, 5, 7).await;
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn topic_switch_delete_uses_the_existing_purge_and_resumes_beyond_old_local_head() {
+    use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy::*;
+    let f = Fixture::new(1);
+    let store = f.open().await;
+    store.topic_deletions().bind_source(|| 8192);
+    notify(&store, 2);
+    dispatched(&store, 2).await;
+    let dispatcher = pull(&store);
+    dispatcher.set_topic_policy(TOPIC, Delete);
+    notify(&store, 5);
+    until(|| !store.topic_deletions().pending(TOPIC)).await;
+    assert!(store.consume_queue_min_offset(TOPIC, 0).is_none());
+    assert!(f
+        .provider
+        .list(StoreOperation::Read, format!("{TOPIC}/"))
+        .await
+        .unwrap()
+        .is_empty());
+    dispatcher.set_topic_policy(TOPIC, Enabled);
+    notify(&store, 6);
+    dispatched(&store, 3).await;
+    assert_eq!(store.consume_queue_min_offset(TOPIC, 0), Some(5));
+    ordered(&store, 5, 6).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn topic_switch_disabled_never_flushes_a_partial_group_even_during_shutdown() {
+    use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy::*;
+    let f = Fixture::new(8);
+    let store = f.open().await;
+    notify(&store, 2);
+    until(|| pull(&store).buffered_bytes() == 8).await;
+    pull(&store).set_topic_policy(TOPIC, Retain);
+    until(|| pull(&store).buffered_bytes() == 0).await;
+    notify(&store, 35);
+    pull(&store).set_topic_policy("off", Retain);
+    pull(&store).watermarks().notify("off", 0, 35);
+    assert!(pull(&store)
+        .checkpointed_queues()
+        .await
+        .unwrap()
+        .iter()
+        .all(|q| q.topic != "off"));
+    store.shutdown().await.unwrap();
+    assert_eq!(f.writes(), 0);
+    assert_eq!(f.reads(), 2);
+}
+
+#[tokio::test]
+async fn topic_switch_late_cq_publication_does_not_replay_disabled_writes() {
+    use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy::*;
+    let f = Fixture::new(1);
+    let store = f.open().await;
+    let dispatcher = pull(&store);
+    store.topic_deletions().bind_source(|| 2 * 4096);
+    dispatcher.set_topic_policy(TOPIC, Retain);
+    dispatcher.set_topic_policy(TOPIC, Enabled);
+    // The CQ publishes the two old records and one new record together.
+    notify(&store, 3);
+    until(|| f.reads() != 0).await;
+    until(|| store.metrics().messages_dispatch_total() >= 1).await;
+    let file = dispatcher.context.files.get(TOPIC, 0).unwrap();
+    assert!(file.read_message_by_queue_offset(0).await.unwrap().is_none());
+    assert!(file.read_message_by_queue_offset(1).await.unwrap().is_none());
+    ordered(&store, 2, 3).await;
+    store.shutdown().await.unwrap();
+    assert_eq!(f.reads(), 1);
+}
