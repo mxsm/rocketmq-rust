@@ -19,10 +19,20 @@ use std::sync::OnceLock;
 
 use cheetah_string::CheetahString;
 
+use crate::common::attribute::bool_attribute::BooleanAttribute;
 use crate::common::attribute::enum_attribute::EnumAttribute;
 use crate::common::attribute::long_range_attribute::LongRangeAttribute;
 use crate::common::attribute::topic_message_type::TopicMessageType;
 use crate::common::attribute::Attribute;
+
+/// Upload and retention behavior of a single topic.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TieredTopicPolicy {
+    #[default]
+    Enabled,
+    Retain,
+    Delete,
+}
 
 /// Defines attributes and configurations for RocketMQ topics
 pub struct TopicAttributes;
@@ -74,6 +84,39 @@ impl TopicAttributes {
         INSTANCE.get_or_init(|| LongRangeAttribute::new("reserve.time".into(), true, -1, i64::MAX, -1))
     }
 
+    pub fn tiered_enable_attribute() -> &'static BooleanAttribute {
+        static INSTANCE: OnceLock<BooleanAttribute> = OnceLock::new();
+        INSTANCE.get_or_init(|| BooleanAttribute::new("tiered.enable".into(), true, true))
+    }
+
+    pub fn tiered_disable_policy_attribute() -> &'static EnumAttribute {
+        static INSTANCE: OnceLock<EnumAttribute> = OnceLock::new();
+        INSTANCE.get_or_init(|| {
+            EnumAttribute::new(
+                "tiered.disable.policy".into(),
+                true,
+                HashSet::from(["retain".into(), "delete".into()]),
+                "retain".into(),
+            )
+        })
+    }
+
+    pub fn tiered_policy(attributes: &HashMap<CheetahString, CheetahString>) -> TieredTopicPolicy {
+        let enable = Self::tiered_enable_attribute();
+        let policy = Self::tiered_disable_policy_attribute();
+        if attributes
+            .get(enable.name())
+            .and_then(|value| BooleanAttribute::parse_bool(value).ok())
+            .unwrap_or_else(|| enable.default_value())
+        {
+            TieredTopicPolicy::Enabled
+        } else if attributes.get(policy.name()).is_some_and(|value| value == "delete") {
+            TieredTopicPolicy::Delete
+        } else {
+            TieredTopicPolicy::Retain
+        }
+    }
+
     /// Lite topic expiration attribute defining per-topic lite TTL
     pub fn lite_topic_expiration_attribute() -> &'static LongRangeAttribute {
         static INSTANCE: OnceLock<LongRangeAttribute> = OnceLock::new();
@@ -91,6 +134,10 @@ impl TopicAttributes {
             let message_type = Self::topic_message_type_attribute();
             let reserve_time = Self::topic_reserve_time_attribute();
             let lite_expiration = Self::lite_topic_expiration_attribute();
+            let enable = Self::tiered_enable_attribute();
+            let policy = Self::tiered_disable_policy_attribute();
+            map.insert(enable.name().clone(), Arc::new(enable.clone()) as Arc<dyn Attribute>);
+            map.insert(policy.name().clone(), Arc::new(policy.clone()) as Arc<dyn Attribute>);
 
             map.insert(
                 queue_type.name().clone(),
@@ -197,6 +244,41 @@ mod tests {
         let attribute = TopicAttributes::lite_topic_expiration_attribute();
         assert_eq!(attribute.min(), -1);
         assert_eq!(attribute.max(), i64::MAX);
+    }
+
+    #[test]
+    fn tiered_topic_switch_uses_safe_defaults_and_explicit_deletion() {
+        let mut values = HashMap::new();
+        assert!(TopicAttributes::tiered_enable_attribute().default_value());
+        assert_eq!(
+            TopicAttributes::tiered_disable_policy_attribute().default_value(),
+            "retain"
+        );
+        assert_eq!(TopicAttributes::tiered_policy(&values), TieredTopicPolicy::Enabled);
+        values.insert("tiered.enable".into(), "FALSE".into());
+        assert_eq!(TopicAttributes::tiered_policy(&values), TieredTopicPolicy::Retain);
+        values.insert("tiered.disable.policy".into(), "delete".into());
+        assert_eq!(TopicAttributes::tiered_policy(&values), TieredTopicPolicy::Delete);
+        values.remove("tiered.enable");
+        assert_eq!(TopicAttributes::tiered_policy(&values), TieredTopicPolicy::Enabled);
+    }
+
+    #[test]
+    fn tiered_topic_switch_attributes_are_mutable_and_validate_values() {
+        let all = TopicAttributes::all();
+        let enabled = &all["tiered.enable"];
+        let policy = &all["tiered.disable.policy"];
+        assert!(enabled.is_changeable() && policy.is_changeable());
+        for value in ["true", "false", "FALSE"] {
+            assert!(enabled.verify(value).is_ok());
+        }
+        assert!(enabled.verify("off").is_err());
+        for value in ["retain", "delete"] {
+            assert!(policy.verify(value).is_ok());
+        }
+        for invalid in ["", "purge", "DELETE", "true"] {
+            assert!(policy.verify(invalid).is_err());
+        }
     }
 
     #[test]

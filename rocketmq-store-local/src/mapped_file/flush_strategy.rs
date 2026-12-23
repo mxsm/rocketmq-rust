@@ -97,15 +97,11 @@ pub enum FlushStrategy {
     /// **Warning**: Do NOT use in production for persistent storage!
     Never,
 
-    /// Flush based on both page count AND time threshold (whichever comes first).
+    /// Stores a requested dirty-page threshold and time interval.
     ///
-    /// **Use when**: You need both space-based and time-based flush guarantees.
-    ///
-    /// **Trade-offs**:
-    /// - Most predictable behavior
-    /// - Slight overhead from checking both conditions
-    ///
-    /// **Example**: Flush every 16 pages OR every 200ms, whichever happens first
+    /// Setting this strategy on a mapped file does not trigger a flush when
+    /// either threshold is reached. Explicit flushes check the page threshold
+    /// supplied by the caller.
     Hybrid {
         /// Number of dirty pages threshold
         pages: usize,
@@ -172,9 +168,7 @@ impl FlushStrategy {
         Self::Periodic(duration)
     }
 
-    /// Creates a hybrid strategy with both page and time thresholds.
-    ///
-    /// Flush will occur when EITHER condition is met (whichever comes first).
+    /// Creates a hybrid configuration with the requested page count and interval.
     ///
     /// # Arguments
     ///
@@ -188,7 +182,7 @@ impl FlushStrategy {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// // Flush every 16 pages OR every 200ms
+    /// // Configure 16 pages and a 200 ms interval.
     /// let strategy = FlushStrategy::hybrid(16, Duration::from_millis(200));
     /// ```
     #[inline]

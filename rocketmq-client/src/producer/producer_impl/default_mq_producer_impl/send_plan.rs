@@ -22,6 +22,7 @@ use super::*;
 pub(crate) struct SendPlan {
     pub(crate) body: Bytes,
     pub(crate) request_code: RequestCode,
+    pub(crate) result_namespace: Option<CheetahString>,
     topic: CheetahString,
     flag: i32,
     pub(super) sys_flag: i32,
@@ -150,7 +151,8 @@ impl DefaultMQProducerImpl {
             }
         };
         let message = outgoing.message_mut();
-        if let Some(namespace) = runtime.client_config.resolved_namespace() {
+        let namespace = runtime.client_config.resolved_namespace();
+        if let Some(namespace) = &namespace {
             message
                 .set_instance_id(namespace)
                 .map_err(Validators::invalid_properties)?;
@@ -189,6 +191,10 @@ impl DefaultMQProducerImpl {
             body,
             request_code,
             topic: message.topic().clone(),
+            // A shared client may belong to a different producer. Keep this send's namespace across retries.
+            result_namespace: namespace
+                .filter(|ns| !ns.is_empty())
+                .or_else(|| runtime.client_config.get_namespace_v2().cloned()),
             flag: message.flag(),
             sys_flag,
             properties: message.properties_mut().freeze(),

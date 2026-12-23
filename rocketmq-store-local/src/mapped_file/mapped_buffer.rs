@@ -83,8 +83,8 @@ impl MappedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`MappedFileFailure::OutOfBounds`] when `offset..offset + len` is not fully contained
-    /// in the mapping.
+    /// Returns [`MappedFileViolation::OutOfBounds`] when `offset + len` overflows or the range is
+    /// not fully contained in the mapping.
     fn from_mmap_checked(mmap: MmapMut, offset: usize, len: usize) -> Result<Self, MappedFileViolation> {
         Self::from_shared_mmap(Arc::new(RecursiveRwLock::new(mmap)), offset, len)
     }
@@ -110,7 +110,8 @@ impl MappedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`MappedFileFailure::OutOfBounds`] for reversed or out-of-range bounds.
+    /// Returns [`MappedFileViolation::OutOfBounds`] if the range is reversed
+    /// or extends beyond this buffer.
     fn region_checked(&self, range: Range<usize>) -> Result<Self, MappedFileViolation> {
         let absolute = self.checked_range(range)?;
         Ok(Self {
@@ -136,7 +137,8 @@ impl MappedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`MappedFileFailure::OutOfBounds`] for reversed or out-of-range bounds.
+    /// Returns [`MappedFileViolation::OutOfBounds`] if the range is reversed
+    /// or extends beyond this buffer.
     fn with_read_range_checked<T>(
         &self,
         range: Range<usize>,
@@ -165,7 +167,8 @@ impl MappedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns [`MappedFileFailure::OutOfBounds`] for reversed or out-of-range bounds.
+    /// Returns [`MappedFileViolation::OutOfBounds`] if the range is reversed
+    /// or extends beyond this buffer.
     fn with_write_range_checked<T>(
         &self,
         range: Range<usize>,
@@ -200,7 +203,8 @@ impl MappedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns `MappedFileFailure::OutOfBounds` if write would exceed buffer bounds
+    /// Returns [`MappedFileViolation::OutOfBounds`] when `offset + data.len()` overflows or the
+    /// write extends beyond this buffer.
     ///
     /// # Examples
     ///
@@ -240,7 +244,8 @@ impl MappedBuffer {
     ///
     /// # Errors
     ///
-    /// Returns `MappedFileFailure::OutOfBounds` if range exceeds buffer bounds
+    /// Returns [`MappedFileViolation::OutOfBounds`] if the range is reversed or extends beyond
+    /// this buffer.
     ///
     /// # Performance
     ///

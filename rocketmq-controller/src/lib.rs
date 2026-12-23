@@ -37,23 +37,29 @@
 //!
 //! ## Usage
 //!
-//! ```rust,ignore
+//! ```no_run
 //! use std::sync::Arc;
 //!
 //! use rocketmq_controller::ControllerConfig;
 //! use rocketmq_controller::ControllerManager;
+//! use rocketmq_controller::ControllerResult;
+//! use rocketmq_observability::TelemetryHandle;
+//! use rocketmq_runtime::ChildServiceContext;
 //!
-//! #[tokio::main]
-//! async fn main() -> anyhow::Result<()> {
-//!     let config = ControllerConfig::default();
+//! async fn run_controller(
+//!     config: ControllerConfig,
+//!     service_context: ChildServiceContext,
+//!     telemetry: TelemetryHandle,
+//!     shutdown: impl std::future::Future<Output = ()>,
+//! ) -> ControllerResult<()> {
 //!     let controller = Arc::new(
-//!         ControllerManager::new(config, service_context, TelemetryHandle::noop()).await?
+//!         ControllerManager::new(config, service_context, telemetry).await?
 //!     );
 //!
 //!     controller.initialize().await?;
 //!     controller.start().await?;
 //!
-//!     // Controller is now running...
+//!     shutdown.await;
 //!
 //!     controller.shutdown().await?;
 //!     Ok(())

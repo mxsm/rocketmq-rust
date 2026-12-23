@@ -185,8 +185,6 @@ use crate::store_path_config_helper::get_store_path_batch_consume_queue;
 use crate::store_path_config_helper::get_store_path_consume_queue;
 use crate::store_path_config_helper::get_store_path_consume_queue_ext;
 #[cfg(feature = "tieredstore")]
-use crate::tieredstore::resolve_tiered_dispatch_body_with_reader;
-#[cfg(feature = "tieredstore")]
 use crate::tieredstore::TieredStoreDecorator;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::clock::SystemTimerClock;
@@ -898,6 +896,37 @@ fn notify_message_arrive_for_multi_dispatch(
     }
 }
 
+#[cfg(feature = "tieredstore")]
+impl crate::store_ports::MessageStore {
+    /// Publish a topic policy without provider I/O. False means the broker has no tiered store.
+    pub fn update_tiered_topic(
+        &self,
+        topic: &str,
+        reserve_hours: i64,
+        policy: rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy,
+    ) -> bool {
+        use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy;
+        let local = match self {
+            Self::LocalFileStore(store) => store.as_ref(),
+            #[cfg(feature = "rocksdb_store")]
+            Self::RocksDBStore(store) => store.local_file_store(),
+        };
+        let Some(tiered) = &local.tiered_store else {
+            return false;
+        };
+        let store = tiered.inner();
+        if let Some(pull) = store.pull_dispatcher() {
+            pull.set_topic_policy(topic, policy);
+        }
+        // Retain keeps the existing expiry. Re-enabling also publishes
+        // any retention changes made while tiered writes were disabled.
+        if policy == TieredTopicPolicy::Enabled {
+            store.update_tiered_topic(topic, reserve_hours);
+        }
+        true
+    }
+}
+
 impl LocalFileMessageStore {
     pub(crate) async fn begin_release_checkpoint(
         &self,
@@ -1595,9 +1624,17 @@ impl MessageStoreEngine for LocalFileMessageStore {
         #[cfg(feature = "tieredstore")]
         if let Some(tiered_store) = self.tiered_store.as_ref() {
             result.insert("tieredStoreConfigured".to_string(), "true".to_string());
+            let (ready, blocked) = tiered_store.dispatch_status();
+            result.insert("tieredDispatchReady".to_string(), ready.to_string());
+            result.insert("tieredBlockedQueues".to_string(), blocked.to_string());
+            let cleanup = tiered_store.cleanup_metrics();
             result.insert(
-                "tieredDispatchReady".to_string(),
-                tiered_store.is_dispatch_ready().to_string(),
+                "tieredCleanupConsecutiveFailures".to_string(),
+                cleanup.consecutive_failures.to_string(),
+            );
+            result.insert(
+                "tieredCleanupLastError".to_string(),
+                cleanup.last_error.unwrap_or_default().to_string(),
             );
             result.insert(
                 "tieredMinimumPinnedWalSegment".to_string(),
@@ -1954,7 +1991,7 @@ impl MessageStoreEngine for LocalFileMessageStore {
 
     fn delete_topics(&self, delete_topics: Vec<&CheetahString>) -> i32 {
         let delete_topics = delete_topics.into_iter().cloned().collect::<Vec<_>>();
-        self.delete_topics_inner(&delete_topics)
+        self.delete_topics_inner(&delete_topics, false)
     }
 
     fn clean_unused_topic(&self, retain_topics: &HashSet<String>) -> i32 {
@@ -1970,7 +2007,23 @@ impl MessageStoreEngine for LocalFileMessageStore {
             })
             .cloned()
             .collect::<Vec<_>>();
-        self.delete_topics_inner(&topics_to_delete)
+        #[cfg(feature = "tieredstore")]
+        let topics_to_delete = if let Some(tiered) = &self.tiered_store {
+            let mut names = tiered.topic_names();
+            for topic in &topics_to_delete {
+                names.remove(topic.as_str());
+            }
+            let mut topics = topics_to_delete;
+            topics.extend(
+                names
+                    .difference(retain_topics)
+                    .map(|name| CheetahString::from(name.as_str())),
+            );
+            topics
+        } else {
+            topics_to_delete
+        };
+        self.delete_topics_inner(&topics_to_delete, true)
     }
 
     fn clean_expired_consumer_queue(&self) {
@@ -2301,6 +2354,10 @@ impl MessageStoreEngine for LocalFileMessageStore {
         let previous_role = self.store_runtime_state.broker_role();
         self.commit_log.sync_broker_role(broker_role);
         self.refresh_controller_confirm_offset_after_role_change();
+        #[cfg(feature = "tieredstore")]
+        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
+            pull.local_history_changed(None);
+        }
         self.sync_timer_message_store_role();
         #[cfg(feature = "extended_timeline")]
         if let Err(error) = self.sync_extended_timeline_controller_role(previous_role, broker_role, 0) {
@@ -2327,6 +2384,10 @@ impl MessageStoreEngine for LocalFileMessageStore {
         }
         self.commit_log.sync_broker_role(broker_role);
         self.refresh_controller_confirm_offset_after_role_change();
+        #[cfg(feature = "tieredstore")]
+        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
+            pull.local_history_changed(None);
+        }
         self.sync_timer_message_store_role();
         Ok(true)
     }
@@ -2410,6 +2471,10 @@ impl MessageStoreEngine for LocalFileMessageStore {
         }
         let mut consume_queue_store = self.consume_queue_store.clone();
         consume_queue_store.recover_offset_table(self.commit_log.get_min_offset());
+        #[cfg(feature = "tieredstore")]
+        if let Some(pull) = self.tiered_store.as_ref().and_then(|s| s.inner().pull_dispatcher()) {
+            pull.local_history_changed(Some(offset_to_truncate));
+        }
         Ok(true)
     }
 

@@ -185,7 +185,10 @@ impl MappedFileBuilder {
         self.size(gb.saturating_mul(1024 * 1024 * 1024))
     }
 
-    /// Sets the flush strategy.
+    /// Stores the requested flush strategy and returns the builder.
+    ///
+    /// [`Self::build`] currently accepts only [`FlushStrategy::Async`], which is
+    /// the default. It rejects any other value before creating a file.
     ///
     /// # Arguments
     ///
@@ -197,11 +200,13 @@ impl MappedFileBuilder {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// use std::time::Duration;
+    /// ```
+    /// use rocketmq_store::{FlushStrategy, MappedFileBuilder};
     ///
-    /// let builder = MappedFileBuilder::new("data/file")
-    ///     .flush_strategy(FlushStrategy::periodic(Duration::from_millis(500)));
+    /// let builder = MappedFileBuilder::new("00000000000000000000")
+    ///     .size(4096)
+    ///     .flush_strategy(FlushStrategy::Async);
+    /// assert_eq!(builder.get_flush_strategy(), &FlushStrategy::Async);
     /// ```
     pub fn flush_strategy(mut self, strategy: FlushStrategy) -> Self {
         self.flush_strategy = strategy;

@@ -23,6 +23,7 @@ use crate::file::TieredFileSegment;
 use crate::provider::BuiltinTieredStoreProviderFactory;
 use crate::provider::MemoryProvider;
 use crate::provider::PosixProvider;
+use crate::provider::RateLimitedProvider;
 use crate::provider::TieredStoreProvider;
 use crate::provider::TieredStoreProviderFactory;
 
@@ -30,6 +31,8 @@ use crate::provider::TieredStoreProviderFactory;
 pub enum ProviderKind {
     Posix(PosixProvider),
     Memory(MemoryProvider),
+    LimitedPosix(RateLimitedProvider<PosixProvider>),
+    LimitedMemory(RateLimitedProvider<MemoryProvider>),
 }
 
 impl ProviderKind {
@@ -72,6 +75,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.segment_size(operation, path).await,
             Self::Memory(provider) => provider.segment_size(operation, path).await,
+            Self::LimitedPosix(provider) => provider.segment_size(operation, path).await,
+            Self::LimitedMemory(provider) => provider.segment_size(operation, path).await,
         }
     }
 
@@ -85,6 +90,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.read(operation, path, position, length).await,
             Self::Memory(provider) => provider.read(operation, path, position, length).await,
+            Self::LimitedPosix(provider) => provider.read(operation, path, position, length).await,
+            Self::LimitedMemory(provider) => provider.read(operation, path, position, length).await,
         }
     }
 
@@ -98,6 +105,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.write(operation, path, position, data).await,
             Self::Memory(provider) => provider.write(operation, path, position, data).await,
+            Self::LimitedPosix(provider) => provider.write(operation, path, position, data).await,
+            Self::LimitedMemory(provider) => provider.write(operation, path, position, data).await,
         }
     }
 
@@ -105,6 +114,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.delete(operation, path).await,
             Self::Memory(provider) => provider.delete(operation, path).await,
+            Self::LimitedPosix(provider) => provider.delete(operation, path).await,
+            Self::LimitedMemory(provider) => provider.delete(operation, path).await,
         }
     }
 
@@ -112,6 +123,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.sync(operation, path).await,
             Self::Memory(provider) => provider.sync(operation, path).await,
+            Self::LimitedPosix(provider) => provider.sync(operation, path).await,
+            Self::LimitedMemory(provider) => provider.sync(operation, path).await,
         }
     }
 
@@ -119,6 +132,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.rename(operation, source, destination).await,
             Self::Memory(provider) => provider.rename(operation, source, destination).await,
+            Self::LimitedPosix(provider) => provider.rename(operation, source, destination).await,
+            Self::LimitedMemory(provider) => provider.rename(operation, source, destination).await,
         }
     }
 
@@ -126,6 +141,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.list(operation, prefix).await,
             Self::Memory(provider) => provider.list(operation, prefix).await,
+            Self::LimitedPosix(provider) => provider.list(operation, prefix).await,
+            Self::LimitedMemory(provider) => provider.list(operation, prefix).await,
         }
     }
 
@@ -133,6 +150,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.delete_prefix(operation, prefix).await,
             Self::Memory(provider) => provider.delete_prefix(operation, prefix).await,
+            Self::LimitedPosix(provider) => provider.delete_prefix(operation, prefix).await,
+            Self::LimitedMemory(provider) => provider.delete_prefix(operation, prefix).await,
         }
     }
 
@@ -140,6 +159,8 @@ impl TieredStoreProvider for ProviderKind {
         match self {
             Self::Posix(provider) => provider.atomic_write(operation, path, data).await,
             Self::Memory(provider) => provider.atomic_write(operation, path, data).await,
+            Self::LimitedPosix(provider) => provider.atomic_write(operation, path, data).await,
+            Self::LimitedMemory(provider) => provider.atomic_write(operation, path, data).await,
         }
     }
 }

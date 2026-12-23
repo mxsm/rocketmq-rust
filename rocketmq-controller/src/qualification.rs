@@ -111,8 +111,12 @@ impl FailoverTimeline {
     ///
     /// # Errors
     ///
-    /// Returns [`QualificationError::UnexpectedMilestone`] if a milestone is missing,
-    /// duplicated, or recorded out of order.
+    /// Returns `TimelineComplete` if all milestones have been recorded.
+    /// Otherwise, an out-of-order or repeated milestone returns
+    /// `UnexpectedMilestone`. This method also propagates `DurationOverflow`
+    /// if the elapsed microseconds do not fit in `u64` and
+    /// `ElapsedTimeRegression` if the clock reading in whole microseconds
+    /// is below the last recorded value.
     pub fn record_now(&mut self, milestone: FailoverMilestone) -> Result<(), QualificationError> {
         self.record_elapsed(milestone, self.started_at.elapsed())
     }

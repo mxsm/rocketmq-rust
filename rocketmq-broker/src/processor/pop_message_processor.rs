@@ -458,7 +458,13 @@ where
                 false,
             )
             .await;
+        let is_order = request_header.order.unwrap_or(false);
         if !self.queue_lock_manager().try_lock_with_key(lock_key.clone()).await {
+            // The queue is in use, and its backlog cannot be popped in order until that ends. Counting
+            // it would wake the waiting ordered POPs over and over; the ack notifies them instead.
+            if is_order {
+                return rest_num;
+            }
             let max_offset = match self.context.store.max_offset(topic, queue_id) {
                 Ok(offset) => offset,
                 Err(_) => {
@@ -497,7 +503,6 @@ where
                 true,
             )
             .await;
-        let is_order = request_header.order.unwrap_or(false);
         if is_order {
             if self.context.order.check_block(
                 attempt_id,
@@ -555,7 +560,6 @@ where
         };
         let atomic_rest_num = AtomicI64::new(rest_num);
         let atomic_offset = AtomicI64::new(offset);
-        let final_offset = offset;
 
         let result = match get_message_result_inner {
             None => None,
@@ -582,7 +586,7 @@ where
                                     &request_header.consumer_group,
                                     topic,
                                     queue_id,
-                                    offset,
+                                    value.next_begin_offset(),
                                     request_header.max_msg_nums as i32
                                         - get_message_result.message_mapped_list().len() as i32,
                                     message_filter,
@@ -604,6 +608,9 @@ where
                 }
             }
         };
+        // The batch starts at the corrected offset when the stored one was out of range, so the commit,
+        // the checkpoint and the response have to start there too.
+        let final_offset = atomic_offset.load(Ordering::Acquire);
         match result {
             None => {
                 let max_offset = match self.context.store.max_offset(topic, queue_id) {
@@ -1390,6 +1397,136 @@ mod tests {
     fn normal_pop_keeps_random_rotation() {
         let queues: Vec<i32> = (0..4).map(|index| pop_queue_id(index, 4, 2, None)).collect();
         assert_eq!(queues, vec![2, 3, 0, 1]);
+    }
+
+    #[tokio::test]
+    async fn pop_starts_at_the_corrected_offset_when_the_stored_one_was_cleaned() {
+        use rocketmq_store::BrokerReadStore;
+
+        let topic = CheetahString::from_static_str("orders");
+        let group = CheetahString::from_static_str("group");
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-corrected-offset").await;
+        runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        let ordered_group = CheetahString::from_static_str("ordered-group");
+        runtime.seed_pop_topic_and_group_for_test(&topic, &ordered_group);
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        let mut physical_offset = 0;
+        for _ in 0..3 {
+            physical_offset = admin.message_store().unwrap().get_max_phy_offset();
+            let message = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"body"));
+            assert!(admin.put_message(message).await.unwrap().is_ok());
+        }
+        runtime.reput_message_store_once_for_test().await;
+        runtime.with_message_store_mut_for_test(|store| {
+            // The CommitLog starts at the third message, so queue offsets 0 and 1 are gone.
+            let queue = store.find_consume_queue(&topic, 0).unwrap();
+            queue.read().correct_min_offset(physical_offset);
+            assert_eq!(queue.read().get_min_offset_in_queue(), 2);
+        });
+        let processor = runtime.pop_message_processor_for_test();
+        processor
+            .context
+            .offsets
+            .commit_offset("test".into(), &group, &topic, 0, 0);
+
+        let mut corrected_start = String::new();
+        ExtraInfoUtil::build_start_offset_info(&mut corrected_start, &topic, 0, 2);
+
+        let (result, rest_num, start_offset_info) = pop_from_queue(&processor, &topic, &group, false).await;
+        assert_eq!(result.message_count(), 1);
+        assert_eq!(rest_num, 0);
+        assert_eq!(start_offset_info, corrected_start);
+        let lock_key = CheetahString::from_string(KeyBuilder::build_polling_key(&topic, &group, 0));
+        let checkpoints = processor.pop_buffer_merge_service.queued_checkpoints(&lock_key).await;
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(checkpoints[0].start_offset, 2);
+        assert_eq!(checkpoints[0].index_of_ack(2), 0);
+        drop(result);
+
+        processor
+            .context
+            .offsets
+            .commit_offset("test".into(), &ordered_group, &topic, 0, 0);
+        let (result, _, start_offset_info) = pop_from_queue(&processor, &topic, &ordered_group, true).await;
+        assert_eq!(result.message_count(), 1);
+        assert_eq!(start_offset_info, corrected_start);
+        // An ordered POP keeps the start of the batch as the committed offset until it is acked.
+        assert_eq!(
+            admin.consumer_offset_manager().query_offset(&ordered_group, &topic, 0),
+            2
+        );
+        drop(result);
+        drop(processor);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
+
+    #[tokio::test]
+    async fn an_ordered_pop_does_not_report_the_backlog_of_a_queue_in_use() {
+        let topic = CheetahString::from_static_str("orders");
+        let group = CheetahString::from_static_str("group");
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-ordered-backlog").await;
+        runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        for _ in 0..3 {
+            let message = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"body"));
+            assert!(admin.put_message(message).await.unwrap().is_ok());
+        }
+        runtime.reput_message_store_once_for_test().await;
+        let processor = runtime.pop_message_processor_for_test();
+        assert!(processor.queue_lock_manager().try_lock(&topic, &group, 0).await);
+
+        assert_eq!(pop_from_queue(&processor, &topic, &group, false).await.1, 3);
+        assert_eq!(pop_from_queue(&processor, &topic, &group, true).await.1, 0);
+        drop(processor);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
+
+    async fn pop_from_queue<MS: BrokerReadWriteStore>(
+        processor: &PopMessageProcessor<MS>,
+        topic: &CheetahString,
+        group: &CheetahString,
+        order: bool,
+    ) -> (GetMessageResult, i64, String) {
+        let header = PopMessageRequestHeader {
+            consumer_group: group.clone(),
+            topic: topic.clone(),
+            queue_id: 0,
+            max_msg_nums: 8,
+            invisible_time: 30_000,
+            poll_time: 0,
+            born_time: 0,
+            init_mode: ConsumeInitMode::MIN,
+            exp_type: None,
+            exp: None,
+            order: Some(order),
+            attempt_id: None,
+            topic_request_header: None,
+        };
+        let mut result = GetMessageResult::new();
+        let mut start_offset_info = String::new();
+        let rest_num = processor
+            .pop_msg_from_queue(
+                topic,
+                &CheetahString::empty(),
+                false,
+                &mut result,
+                &header,
+                0,
+                0,
+                0,
+                PopCallerHost::Retained(&"test".into()),
+                current_millis(),
+                None,
+                &mut start_offset_info,
+                &mut String::new(),
+                &mut String::new(),
+            )
+            .await;
+        (result, rest_num, start_offset_info)
     }
 
     fn temp_test_root(label: &str) -> PathBuf {

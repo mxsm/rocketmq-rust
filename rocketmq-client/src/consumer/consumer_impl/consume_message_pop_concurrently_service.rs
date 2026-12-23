@@ -325,7 +325,6 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopConcurrentlyService {
             );
             if let Err(error) = self.consume_scheduler.schedule(request).await {
                 let request = error.into_item();
-                request.process_queue.inc_found_msg(request.msgs.len());
                 warn!(
                     "POP concurrent consume request rejected during shutdown, group={}, mq={}, msgs={}",
                     self.consumer_group,
@@ -395,14 +394,14 @@ impl ConsumeMessagePopConcurrentlyService {
                     self.consumer_group, consume_request.message_queue
                 );
             }
-            for _ in acked_messages {
-                consume_request.process_queue.ack();
-            }
+            consume_request.process_queue.dec_found_msg(acked_messages.len());
+            consume_request.pending_acks -= acked_messages.len();
         }
 
         for i in (ack_index + 1) as usize..consume_request.msgs.len() {
             let msg = &consume_request.msgs[i];
             consume_request.process_queue.ack();
+            consume_request.pending_acks -= 1;
             if msg.meta.reconsume_times >= self.get_max_reconsume_times() {
                 self.check_need_ack_or_delay(msg).await;
                 continue;
@@ -508,6 +507,7 @@ impl ConsumeMessagePopConcurrentlyService {
 }
 
 struct ConsumeRequest {
+    pending_acks: usize,
     msgs: Vec<Arc<StoredMessage>>,
     process_queue: Arc<PopProcessQueue>,
     message_queue: MessageQueue,
@@ -516,6 +516,15 @@ struct ConsumeRequest {
     consumer_group: CheetahString,
     message_listener: ArcMessageListenerConcurrently,
     default_mqpush_consumer_impl: Option<Arc<DefaultMQPushConsumerImpl>>,
+}
+
+impl Drop for ConsumeRequest {
+    fn drop(&mut self) {
+        // Shutdown, expiry or cancellation can leave part of a batch unprocessed.
+        if self.pending_acks > 0 {
+            self.process_queue.dec_found_msg(self.pending_acks);
+        }
+    }
 }
 
 impl ConsumeRequest {
@@ -535,7 +544,9 @@ impl ConsumeRequest {
 
         let msgs_arc: Vec<Arc<StoredMessage>> = msgs.into_iter().map(Arc::new).collect();
 
+        process_queue.inc_found_msg(msgs_arc.len());
         Self {
+            pending_acks: msgs_arc.len(),
             msgs: msgs_arc,
             process_queue,
             message_queue,
@@ -595,7 +606,6 @@ impl ConsumeRequest {
                 "the pop message time out so abort consume. popTime={} invisibleTime={}, group={} {}",
                 self.pop_time, self.invisible_time, self.consumer_group, self.message_queue
             );
-            self.process_queue.inc_found_msg(self.msgs.len());
             return;
         }
         let Some(default_mqpush_consumer_impl) = self.default_mqpush_consumer_impl.as_ref().cloned() else {
@@ -769,7 +779,6 @@ impl ConsumeRequest {
                 self.consumer_group, self.message_queue,
             );
         } else if self.is_pop_timeout() {
-            self.process_queue.inc_found_msg(self.msgs.len());
             warn!(
                 "processQueue invalid or popTimeout. isDropped={}, isPopTimeout={}, messageQueue={}, msgs={}",
                 self.process_queue.is_dropped(),
@@ -1040,6 +1049,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_pop_messages_are_released_on_shutdown_and_rejection() {
+        let service = Arc::new(new_service(None));
+        let queue = PopProcessQueue::new();
+        service
+            .submit_pop_consume_request(
+                service.clone(),
+                vec![pop_message(), pop_message()],
+                &queue,
+                &message_queue(),
+            )
+            .await;
+        assert_eq!(queue.get_wai_ack_msg_count(), 2);
+
+        service.shutdown(100).await;
+        assert_eq!(queue.get_wai_ack_msg_count(), 0);
+        service
+            .submit_pop_consume_request(service.clone(), vec![pop_message()], &queue, &message_queue())
+            .await;
+        assert_eq!(queue.get_wai_ack_msg_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn expired_pop_request_releases_its_messages() {
+        let service = Arc::new(new_service(None));
+        let queue = Arc::new(PopProcessQueue::new());
+        let request = ConsumeRequest::new(
+            vec![StoredMessage::default()],
+            queue.clone(),
+            message_queue(),
+            consumer_group(),
+            listener(),
+            None,
+        );
+
+        request.run(service).await;
+        assert_eq!(queue.get_wai_ack_msg_count(), 0);
+    }
+
+    #[tokio::test]
     async fn shutdown_closes_concurrency_limiter_like_java_executor_shutdown() {
         let service = new_service(None);
 
@@ -1052,7 +1100,6 @@ mod tests {
     async fn process_consume_result_without_default_impl_does_not_panic() {
         let service = new_service(None);
         let process_queue = Arc::new(PopProcessQueue::new());
-        process_queue.inc_found_msg(1);
         let mut request = ConsumeRequest::new(
             vec![pop_message()],
             process_queue.clone(),
@@ -1061,6 +1108,7 @@ mod tests {
             listener(),
             None,
         );
+        assert_eq!(process_queue.get_wai_ack_msg_count(), 1);
         let context = ConsumeConcurrentlyContext::new(message_queue());
 
         service
@@ -1080,7 +1128,6 @@ mod tests {
         let default_impl = new_default_impl();
         let service = new_service(Some(default_impl.clone()));
         let process_queue = Arc::new(PopProcessQueue::new());
-        process_queue.inc_found_msg(1);
         let mut request = ConsumeRequest::new(
             vec![pop_message()],
             process_queue.clone(),
@@ -1089,6 +1136,7 @@ mod tests {
             listener(),
             Some(default_impl),
         );
+        assert_eq!(process_queue.get_wai_ack_msg_count(), 1);
         let context = ConsumeConcurrentlyContext::new(message_queue());
 
         service

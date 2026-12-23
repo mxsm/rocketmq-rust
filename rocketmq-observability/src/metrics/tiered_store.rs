@@ -44,6 +44,19 @@ pub struct TieredDispatchBehind {
     pub count: i64,
 }
 
+impl TieredDispatchBehind {
+    pub fn from_offsets(topic: String, queue_id: i32, local_max: i64, tiered_max: i64) -> Self {
+        Self {
+            topic,
+            queue_id,
+            file_type: "consume_queue".to_owned(),
+            count: local_max.saturating_sub(tiered_max).max(0),
+        }
+    }
+}
+
+type LagSource = Box<dyn Fn() -> Vec<TieredDispatchBehind> + Send + Sync>;
+
 /// Cloneable Tiered Store recorder bound to one explicit tiered-store telemetry scope.
 #[derive(Clone)]
 pub struct TieredStoreMetricsRecorder {
@@ -227,7 +240,8 @@ impl TieredStoreMetricsRecorder {
 pub struct TieredStoreMetrics {
     recorder: TieredStoreMetricsRecorder,
     dispatch_requests: AtomicU64,
-    dispatch_behind: AtomicU64,
+    in_flight: AtomicU64,
+    lag_source: std::sync::OnceLock<LagSource>,
     commit_failures: AtomicU64,
     fetch_requests: AtomicU64,
     messages_dispatch_total: AtomicU64,
@@ -252,7 +266,8 @@ impl TieredStoreMetrics {
         Self {
             recorder,
             dispatch_requests: AtomicU64::new(0),
-            dispatch_behind: AtomicU64::new(0),
+            in_flight: AtomicU64::new(0),
+            lag_source: std::sync::OnceLock::new(),
             commit_failures: AtomicU64::new(0),
             fetch_requests: AtomicU64::new(0),
             messages_dispatch_total: AtomicU64::new(0),
@@ -277,12 +292,12 @@ impl TieredStoreMetrics {
 
     pub fn record_dispatch_queued(&self) {
         self.record_dispatch_request();
-        self.dispatch_behind.fetch_add(1, Ordering::Relaxed);
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_dispatch_dequeued(&self) {
         let _ = self
-            .dispatch_behind
+            .in_flight
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| value.checked_sub(1));
     }
 
@@ -384,15 +399,15 @@ impl TieredStoreMetrics {
         self.read_ahead_cache_hit_total.load(Ordering::Relaxed)
     }
 
+    /// Read the two queue ends at collection time. The caller must hold
+    /// only weak references to the store that owns this recorder.
+    pub fn bind_dispatch_behind(&self, source: impl Fn() -> Vec<TieredDispatchBehind> + Send + Sync + 'static) {
+        self.lag_source.get_or_init(|| Box::new(source));
+    }
+
     pub fn observable_values(&self) -> TieredStoreObservableValues {
-        let dispatch_behind = self.dispatch_behind.load(Ordering::Relaxed) as i64;
         TieredStoreObservableValues {
-            dispatch_behind: vec![TieredDispatchBehind {
-                topic: "ALL".to_owned(),
-                queue_id: -1,
-                file_type: "commitlog".to_owned(),
-                count: dispatch_behind,
-            }],
+            dispatch_behind: self.lag_source.get().map_or_else(Vec::new, |source| source()),
             read_ahead_cache_count: self.read_ahead_cache_count.load(Ordering::Relaxed) as i64,
             read_ahead_cache_bytes: self.read_ahead_cache_bytes.load(Ordering::Relaxed) as i64,
         }
@@ -854,6 +869,26 @@ mod tests {
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
+
+    #[test]
+    fn tiered_dispatch_behind_observes_queues_at_collection_time() {
+        let metrics = TieredStoreMetrics::default();
+        metrics.record_dispatch_queued();
+        assert!(metrics.observable_values().dispatch_behind.is_empty());
+        let end = std::sync::Arc::new(AtomicU64::new(4));
+        let committed = end.clone();
+        metrics.bind_dispatch_behind(move || {
+            vec![
+                TieredDispatchBehind::from_offsets("TopicA".into(), 0, 11, committed.load(Ordering::Relaxed) as i64),
+                TieredDispatchBehind::from_offsets("TopicA".into(), 1, 12, 10),
+            ]
+        });
+        let values = metrics.observable_values().dispatch_behind;
+        assert_eq!((values[0].count, values[1].count), (7, 2));
+        assert_eq!(values[1].file_type, "consume_queue");
+        end.store(12, Ordering::Relaxed);
+        assert_eq!(metrics.observable_values().dispatch_behind[0].count, 0);
+    }
 
     #[test]
     fn tiered_store_runtime_metrics_count_local_events() {

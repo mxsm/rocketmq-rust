@@ -450,7 +450,8 @@ impl RebalanceService {
         }
 
         let now = current_millis();
-        now - last_success < max_idle_ms
+        // The clock can step back past the last success.
+        now.saturating_sub(last_success) < max_idle_ms
     }
 
     /// Get the service name.

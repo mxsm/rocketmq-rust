@@ -136,7 +136,8 @@ pub struct ScheduledTaskConfig {
     pub name: String,
     /// Delay before the first run; zero means the first run is immediately due.
     pub initial_delay: Duration,
-    /// Delay between completions or fixed-rate tick interval, according to mode.
+    /// For fixed delay, the wait from the end of one run until the next run
+    /// can start. For fixed rate, the interval between scheduled ticks.
     pub period: Duration,
     /// The mode value.
     pub mode: ScheduleMode,

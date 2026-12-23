@@ -4548,26 +4548,27 @@ pub(super) fn query_correction_offset_request(
     command_factory.create_request_command(RequestCode::QueryCorrectionOffset, request_header)
 }
 
-pub(super) fn split_lite_dispatch_value(value: &str) -> Vec<&str> {
-    value
+pub(super) fn single_lite_dispatch_value(value: &str) -> Option<&str> {
+    let mut segments = value
         .split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER)
-        .filter(|segment| !segment.is_empty())
-        .collect()
+        .filter(|segment| !segment.is_empty());
+    let first = segments.next()?;
+    segments.next().is_none().then_some(first)
 }
 
 pub(super) fn parse_lite_order_count_info_like_java(
     order_count_info: Option<&CheetahString>,
     msg_count: usize,
-) -> Option<Vec<i32>> {
+) -> Option<impl Iterator<Item = i32> + '_> {
     let order_count_info = order_count_info?.as_str();
     if order_count_info.trim().is_empty() {
         return None;
     }
-    let infos = order_count_info.split(';').collect::<Vec<_>>();
-    if infos.len() != msg_count {
+    let infos = order_count_info.split(';');
+    if infos.clone().count() != msg_count {
         return None;
     }
-    Some(infos.into_iter().map(parse_lite_order_count_like_java).collect())
+    Some(infos.map(parse_lite_order_count_like_java))
 }
 
 pub(super) fn parse_lite_order_count_like_java(info: &str) -> i32 {
@@ -4577,11 +4578,11 @@ pub(super) fn parse_lite_order_count_like_java(info: &str) -> i32 {
     if !info.contains(MessageConst::KEY_SEPARATOR) {
         return info.parse::<i32>().unwrap_or_default();
     }
-    let split = info.split(MessageConst::KEY_SEPARATOR).collect::<Vec<_>>();
-    if split.len() != 3 {
-        return 0;
+    let mut fields = info.split(MessageConst::KEY_SEPARATOR);
+    match (fields.nth(2), fields.next()) {
+        (Some(count), None) => count.parse::<i32>().unwrap_or_default(),
+        _ => 0,
     }
-    split[2].parse::<i32>().unwrap_or_default()
 }
 
 pub(super) fn filter_retry_topics_like_java(topic_list: &mut TopicList, contain_retry: bool) {
