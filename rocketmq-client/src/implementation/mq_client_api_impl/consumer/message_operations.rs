@@ -923,12 +923,12 @@ impl MQClientAPIImpl {
             let queue_offsets = message
                 .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
                 .unwrap_or_default();
-            let queues = split_lite_dispatch_value(dispatch);
-            let offsets = split_lite_dispatch_value(queue_offsets);
-            if queues.len() != 1 || offsets.len() != 1 {
+            if single_lite_dispatch_value(dispatch).is_none() {
                 continue;
             }
-            let Ok(queue_offset) = offsets[0].parse::<i64>() else {
+            let Some(queue_offset) =
+                single_lite_dispatch_value(queue_offsets).and_then(|value| value.parse::<i64>().ok())
+            else {
                 continue;
             };
             let extra_info = ExtraInfoUtil::build_extra_info_with_offset_cheetah(

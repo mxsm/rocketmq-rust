@@ -13,12 +13,16 @@
 // limitations under the License.
 
 pub mod dispatch_request;
-mod progress;
+pub mod local_source;
+pub(crate) mod progress;
 mod progress_persistence;
+pub mod pull;
 pub mod tiered_dispatcher;
+mod topic_filter;
 
 pub use dispatch_request::TieredDispatchRequest;
 pub use tiered_dispatcher::DefaultTieredDispatcher;
 pub use tiered_dispatcher::TieredDispatchHealth;
 pub use tiered_dispatcher::TieredDispatchReadiness;
 pub use tiered_dispatcher::TieredDispatcher;
+pub use topic_filter::TieredTopicFilter;

@@ -19,9 +19,12 @@ use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::TieredStoreConfig;
+use crate::config::{DispatchMode, TieredStoreConfig};
+use crate::dispatcher::local_source::LocalQueueSource;
+use crate::dispatcher::pull::PullDispatcher;
 use crate::dispatcher::DefaultTieredDispatcher;
 use crate::dispatcher::TieredDispatcher;
+use crate::dispatcher::TieredTopicFilter;
 use crate::factory::TieredProviderOpenPlan;
 use crate::factory::TieredStoreFactory;
 use crate::factory::TieredStoreOpenPlan;
@@ -39,14 +42,24 @@ use crate::service::TieredServiceSet;
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetricsRecorder;
 
+/// The hosting broker's runtime identity. Standalone stores have no named exclusions.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TieredStoreIdentity {
+    pub cluster_name: String,
+    pub broker_name: String,
+}
+
 pub struct TieredStore<P = ProviderKind>
 where
     P: TieredStoreProvider,
 {
     config: Arc<TieredStoreConfig>,
+    identity: TieredStoreIdentity,
     metadata_store: Arc<JsonMetadataStore>,
     flat_file_store: Arc<TieredFlatFileStore<P>>,
-    dispatcher: Arc<DefaultTieredDispatcher<P>>,
+    dispatcher: std::sync::OnceLock<Arc<DefaultTieredDispatcher<P>>>,
+    pull: Option<Arc<PullDispatcher<P>>>,
+    parent: TaskGroup,
     fetcher: Arc<DefaultTieredMessageFetcher<P>>,
     metrics: Arc<TieredStoreMetrics>,
     services: TieredServiceSet<P>,
@@ -111,6 +124,22 @@ impl TieredStore<ProviderKind> {
         parent_task_group: TaskGroup,
     ) -> Result<Self, StoreError> {
         TieredStoreFactory::open_planned_with_metrics(plan, metrics, parent_task_group)
+    }
+
+    /// Opens the broker-owned store with the identity used by its dispatch reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider or store composition failure from the validated plan.
+    pub fn new_planned_with_identity(
+        plan: TieredProviderOpenPlan<BuiltinTieredStoreProviderFactory>,
+        identity: TieredStoreIdentity,
+        metrics: TieredStoreMetricsRecorder,
+        parent_task_group: TaskGroup,
+    ) -> Result<Self, StoreError> {
+        let mut store = Self::new_planned_with_metrics(plan, metrics, parent_task_group)?;
+        store.identity = identity;
+        Ok(store)
     }
 }
 
@@ -196,19 +225,14 @@ where
                 .with_task_group(parent_task_group.clone()),
         );
         let metrics = Arc::new(TieredStoreMetrics::new(metrics));
-        let flat_file_store = Arc::new(TieredFlatFileStore::new_with_metrics(
-            config.clone(),
-            metadata_store.clone(),
-            provider,
-            metrics.clone(),
-        ));
-        let dispatcher = Arc::new(DefaultTieredDispatcher::new_with_metrics(
-            config.clone(),
-            flat_file_store.clone(),
-            shutdown.child_token(),
-            metrics.clone(),
-            parent_task_group.clone(),
-        ));
+        let flat_file_store = Arc::new(
+            TieredFlatFileStore::new_with_metrics(config.clone(), metadata_store.clone(), provider, metrics.clone())
+                .with_capabilities(
+                    provider_descriptor
+                        .map(|descriptor| descriptor.capabilities())
+                        .unwrap_or_default(),
+                ),
+        );
         let fetcher = Arc::new(DefaultTieredMessageFetcher::new_with_metrics(
             config.clone(),
             flat_file_store.clone(),
@@ -217,9 +241,12 @@ where
 
         Ok(Self {
             config,
+            identity: TieredStoreIdentity::default(),
             metadata_store,
             flat_file_store,
-            dispatcher,
+            dispatcher: std::sync::OnceLock::new(),
+            parent: parent_task_group.clone(),
+            pull: None,
             fetcher,
             metrics,
             services: TieredServiceSet::new(parent_task_group),
@@ -232,12 +259,82 @@ where
         self.config.as_ref()
     }
 
+    /// Apply the Broker's reserve.time value to tiered queue and index retention.
+    pub fn update_tiered_topic(&self, topic: &str, reserve_hours: i64) {
+        self.metadata_store.update_topic_retention(topic, reserve_hours);
+    }
+
+    /// Fence the current topic generation and enqueue its purge without doing I/O.
+    pub fn request_topic_deletion(&self, topic: &str) {
+        self.flat_file_store.deletions.request(topic);
+    }
+
+    /// Shared watermark for the source reader and the queued worker.
+    pub fn topic_deletions(&self) -> Arc<crate::service::TopicDeletions> {
+        self.flat_file_store.deletions.clone()
+    }
+
+    /// Includes topics whose local consume queues have already expired.
+    pub fn topic_names(&self) -> std::collections::HashSet<String> {
+        self.flat_file_store.topic_names()
+    }
+
+    pub const fn identity(&self) -> &TieredStoreIdentity {
+        &self.identity
+    }
+
+    /// Select the dispatcher before loading the store. Standalone callers
+    /// without a local queue source retain the legacy path.
+    pub fn with_local_source(mut self, source: Option<Arc<dyn LocalQueueSource>>) -> Result<Self, StoreError> {
+        if let (DispatchMode::Pull, Some(source)) = (self.config.dispatch_mode, source) {
+            self.pull = Some(Arc::new(PullDispatcher::new(
+                self.config.clone(),
+                self.flat_file_store.clone(),
+                source,
+                TieredTopicFilter::new(self.identity.cluster_name.clone(), self.identity.broker_name.clone()),
+                self.metrics.clone(),
+                self.parent.clone(),
+            )?));
+        }
+        Ok(self)
+    }
+
+    pub fn pull_dispatcher(&self) -> Option<&Arc<PullDispatcher<P>>> {
+        self.pull.as_ref()
+    }
+
     pub fn dispatcher(&self) -> Arc<DefaultTieredDispatcher<P>> {
-        self.dispatcher.clone()
+        self.dispatcher
+            .get_or_init(|| {
+                Arc::new(DefaultTieredDispatcher::new_with_metrics(
+                    self.config.clone(),
+                    self.flat_file_store.clone(),
+                    self.shutdown.child_token(),
+                    self.metrics.clone(),
+                    self.parent.clone(),
+                ))
+            })
+            .clone()
     }
 
     pub fn fetcher(&self) -> Arc<DefaultTieredMessageFetcher<P>> {
         self.fetcher.clone()
+    }
+
+    /// First readable queue offset, excluding empty or uncommitted extents.
+    /// This only consults in-memory segment metadata.
+    pub fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        self.flat_file_store.consume_queue_min_offset(topic, queue_id)
+    }
+
+    /// Beginning timestamp of the first committed queue segment, without provider I/O.
+    pub fn earliest_message_timestamp(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        self.flat_file_store.earliest_message_timestamp(topic, queue_id)
+    }
+
+    /// Snapshot of the cleanup gauges for the broker runtime report.
+    pub fn cleanup_metrics(&self) -> crate::file::flat_file_store::CleanupMetrics {
+        self.flat_file_store.cleanup_metrics()
     }
 
     pub fn metrics(&self) -> Arc<TieredStoreMetrics> {
@@ -260,11 +357,17 @@ where
     async fn load(&self) -> Result<(), StoreError> {
         let recover_service = CommitLogRecoverService::new(self.metadata_store.clone(), self.flat_file_store.clone());
         recover_service.recover().await?;
-        self.dispatcher.load_progress().await
+        if self.pull.is_none() {
+            self.dispatcher().load_progress().await?;
+        }
+        Ok(())
     }
 
     async fn start(&self) -> Result<(), StoreError> {
-        self.dispatcher.start().await?;
+        match &self.pull {
+            Some(pull) => pull.start()?,
+            None => self.dispatcher().start().await?,
+        }
         self.services
             .start_cleanup(
                 self.config.clone(),
@@ -275,8 +378,13 @@ where
     }
 
     async fn shutdown(&self) -> Result<(), StoreError> {
+        // The dispatcher drains intake, checkpoints data and cursor, then
+        // closes its persistence admission before services are cancelled.
+        let dispatcher_result = match &self.pull {
+            Some(pull) => pull.shutdown().await.map(|_| ()),
+            None => self.dispatcher().shutdown().await,
+        };
         self.shutdown.cancel();
-        let dispatcher_result = self.dispatcher.shutdown().await;
         let services_result = self.services.shutdown().await;
         let persistence_result = self.metadata_store.drain_pending_writes().await;
         let files_result = self.flat_file_store.shutdown().await;
@@ -289,7 +397,10 @@ where
     async fn destroy(&self) -> Result<(), StoreError> {
         self.flat_file_store.destroy().await?;
         self.metadata_store.destroy().await?;
-        self.dispatcher.destroy_progress().await
+        if self.pull.is_none() {
+            self.dispatcher().destroy_progress().await?;
+        }
+        Ok(())
     }
 }
 
@@ -329,6 +440,52 @@ mod store_api_tests {
     use rocketmq_store_api::StoreLifecycle;
 
     use super::*;
+
+    #[tokio::test]
+    async fn earliest_timestamp_uses_the_first_committed_cq_segment() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let context = RuntimeContext::from_current("tiered-queue-boundary");
+        let store = TieredStore::new(
+            TieredStoreConfig {
+                storage_provider_id: "memory".to_owned(),
+                store_path_root_dir: root.path().into(),
+                ..TieredStoreConfig::default()
+            },
+            context.root_group().clone(),
+        )?
+        .unwrap();
+        assert_eq!(store.consume_queue_min_offset("history", 1), None);
+        assert_eq!(store.earliest_message_timestamp("history", 1), None);
+        let file = store.flat_file_store.get_or_create("history".into(), 1)?;
+        assert_eq!(store.flat_file_store.flat_file_count(), 1);
+        for (offset, timestamp) in [(30, 250), (31, 200), (40, 100)] {
+            if offset == 40 {
+                file.roll_after_gap(offset).await?;
+            }
+            let cl = file
+                .append_commit_log(bytes::Bytes::from_static(b"body"), timestamp)
+                .await?;
+            file.append_consume_queue(
+                offset,
+                crate::file::ConsumeQueueUnit {
+                    commit_log_offset: cl as i64,
+                    size: 4,
+                    tags_code: 0,
+                },
+                timestamp,
+            )
+            .await?;
+            if offset == 30 {
+                assert_eq!(store.consume_queue_min_offset("history", 1), None);
+                assert_eq!(store.earliest_message_timestamp("history", 1), None);
+            }
+            file.commit().await?;
+        }
+        // A clock rollback in a later extent must not change the first segment.
+        assert_eq!(store.consume_queue_min_offset("history", 1), Some(30));
+        assert_eq!(store.earliest_message_timestamp("history", 1), Some(200));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn tiered_store_implements_backend_neutral_lifecycle() {

@@ -2161,6 +2161,22 @@ async fn tieredstore_write_path_dispatches_commitlog_reput_messages() {
         .reput_message_service
         .set_reput_from_offset(append_result.wrote_offset);
     store.reput_once().await;
+    // Reput only wakes the independent reader. Publish durable bytes and
+    // synchronize with its checkpoint before exercising shutdown.
+    let end = store.try_flush().unwrap().durable as u64;
+    assert!(end > 0);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let dispatcher = tiered_store.inner().dispatcher();
+        while dispatcher
+            .health()
+            .cursor()
+            .is_none_or(|cursor| cursor.next_offset() != end)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("tiered reader caught up to flushed reput");
     tiered_store.shutdown().await.expect("shutdown tieredstore dispatcher");
 
     let fetched = tiered_store
@@ -2172,6 +2188,7 @@ async fn tieredstore_write_path_dispatches_commitlog_reput_messages() {
     assert_eq!(fetched.status, TieredGetMessageStatus::Found);
     assert_eq!(fetched.messages.len(), 1);
     assert!(fetched.messages[0]
+        .bytes
         .windows(body.len())
         .any(|window| window == body.as_ref()));
     assert_eq!(tiered_store.metrics().dispatch_requests(), 1);
@@ -5997,7 +6014,7 @@ async fn clean_commit_log_service_never_crosses_derived_wal_pin() {
         store.commit_log.cleanup_handle(),
         store.running_flags.clone(),
         cleanup_policy,
-        Some(Arc::new(|| Some(32))),
+        Some(Arc::new(|_| Some(32))),
     ));
 
     expire_commit_log_files_for_cleanup(&temp_dir);

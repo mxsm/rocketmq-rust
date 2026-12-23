@@ -139,13 +139,17 @@ impl TieredStoreProvider for MemoryProvider {
         Ok(())
     }
 
-    async fn list(&self, _operation: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
-        let prefix_with_separator = format!("{prefix}/");
+    async fn list(&self, operation: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
+        let prefix_with_separator = format!("{}/", prefix.trim_end_matches('/'));
         let mut paths = self
             .files
             .read()
             .keys()
-            .filter(|path| **path == prefix || path.starts_with(&prefix_with_separator))
+            .filter(|path| {
+                (prefix.is_empty() && operation == StoreOperation::Load)
+                    || **path == prefix
+                    || path.starts_with(&prefix_with_separator)
+            })
             .cloned()
             .collect::<Vec<_>>();
         paths.sort();
@@ -153,7 +157,7 @@ impl TieredStoreProvider for MemoryProvider {
     }
 
     async fn delete_prefix(&self, _operation: StoreOperation, prefix: String) -> Result<(), StoreError> {
-        let prefix_with_separator = format!("{prefix}/");
+        let prefix_with_separator = format!("{}/", prefix.trim_end_matches('/'));
         self.files
             .write()
             .retain(|path, _| *path != prefix && !path.starts_with(&prefix_with_separator));

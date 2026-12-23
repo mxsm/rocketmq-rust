@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -30,11 +31,13 @@ use rocketmq_store_api::StoreContractViolation;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use super::progress_persistence::PersistedTieredProgress;
 use super::progress_persistence::TieredProgressPersistence;
 use crate::config::TieredStoreConfig;
 use crate::dispatcher::TieredDispatchRequest;
+use crate::metadata::JsonMetadataStore;
 
 /// Readiness state of the Tiered CommitLog-derived delivery path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,7 @@ pub struct TieredDispatchHealth {
     oldest_failed_at_millis: Option<u64>,
     minimum_pinned_offset: Option<u64>,
     minimum_pinned_wal_segment: Option<u64>,
+    persistence_failures: u64,
 }
 
 impl TieredDispatchHealth {
@@ -73,7 +77,8 @@ impl TieredDispatchHealth {
             oldest_retry_age: Duration::ZERO,
             oldest_failed_at_millis: None,
             minimum_pinned_offset: None,
-            minimum_pinned_wal_segment: None,
+            minimum_pinned_wal_segment: Some(0),
+            persistence_failures: 0,
         }
     }
 
@@ -82,12 +87,18 @@ impl TieredDispatchHealth {
         matches!(self.readiness, TieredDispatchReadiness::Healthy)
     }
 
+    /// Consecutive failed checkpoint writes, reset after a successful write.
+    pub const fn persistence_failures(&self) -> u64 {
+        self.persistence_failures
+    }
+
     /// Returns the stable readiness/alert reason.
     pub const fn readiness(&self) -> TieredDispatchReadiness {
         self.readiness
     }
 
-    /// Returns the last atomically persisted global Tiered cursor.
+    /// Returns live dispatch progress. During a checkpoint error this falls back to the durable cursor.
+    /// Only the durable cursor is used to release WAL segments.
     pub const fn cursor(&self) -> Option<DerivedCursor> {
         self.cursor
     }
@@ -245,10 +256,14 @@ pub(crate) struct TieredProgressTracker {
     retry_backoff_initial: Duration,
     retry_backoff_max: Duration,
     source_wal_segment_size: u64,
+    metadata: Arc<JsonMetadataStore>,
+    durable: RwLock<Option<DerivedCursor>>,
     persistence: TieredProgressPersistence,
     state: Mutex<TieredProgressState>,
     health: Arc<RwLock<TieredDispatchHealth>>,
     loaded: AtomicBool,
+    shutdown: CancellationToken,
+    source_minimum: OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>,
 }
 
 impl TieredProgressTracker {
@@ -256,6 +271,8 @@ impl TieredProgressTracker {
         config: &TieredStoreConfig,
         health: Arc<RwLock<TieredDispatchHealth>>,
         task_group: TaskGroup,
+        shutdown: CancellationToken,
+        metadata: Arc<JsonMetadataStore>,
     ) -> Self {
         Self {
             source_epoch: config.source_epoch,
@@ -265,10 +282,14 @@ impl TieredProgressTracker {
             retry_backoff_initial: config.retry_backoff_initial.max(Duration::from_millis(1)),
             retry_backoff_max: config.retry_backoff_max.max(config.retry_backoff_initial),
             source_wal_segment_size: config.source_wal_segment_size.max(1),
+            metadata,
+            durable: RwLock::new(None),
             persistence: TieredProgressPersistence::new(config.store_path_root_dir.clone(), task_group),
             state: Mutex::new(TieredProgressState::default()),
             health,
             loaded: AtomicBool::new(false),
+            shutdown,
+            source_minimum: OnceLock::new(),
         }
     }
 
@@ -296,7 +317,13 @@ impl TieredProgressTracker {
             .map_err(|source| crate::error::state_corrupted_source(StoreOperation::Load, source))?;
         let cursor = checkpoint.cursor();
         if cursor.source_epoch() != self.source_epoch {
-            return Err(crate::error::state_corrupted(StoreOperation::Load));
+            self.mark_unready(TieredDispatchReadiness::CursorInvariantViolated);
+            tracing::error!(
+                expected = self.source_epoch,
+                actual = cursor.source_epoch(),
+                "tiered source epoch changed"
+            );
+            return Ok(());
         }
 
         let mut retries = BTreeMap::new();
@@ -313,14 +340,91 @@ impl TieredProgressTracker {
             cursor: Some(cursor),
             retries,
         };
+        *self.durable.write() = Some(cursor);
         let readiness = self.health_readiness(&state, now_millis);
         self.refresh_health(&state, now_millis, readiness);
         *self.state.lock().await = state;
         Ok(())
     }
 
+    pub(crate) fn register_source(&self, minimum: impl Fn() -> u64 + Send + Sync + 'static) -> Result<(), StoreError> {
+        self.source_minimum
+            .set(Box::new(minimum))
+            .map_err(|_| crate::error::request_invalid(StoreOperation::Start))
+    }
+
+    // A forced deletion can retire an older retry even if the reader is
+    // already caught up or paused on a full ledger. Do not skip queued data.
+    pub(crate) async fn retire_missing_retries(&self, now: u64) -> Result<(), StoreError> {
+        let Some(minimum) = self.source_minimum.get() else {
+            return Ok(());
+        };
+        let (Some(pin), Some(cursor)) = ({
+            let health = self.health.read();
+            (health.minimum_pinned_offset(), health.cursor())
+        }) else {
+            return Ok(());
+        };
+        let floor = minimum().min(cursor.next_offset());
+        if pin < floor {
+            self.resume_at(floor, now).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn initialize(&self, start: u64, now: u64) -> Result<u64, StoreError> {
+        let mut state = self.state.lock().await;
+        if let Some(cursor) = state.cursor {
+            return Ok(cursor.next_offset());
+        }
+        let candidate = TieredProgressState {
+            cursor: Some(DerivedCursor::restore(self.source_epoch, start)),
+            retries: BTreeMap::new(),
+        };
+        self.persist_candidate(&candidate).await?;
+        *state = candidate;
+        self.refresh_health(&state, now, None);
+        Ok(start)
+    }
+
+    pub(crate) async fn resume_at(&self, minimum: u64, now: u64) -> Result<(), StoreError> {
+        let mut state = self.state.lock().await;
+        let start = state.cursor.map_or(0, |cursor| cursor.next_offset());
+        let mut candidate = state.clone();
+        candidate
+            .retries
+            .retain(|record, _| record.physical_offset() >= minimum);
+        if start >= minimum && candidate.retries.len() == state.retries.len() {
+            return Ok(());
+        }
+        let lost_retries = state.retries.len() - candidate.retries.len();
+        let gap_start = state
+            .retries
+            .keys()
+            .map(|record| record.physical_offset())
+            .min()
+            .unwrap_or(start)
+            .min(start);
+        tracing::warn!(
+            start = gap_start,
+            end = minimum,
+            lost_retries,
+            "local CommitLog expired before tiered upload"
+        );
+        candidate.cursor = Some(DerivedCursor::restore(self.source_epoch, start.max(minimum)));
+        self.persist_candidate(&candidate).await?;
+        *state = candidate;
+        self.refresh_health(&state, now, self.health_readiness(&state, now));
+        Ok(())
+    }
+
+    pub(crate) fn persistence_failed(&self) -> bool {
+        self.health.read().readiness == TieredDispatchReadiness::ProgressPersistenceFailed
+    }
+
     pub(crate) async fn destroy(&self) -> Result<(), StoreError> {
         self.persistence.destroy().await?;
+        *self.durable.write() = None;
         let state = TieredProgressState::default();
         *self.state.lock().await = state.clone();
         self.refresh_health(&state, 0, None);
@@ -345,10 +449,10 @@ impl TieredProgressTracker {
         let Some(cursor) = state.cursor else {
             return Ok(RecordDisposition::Deliver);
         };
-        match cursor
-            .prepare(record)
-            .map_err(|source| tiered_contract(StoreOperation::AppendDerived, source))?
-        {
+        match cursor.prepare(record).map_err(|source| {
+            self.mark_unready(TieredDispatchReadiness::CursorInvariantViolated);
+            tiered_contract(StoreOperation::AppendDerived, source)
+        })? {
             CursorAdvanceDisposition::AlreadyCommitted => Ok(RecordDisposition::AlreadyCommitted),
             CursorAdvanceDisposition::Advance(_) => Ok(RecordDisposition::Deliver),
         }
@@ -361,10 +465,10 @@ impl TieredProgressTracker {
         let current = candidate
             .cursor
             .unwrap_or_else(|| DerivedCursor::restore(record.source_epoch(), record.physical_offset()));
-        match current
-            .prepare(record)
-            .map_err(|source| tiered_contract(StoreOperation::AppendDerived, source))?
-        {
+        match current.prepare(record).map_err(|source| {
+            self.mark_unready(TieredDispatchReadiness::CursorInvariantViolated);
+            tiered_contract(StoreOperation::AppendDerived, source)
+        })? {
             CursorAdvanceDisposition::AlreadyCommitted => {
                 if candidate.retries.remove(&record).is_none() {
                     return Ok(());
@@ -375,9 +479,15 @@ impl TieredProgressTracker {
                 candidate.retries.remove(&record);
             }
         }
-        self.persist_candidate(&candidate).await?;
-        *state_guard = candidate.clone();
-        self.refresh_health(&candidate, now_millis, self.health_readiness(&candidate, now_millis));
+        if state_guard.retries.len() != candidate.retries.len() {
+            self.persist_candidate(&candidate).await?;
+        }
+        *state_guard = candidate;
+        self.refresh_health(
+            &state_guard,
+            now_millis,
+            self.health_readiness(&state_guard, now_millis),
+        );
         Ok(())
     }
 
@@ -393,10 +503,10 @@ impl TieredProgressTracker {
         let current = candidate
             .cursor
             .unwrap_or_else(|| DerivedCursor::restore(record.source_epoch(), record.physical_offset()));
-        let advance = match current
-            .prepare(record)
-            .map_err(|source| tiered_contract(StoreOperation::AppendDerived, source))?
-        {
+        let advance = match current.prepare(record).map_err(|source| {
+            self.mark_unready(TieredDispatchReadiness::CursorInvariantViolated);
+            tiered_contract(StoreOperation::AppendDerived, source)
+        })? {
             CursorAdvanceDisposition::AlreadyCommitted => {
                 if !candidate.retries.contains_key(&record) {
                     return Ok(Ok(RetryLedgerRecordResult::AlreadyCommitted));
@@ -440,6 +550,14 @@ impl TieredProgressTracker {
         *state_guard = candidate.clone();
         self.refresh_health(&candidate, now_millis, self.health_readiness(&candidate, now_millis));
         Ok(Ok(RetryLedgerRecordResult::Recorded))
+    }
+
+    pub(crate) async fn has_earlier_retry(&self, request: &TieredDispatchRequest) -> bool {
+        self.state.lock().await.retries.values().any(|retry| {
+            retry.queue_id == request.queue_id
+                && retry.topic == request.topic
+                && retry.queue_offset < request.queue_offset
+        })
     }
 
     pub(crate) async fn due_retries(&self, now_millis: u64) -> Vec<TieredRetryEntry> {
@@ -510,6 +628,20 @@ impl TieredProgressTracker {
         )
     }
 
+    pub(crate) async fn flush(&self) -> Result<(), StoreError> {
+        let state = self.state.lock().await;
+        if state.cursor == *self.durable.read() {
+            return self.metadata.flush_metadata().await;
+        }
+        self.persist_candidate(&state).await?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(duration_millis)
+            .unwrap_or_default();
+        self.refresh_health(&state, now, self.health_readiness(&state, now));
+        Ok(())
+    }
+
     async fn persist_candidate(&self, candidate: &TieredProgressState) -> Result<(), StoreError> {
         let Some(cursor) = candidate.cursor else {
             return Ok(());
@@ -518,14 +650,36 @@ impl TieredProgressTracker {
             checkpoint: DerivedCheckpoint::new(DerivedEngine::Tiered, cursor).encode().to_vec(),
             retries: candidate.retries.values().cloned().collect(),
         };
-        if let Err(error) = self.persistence.persist(&persisted).await {
-            self.mark_unready(TieredDispatchReadiness::ProgressPersistenceFailed);
-            return Err(error);
+        // Retry the very same checkpoint without repeating the provider write.
+        // The published cursor and pin stay at their last durable values.
+        let mut delay = self.retry_backoff_initial;
+        loop {
+            // Holding the asynchronous state mutex fixes the cursor before
+            // any provider sync. Later dispatches cannot overtake this snapshot.
+            let write = async {
+                self.metadata.flush_metadata().await?;
+                self.persistence.persist(&persisted).await
+            };
+            let Err(error) = write.await else {
+                *self.durable.write() = Some(cursor);
+                return Ok(());
+            };
+            {
+                let durable = *self.durable.read();
+                let mut health = self.health.write();
+                health.cursor = durable;
+                health.readiness = TieredDispatchReadiness::ProgressPersistenceFailed;
+                health.persistence_failures = health.persistence_failures.saturating_add(1);
+            }
+            tokio::select! {
+                _ = self.shutdown.cancelled() => return Err(error),
+                _ = tokio::time::sleep(delay) => {}
+            }
+            delay = delay.saturating_mul(2).min(self.retry_backoff_max);
         }
-        Ok(())
     }
 
-    fn validate_epoch(&self, record: DerivedRecordId) -> Result<(), StoreError> {
+    pub(crate) fn validate_epoch(&self, record: DerivedRecordId) -> Result<(), StoreError> {
         if record.source_epoch() == self.source_epoch {
             return Ok(());
         }
@@ -563,11 +717,18 @@ impl TieredProgressTracker {
 
     fn refresh_health(&self, state: &TieredProgressState, now_millis: u64, readiness: Option<TieredDispatchReadiness>) {
         let minimum_pinned_offset = state.retries.keys().map(|record| record.physical_offset()).min();
-        let minimum_pinned_wal_segment =
-            minimum_pinned_offset.map(|offset| offset / self.source_wal_segment_size * self.source_wal_segment_size);
+        let cursor_offset = self.durable.read().map_or(0, |cursor| cursor.next_offset());
+        let pin = minimum_pinned_offset.map_or(cursor_offset, |retry| retry.min(cursor_offset));
+        let minimum_pinned_wal_segment = Some(pin / self.source_wal_segment_size * self.source_wal_segment_size);
         let oldest_failed_at_millis = state.retries.values().map(|entry| entry.first_failed_at_millis).min();
-        *self.health.write() = TieredDispatchHealth {
-            readiness: readiness.unwrap_or(TieredDispatchReadiness::Healthy),
+        let mut health = self.health.write();
+        let readiness = if health.readiness == TieredDispatchReadiness::CursorInvariantViolated {
+            TieredDispatchReadiness::CursorInvariantViolated
+        } else {
+            readiness.unwrap_or(TieredDispatchReadiness::Healthy)
+        };
+        *health = TieredDispatchHealth {
+            readiness,
             cursor: state.cursor,
             retry_count: state.retries.len(),
             retry_source_bytes: retry_source_bytes(&state.retries),
@@ -577,6 +738,7 @@ impl TieredProgressTracker {
             oldest_failed_at_millis,
             minimum_pinned_offset,
             minimum_pinned_wal_segment,
+            persistence_failures: 0,
         };
     }
 }
@@ -610,6 +772,63 @@ mod tests {
     use std::error::Error as _;
 
     use super::*;
+
+    #[tokio::test]
+    async fn forced_expiry_releases_an_unreadable_retry_without_rewinding_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = TieredStoreConfig {
+            store_path_root_dir: dir.path().into(),
+            retry_ledger_max_entries: 1,
+            source_wal_segment_size: 16,
+            ..TieredStoreConfig::default()
+        };
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("tiered-retire-retry");
+        let health = Arc::new(RwLock::new(TieredDispatchHealth::initial()));
+        let tracker = TieredProgressTracker::new(
+            &config,
+            health.clone(),
+            runtime.root_group().clone(),
+            CancellationToken::new(),
+            Arc::new(JsonMetadataStore::new(Arc::new(config.clone()))),
+        );
+        let request = TieredDispatchRequest {
+            topic: "A".into(),
+            queue_id: 0,
+            queue_offset: 0,
+            commit_log_offset: 0,
+            message_size: 16,
+            tags_code: 0,
+            store_timestamp: 1,
+            keys: None,
+            uniq_key: None,
+            offset_id: None,
+            sys_flag: 0,
+            body: Some(Bytes::from_static(&[0; 16])),
+        };
+        tracker
+            .record_failure(DerivedRecordId::try_new(0, 0, 16).unwrap(), &request, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tracker.hard_backpressure());
+        assert_eq!(health.read().minimum_pinned_wal_segment(), Some(0));
+        tracker.register_source(|| 32).unwrap();
+        tracker.retire_missing_retries(2).await.unwrap();
+        assert!(health.read().is_ready());
+        assert_eq!(health.read().retry_count(), 0);
+        assert_eq!(health.read().cursor().unwrap().next_offset(), 16);
+        assert_eq!(health.read().minimum_pinned_wal_segment(), Some(16));
+        tracker.resume_at(32, 3).await.unwrap();
+        assert_eq!(health.read().minimum_pinned_wal_segment(), Some(32));
+
+        let overlap = DerivedRecordId::try_new(0, 28, 8).unwrap();
+        assert!(tracker.classify(overlap).await.is_err());
+        assert_eq!(
+            health.read().readiness(),
+            TieredDispatchReadiness::CursorInvariantViolated
+        );
+        assert_eq!(health.read().cursor().unwrap().next_offset(), 32);
+    }
 
     #[test]
     fn derived_checkpoint_contract_remains_a_typed_source() {

@@ -53,11 +53,7 @@ where
         let request_header = resume.into_request().into_header();
         self.compose_pop_lite_response(
             &request_header,
-            PopLiteCoreResult {
-                body: None,
-                fetched_count: 0,
-                order_count_info: None,
-            },
+            PopLiteCoreResult::default(),
             PopLiteResponseKind::PollingTimeout,
         )
     }
