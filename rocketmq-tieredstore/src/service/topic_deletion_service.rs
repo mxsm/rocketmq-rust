@@ -51,6 +51,10 @@ impl TopicDeletions {
         self.source_end.get_or_init(|| Box::new(end));
     }
 
+    pub(crate) fn local_end(&self) -> i64 {
+        self.source_end.get().map_or(0, |end| end()).max(0)
+    }
+
     pub fn skips(&self, topic: &str, offset: i64) -> bool {
         self.topics.get(topic).is_some_and(|state| offset < state.end)
     }
@@ -64,7 +68,7 @@ impl TopicDeletions {
         if topic.trim().is_empty() || matches!(topic, "." | "..") || topic.contains(['/', '\\', '\0', ':']) {
             return;
         }
-        let end = self.source_end.get().map_or(0, |end| end());
+        let end = self.local_end();
         let mut state = self.topics.entry(topic.to_owned()).or_default();
         state.end = state.end.max(end);
         if state.pending.is_none() {

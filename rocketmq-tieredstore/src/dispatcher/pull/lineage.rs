@@ -55,6 +55,8 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
                 *pending = (*pending).min(truncation.unwrap_or(ROLE_CHANGE));
                 if truncation.is_some() {
                     signal.high.store(0, Ordering::Release);
+                    signal.resume.fetch_min(0, Ordering::AcqRel);
+                    signal.physical_start.fetch_min(*pending, Ordering::AcqRel);
                 }
             }
             ctx.signals.wake(&signal);

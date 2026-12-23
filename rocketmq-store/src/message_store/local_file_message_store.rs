@@ -898,8 +898,14 @@ fn notify_message_arrive_for_multi_dispatch(
 
 #[cfg(feature = "tieredstore")]
 impl crate::store_ports::MessageStore {
-    /// Record the topic retention without I/O. False means tiered storage is disabled.
-    pub fn update_tiered_topic(&self, topic: &str, reserve_hours: i64) -> bool {
+    /// Publish a topic policy without provider I/O. False means the broker has no tiered store.
+    pub fn update_tiered_topic(
+        &self,
+        topic: &str,
+        reserve_hours: i64,
+        policy: rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy,
+    ) -> bool {
+        use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy;
         let local = match self {
             Self::LocalFileStore(store) => store.as_ref(),
             #[cfg(feature = "rocksdb_store")]
@@ -908,7 +914,15 @@ impl crate::store_ports::MessageStore {
         let Some(tiered) = &local.tiered_store else {
             return false;
         };
-        tiered.inner().update_tiered_topic(topic, reserve_hours);
+        let store = tiered.inner();
+        if let Some(pull) = store.pull_dispatcher() {
+            pull.set_topic_policy(topic, policy);
+        }
+        // Retain keeps the existing expiry. Re-enabling also publishes
+        // any retention changes made while tiered writes were disabled.
+        if policy == TieredTopicPolicy::Enabled {
+            store.update_tiered_topic(topic, reserve_hours);
+        }
         true
     }
 }

@@ -45,6 +45,11 @@ pub struct LocalMessage {
 
 /// Synchronous reads of the broker's local consume queues and CommitLog.
 pub trait LocalQueueSource: Send + Sync {
+    /// Existing local queues, including those without a notification since startup.
+    fn queue_ids(&self, _topic: &str) -> Vec<i32> {
+        Vec::new()
+    }
+
     /// Returns None if the queue is absent, without creating it.
     fn queue_range(&self, topic: &str, queue_id: i32) -> Option<LocalQueueRange>;
 

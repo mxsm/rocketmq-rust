@@ -1670,6 +1670,15 @@ mod tiered_reader_tests {
         tiered_store_config: Option<TieredStoreConfig>,
         file_reserved_time: usize,
     ) -> LocalFileMessageStore {
+        load_with_policy(root, tiered_store_config, file_reserved_time, None).await
+    }
+
+    async fn load_with_policy(
+        root: &TempDir,
+        tiered_store_config: Option<TieredStoreConfig>,
+        file_reserved_time: usize,
+        disabled: Option<&str>,
+    ) -> LocalFileMessageStore {
         let config = MessageStoreConfig {
             store_path_root_dir: root.path().to_string_lossy().to_string().into(),
             mapped_file_size_commit_log: FILE_SIZE as _,
@@ -1703,6 +1712,11 @@ mod tiered_reader_tests {
         .unwrap();
         store.wire_owned_root_dependencies().unwrap();
         store.init().await.unwrap();
+        if let Some(topic) = disabled {
+            let mut config = rocketmq_model::common::config::TopicConfig::with_queues(topic, 1, 1);
+            config.attributes.insert("tiered.enable".into(), "false".into());
+            store.topic_config_table.insert(topic.into(), Arc::new(config));
+        }
         assert!(store.load().await);
         store
             .clean_commit_log_service
@@ -2098,6 +2112,58 @@ mod tiered_reader_tests {
         assert_eq!(tiered.inner().pull_dispatcher().unwrap().lineage_repairs(), 0);
         assert_eq!(tiered.metrics().messages_dispatch_total(), 0);
         reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn tiered_topic_switch_releases_wal_and_skips_the_disabled_interval_after_restart() {
+        use rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy;
+        let root = tempfile::tempdir().unwrap();
+        let mut store = open_with(&root, Some(1 << 20)).await;
+        send(&mut store, "switch", 2).await;
+        local(&store, "switch", 2).await;
+        uploaded(&store, "switch", 2).await;
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        tiered
+            .inner()
+            .pull_dispatcher()
+            .unwrap()
+            .set_topic_policy("switch", TieredTopicPolicy::Retain);
+        send(&mut store, "switch", 60).await;
+        local(&store, "switch", 62).await;
+        until(|| tiered.minimum_pinned_wal_segment().is_none()).await;
+        assert_eq!(tiered.inner().metrics().messages_dispatch_total(), 2);
+        assert!(store.commit_log.get_max_offset() > (2 * FILE_SIZE) as i64);
+        let deleted =
+            store
+                .commit_log
+                .delete_expired_files_by_time_before(0, 0, 0, false, 10, tiered.cleanup_pin(false));
+        assert!(deleted >= 1);
+        assert!(store.get_min_phy_offset() >= FILE_SIZE as i64);
+        uploaded(&store, "switch", 2).await;
+        store.shutdown().await;
+        drop(tiered);
+        drop(store);
+
+        let mut store = load_with_policy(&root, Some(tiered_config(&root, Some(1 << 20))), 0, Some("switch")).await;
+        store.start().await.unwrap();
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        let pull = tiered.inner().pull_dispatcher().unwrap();
+        assert!(pull.watermarks().state("switch", 0).is_none());
+        send(&mut store, "switch", 2).await;
+        local(&store, "switch", 64).await;
+        until(|| tiered.minimum_pinned_wal_segment().is_none()).await;
+        assert_eq!(tiered.inner().metrics().messages_dispatch_total(), 0);
+        pull.set_topic_policy("switch", TieredTopicPolicy::Enabled);
+        send(&mut store, "switch", 1).await;
+        local(&store, "switch", 65).await;
+        pull_tail(tiered.inner(), "switch", 65).await;
+        assert_eq!(tiered.inner().metrics().messages_dispatch_total(), 1);
+        let fetcher = tiered.inner().fetcher();
+        for (offset, expected) in [(0, 1), (1, 1), (2, 0), (63, 0), (64, 1)] {
+            let read = fetcher.get_message("switch".into(), 0, offset, 1).await.unwrap();
+            assert_eq!(read.messages.len(), expected, "offset {offset}");
+        }
+        store.shutdown().await;
     }
 
     #[tokio::test]

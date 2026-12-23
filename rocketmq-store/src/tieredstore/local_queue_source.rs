@@ -102,6 +102,14 @@ fn corrupt_record() -> StoreError {
 }
 
 impl LocalQueueSource for StoreLocalQueueSource {
+    fn queue_ids(&self, topic: &str) -> Vec<i32> {
+        self.queues
+            .lock()
+            .get(topic)
+            .map(|queues| queues.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
     fn queue_range(&self, topic: &str, queue_id: i32) -> Option<LocalQueueRange> {
         let queue = self.queue(topic, queue_id)?;
         let queue = queue.read();

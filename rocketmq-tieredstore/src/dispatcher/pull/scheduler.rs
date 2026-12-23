@@ -138,6 +138,10 @@ fn invalid() -> StoreError {
 
 impl<P: TieredStoreProvider> Queue<P> {
     async fn flush(&mut self, ctx: &Context<P>, file: &TieredFlatFile<P>) -> Result<(), StoreError> {
+        if self.signal.resume.load(Ordering::Acquire) < 0 || self.signal.changed.load(Ordering::Acquire) {
+            self.batch = GroupCommit::new(ctx.used.clone());
+            return Ok(());
+        }
         let count = self.batch.len();
         self.batch.commit(&self.signal, file, &ctx.files, &ctx.config).await?;
         ctx.metrics
@@ -150,6 +154,10 @@ impl<P: TieredStoreProvider> Queue<P> {
         let id = self.signal.queue_id;
         let config = &ctx.config;
         let retry = || Some(Instant::now() + RECHECK);
+        let resume = self.signal.resume.load(Ordering::Acquire);
+        if resume < 0 && *self.signal.review.lock() == lineage::IDLE {
+            return Ok(None);
+        }
         if ctx.files.deletions.pending(topic) {
             self.batch = GroupCommit::new(ctx.used.clone());
             self.generation = Weak::new();
@@ -157,7 +165,7 @@ impl<P: TieredStoreProvider> Queue<P> {
         }
         // A delayed signal can outlive a purge. Do not recreate a deleted
         // topic until its local queue actually belongs to a new generation.
-        if ctx.files.deletions.skips(topic, 0) && ctx.files.get(topic, id).is_none() {
+        if resume <= 0 && ctx.files.deletions.skips(topic, 0) && ctx.files.get(topic, id).is_none() {
             let Some(range) = ctx.source.queue_range(topic, id) else {
                 return Ok(None);
             };
@@ -196,6 +204,9 @@ impl<P: TieredStoreProvider> Queue<P> {
                 self.signal.high.fetch_max(range.max_offset, Ordering::AcqRel);
             }
         }
+        if resume < 0 {
+            return Ok(None);
+        }
         let Some(_active) = file.active() else {
             return Ok(retry());
         };
@@ -215,7 +226,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.flush(ctx, &file).await?;
             return Ok(Some(Instant::now()));
         }
-        if draining {
+        if draining && resume == 0 {
             return Ok(None);
         }
         let Some(range) = ctx.source.queue_range(topic, id) else {
@@ -226,6 +237,21 @@ impl<P: TieredStoreProvider> Queue<P> {
         }
         let high = self.signal.high.load(Ordering::Acquire);
         let end = high.min(range.max_offset);
+        if resume > 0 {
+            let committed = file.consume_queue_commit_offset();
+            let (_, gap_end) = ctx.files.metadata_store.queue_gap_summary(topic, id);
+            let prior = committed.max(gap_end);
+            if resume > prior {
+                file.record_pull_gap(prior, resume).await?;
+            }
+            ctx.files.metadata_store.flush().await?;
+            let _ = self
+                .signal
+                .resume
+                .compare_exchange(resume, 0, Ordering::AcqRel, Ordering::Acquire);
+            self.initial = None;
+            return Ok(Some(Instant::now()));
+        }
         let committed = file.consume_queue_commit_offset();
         let start = *self.initial.get_or_insert_with(|| {
             let (gaps, last_gap) = ctx.files.metadata_store.queue_gap_summary(topic, id);
@@ -289,6 +315,26 @@ impl<P: TieredStoreProvider> Queue<P> {
         }
         if units.len() > limit {
             return Err(invalid());
+        }
+        // Consume queues can lag the CommitLog. The first notification
+        // after enabling may still contain writes from the disabled period.
+        let physical_start = self.signal.physical_start.load(Ordering::Acquire);
+        if physical_start > 0 {
+            let mut skip_to = cursor;
+            for unit in units.iter().take_while(|u| u.commit_log_offset < physical_start) {
+                if unit.queue_offset != skip_to || unit.commit_log_offset < 0 {
+                    return Err(invalid());
+                }
+                skip_to += 1;
+            }
+            if skip_to > cursor {
+                self.gaps = file.record_pull_gap(cursor, skip_to).await?;
+                return Ok(Some(Instant::now()));
+            }
+            let _ = self
+                .signal
+                .physical_start
+                .compare_exchange(physical_start, 0, Ordering::AcqRel, Ordering::Acquire);
         }
         let upload_limit = ctx.source.upload_limit();
         let mut next = cursor;
@@ -407,6 +453,15 @@ impl<P: TieredStoreProvider> Queue<P> {
         // Coalesce a burst of small notifications while a partial group is
         // already open. Keep the dirty bit set to avoid a wake for every
         // send. A full group, an elapsed deadline and shutdown take priority.
+        if self.signal.changed.swap(false, Ordering::AcqRel) {
+            // A partial group from the previous policy must never be
+            // flushed by a timer or shutdown after a disable/enable pair.
+            self.batch = GroupCommit::new(ctx.used.clone());
+            self.generation = Weak::new();
+            self.next_read = None;
+            self.due = Some(now);
+            *self.signal.state.write() = QueueState::Healthy;
+        }
         let reviewing = *self.signal.review.lock() != lineage::IDLE;
         if !draining && !reviewing && self.signal.dirty.load(Ordering::Acquire) {
             if let (Some(next), Some(due)) = (self.next_read, self.due) {
@@ -490,7 +545,7 @@ pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usi
         let draining = ctx.stop.is_cancelled();
         let mut next = None;
         for queue in &mut queues {
-            if draining && queue.batch.len() == 0 {
+            if draining && queue.batch.len() == 0 && queue.signal.resume.load(Ordering::Acquire) <= 0 {
                 continue;
             }
             queue.drive(&ctx, draining).await;
