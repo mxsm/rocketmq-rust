@@ -34,6 +34,7 @@ struct Queue<P: TieredStoreProvider> {
     initial: Option<i64>,
     gaps: u64,
     due: Option<Instant>,
+    next_read: Option<Instant>,
 }
 
 fn invalid() -> StoreError {
@@ -96,10 +97,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             if committed > 0 || gaps > 0 {
                 committed.max(last_gap)
             } else {
-                let timestamp = rocketmq_runtime::common::time_utils::current_millis().saturating_sub(120_000);
-                ctx.source
-                    .offset_by_time(topic, id, timestamp as i64)
-                    .clamp(range.min_offset, range.max_offset)
+                ctx.start_offset(topic, id, range)
             }
         });
         // Recovery discards a new, empty tail. A durable gap can therefore
@@ -229,6 +227,22 @@ impl<P: TieredStoreProvider> Queue<P> {
 
     async fn drive(&mut self, ctx: &Context<P>, draining: bool) {
         let now = Instant::now();
+        // Coalesce a burst of small notifications while a partial group is
+        // already open. Keep the dirty bit set to avoid a wake for every
+        // send. A full group, an elapsed deadline and shutdown take priority.
+        if !draining && self.signal.dirty.load(Ordering::Acquire) {
+            if let (Some(next), Some(due)) = (self.next_read, self.due) {
+                if now < next
+                    && now < due
+                    && self
+                        .batch
+                        .can_coalesce(self.signal.high.load(Ordering::Acquire), ctx.config.group_commit_count)
+                {
+                    self.due = Some(next.min(due));
+                    return;
+                }
+            }
+        }
         let dirty = self.signal.dirty.swap(false, Ordering::AcqRel);
         let previous = *self.signal.state.read();
         if matches!(previous, QueueState::Blocked { .. })
@@ -242,6 +256,7 @@ impl<P: TieredStoreProvider> Queue<P> {
         let state = match self.step(ctx, draining).await {
             Ok(due) => {
                 self.due = due;
+                self.next_read = (self.batch.len() > 0).then(|| Instant::now() + RECHECK);
                 if self.gaps > 0 {
                     QueueState::Degraded { gaps: self.gaps }
                 } else {
@@ -286,6 +301,7 @@ pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usi
             initial: None,
             gaps: 0,
             due: None,
+            next_read: None,
         }));
         let draining = ctx.stop.is_cancelled();
         let mut next = None;

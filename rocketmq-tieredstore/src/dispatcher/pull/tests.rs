@@ -539,6 +539,128 @@ async fn retention_and_missing_records_create_persistent_gaps_without_erasing_ol
 }
 
 #[tokio::test]
+async fn gt2_burst_shares_one_cq_read_without_moving_the_oldest_deadline() {
+    let mut f = Fixture::new(64);
+    f.config.group_commit_timeout = Duration::from_millis(30);
+    let store = f.open().await;
+    tokio::time::pause();
+    notify(&store, 1);
+    until(|| f.reads() == 1).await;
+    for high in 2..=32 {
+        notify(&store, high);
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(f.reads(), 1);
+    advance(Duration::from_millis(12)).await;
+    until(|| f.reads() == 32).await;
+    assert_eq!(f.source.ranges.load(SeqCst), 2);
+    advance(Duration::from_millis(20)).await;
+    dispatched(&store, 32).await;
+    tokio::time::resume();
+    ordered(&store, 0, 32).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn gt2_index_acknowledgement_retries_do_not_lose_keys_or_duplicate_records() {
+    for at in [3, 4] {
+        let mut f = Fixture::new(4);
+        f.config.message_index_enable = true;
+        f.provider.at = at;
+        f.provider.fault = Fault::TimeoutAfter;
+        let store = f.open().await;
+        tokio::time::pause();
+        notify(&store, 4);
+        if at == 3 {
+            until(|| pull(&store).watermarks().summary().backoff == 1).await;
+            advance(Duration::from_millis(110)).await;
+        }
+        dispatched(&store, 4).await;
+        tokio::time::resume();
+        assert_eq!(pull(&store).context.files.index_segment_count().await.unwrap(), 1);
+        ordered(&store, 0, 4).await;
+        let hits = store
+            .fetcher()
+            .query_message(TOPIC.into(), "key-1".into(), 10, 0, 10000)
+            .await
+            .unwrap();
+        assert_eq!(hits.values, [Bytes::from_static(&[1; 4])]);
+        store.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn gt2_indexed_group_does_not_issue_per_record_writes() {
+    let mut f = Fixture::new(64);
+    f.config.message_index_enable = true;
+    let store = f.open().await;
+    notify(&store, 64);
+    dispatched(&store, 64).await;
+    let writes = f.writes();
+    store.shutdown().await.unwrap();
+    let reopened = f.open().await;
+    for i in [0, 17, 63] {
+        for key in [format!("key-{i}"), format!("uniq-{i}")] {
+            let hits = reopened
+                .fetcher()
+                .query_message(TOPIC.to_owned(), key, 10, 0, i64::MAX)
+                .await
+                .unwrap();
+            assert_eq!(hits.values, vec![Bytes::from(vec![i as u8; 4])]);
+        }
+    }
+    reopened.shutdown().await.unwrap();
+    assert!(writes <= 4, "64 messages, 128 index keys required {writes} writes");
+}
+
+#[tokio::test]
+async fn gt2_restart_recovers_a_queue_waiting_behind_a_stalled_first_group() {
+    recover_stalled_queue(false).await;
+    recover_stalled_queue(true).await;
+}
+
+async fn recover_stalled_queue(checkpoint_before_stop: bool) {
+    let mut f = Fixture::new(2);
+    f.config.dispatch_worker_count = 1;
+    f.config.shutdown_drain_timeout = Duration::from_millis(50);
+    f.provider.at = 1;
+    f.provider.fault = Fault::Stall;
+    f.source.max.store(2, SeqCst);
+    let store = f.open().await;
+    notify(&store, 2);
+    until(|| f.writes() == 1).await;
+    pull(&store).watermarks().notify(TOPIC, 1, 2);
+    // Neither queue has an uploaded CQ entry. Only the first worker has run.
+    assert_eq!(f.reads(), 2);
+    if checkpoint_before_stop {
+        assert_eq!(pull(&store).checkpointed_queues().await.unwrap().len(), 2);
+    }
+    store.shutdown().await.unwrap();
+    assert!(pull(&store).shutdown_report().deferred);
+    drop(store);
+    f.source.start.store(2, SeqCst);
+    let reopened = f.open().await;
+    let dispatcher = pull(&reopened);
+    let recovered = dispatcher.checkpointed_queues().await.unwrap();
+    let mut ids: Vec<_> = recovered.iter().map(|q| q.queue_id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [0, 1], "a notified queue disappeared on restart");
+    for queue in recovered {
+        dispatcher.watermarks().notify(&queue.topic, queue.queue_id, 2);
+    }
+    dispatched(&reopened, 4).await;
+    for id in [0, 1] {
+        let records = reopened.fetcher().get_message(TOPIC.into(), id, 0, 2).await.unwrap();
+        assert_eq!(records.messages.len(), 2);
+        for (i, msg) in records.messages.iter().enumerate() {
+            assert_eq!(msg.queue_offset, i as i64);
+            assert_eq!(msg.bytes.as_ref(), &[i as u8; 4]);
+        }
+    }
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn keys_and_unique_keys_point_to_tiered_log_positions() {
     let mut f = Fixture::new(2);
     f.config.message_index_enable = true;
