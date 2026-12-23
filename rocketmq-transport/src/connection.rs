@@ -1766,16 +1766,19 @@ impl Connection {
     ///
     /// Converts a `&'static [u8]` to `Bytes` and sends. Use for compile-time
     /// known data (e.g., protocol constants).
-    /// **Automatically marks connection as Degraded on I/O errors.**
     ///
     /// # Arguments
     ///
     /// * `slice` - Static byte slice with `'static` lifetime
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(())`: Slice successfully sent
-    /// - `Err(e)`: Network I/O error occurred (connection marked as Degraded)
+    /// Returns an error before writer submission if the connection limits are
+    /// invalid or the slice exceeds `max_frame_bytes`. A validation failure
+    /// leaves the connection state unchanged.
+    ///
+    /// A closed session, a full writer queue or a write failure can also cause
+    /// an error.
     ///
     /// # Example
     ///
