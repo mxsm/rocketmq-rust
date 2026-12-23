@@ -154,23 +154,27 @@ impl LocalQueueSource for StoreLocalQueueSource {
         if offset < 0 || unit.size <= 0 {
             return Err(corrupt_record());
         }
-        let end = offset.checked_add(i64::from(unit.size)).ok_or_else(corrupt_record)?;
-        if offset < self.log.get_min_offset() || end > self.log.get_max_offset() {
-            return Ok(None);
-        }
-        let Some(selection) = self.log.get_message(offset, unit.size) else {
+        offset.checked_add(i64::from(unit.size)).ok_or_else(corrupt_record)?;
+        // Reput's bounded selection reads the committed prefix without a
+        // page-residency probe. It may return a short tail, or redirect zero
+        // to the new first file after retirement. Neither belongs to this unit.
+        let Some(selection) = self.log.get_data_bounded(offset, unit.size as usize) else {
             return Ok(None);
         };
-        // If the first file was just retired, a lookup at zero can find
-        // the new first file. Never associate its bytes with the old unit.
-        if selection.start_offset() != offset as u64 {
+        if selection.start_offset() != offset as u64 || selection.size() != unit.size {
             return Ok(None);
         }
-        let bytes = selection.try_into_owner_bytes().map_err(|error| {
-            StoreError::new(&rocketmq_error::STORAGE_INTERNAL_FAILURE, StoreOperation::Read)
-                .in_component(StoreComponent::TieredStore)
-                .with_source(error)
-        })?;
+        // Upload can wait for a group deadline or provider retry. Keeping
+        // this borrowed range alive would block a local rewrite or retirement.
+        let bytes = selection
+            .try_get_buffer()
+            .map(bytes::Bytes::copy_from_slice)
+            .map_err(|error| {
+                StoreError::new(&rocketmq_error::STORAGE_INTERNAL_FAILURE, StoreOperation::Read)
+                    .in_component(StoreComponent::TieredStore)
+                    .with_source(error)
+            })?;
+        drop(selection);
         self.parse_index_message(unit, bytes, Some(offset))
     }
 
@@ -316,6 +320,32 @@ mod tests {
         (store, source, requests)
     }
 
+    #[tokio::test]
+    async fn tiered_buffered_reads_release_the_active_file_without_probing_residency() {
+        let root = TempDir::new().unwrap();
+        let (mut store, source, _) = populate(&root, 12).await;
+        let file = store.get_commit_log().last_mapped_file_for_testing().unwrap();
+        let units = source.read_units(TOPIC, 0, 0, 12).unwrap();
+        assert_eq!(units.len(), 12);
+        let metrics = file.get_metrics().unwrap();
+        let probes = || metrics.cache_hits() + metrics.cache_misses();
+        let before = (probes(), file.lifecycle_snapshot().active_leases);
+        let buffered: Vec<_> = units
+            .iter()
+            .map(|unit| source.read_message(unit).unwrap().unwrap())
+            .collect();
+        let after = (probes(), file.lifecycle_snapshot().active_leases);
+        assert_eq!(
+            after, before,
+            "an upload group needs neither a residency probe nor an ongoing read lease"
+        );
+        store.shutdown().await;
+        for (i, message) in buffered.iter().enumerate() {
+            assert_eq!(message.unit.queue_offset, i as i64);
+            assert!(message.bytes.windows(3_000).any(|body| body == [i as u8; 3_000]));
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn local_fields_and_raw_frames_match_reput_across_commit_log_files() {
         let root = TempDir::new().unwrap();
@@ -372,6 +402,11 @@ mod tests {
         let mut invalid = units[0];
         invalid.size -= 1;
         assert!(source.read_message(&invalid).is_err());
+        let mut short_tail = source.read_units(TOPIC, 0, 4, 1).unwrap()[0];
+        short_tail.size += 1;
+        assert!(source.read_message(&short_tail).unwrap().is_none());
+        short_tail.commit_log_offset = i64::MAX;
+        assert!(source.read_message(&short_tail).is_err());
         store.shutdown().await;
     }
 
