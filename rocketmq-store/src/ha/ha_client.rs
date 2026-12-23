@@ -69,13 +69,12 @@ pub trait HAClient: Sync {
     /// Timestamp in milliseconds since epoch
     fn get_last_write_timestamp(&self) -> i64;
 
-    /// Get the current state of the HA connection
-    ///
-    /// # Returns
-    /// The current connection state
+    /// Returns the connection state if the read lock is immediately available.
+    /// Otherwise returns `HAConnectionState::Ready` as a fallback.
     fn get_current_state(&self) -> HAConnectionState;
 
-    /// Change the current state of the HA connection (for testing)
+    /// Attempts to change the connection state for testing.
+    /// If the write lock is unavailable, this call leaves the state unchanged.
     ///
     /// # Parameters
     /// * `ha_connection_state` - The new state to set
