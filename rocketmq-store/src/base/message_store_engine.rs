@@ -152,7 +152,9 @@ impl PutMessagePreflight {
         self.running_flags.get_flag_bits()
     }
 
-    /// Returns whether the commit-log lock has exceeded the configured busy timeout.
+    /// Returns `true` when the elapsed time since the recorded commit-log lock
+    /// start is strictly greater than `busy_timeout_millis` and strictly less
+    /// than `10_000_000` milliseconds.
     pub fn is_os_page_cache_busy(&self, busy_timeout_millis: u64) -> bool {
         let begin = self.begin_time_in_lock.load(Ordering::Relaxed);
         let elapsed = current_millis().saturating_sub(begin);
