@@ -290,15 +290,15 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// and `orders-1` hold offsets for two queues of `orders`.
     fn set_topic_queue_table(&mut self, topic_queue_table: HashMap<CheetahString, i64>);
 
-    /// Removes the mapping for a specific topic and queue ID from the topic queue table.
+    /// Clears offset tracking for the specified topic and queue ID.
     ///
-    /// This method is used to remove the consume queue associated with a given topic and queue ID
-    /// from the internal mapping. It is typically called when a consume queue is no longer needed
-    /// or when cleaning up resources.
+    /// The local store removes the simple, batch and LMQ offset entries
+    /// and evicts the cached append handle. This method does not destroy
+    /// the consume queue or remove it from the consume queue table.
     ///
     /// # Arguments
-    /// * `topic` - A string slice that holds the name of the topic.
-    /// * `queue_id` - An integer representing the ID of the queue to be removed.
+    /// * `topic` - Topic name.
+    /// * `queue_id` - Queue ID whose offsets should be cleared.
     fn remove_topic_queue_table(&mut self, topic: &CheetahString, queue_id: i32);
 
     /// Get topic queue table
