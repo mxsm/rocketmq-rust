@@ -301,8 +301,6 @@ where
     }
 
     pub async fn cleanup_expired(&self, now_millis: i64) -> Result<(), StoreError> {
-        let reserved_millis = self.config.file_reserved_time.as_millis() as i64;
-        let expire_before_millis = now_millis.saturating_sub(reserved_millis);
         let flat_files = self.files.iter().map(|entry| entry.value().clone()).collect::<Vec<_>>();
         let mut failure = None;
         for flat_file in flat_files {
@@ -319,7 +317,7 @@ where
         if let Err(error) = self.metadata_store.purge_deleted_segments().await {
             failure = Some(error);
         }
-        if let Err(error) = self.compact_index_file(expire_before_millis).await {
+        if let Err(error) = self.compact_index_file(now_millis).await {
             failure = Some(error);
         }
 
@@ -399,11 +397,25 @@ where
             .await
     }
 
-    async fn compact_index_file(&self, retain_from_timestamp_millis: i64) -> Result<(), StoreError> {
+    async fn compact_index_file(&self, now_millis: i64) -> Result<(), StoreError> {
         let _exclusive = self.index_updates.write().await;
         let mut entries = self.index_entries_for_compaction().await?;
         let original_len = entries.len();
-        entries.retain(|entry| entry.store_timestamp >= retain_from_timestamp_millis);
+        // Compaction entries are sorted by topic. Resolve the retention once
+        // per group, including topics that have no open flat files.
+        let mut group: Option<(String, i64)> = None;
+        entries.retain(|entry| {
+            if let Some((topic, cutoff)) = &group {
+                if *topic == entry.topic {
+                    return entry.store_timestamp >= *cutoff;
+                }
+            }
+            let cutoff = self
+                .metadata_store
+                .retention_cutoff(&entry.topic, now_millis, self.config.file_reserved_time);
+            group = Some((entry.topic.clone(), cutoff));
+            entry.store_timestamp >= cutoff
+        });
         if entries.len() == original_len {
             return Ok(());
         }
@@ -764,6 +776,89 @@ mod tests {
             sys_flag: 0,
             body: None,
         }
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test(start_paused = true)]
+    async fn topic_retention_applies_to_log_queue_and_index_at_each_cleanup() -> Result<(), StoreError> {
+        use crate::metadata::TopicMetadata;
+        const HOUR: i64 = 3_600_000;
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            file_reserved_time: Duration::from_secs(72 * 3600),
+            ..index_config(root.path()).as_ref().clone()
+        });
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let store = TieredFlatFileStore::new(config, metadata.clone(), MemoryProvider::default());
+        let record = |topic: &str, millis| TopicMetadata {
+            topic_id: 0,
+            topic: topic.into(),
+            reserve_time_millis: millis,
+            status: 0,
+            update_timestamp: 1,
+        };
+        let topics = [
+            ("Short", Some(HOUR)),
+            ("Changed", Some(12 * HOUR)),
+            ("Global", None),
+            ("Default", Some(-1)),
+            ("Zero", Some(0)),
+            ("Long", Some(96 * HOUR)),
+        ];
+        for (name, millis) in topics {
+            if let Some(millis) = millis {
+                metadata.upsert_topic(record(name, millis)).await?;
+            }
+            let file = store.get_or_create(name.into(), 0)?;
+            let offset = file.append_commit_log(Bytes::from_static(b"data"), 100).await?;
+            file.append_consume_queue(
+                1,
+                ConsumeQueueUnit {
+                    commit_log_offset: offset as i64,
+                    size: 4,
+                    tags_code: 1,
+                },
+                100,
+            )
+            .await?;
+            file.commit().await?;
+            let mut request = test_request(100, "key");
+            request.topic = name.into();
+            store.append_index(&request, offset).await?;
+        }
+        let start = tokio::time::Instant::now();
+        for (hour, expected) in [
+            (1, [false, true, true, true, true, true]),
+            (2, [false, false, true, true, true, true]),
+            (72, [false, false, false, false, false, true]),
+            (96, [false; 6]),
+        ] {
+            if hour == 2 {
+                metadata.upsert_topic(record("Changed", HOUR)).await?;
+            }
+            let age = Duration::from_secs(hour * 3600) + Duration::from_millis(1);
+            tokio::time::advance(age.saturating_sub(start.elapsed())).await;
+            store.cleanup_expired(100 + start.elapsed().as_millis() as i64).await?;
+            for ((name, _), present) in topics.into_iter().zip(expected) {
+                let file = store.get(name, 0).unwrap();
+                assert_eq!(
+                    file.read_consume_queue_unit(1).await?.is_some(),
+                    present,
+                    "CQ {name} after {hour} h"
+                );
+                assert_eq!(
+                    file.read_commit_log(0, 4).await?.is_some(),
+                    present,
+                    "log {name} after {hour} h"
+                );
+                assert_eq!(
+                    !store.query_index_entries(name, "key", 1, 0, 200).await?.is_empty(),
+                    present,
+                    "index {name} after {hour} h"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[cfg(feature = "serde")]

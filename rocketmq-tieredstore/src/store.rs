@@ -259,6 +259,11 @@ where
         self.config.as_ref()
     }
 
+    /// Apply the Broker's reserve.time value to tiered queue and index retention.
+    pub fn update_tiered_topic(&self, topic: &str, reserve_hours: i64) {
+        self.metadata_store.update_topic_retention(topic, reserve_hours);
+    }
+
     /// Fence the current topic generation and enqueue its purge without doing I/O.
     pub fn request_topic_deletion(&self, topic: &str) {
         self.flat_file_store.deletions.request(topic);
