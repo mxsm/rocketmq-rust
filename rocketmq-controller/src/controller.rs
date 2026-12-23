@@ -122,7 +122,9 @@ use crate::helper::broker_lifecycle_listener::BrokerLifecycleListener;
 /// - **Protocol Agnostic**: Supports multiple consensus backends (Raft, DLedger)
 /// - **Async-First**: All I/O-bound operations are async
 /// - **Type-Safe**: Leverages Rust's type system for compile-time guarantees
-/// - **Testable**: Easy to mock for unit tests via trait objects
+/// - **Testable**. Use [`MockController`] directly in unit tests or pass it to
+///   code generic over [`Controller`]. The trait's native async methods prevent
+///   using `dyn Controller`.
 ///
 /// # Implementation Requirements
 ///
