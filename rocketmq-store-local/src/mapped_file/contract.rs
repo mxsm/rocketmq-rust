@@ -529,10 +529,10 @@ pub trait MappedFile {
     /// An `i64` representing the number of accesses to the mapped byte buffer since the last swap.
     fn get_mapped_byte_buffer_access_count_since_last_swap(&self) -> i64;
 
-    /// Marks the mapped file for deletion.
+    /// Requests that the mapped file be renamed for deletion.
     ///
-    /// This method renames the mapped file in such a way that it is marked for deletion. The actual
-    /// deletion may happen immediately or be deferred until the file is no longer in use.
+    /// `DefaultMappedFile` logs a warning and leaves the file unchanged.
+    /// It does not schedule deletion.
     fn rename_to_delete(&self);
 
     /// Moves the current mapped file's context to its parent directory.
