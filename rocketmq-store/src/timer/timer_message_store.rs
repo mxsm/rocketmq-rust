@@ -531,9 +531,11 @@ pub struct TimerMessageStore {
     otel_store_metrics: StoreMetricsRecorder,
     pub curr_read_time_ms: AtomicI64,
     pub curr_queue_offset: AtomicI64,
+    pub last_enqueue_but_expired_time: u64,
+    pub last_enqueue_but_expired_store_time: u64,
     /// When the enqueue stage last read a timer source, and the store time of that source.
-    pub last_enqueue_but_expired_time: AtomicI64,
-    pub last_enqueue_but_expired_store_time: AtomicI64,
+    last_source_read_time_ms: AtomicI64,
+    last_source_store_time_ms: AtomicI64,
     pub timer_metrics: TimerMetrics,
     store_context: Option<TimerStoreContext>,
     message_store_config: Arc<MessageStoreConfig>,
@@ -1080,11 +1082,15 @@ impl TimerMessageStore {
     }
 
     /// How long the last indexed timer source waited in the timer topic, in milliseconds.
-    /// Returns 0 when no source was read in the last two seconds.
+    /// Returns 0 when no source was read in the last two seconds, and never a negative value.
     pub fn get_enqueue_behind_millis(&self) -> i64 {
         let now_ms = self.clock.read().wall_time_ms();
-        if now_ms.saturating_sub(self.last_enqueue_but_expired_time.load(Ordering::Acquire)) < 2000 {
-            now_ms.saturating_sub(self.last_enqueue_but_expired_store_time.load(Ordering::Relaxed))
+        let since_read_ms = now_ms.saturating_sub(self.last_source_read_time_ms.load(Ordering::Acquire));
+        // A read time ahead of the clock means the clock moved back, so that read is not recent.
+        if (0..2000).contains(&since_read_ms) {
+            now_ms
+                .saturating_sub(self.last_source_store_time_ms.load(Ordering::Relaxed))
+                .max(0)
         } else {
             0
         }
@@ -1276,8 +1282,10 @@ impl TimerMessageStore {
             otel_store_metrics,
             curr_read_time_ms: AtomicI64::new(0),
             curr_queue_offset: AtomicI64::new(0),
-            last_enqueue_but_expired_time: AtomicI64::new(0),
-            last_enqueue_but_expired_store_time: AtomicI64::new(0),
+            last_enqueue_but_expired_time: 0,
+            last_enqueue_but_expired_store_time: 0,
+            last_source_read_time_ms: AtomicI64::new(0),
+            last_source_store_time_ms: AtomicI64::new(0),
             timer_metrics: TimerMetrics::new(Some(timer_metrics_path)),
             store_context: None,
             message_store_config,
@@ -2307,10 +2315,9 @@ impl TimerMessageStore {
 
         for (cq_unit, frame) in batch.into_iter().zip(frames) {
             if let TimerSourceRead::Frame { message, .. } = &frame {
-                self.last_enqueue_but_expired_store_time
+                self.last_source_store_time_ms
                     .store(message.meta.store_timestamp, Ordering::Relaxed);
-                self.last_enqueue_but_expired_time
-                    .store(wall_time_ms, Ordering::Release);
+                self.last_source_read_time_ms.store(wall_time_ms, Ordering::Release);
             }
             let frame = match overdue_bound {
                 Some(bound) => match self.check_overdue(frame, cq_unit.queue_offset, bound) {
@@ -5547,6 +5554,34 @@ mod tests {
         clock.advance(2_000);
         assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
         assert_eq!(timer_message_store.get_enqueue_behind(), 0);
+    }
+
+    #[tokio::test]
+    async fn enqueue_behind_is_never_negative_when_the_clock_moves_back() {
+        let temp_dir = tempdir().unwrap();
+        let root_dir = temp_dir.path().to_string_lossy().to_string();
+        let (mut store, timer_message_store, real_topic) = build_store_with_timer(root_dir.as_str());
+
+        assert!(initialize_and_load(&mut store).await);
+        let put = store
+            .put_message(build_timer_message(&real_topic, current_millis() + 60_000))
+            .await;
+        let store_timestamp = put.append_message_result().unwrap().store_timestamp;
+        store.reput_once().await;
+
+        // The clock is behind the store time of the source when the source is read.
+        timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp - 1_000)));
+        assert_eq!(timer_message_store.process_once().await, 1);
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
+
+        // The read time is now in the future.
+        timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp - 5_000)));
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
+        assert_eq!(timer_message_store.get_enqueue_behind(), 0);
+        timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp + 500)));
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 500);
+        timer_message_store.set_clock(Arc::new(ManualTimerClock::new(store_timestamp - 1_500)));
+        assert_eq!(timer_message_store.get_enqueue_behind_millis(), 0);
     }
 
     #[tokio::test]
