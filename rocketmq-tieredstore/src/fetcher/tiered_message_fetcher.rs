@@ -229,15 +229,27 @@ where
             && epoch == cache.epoch()
             && cache.remote.sequential(group, &topic, id, start, next)
         {
-            let end = next.saturating_add(2 * i64::from(limit)).min(result.max_offset);
-            if let Some(from) = cache.first_missing(&topic, id, next..end) {
+            // Allow time for two remote reads and admission of the next
+            // window. Keep room for both the current and next windows and
+            // their underlying ranges. The cache enforces the exact byte cap.
+            let bytes = result.messages.iter().map(|m| m.bytes.len()).sum::<usize>();
+            let average = bytes.div_ceil(result.messages.len()).max(1);
+            let capacity =
+                (self.config.read_ahead_cache_max_bytes / 4 / average).min(self.config.read_ahead_message_count);
+            let window = limit
+                .saturating_mul(16)
+                .min(i32::try_from(capacity).unwrap_or(i32::MAX));
+            if window == 0 {
+                return Ok(result);
+            }
+            let lead = (i64::from(window) / 2).max(1);
+            let end = next.saturating_add(lead).min(result.max_offset);
+            if let Some(from) = cache.prefetch_start(&topic, id, next..end) {
                 let fetcher = self.clone();
                 cache
                     .remote
                     .schedule((topic.clone(), id), self.metrics.clone(), async move {
-                        let batch = fetcher
-                            .get_message_inner(&topic, id, from, limit.saturating_mul(8))
-                            .await?;
+                        let batch = fetcher.get_message_inner(&topic, id, from, window).await?;
                         fetcher
                             .flat_file_store
                             .read_ahead_cache
@@ -572,6 +584,7 @@ mod tests {
         reads: Arc<AtomicUsize>,
         pause_at: Arc<AtomicUsize>,
         fail_at: Arc<AtomicUsize>,
+        delayed: Arc<std::sync::atomic::AtomicBool>,
         entered: Arc<tokio::sync::Notify>,
         resume: Arc<tokio::sync::Notify>,
     }
@@ -621,6 +634,10 @@ mod tests {
             length: usize,
         ) -> Result<Bytes, StoreError> {
             let n = self.reads.fetch_add(1, Ordering::AcqRel) + 1;
+            if self.delayed.load(Ordering::Acquire) {
+                // Let the consumer issue another pull while each range is outstanding.
+                tokio::task::yield_now().await;
+            }
             if n == self.fail_at.load(Ordering::Acquire) {
                 return Err(crate::error::unavailable(operation));
             }
@@ -1473,6 +1490,45 @@ mod tests {
             .is_empty());
         services.shutdown().await?;
         assert_eq!(services.task_count().await, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sustained_pulls_across_delayed_windows() -> Result<(), StoreError> {
+        const BATCHES: usize = 96;
+        const COUNT: usize = 32;
+        let root = tempfile::tempdir().unwrap();
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("sustained");
+        let (fetcher, provider) = batch_fixture(
+            &root,
+            TieredStoreConfig {
+                delete_file_enable: false,
+                read_ahead_cache_max_bytes: 2 * 1024 * 1024,
+                ..Default::default()
+            },
+            &[1024; BATCHES * COUNT],
+        )
+        .await?;
+        let services = start_prefetch(&fetcher, &runtime).await;
+        let metrics = fetcher.metrics();
+        provider.delayed.store(true, Ordering::Release);
+        for batch in 0..BATCHES {
+            pull(&fetcher, "Steady", 7 + (batch * COUNT) as i64, COUNT as i32).await;
+            assert!(
+                fetcher.flat_file_store.read_ahead_cache.retained_bytes() <= fetcher.config.read_ahead_cache_max_bytes
+            );
+            tokio::task::yield_now().await;
+        }
+        let hits = metrics.read_ahead_cache_hit_total();
+        let accesses = metrics.read_ahead_cache_access_total();
+        println!(
+            "Sustained sequential pulls: {hits}/{accesses} message hits, {} provider reads",
+            provider.read_count()
+        );
+        services.shutdown().await?;
+        assert_eq!(services.task_count().await, 0);
+        assert_eq!(accesses, (COUNT * BATCHES) as u64);
+        assert!(hits * 10 >= accesses * 9);
         Ok(())
     }
 

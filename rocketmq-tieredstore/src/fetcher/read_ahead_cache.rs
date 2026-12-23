@@ -49,14 +49,15 @@ enum Key {
 
 #[derive(Clone)]
 enum Value {
-    Message(TieredMessage),
+    // The exclusive batch end is a hint for speculative reads only.
+    Message(TieredMessage, i64),
     Range(Bytes),
 }
 
 impl Value {
     fn len(&self) -> usize {
         match self {
-            Self::Message(m) => m.bytes.len(),
+            Self::Message(m, _) => m.bytes.len(),
             Self::Range(bytes) => bytes.len(),
         }
     }
@@ -134,8 +135,11 @@ impl State {
         if size == 0 || size > max {
             return;
         }
-        if let Some(&id) = self.indices.get(&key) {
-            self.remove(id);
+        // Message publication already checked for a live entry.
+        if matches!(key, Key::Range(_)) {
+            if let Some(&id) = self.indices.get(&key) {
+                self.remove(id);
+            }
         }
         while self.bytes > max - size {
             let Some(id) = self.oldest else {
@@ -157,7 +161,7 @@ impl State {
         self.promote(id);
     }
 
-    fn lookup(&mut self, key: &Key, cache: &ReadAheadCache, now: Instant, read: bool) -> Option<Value> {
+    fn live(&mut self, key: &Key, cache: &ReadAheadCache, now: Instant) -> Option<usize> {
         let id = *self.indices.get(key)?;
         let node = &mut self.nodes[id];
         let (since, ttl) = match node.first_read {
@@ -168,13 +172,13 @@ impl State {
             self.remove(id);
             return None;
         }
-        let value = node.value.clone();
-        if read {
-            node.first_read.get_or_insert(now);
-            self.unlink(id);
-            self.promote(id);
-        }
-        Some(value)
+        Some(id)
+    }
+
+    fn touch(&mut self, id: usize, now: Instant) {
+        self.nodes[id].first_read.get_or_insert(now);
+        self.unlink(id);
+        self.promote(id);
     }
 }
 
@@ -237,12 +241,17 @@ impl ReadAheadCache {
         budget: usize,
     ) -> Option<Vec<TieredMessage>> {
         let mut state = self.state.lock();
+        let mut slots = Vec::with_capacity(count.min(32));
         let mut result = Vec::with_capacity(count.min(32));
         let mut remaining = budget;
         let now = Instant::now();
         for index in 0..count {
             let key = Key::Message(topic.clone(), id, start + index as i64);
-            let Some(Value::Message(message)) = state.lookup(&key, self, now, false) else {
+            let Some(slot) = state.live(&key, self, now) else {
+                self.update(&state);
+                return None;
+            };
+            let Value::Message(message, _) = &state.nodes[slot].value else {
                 self.update(&state);
                 return None;
             };
@@ -250,46 +259,77 @@ impl ReadAheadCache {
                 break;
             }
             remaining = remaining.saturating_sub(message.bytes.len());
-            result.push(message);
+            result.push(message.clone());
+            slots.push(slot);
         }
-        for message in &result {
-            state.lookup(&Key::Message(topic.clone(), id, message.queue_offset), self, now, true);
+        // No removal occurred on a complete hit. Use the stable slot indices
+        // under this guard rather than hashing and cloning every payload again.
+        for slot in slots {
+            state.touch(slot, now);
         }
         Some(result)
     }
 
-    pub(super) fn first_missing(&self, topic: &Arc<str>, id: i32, range: Range<i64>) -> Option<i64> {
+    /// Skip over completed batches when choosing where to start read-ahead.
+    /// An evicted middle entry can make this prediction optimistic. Demand
+    /// reads always check every requested offset and never skip a message.
+    pub(super) fn prefetch_start(&self, topic: &Arc<str>, id: i32, range: Range<i64>) -> Option<i64> {
         let mut state = self.state.lock();
         let now = Instant::now();
-        let missing = range.into_iter().find(|&offset| {
-            state
-                .lookup(&Key::Message(topic.clone(), id, offset), self, now, false)
-                .is_none()
-        });
-        self.update(&state);
-        missing
+        let mut cursor = range.start;
+        while cursor < range.end {
+            let Some(slot) = state.live(&Key::Message(topic.clone(), id, cursor), self, now) else {
+                self.update(&state);
+                return Some(cursor);
+            };
+            let Value::Message(_, end) = &state.nodes[slot].value else {
+                return None;
+            };
+            cursor = (*end).max(cursor.saturating_add(1));
+        }
+        None
     }
 
     pub(super) fn publish(&self, epoch: u64, topic: &Arc<str>, id: i32, messages: &[TieredMessage], delivered: usize) {
-        let mut state = self.state.lock();
-        if !self.enabled() || epoch != state.epoch {
+        let Some(last) = messages.last() else {
+            return;
+        };
+        if !self.enabled() {
             return;
         }
-        let now = Instant::now();
-        for (i, message) in messages.iter().enumerate() {
-            let key = Key::Message(topic.clone(), id, message.queue_offset);
-            if message.bytes.len() > self.max_bytes || state.lookup(&key, self, now, i < delivered).is_some() {
-                continue;
+        let end = last.queue_offset.saturating_add(1);
+        // Give foreground readers a chance to consume earlier records while
+        // publishing a large speculative window.
+        for (group, chunk) in messages.chunks(32).enumerate() {
+            let mut state = self.state.lock();
+            if epoch != state.epoch {
+                return;
             }
-            // A retained slice would keep its whole provider allocation alive
-            // after adjacent messages are evicted. Charge just the owned bytes.
-            let value = Value::Message(TieredMessage {
-                bytes: Bytes::copy_from_slice(&message.bytes),
-                ..message.clone()
-            });
-            state.insert(key, value, self.max_bytes, now, i < delivered);
+            let now = Instant::now();
+            for (i, message) in chunk.iter().enumerate() {
+                if message.bytes.len() > self.max_bytes {
+                    continue;
+                }
+                let read = group * 32 + i < delivered;
+                let key = Key::Message(topic.clone(), id, message.queue_offset);
+                if let Some(slot) = state.live(&key, self, now) {
+                    if read {
+                        state.touch(slot, now);
+                    }
+                    continue;
+                }
+                // Avoid pinning the entire provider allocation after eviction.
+                let value = Value::Message(
+                    TieredMessage {
+                        bytes: Bytes::copy_from_slice(&message.bytes),
+                        ..message.clone()
+                    },
+                    end,
+                );
+                state.insert(key, value, self.max_bytes, now, read);
+            }
+            self.update(&state);
         }
-        self.update(&state);
     }
 
     // Non-message reads share the byte limit, generation fence and indexed
@@ -323,10 +363,13 @@ impl ReadAheadCache {
 
     fn get(&self, key: &ReadAheadCacheKey, required: usize) -> Option<Bytes> {
         let mut state = self.state.lock();
-        let result = state.lookup(&Key::Range(key.clone()), self, Instant::now(), true);
+        let now = Instant::now();
+        let slot = state.live(&Key::Range(key.clone()), self, now);
         self.update(&state);
-        match result {
-            Some(Value::Range(bytes)) if bytes.len() >= required => Some(bytes),
+        let slot = slot?;
+        state.touch(slot, now);
+        match &state.nodes[slot].value {
+            Value::Range(bytes) if bytes.len() >= required => Some(bytes.clone()),
             _ => None,
         }
     }
@@ -499,7 +542,7 @@ mod tests {
         let topic = Arc::<str>::from("Orders");
         cache.publish(0, &topic, 0, &[record(0, 4), record(1, 4)], 0);
         tokio::time::advance(Duration::from_secs(179)).await;
-        assert_eq!(cache.first_missing(&topic, 0, 0..2), None);
+        assert_eq!(cache.prefetch_start(&topic, 0, 0..2), None);
         assert_eq!(cache.lookup(&topic, 0, 1, 1, 4), Some(vec![record(1, 4)]));
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(cache.lookup(&topic, 0, 0, 1, 4), None);
@@ -508,6 +551,19 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(cache.lookup(&topic, 0, 1, 1, 4), None);
         assert_eq!(cache.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn an_evicted_record_inside_a_prefetch_window_is_a_real_miss() {
+        let cache = ReadAheadCache::new(true, 12, Duration::from_secs(30));
+        let topic = Arc::from("Orders");
+        cache.publish(0, &topic, 0, &[record(0, 4), record(1, 4), record(2, 4)], 0);
+        assert_eq!(cache.prefetch_start(&topic, 0, 0..5), Some(3));
+        assert_eq!(cache.lookup(&topic, 0, 0, 1, 4), Some(vec![record(0, 4)]));
+        cache.publish(0, &topic, 0, &[record(3, 4)], 0);
+        assert!(cache.lookup(&topic, 0, 0, 3, 12).is_none());
+        assert_eq!(cache.prefetch_start(&topic, 0, 1..4), Some(1));
+        assert_eq!(cache.lookup(&topic, 0, 2, 2, 8), Some(vec![record(2, 4), record(3, 4)]));
     }
 
     #[test]
