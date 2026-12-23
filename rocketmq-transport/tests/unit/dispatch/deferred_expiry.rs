@@ -139,7 +139,7 @@ async fn affine_expiry_attachment_outcomes_return_the_exact_live_parts() {
 
     enum ExpectedExpiry {
         Contract(TransportContractViolation),
-        Outcome(DeferredExpiryAttachmentStatus),
+        AttachmentStatus(DeferredExpiryAttachmentStatus),
     }
 
     let cases = [
@@ -156,19 +156,19 @@ async fn affine_expiry_attachment_outcomes_return_the_exact_live_parts() {
             DeferredExpiryMargins::new(Duration::from_secs(1), Duration::ZERO),
         ),
         (
-            ExpectedExpiry::Outcome(DeferredExpiryAttachmentStatus::ProtocolAlreadyExpired),
+            ExpectedExpiry::AttachmentStatus(DeferredExpiryAttachmentStatus::ProtocolAlreadyExpired),
             None,
             now,
             valid_margins,
         ),
         (
-            ExpectedExpiry::Outcome(DeferredExpiryAttachmentStatus::OwnerAlreadyExpired),
+            ExpectedExpiry::AttachmentStatus(DeferredExpiryAttachmentStatus::OwnerAlreadyExpired),
             Some(RequestDeadline::after(Duration::ZERO)),
             now + Duration::from_secs(20),
             valid_margins,
         ),
         (
-            ExpectedExpiry::Outcome(DeferredExpiryAttachmentStatus::OwnerBudgetInsufficient),
+            ExpectedExpiry::AttachmentStatus(DeferredExpiryAttachmentStatus::OwnerBudgetInsufficient),
             Some(RequestDeadline::after(Duration::from_secs(3))),
             now + Duration::from_secs(20),
             valid_margins,
@@ -181,7 +181,7 @@ async fn affine_expiry_attachment_outcomes_return_the_exact_live_parts() {
         let result = parts.try_with_expiry(protocol_at, margins);
         match expected {
             ExpectedExpiry::Contract(expected) => assert_eq!(result, Err(expected)),
-            ExpectedExpiry::Outcome(expected) => assert_eq!(result, Ok(expected)),
+            ExpectedExpiry::AttachmentStatus(expected) => assert_eq!(result, Ok(expected)),
         }
         assert_recovered(&fixture, parts);
     }
