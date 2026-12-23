@@ -45,7 +45,7 @@ pub(super) struct Watermark {
 
 #[derive(Default)]
 pub(super) struct Shard {
-    pub incoming: Mutex<Vec<Arc<Watermark>>>,
+    pub registered: Mutex<Vec<Arc<Watermark>>>,
     pub wake: Notify,
 }
 
@@ -59,6 +59,8 @@ struct Topic {
 /// The registry only shares signals with workers. A worker owns all mutable
 /// group commit state for its shard and never performs I/O under a map guard.
 pub struct QueueWatermarks {
+    pub(crate) master: AtomicBool,
+    pub(crate) promoted: Notify,
     topics: DashMap<String, Topic>,
     filter: TieredTopicFilter,
     metrics: Arc<TieredStoreMetrics>,
@@ -71,6 +73,8 @@ pub struct QueueWatermarks {
 impl QueueWatermarks {
     pub(super) fn new(filter: TieredTopicFilter, workers: usize, metrics: Arc<TieredStoreMetrics>) -> Self {
         Self {
+            master: AtomicBool::new(true),
+            promoted: Notify::new(),
             topics: DashMap::new(),
             new_queues: Mutex::default(),
             filter,
@@ -145,7 +149,7 @@ impl QueueWatermarks {
                         state: RwLock::default(),
                     });
                     self.new_queues.lock().push(signal.clone());
-                    self.shards[shard].incoming.lock().push(signal.clone());
+                    self.shards[shard].registered.lock().push(signal.clone());
                     signal
                 });
                 entry.clone()

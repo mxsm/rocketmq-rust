@@ -19,6 +19,7 @@ use std::time::Duration;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::group_commit::GroupCommit;
 use super::lineage;
@@ -309,6 +310,9 @@ impl<P: TieredStoreProvider> Queue<P> {
         }
         let count = (end - cursor) as usize;
         let limit = count.min(max_count.saturating_sub(self.batch.len()));
+        if draining || !ctx.signals.master.load(Ordering::Acquire) {
+            return Ok(None);
+        }
         let units = ctx.source.read_units(topic, id, cursor, limit)?;
         if units.is_empty() {
             return Ok(retry());
@@ -341,6 +345,9 @@ impl<P: TieredStoreProvider> Queue<P> {
         let mut full = false;
         let mut delayed_until = None;
         for unit in units {
+            if !ctx.signals.master.load(Ordering::Acquire) {
+                break;
+            }
             // Local retention may have advanced between queue_range and
             // read_units. Recheck the range before declaring a broken CQ.
             if unit.queue_offset > next && ctx.source.queue_range(topic, id).is_some_and(|r| r.min_offset > next) {
@@ -478,10 +485,16 @@ impl<P: TieredStoreProvider> Queue<P> {
         }
         let dirty = self.signal.dirty.swap(false, Ordering::AcqRel);
         let previous = *self.signal.state.read();
-        if (!reviewing && matches!(previous, QueueState::Blocked { .. }))
-            || matches!(previous, QueueState::Backoff {until,..} if now < until && !draining)
-        {
+        if !reviewing && matches!(previous, QueueState::Blocked { .. }) {
             return;
+        }
+        if let QueueState::Backoff { until, .. } = previous {
+            if now < until && !draining {
+                // A new master term inherits the retry time, but its worker
+                // has no timer from the previous term.
+                self.due = Some(until);
+                return;
+            }
         }
         if !draining && !dirty && self.due.is_none_or(|t| now < t) {
             return;
@@ -528,11 +541,12 @@ impl<P: TieredStoreProvider> Queue<P> {
     }
 }
 
-pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usize) {
+pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usize, stop: CancellationToken) {
     let shard = &ctx.signals.shards[index];
     let mut queues = Vec::new();
     loop {
-        queues.extend(shard.incoming.lock().drain(..).map(|signal| Queue {
+        let seen = queues.len();
+        queues.extend(shard.registered.lock()[seen..].iter().cloned().map(|signal| Queue {
             signal,
             generation: Weak::new(),
             batch: GroupCommit::new(ctx.used.clone()),
@@ -542,13 +556,13 @@ pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usi
             due: None,
             next_read: None,
         }));
-        let draining = ctx.stop.is_cancelled();
+        let draining = stop.is_cancelled();
         let mut next = None;
         for queue in &mut queues {
             if draining && queue.batch.len() == 0 && queue.signal.resume.load(Ordering::Acquire) <= 0 {
                 continue;
             }
-            queue.drive(&ctx, draining).await;
+            queue.drive(&ctx, stop.is_cancelled()).await;
             if let Some(due) = queue.due {
                 next = Some(next.map_or(due, |t: Instant| t.min(due)));
             }
@@ -562,7 +576,7 @@ pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usi
             tokio::task::yield_now().await;
         } else {
             tokio::select! {
-                _ = ctx.stop.cancelled() => {}
+                _ = stop.cancelled() => {}
                 _ = shard.wake.notified() => {}
                 _ = async { if let Some(deadline) = next { tokio::time::sleep_until(deadline).await; } }, if next.is_some() => {}
             }

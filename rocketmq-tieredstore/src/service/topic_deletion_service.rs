@@ -116,6 +116,7 @@ impl TopicDeletionService {
         let deletions = &files.deletions;
         loop {
             let topic = deletions.next().await;
+            files.wait_for_master().await;
             match files.delete_topic(&topic).await {
                 Ok(()) => {
                     // The whole interval was closed to writers, so one purge

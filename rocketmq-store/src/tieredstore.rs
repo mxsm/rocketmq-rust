@@ -232,6 +232,9 @@ impl PullWalPin {
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     ticker.tick().await;
+                    if !pull.is_master() {
+                        continue;
+                    }
                     let next = match pin.sample(&pull, recovered).await {
                         Ok(offset) => offset,
                         Err(error) => {
@@ -239,7 +242,9 @@ impl PullWalPin {
                             u64::MAX
                         }
                     };
-                    pin.frontier.store(next, Ordering::Release);
+                    if pull.is_master() {
+                        pin.frontier.store(next, Ordering::Release);
+                    }
                 }
             })
             .map_err(|error| {
@@ -383,7 +388,21 @@ impl TieredStoreDecorator {
         self.store.metrics()
     }
 
+    pub(crate) fn change_role(&self, master: bool) {
+        if let Some(pull) = self.store.pull_dispatcher() {
+            if master && !pull.is_master() {
+                if let Some(pin) = &self.pin {
+                    pin.frontier.store(u64::MAX, Ordering::Release);
+                }
+            }
+            pull.set_master(master);
+        }
+    }
+
     pub fn minimum_pinned_wal_segment(&self) -> Option<u64> {
+        if self.store.pull_dispatcher().is_some_and(|pull| !pull.holds_wal_pin()) {
+            return None;
+        }
         self.pin.as_ref().and_then(|pin| pin.minimum_pinned_wal_segment())
     }
 

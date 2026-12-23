@@ -476,6 +476,7 @@ impl LocalFileMessageStore {
         )?;
         #[cfg(feature = "tieredstore")]
         let minimum_pinned_wal_segment = tiered_store.as_ref().map(|tiered_store| {
+            tiered_store.change_role(store_runtime_state.broker_role() != BrokerRole::Slave);
             let tiered_store = tiered_store.clone();
             Arc::new(move |forced| tiered_store.cleanup_pin(forced)) as Arc<CommitLogWalPin>
         });
@@ -1679,7 +1680,25 @@ mod tiered_reader_tests {
         file_reserved_time: usize,
         disabled: Option<&str>,
     ) -> LocalFileMessageStore {
+        load_with_role(
+            root,
+            tiered_store_config,
+            file_reserved_time,
+            disabled,
+            BrokerRole::AsyncMaster,
+        )
+        .await
+    }
+
+    async fn load_with_role(
+        root: &TempDir,
+        tiered_store_config: Option<TieredStoreConfig>,
+        file_reserved_time: usize,
+        disabled: Option<&str>,
+        broker_role: BrokerRole,
+    ) -> LocalFileMessageStore {
         let config = MessageStoreConfig {
+            broker_role,
             store_path_root_dir: root.path().to_string_lossy().to_string().into(),
             mapped_file_size_commit_log: FILE_SIZE as _,
             ha_listen_port: 0,
@@ -1788,6 +1807,61 @@ mod tiered_reader_tests {
                 .windows(3_000)
                 .any(|body| body == [offset as u8; 3_000]));
         }
+    }
+
+    #[tokio::test]
+    async fn tiered_role_slave_starts_read_only_and_resumes_from_its_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let config = tiered_config(&root, Some(1 << 20));
+        let mut store = load_with_role(&root, Some(config.clone()), 0, None, BrokerRole::Slave).await;
+        store.start().await.unwrap();
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        let metadata = tiered
+            .inner()
+            .tiered_state_root()
+            .join("config/tieredStoreMetadata.json");
+        assert!(!metadata.exists(), "an empty replica must not initialize a layout");
+        assert_eq!(tiered.minimum_pinned_wal_segment(), None);
+        store.sync_broker_role(BrokerRole::AsyncMaster);
+        send(&mut store, "role", 2).await;
+        local(&store, "role", 2).await;
+        uploaded(&store, "role", 2).await;
+        store.shutdown().await;
+        drop(tiered);
+        drop(store);
+
+        let mut store = load_with_role(&root, Some(config), 0, None, BrokerRole::Slave).await;
+        store.start().await.unwrap();
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        assert_eq!(tiered.minimum_pinned_wal_segment(), None);
+        uploaded(&store, "role", 2).await;
+        assert!(store.sync_broker_role_with_term(BrokerRole::AsyncMaster, 3).unwrap());
+        send(&mut store, "role", 1).await;
+        local(&store, "role", 3).await;
+        uploaded(&store, "role", 3).await;
+        assert_eq!(tiered.inner().metrics().messages_dispatch_total(), 1);
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn tiered_role_demotion_drains_the_batch_before_releasing_the_wal() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = tiered_config(&root, Some(1 << 20));
+        config.group_commit_timeout = Duration::from_secs(120);
+        let mut store = load_with(&root, Some(config)).await;
+        store.start().await.unwrap();
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        let pull = tiered.inner().pull_dispatcher().unwrap();
+        send(&mut store, "drain", 2).await;
+        local(&store, "drain", 2).await;
+        // Both payloads must already belong to the partial group.
+        until(|| pull.buffered_bytes() >= 2 * 3_000).await;
+        assert!(store.sync_broker_role_with_term(BrokerRole::Slave, 2).unwrap());
+        until(|| tiered.minimum_pinned_wal_segment().is_none()).await;
+        assert_eq!(pull.buffered_bytes(), 0);
+        assert_eq!(pull.checkpointed_queues().await.unwrap()[0].max_offset, 2);
+        uploaded(&store, "drain", 2).await;
+        store.shutdown().await;
     }
 
     #[tokio::test]

@@ -41,12 +41,22 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
     /// Fence reads synchronously. The queue's sole worker owns both the
     /// comparison and replay, including disposal of its previous partial group.
     pub fn local_history_changed(&self, truncation: Option<i64>) {
-        let ctx = &self.context;
-        for (topic, id) in ctx.signals.queues() {
-            let Some(signal) = ctx.signals.known(&topic, id) else {
+        self.context.review_history(truncation);
+    }
+
+    /// Queues repaired on this dispatcher since it was created.
+    pub fn lineage_repairs(&self) -> u64 {
+        self.context.repairs.load(Ordering::Relaxed)
+    }
+}
+
+impl<P: TieredStoreProvider> Context<P> {
+    pub(super) fn review_history(&self, truncation: Option<i64>) {
+        for (topic, id) in self.signals.queues() {
+            let Some(signal) = self.signals.known(&topic, id) else {
                 continue;
             };
-            let file = ctx.files.get(&topic, id);
+            let file = self.files.get(&topic, id);
             {
                 let mut pending = signal.review.lock();
                 if let Some(file) = file {
@@ -59,13 +69,8 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
                     signal.physical_start.fetch_min(*pending, Ordering::AcqRel);
                 }
             }
-            ctx.signals.wake(&signal);
+            self.signals.wake(&signal);
         }
-    }
-
-    /// Queues repaired on this dispatcher since it was created.
-    pub fn lineage_repairs(&self) -> u64 {
-        self.context.repairs.load(Ordering::Relaxed)
     }
 }
 
