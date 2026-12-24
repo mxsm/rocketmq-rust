@@ -283,6 +283,7 @@ pub struct MessageStoreShutdownReport {
 /// Combines [`MessageStoreReader`] with message writes, lifecycle, administration,
 /// and replication operations. This trait remains crate-internal; Broker consumers
 /// must use the narrow capability ports instead of depending on this contract.
+#[whichever::dispatchable]
 #[trait_variant::make(Send)]
 pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// Load previously stored messages.
@@ -924,7 +925,8 @@ mod tests {
         let forbidden = ["get_commit_log_mut", "_from_ref"].concat();
 
         assert!(sources.iter().all(|source| !source.contains(&forbidden)));
-        assert!(sources
+        // The trait and the local store; the other two forward the trait's signature.
+        assert!([sources[0], sources[2]]
             .iter()
             .all(|source| source.contains("fn get_commit_log_mut(&mut self)")));
     }

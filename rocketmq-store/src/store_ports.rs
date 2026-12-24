@@ -24,10 +24,13 @@ use crate::base::message_result::PutMessageResult;
 /// This type does not add a shared-mutation wrapper around the concrete backend.
 /// Shared consumers should receive narrow Store capabilities while the application
 /// lifecycle retains the only mutable root owner.
+#[whichever::dispatch(from = false)]
 pub enum MessageStore {
+    #[dispatch(deref)]
     LocalFileStore(Box<LocalFileMessageStore>),
 
     #[cfg(feature = "rocksdb_store")]
+    #[dispatch(deref)]
     RocksDBStore(Box<RocksDBMessageStore>),
 }
 

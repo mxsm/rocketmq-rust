@@ -35,6 +35,8 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_store_api::GetStatus as ApiGetStatus;
+use rocketmq_store_api::StoreHealthScope;
+use rocketmq_store_api::StoreHealthSnapshot;
 use rocketmq_store_api::TimerRecallRegistration;
 use rocketmq_store_api::TimerRecallRequest;
 use rocketmq_store_api::TimerRecallStatus;
@@ -51,6 +53,7 @@ use tracing::warn;
 use crate::base::allocate_mapped_file_service::AllocateMappedFileService;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::dispatch_request::DispatchRequest;
+use crate::base::flush_manager::SyncFlushRuntimeInfo;
 use crate::base::get_message_result::GetMessageResult;
 use crate::base::message_result::AppendMessageResult;
 use crate::base::message_result::PutMessageResult;
@@ -102,7 +105,9 @@ use crate::timer::timer_message_store::TimerMessageStore;
 /// of being a type alias to `LocalFileMessageStore`. This keeps the later broker
 /// wiring and commit-log dispatcher migration anchored to a concrete RocksDB
 /// owner.
+#[whichever::dispatch]
 pub struct RocksDBMessageStore {
+    #[dispatch(deref)]
     local_file_store: Box<LocalFileMessageStore>,
     root: RocksDbMessageStoreRoot,
 }
@@ -610,6 +615,7 @@ fn legacy_get_status(status: ApiGetStatus) -> GetMessageStatus {
 
 mod read;
 
+#[whichever::dispatch]
 impl MessageStoreEngine for RocksDBMessageStore {
     async fn load(&mut self) -> bool {
         if !self.local_file_store.load().await {
@@ -626,10 +632,6 @@ impl MessageStoreEngine for RocksDBMessageStore {
         self.local_file_store.start().await?;
         self.root.derived_mut().start_maintenance();
         Ok(())
-    }
-
-    async fn init(&mut self) -> Result<(), StoreError> {
-        self.local_file_store.init().await
     }
 
     async fn shutdown_gracefully(&mut self) -> Result<MessageStoreShutdownReport, StoreError> {
@@ -659,41 +661,6 @@ impl MessageStoreEngine for RocksDBMessageStore {
         self.close_rocksdb();
     }
 
-    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult {
-        self.local_file_store.put_message(msg).await
-    }
-
-    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult {
-        self.local_file_store.put_messages(message_ext_batch).await
-    }
-
-    fn recall_extended_timer(&self, request: &TimerRecallRequest) -> Result<TimerRecallStatus, StoreError> {
-        self.local_file_store.recall_extended_timer(request)
-    }
-
-    fn register_native_timer_recall(
-        &self,
-        registration: &TimerRecallRegistration,
-    ) -> Result<TimerRecallStatus, StoreError> {
-        self.local_file_store.register_native_timer_recall(registration)
-    }
-
-    fn withdraw_native_timer_recall(&self, registration: &TimerRecallRegistration) {
-        self.local_file_store.withdraw_native_timer_recall(registration);
-    }
-
-    fn get_timer_message_store(&self) -> Option<&Arc<TimerMessageStore>> {
-        self.local_file_store.get_timer_message_store()
-    }
-
-    fn set_timer_message_store(&mut self, timer_message_store: Arc<TimerMessageStore>) {
-        self.local_file_store.set_timer_message_store(timer_message_store);
-    }
-
-    fn get_running_data_info(&self) -> String {
-        self.local_file_store.get_running_data_info()
-    }
-
     fn get_runtime_info(&self) -> HashMap<String, String> {
         let mut runtime = self.local_file_store.get_runtime_info();
         runtime.insert("storeType".to_string(), "rocksdb".to_string());
@@ -709,50 +676,6 @@ impl MessageStoreEngine for RocksDBMessageStore {
         runtime
     }
 
-    fn get_max_phy_offset(&self) -> i64 {
-        self.local_file_store.get_max_phy_offset()
-    }
-
-    fn get_min_phy_offset(&self) -> i64 {
-        self.local_file_store.get_min_phy_offset()
-    }
-
-    fn get_commit_log_data(&self, offset: i64) -> Option<SelectMappedBufferResult> {
-        self.local_file_store.get_commit_log_data(offset)
-    }
-
-    fn get_bulk_commit_log_data(&self, offset: i64, size: i32) -> Option<Vec<SelectMappedBufferResult>> {
-        self.local_file_store.get_bulk_commit_log_data(offset, size)
-    }
-
-    async fn append_to_commit_log(
-        &mut self,
-        start_offset: i64,
-        data: &[u8],
-        data_start: i32,
-        data_length: i32,
-    ) -> Result<bool, StoreError> {
-        self.local_file_store
-            .append_to_commit_log(start_offset, data, data_start, data_length)
-            .await
-    }
-
-    fn execute_delete_files_manually(&self) {
-        self.local_file_store.execute_delete_files_manually();
-    }
-
-    async fn update_ha_master_address(&self, new_addr: &str) {
-        self.local_file_store.update_ha_master_address(new_addr).await;
-    }
-
-    fn update_master_address(&self, new_addr: &CheetahString) {
-        self.local_file_store.update_master_address(new_addr);
-    }
-
-    fn slave_fall_behind_much(&self) -> i64 {
-        self.local_file_store.slave_fall_behind_much()
-    }
-
     fn delete_topics(&self, delete_topics: Vec<&CheetahString>) -> i32 {
         for topic in &delete_topics {
             if let Err(error) = self.root.derived().delete_topic(topic.as_str()) {
@@ -760,10 +683,6 @@ impl MessageStoreEngine for RocksDBMessageStore {
             }
         }
         self.local_file_store.delete_topics(delete_topics)
-    }
-
-    fn clean_unused_topic(&self, retain_topics: &HashSet<String>) -> i32 {
-        self.local_file_store.clean_unused_topic(retain_topics)
     }
 
     fn clean_expired_consumer_queue(&self) {
@@ -776,10 +695,6 @@ impl MessageStoreEngine for RocksDBMessageStore {
             );
         }
         self.local_file_store.clean_expired_consumer_queue();
-    }
-
-    fn dispatch_behind_bytes(&self) -> i64 {
-        self.local_file_store.dispatch_behind_bytes()
     }
 
     fn flush(&self) -> i64 {
@@ -800,159 +715,6 @@ impl MessageStoreEngine for RocksDBMessageStore {
         self.local_file_store.try_flush()
     }
 
-    fn get_flushed_where(&self) -> i64 {
-        self.local_file_store.get_flushed_where()
-    }
-
-    fn reset_write_offset(&self, phy_offset: i64) -> bool {
-        self.local_file_store.reset_write_offset(phy_offset)
-    }
-
-    fn get_confirm_offset(&self) -> i64 {
-        self.local_file_store.get_confirm_offset()
-    }
-
-    fn set_confirm_offset(&mut self, phy_offset: i64) {
-        self.local_file_store.set_confirm_offset(phy_offset);
-    }
-
-    fn is_os_page_cache_busy(&self) -> bool {
-        self.local_file_store.is_os_page_cache_busy()
-    }
-
-    fn put_message_preflight(&self) -> PutMessagePreflight {
-        self.local_file_store.put_message_preflight()
-    }
-
-    fn sync_flush_runtime_info(&self) -> crate::base::flush_manager::SyncFlushRuntimeInfo {
-        self.local_file_store.sync_flush_runtime_info()
-    }
-
-    fn health_snapshot(&self) -> rocketmq_store_api::StoreHealthSnapshot {
-        self.local_file_store.health_snapshot()
-    }
-
-    fn scoped_health_snapshot(
-        &self,
-        scope: rocketmq_store_api::StoreHealthScope,
-    ) -> rocketmq_store_api::StoreHealthSnapshot {
-        self.local_file_store.scoped_health_snapshot(scope)
-    }
-
-    fn lock_time_millis(&self) -> i64 {
-        self.local_file_store.lock_time_millis()
-    }
-
-    fn is_transient_store_pool_deficient(&self) -> bool {
-        self.local_file_store.is_transient_store_pool_deficient()
-    }
-
-    fn get_dispatcher_list(&self) -> &[Arc<dyn CommitLogDispatcher>] {
-        self.local_file_store.get_dispatcher_list()
-    }
-
-    fn add_dispatcher(&mut self, dispatcher: Arc<dyn CommitLogDispatcher>) {
-        self.local_file_store.add_dispatcher(dispatcher);
-    }
-
-    fn add_first_dispatcher(&mut self, dispatcher: Arc<dyn CommitLogDispatcher>) {
-        self.local_file_store.add_first_dispatcher(dispatcher);
-    }
-
-    fn get_consume_queue(&self, topic: &CheetahString, queue_id: i32) -> Option<ArcConsumeQueue> {
-        self.local_file_store.get_consume_queue(topic, queue_id)
-    }
-
-    fn find_consume_queue(&self, topic: &CheetahString, queue_id: i32) -> Option<ArcConsumeQueue> {
-        self.local_file_store.find_consume_queue(topic, queue_id)
-    }
-
-    fn get_broker_stats_manager(&self) -> Option<&Arc<BrokerStatsManager>> {
-        self.local_file_store.get_broker_stats_manager()
-    }
-
-    fn on_commit_log_append<MF: MappedFile>(
-        &self,
-        msg: &AppendMessage,
-        result: &AppendMessageResult,
-        commit_log_file: &MF,
-    ) {
-        self.local_file_store.on_commit_log_append(msg, result, commit_log_file);
-    }
-
-    fn on_commit_log_dispatch<MF: MappedFile>(
-        &self,
-        dispatch_request: &DispatchRequest,
-        do_dispatch: bool,
-        commit_log_file: &MF,
-        is_recover: bool,
-        is_file_end: bool,
-    ) -> Result<(), StoreError> {
-        self.local_file_store.on_commit_log_dispatch(
-            dispatch_request,
-            do_dispatch,
-            commit_log_file,
-            is_recover,
-            is_file_end,
-        )
-    }
-
-    fn finish_commit_log_dispatch(&self) {
-        self.local_file_store.finish_commit_log_dispatch();
-    }
-
-    fn get_message_store_config(&self) -> &MessageStoreConfig {
-        self.local_file_store.message_store_config_ref()
-    }
-
-    fn current_broker_role(&self) -> BrokerRole {
-        self.local_file_store.current_broker_role()
-    }
-
-    fn data_read_ahead_enabled(&self) -> bool {
-        self.local_file_store.data_read_ahead_enabled()
-    }
-
-    fn get_store_stats_service(&self) -> Arc<StoreStatsService> {
-        self.local_file_store.get_store_stats_service()
-    }
-
-    fn get_store_checkpoint(&self) -> &StoreCheckpoint {
-        self.local_file_store.get_store_checkpoint()
-    }
-
-    fn get_store_checkpoint_arc(&self) -> Arc<StoreCheckpoint> {
-        self.local_file_store.get_store_checkpoint_arc()
-    }
-
-    fn get_commit_log(&self) -> &CommitLog {
-        self.local_file_store.get_commit_log()
-    }
-
-    fn get_commit_log_mut(&mut self) -> &mut CommitLog {
-        self.local_file_store.get_commit_log_mut()
-    }
-
-    fn set_commitlog_read_mode(&self, read_ahead_mode: crate::capability::CommitLogReadMode) -> Result<(), StoreError> {
-        self.local_file_store.set_commitlog_read_mode(read_ahead_mode)
-    }
-
-    fn get_running_flags(&self) -> &RunningFlags {
-        self.local_file_store.get_running_flags()
-    }
-
-    fn get_running_flags_arc(&self) -> Arc<RunningFlags> {
-        self.local_file_store.get_running_flags_arc()
-    }
-
-    fn get_transient_store_pool(&self) -> Arc<TransientStorePool> {
-        self.local_file_store.get_transient_store_pool()
-    }
-
-    fn get_allocate_mapped_file_service(&self) -> Arc<AllocateMappedFileService> {
-        self.local_file_store.get_allocate_mapped_file_service()
-    }
-
     fn truncate_dirty_logic_files(&self, phy_offset: i64) {
         let truncate_result = self.root.derived().truncate_dirty(phy_offset);
         if let Err(error) = truncate_result {
@@ -965,196 +727,6 @@ impl MessageStoreEngine for RocksDBMessageStore {
             warn!(phy_offset, error = %error, "failed to restore queue offsets after RocksDB truncation");
         }
         self.local_file_store.truncate_dirty_logic_files(phy_offset);
-    }
-
-    fn unlock_mapped_file<MF: MappedFile>(&self, unlock_mapped_file: &MF) {
-        self.local_file_store.unlock_mapped_file(unlock_mapped_file);
-    }
-
-    fn get_queue_store(&self) -> &dyn Any {
-        self.local_file_store.get_queue_store()
-    }
-
-    fn is_sync_disk_flush(&self) -> bool {
-        self.local_file_store.is_sync_disk_flush()
-    }
-
-    fn is_sync_master(&self) -> bool {
-        self.local_file_store.is_sync_master()
-    }
-
-    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError> {
-        self.local_file_store.assign_offset(msg)
-    }
-
-    fn increase_offset(&self, msg: &AppendMessage, message_num: i16) {
-        self.local_file_store.increase_offset(msg, message_num);
-    }
-
-    fn get_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(&self) -> Option<Arc<M>> {
-        self.local_file_store.get_master_store_in_process::<M>()
-    }
-
-    fn set_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(
-        &self,
-        master_store_in_process: Arc<M>,
-    ) {
-        self.local_file_store
-            .set_master_store_in_process(master_store_in_process);
-    }
-
-    fn get_data(&self, offset: i64, size: i32, byte_buffer: &mut BytesMut) -> bool {
-        self.local_file_store.get_data(offset, size, byte_buffer)
-    }
-
-    fn set_alive_replica_num_in_group(&self, alive_replica_nums: i32) {
-        self.local_file_store.set_alive_replica_num_in_group(alive_replica_nums);
-    }
-
-    fn get_alive_replica_num_in_group(&self) -> i32 {
-        self.local_file_store.get_alive_replica_num_in_group()
-    }
-
-    fn sync_controller_sync_state_set(&self, local_broker_id: i64, sync_state_set: &HashSet<i64>) {
-        self.local_file_store
-            .sync_controller_sync_state_set(local_broker_id, sync_state_set);
-    }
-
-    fn wakeup_ha_client(&self) {
-        self.local_file_store.wakeup_ha_client();
-    }
-
-    fn get_master_flushed_offset(&self) -> i64 {
-        self.local_file_store.get_master_flushed_offset()
-    }
-
-    fn get_broker_init_max_offset(&self) -> i64 {
-        self.local_file_store.get_broker_init_max_offset()
-    }
-
-    fn set_master_flushed_offset(&self, master_flushed_offset: i64) {
-        self.local_file_store.set_master_flushed_offset(master_flushed_offset);
-    }
-
-    fn set_broker_init_max_offset(&mut self, broker_init_max_offset: i64) {
-        self.local_file_store.set_broker_init_max_offset(broker_init_max_offset);
-    }
-
-    fn sync_broker_role(&self, broker_role: BrokerRole) {
-        self.local_file_store.sync_broker_role(broker_role);
-    }
-
-    fn sync_broker_role_with_term(&self, broker_role: BrokerRole, external_term: u64) -> Result<bool, StoreError> {
-        self.local_file_store
-            .sync_broker_role_with_term(broker_role, external_term)
-    }
-
-    fn install_controller_write_lease(&self, token: WriteLeaseToken, valid_for: Duration) -> bool {
-        self.local_file_store.install_controller_write_lease(token, valid_for)
-    }
-
-    fn fence_controller_writes(&self) {
-        self.local_file_store.fence_controller_writes();
-    }
-
-    fn calc_delta_checksum(&self, from: i64, to: i64) -> Vec<u8> {
-        self.local_file_store.calc_delta_checksum(from, to)
-    }
-
-    fn truncate_files(&self, offset_to_truncate: i64) -> Result<bool, StoreError> {
-        self.local_file_store.truncate_files(offset_to_truncate)
-    }
-
-    fn is_offset_aligned(&self, offset: i64) -> bool {
-        self.local_file_store.is_offset_aligned(offset)
-    }
-
-    fn get_put_message_hook_list(&self) -> Vec<ArcPutMessageHook> {
-        self.local_file_store.get_put_message_hook_list()
-    }
-
-    fn get_last_file_from_offset(&self) -> i64 {
-        self.local_file_store.get_last_file_from_offset()
-    }
-
-    fn get_last_mapped_file(&self, start_offset: i64) -> bool {
-        self.local_file_store.get_last_mapped_file(start_offset)
-    }
-
-    fn set_physical_offset(&self, phy_offset: i64) {
-        self.local_file_store.set_physical_offset(phy_offset);
-    }
-
-    fn is_mapped_files_empty(&self) -> bool {
-        self.local_file_store.is_mapped_files_empty()
-    }
-
-    fn get_state_machine_version(&self) -> i64 {
-        self.local_file_store.get_state_machine_version()
-    }
-
-    fn state_machine_version_view(&self) -> StateMachineVersionView {
-        self.local_file_store.state_machine_version_view()
-    }
-
-    fn check_message_and_return_size(
-        &self,
-        bytes: &mut Bytes,
-        check_crc: bool,
-        check_dup_info: bool,
-        read_body: bool,
-    ) -> DispatchRequest {
-        self.local_file_store
-            .check_message_and_return_size(bytes, check_crc, check_dup_info, read_body)
-    }
-
-    fn remain_transient_store_buffer_numbs(&self) -> i32 {
-        self.local_file_store.remain_transient_store_buffer_numbs()
-    }
-
-    fn remain_how_many_data_to_commit(&self) -> i64 {
-        self.local_file_store.remain_how_many_data_to_commit()
-    }
-
-    fn remain_how_many_data_to_flush(&self) -> i64 {
-        self.local_file_store.remain_how_many_data_to_flush()
-    }
-
-    fn is_shutdown(&self) -> bool {
-        self.local_file_store.is_shutdown()
-    }
-
-    fn estimate_message_count(
-        &self,
-        topic: &CheetahString,
-        queue_id: i32,
-        from: i64,
-        to: i64,
-        filter: &dyn MessageFilter,
-    ) -> i64 {
-        self.local_file_store
-            .estimate_message_count(topic, queue_id, from, to, filter)
-    }
-
-    fn recover_topic_queue_table(&mut self) {
-        self.local_file_store.recover_topic_queue_table();
-    }
-
-    fn notify_message_arrive_if_necessary(&self, dispatch_request: &mut DispatchRequest) {
-        self.local_file_store
-            .notify_message_arrive_if_necessary(dispatch_request);
-    }
-
-    fn set_put_message_hook(&mut self, put_message_hook: ArcPutMessageHook) {
-        self.local_file_store.set_put_message_hook(put_message_hook);
-    }
-
-    fn get_ha_service(&self) -> Option<&GeneralHAService> {
-        self.local_file_store.get_ha_service()
-    }
-
-    fn get_ha_runtime_info(&self) -> Option<HARuntimeInfo> {
-        self.local_file_store.get_ha_runtime_info()
     }
 }
 

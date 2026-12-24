@@ -2611,6 +2611,7 @@ dependencies = [
  "tracing",
  "trait-variant",
  "uuid",
+ "whichever",
  "windows 0.101.0",
  "windows-sys 0.101.0",
 ]
@@ -3595,6 +3596,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc1b4cb0cc549fcf58d7dfc081778139b3d283a081644e833e84682ad71cea24"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "whichever"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "713e05147af6d7224634b3d97177073937ba43d7dbead2bd03d97e1e8fefe159"
+dependencies = [
+ "whichever-macros",
+]
+
+[[package]]
+name = "whichever-macros"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5c0616148c235bd604bba07c71ec1b8aba31e3751c53bc28894e551764df08e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
 ]
 
 [[package]]

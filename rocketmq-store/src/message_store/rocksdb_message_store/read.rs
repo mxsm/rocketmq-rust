@@ -14,43 +14,8 @@
 
 use super::*;
 
+#[whichever::dispatch]
 impl MessageStoreReader for RocksDBMessageStore {
-    fn is_message_in_cold_area(
-        &self,
-        group: &CheetahString,
-        topic: &CheetahString,
-        queue_id: i32,
-        queue_offset: i64,
-    ) -> bool {
-        MessageStoreReader::is_message_in_cold_area(
-            self.local_file_store.as_ref(),
-            group,
-            topic,
-            queue_id,
-            queue_offset,
-        )
-    }
-
-    fn pickup_store_timestamp(&self, offset: i64, size: i32) -> i64 {
-        MessageStoreReader::pickup_store_timestamp(self.local_file_store.as_ref(), offset, size)
-    }
-
-    fn lmq_queue_offset(&self, topic: &CheetahString) -> i64 {
-        MessageStoreReader::lmq_queue_offset(self.local_file_store.as_ref(), topic)
-    }
-
-    fn contains_lmq(&self, topic: &CheetahString) -> bool {
-        MessageStoreReader::contains_lmq(self.local_file_store.as_ref(), topic)
-    }
-
-    fn get_lmq_topic_names(&self) -> Vec<CheetahString> {
-        MessageStoreReader::get_lmq_topic_names(self.local_file_store.as_ref())
-    }
-
-    fn consume_queue_statistics(&self) -> ConsumeQueueStatistics {
-        MessageStoreReader::consume_queue_statistics(self.local_file_store.as_ref())
-    }
-
     async fn get_message(
         &self,
         group: &CheetahString,
@@ -167,33 +132,12 @@ impl MessageStoreReader for RocksDBMessageStore {
             .offset_by_time(topic.as_str(), queue_id, timestamp, boundary)
     }
 
-    fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
-        self.local_file_store.select_one_message_by_offset(commit_log_offset)
-    }
-
-    fn select_one_message_by_offset_with_size(
-        &self,
-        commit_log_offset: i64,
-        msg_size: i32,
-    ) -> Option<SelectMappedBufferResult> {
-        self.local_file_store
-            .select_one_message_by_offset_with_size(commit_log_offset, msg_size)
-    }
-
-    fn get_timing_message_count(&self, topic: &CheetahString) -> i64 {
-        self.local_file_store.get_timing_message_count(topic)
-    }
-
     fn get_earliest_message_time(&self, topic: &CheetahString, queue_id: i32) -> i64 {
         let min_offset = RocksDBMessageStore::get_min_offset_in_queue(self, topic, queue_id);
         if RocksDBMessageStore::get_max_offset_in_queue(self, topic, queue_id) > min_offset {
             return RocksDBMessageStore::get_message_store_timestamp(self, topic, queue_id, min_offset);
         }
         -1
-    }
-
-    fn get_earliest_message_time_store(&self) -> i64 {
-        self.local_file_store.get_earliest_message_time_store()
     }
 
     fn get_message_store_timestamp(&self, topic: &CheetahString, queue_id: i32, consume_queue_offset: i64) -> i64 {
@@ -280,17 +224,6 @@ impl MessageStoreReader for RocksDBMessageStore {
                     .await
             }
         }
-    }
-
-    fn check_in_mem_by_consume_offset(
-        &self,
-        topic: &CheetahString,
-        queue_id: i32,
-        consume_offset: i64,
-        batch_size: i32,
-    ) -> bool {
-        self.local_file_store
-            .check_in_mem_by_consume_offset(topic, queue_id, consume_offset, batch_size)
     }
 
     fn check_in_store_by_consume_offset(&self, topic: &CheetahString, queue_id: i32, consume_offset: i64) -> bool {

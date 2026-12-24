@@ -25,6 +25,7 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
 
 /// `MessageStoreReader` provides logical reads without exposing a concrete storage owner to capability consumers.
+#[whichever::dispatchable]
 #[trait_variant::make(Send)]
 pub trait MessageStoreReader: Send + Sync + 'static {
     fn is_message_in_cold_area(
