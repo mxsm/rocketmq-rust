@@ -30,8 +30,8 @@ use crate::dispatch::DeferredWaitLimits;
 use crate::dispatch::DeferredWakeReason;
 use crate::telemetry::TransportTelemetry;
 
-fn terminal_responder(outcome: DeferredResponderTakeResult) -> DeferredResponder {
-    match outcome {
+fn terminal_responder(responder_take_result: DeferredResponderTakeResult) -> DeferredResponder {
+    match responder_take_result {
         DeferredResponderTakeResult::Taken(responder) => responder,
         DeferredResponderTakeResult::OneWayRequest
         | DeferredResponderTakeResult::Unavailable
@@ -40,8 +40,8 @@ fn terminal_responder(outcome: DeferredResponderTakeResult) -> DeferredResponder
     }
 }
 
-fn terminal_permit(outcome: DeferredWaitAdmissionResult) -> crate::dispatch::DeferredWaitPermit {
-    match outcome {
+fn terminal_permit(wait_admission_result: DeferredWaitAdmissionResult) -> crate::dispatch::DeferredWaitPermit {
+    match wait_admission_result {
         DeferredWaitAdmissionResult::Closed => panic!("deferred admission unexpectedly closed"),
         DeferredWaitAdmissionResult::Acquired(permit) => permit,
         DeferredWaitAdmissionResult::WaiterCapacityExhausted(_)
@@ -52,8 +52,8 @@ fn terminal_permit(outcome: DeferredWaitAdmissionResult) -> crate::dispatch::Def
     }
 }
 
-fn terminal_registration(outcome: DeferredRegistrationResult<()>) -> crate::dispatch::DeferredRegistration {
-    match outcome {
+fn terminal_registration(registration_result: DeferredRegistrationResult<()>) -> crate::dispatch::DeferredRegistration {
+    match registration_result {
         DeferredRegistrationResult::Registered(registration) => registration,
         DeferredRegistrationResult::DuplicateRequest(_)
         | DeferredRegistrationResult::IdentityExhausted(_)
@@ -68,8 +68,8 @@ fn terminal_registration(outcome: DeferredRegistrationResult<()>) -> crate::disp
     }
 }
 
-fn terminal_claim(outcome: DeferredClaimResult<()>) -> crate::dispatch::ClaimedDeferred<()> {
-    match outcome {
+fn terminal_claim(claim_result: DeferredClaimResult<()>) -> crate::dispatch::ClaimedDeferred<()> {
+    match claim_result {
         DeferredClaimResult::Claimed(claim) => claim,
         DeferredClaimResult::NotFound
         | DeferredClaimResult::AlreadyClaimed
