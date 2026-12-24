@@ -14,7 +14,11 @@ _version: 2
 "Dashboard session": {zh-CN: "控制台会话"}
 "Dashboard startup needs attention": {zh-CN: "控制台启动遇到问题"}
 "Dashboard": {zh-CN: "集群总览"}
-"Disable Auth": {zh-CN: "禁用身份验证"}
+"Disable sign-in…": {zh-CN: "禁用登录…"}
+"Enter the user name and the password.": {zh-CN: "请输入用户名和密码。"}
+"Everyone who opens this Dashboard can then use it without signing in. You can enable it again in Operations Settings.": {zh-CN: "禁用后，打开此控制台的任何人都无需登录即可使用。可以在“运维设置”中重新启用登录。"}
+"Quit": {zh-CN: "退出"}
+"Retrying cannot resolve this problem. Correct the configuration or the storage, then start Dashboard again.": {zh-CN: "重试无法解决此问题。请修正配置或存储，然后重新启动控制台。"}
 "Discard & close": {zh-CN: "放弃并关闭"}
 "Enter fullscreen": {zh-CN: "进入全屏"}
 "Exit fullscreen": {zh-CN: "退出全屏"}

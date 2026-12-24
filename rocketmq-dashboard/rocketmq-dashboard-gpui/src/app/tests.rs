@@ -573,8 +573,20 @@ fn app_startup_uses_its_owned_task_to_choose_the_safe_destination(cx: &mut gpui:
         },
         FakeAuthService::authenticated(),
     );
-    let (login, cx) =
-        cx.add_window_view(move |window, cx| super::RocketmqDashboard::with_services(window, login_services, cx));
+    let mount = |services: AppServices, cx: &mut gpui::TestAppContext| {
+        let window = cx.add_window(move |window, cx| {
+            let dashboard = cx.new(|cx| super::RocketmqDashboard::with_services(window, services, cx));
+            Root::new(dashboard, window, cx)
+        });
+        cx.run_until_parked();
+        window
+            .root(cx)
+            .unwrap()
+            .read_with(cx, |root, _| root.view().clone())
+            .downcast::<super::RocketmqDashboard>()
+            .unwrap()
+    };
+    let login = mount(login_services, cx);
 
     assert_eq!(
         cx.read(|app| login.read(app).startup_state.clone()),
@@ -589,8 +601,7 @@ fn app_startup_uses_its_owned_task_to_choose_the_safe_destination(cx: &mut gpui:
         },
         FakeAuthService::authenticated(),
     );
-    let (shell, cx) =
-        cx.add_window_view(move |window, cx| super::RocketmqDashboard::with_services(window, shell_services, cx));
+    let shell = mount(shell_services, cx);
 
     assert_eq!(
         cx.read(|app| shell.read(app).startup_state.clone()),
@@ -771,17 +782,30 @@ fn real_product_app_path_uses_store_fake_provider_enter_login_security_sign_out_
     cx.simulate_keystrokes("enter");
     assert_eq!(next_owned_completion(&completion_rx), "gpui-sign-out");
     cx.run_until_parked();
-    cx.update(|window, app| {
+    cx.update(|_, app| {
         dashboard.update(app, |dashboard, cx| {
             assert_eq!(dashboard.startup_state, StartupState::Ready(ReadyScreen::Login));
             assert!(!dashboard.session.is_authenticated());
             dashboard.open_login_security(cx);
             assert!(dashboard.login_security_recovery);
-            dashboard.close_login_security(cx);
-            dashboard.disable_auth_from_login(window, cx);
         });
     });
     cx.run_until_parked();
+    // Without a session, the recovery page asks before it opens the protected pages to everyone.
+    let press = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        for _ in 0..2 {
+            cx.draw(point(px(0.), px(0.)), size(px(1024.), px(720.)), |_, _| root.clone());
+        }
+        let button = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}"));
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    press("toggle-local-auth", cx);
+    cx.update(|window, app| {
+        assert!(window.has_active_dialog(app));
+        assert!(dashboard.read(app).services.connection_state().config.auth.enabled);
+    });
+    press("confirm-dialog-ok", cx);
     assert_eq!(next_owned_completion(&completion_rx), "gpui-config-mutation");
     cx.run_until_parked();
     cx.update(|_, app| {

@@ -59,7 +59,8 @@ fn reach(root: &Entity<Root>, cx: &mut gpui::VisualTestContext, selector: &'stat
         let control = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("Missing {selector}"));
-        if control.top() >= viewport.top() && control.bottom() <= viewport.bottom() {
+        // The page keeps 24 px of padding below its scrolled content, where nothing can be clicked.
+        if control.top() >= viewport.top() && control.bottom() <= viewport.bottom() - px(24.) {
             return control;
         }
         let delta = if control.top() < viewport.top() { 160. } else { -160. };

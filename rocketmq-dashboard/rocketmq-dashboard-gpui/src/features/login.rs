@@ -17,8 +17,8 @@
 use std::fmt;
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
     Disableable as _, StyledExt as _,
@@ -27,7 +27,8 @@ use gpui_component::{
 };
 
 use crate::i18n::{placeholder, tr};
-use crate::state::UiError;
+use crate::state::{UiError, UiErrorCode};
+use crate::{components::states, theme::ActivePalette as _};
 
 /// Credentials held only for the duration of an authentication call.
 ///
@@ -79,6 +80,22 @@ impl fmt::Debug for LoginCredentials {
     }
 }
 
+/// Without sign-in, everyone who opens the Dashboard reaches the protected pages.
+pub(crate) fn confirm_disabled_sign_in() -> crate::components::dialog::Confirm {
+    crate::components::dialog::Confirm::new(
+            "Disable sign-in",
+            "Everyone who opens this Dashboard can then use it without signing in. You can enable it again in Operations Settings.",
+            "Disable sign-in",
+        )
+        .destructive()
+}
+
+/// Enter submits the form or moves the focus. Without this check the key would also type a line
+/// break into the field that has the focus afterwards.
+fn is_one_line(text: &str, _: &mut Context<InputState>) -> bool {
+    !text.contains(['\r', '\n'])
+}
+
 /// Stable input state for the Login route.
 ///
 /// The form intentionally does not derive `Debug`: it owns a password editor and must not create
@@ -94,6 +111,7 @@ impl LoginForm {
     fn password_state(label: &'static str, window: &mut Window, cx: &mut Context<InputState>) -> InputState {
         InputState::new(window, cx)
             .multi_line(false)
+            .validate(is_one_line)
             .placeholder(label)
             .masked(true)
     }
@@ -103,6 +121,7 @@ impl LoginForm {
         let username = cx.new(|cx| {
             InputState::new(window, cx)
                 .multi_line(false)
+                .validate(is_one_line)
                 .placeholder(placeholder("Username", window, cx))
         });
         let password = cx.new(|cx| Self::password_state(placeholder("Password", window, cx), window, cx));
@@ -176,9 +195,47 @@ impl LoginForm {
         self.submitting
     }
 
-    /// Returns the stable password editor used for Enter-key submission wiring.
-    pub fn password_input(&self) -> Entity<InputState> {
-        self.password.clone()
+    /// Returns the stable editors for Enter-key wiring.
+    pub fn inputs(&self) -> [Entity<InputState>; 2] {
+        [self.username.clone(), self.password.clone()]
+    }
+
+    fn missing(&self, cx: &gpui::App) -> Option<&Entity<InputState>> {
+        [&self.username, &self.password]
+            .into_iter()
+            .find(|input| input.read(cx).value().is_empty())
+    }
+
+    /// Focuses the first field that still needs a value.
+    pub fn focus_missing<T: 'static>(&self, window: &mut Window, cx: &mut Context<T>) {
+        let input = self.missing(cx).unwrap_or(&self.password).clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Moves from a filled user name to the empty password. Returns whether the focus moved.
+    pub fn focus_next_field<T: 'static>(&self, window: &mut Window, cx: &mut Context<T>) -> bool {
+        let moves = !self.submitting
+            && self.missing(cx) == Some(&self.password)
+            && !self.password.focus_handle(cx).is_focused(window);
+        if moves {
+            self.focus_missing(window, cx);
+        }
+        moves
+    }
+
+    /// Rejects a submission with an empty field before it reaches the authentication service.
+    pub fn accept_complete<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) -> bool {
+        if self.submitting || self.missing(cx).is_none() {
+            return true;
+        }
+        self.error = Some(UiError::new(
+            "Enter the user name and the password.",
+            UiErrorCode::Validation,
+            false,
+        ));
+        self.focus_missing(window, cx);
+        cx.notify();
+        false
     }
 
     /// Cancels visible submission state after the configuration supersedes a request.
@@ -227,12 +284,31 @@ impl LoginForm {
         self.password.update(cx, |password, cx| password.focus(window, cx));
     }
 
-    /// Renders native labels and component inputs around the two stable editor entities.
+    /// Renders the labels, the two stable editors, the last failure and the submit button.
     pub fn render(
         &self,
-        error_color: gpui::Hsla,
         submit: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+        cx: &gpui::App,
     ) -> impl IntoElement {
+        let palette = cx.palette();
+        let field = |label: &'static str, input: Input| {
+            div()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_sm().font_medium().text_color(palette.text).child(tr(label)))
+                .child(
+                    input
+                        .w_full()
+                        .min_w_0()
+                        .min_h(gpui::px(38.))
+                        .flex_shrink_0()
+                        .disabled(self.submitting),
+                )
+        };
         div()
             .w_full()
             .min_w_0()
@@ -241,71 +317,12 @@ impl LoginForm {
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_shrink_0()
-                            .flex()
-                            .gap_1()
-                            .text_sm()
-                            .font_medium()
-                            .child(tr("Username"))
-                            .child(div().text_color(error_color).child("*")),
-                    )
-                    .child(
-                        Input::new(&self.username)
-                            .w_full()
-                            .min_w_0()
-                            .min_h(gpui::px(36.))
-                            .flex_shrink_0(),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_shrink_0()
-                            .flex()
-                            .gap_1()
-                            .text_sm()
-                            .font_medium()
-                            .child(tr("Password"))
-                            .child(div().text_color(error_color).child("*")),
-                    )
-                    .child(
-                        Input::new(&self.password)
-                            .w_full()
-                            .min_w_0()
-                            .min_h(gpui::px(36.))
-                            .flex_shrink_0()
-                            .mask_toggle(),
-                    ),
-            )
+            .child(field("Username", Input::new(&self.username)))
+            .child(field("Password", Input::new(&self.password).mask_toggle()))
             .when_some(self.error.as_ref(), |this, error| {
                 this.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .whitespace_normal()
-                        .text_sm()
-                        .text_color(error_color)
-                        .child(error.localized_summary()),
+                    states::notice(states::NoticeTone::Danger, error.localized_summary().to_owned(), cx)
+                        .debug_selector(|| "login-error".to_owned()),
                 )
             })
             .child(
@@ -319,6 +336,7 @@ impl LoginForm {
                     .primary()
                     .w_full()
                     .flex_shrink_0()
+                    .loading(self.is_submitting())
                     .disabled(self.is_submitting())
                     .on_click(submit),
             )
@@ -339,10 +357,8 @@ mod tests {
     }
 
     impl Render for Harness {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(self.login.render(gpui::rgb(0xb91c1c).into(), |_, _, _| {}))
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.login.render(|_, _, _| {}, cx))
         }
     }
 
@@ -361,7 +377,7 @@ mod tests {
         let harness = captured.borrow_mut().take().unwrap();
         let retained = cx.update(|window, app| {
             harness.update(app, |view, cx| {
-                let retained = view.login.password_input();
+                let [_, retained] = view.login.inputs();
                 retained.update(cx, |input, cx| input.insert("never-restore-this-password", window, cx));
                 assert_eq!(retained.read(cx).value().as_str(), "never-restore-this-password");
                 view.login.clear_sensitive(window, cx);

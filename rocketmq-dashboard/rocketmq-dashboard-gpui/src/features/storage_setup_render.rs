@@ -16,17 +16,21 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _, button::Button, radio::Radio, scroll::ScrollableElement as _,
+    ActiveTheme as _, Disableable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    radio::Radio,
+    scroll::ScrollableElement as _,
 };
 
 use super::*;
 use crate::features::ops::key_values;
 use crate::i18n::{tr, tr_format};
+use crate::theme::ActivePalette as _;
 
 impl Render for StorageSetupView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().id("storage-setup-content").debug_selector(|| "storage-setup-content".into()).w_full().min_w_0().h_auto().flex_shrink_0().whitespace_normal().flex().flex_col().gap_3()
-            .child(paragraph(if self.mode == StorageSetupMode::Recovery { tr("Storage setup") } else { tr("Storage engine") }).font_semibold())
+        let mut body = div().id("storage-setup-content").debug_selector(|| "storage-setup-content".into()).w_full().min_w_0().h_auto().flex_shrink_0().whitespace_normal().text_sm().text_color(cx.palette().text).flex().flex_col().gap_3()
+            .child(paragraph(if self.mode == StorageSetupMode::Recovery { tr("Storage setup") } else { tr("Storage engine") }).text_lg().font_semibold().text_color(cx.palette().heading))
             .child(paragraph(tr("The chosen authority stores configuration, environments, History, Monitor, Sessions and Audit. Engine changes apply after restarting Dashboard.")))
             .child(paragraph(tr("Database connection details come only from ROCKETMQ_DASHBOARD_GPUI_DATABASE_URL. Set it externally before starting Dashboard. Its value is never displayed or saved here.")));
         if let Some(snapshot) = &self.snapshot {
@@ -188,6 +192,7 @@ impl Render for StorageSetupView {
                         Button::new("storage-save-engine")
                             .debug_selector(|| "storage-save-engine".into())
                             .label(tr("Save choice for next launch"))
+                            .outline()
                             .disabled(!self.can_save())
                             .on_click(cx.listener(|view, _, window, cx| view.confirm_save(window, cx))),
                     )
@@ -249,6 +254,7 @@ impl Render for StorageSetupView {
                             Button::new("storage-initialize")
                                 .debug_selector(|| "storage-initialize".into())
                                 .label(tr("Initialize workspace"))
+                                .outline()
                                 .disabled(!self.can_setup())
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.confirm_setup(WorkspaceSetupAction::Initialize, window, cx)
@@ -291,6 +297,7 @@ impl Render for StorageSetupView {
                             Button::new("storage-continue")
                                 .debug_selector(|| "storage-continue".into())
                                 .label(tr("Continue startup"))
+                                .primary()
                                 .disabled(self.busy || self.loading || !self.initialized())
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StorageSetupIntent::Completed))),
                         )
@@ -312,8 +319,20 @@ impl Render for StorageSetupView {
                     div()
                         .size_full()
                         .overflow_y_scrollbar()
-                        .p_6()
-                        .child(body.max_w(px(1000.))),
+                        .bg(cx.palette().canvas)
+                        .px_4()
+                        .pt(px(64.))
+                        .pb_6()
+                        .child(
+                            body.w(px(1000.))
+                                .max_w_full()
+                                .mx_auto()
+                                .p_6()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(cx.palette().line)
+                                .bg(cx.palette().panel),
+                        ),
                 )
                 .into_any_element()
         } else {
