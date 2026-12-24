@@ -26,6 +26,7 @@ pub(crate) enum BadgeTone {
     Neutral,
     /// The active choice.
     Accent,
+    Info,
     Success,
     Warning,
     Danger,
@@ -38,6 +39,7 @@ impl BadgeTone {
         match self {
             Self::Neutral => (palette.neutral, palette.secondary_text),
             Self::Accent => (palette.primary.surface, palette.accent),
+            Self::Info => (palette.info.surface, palette.info.base),
             Self::Success => (palette.success.surface, palette.success.base),
             Self::Warning => (palette.warning.surface, palette.warning.base),
             Self::Danger => (palette.danger.surface, palette.danger.base),

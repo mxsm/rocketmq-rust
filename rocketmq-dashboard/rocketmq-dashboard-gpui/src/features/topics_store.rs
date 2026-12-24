@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use rocketmq_dashboard_common::{
     SortDirection, TopicCategory, TopicCompleteness, TopicConfigView, TopicConsumersView, TopicFilterDraft,
-    TopicIdentity, TopicInventory, TopicInventoryItem, TopicPage, TopicRouteView, TopicSort, TopicStatsView,
-    TopicTargetFailure, filter_sort_page_topics,
+    TopicIdentity, TopicInventory, TopicInventoryItem, TopicPage, TopicRouteView, TopicSort, TopicSortKey,
+    TopicStatsView, TopicTargetFailure, filter_sort_page_topics,
 };
 
 use crate::{
@@ -316,7 +316,29 @@ impl TopicsStore {
     pub fn reset_filters(&mut self) {
         self.draft_filter = TopicFilterDraft::default();
         self.applied_filter = TopicFilterDraft::default();
-        self.sort.direction = SortDirection::Ascending;
+        self.sort = TopicSort::default();
+        self.page = 1;
+    }
+
+    /// The chosen filters differ from the ones that the list uses.
+    pub fn has_unapplied_filters(&self) -> bool {
+        self.draft_filter.clone().normalized() != self.applied_filter.clone().normalized()
+    }
+
+    /// Orders by `key`. The same key again reverses the order.
+    pub fn sort_by(&mut self, key: TopicSortKey) {
+        let reversed = match self.sort.direction {
+            SortDirection::Ascending => SortDirection::Descending,
+            SortDirection::Descending => SortDirection::Ascending,
+        };
+        self.sort = TopicSort {
+            key,
+            direction: match key {
+                key if key == self.sort.key => reversed,
+                TopicSortKey::ReadQueues | TopicSortKey::WriteQueues => SortDirection::Descending,
+                TopicSortKey::Name | TopicSortKey::Category | TopicSortKey::MessageType => SortDirection::Ascending,
+            },
+        };
         self.page = 1;
     }
 
@@ -527,6 +549,45 @@ mod tests {
         assert_eq!(store.visible_page().total, 1);
         store.reset_filters();
         assert_eq!(store.visible_page().total, 2);
+    }
+
+    #[test]
+    fn unapplied_filters_are_reported_until_search_or_reset() {
+        let mut store = TopicsStore::default();
+        assert!(!store.has_unapplied_filters());
+        store.draft_filter.keyword = "  ".into();
+        assert!(!store.has_unapplied_filters(), "spaces do not change the result");
+        store.draft_filter.category = Some(TopicCategory::Retry);
+        assert!(store.has_unapplied_filters());
+        store.search();
+        assert!(!store.has_unapplied_filters());
+        store.draft_filter.category = None;
+        assert!(store.has_unapplied_filters());
+        store.reset_filters();
+        assert!(!store.has_unapplied_filters());
+    }
+
+    #[test]
+    fn a_header_reverses_its_own_order_and_queue_counts_start_with_the_largest() {
+        let mut store = TopicsStore {
+            page: 3,
+            ..TopicsStore::default()
+        };
+        store.sort_by(TopicSortKey::ReadQueues);
+        assert_eq!(
+            store.sort,
+            TopicSort {
+                key: TopicSortKey::ReadQueues,
+                direction: SortDirection::Descending,
+            }
+        );
+        assert_eq!(store.page, 1);
+        store.sort_by(TopicSortKey::ReadQueues);
+        assert_eq!(store.sort.direction, SortDirection::Ascending);
+        store.sort_by(TopicSortKey::Category);
+        assert_eq!(store.sort.direction, SortDirection::Ascending);
+        store.reset_filters();
+        assert_eq!(store.sort, TopicSort::default());
     }
 
     #[test]

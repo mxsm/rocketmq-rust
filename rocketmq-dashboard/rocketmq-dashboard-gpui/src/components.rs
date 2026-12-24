@@ -22,6 +22,7 @@ pub(crate) mod detail_host;
 #[path = "components/dialog.rs"]
 pub mod dialog;
 pub(crate) mod figures;
+pub(crate) mod grid;
 #[path = "components/key_value.rs"]
 pub mod key_value;
 pub(crate) mod list_panel;
