@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::file::index_file_segment::codec::{item_base_position, HEADER_SIZE};
 use crate::{IndexFileSegment, MemoryProvider, PosixProvider, TieredMetadataStore};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -65,49 +66,86 @@ fn entry(key: &str, offset: i64) -> TieredIndexEntry {
 }
 
 #[test]
-fn fresh_slots_do_not_require_head_reads_across_groups_or_restore() -> Result<(), StoreError> {
-    use super::builder::HEAD_READS;
+fn a_group_costs_two_writes_and_recovery_rebuilds_its_slots() -> Result<(), StoreError> {
+    use super::builder::WRITES;
 
     let root = TempDir::new().unwrap();
     let index = fixture(&root, 262_144, 10_000);
     let mut active = Builder::new(&index.config, 1000);
     // Four decimal digits yield distinct Java hashes within this table.
     let entries: Vec<_> = (0..4096).map(|i| entry(&format!("{i:04}"), i)).collect();
-    HEAD_READS.set(0);
+    WRITES.set(0);
     for group in entries.chunks(1024) {
         assert_eq!(active.append(&index.path, group)?, group.len());
     }
+    // One write for the records and one for the header, not one per key.
+    assert_eq!(WRITES.replace(0), 2 * 4);
     assert_eq!(active.header.occupied_slot_count, 4096);
-    let fresh = HEAD_READS.replace(0);
     let mut restored = Builder::restore(&index.path)?.unwrap();
-    // Recovery must verify the on-disk links before trusting the table.
-    assert_eq!(HEAD_READS.replace(0), 4096);
+    assert!(restored.heads.encoded().eq(active.heads.encoded()));
     let more = [entry("4096", 4096), entry("0000", 4097), entry("0000", 4098)];
     assert_eq!(restored.append(&index.path, &more)?, more.len());
-    let mixed = HEAD_READS.replace(0);
     let checked = Builder::restore(&index.path)?.unwrap();
     assert_eq!(checked.header.occupied_slot_count, 4097);
     assert_eq!(checked.header.item_count, 4099);
-    assert_eq!((fresh, mixed), (0, 1));
     Ok(())
 }
 
 #[test]
 fn rejected_group_does_not_publish_slot_state() -> Result<(), StoreError> {
-    use super::builder::HEAD_READS;
-
     let root = TempDir::new().unwrap();
     let index = fixture(&root, 128, 16);
     let mut active = Builder::new(&index.config, 1000);
     active.append(&index.path, &[entry("A", 0)])?;
     let before = std::fs::read(&index.path).unwrap();
-    let invalid = entry(&"k".repeat(usize::from(u16::MAX) + 1), 2);
-    assert!(active.append(&index.path, &[entry("B", 1), invalid]).is_err());
+    let heads: Vec<_> = active.heads.encoded().collect();
+    let invalid = entry(&"k".repeat(usize::from(u16::MAX) + 1), 3);
+    let group = [entry("B", 1), entry("A", 2), entry("A", 2), invalid];
+    assert!(active.append(&index.path, &group).is_err());
     assert_eq!(std::fs::read(&index.path).unwrap(), before);
-    HEAD_READS.set(0);
+    assert!(active.heads.encoded().eq(heads));
     assert_eq!(active.append(&index.path, &[entry("B", 1)])?, 1);
-    assert_eq!(HEAD_READS.replace(0), 0);
     assert_eq!(Builder::restore(&index.path)?.unwrap().header.occupied_slot_count, 2);
+    Ok(())
+}
+
+/// The object layout must not depend on when the slot table was written.
+#[tokio::test]
+async fn waiting_file_is_completed_after_a_crash_and_matches_the_old_layout() -> Result<(), StoreError> {
+    let root = tempfile::tempdir().unwrap();
+    let index = fixture(&root, 8192, 3);
+    let items = [entry("A", 0), entry("B", 1), entry("A", 2)];
+    index.append(&items, &mut 0).await?;
+    let local = index.path.with_file_name(format!("{SEALED_PREFIX}{:020}", 1));
+    let base = item_base_position(8192);
+    let table = |bytes: &[u8]| bytes[HEADER_SIZE..base].iter().any(|byte| *byte != 0);
+    assert!(!table(&std::fs::read(&local).unwrap()), "the crash left no slot table");
+    drop(index);
+
+    let restored = fixture(&root, 8192, 3);
+    restored.metadata.load().await?;
+    restored.restore().await?;
+    assert_eq!(
+        restored.query("Topic", "A", 8, 0, i64::MAX).await?,
+        [items[0].clone(), items[2].clone()]
+    );
+    let obstacle = root.path().join("index");
+    std::fs::write(&obstacle, b"x").unwrap();
+    assert!(restored.seal_due(|| true).await.is_err());
+    // Only the upload failed. The file is complete and no longer needs memory.
+    assert!(table(&std::fs::read(&local).unwrap()));
+    assert!(restored.active.lock().await.sealed[0].heads().is_none());
+    assert_eq!(restored.query("Topic", "B", 8, 0, i64::MAX).await?, [items[1].clone()]);
+    std::fs::remove_file(&obstacle).unwrap();
+    restored.seal_due(|| true).await?;
+
+    let legacy = IndexFileSegment::with_limits("legacy".into(), PosixProvider::new(root.path().into()), 8192, 3);
+    for item in &items {
+        legacy.append_entry(item).await?;
+    }
+    let object = restored.metadata.index_objects().pop().unwrap();
+    let published = std::fs::read(root.path().join(object.path)).unwrap();
+    assert!(published == std::fs::read(root.path().join("legacy/1000")).unwrap());
     Ok(())
 }
 
@@ -373,8 +411,7 @@ async fn publication_stops_between_chunks_when_the_term_ends() -> Result<(), Sto
     let items = [entry("A", 0), entry("A", 1)];
     index.append(&items, &mut 0).await?;
     let local = index.path.with_file_name(format!("{SEALED_PREFIX}{:020}", 1));
-    let content = std::fs::read(&local).unwrap();
-    assert_eq!(content.len() as u64 / sealed::UPLOAD_BYTES, 1);
+    assert_eq!(std::fs::metadata(&local).unwrap().len() / sealed::UPLOAD_BYTES, 1);
     let checks = AtomicUsize::new(0);
     index.seal_due(|| checks.fetch_add(1, SeqCst) == 0).await?;
     assert_eq!(
@@ -384,9 +421,10 @@ async fn publication_stops_between_chunks_when_the_term_ends() -> Result<(), Sto
     assert!(index.metadata.index_objects().is_empty() && local.exists());
     assert_eq!(index.query("Topic", "A", 8, 0, i64::MAX).await?, items);
 
+    let content = std::fs::read(&local).unwrap();
     index.seal_due(|| true).await?;
     let object = index.metadata.index_objects().pop().unwrap();
-    assert_eq!(std::fs::read(root.path().join(object.path)).unwrap(), content);
+    assert!(std::fs::read(root.path().join(object.path)).unwrap() == content);
     assert!(!local.exists());
     assert_eq!(index.query("Topic", "A", 8, 0, i64::MAX).await?, items);
     Ok(())

@@ -12,15 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The active file has exactly the legacy segment layout, including its sparse slot table.
-use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+//! The active file has the legacy segment layout, but its slot table stays
+//! sparse: the heads live in memory until the publisher completes the file.
 use std::fs::{File, OpenOptions};
-#[cfg(not(unix))]
-use std::io::Write;
-use std::io::{Read, Seek, SeekFrom};
-#[cfg(unix)]
-use std::os::unix::fs::FileExt;
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,31 +27,51 @@ use super::{corrupt, io};
 use crate::file::index_file_segment::codec::*;
 use crate::{TieredIndexEntry, TieredStoreConfig};
 
-// The active file is single-writer. One bit per slot (625,000 bytes
-// with the defaults) avoids reading a sparse zero for every new key.
-// Tables over the budget use the original disk lookup for every slot.
-struct OccupiedSlots(Vec<u64>);
+const BLOCK_SLOTS: usize = 4096;
 
-impl OccupiedSlots {
+/// The head of each hash chain. A write to the sparse table would cost one
+/// system call and one dirty page per key, because keys hash to random slots.
+/// The records hold every link, so a restart can rebuild the table.
+/// Uses 8 bytes per slot (40 MB with the defaults), allocated on first use.
+pub(super) struct SlotTable {
+    slots: usize,
+    blocks: Vec<Option<Box<[u64]>>>,
+}
+
+impl SlotTable {
     fn new(slots: u32) -> Self {
-        const MAX_WORDS: usize = 1024 * 1024 / size_of::<u64>();
-        let words = (slots as usize).div_ceil(64);
-        Self(if words <= MAX_WORDS { vec![0; words] } else { Vec::new() })
-    }
-
-    fn needs_read(&self, slot: usize) -> bool {
-        self.0.get(slot / 64).is_none_or(|bits| bits & (1 << (slot % 64)) != 0)
-    }
-
-    fn mark(&mut self, slot: usize) {
-        if let Some(bits) = self.0.get_mut(slot / 64) {
-            *bits |= 1 << (slot % 64);
+        let slots = slots as usize;
+        Self {
+            slots,
+            blocks: vec![None; slots.div_ceil(BLOCK_SLOTS)],
         }
+    }
+
+    /// Zero marks an empty slot.
+    pub fn head(&self, slot: usize) -> u64 {
+        let block = self.blocks.get(slot / BLOCK_SLOTS).and_then(Option::as_ref);
+        block.map_or(0, |heads| heads[slot % BLOCK_SLOTS])
+    }
+
+    fn replace(&mut self, slot: usize, head: u64) -> u64 {
+        let block = &mut self.blocks[slot / BLOCK_SLOTS];
+        let heads = block.get_or_insert_with(|| vec![0; BLOCK_SLOTS].into_boxed_slice());
+        std::mem::replace(&mut heads[slot % BLOCK_SLOTS], head)
+    }
+
+    /// The used parts of the table in file format, with their positions.
+    pub fn encoded(&self) -> impl Iterator<Item = (u64, Vec<u8>)> + '_ {
+        self.blocks.iter().enumerate().filter_map(|(index, block)| {
+            let first = index * BLOCK_SLOTS;
+            let heads = &block.as_ref()?[..BLOCK_SLOTS.min(self.slots - first)];
+            let bytes = heads.iter().flat_map(|head| head.to_be_bytes()).collect();
+            Some((slot_position(first) as u64, bytes))
+        })
     }
 }
 
 pub(super) struct Builder {
-    occupied: OccupiedSlots,
+    pub heads: SlotTable,
     pub header: IndexSegmentHeader,
     // The first record sets the codec's time base. Other queues can arrive
     // earlier, so the catalog lower bound is independent of that base.
@@ -69,7 +84,7 @@ impl Builder {
     pub fn new(config: &TieredStoreConfig, begin: i64) -> Self {
         let slots = config.index_file_max_hash_slot_num.max(1);
         Self {
-            occupied: OccupiedSlots::new(slots),
+            heads: SlotTable::new(slots),
             header: IndexSegmentHeader {
                 begin_timestamp: begin,
                 end_timestamp: begin,
@@ -90,7 +105,7 @@ impl Builder {
             || self.opened.elapsed() >= interval
     }
 
-    /// Stage a group once. The on-disk header advances only after the payload and slot heads.
+    /// Stage a group once. The on-disk header advances only after the records.
     pub fn append(&mut self, path: &Path, entries: &[TieredIndexEntry]) -> Result<usize, StoreError> {
         let mut h = self.header.clone();
         let mut earliest = self.earliest;
@@ -98,7 +113,6 @@ impl Builder {
             std::fs::create_dir_all(path.parent().ok_or_else(corrupt)?).map_err(io)?;
         }
         let mut file = OpenOptions::new()
-            .read(true)
             .write(true)
             .create(h.item_count == 0)
             .truncate(h.item_count == 0)
@@ -109,8 +123,9 @@ impl Builder {
         }
         let capacity = entries.len().min((h.max_index_items - h.item_count) as usize);
         let mut tail = BytesMut::with_capacity(capacity.saturating_mul(ITEM_HEADER_SIZE));
-        let mut heads: HashMap<usize, (u64, u64)> = HashMap::with_capacity(capacity.min(h.hash_slot_count as usize));
+        let mut undo = Vec::with_capacity(capacity);
         let mut hash_input = String::new();
+        let mut encoded = Ok(());
         for entry in entries {
             if h.item_count == h.max_index_items || h.occupied_slot_count == h.hash_slot_count {
                 break;
@@ -121,57 +136,41 @@ impl Builder {
             hash_input.push_str(&entry.key);
             let hash_code = java_positive_hash(&hash_input);
             let slot = hash_code as usize % h.hash_slot_count as usize;
-            let next = self.length + tail.len() as u64;
-            let previous_offset = match heads.entry(slot) {
-                Entry::Occupied(mut head) => std::mem::replace(&mut head.get_mut().1, next),
-                Entry::Vacant(head) => {
-                    let old = if self.occupied.needs_read(slot) {
-                        read_head(&mut file, slot_position(slot) as u64)?
-                    } else {
-                        0
-                    };
-                    head.insert((old, next));
-                    if old == 0 {
-                        h.occupied_slot_count += 1;
-                    }
-                    old
-                }
-            };
-            encode_record_into(
+            let previous_offset = self.heads.replace(slot, self.length + tail.len() as u64);
+            undo.push((slot, previous_offset));
+            h.occupied_slot_count += u32::from(previous_offset == 0);
+            encoded = encode_record_into(
                 StoreOperation::AppendDerived,
                 entry,
                 hash_code,
                 previous_offset,
                 h.begin_timestamp,
                 &mut tail,
-            )?;
+            );
+            if encoded.is_err() {
+                break;
+            }
             earliest = earliest.min(entry.store_timestamp);
             h.end_timestamp = h.end_timestamp.max(entry.store_timestamp);
             h.item_count += 1;
         }
         let count = h.item_count - self.header.item_count;
-        if count == 0 {
+        if encoded.is_ok() && count == 0 {
             return Ok(0);
         }
-        let write = |file: &mut File| -> std::io::Result<()> {
-            write_at(file, self.length, &tail)?;
-            for (&slot, &(_, next)) in &heads {
-                write_at(file, slot_position(slot) as u64, &next.to_be_bytes())?;
-            }
-            write_at(file, 0, &encode_header(&h))
-        };
-        if let Err(e) = write(&mut file) {
+        let written = encoded.and_then(|()| {
+            write_at(&mut file, self.length, &tail)
+                .and_then(|()| write_at(&mut file, 0, &encode_header(&h)))
+                .map_err(io)
+        });
+        if let Err(e) = written {
             // A retry must not follow a link into its own incomplete batch.
-            for (slot, (old, _)) in heads {
-                write_at(&mut file, slot_position(slot) as u64, &old.to_be_bytes()).map_err(io)?;
+            for (slot, previous) in undo.into_iter().rev() {
+                self.heads.replace(slot, previous);
             }
             file.set_len(self.length).map_err(io)?;
             write_at(&mut file, 0, &encode_header(&self.header)).map_err(io)?;
-            return Err(io(e));
-        }
-        // Do not publish speculative heads on an encoding error or rollback.
-        for &slot in heads.keys() {
-            self.occupied.mark(slot);
+            return Err(e);
         }
         self.length += tail.len() as u64;
         self.earliest = earliest;
@@ -179,10 +178,10 @@ impl Builder {
         Ok(count as usize)
     }
 
-    /// Check every link against the record stream. A short write can leave a valid
-    /// header and break only one slot. Never trust a disk count for allocation.
+    /// Rebuild the slot table from the records and check every link. The table
+    /// on disk can be missing or incomplete. Never trust a disk count for allocation.
     pub fn restore(path: &Path) -> Result<Option<Self>, StoreError> {
-        let mut file = match File::open(path) {
+        let file = match File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io(e)),
@@ -195,6 +194,7 @@ impl Builder {
             .and_then(|t| t.elapsed().ok())
             .unwrap_or_default();
         let length = info.len();
+        let mut file = BufReader::with_capacity(256 * 1024, file);
         let header = decode_header(StoreOperation::Load, &read(&mut file, HEADER_SIZE)?)?;
         let base = item_base_position(header.hash_slot_count as usize) as u64;
         if header.item_count == 0
@@ -205,7 +205,8 @@ impl Builder {
             return Err(corrupt());
         }
         file.seek(SeekFrom::Start(base)).map_err(io)?;
-        let mut heads = HashMap::new();
+        let mut heads = SlotTable::new(header.hash_slot_count);
+        let mut occupied = 0;
         let mut pos = base;
         let mut earliest = header.begin_timestamp;
         for _ in 0..header.item_count {
@@ -213,7 +214,8 @@ impl Builder {
             let payload = read(&mut file, h.topic_len + h.key_len)?;
             let record = decode_record_payload(StoreOperation::Load, h, &payload, header.begin_timestamp)?;
             let slot = record.hash_code as usize % header.hash_slot_count as usize;
-            if record.previous_offset != heads.insert(slot, pos).unwrap_or_default()
+            occupied += u32::from(record.previous_offset == 0);
+            if record.previous_offset != heads.replace(slot, pos)
                 || record.hash_code != java_positive_hash(&format!("{}#{}", record.entry.topic, record.entry.key))
                 || !record.entry.in_time_range(0, header.end_timestamp)
             {
@@ -222,19 +224,12 @@ impl Builder {
             earliest = earliest.min(record.entry.store_timestamp);
             pos += (ITEM_HEADER_SIZE + payload.len()) as u64;
         }
-        if pos != length || heads.len() != header.occupied_slot_count as usize {
+        if pos != length || occupied != header.occupied_slot_count {
             return Err(corrupt());
-        }
-        let mut occupied = OccupiedSlots::new(header.hash_slot_count);
-        for (slot, head) in heads {
-            if read_head(&mut file, slot_position(slot) as u64)? != head {
-                return Err(corrupt());
-            }
-            occupied.mark(slot);
         }
         let now = Instant::now();
         Ok(Some(Self {
-            occupied,
+            heads,
             header,
             earliest,
             length,
@@ -243,7 +238,7 @@ impl Builder {
     }
 }
 
-fn read(file: &mut File, len: usize) -> Result<Bytes, StoreError> {
+fn read(file: &mut impl Read, len: usize) -> Result<Bytes, StoreError> {
     let mut bytes = vec![0; len];
     file.read_exact(&mut bytes).map_err(|e| {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -257,52 +252,36 @@ fn read(file: &mut File, len: usize) -> Result<Bytes, StoreError> {
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static HEAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn read_head(file: &mut File, at: u64) -> Result<u64, StoreError> {
+fn write_at(file: &mut File, at: u64, data: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
-    HEAD_READS.set(HEAD_READS.get() + 1);
-    let mut bytes = [0; SLOT_SIZE];
-    #[cfg(unix)]
-    file.read_exact_at(&mut bytes, at).map_err(io)?;
-    #[cfg(not(unix))]
-    {
-        file.seek(SeekFrom::Start(at)).map_err(io)?;
-        file.read_exact(&mut bytes).map_err(io)?;
-    }
-    Ok(u64::from_be_bytes(bytes))
-}
-
-#[cfg(unix)]
-fn write_at(file: &mut File, at: u64, data: &[u8]) -> std::io::Result<()> {
-    file.write_all_at(data, at)
-}
-
-#[cfg(not(unix))]
-fn write_at(file: &mut File, at: u64, data: &[u8]) -> std::io::Result<()> {
+    WRITES.set(WRITES.get() + 1);
     file.seek(SeekFrom::Start(at))?;
     file.write_all(data)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::OccupiedSlots;
+    use super::*;
 
     #[test]
-    fn occupancy_tracks_word_boundaries_and_falls_back_for_large_tables() {
-        let mut bits = OccupiedSlots::new(65);
-        bits.mark(63);
-        assert!(bits.needs_read(63));
-        assert!(!bits.needs_read(64));
-        bits.mark(64);
-        assert!(bits.needs_read(64));
-        assert!(!bits.needs_read(0));
-
-        let mut large = OccupiedSlots::new(u32::MAX);
-        assert!(large.0.is_empty());
-        assert!(large.needs_read(0));
-        large.mark(64);
-        assert!(large.needs_read(64));
+    fn slot_table_allocates_used_blocks_and_never_writes_past_its_end() {
+        let slots = BLOCK_SLOTS + 3;
+        let mut table = SlotTable::new(slots as u32);
+        assert_eq!(table.encoded().count(), 0);
+        assert_eq!(table.replace(slots - 1, 7), 0);
+        assert_eq!(table.replace(slots - 1, 9), 7);
+        assert_eq!((table.head(slots - 1), table.head(0)), (9, 0));
+        let written: Vec<_> = table.encoded().collect();
+        let expected = [0u64, 0, 9].map(u64::to_be_bytes).concat();
+        assert_eq!(written, [(slot_position(BLOCK_SLOTS) as u64, expected)]);
+        assert_eq!(
+            written[0].0 + written[0].1.len() as u64,
+            item_base_position(slots) as u64
+        );
+        // Even the largest table only costs its block list until it is used.
+        assert_eq!(SlotTable::new(u32::MAX).head(u32::MAX as usize - 1), 0);
     }
 }
