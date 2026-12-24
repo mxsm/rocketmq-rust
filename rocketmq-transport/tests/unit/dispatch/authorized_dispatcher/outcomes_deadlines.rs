@@ -907,7 +907,7 @@ async fn direct_expired_oneway_admission_completes_without_reaching_binding() {
 }
 
 #[tokio::test]
-async fn one_way_deferred_outcome_is_a_policy_error_without_inline_write_or_observation() {
+async fn one_way_rejects_deferred_action_without_writing_or_recording_delivery() {
     let mut harness = DispatchHarness::new("dispatch-oneway-deferred-policy").await;
     let (processor, state) = TestProcessor::new(Behavior::Deferred);
     let dispatcher = TestAuthorizedDispatcherCore::new(TestProcessor::new(Behavior::Reply).0, Vec::new());
