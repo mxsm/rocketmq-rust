@@ -949,11 +949,11 @@ async fn deadline_after_response_is_a_response_received_rejection() {
         *lock.lock().expect("response hook release lock") = true;
         condition.notify_one();
     }
-    let outcome = invocation
+    let request_result_after_response_hook = invocation
         .await
         .expect("response deadline invocation task")
         .expect("post-response deadline is a normal rejection");
-    let rejection = match outcome {
+    let rejection = match request_result_after_response_hook {
         OutboundRequestResult::Rejected(rejection) => rejection,
         other => panic!("expected response deadline rejection, got {other:?}"),
     };
