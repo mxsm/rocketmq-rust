@@ -30,10 +30,14 @@ use gpui_component::{
 use rocketmq_dashboard_common::{ConsumerClientObservation, ConsumerObservation, ConsumerObservationState};
 
 use crate::{
-    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
+    components::{
+        detail_host::{self, DetailClose, DetailHost, DetailPage},
+        states,
+    },
     features::producers_store::ProducersStore,
     services::AppServices,
     state::Loadable,
+    theme::ActivePalette as _,
 };
 
 #[derive(Clone)]
@@ -473,7 +477,7 @@ impl Render for ProducersView {
                     .items_center()
                     .gap_3()
                     .p_2()
-                    .when(selected, |row| row.bg(cx.theme().primary.opacity(0.12)))
+                    .when(selected, |row| row.bg(cx.palette().selected_row))
                     .child(group.clone())
                     .child(tr_format!(
                         "Observed clients: %{count}",
@@ -505,9 +509,11 @@ impl Render for ProducersView {
                 ))
             })
             .when(partial, |this| {
-                this.child(div().p_3().rounded_md().bg(cx.theme().warning.opacity(0.12)).child(tr(
-                    "Partial Producer discovery — unavailable targets are not inferred as empty.",
-                )))
+                this.child(states::notice(
+                    states::NoticeTone::Warning,
+                    tr("Partial Producer discovery — unavailable targets are not inferred as empty."),
+                    cx,
+                ))
             })
             .child(
                 div()

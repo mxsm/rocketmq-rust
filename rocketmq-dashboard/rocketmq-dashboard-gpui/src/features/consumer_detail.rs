@@ -28,7 +28,7 @@ use gpui::{
     Window, div,
 };
 use gpui_component::{
-    ActiveTheme as _, Sizable as _,
+    Sizable as _,
     button::{Button, ButtonVariants as _},
     scroll::ScrollableElement as _,
 };
@@ -39,6 +39,7 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
+    components::states,
     features::{consumers_store::ConsumerDetailStore, topic_dialogs::TopicDialogForm},
     route::{AppRoute, ConsumerTab, RouteKey},
     services::AppServices,
@@ -363,12 +364,8 @@ impl ConsumerDetail {
             .gap_3()
             .when_some(refresh_failure, |this, (summary, retryable)| {
                 this.child(
-                    div()
+                    states::notice(states::NoticeTone::Warning, summary, cx)
                         .debug_selector(|| "consumer-tab-refresh-warning".into())
-                        .p_3()
-                        .rounded_md()
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child(summary)
                         .when(retryable, |this| {
                             this.child(
                                 Button::new("retry-consumer-tab-refresh")
@@ -523,7 +520,11 @@ impl Render for ConsumerDetail {
                     })),
             )
             .when_some(self.mutation_status.as_ref(), |this, status| {
-                this.child(div().p_2().rounded_md().bg(cx.theme().muted).child(status.to_string()))
+                this.child(states::notice(
+                    states::NoticeTone::for_command(self.mutation_replay_blocked),
+                    status.to_string(),
+                    cx,
+                ))
             })
             .when_some(self.mutation_outcome.clone(), |this, outcome| {
                 this.child(render_consumer_outcome(

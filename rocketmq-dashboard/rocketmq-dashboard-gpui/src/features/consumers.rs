@@ -37,7 +37,10 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
-    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
+    components::{
+        detail_host::{self, DetailClose, DetailHost, DetailPage},
+        states,
+    },
     features::{
         consumer_detail::{CONSUMER_SHEET_WIDTH, ConsumerDetail, ConsumerDetailIntent},
         consumers_store::ConsumersStore,
@@ -676,11 +679,7 @@ impl Render for ConsumersView {
             .gap_3()
             .when(partial, |this| {
                 this.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child(tr("Partial Consumer inventory — failed targets are not inferred as zero or offline.")),
+                    states::notice(states::NoticeTone::Warning, tr("Partial Consumer inventory — failed targets are not inferred as zero or offline."), cx),
                 )
             })
             .when(self.mutation_status.is_some() || self.mutation_outcome.is_some(), |this| {
@@ -696,7 +695,7 @@ impl Render for ConsumersView {
                         .child(
                             div().flex().flex_col().gap_3()
                                 .when_some(self.mutation_status.as_ref(), |body, status| {
-                                    body.child(div().p_3().rounded_md().bg(cx.theme().muted).child(status.to_string()))
+                                    body.child(states::notice(states::NoticeTone::for_command(self.mutation_replay_blocked), status.to_string(), cx))
                                 })
                                 .when_some(self.mutation_outcome.clone(), |body, outcome| {
                                     body.child(render_consumer_outcome(&outcome, div().p_3(), |index, _| format!("consumer-mutation-target-{index}"), cx))

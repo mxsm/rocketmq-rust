@@ -333,7 +333,7 @@ impl Render for TopicDialogForm {
             // its result and conflict choices within the dialog viewport.
             .when(!edit_completed, |this| this.child(fields))
             .when_some(submission_summary, |this, summary| {
-                this.child(div().text_sm().child(summary))
+                this.child(crate::components::states::notice(self.submission_tone(), summary, cx))
             })
             .when_some(conflict_actions, |this, actions| this.child(actions))
             .when_some(self.status.as_ref(), |this, status| {

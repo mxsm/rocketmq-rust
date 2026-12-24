@@ -14,7 +14,7 @@
 
 //! Notification helpers backed by the root-owned `gpui-component` queue.
 
-use gpui::{IntoElement as _, ParentElement as _, Styled as _, Window, div};
+use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window, div};
 use gpui_component::{
     WindowExt as _,
     notification::{Notification, NotificationType},
@@ -37,9 +37,13 @@ impl ToastHost {
     }
 
     fn show(kind: NotificationType, summary: Message, window: &mut Window, cx: &mut gpui::App) {
-        let notification = Notification::new()
-            .with_type(kind)
-            .content(move |_, _, _| div().text_sm().child(summary.to_string()).into_any_element());
+        let notification = Notification::new().with_type(kind).content(move |_, _, _| {
+            div()
+                .debug_selector(|| "toast-message".to_owned())
+                .text_sm()
+                .child(summary.to_string())
+                .into_any_element()
+        });
         window.push_notification(notification, cx);
     }
 }

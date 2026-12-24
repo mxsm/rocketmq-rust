@@ -49,15 +49,18 @@ pub(crate) struct Tone {
     pub(crate) hover: Hsla,
     pub(crate) active: Hsla,
     pub(crate) foreground: Hsla,
+    /// Quiet background for notices and labels that use `base` as their text color.
+    pub(crate) surface: Hsla,
 }
 
 impl Tone {
-    fn new(base: u32, hover: u32, active: u32, foreground: u32) -> Self {
+    fn new(base: u32, hover: u32, active: u32, foreground: u32, surface: u32) -> Self {
         Self {
             base: rgb(base).into(),
             hover: rgb(hover).into(),
             active: rgb(active).into(),
             foreground: rgb(foreground).into(),
+            surface: rgb(surface).into(),
         }
     }
 }
@@ -136,15 +139,15 @@ static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     auxiliary_text: rgb(0x636E84).into(),
     dim: rgb(0x929BB0).into(),
     accent: rgb(0x514AE4).into(),
-    primary: Tone::new(0x5753E8, 0x4B46DA, 0x403BC4, 0xFFFFFF),
+    primary: Tone::new(0x5753E8, 0x4B46DA, 0x403BC4, 0xFFFFFF, 0xEEEFFF),
     focus_ring: rgb(0x8079FF).into(),
     produce: rgb(0x645DFA).into(),
     consume: rgb(0x09A18F).into(),
     backlog: rgb(0xDD7314).into(),
-    success: Tone::new(0x0A7C5F, 0x08694F, 0x065741, 0xFFFFFF),
-    warning: Tone::new(0xA8580F, 0x924B0B, 0x7D4009, 0xFFFFFF),
-    danger: Tone::new(0xBD4254, 0xA73447, 0x912B3C, 0xFFFFFF),
-    info: Tone::new(0x2765BB, 0x1F57A4, 0x19498B, 0xFFFFFF),
+    success: Tone::new(0x0A7C5F, 0x08694F, 0x065741, 0xFFFFFF, 0xE6F8F1),
+    warning: Tone::new(0xA8580F, 0x924B0B, 0x7D4009, 0xFFFFFF, 0xFFF4E2),
+    danger: Tone::new(0xBD4254, 0xA73447, 0x912B3C, 0xFFFFFF, 0xFFF0F1),
+    info: Tone::new(0x2765BB, 0x1F57A4, 0x19498B, 0xFFFFFF, 0xEBF3FF),
     overlay: rgba(0x10132840).into(),
 });
 
@@ -166,15 +169,15 @@ static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     auxiliary_text: rgb(0x9BA3B9).into(),
     dim: rgb(0x727B93).into(),
     accent: rgb(0xAAA4FF).into(),
-    primary: Tone::new(0x655DE9, 0x5952DB, 0x4D46C8, 0xFFFFFF),
+    primary: Tone::new(0x655DE9, 0x5952DB, 0x4D46C8, 0xFFFFFF, 0x2C2B4E),
     focus_ring: rgb(0xAAA1FF).into(),
     produce: rgb(0x9589FF).into(),
     consume: rgb(0x3ED4BC).into(),
     backlog: rgb(0xF4A457).into(),
-    success: Tone::new(0x53DBB8, 0x78E5CA, 0x3CC4A1, 0x07110B),
-    warning: Tone::new(0xFABA77, 0xFCCB98, 0xEDA355, 0x1F1300),
-    danger: Tone::new(0xFF8F9D, 0xFFABB6, 0xF0707F, 0x1A0707),
-    info: Tone::new(0x8EBAFF, 0xADCDFF, 0x6FA5F5, 0x06101F),
+    success: Tone::new(0x53DBB8, 0x78E5CA, 0x3CC4A1, 0x07110B, 0x1C342E),
+    warning: Tone::new(0xFABA77, 0xFCCB98, 0xEDA355, 0x1F1300, 0x372B23),
+    danger: Tone::new(0xFF8F9D, 0xFFABB6, 0xF0707F, 0x1A0707, 0x38262E),
+    info: Tone::new(0x8EBAFF, 0xADCDFF, 0x6FA5F5, 0x06101F, 0x1E304B),
     overlay: rgba(0x00000080).into(),
 });
 
@@ -527,6 +530,9 @@ mod tests {
                 ("info", palette.info),
             ] {
                 assert_status_tone_is_accessible(&format!("{theme} {name}"), tone);
+                // Solid violet is a button color. Violet text uses the accent color.
+                let text = if name == "primary" { palette.accent } else { tone.base };
+                assert_contrast(&format!("{theme} {name} surface"), text, tone.surface, 4.5);
             }
         }
     }

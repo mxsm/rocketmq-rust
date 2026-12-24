@@ -167,6 +167,7 @@ fn retained_dashboard_resources_render_refresh_and_inline_error_retry_states(cx:
         assert!(cx.debug_bounds(selector).is_some(), "missing refresh state: {selector}");
     }
 
+    let observed_at = cx.read(|app| view.read(app).store.overview.last_updated_epoch_ms());
     cx.update(|_, app| {
         view.update(app, |view, cx| {
             let error = UiError::new("Current metrics unavailable", UiErrorCode::Connection, true);
@@ -199,6 +200,11 @@ fn retained_dashboard_resources_render_refresh_and_inline_error_retry_states(cx:
             view.store.overview.state,
             Loadable::Failed { previous: Some(_), .. }
         ));
+        assert_eq!(
+            view.store.overview.last_updated_epoch_ms(),
+            observed_at,
+            "a failed refresh must keep the time of the value on screen"
+        );
         assert!(view.store.topic_current.state.value().is_some());
         assert!(view.store.broker_current.state.value().is_some());
     });

@@ -27,7 +27,11 @@ use gpui_component::{
 use rocketmq_dashboard_common::ConnectionScope;
 
 use crate::{
-    components::{dialog, states, status_badge, toast},
+    components::{
+        dialog, states,
+        status_badge::{self, BadgeTone},
+        toast,
+    },
     i18n::{Message, tr, tr_format},
     infrastructure::config_store::DesktopConfig,
     services::{AppServices, ConfigMutation, ConfigUpdated},
@@ -164,30 +168,30 @@ impl ProxyView {
             Message::formatted("Delete Proxy %{address}.", [("address", address.clone())])
         };
         let view = cx.entity().downgrade();
-        dialog::open_confirm(
-            "Delete Proxy endpoint",
-            impact,
-            "Delete",
-            move |_, window, cx| {
-                let address = address.clone();
-                let replacement = replacement.clone();
-                let _ = view.update(cx, |this, cx| {
-                    this.run_mutation(
-                        ConfigMutation::RemoveProxy {
-                            address,
-                            replacement,
-                            fallback_to_nameserver,
-                        },
-                        false,
-                        window,
-                        cx,
-                    );
-                });
-                true
-            },
-            window,
-            cx,
-        );
+        dialog::Confirm::new("Delete Proxy endpoint", impact, "Delete")
+            .target(address.clone())
+            .destructive()
+            .open(
+                move |_, window, cx| {
+                    let address = address.clone();
+                    let replacement = replacement.clone();
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_mutation(
+                            ConfigMutation::RemoveProxy {
+                                address,
+                                replacement,
+                                fallback_to_nameserver,
+                            },
+                            false,
+                            window,
+                            cx,
+                        );
+                    });
+                    true
+                },
+                window,
+                cx,
+            );
     }
 
     fn run_mutation(
@@ -265,9 +269,7 @@ impl Render for ProxyView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         if !self.loaded {
-            return div()
-                .size_full()
-                .child(states::loading_state(theme.foreground, theme.muted_foreground));
+            return div().size_full().child(states::loading_state(cx));
         }
         let current = if self.config.scope == ConnectionScope::Proxy {
             self.config.current_proxy.as_deref().unwrap_or(tr("Not configured"))
@@ -296,13 +298,9 @@ impl Render for ProxyView {
                     .border_color(theme.border)
                     .child(div().flex_1().min_w_0().child(address.clone()))
                     .when(active, |row| {
-                        row.child(status_badge::render(
-                            tr("Current"),
-                            theme.primary,
-                            theme.primary_foreground,
-                        ))
+                        row.child(status_badge::render(tr("Current"), BadgeTone::Accent, cx))
                     })
-                    .child(status_badge::render(tr("Unknown"), theme.muted, theme.muted_foreground))
+                    .child(status_badge::render(tr("Unknown"), BadgeTone::Neutral, cx))
                     .when(!active, |row| {
                         row.child(
                             Button::new(("switch-proxy", row_id))
@@ -408,20 +406,18 @@ impl Render for ProxyView {
                     view.child(states::error_state(
                         tr("Proxy operation needs attention"),
                         error.localized_summary(),
-                        theme.foreground,
-                        theme.muted_foreground,
                         error
                             .is_retryable()
                             .then(|| cx.listener(|this, _, window, cx| this.reload(window, cx))),
-                        None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
+                        None::<states::NoAction>,
+                        cx,
                     ))
                 })
                 .when(self.config.proxies.is_empty(), |view| {
                     view.child(states::empty_state(
                         tr("No Proxy configured"),
                         tr("Add a host:port endpoint. Availability remains Unknown until a later Proxy probe exists."),
-                        theme.foreground,
-                        theme.muted_foreground,
+                        cx,
                     ))
                 })
                 .when(!self.config.proxies.is_empty(), |view| {

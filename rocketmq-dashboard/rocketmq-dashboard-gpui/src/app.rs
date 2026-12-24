@@ -1097,10 +1097,13 @@ impl RocketmqDashboard {
 
     fn request_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        dialog::open_confirm(
+        dialog::Confirm::new(
             "Sign out",
             "This clears the current session and all local sensitive dashboard state.",
             "Sign out",
+        )
+        .destructive()
+        .open(
             move |_, window, cx| {
                 let _ = view.update(cx, |dashboard, cx| dashboard.begin_sign_out(window, cx));
                 true
@@ -1181,28 +1184,36 @@ impl Render for RocketmqDashboard {
                     .flex()
                     .flex_col()
                     .child(self.render_audit_warning(cx))
-                    .child(div().relative().flex_1().min_h_0().child(content).when(
-                        !matches!(self.startup_state, StartupState::Ready(ReadyScreen::MainShell)),
-                        |body| {
-                            body.child(
-                                div()
-                                    .absolute()
-                                    .top_3()
-                                    .right_3()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .when(!matches!(self.startup_state, StartupState::Booting), |bar| {
-                                        bar.child(self.language_picker.render())
-                                    })
-                                    .child(crate::components::theme_toggle::render(cx))
-                                    .child(self.render_fullscreen_button(window, cx)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(content)
+                            .when(
+                                !matches!(self.startup_state, StartupState::Ready(ReadyScreen::MainShell)),
+                                |body| {
+                                    body.child(
+                                        div()
+                                            .absolute()
+                                            .top_3()
+                                            .right_3()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .when(!matches!(self.startup_state, StartupState::Booting), |bar| {
+                                                bar.child(self.language_picker.render())
+                                            })
+                                            .child(crate::components::theme_toggle::render(cx))
+                                            .child(self.render_fullscreen_button(window, cx)),
+                                    )
+                                },
                             )
-                        },
-                    )),
+                            // Toasts are placed inside the body, so they never cover the audit warning above it.
+                            .children(sheet_layer)
+                            .children(notification_layer),
+                    ),
             )
-            .children(sheet_layer)
-            .children(notification_layer)
             .children(dialog_layer)
     }
 }

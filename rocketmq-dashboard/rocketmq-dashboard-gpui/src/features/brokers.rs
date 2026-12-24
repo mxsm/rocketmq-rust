@@ -35,7 +35,10 @@ pub fn init(cx: &mut App) {
 use rocketmq_dashboard_common::{BrokerInventoryItem, BrokerInventorySort, BrokerRole, EndpointAvailability, Observed};
 
 use crate::{
-    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
+    components::{
+        detail_host::{self, DetailClose, DetailHost, DetailPage},
+        states,
+    },
     features::{
         broker_inspector::{BrokerInspector, BrokerInspectorIntent},
         brokers_store::{BrokerOpenIntent, BrokersStore},
@@ -516,13 +519,12 @@ impl Render for BrokersView {
             _ => None,
         };
         let inventory_body = if let Some(error) = initial_failure {
-            crate::components::states::error_state(
+            states::error_state(
                 tr("Broker inventory unavailable"),
                 &error,
-                cx.theme().foreground,
-                cx.theme().muted_foreground,
                 Some(cx.listener(|view, _, window, cx| view.refresh_in(window, cx))),
-                None::<fn(&gpui::ClickEvent, &mut Window, &mut App)>,
+                None::<states::NoAction>,
+                cx,
             )
         } else {
             div()
@@ -576,19 +578,14 @@ impl Render for BrokersView {
             )
             .when_some(refresh_failure, |this, (summary, retryable)| {
                 this.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child(summary)
-                        .when(retryable, |this| {
-                            this.child(
-                                Button::new("retry-broker-refresh")
-                                    .label(tr("Retry"))
-                                    .outline()
-                                    .on_click(cx.listener(|view, _, window, cx| view.refresh_in(window, cx))),
-                            )
-                        }),
+                    states::notice(states::NoticeTone::Warning, summary, cx).when(retryable, |this| {
+                        this.child(
+                            Button::new("retry-broker-refresh")
+                                .label(tr("Retry"))
+                                .outline()
+                                .on_click(cx.listener(|view, _, window, cx| view.refresh_in(window, cx))),
+                        )
+                    }),
                 )
             })
             .child(inventory_body)

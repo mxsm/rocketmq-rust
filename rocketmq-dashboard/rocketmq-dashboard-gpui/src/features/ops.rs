@@ -34,7 +34,11 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
-    components::{dialog, states, status_badge, toast},
+    components::{
+        dialog, states,
+        status_badge::{self, BadgeTone},
+        toast,
+    },
     i18n::{Message, placeholder, tr, tr_format},
     infrastructure::{
         auth_state::{
@@ -396,26 +400,26 @@ impl OpsView {
             },
         );
         let view = cx.entity().downgrade();
-        dialog::open_confirm(
-            "Remove NameServer",
-            impact,
-            "Remove",
-            move |_, window, cx| {
-                let address = address.clone();
-                let replacement = replacement.clone();
-                let _ = view.update(cx, |this, cx| {
-                    this.run_mutation(
-                        ConfigMutation::RemoveNameServer { address, replacement },
-                        false,
-                        window,
-                        cx,
-                    );
-                });
-                true
-            },
-            window,
-            cx,
-        );
+        dialog::Confirm::new("Remove NameServer", impact, "Remove")
+            .target(address.clone())
+            .destructive()
+            .open(
+                move |_, window, cx| {
+                    let address = address.clone();
+                    let replacement = replacement.clone();
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_mutation(
+                            ConfigMutation::RemoveNameServer { address, replacement },
+                            false,
+                            window,
+                            cx,
+                        );
+                    });
+                    true
+                },
+                window,
+                cx,
+            );
     }
 
     fn toggle_tls(&mut self, cx: &mut Context<Self>) {
@@ -704,13 +708,9 @@ impl OpsView {
                     .border_color(theme.border)
                     .child(div().flex_1().min_w_0().child(address.clone()))
                     .when(selected, |row| {
-                        row.child(status_badge::render(
-                            tr("Current"),
-                            theme.primary,
-                            theme.primary_foreground,
-                        ))
+                        row.child(status_badge::render(tr("Current"), BadgeTone::Accent, cx))
                     })
-                    .child(status_badge::render(status, theme.muted, theme.muted_foreground))
+                    .child(status_badge::render(status, availability_tone(availability), cx))
                     .when(!active, |row| {
                         row.child(
                             Button::new(("switch-nameserver", row_id))
@@ -803,8 +803,7 @@ impl OpsView {
                 view.child(states::empty_state(
                     tr("No NameServer configured"),
                     tr("Add a host:port endpoint to create a real read-only Admin session."),
-                    theme.foreground,
-                    theme.muted_foreground,
+                    cx,
                 ))
             })
             .when(!self.config.nameservers.is_empty(), |view| {
@@ -971,11 +970,8 @@ impl OpsView {
 
 impl Render for OpsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         if !self.loaded {
-            return div()
-                .size_full()
-                .child(states::loading_state(theme.foreground, theme.muted_foreground));
+            return div().size_full().child(states::loading_state(cx));
         }
         div().debug_selector(|| "ops-page-viewport".into()).size_full().child(
             div()
@@ -1021,12 +1017,11 @@ impl Render for OpsView {
                     view.child(states::error_state(
                         tr("Operation needs attention"),
                         error.localized_summary(),
-                        theme.foreground,
-                        theme.muted_foreground,
                         error
                             .is_retryable()
                             .then(|| cx.listener(|this, _, window, cx| this.reload(window, cx))),
-                        None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
+                        None::<states::NoAction>,
+                        cx,
                     ))
                 })
                 .child(match self.section {
@@ -1086,6 +1081,14 @@ pub(super) fn key_values<const N: usize>(
                         .child(value),
                 )
         }))
+}
+
+fn availability_tone(availability: EndpointAvailability) -> BadgeTone {
+    match availability {
+        EndpointAvailability::Unknown => BadgeTone::Neutral,
+        EndpointAvailability::Available => BadgeTone::Success,
+        EndpointAvailability::Unavailable => BadgeTone::Danger,
+    }
 }
 
 fn availability_label(availability: EndpointAvailability) -> &'static str {
