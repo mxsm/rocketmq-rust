@@ -46,9 +46,7 @@ use crate::{
     state::Loadable,
 };
 
-pub(super) const CONSUMER_SHEET_WIDTH: gpui::Pixels = gpui::px(800.);
 // The pinned Sheet has a 26px small close button and 8px padding above and below it.
-const SHEET_TITLE_ROW_HEIGHT: gpui::Pixels = gpui::px(42.);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsumerDetailIntent {
@@ -444,7 +442,6 @@ impl Render for ConsumerDetail {
         let copy_group = self.store.group.as_str().to_owned();
         let copy_session = self.session_owner.clone();
         let copy_revision = self.revision;
-        let window_padding = gpui_component::window_paddings(window);
         let content = div()
             .w_full()
             .min_w_0()
@@ -545,16 +542,6 @@ impl Render for ConsumerDetail {
             .id("consumer-detail")
             .debug_selector(|| "consumer-detail".to_owned())
             .size_full()
-            // Sheet's scroll layer measures long diagnostic lines at their intrinsic width.
-            // Keep the content inside the configured Sheet width and its one-pixel left border.
-            .max_w(window.viewport_size().width.min(CONSUMER_SHEET_WIDTH) - gpui::px(1.))
-            .max_h(
-                window.viewport_size().height
-                    - window_padding.top
-                    - window_padding.bottom
-                    - gpui_component::TITLE_BAR_HEIGHT
-                    - SHEET_TITLE_ROW_HEIGHT,
-            )
             .min_w_0()
             .min_h_0()
             .child(

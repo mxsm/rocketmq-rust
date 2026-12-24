@@ -14,13 +14,19 @@
 
 //! Layout rules of the desktop shell for each window size.
 
-use gpui::{Pixels, Size, Window, px};
+use gpui::{App, Global, Pixels, Size, Window, px};
 
 /// Width at which the dashboard keeps its permanent navigation sidebar.
 pub const SIDEBAR_BREAKPOINT: Pixels = px(1024.);
 
 /// Width of the sidebar while it shows icons only.
 pub(crate) const FOLDED_SIDEBAR: Pixels = px(66.);
+
+/// Whether the operator folded the fixed sidebar.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SidebarFolded(pub bool);
+
+impl Global for SidebarFolded {}
 
 /// Widest page content. Wider windows center it.
 pub(crate) const MAX_CONTENT: Pixels = px(1870.);
@@ -47,6 +53,20 @@ pub(crate) struct ShellLayout {
 impl ShellLayout {
     pub(crate) fn for_window(window: &Window) -> Self {
         Self::new(window.viewport_size())
+    }
+
+    /// Returns the width that the page content has between its gutters.
+    pub(crate) fn content_width(&self, window: &Window, cx: &App) -> Pixels {
+        let folded = cx.try_global::<SidebarFolded>().is_some_and(|folded| folded.0);
+        let sidebar = self
+            .sidebar
+            .map_or(px(0.), |width| if folded { FOLDED_SIDEBAR } else { width });
+        (window.viewport_size().width - sidebar).min(self.max_page()) - self.gutter * 2.
+    }
+
+    /// Widest page with the space at both sides.
+    pub(crate) fn max_page(&self) -> Pixels {
+        MAX_CONTENT + self.gutter * 2.
     }
 
     pub(crate) fn new(Size { width, height }: Size<Pixels>) -> Self {

@@ -2089,6 +2089,8 @@ fn consumer_logout_diagnostic_cleanup(cx: &mut gpui::TestAppContext, delayed: bo
         Root::new(dashboard, window, cx)
     });
     let dashboard = capture.borrow_mut().take().unwrap();
+    // Details use the Root Sheet in this window.
+    cx.simulate_resize(size(px(960.), px(640.)));
     let completed = |name| assert_eq!(next_owned_completion(&completion), name);
     completed("gpui-bootstrap");
     cx.run_until_parked();
@@ -2227,6 +2229,8 @@ fn broker_deep_route_back_forward_and_tab_replace_control_the_same_sheet(cx: &mu
         Root::new(dashboard, window, cx)
     });
     let dashboard = dashboard_handle.borrow_mut().take().expect("dashboard entity");
+    // Details use the Root Sheet in this window.
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
     cx.run_until_parked();
 
     let runtime_route = AppRoute::BrokerDetail {
@@ -2296,6 +2300,8 @@ fn topic_deep_route_back_forward_closes_and_reopens_the_owned_sheet_without_rewr
         Root::new(dashboard, window, cx)
     });
     let dashboard = dashboard_handle.borrow_mut().take().expect("dashboard entity");
+    // Details use the Root Sheet in this window.
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
     cx.run_until_parked();
 
     let item = topic_item("orders");

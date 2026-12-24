@@ -16,7 +16,7 @@
 use crate::i18n::{Language, tr};
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, ScrollStrategy, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _,
@@ -30,12 +30,14 @@ pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("enter", OpenSelectedRow, Some("Inventory"))]);
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ColumnSpec {
     key: &'static str,
     title: &'static str,
     width: f32,
     number: bool,
     fixed: bool,
+    wide: bool,
 }
 
 pub(crate) const fn text(key: &'static str, title: &'static str, width: f32) -> ColumnSpec {
@@ -45,6 +47,7 @@ pub(crate) const fn text(key: &'static str, title: &'static str, width: f32) -> 
         width,
         number: false,
         fixed: false,
+        wide: false,
     }
 }
 
@@ -61,6 +64,22 @@ impl ColumnSpec {
         self.fixed = true;
         self
     }
+
+    /// A compact column that needs a wide list.
+    pub const fn wide(mut self) -> Self {
+        self.wide = true;
+        self
+    }
+}
+
+/// The button column of a compact list.
+pub(crate) const OPEN: ColumnSpec = text("actions", "", 44.);
+
+/// Space of a list that has its detail next to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CompactList {
+    pub width: Pixels,
+    pub wide: bool,
 }
 
 struct ColumnState {
@@ -69,38 +88,95 @@ struct ColumnState {
     column: Column,
 }
 
+impl ColumnState {
+    fn new(spec: &ColumnSpec, language: Language) -> Self {
+        let column = Column::new(spec.key, language.translate(spec.title)).width(px(spec.width));
+        Self {
+            title: spec.title,
+            number: spec.number,
+            // Another column dropped before a fixed one would take its place.
+            column: if spec.fixed {
+                column.fixed_left().movable(false)
+            } else {
+                column
+            },
+        }
+    }
+}
+
 /// Columns in their current order. Cells are found by key because a column can be moved.
-pub(crate) struct TableColumns(Vec<ColumnState>);
+///
+/// A list next to its detail shows its compact columns. They are separate from the full columns,
+/// whose widths and order therefore return when the detail closes.
+pub(crate) struct TableColumns {
+    full: Vec<ColumnState>,
+    compact_specs: Vec<ColumnSpec>,
+    compact: Option<(CompactList, Vec<ColumnState>)>,
+}
 
 impl TableColumns {
     pub fn new(specs: impl IntoIterator<Item = ColumnSpec>, cx: &App) -> Self {
         let language = cx.try_global::<Language>().copied().unwrap_or_default();
-        Self(
-            specs
+        Self {
+            full: specs
                 .into_iter()
-                .map(|spec| {
-                    let column = Column::new(spec.key, language.translate(spec.title)).width(px(spec.width));
-                    ColumnState {
-                        title: spec.title,
-                        number: spec.number,
-                        // Another column dropped before a fixed one would take its place.
-                        column: if spec.fixed {
-                            column.fixed_left().movable(false)
-                        } else {
-                            column
-                        },
-                    }
-                })
+                .map(|spec| ColumnState::new(&spec, language))
                 .collect(),
-        )
+            compact_specs: Vec::new(),
+            compact: None,
+        }
+    }
+
+    /// Sets the columns shown next to an open detail. The first text column uses the space that the
+    /// others leave.
+    pub fn with_compact(mut self, specs: impl IntoIterator<Item = ColumnSpec>) -> Self {
+        self.compact_specs = specs.into_iter().collect();
+        self
+    }
+
+    fn shown(&self) -> &[ColumnState] {
+        self.compact.as_ref().map_or(&self.full, |(_, columns)| columns)
+    }
+
+    fn shown_mut(&mut self) -> &mut Vec<ColumnState> {
+        match &mut self.compact {
+            Some((_, columns)) => columns,
+            None => &mut self.full,
+        }
+    }
+
+    pub fn is_compact(&self) -> bool {
+        self.compact.is_some()
+    }
+
+    /// Returns whether the shown columns changed.
+    fn set_compact(&mut self, list: Option<CompactList>, language: Language) -> bool {
+        if self.compact.as_ref().map(|(list, _)| *list) == list {
+            return false;
+        }
+        self.compact = list.map(|list| {
+            let specs = || self.compact_specs.iter().filter(|spec| list.wide || !spec.wide);
+            let total: f32 = specs().map(|spec| spec.width).sum();
+            // The panel around the table has a border at both sides.
+            let rest = (list.width - px(2. + total)).max(px(0.));
+            let mut columns: Vec<_> = specs().map(|spec| ColumnState::new(spec, language)).collect();
+            if let Some(flexible) = columns
+                .iter_mut()
+                .find(|state| !matches!(state.column.key.as_ref(), "select" | "actions"))
+            {
+                flexible.column.width += rest;
+            }
+            (list, columns)
+        });
+        true
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.shown().len()
     }
 
     pub fn column(&self, index: usize) -> &Column {
-        &self.0[index].column
+        &self.shown()[index].column
     }
 
     pub fn key(&self, index: usize) -> &str {
@@ -108,8 +184,9 @@ impl TableColumns {
     }
 
     pub fn move_column(&mut self, from: usize, to: usize) {
-        let column = self.0.remove(from);
-        self.0.insert(to, column);
+        let columns = self.shown_mut();
+        let column = columns.remove(from);
+        columns.insert(to, column);
     }
 
     pub fn header(&self, index: usize) -> Div {
@@ -122,7 +199,11 @@ impl TableColumns {
 
     fn aligned(&self, index: usize) -> Div {
         let cell = div().w_full().min_w_0().truncate().text_sm();
-        if self.0[index].number { cell.text_right() } else { cell }
+        if self.shown()[index].number {
+            cell.text_right()
+        } else {
+            cell
+        }
     }
 
     /// The table keeps its own column names and widths. Copy resized widths back, or the next table
@@ -131,14 +212,16 @@ impl TableColumns {
         table.update(cx, |_, cx| {
             let widths = cx.subscribe(&cx.entity(), |table, _, event, _| {
                 if let TableEvent::ColumnWidthsChanged(widths) = event {
-                    for (state, width) in table.delegate_mut().columns_mut().0.iter_mut().zip(widths) {
+                    for (state, width) in table.delegate_mut().columns_mut().shown_mut().iter_mut().zip(widths) {
                         state.column.width = *width;
                     }
                 }
             });
             let language = cx.observe_global::<Language>(|table, cx| {
                 let language = *cx.global::<Language>();
-                for state in &mut table.delegate_mut().columns_mut().0 {
+                let columns = table.delegate_mut().columns_mut();
+                let compact = columns.compact.iter_mut().flat_map(|(_, columns)| columns);
+                for state in columns.full.iter_mut().chain(compact) {
                     state.column.name = language.translate(state.title).into();
                 }
                 table.refresh(cx);
@@ -155,6 +238,45 @@ pub(crate) trait ResourceTable: TableDelegate {
 
     /// The stable identity of the resource shown in `row`.
     fn row_key(&self, row: usize) -> Option<Self::Key>;
+}
+
+/// Shows the compact columns while the detail is next to the list. Pages call this on every render.
+pub(crate) fn fit<D: ResourceTable>(table: &Entity<TableState<D>>, list: Option<CompactList>, cx: &mut App) {
+    let language = cx.try_global::<Language>().copied().unwrap_or_default();
+    table.update(cx, |table, cx| {
+        if table.delegate_mut().columns_mut().set_compact(list, language) {
+            table.refresh(cx);
+            // The toolbar needs more lines next to a detail, which can hide the opened row.
+            if list.is_some()
+                && let Some(row) = table.selected_row()
+            {
+                table.vertical_scroll_handle.scroll_to_item(row, ScrollStrategy::Center);
+            }
+            cx.notify();
+        }
+    });
+}
+
+/// Selects the row of an opened resource, so that it stays marked next to its detail.
+pub(crate) fn select<D: ResourceTable>(table: &Entity<TableState<D>>, key: &D::Key, cx: &mut App) {
+    table.update(cx, |table, cx| {
+        let row = (0..table.delegate().rows_count(cx)).find(|row| table.delegate().row_key(*row).as_ref() == Some(key));
+        match row {
+            Some(row) if table.selected_row() == Some(row) => {}
+            Some(row) => table.set_selected_row(row, cx),
+            None => table.clear_selection(cx),
+        }
+    });
+}
+
+/// The button that opens a row. A compact list has room for an icon only.
+pub(crate) fn open_button(columns: &TableColumns, id: impl Into<ElementId>) -> Button {
+    let button = Button::new(id).small();
+    if columns.is_compact() {
+        button.icon(IconName::ChevronRight).ghost().tooltip(tr("Open"))
+    } else {
+        button.label(tr("Open")).outline()
+    }
 }
 
 /// Change the rows and keep the same resource selected. Selection is cleared when that resource is

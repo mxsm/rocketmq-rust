@@ -208,6 +208,11 @@ impl BrokerInspector {
     }
 
     #[cfg(test)]
+    pub(crate) fn runtime_filter_for_test(&self) -> Entity<InputState> {
+        self.runtime_filter.clone()
+    }
+
+    #[cfg(test)]
     pub(super) fn set_mutation_task_for_test(&mut self, task: Option<Task<()>>) {
         self.mutation_task = task;
     }

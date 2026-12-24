@@ -56,6 +56,7 @@ fn audit_ordinary_broker_sheet_close_drops_the_view_waiter_but_commits_the_owned
     }
 
     cx.update(gpui_component::init);
+    cx.update(crate::components::detail_host::init);
     let directory = tempfile::tempdir().unwrap();
     let runtime = RuntimeOwner::plan(RuntimeConfig::for_parallelism("audit-sheet-close", 1))
         .unwrap()
@@ -181,6 +182,7 @@ fn environment_clear_removes_broker_selection_but_retains_an_accepted_write(cx: 
     use rocketmq_dashboard_common::{BrokerIdentity, BrokerRole, EndpointAvailability, Observed};
 
     cx.update(gpui_component::init);
+    cx.update(crate::components::detail_host::init);
     let (view, cx) = cx.add_window_view(|window, cx| BrokersView::new(window, AppServices::default(), 10, cx));
     cx.run_until_parked();
     let (complete, completion) = tokio::sync::oneshot::channel::<()>();
@@ -234,6 +236,7 @@ fn environment_clear_removes_broker_selection_but_retains_an_accepted_write(cx: 
 #[gpui::test]
 fn initial_inventory_failure_remains_error_instead_of_becoming_empty(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
+    cx.update(crate::components::detail_host::init);
     let fake = Arc::new(FakeDashboardBrokerOperations::default());
     fake.queue_inventory(Err(UiError::new(
         "Broker inventory unavailable",
