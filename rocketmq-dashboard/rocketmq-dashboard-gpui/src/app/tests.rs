@@ -62,7 +62,7 @@ fn try_owned_completion(
     }
 }
 
-fn broker_item(address: &str) -> rocketmq_dashboard_common::BrokerInventoryItem {
+pub(super) fn broker_item(address: &str) -> rocketmq_dashboard_common::BrokerInventoryItem {
     rocketmq_dashboard_common::BrokerInventoryItem {
         identity: rocketmq_dashboard_common::BrokerIdentity {
             cluster: "cluster-a".into(),
@@ -78,7 +78,7 @@ fn broker_item(address: &str) -> rocketmq_dashboard_common::BrokerInventoryItem 
     }
 }
 
-fn topic_item(name: &str) -> rocketmq_dashboard_common::TopicInventoryItem {
+pub(super) fn topic_item(name: &str) -> rocketmq_dashboard_common::TopicInventoryItem {
     rocketmq_dashboard_common::TopicInventoryItem {
         identity: rocketmq_dashboard_common::TopicIdentity::parse(name).expect("static Topic"),
         category: rocketmq_dashboard_common::TopicCategory::Application,
@@ -92,7 +92,7 @@ fn topic_item(name: &str) -> rocketmq_dashboard_common::TopicInventoryItem {
     }
 }
 
-fn services(snapshot: StartupSnapshot, auth: FakeAuthService) -> AppServices {
+pub(super) fn services(snapshot: StartupSnapshot, auth: FakeAuthService) -> AppServices {
     AppServices::injected_for_test(
         Arc::new(FakeStartupService::ready(snapshot)),
         Arc::new(UnavailableTestConfig),

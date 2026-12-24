@@ -21,7 +21,7 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     table::{Column, Table, TableDelegate, TableEvent, TableState},
@@ -32,6 +32,7 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
+    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
     features::{
         topic_detail::{TopicDetail, TopicDetailIntent},
         topic_dialogs::{TopicDialogForm, TopicDialogKind, TopicEditDraft, TopicSendDraft},
@@ -166,10 +167,29 @@ pub struct TopicsView {
     pub(super) mutation_task: Option<Task<()>>,
     pub(super) dialog_form: Option<Entity<TopicDialogForm>>,
     pending_route: Option<(String, TopicTab)>,
-    suppress_sheet_closed: bool,
+    detail_host: DetailHost,
 }
 
 impl EventEmitter<TopicsIntent> for TopicsView {}
+
+impl DetailPage for TopicsView {
+    fn detail_host(&mut self) -> &mut DetailHost {
+        &mut self.detail_host
+    }
+
+    fn release_detail(&mut self, close: DetailClose, window: &mut Window, cx: &mut Context<Self>) {
+        self.detail = None;
+        self.detail_subscription = None;
+        self.store.close_detail();
+        if self.store.take_focus_restore() {
+            self.table.focus_handle(cx).focus(window);
+        }
+        if close == DetailClose::Dismissed {
+            cx.emit(TopicsIntent::SheetClosed);
+        }
+        cx.notify();
+    }
+}
 
 impl TopicsView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
@@ -210,7 +230,7 @@ impl TopicsView {
             mutation_task: None,
             dialog_form: None,
             pending_route: None,
-            suppress_sheet_closed: false,
+            detail_host: DetailHost::default(),
         };
         let owner = cx.entity().downgrade();
         view.table
@@ -238,6 +258,7 @@ impl TopicsView {
         self.pending_route = None;
         self.detail_subscription = None;
         self.detail = None;
+        self.detail_host.close_sheet(window, cx);
         if let Some(form) = self.dialog_form.take() {
             form.update(cx, |form, cx| form.clear_sensitive(window, cx));
         }
@@ -309,17 +330,7 @@ impl TopicsView {
 
     pub fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_route = None;
-        if self.detail.is_some() && window.has_active_sheet(cx) {
-            self.suppress_sheet_closed = true;
-            window.close_sheet(cx);
-        } else if self.detail.take().is_some() {
-            self.detail_subscription = None;
-            self.store.close_detail();
-            if self.store.take_focus_restore() {
-                self.table.focus_handle(cx).focus(window);
-            }
-            cx.notify();
-        }
+        detail_host::close(self, DetailClose::Superseded, window, cx);
     }
 
     #[cfg(test)]
@@ -359,6 +370,7 @@ impl TopicsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        detail_host::close(self, DetailClose::Superseded, window, cx);
         let Ok(route) = self.store.open(item.clone(), tab) else {
             return;
         };
@@ -366,10 +378,6 @@ impl TopicsView {
             return;
         };
         self.table.focus_handle(cx).focus(window);
-        if window.has_active_sheet(cx) {
-            self.suppress_sheet_closed = true;
-            window.close_sheet(cx);
-        }
         let detail =
             cx.new(|cx| TopicDetail::new_with_selection(self.services.clone(), self.revision, selected, tab, cx));
         let detail_topic = item.identity.clone();
@@ -449,30 +457,13 @@ impl TopicsView {
             },
         ));
         self.detail = Some(detail.clone());
-        let owner = cx.entity().downgrade();
         let title = item.identity.as_str().to_owned();
-        window.open_sheet(cx, move |sheet, _, _| {
-            let owner = owner.clone();
-            sheet
-                .title(title.clone())
-                .size(px(760.))
-                .on_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |view, cx| {
-                        view.store.close_detail();
-                        view.detail = None;
-                        view.detail_subscription = None;
-                        if view.store.take_focus_restore() {
-                            view.table.focus_handle(cx).focus(window);
-                        }
-                        let emit = !view.suppress_sheet_closed;
-                        view.suppress_sheet_closed = false;
-                        if emit {
-                            cx.emit(TopicsIntent::SheetClosed);
-                        }
-                    });
-                })
-                .child(detail.clone())
-        });
+        detail_host::open(
+            self,
+            move |sheet, _, _| sheet.title(title.clone()).size(px(760.)).child(detail.clone()),
+            window,
+            cx,
+        );
         if emit_route {
             cx.emit(TopicsIntent::Navigate(route));
         }

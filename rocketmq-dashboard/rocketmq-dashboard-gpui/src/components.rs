@@ -16,6 +16,8 @@
 
 #[path = "components/app_shell.rs"]
 pub mod app_shell;
+#[path = "components/detail_host.rs"]
+pub(crate) mod detail_host;
 #[path = "components/dialog.rs"]
 pub mod dialog;
 #[path = "components/key_value.rs"]

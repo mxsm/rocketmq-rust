@@ -17,7 +17,10 @@
 use crate::components::table_columns::TableColumns;
 use crate::i18n::{Message, editable_dialog_title, placeholder, tr, tr_format};
 use crate::{
-    components::topic_picker,
+    components::{
+        detail_host::{self, DetailHost, DetailPage},
+        topic_picker,
+    },
     features::dashboard_store::ResourceSlot,
     features::{
         message_detail::{MessageDetail, MessageDetailIntent, format_time},
@@ -126,6 +129,7 @@ pub struct MessagesView {
     page_size: Entity<InputState>,
     table: Entity<TableState<MessageTable>>,
     detail: Option<Entity<MessageDetail>>,
+    detail_host: DetailHost,
     detail_subscription: Option<Subscription>,
     consume_form: Option<Entity<MessageConsumeForm>>,
     _subscriptions: Vec<Subscription>,
@@ -135,6 +139,17 @@ pub struct MessagesView {
     mutation_task: Option<Task<()>>,
     mutation_epoch: u64,
     status: Option<Message>,
+}
+
+impl DetailPage for MessagesView {
+    fn detail_host(&mut self) -> &mut DetailHost {
+        &mut self.detail_host
+    }
+
+    fn release_detail(&mut self, _: detail_host::DetailClose, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_detail(window, cx);
+        cx.notify();
+    }
 }
 
 impl MessagesView {
@@ -228,6 +243,7 @@ impl MessagesView {
             page_size,
             table,
             detail: None,
+            detail_host: DetailHost::default(),
             detail_subscription: None,
             consume_form: None,
             _subscriptions: subscriptions,
@@ -313,9 +329,12 @@ impl MessagesView {
         cx.notify();
     }
     fn close_sensitive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.detail_host.close_sheet(window, cx);
+        self.clear_detail(window, cx);
+    }
+    fn clear_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(detail) = self.detail.take() {
             detail.update(cx, |detail, cx| detail.clear_sensitive(cx));
-            window.close_sheet(cx);
         }
         self.detail_subscription = None;
         if let Some(form) = self.consume_form.take() {
@@ -431,28 +450,12 @@ impl MessagesView {
             }),
         );
         self.detail = Some(detail.clone());
-        let owner = cx.entity().downgrade();
-        window.open_sheet(cx, move |sheet, _, _| {
-            let owner = owner.clone();
-            sheet
-                .title(tr("Message details"))
-                .size(px(680.))
-                .child(detail.clone())
-                .on_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |view, cx| {
-                        if let Some(detail) = view.detail.take() {
-                            detail.update(cx, |detail, cx| detail.clear_sensitive(cx));
-                        }
-                        view.detail_subscription = None;
-                        view.store.selected = None;
-                        if let Some(form) = view.consume_form.take() {
-                            form.update(cx, |form, cx| form.clear(window, cx));
-                            window.close_all_dialogs(cx);
-                        }
-                        cx.notify();
-                    });
-                })
-        });
+        detail_host::open(
+            self,
+            move |sheet, _, _| sheet.title(tr("Message details")).size(px(680.)).child(detail.clone()),
+            window,
+            cx,
+        );
         cx.notify();
     }
     fn open_consume(&mut self, window: &mut Window, cx: &mut Context<Self>) {

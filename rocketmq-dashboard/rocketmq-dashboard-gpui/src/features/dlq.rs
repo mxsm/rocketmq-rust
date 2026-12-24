@@ -14,7 +14,10 @@
 
 //! Group-scoped DLQ pages with body-free selection and a shared bounded inspector.
 
-use crate::components::table_columns::TableColumns;
+use crate::components::{
+    detail_host::{self, DetailClose, DetailHost, DetailPage},
+    table_columns::TableColumns,
+};
 use crate::i18n::{placeholder, tr};
 #[path = "dlq_actions.rs"]
 mod actions;
@@ -167,6 +170,7 @@ pub(crate) struct DlqView {
     page_size: Entity<InputState>,
     table: Entity<TableState<DlqTable>>,
     detail: Option<Entity<MessageDetail>>,
+    detail_host: DetailHost,
     confirmation: Option<Entity<DlqConfirmation>>,
     query_task: Option<Task<()>>,
     group_task: Option<Task<()>>,
@@ -176,6 +180,19 @@ pub(crate) struct DlqView {
     status: Option<crate::i18n::Message>,
     _subscriptions: Vec<Subscription>,
 }
+impl DetailPage for DlqView {
+    fn detail_host(&mut self) -> &mut DetailHost {
+        &mut self.detail_host
+    }
+
+    fn release_detail(&mut self, _: DetailClose, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(detail) = self.detail.take() {
+            detail.update(cx, |detail, cx| detail.clear_sensitive(cx));
+        }
+        cx.notify();
+    }
+}
+
 impl DlqView {
     #[cfg(test)]
     pub(crate) fn query_is_idle(&self) -> bool {
@@ -258,6 +275,7 @@ impl DlqView {
             page_size,
             table,
             detail: None,
+            detail_host: DetailHost::default(),
             confirmation: None,
             query_task: None,
             group_task: None,
@@ -307,10 +325,7 @@ impl DlqView {
         self.export_task = None;
     }
     fn close_sensitive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(detail) = self.detail.take() {
-            detail.update(cx, |detail, cx| detail.clear_sensitive(cx));
-            window.close_sheet(cx);
-        }
+        detail_host::close(self, DetailClose::Superseded, window, cx);
         if self.confirmation.take().is_some() {
             window.close_all_dialogs(cx);
         }
@@ -483,22 +498,17 @@ impl DlqView {
         );
         let detail = cx.new(|_| MessageDetail::read_only(self.services.clone(), self.revision, row.metadata, reason));
         self.detail = Some(detail.clone());
-        let owner = cx.entity().downgrade();
-        window.open_sheet(cx, move |sheet, _, _| {
-            let owner = owner.clone();
-            sheet
-                .title(tr("Dead-letter message details"))
-                .size(px(680.))
-                .child(detail.clone())
-                .on_close(move |_, _, cx| {
-                    let _ = owner.update(cx, |view, cx| {
-                        if let Some(detail) = view.detail.take() {
-                            detail.update(cx, |detail, cx| detail.clear_sensitive(cx));
-                        }
-                        cx.notify();
-                    });
-                })
-        });
+        detail_host::open(
+            self,
+            move |sheet, _, _| {
+                sheet
+                    .title(tr("Dead-letter message details"))
+                    .size(px(680.))
+                    .child(detail.clone())
+            },
+            window,
+            cx,
+        );
         cx.notify();
     }
 }
