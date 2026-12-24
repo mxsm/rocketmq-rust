@@ -17,14 +17,13 @@ use rocketmq_protocol::code::request_code::RequestCode;
 #[allow(unused_imports)]
 pub use rocketmq_observability::metrics::controller_constants::*;
 
-/// Helper functions for RequestCode to get lowercase names for metrics.
+/// Maps request codes to stable labels for regular Controller metrics.
 pub trait RequestType {
-    /// Get lowercase name for controller request types.
-    ///
-    /// Returns None if the request code is not a controller request.
+    /// Returns this code's metrics label, or `None` if it has no mapping.
+    /// DLedger and Raft requests such as `GetSyncStateDataRequest` are excluded.
     fn get_controller_request_name(&self) -> Option<&'static str>;
 
-    /// Check if this is a controller request.
+    /// Returns `true` when `get_controller_request_name()` returns `Some`.
     fn is_controller_request(&self) -> bool;
 }
 

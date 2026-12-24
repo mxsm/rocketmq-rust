@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(controller):** Clarify that `RequestType` maps request codes to metrics labels: `get_controller_request_name` returns `None` for codes without a mapping, such as the DLedger and Raft `GetSyncStateDataRequest`, and `is_controller_request` is exactly the presence check for that label ([#15761](https://github.com/mxsm/rocketmq-rust/issues/15761)).
 - **docs(controller):** Point the `Testable` design goal at `MockController` and state that the trait's native async methods prevent using `dyn Controller`, instead of recommending trait objects ([#15742](https://github.com/mxsm/rocketmq-rust/issues/15742)).
 - **docs(controller):** Replace the ignored crate-level usage example with a `no_run` example that compiles against the current `ControllerManager` constructor and lifecycle, taking the caller's service context, telemetry handle, and shutdown signal ([#15620](https://github.com/mxsm/rocketmq-rust/issues/15620)).
 - **docs(controller):** Clarify that `controller_thread_pool_nums` stores a request-thread count for configuration compatibility, and that the standalone Rust Controller sizes its workers from its runtime profile instead ([#15630](https://github.com/mxsm/rocketmq-rust/issues/15630)).
