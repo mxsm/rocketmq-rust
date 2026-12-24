@@ -294,7 +294,7 @@ fn concurrent_equal_configuration_shares_one_owner_and_different_limits_conflict
 }
 
 #[test]
-fn acquire_outcomes_distinguish_local_count_local_bytes_and_parent_capacity() {
+fn try_reserve_distinguishes_waiter_count_retained_bytes_and_parent_budget() {
     let count_process = process_budget("deferred-count-process", 16, 1024 * 1024);
     let count_controller = controller(&count_process);
     let size = retained(1);
