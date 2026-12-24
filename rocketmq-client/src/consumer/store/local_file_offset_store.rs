@@ -461,9 +461,8 @@ impl LocalFileOffsetStore {
         }
     }
 
-    async fn atomic_write_to_file(store_path: &str, content: &str) -> Result<(), std::io::Error> {
+    async fn atomic_write_to_file(store_path: &str, content: &str, backup: Option<&str>) -> std::io::Result<()> {
         let tmp_path = format!("{}.tmp", store_path);
-        let bak_path = format!("{}.bak", store_path);
 
         // 1. Write to temporary file and fsync
         let mut tmp_file = fs::File::create(&tmp_path).await?;
@@ -471,9 +470,9 @@ impl LocalFileOffsetStore {
         tmp_file.sync_all().await?;
         drop(tmp_file);
 
-        // 2. Backup existing file if it exists
-        if fs::try_exists(store_path).await.unwrap_or(false) {
-            fs::rename(store_path, &bak_path).await.ok();
+        // 2. Only a primary that decoded successfully can replace the backup.
+        if let Some(backup) = backup {
+            fs::rename(store_path, backup).await?;
         }
 
         // 3. Atomic rename (POSIX guarantees atomicity)
@@ -533,20 +532,28 @@ impl LocalFileOffsetStore {
         }
     }
 
+    async fn read_offsets_for_persist(path: &str) -> std::io::Result<Option<OffsetSerializeWrapper>> {
+        let bytes = match fs::read(path).await {
+            Ok(bytes) if bytes.is_empty() => return Ok(None),
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        OffsetSerialize::decode(&bytes)
+            .map(|offsets| Some(offsets.into()))
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    }
+
     async fn do_persist(
         offset_table: &DashMap<MessageQueue, ControllableOffset>,
         store_path: &str,
         mqs: Option<HashSet<MessageQueue>>,
     ) -> Result<(), std::io::Error> {
-        // Read existing offsets
-        let existing = fs::read_to_string(store_path).await.unwrap_or_default();
-
-        let mut wrapper = if !existing.is_empty() {
-            OffsetSerialize::decode(existing.as_bytes())
-                .map(|v: OffsetSerialize| OffsetSerializeWrapper::from(v))
-                .unwrap_or_default()
-        } else {
-            OffsetSerializeWrapper::default()
+        let backup = format!("{store_path}.bak");
+        let (mut wrapper, rotate_to) = match Self::read_offsets_for_persist(store_path).await {
+            Ok(Some(offsets)) => (offsets, Some(backup.as_str())),
+            Err(error) if error.kind() != std::io::ErrorKind::InvalidData => return Err(error),
+            _ => (Self::read_offsets_for_persist(&backup).await?.unwrap_or_default(), None),
         };
 
         // Collect offsets to persist
@@ -579,7 +586,7 @@ impl LocalFileOffsetStore {
         }
 
         // Use atomic write function
-        Self::atomic_write_to_file(store_path, &content).await
+        Self::atomic_write_to_file(store_path, &content, rotate_to).await
     }
 
     async fn submit_persist_command(
@@ -994,6 +1001,65 @@ mod tests {
         let _ = tokio::fs::remove_file(&store_path).await;
         let _ = tokio::fs::remove_file(format!("{store_path}.bak")).await;
         let _ = tokio::fs::remove_file(format!("{store_path}.tmp")).await;
+    }
+
+    #[tokio::test]
+    async fn partial_persist_preserves_other_queues_after_backup_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("offsets.json");
+        let backup = dir.path().join("offsets.json.bak");
+        let first = MessageQueue::from_parts("orders", "broker-a", 0);
+        let second = MessageQueue::from_parts("orders", "broker-a", 1);
+        let table = DashMap::new();
+        table.insert(first.clone(), ControllableOffset::new(5));
+        table.insert(second.clone(), ControllableOffset::new(9));
+        LocalFileOffsetStore::do_persist(&table, path.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let original = tokio::fs::read(&path).await.unwrap();
+        table.insert(first.clone(), ControllableOffset::new(7));
+
+        tokio::fs::rename(&path, &backup).await.unwrap();
+        for primary in [None, Some(""), Some("{")] {
+            if let Some(content) = primary {
+                tokio::fs::write(&path, content).await.unwrap();
+            }
+            LocalFileOffsetStore::do_persist(&table, path.to_str().unwrap(), Some([first.clone()].into()))
+                .await
+                .unwrap();
+            let saved = OffsetSerialize::decode(&tokio::fs::read(&path).await.unwrap()).unwrap();
+            assert_eq!(saved.offset_table.get(&first.serialize_json().unwrap()), Some(&7));
+            assert_eq!(saved.offset_table.get(&second.serialize_json().unwrap()), Some(&9));
+            assert_eq!(tokio::fs::read(&backup).await.unwrap(), original);
+        }
+    }
+
+    #[tokio::test]
+    async fn persist_rotates_a_valid_primary_and_preserves_an_unreadable_backup_on_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("offsets.json");
+        let backup = dir.path().join("offsets.json.bak");
+        let table = DashMap::new();
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        table.insert(mq.clone(), ControllableOffset::new(5));
+        LocalFileOffsetStore::do_persist(&table, path.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let original = tokio::fs::read(&path).await.unwrap();
+        table.insert(mq, ControllableOffset::new(7));
+        LocalFileOffsetStore::do_persist(&table, path.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        assert_eq!(tokio::fs::read(&backup).await.unwrap(), original);
+
+        tokio::fs::write(&path, b"{").await.unwrap();
+        tokio::fs::write(&backup, b"[").await.unwrap();
+        let error = LocalFileOffsetStore::do_persist(&table, path.to_str().unwrap(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"{");
+        assert_eq!(tokio::fs::read(&backup).await.unwrap(), b"[");
     }
 
     #[tokio::test]
