@@ -1533,7 +1533,7 @@ fn production_message_and_dlq_routes_have_no_sample_or_implicit_query_through_na
 #[gpui::test]
 fn ops_and_proxy_product_pages_render_at_the_960_drawer_breakpoint(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
-    cx.update(crate::theme::apply_dark_theme);
+    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, None, cx));
     let app_services = services(
         StartupSnapshot {
             configuration_revision: 1,
@@ -1641,7 +1641,7 @@ fn fullscreen_button_supports_keyboard_startup_and_shell_without_changing_overla
 #[gpui::test]
 fn root_owned_sheet_notification_and_dialog_layers_render_and_handle_input(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
-    cx.update(crate::theme::apply_dark_theme);
+    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, None, cx));
     let dashboard_handle = Rc::new(RefCell::new(None));
     let dashboard_capture = dashboard_handle.clone();
     let (root, cx) = cx.add_window_view(move |window, cx| {
@@ -1679,7 +1679,7 @@ fn root_owned_sheet_notification_and_dialog_layers_render_and_handle_input(cx: &
 #[gpui::test]
 fn navigation_trigger_restores_focus_after_drawer_close_and_reopens_with_keyboard(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
-    cx.update(crate::theme::apply_dark_theme);
+    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, None, cx));
     let dashboard_handle = Rc::new(RefCell::new(None));
     let dashboard_capture = dashboard_handle.clone();
     let (root, cx) = cx.add_window_view(move |window, cx| {

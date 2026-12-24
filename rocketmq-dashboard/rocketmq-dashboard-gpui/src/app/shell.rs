@@ -35,6 +35,7 @@ use crate::{
     },
     i18n::{LiveTooltip as _, tr, tr_format},
     route::{AppRoute, PageCapability},
+    theme::ActivePalette as _,
 };
 
 impl RocketmqDashboard {
@@ -60,9 +61,8 @@ impl RocketmqDashboard {
     }
 
     pub(super) fn render_app_shell(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
         let fixed_sidebar = uses_fixed_sidebar(window.viewport_size().width);
-        let mut shell = div().size_full().flex().bg(theme.background);
+        let mut shell = div().size_full().flex().bg(cx.palette().canvas);
         if fixed_sidebar {
             shell = shell.child(self.render_sidebar(cx));
         }
@@ -315,7 +315,6 @@ impl RocketmqDashboard {
     }
 
     fn render_page_content(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
         let route = self.history.current().clone();
         let (description, body) = match self.current_page_capability() {
             PageCapability::Dashboard => (
@@ -397,12 +396,7 @@ impl RocketmqDashboard {
                     .px_6()
                     .pt_5()
                     .pb_3()
-                    .child(page_header::render(
-                        route.title(),
-                        description,
-                        theme.foreground,
-                        theme.muted_foreground,
-                    )),
+                    .child(page_header::render(route.title(), description, cx)),
             )
             .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body))
     }
