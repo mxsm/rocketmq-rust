@@ -97,11 +97,13 @@ impl GroupCommit {
         self.pending.is_some()
     }
 
+    /// A single message above the limit is admitted while nothing else is
+    /// buffered. Otherwise its queue could never continue.
     pub fn reserve(&mut self, size: usize, limit: usize) -> bool {
         if self
             .used
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(size).filter(|n| *n <= limit)
+                used.checked_add(size).filter(|n| *n <= limit || used == 0)
             })
             .is_err()
         {
