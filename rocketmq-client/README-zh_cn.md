@@ -122,7 +122,7 @@ async fn consume_until_interrupt(
 - Push Consumer 支持并发或顺序监听器，以及 Tag 和 SQL92 订阅；Broker 必须支持所选过滤能力。
 - Lite Pull Consumer 提供轮询和位点管理。零拷贝轮询返回拥有所有权的
   `Arc<StoredMessage>`，可以保留到下一次轮询之后；消息存活期间底层数据仍被引用。
-  返回独立消息值的普通轮询路径会克隆消息。
+  普通轮询直接取出独占的消息，只在其他持有者仍共享消息时才克隆。
 - 事务生产者、请求应答和队列选择的可运行示例位于 [rocketmq-example](../rocketmq-example)。
 
 ## Cargo features

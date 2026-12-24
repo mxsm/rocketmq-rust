@@ -129,8 +129,8 @@ async fn consume_until_interrupt(
   subscriptions. The Broker must support the selected filtering capability.
 - Lite Pull Consumers provide polling and offset management. Zero-copy polling
   returns owned `Arc<StoredMessage>` values that may outlive a poll call; the
-  underlying data remains retained while those messages live. The ordinary
-  polling path that returns independent message values clones messages.
+  underlying data remains retained while those messages live. Ordinary polling
+  moves uniquely owned messages out of their handles and clones only shared messages.
 - Runnable transaction, request/reply and queue-selection examples live in
   [rocketmq-example](../rocketmq-example).
 
