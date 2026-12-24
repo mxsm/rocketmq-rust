@@ -9,6 +9,7 @@ _version: 2
 "%{cluster} / %{broker} · expected version %{version}": {zh-CN: "%{cluster} / %{broker} · 预期版本 %{version}"}
 "%{count} address(es) · acting master %{master}": {zh-CN: "%{count} 个地址 · 代理主节点 %{master}"}
 "%{count} exact Broker target(s) available from catalog generation %{generation}. This is preflight + best effort; the protocol has no create-if-absent CAS.": {zh-CN: "清单版本 %{generation} 中有 %{count} 个可用的目标 Broker。协议不支持仅在目标不存在时创建的 CAS，此操作先做前置检查，再尽力执行。"}
+"%{count} queues": {zh-CN: "%{count} 个队列"}
 "%{error} Command state is unknown; change the draft before a new command.": {zh-CN: "%{error} 命令状态未知，请修改草稿后再执行新命令。"}
 "%{error} Command state is unknown; close this Sheet before a new command.": {zh-CN: "%{error} 命令状态未知，请关闭此面板后再执行新命令。"}
 "%{error} Draft retained; this command cannot be resubmitted until a new draft is created.": {zh-CN: "%{error} 已保留草稿。请创建新草稿后再提交命令。"}
@@ -25,6 +26,7 @@ _version: 2
 "%{target}: stage=%{stage}, code=%{code}, retryable=%{retryable}": {zh-CN: "%{target}：阶段=%{stage}，代码=%{code}，可重试=%{retryable}"}
 "%{topic} / %{broker} / q%{queue} · cached=%{cached} (%{size} MiB) · commit=%{commit} · dropped=%{dropped} · last consume=%{last} ms": {zh-CN: "%{topic} / %{broker} / 队列 %{queue} · 缓存=%{cached}（%{size} MiB）· 提交偏移量=%{commit} · 已丢弃=%{dropped} · 最后消费时间=%{last} ms"}
 "%{topic} / %{broker} / queue %{queue} · broker=%{broker_offset} consumer=%{consumer_offset} delta=%{delta} · last queue timestamp=%{timestamp} ms": {zh-CN: "%{topic} / %{broker} / 队列 %{queue} · Broker 偏移量=%{broker_offset} · 消费偏移量=%{consumer_offset} · 差值=%{delta} · 队列最后时间戳=%{timestamp} ms"}
+"1 queue": {zh-CN: "1 个队列"}
 "; reload failed: %{error}": {zh-CN: "；重新加载失败：%{error}"}
 "A fresh authoritative inventory and connection check must prove every existing target disconnected. Internal Topic cleanup occurs only when every target is selected and deleted.": {zh-CN: "需要重新读取权威清单并检查连接，确认所有现存目标均已断开。仅在选中并删除所有目标后才会清理内部主题。"}
 "Address: %{address}": {zh-CN: "地址：%{address}"}
@@ -76,8 +78,11 @@ _version: 2
 "Consume type": {zh-CN: "消费类型"}
 "Consume type: %{kind}": {zh-CN: "消费类型：%{kind}"}
 "ConsumeType": {zh-CN: "消费类型"}
+"Consumed up to %{time}": {zh-CN: "已消费至 %{time}"}
 "Consumer group": {zh-CN: "消费者组"}
+"Consumer group details": {zh-CN: "消费者组详情"}
 "Consumer group: %{group}": {zh-CN: "消费者组：%{group}"}
+"Consumer offset": {zh-CN: "消费偏移量"}
 "Consumer reads: %{scope}": {zh-CN: "消费者读取范围：%{scope}"}
 "Consumption: enabled=%{enabled} · from minimum=%{minimum} · broadcast=%{broadcast} · orderly=%{orderly}": {zh-CN: "消费：已启用=%{enabled} · 从最小偏移量开始=%{minimum} · 广播=%{broadcast} · 顺序=%{orderly}"}
 "Copy address": {zh-CN: "复制地址"}
@@ -140,10 +145,12 @@ _version: 2
 "Lag": {zh-CN: "积压量"}
 "Lag: %{lag}": {zh-CN: "积压量：%{lag}"}
 "Language: %{language}": {zh-CN: "语言：%{language}"}
+"Largest queue lag · %{shown} of %{count} queues": {zh-CN: "积压最多的队列 · %{shown} / %{count}"}
 "Loading Producer clients…": {zh-CN: "正在加载生产者客户端…"}
 "Loading clients…": {zh-CN: "正在加载客户端…"}
 "Loading progress…": {zh-CN: "正在加载消费进度…"}
 "Loading real Topic candidates… Manual entry is available.": {zh-CN: "正在加载可选主题…也可以手动输入。"}
+"Maximum offset": {zh-CN: "最大偏移量"}
 "Maximum retries (-1 or greater)": {zh-CN: "最大重试次数（至少为 -1）"}
 "Maximum retries must be an integer (-1 or greater).": {zh-CN: "最大重试次数必须是不小于 -1 的整数。"}
 "Message acknowledged. The body was cleared; close this dialog.": {zh-CN: "消息已确认。正文已清空，请关闭此对话框。"}
@@ -151,15 +158,18 @@ _version: 2
 "Message count": {zh-CN: "消息数"}
 "Message model": {zh-CN: "消息模式"}
 "Message model: %{model}": {zh-CN: "消息模式：%{model}"}
+"Negative lag means that the consumer offset is ahead of the observed Broker offset.": {zh-CN: "负值表示消费偏移量超过了观测到的 Broker 偏移量。"}
 "New Consumer group": {zh-CN: "新消费者组"}
 "No Consumer groups match the applied filters.": {zh-CN: "没有符合当前筛选条件的消费者组。"}
 "No Topics discovered. Manual entry remains available.": {zh-CN: "未发现主题。仍可手动输入。"}
 "No Topics match the applied filters.": {zh-CN: "没有符合当前筛选条件的主题。"}
 "No authoritative data was returned.": {zh-CN: "未返回权威数据。"}
+"No client was observed for this group.": {zh-CN: "未观测到此消费者组的客户端。"}
 "No consumer rows were returned by the successful targets.": {zh-CN: "成功响应的目标未返回消费者记录。"}
 "No consumers are currently associated with this Topic.": {zh-CN: "此主题目前没有关联的消费者。"}
 "No differences among observed targets. Missing or failed targets are not assumed equal.": {zh-CN: "已观测的目标间没有差异。缺失或失败的目标未纳入比较。"}
 "No exact Broker configuration targets were returned.": {zh-CN: "未返回目标 Broker 的配置。"}
+"No queue of this Topic is behind.": {zh-CN: "此主题没有积压的队列。"}
 "No queue offsets were returned.": {zh-CN: "未返回队列偏移量。"}
 "No route targets were returned.": {zh-CN: "未返回路由目标。"}
 "No target applied (applied %{applied}, failed %{failed}). Review outcomes; this command cannot be blindly retried.": {zh-CN: "所有目标均未应用（已应用 %{applied} 个，失败 %{failed} 个）。请检查结果，不能直接重复执行该命令。"}
@@ -173,7 +183,9 @@ _version: 2
 "Offset action applied, but Consumer progress reload was Partial or Unknown. The previous authoritative progress remains visible; close this dialog before any new command.": {zh-CN: "偏移量操作已生效，但重新加载的消费进度不完整或未知。当前显示上次取得的权威进度，执行新命令前请关闭此对话框。"}
 "Offset action may have applied, but Consumer progress reload failed. Refresh before any retry; do not replay blindly.": {zh-CN: "偏移量操作可能已生效，但消费进度未能重新加载。请先刷新并核实结果，再决定是否重试。"}
 "Offset action rejected (%{failed} target failures); it was not replayed.": {zh-CN: "偏移量操作被拒绝（%{failed} 个目标失败），未重复执行。"}
+"Online clients": {zh-CN: "在线客户端"}
 "Open Consumer": {zh-CN: "打开消费者"}
+"Open Topic": {zh-CN: "打开主题"}
 "Open client": {zh-CN: "打开客户端"}
 "Operation completed.": {zh-CN: "操作已完成。"}
 "Optional key": {zh-CN: "可选消息键"}
@@ -194,6 +206,10 @@ _version: 2
 "Producer group": {zh-CN: "生产者组"}
 "Progress": {zh-CN: "进度"}
 "Proxy · %{address}": {zh-CN: "Proxy · %{address}"}
+"Queue": {zh-CN: "队列"}
+"Queue lag": {zh-CN: "队列积压"}
+"Queue offsets": {zh-CN: "队列偏移量"}
+"Queues with lag": {zh-CN: "有积压的队列"}
 "Read ": {zh-CN: "读取"}
 "Read + Inherit": {zh-CN: "读取并继承"}
 "Read + inherit": {zh-CN: "读取并继承"}
@@ -229,6 +245,8 @@ _version: 2
 "Send": {zh-CN: "发送"}
 "Send message": {zh-CN: "发送消息"}
 "Send one ephemeral message to %{topic}. The body is cleared when this dialog closes.": {zh-CN: "向 %{topic} 发送一条临时消息。关闭此对话框时会清空正文。"}
+"Show all %{count} queues": {zh-CN: "显示全部 %{count} 个队列"}
+"Show queues with lag only": {zh-CN: "只显示有积压的队列"}
 "Signed total lag: %{delta}. Negative lag means the consumer offset is ahead of the observed Broker offset.": {zh-CN: "总积压量（有符号）：%{delta}。负值表示消费偏移量超过已观测的 Broker 偏移量。"}
 "Skip": {zh-CN: "跳过"}
 "Skip accumulated": {zh-CN: "跳过积压"}
@@ -236,11 +254,15 @@ _version: 2
 "Skip accumulated messages for exact Topic %{topic} / consumer group %{group} in one selected cluster from [%{clusters}]; this advances offsets to latest.": {zh-CN: "在 [%{clusters}] 中选取一个集群，跳过指定主题 %{topic} 和消费者组 %{group} 的积压消息，偏移量将推进到最新位置。"}
 "Skipping accumulated messages for one exact Topic/group/cluster…": {zh-CN: "正在跳过指定主题、组和集群的积压消息…"}
 "Slow consumer Broker ID must be a non-negative integer.": {zh-CN: "慢消费 Broker ID 必须是非负整数。"}
+"Sort by this column": {zh-CN: "按此列排序"}
 "Sort: %{sort}": {zh-CN: "排序：%{sort}"}
+"Sorted from high to low": {zh-CN: "已按从高到低排序"}
+"Sorted from low to high": {zh-CN: "已按从低到高排序"}
 "Stale — this Topic is missing from the current complete inventory": {zh-CN: "已过期，当前完整清单中没有此主题"}
 "Stats": {zh-CN: "统计"}
 "Submitting once; duplicate submission is disabled.": {zh-CN: "正在提交，请勿重复提交。"}
 "Submitting the reviewed exact targets…": {zh-CN: "正在向已核对的目标提交…"}
+"Subscribed Topics": {zh-CN: "订阅的主题"}
 "Subscribed Topics: %{topics}": {zh-CN: "已订阅主题：%{topics}"}
 "Subscriptions": {zh-CN: "订阅"}
 "Switch query scope": {zh-CN: "切换查询范围"}
@@ -251,6 +273,7 @@ _version: 2
 "The exact Topic identity is invalid.": {zh-CN: "指定的主题标识无效。"}
 "The requested Topic operation is invalid.": {zh-CN: "请求的主题操作无效。"}
 "This command has already been submitted. Close and reload before a new command.": {zh-CN: "此命令已提交。执行新命令前请关闭并重新加载。"}
+"Time of the consumed message is unknown": {zh-CN: "已消费消息的时间未知"}
 "Timestamp (epoch ms)": {zh-CN: "时间戳（Unix 毫秒）"}
 "Topic discovery unavailable. Manual Topic + Group entry is supported and validated.": {zh-CN: "无法发现主题。可手动输入主题和组，输入会经过校验。"}
 "Topic inventory unavailable": {zh-CN: "主题清单不可用"}
@@ -260,6 +283,7 @@ _version: 2
 "Unconfirmed": {zh-CN: "未确认"}
 "Unexpected offset command type.": {zh-CN: "偏移量命令类型异常。"}
 "Unexpected typed Topic outcome state.": {zh-CN: "主题操作的结果状态异常。"}
+"Unknown or partial": {zh-CN: "未知或不完整"}
 "Unknown — no status or zero count is inferred.": {zh-CN: "状态未知，不能据此推断状态或将计数视为零。"}
 "Unknown — no zero or offline value is inferred.": {zh-CN: "状态未知，不能据此判定离线或将计数视为零。"}
 "Unordered": {zh-CN: "无序"}

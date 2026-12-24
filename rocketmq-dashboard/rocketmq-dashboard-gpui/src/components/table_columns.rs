@@ -13,13 +13,16 @@
 // limitations under the License.
 //! Shared column state, row selection and cells of the resource tables.
 
+use std::rc::Rc;
+
 use crate::i18n::{Language, tr};
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Pixels, ScrollStrategy, SharedString, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, ScrollStrategy, SharedString, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _,
     button::{Button, ButtonVariants as _},
     table::{Column, Table, TableDelegate, TableEvent, TableState},
 };
@@ -38,6 +41,7 @@ pub(crate) struct ColumnSpec {
     number: bool,
     fixed: bool,
     wide: bool,
+    sortable: bool,
 }
 
 pub(crate) const fn text(key: &'static str, title: &'static str, width: f32) -> ColumnSpec {
@@ -48,6 +52,7 @@ pub(crate) const fn text(key: &'static str, title: &'static str, width: f32) -> 
         number: false,
         fixed: false,
         wide: false,
+        sortable: false,
     }
 }
 
@@ -62,6 +67,12 @@ pub(crate) const fn number(key: &'static str, title: &'static str, width: f32) -
 impl ColumnSpec {
     pub const fn fixed(mut self) -> Self {
         self.fixed = true;
+        self
+    }
+
+    /// The header is a button that sorts the list. See [`TableColumns::on_sort`].
+    pub const fn sortable(mut self) -> Self {
+        self.sortable = true;
         self
     }
 
@@ -85,6 +96,7 @@ pub(crate) struct CompactList {
 struct ColumnState {
     title: &'static str,
     number: bool,
+    sortable: bool,
     column: Column,
 }
 
@@ -94,6 +106,7 @@ impl ColumnState {
         Self {
             title: spec.title,
             number: spec.number,
+            sortable: spec.sortable,
             // Another column dropped before a fixed one would take its place.
             column: if spec.fixed {
                 column.fixed_left().movable(false)
@@ -112,6 +125,16 @@ pub(crate) struct TableColumns {
     full: Vec<ColumnState>,
     compact_specs: Vec<ColumnSpec>,
     compact: Option<(CompactList, Vec<ColumnState>)>,
+    on_sort: Option<OnSort>,
+    sort: Option<(&'static str, SortOrder)>,
+}
+
+type OnSort = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SortOrder {
+    Ascending,
+    Descending,
 }
 
 impl TableColumns {
@@ -124,7 +147,19 @@ impl TableColumns {
                 .collect(),
             compact_specs: Vec::new(),
             compact: None,
+            on_sort: None,
+            sort: None,
         }
+    }
+
+    /// Called with the key of a sortable column when its header is pressed.
+    pub fn on_sort(&mut self, on_sort: impl Fn(&str, &mut Window, &mut App) + 'static) {
+        self.on_sort = Some(Rc::new(on_sort));
+    }
+
+    /// States the order of the rows in the headers.
+    pub fn set_sort(&mut self, key: &'static str, order: SortOrder) {
+        self.sort = Some((key, order));
     }
 
     /// Sets the columns shown next to an open detail. The first text column uses the space that the
@@ -189,12 +224,51 @@ impl TableColumns {
         columns.insert(to, column);
     }
 
-    pub fn header(&self, index: usize) -> Div {
-        self.aligned(index).font_medium().child(self.column(index).name.clone())
+    pub fn header(&self, index: usize) -> AnyElement {
+        let state = &self.shown()[index];
+        let name = state.column.name.clone();
+        let Some(on_sort) = self.on_sort.clone().filter(|_| state.sortable) else {
+            return self.aligned(index).font_medium().child(name).into_any_element();
+        };
+        let key = state.column.key.clone();
+        let selector = format!("sort-{key}");
+        let (icon, tooltip) = match self.sort.filter(|(sorted, _)| *sorted == key.as_ref()) {
+            Some((_, SortOrder::Ascending)) => (IconName::ArrowUp, "Sorted from low to high"),
+            Some((_, SortOrder::Descending)) => (IconName::ArrowDown, "Sorted from high to low"),
+            None => (IconName::ChevronsUpDown, "Sort by this column"),
+        };
+        self.aligned(index)
+            .flex()
+            .when(state.number, |header| header.justify_end())
+            .child(
+                Button::new(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
+                    .xsmall()
+                    .ghost()
+                    .px_1()
+                    .tooltip(tr(tooltip))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .font_medium()
+                            .child(name)
+                            .child(Icon::new(icon).xsmall()),
+                    )
+                    .on_click(move |_, window, cx| on_sort(&key, window, cx)),
+            )
+            .into_any_element()
     }
 
     pub fn cell(&self, index: usize, value: impl Into<SharedString>) -> AnyElement {
         self.aligned(index).child(value.into()).into_any_element()
+    }
+
+    /// A cell with its own element, for a value that needs more than plain text.
+    pub fn cell_with(&self, index: usize, value: impl IntoElement) -> AnyElement {
+        self.aligned(index).child(value).into_any_element()
     }
 
     fn aligned(&self, index: usize) -> Div {

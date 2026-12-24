@@ -14,7 +14,7 @@
 
 //! Compact status label.
 
-use gpui::{App, Div, Hsla, ParentElement as _, Styled as _, div, px};
+use gpui::{App, Div, Hsla, ParentElement as _, SharedString, Styled as _, div, px};
 use gpui_component::StyledExt as _;
 
 use crate::theme::ActivePalette as _;
@@ -58,4 +58,20 @@ pub(crate) fn render(label: &str, tone: BadgeTone, cx: &App) -> Div {
         .bg(background)
         .text_color(foreground)
         .child(label.to_owned())
+}
+
+/// A status inside a table row: a colored dot in front of its text.
+pub(crate) fn dot(label: impl Into<SharedString>, tone: BadgeTone, cx: &App) -> Div {
+    let color = match tone {
+        BadgeTone::Neutral => cx.palette().auxiliary_text,
+        _ => tone.colors(cx).1,
+    };
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
+        .child(div().min_w_0().truncate().text_color(color).child(label.into()))
 }

@@ -16,9 +16,12 @@
 
 use crate::{
     i18n::{tr, tr_format},
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, metrics},
 };
-use gpui::{App, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+use gpui::{
+    App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Stateful,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
 use gpui_component::{
     Disableable as _, Icon, IconName, Sizable as _,
     button::Button,
@@ -140,6 +143,32 @@ pub(crate) fn search_field(input: &Entity<InputState>, cx: &App) -> Div {
                 .text_color(cx.palette().secondary_text),
         ),
     )
+}
+
+/// One entry of a short list that selects what the rest of a detail shows. It can be reached with
+/// Tab and pressed with Enter or Space.
+pub(crate) fn option_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let palette = cx.palette();
+    div()
+        .id(id)
+        .tab_index(0)
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .px_3()
+        .py(px(7.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(metrics::CONTROL_RADIUS)
+        .border_1()
+        .border_color(if selected { palette.accent } else { palette.rule })
+        .text_sm()
+        .when(selected, |row| row.bg(palette.selected_row))
+        .when(!selected, |row| row.hover(|row| row.bg(palette.hover)))
+        .focus(|row| row.border_color(palette.focus_ring))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .cursor_pointer()
 }
 
 /// The bordered surface that fills the remaining page height with scrolling rows.

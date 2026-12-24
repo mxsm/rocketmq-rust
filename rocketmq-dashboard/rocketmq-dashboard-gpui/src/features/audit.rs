@@ -15,7 +15,7 @@
 //! Read-only local Audit filters, stable pages and bounded record details.
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
@@ -23,7 +23,7 @@ use gpui_component::{
     button::Button,
     dialog::{Dialog, DialogButtonProps},
     input::{Input, InputEvent, InputState},
-    select::{Select, SelectEvent, SelectItem, SelectState},
+    select::{Select, SelectEvent},
 };
 use rocketmq_dashboard_common::{AuditAction, AuditFilter, AuditOutcome, AuditQuery, EnvironmentId, OperationActor};
 
@@ -33,27 +33,14 @@ use super::{
     audit_query_store::AuditQueryStore,
 };
 use crate::{
-    components::list_panel::Paging,
-    i18n::{Message, placeholder, tr, tr_format},
+    components::{
+        choice::{Choice, Picker, choice, picker},
+        list_panel::Paging,
+    },
+    i18n::{placeholder, tr, tr_format},
     services::{AppServices, audit::AuditReadAccess},
     state::{RequestEpoch, UiError, UiErrorCode},
 };
-
-#[derive(Clone)]
-struct Choice<T: Clone> {
-    label: Message,
-    value: T,
-}
-impl<T: Clone> SelectItem for Choice<T> {
-    type Value = T;
-    fn title(&self) -> SharedString {
-        self.label.to_string().into()
-    }
-    fn value(&self) -> &T {
-        &self.value
-    }
-}
-type Picker<T> = SelectState<Vec<Choice<T>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActorKind {
@@ -61,25 +48,6 @@ enum ActorKind {
     Desktop,
     System,
     Operator,
-}
-
-fn choice<T: Clone>(label: impl Into<Message>, value: T) -> Choice<T> {
-    Choice {
-        label: label.into(),
-        value,
-    }
-}
-fn picker<T: Clone + PartialEq + 'static>(
-    items: Vec<Choice<T>>,
-    value: &T,
-    window: &mut Window,
-    cx: &mut Context<AuditView>,
-) -> Entity<Picker<T>> {
-    cx.new(|cx| {
-        let mut picker = SelectState::new(items, None, window, cx);
-        picker.set_selected_value(value, window, cx);
-        picker
-    })
 }
 
 pub(crate) struct AuditView {
