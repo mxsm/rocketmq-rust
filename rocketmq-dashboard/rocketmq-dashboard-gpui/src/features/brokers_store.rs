@@ -15,8 +15,8 @@
 //! Broker list filtering/paging and stable list-detail selection state.
 
 use rocketmq_dashboard_common::{
-    BrokerIdentity, BrokerInventoryFilter, BrokerInventoryItem, BrokerInventorySort, broker_inventory_count,
-    broker_inventory_page,
+    BrokerIdentity, BrokerInventoryFilter, BrokerInventoryItem, BrokerInventoryOrder, BrokerInventorySort,
+    broker_inventory_count, broker_inventory_page,
 };
 
 use crate::{
@@ -41,7 +41,7 @@ pub struct BrokerOpenIntent {
 pub struct BrokersStore {
     pub inventory: ResourceSlot<Vec<BrokerInventoryItem>>,
     pub filter: BrokerInventoryFilter,
-    pub sort: BrokerInventorySort,
+    pub order: BrokerInventoryOrder,
     pub page: usize,
     pub page_size: usize,
     pub selected: Option<SelectedBroker>,
@@ -53,7 +53,7 @@ impl Default for BrokersStore {
         Self {
             inventory: ResourceSlot::default(),
             filter: BrokerInventoryFilter::default(),
-            sort: BrokerInventorySort::default(),
+            order: BrokerInventoryOrder::default(),
             page: 0,
             page_size: 20,
             selected: None,
@@ -87,9 +87,43 @@ impl BrokersStore {
         true
     }
 
+    /// Orders by `key`. The same key again reverses the order.
+    pub fn sort_by(&mut self, key: BrokerInventorySort) {
+        self.order = BrokerInventoryOrder {
+            key,
+            descending: if self.order.key == key {
+                !self.order.descending
+            } else {
+                // The busiest Brokers are what a rate is sorted for.
+                matches!(key, BrokerInventorySort::ProduceTps | BrokerInventorySort::ConsumeTps)
+            },
+        };
+        self.page = 0;
+    }
+
+    pub fn update_filter(&mut self, change: impl FnOnce(&mut BrokerInventoryFilter)) {
+        change(&mut self.filter);
+        self.page = 0;
+    }
+
+    /// The clusters that can be selected. A selected cluster stays available when it has no Broker.
+    pub fn clusters(&self) -> Vec<String> {
+        self.inventory
+            .state
+            .value()
+            .into_iter()
+            .flatten()
+            .map(|item| &item.identity.cluster)
+            .chain(&self.filter.cluster)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn visible_page(&self) -> Vec<BrokerInventoryItem> {
         self.inventory.state.value().map_or_else(Vec::new, |items| {
-            broker_inventory_page(items, &self.filter, self.sort, self.page, self.page_size)
+            broker_inventory_page(items, &self.filter, self.order, self.page, self.page_size)
         })
     }
 

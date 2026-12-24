@@ -238,6 +238,13 @@ fn query_error(source: ProviderFailure) -> UiError {
 }
 
 fn mutation_error(source: ProviderFailure) -> UiError {
+    if source.is_invalid_request() {
+        const REFUSED: &str = "The Broker refused the update and changed nothing. Some keys take effect only after a restart, and a value may be empty or invalid.";
+        return match source.into_operational() {
+            Some(source) => UiError::caused_by(REFUSED, UiErrorCode::Validation, false, source),
+            None => UiError::new(REFUSED, UiErrorCode::Validation, false),
+        };
+    }
     provider_failure(source, "Unable to update Broker configuration.")
 }
 
@@ -260,6 +267,14 @@ mod tests {
             broker_id: 0,
             address: "127.0.0.1:10911".into(),
         }
+    }
+
+    #[test]
+    fn a_refused_update_is_not_offered_again() {
+        let error = mutation_error(ProviderFailure::invalid_request("refused"));
+        assert_eq!(error.code(), UiErrorCode::Validation);
+        assert!(!error.is_retryable());
+        assert!(mutation_error(ProviderFailure::unavailable_for_test()).is_retryable());
     }
 
     #[test]

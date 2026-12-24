@@ -528,3 +528,209 @@ fn official_editor_reconciles_conflict_reload_keys_and_retries_with_the_new_gene
         assert_eq!(inspector.store.draft()["newSetting"], "client-value-server-normalized");
     });
 }
+
+/// Opens the configuration tab with one Broker at version 7 and draws it.
+fn mount_config(
+    fake: &Arc<FakeDashboardBrokerOperations>,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    Entity<Root>,
+    Entity<BrokerInspector>,
+    &'static mut gpui::VisualTestContext,
+) {
+    cx.update(gpui_component::init);
+    fake.queue_inventory(Ok(vec![inventory_item()]));
+    fake.queue_config(Ok(config(7, "ASYNC_FLUSH")));
+    let services = AppServices::default().with_dashboard_broker_operations(fake.clone());
+    let capture = Rc::new(RefCell::new(None));
+    let capture_view = capture.clone();
+    let window = cx.add_window(move |window, cx| {
+        let inspector =
+            cx.new(|cx| BrokerInspector::new(window, services, 3, identity(), BrokerTab::Configuration, cx));
+        capture_view.replace(Some(inspector.clone()));
+        let harness = cx.new(|_| DialogHarness { inspector });
+        Root::new(harness, window, cx)
+    });
+    let root = window.root(cx).expect("root");
+    let cx = gpui::VisualTestContext::from_window(*window, cx).into_mut();
+    let inspector = capture.borrow_mut().take().expect("inspector entity");
+    draw(&root, cx);
+    (root, inspector, cx)
+}
+
+fn draw(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) {
+    let area = size(px(1_200.), px(900.));
+    cx.simulate_resize(area);
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+    }
+}
+
+fn edit_flush_type(
+    root: &Entity<Root>,
+    inspector: &Entity<BrokerInspector>,
+    value: &'static str,
+    cx: &mut gpui::VisualTestContext,
+) {
+    click_debug(cx, "edit-broker-config");
+    draw(root, cx);
+    cx.update(|window, app| {
+        let editor = inspector.read(app).config_editor.clone().expect("editor");
+        let input = editor.read(app).inputs["flushDiskType"].clone();
+        input.update(app, |input, cx| input.set_value(value, window, cx));
+    });
+    draw(root, cx);
+}
+
+#[gpui::test]
+fn an_applied_update_with_a_failed_reload_only_reads_again(cx: &mut gpui::TestAppContext) {
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    let (root, inspector, cx) = mount_config(&fake, cx);
+    fake.queue_patch(Ok(BrokerConfigMutationResult::AppliedReloadFailed {
+        previous_generation: 7,
+        reported_generation: 8,
+        invalidations: Vec::new(),
+        error: UiError::new("Refresh failed.", UiErrorCode::Connection, true),
+    }));
+    edit_flush_type(&root, &inspector, "SYNC_FLUSH", cx);
+    click_debug(cx, "broker-config-editor-review");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("broker-config-change-0").is_some());
+    assert!(
+        cx.debug_bounds("broker-config-change-1").is_none(),
+        "the sensitive key is not a change"
+    );
+    click_debug(cx, "confirm-dialog-ok");
+    draw(&root, cx);
+
+    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+    assert!(cx.debug_bounds("broker-config-error").is_some());
+    cx.read(|app| assert!(inspector.read(app).store.draft().is_empty()));
+    fake.queue_config(Ok(config(8, "SYNC_FLUSH")));
+    click_debug(cx, "refresh-broker-config-empty");
+    draw(&root, cx);
+    cx.read(|app| {
+        let store = &inspector.read(app).store;
+        assert!(store.write_ready());
+        assert_eq!(store.draft()["flushDiskType"], "SYNC_FLUSH");
+        assert!(store.prepare_submission().expect("ready").is_none());
+    });
+    assert_eq!(fake.calls().patches.len(), 1);
+    click_debug(cx, "edit-broker-config");
+    draw(&root, cx);
+    assert!(
+        cx.debug_bounds("broker-config-change-count").is_some()
+            && cx.update(|window, app| window.has_active_dialog(app)),
+        "the configuration can be edited again"
+    );
+}
+
+#[gpui::test]
+fn closing_the_editor_does_not_drop_the_result_of_a_sent_update(cx: &mut gpui::TestAppContext) {
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    let (root, inspector, cx) = mount_config(&fake, cx);
+    fake.queue_patch(Ok(BrokerConfigMutationResult::Applied {
+        previous_generation: 7,
+        snapshot: config(8, "SYNC_FLUSH"),
+        invalidations: Vec::new(),
+    }));
+    let (_started, release) = fake.hold_next_patch();
+    edit_flush_type(&root, &inspector, "SYNC_FLUSH", cx);
+    click_debug(cx, "broker-config-editor-review");
+    draw(&root, cx);
+    click_debug(cx, "confirm-dialog-ok");
+    draw(&root, cx);
+    click_debug(cx, "broker-config-editor-cancel");
+    draw(&root, cx);
+    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+
+    release.send(()).expect("patch waits");
+    draw(&root, cx);
+    cx.read(|app| {
+        let store = &inspector.read(app).store;
+        assert!(matches!(
+            store.submission,
+            ConfigSubmissionState::Succeeded { generation: 8 }
+        ));
+        assert_eq!(store.draft()["flushDiskType"], "SYNC_FLUSH");
+    });
+}
+
+#[gpui::test]
+fn a_failed_reload_after_a_conflict_keeps_the_changes_in_the_editor(cx: &mut gpui::TestAppContext) {
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    let (root, inspector, cx) = mount_config(&fake, cx);
+    fake.queue_patch(Ok(BrokerConfigMutationResult::GenerationConflict {
+        expected_generation: 7,
+        actual_generation: 8,
+    }));
+    fake.queue_config(Err(UiError::new("Broker is busy.", UiErrorCode::Connection, true)));
+    edit_flush_type(&root, &inspector, "SYNC_FLUSH", cx);
+    click_debug(cx, "broker-config-editor-review");
+    draw(&root, cx);
+    click_debug(cx, "confirm-dialog-ok");
+    draw(&root, cx);
+    click_debug(cx, "confirm-dialog-ok");
+    draw(&root, cx);
+
+    assert!(cx.update(|window, app| window.has_active_dialog(app)));
+    cx.read(|app| {
+        let inspector = inspector.read(app);
+        let editor = inspector.config_editor.as_ref().expect("editor stays").read(app);
+        assert_eq!(editor.values(app)["flushDiskType"], "SYNC_FLUSH");
+        assert_eq!(editor.change_count(app), 1);
+    });
+    assert_eq!(fake.calls().patches.len(), 1);
+}
+
+#[gpui::test]
+fn hundreds_of_configuration_keys_are_drawn_on_demand_and_can_be_filtered(cx: &mut gpui::TestAppContext) {
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    let (root, inspector, cx) = mount_config(&fake, cx);
+    let entries = (0..400)
+        .map(|index| (format!("setting{index:03}"), index.to_string()))
+        .collect::<BTreeMap<_, _>>();
+    fake.queue_config(Ok(BrokerConfigSnapshot::new(identity(), 9, entries)));
+    inspector.update(cx, |inspector, cx| inspector.refresh_config(false, cx));
+    draw(&root, cx);
+    assert!(cx.debug_bounds("broker-entry-0").is_some());
+    assert!(
+        cx.debug_bounds("broker-entry-399").is_none(),
+        "only visible rows are drawn"
+    );
+    click_debug(cx, "edit-broker-config");
+    draw(&root, cx);
+    let filter = cx.read(|app| {
+        let editor = inspector.read(app).config_editor.clone().expect("editor");
+        editor.read(app).filter.clone()
+    });
+    cx.update(|window, app| filter.update(app, |input, cx| input.focus(window, cx)));
+    draw(&root, cx);
+    cx.simulate_input("g123");
+    draw(&root, cx);
+    cx.read(|app| {
+        let editor = inspector.read(app).config_editor.as_ref().unwrap().read(app);
+        assert_eq!(editor.visible_keys(app), ["setting123"]);
+    });
+}
+
+#[gpui::test]
+fn a_refused_update_is_explained_in_the_editor(cx: &mut gpui::TestAppContext) {
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    let (root, inspector, cx) = mount_config(&fake, cx);
+    fake.queue_patch(Err(UiError::new("Refused.", UiErrorCode::Validation, false)));
+    edit_flush_type(&root, &inspector, "SYNC_FLUSH", cx);
+    click_debug(cx, "broker-config-editor-review");
+    draw(&root, cx);
+    click_debug(cx, "confirm-dialog-ok");
+    draw(&root, cx);
+
+    assert!(cx.debug_bounds("broker-config-editor-failure").is_some());
+    // A second dialog would cover the editor. Its review button still works.
+    click_debug(cx, "broker-config-editor-review");
+    draw(&root, cx);
+    click_debug(cx, "confirm-dialog-ok");
+    cx.run_until_parked();
+    assert_eq!(fake.calls().patches.len(), 2);
+}

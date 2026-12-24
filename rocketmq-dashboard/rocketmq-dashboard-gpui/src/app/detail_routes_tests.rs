@@ -439,7 +439,11 @@ fn resizing_moves_one_detail_and_keeps_its_input_focus_requests_and_list_columns
         if width >= 1240. {
             let compact = columns(&mut shell);
             let keys: Vec<_> = compact.iter().map(|(key, _)| key.as_str()).collect();
-            assert_eq!(keys, ["broker", "role", "availability", "actions"]);
+            if width >= 1510. {
+                assert_eq!(keys, ["broker", "id", "role", "availability", "produce-tps", "actions"]);
+            } else {
+                assert_eq!(keys, ["broker", "id", "role", "availability", "actions"]);
+            }
             // The compact columns fill the list without horizontal scrolling.
             let panel = shell.cx.debug_bounds("brokers-panel").unwrap().size.width;
             let total: f32 = compact.iter().map(|(_, width)| f32::from(*width)).sum();
