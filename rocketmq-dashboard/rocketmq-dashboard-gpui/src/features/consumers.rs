@@ -22,13 +22,13 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-    div, px,
+    div,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
-    table::{Column, Table, TableDelegate, TableEvent, TableState},
+    input::{InputEvent, InputState},
+    table::{Column, TableDelegate, TableEvent, TableState},
 };
 use rocketmq_dashboard_common::{
     CapabilityAvailability, ConsumerCategory, ConsumerConnectionFilter, ConsumerConnectionState,
@@ -39,7 +39,9 @@ use rocketmq_dashboard_common::{
 use crate::{
     components::{
         detail_host::{self, DetailClose, DetailHost, DetailPage},
+        list_panel::{self, Paging},
         states,
+        table_columns::{self, ResourceTable, TableColumns, number, text},
     },
     features::{
         consumer_detail::{CONSUMER_SHEET_WIDTH, ConsumerDetail, ConsumerDetailIntent},
@@ -58,33 +60,44 @@ pub enum ConsumersIntent {
 }
 
 struct ConsumerTableDelegate {
-    columns: Vec<Column>,
+    columns: TableColumns,
     rows: Vec<ConsumerGroupObservation>,
     loading: bool,
     owner: Option<WeakEntity<ConsumersView>>,
-    session_owner: Option<crate::services::SessionState>,
-    revision: u64,
 }
 
 impl ConsumerTableDelegate {
-    fn new() -> Self {
+    fn new(cx: &App) -> Self {
         Self {
-            columns: vec![
-                Column::new("group", "Consumer group").width(px(380.)),
-                Column::new("category", "Category").width(px(112.)),
-                Column::new("connection", "Connection").width(px(128.)),
-                Column::new("clients", "Clients").width(px(88.)),
-                Column::new("lag", "Lag").width(px(112.)),
-                Column::new("consume-type", "Consume type").width(px(156.)),
-                Column::new("message-model", "Message model").width(px(164.)),
-                Column::new("actions", "Actions").width(px(100.)),
-            ],
+            columns: TableColumns::new(
+                [
+                    text("group", "Consumer group", 300.),
+                    text("category", "Category", 112.),
+                    text("connection", "Connection", 128.),
+                    number("clients", "Clients", 100.),
+                    number("lag", "Lag", 112.),
+                    text("consume-type", "Consume type", 140.),
+                    text("message-model", "Message model", 150.),
+                    text("actions", "Actions", 90.),
+                ],
+                cx,
+            ),
             rows: Vec::new(),
             loading: true,
             owner: None,
-            session_owner: None,
-            revision: 0,
         }
+    }
+}
+
+impl ResourceTable for ConsumerTableDelegate {
+    type Key = ConsumerIdentity;
+
+    fn columns_mut(&mut self) -> &mut TableColumns {
+        &mut self.columns
+    }
+
+    fn row_key(&self, row: usize) -> Option<Self::Key> {
+        self.rows.get(row).map(|row| row.identity.clone())
     }
 }
 
@@ -98,11 +111,15 @@ impl TableDelegate for ConsumerTableDelegate {
     }
 
     fn column(&self, index: usize, _: &App) -> &Column {
-        &self.columns[index]
+        self.columns.column(index)
     }
 
-    fn render_th(&mut self, index: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        crate::i18n::table_header(self.column(index, cx))
+    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.columns.move_column(from, to);
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        self.columns.header(index)
     }
 
     fn loading(&self, _: &App) -> bool {
@@ -117,80 +134,52 @@ impl TableDelegate for ConsumerTableDelegate {
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let item = &self.rows[row];
-        let value = match column {
-            0 => {
-                let group = item.identity.as_str().to_owned();
+        let value = match self.columns.key(column) {
+            "group" => {
                 let owner = self.owner.clone();
-                let session_owner = self.session_owner.clone();
-                let revision = self.revision;
-                return div()
-                    .w_full()
-                    .min_w_0()
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().truncate().child(group.clone()))
-                    .child(
-                        Button::new(("copy-consumer-row", row))
-                            .icon(IconName::Copy)
-                            .small()
-                            .ghost()
-                            .debug_selector(move || format!("consumer-copy-row-{row}"))
-                            .tooltip(group.clone())
-                            .on_click(move |_, window, cx| {
-                                if let Some(owner) = &owner {
-                                    let _ = owner.update(cx, |view, cx| {
-                                        view.access_task = Some(crate::components::protected_action::copy(
-                                            view.services.clone(),
-                                            session_owner.clone(),
-                                            revision,
-                                            group.clone(),
-                                            window,
-                                            cx,
-                                        ));
-                                    });
-                                }
-                            }),
-                    );
-            }
-            1 => category_label(item.category).into(),
-            2 => connection_label(&item.connection_state, Language::current()).into(),
-            3 => observed_value(&item.client_count),
-            4 => observed_value(&item.lag),
-            5 => observed_value(&item.consume_type),
-            6 => observed_value(&item.message_model),
-            _ => {
-                return div().px_2().child(
-                    Button::new(("open-consumer-row", row))
-                        .label(tr("Open"))
-                        .small()
-                        .outline()
-                        .on_click({
-                            let owner = self.owner.clone();
-                            move |_, window, cx| {
-                                if let Some(owner) = &owner {
-                                    let _ = owner.update(cx, |view, cx| {
-                                        view.open_row(row, ConsumerTab::Overview, true, window, cx);
-                                    });
-                                }
-                            }
-                        }),
+                return table_columns::identifier(
+                    ("consumer-copy-row", row),
+                    item.identity.as_str().to_owned(),
+                    move |value, window, cx| {
+                        if let Some(owner) = &owner {
+                            let _ = owner.update(cx, |view, cx| view.copy(value, window, cx));
+                        }
+                    },
                 );
             }
+            "category" => category_label(item.category).into(),
+            "connection" => connection_label(&item.connection_state, Language::current()).into(),
+            "clients" => observed_value(&item.client_count),
+            "lag" => observed_value(&item.lag),
+            "consume-type" => observed_value(&item.consume_type),
+            "message-model" => observed_value(&item.message_model),
+            _ => {
+                return div()
+                    .child(
+                        Button::new(("open-consumer-row", row))
+                            .debug_selector(move || format!("open-consumer-row-{row}"))
+                            .label(tr("Open"))
+                            .small()
+                            .outline()
+                            .on_click({
+                                let owner = self.owner.clone();
+                                move |_, window, cx| {
+                                    if let Some(owner) = &owner {
+                                        let _ = owner.update(cx, |view, cx| {
+                                            view.open_row(row, ConsumerTab::Overview, true, window, cx);
+                                        });
+                                    }
+                                }
+                            }),
+                    )
+                    .into_any_element();
+            }
         };
-        div().px_2().text_sm().child(value)
+        self.columns.cell(column, value)
     }
 
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(tr("No Consumer groups match the applied filters."))
+        table_columns::empty(tr("No Consumer groups match the applied filters."), cx)
     }
 }
 
@@ -205,6 +194,7 @@ pub struct ConsumersView {
     create_dialog: Option<Entity<crate::features::consumer_dialogs::ConsumerDialogForm>>,
     query_scope: rocketmq_dashboard_common::ConsumerQueryScope,
     table: Entity<TableState<ConsumerTableDelegate>>,
+    _columns: [Subscription; 2],
     detail: Option<Entity<ConsumerDetail>>,
     // Retain accepted writes after removing the old environment's visible detail.
     pending_details: Vec<(Entity<ConsumerDetail>, Subscription)>,
@@ -252,8 +242,7 @@ impl ConsumersView {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder("New Consumer group", window, cx))
         });
         let table = cx.new(|cx| {
-            TableState::new(ConsumerTableDelegate::new(), window, cx)
-                .col_movable(false)
+            TableState::new(ConsumerTableDelegate::new(cx), window, cx)
                 .col_resizable(true)
                 .sortable(false)
                 .col_selectable(false)
@@ -280,7 +269,9 @@ impl ConsumersView {
             }),
         ];
         let session_owner = services.current_session();
+        let columns = TableColumns::observe(&table, cx);
         let view = Self {
+            _columns: columns,
             services,
             session_owner,
             access_task: None,
@@ -571,14 +562,21 @@ impl ConsumersView {
     fn sync_table(&mut self, cx: &mut Context<Self>) {
         let page = self.store.page();
         let loading = matches!(self.store.inventory.state, Loadable::InitialLoading);
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = page.items;
-            table.delegate_mut().loading = loading;
-            table.delegate_mut().session_owner = self.session_owner.clone();
-            table.delegate_mut().revision = self.revision;
-            table.refresh(cx);
-            cx.notify();
+        table_columns::update_rows(&self.table, cx, |table| {
+            table.rows = page.items;
+            table.loading = loading;
         });
+    }
+
+    fn copy(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.access_task = Some(crate::components::protected_action::copy(
+            self.services.clone(),
+            self.session_owner.clone(),
+            self.revision,
+            value,
+            window,
+            cx,
+        ));
     }
 
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
@@ -667,6 +665,80 @@ impl Render for ConsumersView {
             Some(ConsumerConnectionFilter::Disconnected) => tr("Disconnected"),
             Some(ConsumerConnectionFilter::Unknown) => tr("Unknown"),
         };
+        let can_create = self
+            .store
+            .inventory
+            .state
+            .value()
+            .is_some_and(|inventory| inventory.capabilities.create == CapabilityAvailability::Available);
+        let sort = match self.store.sort.key {
+            ConsumerSortKey::Group => tr("Group"),
+            ConsumerSortKey::Clients => tr("Clients"),
+            ConsumerSortKey::Lag => tr("Lag"),
+            ConsumerSortKey::ConsumeType => tr("ConsumeType"),
+        };
+        let toolbar = list_panel::toolbar(
+            div()
+                .child(list_panel::search_field(&self.keyword, cx))
+                .child(
+                    Button::new("consumer-connection-filter")
+                        .label(connection)
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.cycle_connection_filter(cx))),
+                )
+                .child(
+                    Button::new("consumer-sort")
+                        .label(tr_format!("Sort: %{sort}", sort = sort))
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
+                )
+                .child(
+                    Button::new("consumer-apply-filter")
+                        .label(tr("Apply"))
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.apply_filter(cx))),
+                ),
+            div()
+                .child(
+                    Button::new("consumer-refresh")
+                        .debug_selector(|| "consumer-refresh".to_owned())
+                        .label(tr("Refresh"))
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                )
+                .when(can_create, |this| {
+                    this.child(
+                        Button::new("consumer-create")
+                            .label(tr("Create Consumer…"))
+                            .primary()
+                            .disabled(!self.create_ready())
+                            .debug_selector(|| "consumer-create".to_owned())
+                            .on_click(cx.listener(|view, _, window, cx| view.open_create_dialog(window, cx))),
+                    )
+                }),
+        );
+        let owner = cx.weak_entity();
+        let pager = Paging::Counted {
+            page: page.page,
+            pages: page.page_count,
+            matches: page.total,
+        }
+        .render(
+            ["consumer-prev-page", "consumer-next-page"],
+            false,
+            move |next, _, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    let page = view.store.page;
+                    view.store.set_page(if next {
+                        page.saturating_add(1)
+                    } else {
+                        page.saturating_sub(1)
+                    });
+                    view.sync_table(cx);
+                });
+            },
+            cx,
+        );
         div()
             .id("consumers-page")
             .size_full()
@@ -703,27 +775,6 @@ impl Render for ConsumersView {
                         ),
                 )
             })
-            .when(
-                self.store
-                    .inventory
-                    .state
-                    .value()
-                    .is_some_and(|inventory| inventory.capabilities.create == CapabilityAvailability::Available),
-                |this| {
-                    this.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("consumer-create")
-                                    .label(tr("Create Consumer…"))
-                                    .disabled(!self.create_ready())
-                                    .debug_selector(|| "consumer-create".to_owned())
-                                    .on_click(cx.listener(|view, _, window, cx| view.open_create_dialog(window, cx))),
-                            ),
-                    )
-                },
-            )
             .child(div().w_full().min_w_0().flex().flex_wrap().items_center().gap_2()
                 .child(div().w_full().min_w_0().whitespace_normal().child(tr_format!(
                     "Consumer reads: %{scope}",
@@ -733,39 +784,6 @@ impl Render for ConsumersView {
                 .child(div().w_full().min_w_0().whitespace_normal()
                     .debug_selector(|| "consumer-read-description".to_owned())
                     .child(tr("Configuration and diagnostics use verified Broker Direct targets. Mutation capability follows the configured connection."))))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(Input::new(&self.keyword).w(px(240.)))
-                    .child(
-                        Button::new("consumer-apply-filter")
-                            .label(tr("Apply"))
-                            .on_click(cx.listener(|view, _, _, cx| view.apply_filter(cx))),
-                    )
-                    .child(
-                        Button::new("consumer-connection-filter")
-                            .label(connection)
-                            .outline()
-                            .on_click(cx.listener(|view, _, _, cx| view.cycle_connection_filter(cx))),
-                    )
-                    .child(
-                        Button::new("consumer-sort")
-                            .label(tr_format!(
-                                "Sort: %{sort}",
-                                sort = match self.store.sort.key { ConsumerSortKey::Group => tr("Group"), ConsumerSortKey::Clients => tr("Clients"), ConsumerSortKey::Lag => tr("Lag"), ConsumerSortKey::ConsumeType => tr("ConsumeType"), },
-                            ))
-                            .outline()
-                            .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
-                    )
-                    .child(
-                        Button::new("consumer-refresh")
-                            .debug_selector(|| "consumer-refresh".to_owned())
-                            .label(tr("Refresh"))
-                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                    ),
-            )
             .when_some(initial_error, |this, error| {
                 this.child(
                     div().p_3().child(error).child(
@@ -775,47 +793,17 @@ impl Render for ConsumersView {
                     ),
                 )
             })
-            .child(div().text_sm().child(tr_format!(
-                "%{count} Consumer groups",
-                count = page.total,
-            )))
-            .child(
-                div()
-                    .debug_selector(|| "consumer-inventory-table".to_owned())
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(Table::new(&self.table).bordered(true).scrollbar_visible(true,true).small()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("consumer-prev-page")
-                            .label(tr("Previous"))
-                            .disabled(page.page <= 1)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.store.set_page(view.store.page.saturating_sub(1));
-                                view.sync_table(cx);
-                            })),
-                    )
-                    .child(tr_format!(
-                        "Page %{page} of %{total}",
-                        page = page.page,
-                        total = page.page_count,
-                    ))
-                    .child(
-                        Button::new("consumer-next-page")
-                            .label(tr("Next"))
-                            .disabled(page.page >= page.page_count)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.store.set_page(view.store.page.saturating_add(1));
-                                view.sync_table(cx);
-                            })),
-                    ),
-            )
+            .child(list_panel::panel(
+                Some(toolbar),
+                table_columns::frame(&self.table, {
+                    let owner = cx.weak_entity();
+                    move |row, window, cx| {
+                        let _ = owner.update(cx, |view, cx| view.open_row(row, ConsumerTab::Overview, true, window, cx));
+                    }
+                }),
+                Some(pager),
+                cx,
+            ).debug_selector(|| "consumer-inventory-table".to_owned()))
     }
 }
 

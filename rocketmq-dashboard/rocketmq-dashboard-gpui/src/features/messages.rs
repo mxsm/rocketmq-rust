@@ -14,8 +14,11 @@
 
 //! Real Message search, lazy inspector, and one explicitly confirmed consume attempt.
 
-use crate::components::table_columns::TableColumns;
-use crate::i18n::{Message, editable_dialog_title, placeholder, tr, tr_format};
+use crate::components::{
+    list_panel::{self, Paging},
+    table_columns::{self, ResourceTable, TableColumns, text},
+};
+use crate::i18n::{Message, editable_dialog_title, placeholder, tr};
 use crate::{
     components::{
         detail_host::{self, DetailHost, DetailPage},
@@ -40,7 +43,7 @@ use gpui_component::{
     dialog::{Dialog, DialogButtonProps},
     input::{Input, InputEvent, InputState},
     select::SelectEvent,
-    table::{Column, Table, TableDelegate, TableState},
+    table::{Column, TableDelegate, TableState},
 };
 use rocketmq_dashboard_common::{
     ConnectionScope, MessageMetadataRow, MessagePageExtent, MessageSearchQuery, TopicInventory,
@@ -61,10 +64,28 @@ impl MessageTable {
             "topic" => item.identity.topic.clone(),
             "stored" => format_time(item.store_timestamp),
             "queue" => format!("{} / {}", item.queue_id, item.queue_offset),
-            "tags" => item.tags.as_ref().map_or_else(|| "-".into(), |value| value.display()),
-            "keys" => item.keys.as_ref().map_or_else(|| "-".into(), |value| value.display()),
+            "tags" => item
+                .tags
+                .as_ref()
+                .map_or_else(|| tr("None").into(), |value| value.display()),
+            "keys" => item
+                .keys
+                .as_ref()
+                .map_or_else(|| tr("None").into(), |value| value.display()),
             _ => String::new(),
         })
+    }
+}
+
+impl ResourceTable for MessageTable {
+    type Key = rocketmq_dashboard_common::MessageIdentity;
+
+    fn columns_mut(&mut self) -> &mut TableColumns {
+        &mut self.columns
+    }
+
+    fn row_key(&self, row: usize) -> Option<Self::Key> {
+        self.rows.get(row).map(|row| row.identity.clone())
     }
 }
 
@@ -77,6 +98,10 @@ impl TableDelegate for MessageTable {
     }
     fn column(&self, index: usize, _: &App) -> &Column {
         self.columns.column(index)
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        self.columns.header(index)
     }
 
     fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
@@ -93,23 +118,31 @@ impl TableDelegate for MessageTable {
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         if let Some(value) = self.cell_value(row, column) {
-            return div().text_sm().px_2().overflow_hidden().text_ellipsis().child(value);
+            if self.columns.key(column) == "id" {
+                let owner = self.owner.clone();
+                return table_columns::identifier(("message-copy-row", row), value, move |value, window, cx| {
+                    let _ = owner.update(cx, |view, cx| view.copy(value, window, cx));
+                });
+            }
+            return self.columns.cell(column, value);
         }
         let owner = self.owner.clone();
-        div().child(
-            Button::new(("message-open-row", row))
-                .label(tr("Open"))
-                .outline()
-                .small()
-                .disabled(self.loading)
-                .debug_selector(move || format!("message-open-row-{row}"))
-                .on_click(move |_, window, cx| {
-                    let _ = owner.update(cx, |view, cx| view.open_row(row, window, cx));
-                }),
-        )
+        div()
+            .child(
+                Button::new(("message-open-row", row))
+                    .label(tr("Open"))
+                    .outline()
+                    .small()
+                    .disabled(self.loading)
+                    .debug_selector(move || format!("message-open-row-{row}"))
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |view, cx| view.open_row(row, window, cx));
+                    }),
+            )
+            .into_any_element()
     }
-    fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div().p_4().child(tr("No messages returned for the applied query."))
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        table_columns::empty(tr("No messages returned for the applied query."), cx)
     }
 }
 
@@ -128,6 +161,8 @@ pub struct MessagesView {
     end: Entity<InputState>,
     page_size: Entity<InputState>,
     table: Entity<TableState<MessageTable>>,
+    session_owner: Option<crate::services::SessionState>,
+    access_task: Option<Task<()>>,
     detail: Option<Entity<MessageDetail>>,
     detail_host: DetailHost,
     detail_subscription: Option<Subscription>,
@@ -191,13 +226,13 @@ impl MessagesView {
                 MessageTable {
                     columns: TableColumns::new(
                         [
-                            ("actions", "Actions", 70.),
-                            ("id", "Message ID", 210.),
-                            ("topic", "Topic", 130.),
-                            ("stored", "Stored (UTC)", 160.),
-                            ("queue", "Queue / Offset", 90.),
-                            ("tags", "Tags", 90.),
-                            ("keys", "Keys", 110.),
+                            text("actions", "Actions", 80.),
+                            text("id", "Message ID", 260.),
+                            text("topic", "Topic", 130.),
+                            text("stored", "Stored (UTC)", 160.),
+                            text("queue", "Queue / Offset", 135.),
+                            text("tags", "Tags", 90.),
+                            text("keys", "Keys", 110.),
                         ],
                         cx,
                     ),
@@ -219,7 +254,7 @@ impl MessagesView {
                 })
             })
             .collect();
-        subscriptions.extend(TableColumns::observe(&table, |delegate| &mut delegate.columns, cx));
+        subscriptions.extend(TableColumns::observe(&table, cx));
         subscriptions.push(cx.subscribe_in(&topic_picker, window, |view, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(topic)) = event {
                 view.topic
@@ -228,6 +263,8 @@ impl MessagesView {
             }
         }));
         Self {
+            session_owner: services.current_session(),
+            access_task: None,
             services,
             revision,
             store: MessagesStore::default(),
@@ -426,11 +463,21 @@ impl MessagesView {
     fn sync_table(&self, cx: &mut Context<Self>) {
         let rows = self.store.rows.value().map_or_else(Vec::new, |page| page.rows.clone());
         let loading = matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_));
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = rows;
-            table.delegate_mut().loading = loading;
-            cx.notify();
+        table_columns::update_rows(&self.table, cx, |table| {
+            table.rows = rows;
+            table.loading = loading;
         });
+    }
+
+    fn copy(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.access_task = Some(crate::components::protected_action::copy(
+            self.services.clone(),
+            self.session_owner.clone(),
+            self.revision,
+            value,
+            window,
+            cx,
+        ));
     }
     fn open_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_)) {
@@ -656,24 +703,21 @@ impl Render for MessagesView {
                     .disabled(self.store.applied.is_none() || !direct)
                     .debug_selector(|| "message-refresh".into())
                     .on_click(cx.listener(|view, _, window, cx| view.refresh(window, cx))),
-            )
-            .child(
-                Button::new("message-previous-page")
-                    .label(tr("Previous"))
-                    .outline()
-                    .disabled(!is_range || page <= 1 || loading)
-                    .debug_selector(|| "message-previous-page".into())
-                    .on_click(cx.listener(|view, _, window, cx| view.page(false, window, cx))),
-            )
-            .child(tr_format!("Page %{page}", page = page))
-            .child(
-                Button::new("message-next-page")
-                    .label(tr("Next (if available)"))
-                    .outline()
-                    .disabled(!next || loading)
-                    .debug_selector(|| "message-next-page".into())
-                    .on_click(cx.listener(|view, _, window, cx| view.page(true, window, cx))),
             );
+        let owner = cx.weak_entity();
+        let pager = Paging::Scan {
+            page,
+            rows: self.store.rows.value().map_or(0, |page| page.rows.len()),
+            next,
+        }
+        .render(
+            ["message-previous-page", "message-next-page"],
+            !is_range || loading,
+            move |next, window, cx| {
+                let _ = owner.update(cx, |view, cx| view.page(next, window, cx));
+            },
+            cx,
+        );
         let error = match &self.store.rows {
             Loadable::Failed { error, .. } => Some(
                 div()
@@ -722,7 +766,17 @@ impl Render for MessagesView {
             .children(self.status.as_ref().map(|status| div().text_sm().child(status.to_string())))
             .children(error)
             .children(limit.map(|text| div().text_sm().child(text)))
-            .child(div().flex_1().min_h_0().child(Table::new(&self.table)))
+            .child(list_panel::panel(
+                None,
+                table_columns::frame(&self.table, {
+                    let owner = cx.weak_entity();
+                    move |row, window, cx| {
+                        let _ = owner.update(cx, |view, cx| view.open_row(row, window, cx));
+                    }
+                }),
+                Some(pager),
+                cx,
+            ).debug_selector(|| "messages-panel".to_owned()))
     }
 }
 

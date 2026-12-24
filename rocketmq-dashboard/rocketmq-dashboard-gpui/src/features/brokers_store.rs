@@ -112,10 +112,6 @@ impl BrokersStore {
         self.filtered_count().div_ceil(self.page_size.max(1)).max(1)
     }
 
-    pub fn can_advance_page(&self) -> bool {
-        self.page.saturating_add(1) < self.page_count()
-    }
-
     pub fn select(&mut self, identity: BrokerIdentity, tab: BrokerTab) -> Result<BrokerOpenIntent, UiError> {
         let route_key = RouteKey::parse(identity.address.clone()).map_err(|_| {
             UiError::new(
@@ -225,7 +221,6 @@ mod tests {
         assert_eq!(store.visible_page(), vec![item("b", "127.0.0.1:20911")]);
         assert_eq!(store.filtered_count(), 1);
         assert_eq!(store.page_count(), 1);
-        assert!(!store.can_advance_page());
         assert_eq!(
             store.find_by_address("127.0.0.1:10911"),
             Some(item("a", "127.0.0.1:10911"))
@@ -245,12 +240,9 @@ mod tests {
             Ok(vec![item("a", "127.0.0.1:10911"), item("b", "127.0.0.1:20911")])
         ));
         assert_eq!(store.page_count(), 2);
-        assert!(store.can_advance_page());
         assert_eq!(
             store.find_by_address("127.0.0.1:20911"),
             Some(item("b", "127.0.0.1:20911"))
         );
-        store.page = 1;
-        assert!(!store.can_advance_page());
     }
 }

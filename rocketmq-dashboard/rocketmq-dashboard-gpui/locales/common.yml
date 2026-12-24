@@ -66,3 +66,7 @@ _version: 2
 "Waiting for collection ownership": {zh-CN: "正在等待采集权"}
 "Warming up": {zh-CN: "暂无样本"}
 "not configured": {zh-CN: "未配置"}
+"Page %{page} · up to %{size} records": {zh-CN: "第 %{page} 页 · 每页最多 %{size} 条记录"}
+"Page %{page} · more pages may follow": {zh-CN: "第 %{page} 页 · 后面可能还有数据"}
+"Page %{page} · this page is empty": {zh-CN: "第 %{page} 页 · 本页没有数据"}
+"Page %{page} of %{total} · %{count} in total": {zh-CN: "第 %{page} / %{total} 页 · 共 %{count} 项"}

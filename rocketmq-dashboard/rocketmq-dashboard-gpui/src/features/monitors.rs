@@ -17,27 +17,45 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Task, WeakEntity, Window, div,
+    Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::{Dialog, DialogButtonProps},
     input::{Input, InputState},
-    table::{Column, Table, TableDelegate, TableState},
+    table::{Column, TableDelegate, TableState},
 };
-use rocketmq_dashboard_common::{MonitorRuleCommitResult, MonitorRuleStatus, MonitorRuleView};
+use rocketmq_dashboard_common::{EnvironmentId, MonitorRuleCommitResult, MonitorRuleStatus, MonitorRuleView};
 
 use super::{monitor_dialog::MonitorDialog, monitors_store::MonitorsStore};
-use crate::i18n::{editable_dialog_title, placeholder, table_header, tr};
+use crate::components::{
+    list_panel,
+    table_columns::{self, ResourceTable, TableColumns, number, text},
+};
+use crate::i18n::{editable_dialog_title, placeholder, tr};
 use crate::{services::AppServices, state::Loadable};
 
 struct MonitorTable {
-    columns: Vec<Column>,
+    columns: TableColumns,
     rows: Vec<MonitorRuleView>,
     owner: Option<WeakEntity<MonitorsView>>,
     enabled: bool,
     loading: bool,
+}
+
+impl ResourceTable for MonitorTable {
+    type Key = (Option<EnvironmentId>, String);
+
+    fn columns_mut(&mut self) -> &mut TableColumns {
+        &mut self.columns
+    }
+
+    fn row_key(&self, row: usize) -> Option<Self::Key> {
+        self.rows
+            .get(row)
+            .map(|row| (row.environment_id.clone(), row.consumer_group.clone()))
+    }
 }
 
 impl TableDelegate for MonitorTable {
@@ -48,13 +66,18 @@ impl TableDelegate for MonitorTable {
         self.rows.len()
     }
     fn column(&self, index: usize, _: &App) -> &Column {
-        &self.columns[index]
+        self.columns.column(index)
+    }
+
+    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.columns.move_column(from, to);
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        self.columns.header(index)
     }
     fn loading(&self, _: &App) -> bool {
         self.loading
-    }
-    fn render_th(&mut self, column: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        table_header(self.column(column, cx))
     }
 
     fn render_td(
@@ -65,23 +88,23 @@ impl TableDelegate for MonitorTable {
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let rule = &self.rows[row];
-        let value = match column {
-            0 => rule.consumer_group.clone(),
-            1 => rule.thresholds.map_or_else(
+        let value = match self.columns.key(column) {
+            "group" => rule.consumer_group.clone(),
+            "min" => rule.thresholds.map_or_else(
                 || tr("Not configured").into(),
                 |thresholds| thresholds.min_count.to_string(),
             ),
-            2 => rule.thresholds.map_or_else(
+            "max" => rule.thresholds.map_or_else(
                 || tr("Not configured").into(),
                 |thresholds| thresholds.max_diff_total.to_string(),
             ),
-            3 => match rule.status {
+            "state" => match rule.status {
                 MonitorRuleStatus::Ready if rule.enabled => tr("Configured · enabled").into(),
                 MonitorRuleStatus::Ready => tr("Configured · disabled").into(),
                 MonitorRuleStatus::NeedsThresholds => tr("Needs thresholds").into(),
                 MonitorRuleStatus::NeedsEnvironmentAndThresholds => tr("Unassigned · needs thresholds").into(),
             },
-            4 => format!(
+            "revision" => format!(
                 "{} · {}",
                 rule.revision,
                 rule.updated_at_epoch_ms
@@ -133,13 +156,14 @@ impl TableDelegate for MonitorTable {
                                     });
                                 }
                             }),
-                    );
+                    )
+                    .into_any_element();
             }
         };
-        div().px_2().text_sm().child(value)
+        self.columns.cell(column, value)
     }
-    fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div().p_4().child(tr("No rule configurations match the Group search."))
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        table_columns::empty(tr("No rule configurations match the Group search."), cx)
     }
 }
 
@@ -150,6 +174,7 @@ pub struct MonitorsView {
     store: MonitorsStore,
     keyword: Entity<InputState>,
     table: Entity<TableState<MonitorTable>>,
+    _columns: [Subscription; 2],
     form: Option<Entity<MonitorDialog>>,
     query_task: Option<Task<()>>,
     mutation_task: Option<Task<()>>,
@@ -163,16 +188,17 @@ impl MonitorsView {
         let table = cx.new(|cx| {
             TableState::new(
                 MonitorTable {
-                    columns: vec![
-                        Column::new("group", "Consumer Group")
-                            .width(gpui::px(180.))
-                            .fixed_left(),
-                        Column::new("min", "Min Count").width(gpui::px(100.)),
-                        Column::new("max", "Max Diff Total").width(gpui::px(140.)),
-                        Column::new("state", "Configuration").width(gpui::px(210.)),
-                        Column::new("revision", "Revision / write time").width(gpui::px(250.)),
-                        Column::new("actions", "Actions").width(gpui::px(170.)),
-                    ],
+                    columns: TableColumns::new(
+                        [
+                            text("group", "Consumer Group", 200.).fixed(),
+                            number("min", "Min Count", 110.),
+                            number("max", "Max Diff Total", 140.),
+                            text("state", "Configuration", 210.),
+                            text("revision", "Revision / write time", 250.),
+                            text("actions", "Actions", 190.),
+                        ],
+                        cx,
+                    ),
                     rows: Vec::new(),
                     owner: Some(owner),
                     enabled: false,
@@ -181,10 +207,10 @@ impl MonitorsView {
                 window,
                 cx,
             )
-            .col_movable(false)
             .col_resizable(true)
         });
         Self {
+            _columns: TableColumns::observe(&table, cx),
             services,
             revision,
             active: false,
@@ -248,11 +274,10 @@ impl MonitorsView {
     fn sync_table(&mut self, cx: &mut Context<Self>) {
         self.store.rebuild();
         let enabled = self.verified() && self.mutation_task.is_none();
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = self.store.visible.clone();
-            table.delegate_mut().enabled = enabled;
-            table.delegate_mut().loading = matches!(self.store.rules.state, Loadable::InitialLoading);
-            cx.notify();
+        table_columns::update_rows(&self.table, cx, |table| {
+            table.rows = self.store.visible.clone();
+            table.enabled = enabled;
+            table.loading = matches!(self.store.rules.state, Loadable::InitialLoading);
         });
         cx.notify();
     }
@@ -408,7 +433,7 @@ impl Render for MonitorsView {
                 .child(Button::new("monitor-create").debug_selector(|| "monitor-create".into()).primary().label(tr("Create rule")).disabled(!self.verified() || self.mutation_task.is_some()).on_click(cx.listener(|view, _, window, cx| view.open_editor(None, false, window, cx)))))
             .when(loading, |view| view.child(tr("Loading rule configurations…")))
             .when_some(failure, |view, message| view.child(div().text_color(cx.theme().danger).child(message)))
-            .child(div().flex_1().min_h_0().child(Table::new(&self.table).bordered(true).small()))
+            .child(list_panel::panel(None, table_columns::frame(&self.table, |_, _, _| {}), None, cx))
     }
 }
 

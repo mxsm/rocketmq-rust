@@ -20,7 +20,7 @@ use super::{
     acl_user_dialog::AclUserDialog,
 };
 use crate::{
-    components::topic_picker,
+    components::{list_panel::Paging, topic_picker},
     i18n::{editable_dialog_title, placeholder, tr, tr_format},
     services::{AppServices, acl::AclRequest},
     state::Loadable,
@@ -786,6 +786,23 @@ impl Render for AclView {
                 "No matching returned records. Target failures, if any, are shown above.",
             ));
         }
+        let owner = cx.weak_entity();
+        let pager = Paging::Counted {
+            page: self.store.page() + 1,
+            pages: self.store.filtered_count.div_ceil(ACL_PAGE_SIZE).max(1),
+            matches: self.store.filtered_count,
+        }
+        .render(
+            ["acl-prev", "acl-next"],
+            false,
+            move |next, _, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    view.store.move_page(next);
+                    cx.notify();
+                });
+            },
+            cx,
+        );
         content
             .child(
                 div()
@@ -794,38 +811,7 @@ impl Render for AclView {
                     .min_h_0()
                     .child(list),
             )
-            .child(
-                div()
-                    .debug_selector(|| "acl-pagination".into())
-                    .flex_shrink_0()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("acl-prev")
-                            .debug_selector(|| "acl-prev".into())
-                            .label(tr("Previous"))
-                            .disabled(self.store.page() == 0)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.store.move_page(false);
-                                cx.notify();
-                            })),
-                    )
-                    .child(tr_format!(
-                        "Page %{page} · %{count} matches",
-                        page = self.store.page() + 1,
-                        count = self.store.filtered_count
-                    ))
-                    .child(
-                        Button::new("acl-next")
-                            .debug_selector(|| "acl-next".into())
-                            .label(tr("Next"))
-                            .disabled((self.store.page() + 1) * ACL_PAGE_SIZE >= self.store.filtered_count)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.store.move_page(true);
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(pager.debug_selector(|| "acl-pagination".into()))
     }
 }
 fn read_state<T>(state: &Loadable<AclRead<T>>) -> (Option<String>, bool, Vec<AclTargetFailure>, bool) {

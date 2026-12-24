@@ -171,7 +171,6 @@ _version: 2
 "NameServer health": {zh-CN: "NameServer 健康状况"}
 "NameServers": {zh-CN: "NameServer"}
 "Newer points": {zh-CN: "较新的数据点"}
-"Next (if available)": {zh-CN: "下一页（如有）"}
 "Next day": {zh-CN: "后一天"}
 "No Broker available": {zh-CN: "无可用 Broker"}
 "No Brokers match the current inventory filters.": {zh-CN: "没有符合当前筛选条件的 Broker。"}

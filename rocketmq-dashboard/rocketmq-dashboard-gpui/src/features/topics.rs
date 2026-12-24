@@ -23,8 +23,8 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
-    table::{Column, Table, TableDelegate, TableEvent, TableState},
+    input::{InputEvent, InputState},
+    table::{Column, TableDelegate, TableEvent, TableState},
 };
 use rocketmq_dashboard_common::{
     TopicCategory, TopicCompleteness, TopicFailureCode, TopicFailureStage, TopicInventoryItem, TopicMessageType,
@@ -34,7 +34,9 @@ use rocketmq_dashboard_common::{
 use crate::{
     components::{
         detail_host::{self, DetailClose, DetailHost, DetailPage},
+        list_panel::{self, Paging},
         states,
+        table_columns::{self, ResourceTable, TableColumns, number, text},
     },
     features::{
         topic_detail::{TopicDetail, TopicDetailIntent},
@@ -54,31 +56,46 @@ pub enum TopicsIntent {
 }
 
 struct TopicTableDelegate {
-    columns: Vec<Column>,
+    columns: TableColumns,
     rows: Vec<TopicInventoryItem>,
     loading: bool,
     owner: Option<WeakEntity<TopicsView>>,
 }
 
 impl TopicTableDelegate {
-    fn new() -> Self {
+    fn new(cx: &App) -> Self {
         Self {
-            columns: vec![
-                Column::new("topic", "Topic"),
-                Column::new("category", "Category"),
-                Column::new("message-type", "Message type"),
-                Column::new("clusters", "Clusters"),
-                Column::new("brokers", "Brokers"),
-                Column::new("read-queues", "Read queues"),
-                Column::new("write-queues", "Write queues"),
-                Column::new("permission", "Permission"),
-                Column::new("ordered", "Ordered"),
-                Column::new("actions", "Actions"),
-            ],
+            columns: TableColumns::new(
+                [
+                    text("topic", "Topic", 300.),
+                    text("category", "Category", 110.),
+                    text("message-type", "Message type", 130.),
+                    text("clusters", "Clusters", 140.),
+                    text("brokers", "Brokers", 140.),
+                    number("read-queues", "Read queues", 125.),
+                    number("write-queues", "Write queues", 125.),
+                    text("permission", "Permission", 110.),
+                    text("ordered", "Ordered", 90.),
+                    text("actions", "Actions", 90.),
+                ],
+                cx,
+            ),
             rows: Vec::new(),
             loading: true,
             owner: None,
         }
+    }
+}
+
+impl ResourceTable for TopicTableDelegate {
+    type Key = rocketmq_dashboard_common::TopicIdentity;
+
+    fn columns_mut(&mut self) -> &mut TableColumns {
+        &mut self.columns
+    }
+
+    fn row_key(&self, row: usize) -> Option<Self::Key> {
+        self.rows.get(row).map(|row| row.identity.clone())
     }
 }
 
@@ -92,11 +109,15 @@ impl TableDelegate for TopicTableDelegate {
     }
 
     fn column(&self, index: usize, _: &App) -> &Column {
-        &self.columns[index]
+        self.columns.column(index)
     }
 
-    fn render_th(&mut self, index: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        crate::i18n::table_header(self.column(index, cx))
+    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.columns.move_column(from, to);
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        self.columns.header(index)
     }
 
     fn loading(&self, _: &App) -> bool {
@@ -111,49 +132,57 @@ impl TableDelegate for TopicTableDelegate {
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let item = &self.rows[row];
-        let value = match column {
-            0 => item.identity.as_str().to_owned(),
-            1 => category_label(item.category).into(),
-            2 => message_type_label(item.message_type).into(),
-            3 => compact_names(&item.clusters),
-            4 => compact_names(&item.brokers),
-            5 => optional_number(item.read_queue_count),
-            6 => optional_number(item.write_queue_count),
-            7 => permission_label(item.permission),
-            8 => item
-                .ordered
-                .map_or_else(|| tr("Unknown").into(), |value| value.to_string()),
-            _ => {
-                return div().px_2().child(
-                    Button::new(("open-topic-row", row))
-                        .label(tr("Open"))
-                        .small()
-                        .outline()
-                        .on_click({
-                            let owner = self.owner.clone();
-                            move |_, window, cx| {
-                                if let Some(owner) = &owner {
-                                    let _ = owner.update(cx, |view, cx| {
-                                        view.open_row(row, TopicTab::Overview, true, window, cx);
-                                    });
-                                }
-                            }
-                        }),
+        let value = match self.columns.key(column) {
+            "topic" => {
+                let owner = self.owner.clone();
+                return table_columns::identifier(
+                    ("copy-topic-row", row),
+                    item.identity.as_str().to_owned(),
+                    move |value, window, cx| {
+                        if let Some(owner) = &owner {
+                            let _ = owner.update(cx, |view, cx| view.copy(value, window, cx));
+                        }
+                    },
                 );
             }
+            "category" => category_label(item.category).into(),
+            "message-type" => message_type_label(item.message_type).into(),
+            "clusters" => compact_names(&item.clusters),
+            "brokers" => compact_names(&item.brokers),
+            "read-queues" => optional_number(item.read_queue_count),
+            "write-queues" => optional_number(item.write_queue_count),
+            "permission" => permission_label(item.permission),
+            "ordered" => item.ordered.map_or_else(
+                || tr("Unknown").into(),
+                |value| if value { tr("Yes") } else { tr("No") }.into(),
+            ),
+            _ => {
+                return div()
+                    .child(
+                        Button::new(("open-topic-row", row))
+                            .debug_selector(move || format!("open-topic-row-{row}"))
+                            .label(tr("Open"))
+                            .small()
+                            .outline()
+                            .on_click({
+                                let owner = self.owner.clone();
+                                move |_, window, cx| {
+                                    if let Some(owner) = &owner {
+                                        let _ = owner.update(cx, |view, cx| {
+                                            view.open_row(row, TopicTab::Overview, true, window, cx);
+                                        });
+                                    }
+                                }
+                            }),
+                    )
+                    .into_any_element();
+            }
         };
-        div().px_2().text_sm().child(value)
+        self.columns.cell(column, value)
     }
 
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(tr("No Topics match the applied filters."))
+        table_columns::empty(tr("No Topics match the applied filters."), cx)
     }
 }
 
@@ -163,6 +192,9 @@ pub struct TopicsView {
     pub store: TopicsStore,
     keyword: Entity<InputState>,
     table: Entity<TableState<TopicTableDelegate>>,
+    session_owner: Option<crate::services::SessionState>,
+    access_task: Option<Task<()>>,
+    _columns: [Subscription; 2],
     pub(super) detail: Option<Entity<TopicDetail>>,
     detail_subscription: Option<Subscription>,
     _subscriptions: [Subscription; 2],
@@ -200,8 +232,7 @@ impl TopicsView {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Topic name", window, cx))
         });
         let table = cx.new(|cx| {
-            TableState::new(TopicTableDelegate::new(), window, cx)
-                .col_movable(false)
+            TableState::new(TopicTableDelegate::new(cx), window, cx)
                 .col_resizable(true)
                 .sortable(false)
                 .col_selectable(false)
@@ -220,7 +251,11 @@ impl TopicsView {
                 }
             }),
         ];
+        let columns = TableColumns::observe(&table, cx);
         let view = Self {
+            session_owner: services.current_session(),
+            access_task: None,
+            _columns: columns,
             services,
             revision,
             store: TopicsStore::default(),
@@ -239,6 +274,17 @@ impl TopicsView {
         view.table
             .update(cx, |table, _| table.delegate_mut().owner = Some(owner));
         view
+    }
+
+    fn copy(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.access_task = Some(crate::components::protected_action::copy(
+            self.services.clone(),
+            self.session_owner.clone(),
+            self.revision,
+            value,
+            window,
+            cx,
+        ));
     }
 
     pub fn set_revision(&mut self, revision: u64, cx: &mut Context<Self>) {
@@ -482,11 +528,9 @@ impl TopicsView {
     pub(super) fn sync_table(&mut self, cx: &mut Context<Self>) {
         let page = self.store.visible_page();
         let loading = matches!(self.store.inventory.state, Loadable::InitialLoading);
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = page.items;
-            table.delegate_mut().loading = loading;
-            table.refresh(cx);
-            cx.notify();
+        table_columns::update_rows(&self.table, cx, |table| {
+            table.rows = page.items;
+            table.loading = loading;
         });
     }
 
@@ -603,11 +647,85 @@ impl Render for TopicsView {
                 cx,
             )
         } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(Table::new(&self.table).bordered(true).small())
+            table_columns::frame(&self.table, {
+                let owner = cx.weak_entity();
+                move |row, window, cx| {
+                    let _ = owner.update(cx, |view, cx| view.open_row(row, TopicTab::Overview, true, window, cx));
+                }
+            })
         };
+        let toolbar = list_panel::toolbar(
+            div()
+                .child(list_panel::search_field(&self.keyword, cx))
+                .child(
+                    Button::new("topic-filter-category")
+                        .label(category)
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.cycle_category(cx))),
+                )
+                .child(
+                    Button::new("topic-filter-message-type")
+                        .label(message_type)
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.cycle_message_type(cx))),
+                )
+                .child(
+                    Button::new("topic-sort")
+                        .label(tr("Sort"))
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
+                )
+                .child(
+                    Button::new("topic-search")
+                        .label(tr("Search"))
+                        .outline()
+                        .on_click(cx.listener(|view, _, _, cx| view.search(cx))),
+                )
+                .child(
+                    Button::new("topic-reset")
+                        .label(tr("Reset"))
+                        .ghost()
+                        .on_click(cx.listener(|view, _, window, cx| view.reset(window, cx))),
+                ),
+            div()
+                .child(
+                    Button::new("topic-refresh")
+                        .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
+                        .outline()
+                        .disabled(refreshing)
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                )
+                .child(
+                    Button::new("topic-create")
+                        .label(tr("Create Topic"))
+                        .primary()
+                        .disabled(!create_enabled)
+                        .debug_selector(|| "topic-create".to_owned())
+                        .on_click(cx.listener(|view, _, window, cx| view.open_create_dialog(window, cx))),
+                ),
+        );
+        let owner = cx.weak_entity();
+        let pager = Paging::Counted {
+            page: page.page,
+            pages: page.page_count,
+            matches: page.total,
+        }
+        .render(
+            ["topics-previous", "topics-next"],
+            false,
+            move |next, _, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    let page = view.store.page;
+                    view.store.page = if next {
+                        page.saturating_add(1)
+                    } else {
+                        page.saturating_sub(1).max(1)
+                    };
+                    view.sync_table(cx);
+                });
+            },
+            cx,
+        );
         div()
             .id("topics-page")
             .size_full()
@@ -643,96 +761,7 @@ impl Render for TopicsView {
                     }),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        Button::new("topic-create")
-                            .label(tr("Create Topic"))
-                            .primary()
-                            .disabled(!create_enabled)
-                            .debug_selector(|| "topic-create".to_owned())
-                            .on_click(cx.listener(|view, _, window, cx| view.open_create_dialog(window, cx))),
-                    )
-                    .child(div().flex_1().min_w(px(240.)).child(Input::new(&self.keyword)))
-                    .child(
-                        Button::new("topic-filter-category")
-                            .label(category)
-                            .outline()
-                            .on_click(cx.listener(|view, _, _, cx| view.cycle_category(cx))),
-                    )
-                    .child(
-                        Button::new("topic-filter-message-type")
-                            .label(message_type)
-                            .outline()
-                            .on_click(cx.listener(|view, _, _, cx| view.cycle_message_type(cx))),
-                    )
-                    .child(
-                        Button::new("topic-sort")
-                            .label(tr("Sort"))
-                            .outline()
-                            .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
-                    )
-                    .child(
-                        Button::new("topic-search")
-                            .label(tr("Search"))
-                            .primary()
-                            .on_click(cx.listener(|view, _, _, cx| view.search(cx))),
-                    )
-                    .child(
-                        Button::new("topic-reset")
-                            .label(tr("Reset"))
-                            .outline()
-                            .on_click(cx.listener(|view, _, window, cx| view.reset(window, cx))),
-                    )
-                    .child(
-                        Button::new("topic-refresh")
-                            .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
-                            .outline()
-                            .disabled(refreshing)
-                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                    ),
-            )
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(tr_format!(
-                        "Page %{page} of %{total} · %{count} Topics",
-                        page = page.page,
-                        total = page.page_count,
-                        count = page.total,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("topics-previous")
-                                    .label(tr("Previous"))
-                                    .outline()
-                                    .disabled(page.page == 1)
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.store.page = view.store.page.saturating_sub(1).max(1);
-                                        view.sync_table(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("topics-next")
-                                    .label(tr("Next"))
-                                    .outline()
-                                    .disabled(page.page >= page.page_count)
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.store.page = view.store.page.saturating_add(1);
-                                        view.sync_table(cx);
-                                    })),
-                            ),
-                    ),
-            )
+            .child(list_panel::panel(Some(toolbar), body, Some(pager), cx).debug_selector(|| "topics-panel".to_owned()))
     }
 }
 

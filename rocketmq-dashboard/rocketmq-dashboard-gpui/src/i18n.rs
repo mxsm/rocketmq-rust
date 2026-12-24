@@ -17,7 +17,7 @@
 use std::fmt;
 
 use gpui::{
-    App, AppContext as _, Context, Div, ElementId, Entity, Global, InteractiveElement as _, IntoElement, KeyBinding,
+    App, AppContext as _, Context, ElementId, Entity, Global, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
@@ -25,7 +25,6 @@ use gpui_component::{
     button::Button,
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
-    table::Column,
     tooltip::Tooltip,
 };
 
@@ -300,21 +299,6 @@ pub(crate) fn placeholder(key: &'static str, window: &mut Window, cx: &mut Conte
     });
     cx.on_release(move |_, _| drop(subscription)).detach();
     tr(key)
-}
-
-/// Column names remain stable for sorting and resizing.
-pub(crate) fn table_header(column: &Column) -> Div {
-    let language = Language::current();
-    let translated = if language == Language::English {
-        None
-    } else {
-        _RUST_I18N_BACKEND.translate(language.tag(), column.name.as_ref())
-    };
-    div().size_full().child(
-        translated
-            .map(SharedString::from)
-            .unwrap_or_else(|| column.name.clone()),
-    )
 }
 
 #[cfg(test)]

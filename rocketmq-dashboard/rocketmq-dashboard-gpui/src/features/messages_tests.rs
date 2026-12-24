@@ -14,7 +14,8 @@
 
 use super::*;
 use crate::services::messages::test_support::{FakeMessageBackend, page, row};
-use gpui::{Modifiers, point, size};
+use crate::theme::ActivePalette as _;
+use gpui::{Focusable as _, Modifiers, point, size};
 use gpui_component::Root;
 use rocketmq_dashboard_common::{MessageConsumeCode, MessageConsumeReceipt, MessagePayload, MessageSearchPage};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
@@ -54,7 +55,10 @@ fn open_services(
     cx: &mut gpui::TestAppContext,
     services: AppServices,
 ) -> (Entity<Root>, Entity<MessagesView>, &mut gpui::VisualTestContext) {
-    cx.update(gpui_component::init);
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::components::table_columns::init(cx);
+    });
     let capture = Rc::new(RefCell::new(None));
     let captured = capture.clone();
     let (root, cx) = cx.add_window_view(move |window, cx| {
@@ -124,7 +128,7 @@ fn message_table_language_change_preserves_resized_moved_columns_and_the_open_ac
             [
                 ("id", "消息 ID", px(238.)),
                 ("topic", "主题", px(130.)),
-                ("actions", "操作", px(70.))
+                ("actions", "操作", px(80.))
             ]
         );
         assert_eq!(delegate.cell_value(0, 0), Some(row().identity.message_id));
@@ -133,9 +137,63 @@ fn message_table_language_change_preserves_resized_moved_columns_and_the_open_ac
     });
     let action_after = cx.debug_bounds("message-open-row-0").unwrap();
     assert_eq!(action_after.left() - action_before.left(), px(238. + 130.));
-    click(cx, "message-open-row-0");
+    let theme_before = cx.read(|app| app.palette().canvas);
+    cx.update(|_, app| crate::theme::apply(gpui_component::ThemeMode::Dark, app));
+    draw(&root, cx);
+    assert_ne!(cx.read(|app| app.palette().canvas), theme_before);
+    assert_eq!(cx.debug_bounds("message-open-row-0").unwrap(), action_after);
+    cx.read(|app| assert_eq!(table.read(app).selected_row(), Some(0)));
+    cx.update(|window, app| table.focus_handle(app).focus(window));
+    cx.simulate_keystrokes("enter");
     assert!(cx.read(|app| messages.read(app).detail.is_some()));
     assert_eq!(backend.calls().query.len(), 1);
+}
+
+#[gpui::test]
+fn selection_follows_the_message_and_enter_opens_nothing_after_it_disappears(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeMessageBackend::default());
+    let (root, messages, cx) = open(cx, backend.clone());
+    set_topic(&messages, "orders", cx);
+    let message = |id: &str| {
+        let mut message = row();
+        message.identity.message_id = id.into();
+        message
+    };
+    let reply = |ids: &[&str], extent| MessageSearchPage {
+        rows: ids.iter().map(|id| message(id)).collect(),
+        extent,
+    };
+    backend.queue_query(Ok(reply(&["a", "b"], MessagePageExtent::MoreMayExist)));
+    draw(&root, cx);
+    click(cx, "message-search");
+    let table = cx.read(|app| messages.read(app).table.clone());
+    cx.update(|window, app| {
+        table.update(app, |table, cx| table.set_selected_row(1, cx));
+        table.focus_handle(app).focus(window);
+    });
+    backend.queue_query(Ok(reply(&["b", "c"], MessagePageExtent::MoreMayExist)));
+    draw(&root, cx);
+    click(cx, "message-refresh");
+    cx.read(|app| {
+        let table = table.read(app);
+        assert_eq!(table.selected_row(), Some(0));
+        assert_eq!(table.delegate().rows[0].identity.message_id, "b");
+    });
+
+    backend.queue_query(Ok(reply(&[], MessagePageExtent::End)));
+    draw(&root, cx);
+    click(cx, "message-next-page");
+    draw(&root, cx);
+    cx.read(|app| assert_eq!(table.read(app).selected_row(), None));
+    cx.update(|window, app| table.focus_handle(app).focus(window));
+    cx.simulate_keystrokes("enter");
+    assert!(cx.read(|app| messages.read(app).detail.is_none()));
+    // The empty page is the end of the scan. Previous still returns to the last page with rows.
+    click(cx, "message-next-page");
+    assert_eq!(backend.calls().query.len(), 3);
+    backend.queue_query(Ok(reply(&["b", "c"], MessagePageExtent::MoreMayExist)));
+    click(cx, "message-previous-page");
+    assert_eq!(backend.calls().query.len(), 4);
 }
 
 #[gpui::test]

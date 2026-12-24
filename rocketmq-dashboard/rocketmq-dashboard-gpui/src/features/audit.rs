@@ -33,6 +33,7 @@ use super::{
     audit_query_store::AuditQueryStore,
 };
 use crate::{
+    components::list_panel::Paging,
     i18n::{Message, placeholder, tr, tr_format},
     services::{AppServices, audit::AuditReadAccess},
     state::{RequestEpoch, UiError, UiErrorCode},
@@ -629,6 +630,27 @@ impl Render for AuditView {
                         .child(Input::new(&self.username)),
                 )
             });
+        let owner = cx.weak_entity();
+        let pager = Paging::Cursor {
+            page: self.store.page_index + 1,
+            size: 25,
+            previous: self.store.page_index > 0,
+            next: self.store.next().is_some(),
+        }
+        .render(
+            ["audit-previous", "audit-next"],
+            self.store.loading,
+            move |next, window, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    if next {
+                        view.next(window, cx);
+                    } else {
+                        view.previous(window, cx);
+                    }
+                });
+            },
+            cx,
+        );
         div().debug_selector(|| "audit-workspace".into()).size_full().min_w_0().p_4().flex().flex_col().gap_3()
             .child(div().flex_shrink_0().text_sm().child(tr_format!(
                 "Native operations in the selected desktop storage. Shared SQL includes native clients writing to that database. Local authentication is %{auth}.",
@@ -664,10 +686,7 @@ impl Render for AuditView {
                             .child(row_text("audit-record-request", tr_format!("Request ID: %{request}", request = event.operation.context.request_id)))
                     }))
             ))
-            .child(div().flex().flex_wrap().gap_2().items_center()
-                .child(Button::new("audit-previous").debug_selector(|| "audit-previous".into()).label(tr("Previous")).outline().disabled(self.store.loading || self.store.page_index == 0).on_click(cx.listener(|view, _, window, cx| view.previous(window, cx))))
-                .child(tr_format!("Page %{page} · up to 25 terminal records", page = self.store.page_index + 1))
-                .child(Button::new("audit-next").debug_selector(|| "audit-next".into()).label(tr("Next")).outline().disabled(self.store.loading || self.store.next().is_none()).on_click(cx.listener(|view, _, window, cx| view.next(window, cx)))))
+            .child(pager)
     }
 }
 
