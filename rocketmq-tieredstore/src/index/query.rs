@@ -18,6 +18,7 @@ use bytes::{Buf, Bytes};
 use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use super::builder::SlotTable;
 use super::{corrupt, io, LocalIndex};
 use crate::file::index_file_segment::codec::*;
 use crate::{error, TieredIndexEntry, TieredStoreProvider};
@@ -40,29 +41,31 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
         let mut hits = Vec::new();
         let active = self.active.lock().await;
         let objects = self.metadata.index_objects();
-        if active.builder.is_some() {
+        if let Some(builder) = &active.builder {
             let file = tokio::fs::File::open(&self.path).await.map_err(io)?;
-            self.find(Segment::Local(file), query, &mut hits).await?;
+            self.find(Segment::Local(file), Some(&builder.heads), query, &mut hits)
+                .await?;
         }
         // An open file outlives its publication. Its object is in the catalog
         // before the file leaves this list, so no record can be missed.
         let mut sealed = Vec::with_capacity(active.sealed.len());
         for file in active.sealed.iter().rev().filter(|file| !file.listed_in(&objects)) {
-            sealed.push(tokio::fs::File::open(&file.path).await.map_err(io)?);
+            sealed.push((tokio::fs::File::open(&file.path).await.map_err(io)?, file.heads()));
         }
         drop(active);
-        for file in sealed {
+        for (file, heads) in sealed {
             if hits.len() >= query.limit {
                 break;
             }
-            self.find(Segment::Local(file), query, &mut hits).await?;
+            self.find(Segment::Local(file), heads.as_deref(), query, &mut hits)
+                .await?;
         }
         for object in objects.iter().rev() {
             if hits.len() >= query.limit {
                 break;
             }
             if object.end_timestamp >= query.begin && object.begin_timestamp <= query.end {
-                self.find(Segment::Sealed(&object.path), query, &mut hits).await?;
+                self.find(Segment::Sealed(&object.path), None, query, &mut hits).await?;
             }
         }
         normalize_entries(&mut hits);
@@ -72,6 +75,7 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
     async fn find(
         &self,
         mut segment: Segment<'_>,
+        heads: Option<&SlotTable>,
         query: &Lookup<'_>,
         hits: &mut Vec<TieredIndexEntry>,
     ) -> Result<(), StoreError> {
@@ -82,8 +86,14 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
             return Ok(());
         }
         let hash = java_positive_hash(&format!("{}#{}", query.topic, query.key));
-        let slot = slot_position(hash as usize % header.hash_slot_count as usize);
-        let mut position = self.read(&mut segment, slot as u64, SLOT_SIZE).await?.get_u64();
+        let slot = hash as usize % header.hash_slot_count as usize;
+        let mut position = match heads {
+            Some(heads) => heads.head(slot),
+            None => {
+                let at = slot_position(slot) as u64;
+                self.read(&mut segment, at, SLOT_SIZE).await?.get_u64()
+            }
+        };
         let started = std::time::Instant::now();
         while position > 0 && hits.len() < query.limit {
             if started.elapsed() >= self.config.remote_read_timeout {

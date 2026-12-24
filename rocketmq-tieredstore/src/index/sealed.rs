@@ -16,8 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use parking_lot::Mutex;
 use rocketmq_store_api::{StoreError, StoreOperation};
 
+use super::builder::SlotTable;
 use super::{corrupt, io, remove, Active, Builder, LocalIndex, MAX_SEALED_FILES, SEALED_PREFIX};
 use crate::{error, TieredStoreProvider};
 
@@ -41,22 +43,50 @@ pub(super) struct SealedFile {
     begin_timestamp: i64,
     end_timestamp: i64,
     entry_count: u32,
+    // Taken once the slot table on disk is complete.
+    heads: Mutex<Option<Arc<SlotTable>>>,
     // Fixed before the first write, so every retry targets the same object.
     object: OnceLock<IndexObject>,
     uploaded: AtomicBool,
 }
 
 impl SealedFile {
-    pub fn new(sequence: u64, path: PathBuf, builder: &Builder) -> Self {
+    pub fn new(sequence: u64, path: PathBuf, builder: Builder) -> Self {
         Self {
             path,
             sequence,
             begin_timestamp: builder.earliest,
             end_timestamp: builder.header.end_timestamp,
             entry_count: builder.header.item_count,
+            heads: Mutex::new(Some(Arc::new(builder.heads))),
             object: OnceLock::new(),
             uploaded: AtomicBool::new(false),
         }
+    }
+
+    /// Queries need these heads until the file itself is complete.
+    pub fn heads(&self) -> Option<Arc<SlotTable>> {
+        self.heads.lock().clone()
+    }
+
+    /// Add the slot table to the file. A retry or a restart writes the same bytes.
+    async fn complete(&self) -> Result<(), StoreError> {
+        use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+        let Some(heads) = self.heads() else {
+            return Ok(());
+        };
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .await
+            .map_err(io)?;
+        for (position, block) in heads.encoded() {
+            file.seek(std::io::SeekFrom::Start(position)).await.map_err(io)?;
+            file.write_all(&block).await.map_err(io)?;
+        }
+        file.flush().await.map_err(io)?;
+        *self.heads.lock() = None;
+        Ok(())
     }
 
     pub fn listed_in(&self, objects: &[IndexObject]) -> bool {
@@ -100,23 +130,24 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
     /// Move a full or old file aside so that new entries never wait for its
     /// upload. Returns false while too many files are waiting.
     pub(super) fn rotate_due(&self, active: &mut Active, limit: usize) -> Result<bool, StoreError> {
-        let Some(builder) = active
+        if !active
             .builder
             .as_ref()
-            .filter(|b| b.due(self.config.index_seal_interval))
-        else {
+            .is_some_and(|b| b.due(self.config.index_seal_interval))
+        {
             return Ok(true);
-        };
+        }
         if active.sealed.len() >= limit {
             return Ok(false);
         }
         let sequence = active.sealed.back().map_or(1, |file| file.sequence + 1);
         let path = self.path.with_file_name(format!("{SEALED_PREFIX}{sequence:020}"));
         std::fs::rename(&self.path, &path).map_err(io)?;
-        let file = SealedFile::new(sequence, path, builder);
-        active.sealed.push_back(Arc::new(file));
-        active.builder = None;
-        self.rotated.notify_one();
+        if let Some(builder) = active.builder.take() {
+            let file = SealedFile::new(sequence, path, builder);
+            active.sealed.push_back(Arc::new(file));
+            self.rotated.notify_one();
+        }
         Ok(true)
     }
 
@@ -127,10 +158,15 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
         self.rotate_due(&mut *self.active.lock().await, MAX_SEALED_FILES)?;
         let _publisher = self.publisher.lock().await;
         loop {
-            let Some(file) = self.active.lock().await.sealed.front().cloned() else {
+            let waiting: Vec<_> = self.active.lock().await.sealed.iter().cloned().collect();
+            // Release the memory of every table before a slow or failing upload.
+            for file in &waiting {
+                file.complete().await?;
+            }
+            let Some(file) = waiting.first() else {
                 return Ok(());
             };
-            if !self.publish(&file, &may_write).await? {
+            if !self.publish(file, &may_write).await? {
                 return Ok(());
             }
             self.active.lock().await.sealed.pop_front();

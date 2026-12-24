@@ -210,7 +210,7 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
             } else {
                 active
                     .sealed
-                    .push_back(Arc::new(SealedFile::new(sequence, path, &builder)));
+                    .push_back(Arc::new(SealedFile::new(sequence, path, builder)));
             }
         }
         *self.active.lock().await = active;
