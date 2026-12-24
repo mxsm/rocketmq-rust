@@ -18,7 +18,8 @@ use crate::core::topic::{
     DetailedTopicConsumers, DetailedTopicStats, TopicBrokerTarget, TopicInspectionAdmin, TopicInspectionCompleteness,
     TopicInspectionFailure, TopicInspectionFailureCode, TopicInspectionStage,
 };
-use rocketmq_client_rust::DefaultMQAdminExt;
+use rocketmq_client_rust::{ClientResult, DefaultMQAdminExt, MQAdminReadExt, TopicAdmin};
+use rocketmq_model::common::config::TopicConfig;
 
 impl TopicInspectionAdmin for AdminSession {
     fn inspect_topic_catalog<'a>(&'a self, request: &'a TopicCatalogRequest) -> AdminFuture<'a, DetailedTopicCatalog> {
@@ -221,24 +222,18 @@ impl TopicInspectionAdmin for AdminSession {
                     ));
                     continue;
                 };
-                match rocketmq_client_rust::MQAdminReadExt::topic_config_with_version(
-                    &self.inner,
-                    master_addr.clone(),
-                    CheetahString::from(topic),
-                )
-                .await
-                {
-                    Ok(snapshot) => targets.push(DetailedTopicConfigTarget {
+                match topic_config(&self.inner, master_addr.clone(), CheetahString::from(topic)).await {
+                    Ok((version, config)) => targets.push(DetailedTopicConfigTarget {
                         topic_name: topic.to_string(),
                         broker_name: broker.broker_name().to_string(),
                         broker_addr: master_addr.to_string(),
                         cluster_name: broker.cluster().to_string(),
-                        version: snapshot.version,
-                        read_queue_nums: snapshot.config.read_queue_nums,
-                        write_queue_nums: snapshot.config.write_queue_nums,
-                        perm: snapshot.config.perm,
-                        order: snapshot.config.order,
-                        message_type: snapshot.config.get_topic_message_type().to_string(),
+                        version,
+                        read_queue_nums: config.read_queue_nums,
+                        write_queue_nums: config.write_queue_nums,
+                        perm: config.perm,
+                        order: config.order,
+                        message_type: config.get_topic_message_type().to_string(),
                     }),
                     Err(error) => failures.push(rocketmq_failure(
                         broker.broker_name().to_string(),
@@ -332,6 +327,23 @@ fn safe_topic_category(topic: &str) -> (&'static str, bool) {
         ("SYSTEM", true)
     } else {
         ("APPLICATION", false)
+    }
+}
+
+/// Reads a Topic configuration and its version. The version is absent if the Broker does not report one.
+async fn topic_config(
+    admin: &DefaultMQAdminExt,
+    broker_addr: CheetahString,
+    topic: CheetahString,
+) -> ClientResult<(Option<u64>, TopicConfig)> {
+    match MQAdminReadExt::topic_config_with_version(admin, broker_addr.clone(), topic.clone()).await {
+        Ok(snapshot) => Ok((Some(snapshot.version), snapshot.config)),
+        Err(error) if error.is(&rocketmq_error::PROTOCOL_RESPONSE_FAILED) => {
+            TopicAdmin::examine_topic_config(admin, broker_addr, topic)
+                .await
+                .map(|config| (None, config))
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -446,7 +458,7 @@ mod tests {
             broker_name: "broker-a".into(),
             broker_addr: "127.0.0.1:10911".into(),
             cluster_name: "DefaultCluster".into(),
-            version: 7,
+            version: Some(7),
             read_queue_nums: 8,
             write_queue_nums: 8,
             perm: 6,

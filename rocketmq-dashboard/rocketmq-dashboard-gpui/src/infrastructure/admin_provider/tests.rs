@@ -686,7 +686,7 @@ fn topic_trace_and_changed_fields_reach_the_mutation_session() {
                     topic: TopicIdentity::parse("orders").unwrap(),
                     targets: vec![TopicConfigTargetView {
                         target: TopicTargetIdentity::parse("cluster-a", "broker-a", "broker-a:10911").unwrap(),
-                        version: 7,
+                        version: Some(7),
                         read_queue_count: 8,
                         write_queue_count: 8,
                         permission: TopicPermission::parse(6).ok(),
@@ -774,7 +774,7 @@ fn topic_persistence_failures_do_not_become_rebase_candidates() {
                         topic: TopicIdentity::parse("orders").unwrap(),
                         targets: vec![TopicConfigTargetView {
                             target: TopicTargetIdentity::parse("cluster-a", "broker-a", "broker-a:10911").unwrap(),
-                            version: 7,
+                            version: Some(7),
                             read_queue_count: 8,
                             write_queue_count: 8,
                             permission: TopicPermission::parse(6).ok(),

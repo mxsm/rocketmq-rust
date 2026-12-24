@@ -151,7 +151,7 @@ mod tests {
         let topic = TopicIdentity::parse("orders").unwrap();
         let target = TopicConfigTargetView {
             target: TopicTargetIdentity::parse("cluster-a", "broker-a", "broker-a:10911").unwrap(),
-            version: 7,
+            version: Some(7),
             read_queue_count: 8,
             write_queue_count: 8,
             permission: TopicPermission::parse(6).ok(),

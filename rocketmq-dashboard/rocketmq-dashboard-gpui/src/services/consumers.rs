@@ -759,7 +759,7 @@ mod tests {
                 group: group(),
                 target: target(),
             },
-            generation: 7,
+            generation: Some(7),
             entries: ConsumerConfigEntries::default(),
             read_only: Default::default(),
         };
@@ -771,7 +771,7 @@ mod tests {
             generation: 8,
         }));
         let mut updated = snapshot.clone();
-        updated.generation = 8;
+        updated.generation = Some(8);
         updated.entries.retry_max_times = 2;
         fake.queue_configuration(Ok(rocketmq_dashboard_common::ConsumerConfiguration {
             group: group(),
@@ -930,7 +930,7 @@ mod tests {
                         group: group(),
                         target: target(),
                     },
-                    generation: 7,
+                    generation: Some(7),
                     entries: ConsumerConfigEntries {
                         retry_max_times: 16,
                         retry_queue_nums: 1,

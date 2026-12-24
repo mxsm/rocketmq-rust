@@ -656,7 +656,8 @@ impl fmt::Debug for ConsumerConfigIdentity {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConsumerConfigSnapshot {
     pub identity: ConsumerConfigIdentity,
-    pub generation: u64,
+    /// Version that an update is checked against. Apache RocketMQ Brokers do not report one.
+    pub generation: Option<u64>,
     pub entries: ConsumerConfigEntries,
     pub read_only: super::ConsumerConfigReadOnly,
 }
@@ -1351,7 +1352,7 @@ mod tests {
                 group: ConsumerIdentity::parse("orders").expect("group"),
                 target: target("broker-a"),
             },
-            generation: 17,
+            generation: Some(17),
             entries: ConsumerConfigEntries {
                 retry_max_times: 16,
                 retry_queue_nums: 1,
@@ -1374,7 +1375,7 @@ mod tests {
         }
         .validate()
         .expect("command");
-        assert_eq!(command.snapshot.generation, 17);
+        assert_eq!(command.snapshot.generation, Some(17));
         assert_eq!(command.patch.retry_max_times, Some(8));
     }
 

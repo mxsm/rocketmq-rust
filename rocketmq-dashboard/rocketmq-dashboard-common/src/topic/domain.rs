@@ -525,7 +525,8 @@ pub struct TopicRouteView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicConfigTargetView {
     pub target: TopicTargetIdentity,
-    pub version: u64,
+    /// Version that an update is checked against. Apache RocketMQ Brokers do not report one.
+    pub version: Option<u64>,
     pub read_queue_count: u32,
     pub write_queue_count: u32,
     pub permission: Option<TopicPermission>,
@@ -544,7 +545,9 @@ pub struct TopicConfigValues {
 }
 
 impl TopicConfigTargetView {
+    /// Values that an update can start from. Without a version it could undo the change of someone else.
     pub fn editable_values(&self) -> Option<TopicConfigValues> {
+        self.version?;
         matches!(
             self.message_type,
             TopicMessageType::Normal

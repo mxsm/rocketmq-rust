@@ -263,7 +263,7 @@ mod tests {
                 group: group.clone(),
                 target: ConsumerTargetIdentity::parse("cluster", "a", "a:10911").unwrap(),
             },
-            generation: 1,
+            generation: Some(1),
             entries: Default::default(),
             read_only: Default::default(),
         };

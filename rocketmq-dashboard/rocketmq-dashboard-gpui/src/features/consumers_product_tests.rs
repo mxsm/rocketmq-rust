@@ -113,7 +113,7 @@ fn configuration(generation: u64, retry_max_times: i32) -> ConsumerConfiguration
                 group: group(),
                 target: target(),
             },
-            generation,
+            generation: Some(generation),
             entries: ConsumerConfigEntries {
                 retry_max_times,
                 retry_queue_nums: 1,
@@ -441,7 +441,7 @@ fn configuration_form_retains_conflicted_draft_and_blocks_same_command_replay(cx
     let patch = fake.calls().patch;
     assert_eq!(patch.len(), 2);
     let command = &patch[1].1;
-    assert_eq!(command.snapshot.generation, 8);
+    assert_eq!(command.snapshot.generation, Some(8));
     assert_eq!(
         command.patch,
         rocketmq_dashboard_common::ConsumerConfigPatch {

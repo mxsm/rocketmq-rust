@@ -29,7 +29,7 @@ fn command(patch: TopicConfigFieldsPatch) -> TopicFieldsPatchCommand {
             .into_iter()
             .map(|broker| TopicConfigTargetView {
                 target: TopicTargetIdentity::parse("cluster-a", broker, format!("{broker}:10911")).unwrap(),
-                version: 7,
+                version: Some(7),
                 read_queue_count: 8,
                 write_queue_count: 8,
                 permission: TopicPermission::parse(6).ok(),
@@ -181,7 +181,7 @@ fn audit_topic_fields_waiter_drop_preserves_intent_actor_environment_and_partial
     let calls = backend.calls();
     assert_eq!(calls.fields.len(), 1);
     assert_eq!(calls.fields[0].patch, patch);
-    assert_eq!(calls.fields[0].targets[0].version, 7);
+    assert_eq!(calls.fields[0].targets[0].version, Some(7));
     assert_eq!(calls.config.len(), 1);
     assert_eq!(calls.inventory.len(), 1);
     let file = std::fs::read_to_string(fixture.store.path()).unwrap();
