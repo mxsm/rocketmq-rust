@@ -225,7 +225,10 @@ fn request_id_from_response_action(response_action: ResponseAction) -> Option<Re
     }
 }
 
-fn assert_handler_outcome_contract(registration: Option<DeferredRegistration>, marker: Option<ProtocolNoResponse>) {
+fn assert_deferred_registration_and_no_reply_contracts(
+    registration: Option<DeferredRegistration>,
+    marker: Option<ProtocolNoResponse>,
+) {
     if let Some(registration) = registration {
         let _: DeferredId = registration.deferred_id();
         let _: RequestId = registration.request_id();
@@ -543,7 +546,7 @@ fn api_exposes_exactly_three_exhaustive_affine_handler_outcomes() {
     let plan = RemotingResponse::command(RemotingCommand::create_response_command_with_code(0))
         .expect("public reply plan should construct");
     assert_eq!(request_id_from_response_action(ResponseAction::Reply(plan)), None);
-    assert_handler_outcome_contract(None, None);
+    assert_deferred_registration_and_no_reply_contracts(None, None);
 
     let _ = ProtocolNoResponseReason::CallbackHandled;
     let _ = ProtocolNoResponseReason::NotificationHandled;
