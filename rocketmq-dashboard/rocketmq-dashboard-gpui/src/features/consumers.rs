@@ -672,7 +672,7 @@ impl Render for ConsumersView {
             .size_full()
             .min_w_0()
             .whitespace_normal()
-            .px_6()
+            .px(crate::components::app_shell::page_gutter(window))
             .pb_6()
             .flex()
             .flex_col()

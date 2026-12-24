@@ -12,11 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Typed navigation data for the official component Sidebar.
+//! Typed navigation data and its rendering.
 
-use gpui_component::{Icon, IconName};
+use std::rc::Rc;
 
-use crate::{assets::DashboardIcon, route::AppRoute};
+use gpui::{
+    App, Div, InteractiveElement as _, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{Icon, IconName, StyledExt as _};
+
+use crate::{
+    assets::DashboardIcon,
+    components::app_shell::ShellLayout,
+    i18n::{LiveTooltip as _, tr},
+    route::AppRoute,
+    theme::{ActivePalette as _, metrics},
+};
 
 /// A typed navigation item, avoiding label or path comparisons in UI event handling.
 #[derive(Clone)]
@@ -38,100 +50,135 @@ pub struct SidebarGroup {
     pub items: Vec<SidebarItem>,
 }
 
-/// Returns the three fixed groups of navigable delivery-one routes.
+/// Returns every navigable route in its fixed group.
 pub fn navigation_groups() -> Vec<SidebarGroup> {
+    fn item(route: AppRoute, label: &'static str, icon: impl Into<Icon>) -> SidebarItem {
+        SidebarItem {
+            route,
+            label,
+            icon: icon.into(),
+        }
+    }
     vec![
         SidebarGroup {
-            label: "Overview",
+            label: "Cluster monitoring",
             items: vec![
-                SidebarItem {
-                    route: AppRoute::Dashboard,
-                    label: "Dashboard",
-                    icon: IconName::LayoutDashboard.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Brokers,
-                    label: "Brokers",
-                    icon: DashboardIcon::Server.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Topology,
-                    label: "Topology",
-                    icon: DashboardIcon::Network.into(),
-                },
+                item(AppRoute::Dashboard, "Dashboard", IconName::LayoutDashboard),
+                item(AppRoute::Topology, "Topology", DashboardIcon::Network),
+                item(AppRoute::Brokers, "Brokers", DashboardIcon::Server),
             ],
         },
         SidebarGroup {
-            label: "Messaging",
+            label: "Resources",
             items: vec![
-                SidebarItem {
-                    route: AppRoute::Topics,
-                    label: "Topics",
-                    icon: DashboardIcon::Layers.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Consumers,
-                    label: "Consumers",
-                    icon: DashboardIcon::Users.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Producers,
-                    label: "Producers",
-                    icon: DashboardIcon::RadioTower.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Messages,
-                    label: "Messages",
-                    icon: IconName::Search.into(),
-                },
+                item(AppRoute::Topics, "Topics", DashboardIcon::Layers),
+                item(AppRoute::Consumers, "Consumers", DashboardIcon::Users),
+                item(AppRoute::Producers, "Producers", DashboardIcon::RadioTower),
             ],
         },
         SidebarGroup {
-            label: "Operations",
+            label: "Message tools",
             items: vec![
-                SidebarItem {
-                    route: AppRoute::DlqMessages,
-                    label: "DLQ Messages",
-                    icon: DashboardIcon::MailWarning.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::MessageTrace,
-                    label: "Message Trace",
-                    icon: DashboardIcon::Route.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Acl,
-                    label: "Access Control",
-                    icon: DashboardIcon::ShieldCheck.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Monitors,
-                    label: "Monitor rules",
-                    icon: DashboardIcon::BellRing.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::OpsSettings,
-                    label: "Operations Settings",
-                    icon: IconName::Settings.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Audit,
-                    label: "Audit",
-                    icon: DashboardIcon::ScrollText.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Sessions,
-                    label: "Sessions",
-                    icon: DashboardIcon::History.into(),
-                },
-                SidebarItem {
-                    route: AppRoute::Proxy,
-                    label: "Proxy",
-                    icon: DashboardIcon::Cable.into(),
-                },
+                item(AppRoute::Messages, "Messages", IconName::Search),
+                item(AppRoute::MessageTrace, "Message Trace", DashboardIcon::Route),
+                item(AppRoute::DlqMessages, "DLQ Messages", DashboardIcon::MailWarning),
+            ],
+        },
+        SidebarGroup {
+            label: "Operations and security",
+            items: vec![
+                item(AppRoute::Monitors, "Monitor rules", DashboardIcon::BellRing),
+                item(AppRoute::Acl, "Access Control", DashboardIcon::ShieldCheck),
+                item(AppRoute::Audit, "Audit", DashboardIcon::ScrollText),
+                item(AppRoute::Sessions, "Sessions", DashboardIcon::History),
+                item(AppRoute::Proxy, "Proxy", DashboardIcon::Cable),
+                item(AppRoute::OpsSettings, "Operations Settings", IconName::Settings),
             ],
         },
     ]
+}
+
+/// Renders the grouped navigation shared by the fixed sidebar and the drawer.
+///
+/// Every entry can be reached with Tab and opened with Enter or Space. A folded sidebar keeps the
+/// entry name in a tooltip.
+pub(crate) fn navigation(
+    current: &AppRoute,
+    layout: ShellLayout,
+    folded: bool,
+    on_select: impl Fn(AppRoute, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let palette = cx.palette();
+    let on_select = Rc::new(on_select);
+    let mut list = div().flex().flex_col();
+    let mut index = 0_usize;
+    for (position, group) in navigation_groups().into_iter().enumerate() {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .when(position > 0, |section| section.mt(layout.nav_group_gap))
+            .when(folded && position > 0, |section| {
+                section.pt_2().border_t_1().border_color(palette.line)
+            })
+            .when(!folded, |section| {
+                section.child(
+                    div()
+                        .px(px(13.))
+                        .pb(px(4.))
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(palette.auxiliary_text)
+                        .child(tr(group.label)),
+                )
+            });
+        for item in group.items {
+            let active = is_active(&item, current);
+            let (route, label) = (item.route, item.label);
+            let on_select = on_select.clone();
+            section = section.child(
+                div()
+                    .id(("navigation-item", index))
+                    .debug_selector(move || format!("navigation-item-{label}"))
+                    .tab_index(0)
+                    .w_full()
+                    .h(layout.nav_row)
+                    .flex_shrink_0()
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(folded, |row| row.justify_center().px_0())
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_size(layout.nav_text)
+                    .text_color(if active { palette.accent } else { palette.secondary_text })
+                    .when(active, |row| row.bg(palette.selected).font_semibold())
+                    .when(!active, |row| {
+                        row.hover(|row| row.bg(palette.hover).text_color(palette.heading))
+                    })
+                    .focus(|row| row.border_color(palette.focus_ring))
+                    // A click selects the entry. Only the keyboard shows the focus border.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .cursor_pointer()
+                    .child(
+                        item.icon
+                            .size(px(17.))
+                            .when(!active, |icon| icon.text_color(palette.auxiliary_text)),
+                    )
+                    .when(!folded, |row| {
+                        row.child(div().flex_1().min_w_0().truncate().child(tr(label)))
+                    })
+                    .when(folded, |row| row.live_tooltip(move |_| tr(label)))
+                    .on_click(move |_, window, cx| on_select(route.clone(), window, cx)),
+            );
+            index += 1;
+        }
+        list = list.child(section);
+    }
+    list
 }
 
 /// Checks active navigation using route variants, including details that belong to a list page.
@@ -180,6 +227,23 @@ mod tests {
         };
 
         assert!(is_active(&broker, &current));
+    }
+
+    #[test]
+    fn navigation_keeps_the_four_approved_groups_in_order() {
+        let groups = navigation_groups()
+            .into_iter()
+            .map(|group| (group.label, group.items.len()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            groups,
+            [
+                ("Cluster monitoring", 3),
+                ("Resources", 3),
+                ("Message tools", 3),
+                ("Operations and security", 6)
+            ]
+        );
     }
 
     #[test]

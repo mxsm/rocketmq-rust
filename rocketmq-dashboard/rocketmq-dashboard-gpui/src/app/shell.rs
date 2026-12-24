@@ -15,30 +15,71 @@
 //! Main shell: navigation sidebar, drawer, top bar and page body.
 
 use gpui::{
-    Context, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    RenderOnce, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, StyledExt as _, WindowExt as _,
+    Disableable as _, Icon, IconName, Placement, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    sidebar::{Sidebar, SidebarGroup as GpuiSidebarGroup, SidebarMenu, SidebarMenuItem},
+    popover::Popover,
 };
 
 use super::RocketmqDashboard;
 use crate::{
-    assets::APP_MARK,
+    assets::{APP_MARK, DashboardIcon},
     components::{
-        app_shell::uses_fixed_sidebar,
+        app_shell::{FOLDED_SIDEBAR, MAX_CONTENT, ShellLayout, uses_fixed_sidebar},
         page_header,
-        sidebar::{SidebarGroup, SidebarItem, is_active, navigation_groups},
-        status_badge::{self, BadgeTone},
+        sidebar::navigation,
         theme_toggle,
-        topbar::{ConnectionSummary, TOPBAR_HEIGHT},
+        topbar::ConnectionSummary,
     },
-    i18n::{LiveTooltip as _, tr, tr_format},
+    i18n::{LiveTooltip as _, tr},
     route::{AppRoute, PageCapability},
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, metrics},
 };
+
+/// Open parts of the shell that are not routes.
+#[derive(Default)]
+pub(super) struct ShellPanels {
+    /// The fixed sidebar shows icons only.
+    folded: bool,
+    /// The active Root Sheet is the navigation drawer.
+    pub(super) drawer: bool,
+    pub(super) connection: bool,
+}
+
+/// Drawer content. The dashboard builds its Sheet layer while it renders, so this element reads the
+/// dashboard later, when it is laid out.
+#[derive(IntoElement)]
+struct NavigationDrawer {
+    dashboard: WeakEntity<RocketmqDashboard>,
+}
+
+impl RenderOnce for NavigationDrawer {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let layout = ShellLayout::for_window(window);
+        let select = self.dashboard.clone();
+        div().children(self.dashboard.upgrade().map(|dashboard| {
+            let dashboard = dashboard.read(cx);
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(navigation(
+                    dashboard.history.current(),
+                    layout,
+                    false,
+                    move |route, window, cx| {
+                        let _ = select.update(cx, |dashboard, cx| dashboard.select_from_drawer(route, window, cx));
+                    },
+                    cx,
+                ))
+                .child(dashboard.render_language_row(cx))
+        }))
+    }
+}
 
 impl RocketmqDashboard {
     pub(super) fn open_navigation_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -46,113 +87,163 @@ impl RocketmqDashboard {
         // Buttons intentionally avoid taking mouse focus. Set the stable trigger focus first so
         // Root can restore it after the Sheet closes.
         self.navigation_trigger_focus.focus(window);
-        let current = self.history.current().clone();
+        self.panels.drawer = true;
         let view = cx.entity().downgrade();
-        window.open_sheet(cx, move |sheet, _window, _cx| {
+        window.open_sheet_at(Placement::Left, cx, move |sheet, _, _| {
+            let closed = view.clone();
             sheet
                 .title(tr("Navigation"))
-                .size(px(320.))
-                .child(drawer_sidebar(current.clone(), view.clone()))
+                .size(px(280.))
+                .margin_top(px(0.))
+                .on_close(move |_, _, cx| {
+                    let _ = closed.update(cx, |dashboard, _| dashboard.panels.drawer = false);
+                })
+                .child(NavigationDrawer {
+                    dashboard: view.clone(),
+                })
         });
     }
 
     pub(super) fn select_from_drawer(&mut self, route: AppRoute, window: &mut Window, cx: &mut Context<Self>) {
-        // The drawer has no owning page, so navigation does not close it.
-        window.close_sheet(cx);
+        self.close_navigation_drawer(window, cx);
         self.navigate(route, window, cx);
     }
 
-    pub(super) fn render_app_shell(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let fixed_sidebar = uses_fixed_sidebar(window.viewport_size().width);
-        let mut shell = div().size_full().flex().bg(cx.palette().canvas);
-        if fixed_sidebar {
-            shell = shell.child(self.render_sidebar(cx));
+    /// The drawer has no owning page, so navigation and resizing close it here.
+    fn close_navigation_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.panels.drawer) {
+            window.close_sheet(cx);
         }
-
-        shell.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(self.render_topbar(!fixed_sidebar, window.viewport_size().width >= px(1440.), window, cx))
-                .child(self.render_page_content(cx)),
-        )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> Sidebar<GpuiSidebarGroup<SidebarMenu>> {
-        let current = self.history.current();
-        let groups = navigation_groups()
-            .into_iter()
-            .map(|group| self.render_sidebar_group(group, current, cx))
-            .collect::<Vec<_>>();
+    /// Replaces an open drawer when the window becomes wide enough for the fixed sidebar. The page
+    /// and an open detail do not change.
+    pub(super) fn sync_shell_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if uses_fixed_sidebar(window.viewport_size().width) {
+            self.close_navigation_drawer(window, cx);
+        }
+    }
 
-        Sidebar::left()
-            .collapsible(false)
-            .header(
+    fn toggle_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if uses_fixed_sidebar(window.viewport_size().width) {
+            self.panels.folded = !self.panels.folded;
+            cx.notify();
+        } else {
+            self.open_navigation_drawer(window, cx);
+        }
+    }
+
+    pub(super) fn render_app_shell(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let layout = ShellLayout::for_window(window);
+        div()
+            .size_full()
+            .flex()
+            .bg(cx.palette().canvas)
+            .when_some(layout.sidebar, |shell, width| {
+                shell.child(self.render_sidebar(width, layout, cx))
+            })
+            .child(
                 div()
-                    .px_2()
-                    .py_2()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(img(APP_MARK).size(px(36.)).flex_shrink_0())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .line_height(px(22.))
-                                    .font_semibold()
-                                    .text_color(cx.palette().heading)
-                                    .child("RocketMQ"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .line_height(px(14.))
-                                    .font_medium()
-                                    .text_color(cx.palette().auxiliary_text)
-                                    .child("DASHBOARD"),
-                            ),
-                    ),
-            )
-            .children(groups)
-            .footer(
-                div()
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(tr("Language"))
-                    .child(self.language_picker.render()),
+                    .flex_col()
+                    .child(self.render_topbar(layout, window, cx))
+                    .child(self.render_page_content(layout, cx)),
             )
     }
 
-    fn render_sidebar_group(
-        &self,
-        group: SidebarGroup,
-        current: &AppRoute,
-        cx: &mut Context<Self>,
-    ) -> GpuiSidebarGroup<SidebarMenu> {
-        let menu = group.items.into_iter().fold(SidebarMenu::new(), |menu, item| {
-            menu.child(self.render_sidebar_item(item, current, cx))
-        });
-        GpuiSidebarGroup::new(tr(group.label)).child(menu)
+    fn render_sidebar(&self, width: gpui::Pixels, layout: ShellLayout, cx: &mut Context<Self>) -> gpui::Div {
+        let folded = self.panels.folded;
+        let palette = *cx.palette();
+        let view = cx.entity().downgrade();
+        let navigation = navigation(
+            self.history.current(),
+            layout,
+            folded,
+            move |route, window, cx| {
+                let _ = view.update(cx, |dashboard, cx| dashboard.navigate(route, window, cx));
+            },
+            cx,
+        );
+        div()
+            .debug_selector(|| "sidebar".to_owned())
+            .w(if folded { FOLDED_SIDEBAR } else { width })
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(palette.rail)
+            .border_r_1()
+            .border_color(palette.line)
+            .child(
+                div()
+                    .h(layout.brand)
+                    .flex_shrink_0()
+                    .px(px(18.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(folded, |brand| brand.px_0().justify_center())
+                    .child(img(APP_MARK).size(px(if folded { 34. } else { 38. })).flex_shrink_0())
+                    .when(!folded, |brand| {
+                        brand.child(
+                            div()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(18.))
+                                        .line_height(px(22.))
+                                        .font_semibold()
+                                        .text_color(palette.heading)
+                                        .child("RocketMQ"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .line_height(px(14.))
+                                        .font_medium()
+                                        .text_color(palette.auxiliary_text)
+                                        .child("DASHBOARD"),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("sidebar-navigation")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(if folded { 10. } else { 13. }))
+                    .pt(px(6.))
+                    .pb_4()
+                    .child(navigation),
+            )
+            .when(!folded, |sidebar| {
+                sidebar.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(18.))
+                        .py(px(10.))
+                        .border_t_1()
+                        .border_color(palette.line)
+                        .child(self.render_language_row(cx)),
+                )
+            })
     }
 
-    fn render_sidebar_item(&self, item: SidebarItem, current: &AppRoute, cx: &mut Context<Self>) -> SidebarMenuItem {
-        let route = item.route.clone();
-        SidebarMenuItem::new(tr(item.label))
-            .active(is_active(&item, current))
-            .icon(item.icon)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.navigate(route.clone(), window, cx);
-            }))
+    fn render_language_row(&self, cx: &App) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_size(px(13.))
+            .text_color(cx.palette().secondary_text)
+            .child(div().min_w_0().truncate().child(tr("Language")))
+            .child(self.language_picker.render())
     }
 
     pub(super) fn render_fullscreen_button(&self, window: &Window, cx: &Context<Self>) -> Button {
@@ -164,7 +255,6 @@ impl RocketmqDashboard {
         Button::new("toggle-fullscreen")
             .debug_selector(|| "toggle-fullscreen".to_owned())
             .icon(icon)
-            .label(tr(label))
             .live_tooltip(move |_| tr(label))
             .ghost()
             .on_click(cx.listener(|_, _, window, cx| {
@@ -173,130 +263,76 @@ impl RocketmqDashboard {
             }))
     }
 
-    fn connection_summary(&self) -> ConnectionSummary {
-        ConnectionSummary::from_state(&self.services.connection_state(), &self.session)
+    /// Opens or closes the connection panel. Closing returns keyboard focus to the trigger.
+    pub(super) fn set_connection_panel(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panels.connection == open {
+            return;
+        }
+        self.panels.connection = open;
+        if open {
+            self.connection_panel_focus.focus(window);
+        } else if self.connection_panel_focus.contains_focused(window, cx) {
+            self.connection_trigger_focus.focus(window);
+        }
+        cx.notify();
     }
 
-    fn render_topbar(
-        &self,
-        show_menu: bool,
-        show_full_status: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let theme = cx.theme();
-        let current = self.history.current();
-        let connection = self.connection_summary();
+    fn render_topbar(&self, layout: ShellLayout, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = *cx.palette();
+        let drawer = layout.sidebar.is_none();
+        let compact = window.viewport_size().width < px(840.);
+        let divider = || div().mx_1().h(px(18.)).w(px(1.)).flex_shrink_0().bg(palette.line);
 
-        let topbar = div()
+        div()
             .debug_selector(|| "topbar".to_owned())
-            .h(TOPBAR_HEIGHT)
-            .min_h(TOPBAR_HEIGHT)
-            .max_h(TOPBAR_HEIGHT)
+            .h(layout.topbar)
             .w_full()
             .flex_shrink_0()
-            .px_4()
+            .pl(layout.gutter - px(7.))
+            .pr(layout.gutter)
             .flex()
             .flex_nowrap()
             .items_center()
-            .gap_2()
+            .gap_1()
             .overflow_hidden()
             .whitespace_nowrap()
-            .bg(theme.title_bar)
+            .bg(palette.panel)
             .border_b_1()
-            .border_color(theme.border)
-            .when(show_menu, |this| {
-                this.child(
-                    div()
-                        .id("open-navigation-trigger")
-                        .track_focus(&self.navigation_trigger_focus)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_navigation_drawer(window, cx);
-                        }))
-                        .child(
-                            Button::new("open-navigation")
-                                .tab_stop(false)
-                                .icon(IconName::Menu)
-                                .ghost()
-                                .live_tooltip(|_| tr("Open navigation")),
-                        ),
-                )
-            })
+            .border_color(palette.line)
             .child(
                 div()
-                    .debug_selector(|| "topbar-title".to_owned())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_semibold()
-                    .text_color(theme.foreground)
-                    .child(tr(current.title())),
-            );
-
-        let mut status = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .flex_shrink()
-            .overflow_hidden();
-        if show_full_status {
-            let revision_label = tr_format!("Rev %{revision}", revision = connection.revision);
-            status = status
-                .child(
-                    status_badge::render(&connection.nameserver, BadgeTone::Neutral, cx)
-                        .debug_selector(|| "topbar-nameserver".to_owned()),
-                )
-                .child(
-                    status_badge::render(&connection.scope, BadgeTone::Neutral, cx)
-                        .debug_selector(|| "topbar-scope".to_owned()),
-                )
-                .child(
-                    status_badge::render(connection.tls, BadgeTone::Neutral, cx)
-                        .debug_selector(|| "topbar-tls".to_owned()),
-                )
-                .child(
-                    status_badge::render(&revision_label, BadgeTone::Neutral, cx)
-                        .debug_selector(|| "topbar-revision".to_owned()),
-                )
-                .child(
-                    status_badge::render(connection.admin_session_label(), BadgeTone::Neutral, cx)
-                        .debug_selector(|| "topbar-admin".to_owned()),
-                )
-                .child(
-                    status_badge::render(&connection.session, BadgeTone::Neutral, cx)
-                        .debug_selector(|| "topbar-session".to_owned()),
-                )
-                .child(
-                    status_badge::render(tr(connection.health), BadgeTone::Neutral, cx)
-                        .debug_selector(|| "topbar-health".to_owned()),
-                );
-        } else {
-            let dashboard = cx.entity().downgrade();
-            status = status.child(
-                status_badge::render(&connection.compact_label(), BadgeTone::Neutral, cx)
-                    .min_w_0()
-                    .flex_shrink()
-                    .truncate()
-                    .id("compact-connection-status")
-                    .live_tooltip(move |cx| {
-                        div().children(
-                            dashboard
-                                .upgrade()
-                                .map(|view| view.read(cx).connection_summary().compact_label()),
-                        )
-                    })
-                    .debug_selector(|| "topbar-compact-status".to_owned()),
-            );
-        }
-
-        topbar
-            .child(status)
+                    .id("open-navigation-trigger")
+                    .debug_selector(|| "navigation-trigger".to_owned())
+                    .track_focus(&self.navigation_trigger_focus)
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus(|trigger| trigger.border_color(palette.focus_ring))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_navigation(window, cx)))
+                    .child(
+                        Button::new("open-navigation")
+                            .tab_stop(false)
+                            .icon(if drawer { IconName::Menu } else { IconName::PanelLeft })
+                            .ghost()
+                            .when(!self.panels.drawer, |button| {
+                                button.live_tooltip(move |_| {
+                                    tr(if drawer {
+                                        "Open navigation"
+                                    } else {
+                                        "Fold or unfold navigation"
+                                    })
+                                })
+                            }),
+                    ),
+            )
+            .when(!compact, |bar| bar.child(divider()))
             .child(
                 Button::new("go-back")
                     .debug_selector(|| "go-back".to_owned())
                     .icon(IconName::ArrowLeft)
                     .ghost()
+                    .disabled(self.history.back_target().is_none())
                     .live_tooltip(|_| tr("Back"))
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
             )
@@ -305,40 +341,143 @@ impl RocketmqDashboard {
                     .debug_selector(|| "go-forward".to_owned())
                     .icon(IconName::ArrowRight)
                     .ghost()
+                    .disabled(self.history.forward_target().is_none())
                     .live_tooltip(|_| tr("Forward"))
                     .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
             )
-            .child(
-                Button::new("refresh-settings")
-                    .icon(IconName::Redo)
-                    .ghost()
-                    .live_tooltip(|_| tr("Refresh configuration"))
-                    .on_click(cx.listener(|this, _, window, cx| this.start_bootstrap(window, cx))),
-            )
-            .child(
-                Button::new("open-ops-settings")
-                    .icon(IconName::Settings)
-                    .ghost()
-                    .live_tooltip(|_| tr("Operations settings"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.navigate(AppRoute::OpsSettings, window, cx);
-                    })),
-            )
-            .when(self.can_sign_out(), |this| {
-                this.child(
-                    Button::new("sign-out")
-                        .icon(IconName::CircleUser)
-                        .ghost()
-                        .live_tooltip(|_| tr("Sign out"))
-                        .on_click(cx.listener(|this, _, window, cx| this.request_sign_out(window, cx))),
-                )
-            })
-            .when(show_menu, |bar| bar.child(self.language_picker.render()))
+            .child(self.render_connection_trigger(cx))
+            .child(div().flex_1())
             .child(theme_toggle::render(cx))
             .child(self.render_fullscreen_button(window, cx))
+            .when_some(self.session.username().filter(|_| self.can_sign_out()), |bar, name| {
+                bar.child(divider())
+                    .child(
+                        div()
+                            .debug_selector(|| "topbar-account".to_owned())
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(13.))
+                            .font_medium()
+                            .text_color(palette.text)
+                            .child(
+                                div()
+                                    .size(px(30.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .bg(palette.selected)
+                                    .text_color(palette.accent)
+                                    .font_semibold()
+                                    .children(name.chars().next().map(|first| first.to_uppercase().to_string())),
+                            )
+                            .when(!compact, |account| {
+                                account.child(div().max_w(px(140.)).truncate().child(name.to_owned()))
+                            }),
+                    )
+                    .child(
+                        Button::new("sign-out")
+                            .debug_selector(|| "sign-out".to_owned())
+                            .icon(DashboardIcon::LogOut)
+                            .ghost()
+                            .live_tooltip(|_| tr("Sign out"))
+                            .on_click(cx.listener(|this, _, window, cx| this.request_sign_out(window, cx))),
+                    )
+            })
     }
 
-    fn render_page_content(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// Environment and availability stay visible. The panel holds the complete connection state.
+    fn render_connection_trigger(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let palette = *cx.palette();
+        let summary = ConnectionSummary::from_state(&self.services.connection_state(), &self.session);
+        let (tone, status) = summary.status();
+        let (_, status_color) = tone.colors(cx);
+        let view = cx.entity().downgrade();
+        let panel_view = view.clone();
+        let panel_focus = self.connection_panel_focus.clone();
+        let environment = summary.environment.clone();
+        let trigger = Button::new("connection-details")
+            .tab_stop(false)
+            .ghost()
+            .when(!self.panels.connection, |trigger| {
+                trigger.live_tooltip(|_| tr("Connection details"))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(13.5))
+                    .child(
+                        Icon::from(DashboardIcon::Layers)
+                            .size(px(16.))
+                            .text_color(palette.auxiliary_text),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "topbar-environment".to_owned())
+                            .max_w(px(200.))
+                            .truncate()
+                            .font_medium()
+                            .child(environment),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(13.))
+                            .text_color(palette.auxiliary_text),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "topbar-connection-status".to_owned())
+                            .ml_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .text_size(px(12.5))
+                            .font_medium()
+                            .text_color(status_color)
+                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(status_color))
+                            .child(tr(status)),
+                    ),
+            );
+
+        div()
+            .id("connection-trigger")
+            .debug_selector(|| "connection-trigger".to_owned())
+            .track_focus(&self.connection_trigger_focus)
+            .flex_shrink_0()
+            .rounded(metrics::CONTROL_RADIUS)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus(|trigger| trigger.border_color(palette.focus_ring))
+            // The popover handles the mouse. This element adds the keyboard path that it lacks.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    this.set_connection_panel(!this.panels.connection, window, cx);
+                }
+            }))
+            .child(
+                Popover::new("connection-panel")
+                    .open(self.panels.connection)
+                    .track_focus(&self.connection_panel_focus)
+                    .on_open_change(move |open, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_connection_panel(*open, window, cx));
+                    })
+                    .trigger(trigger)
+                    .content(move |_, _, cx| {
+                        div()
+                            .track_focus(&panel_focus)
+                            .child(render_connection_panel(&summary, panel_view.clone(), cx))
+                    }),
+            )
+    }
+
+    fn render_page_content(&self, layout: ShellLayout, cx: &mut Context<Self>) -> gpui::Div {
         let route = self.history.current().clone();
         let (description, body) = match self.current_page_capability() {
             PageCapability::Dashboard => (
@@ -404,55 +543,116 @@ impl RocketmqDashboard {
             PageCapability::Login => ("Sign in to continue.", div()),
         };
 
-        div()
-            .debug_selector(|| "page-content".to_owned())
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .px_6()
-                    .pt_5()
-                    .pb_3()
-                    .child(page_header::render(route.title(), description, cx)),
-            )
-            .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body))
+        // A flex item knows its limited width while its children are laid out. A percentage width
+        // with a maximum would lay them out against the full window.
+        div().flex_1().min_h_0().w_full().flex().justify_center().child(
+            div()
+                .debug_selector(|| "page-content".to_owned())
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .max_w(MAX_CONTENT + layout.gutter * 2.)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .px(layout.gutter)
+                        .pt_5()
+                        .pb_3()
+                        .child(page_header::render(route.title(), description, cx)),
+                )
+                .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body)),
+        )
     }
 }
 
-fn drawer_sidebar(current: AppRoute, view: WeakEntity<RocketmqDashboard>) -> Sidebar<GpuiSidebarGroup<SidebarMenu>> {
-    let groups = navigation_groups()
-        .into_iter()
-        .map(|group| drawer_sidebar_group(group, &current, view.clone()))
-        .collect::<Vec<_>>();
-    Sidebar::left().collapsible(false).children(groups)
-}
-
-fn drawer_sidebar_group(
-    group: SidebarGroup,
-    current: &AppRoute,
-    view: WeakEntity<RocketmqDashboard>,
-) -> GpuiSidebarGroup<SidebarMenu> {
-    let menu = group.items.into_iter().fold(SidebarMenu::new(), |menu, item| {
-        let route = item.route.clone();
-        let active = is_active(&item, current);
-        let item_view = view.clone();
-        menu.child(
-            SidebarMenuItem::new(tr(item.label))
-                .icon(item.icon)
-                .active(active)
-                .on_click(move |_, window, cx| {
-                    let _ = item_view.update(cx, |dashboard, cx| {
-                        dashboard.select_from_drawer(route.clone(), window, cx);
-                    });
-                }),
+fn render_connection_panel(
+    summary: &ConnectionSummary,
+    dashboard: WeakEntity<RocketmqDashboard>,
+    cx: &App,
+) -> AnyElement {
+    let palette = cx.palette();
+    let reload = dashboard.clone();
+    div()
+        .debug_selector(|| "connection-panel".to_owned())
+        .w(px(350.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .font_semibold()
+                .text_color(palette.heading)
+                .child(tr("Connection details")),
         )
-    });
-    GpuiSidebarGroup::new(tr(group.label)).child(menu)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_size(px(13.))
+                .children(summary.fields().map(|field| {
+                    div()
+                        .debug_selector(move || field.id.to_owned())
+                        .flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .flex_shrink_0()
+                                .text_color(palette.auxiliary_text)
+                                .child(tr(field.label)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(palette.text)
+                                .child(field.value),
+                        )
+                })),
+        )
+        .child(
+            div()
+                .pt_3()
+                .border_t_1()
+                .border_color(palette.line)
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    Button::new("refresh-settings")
+                        .debug_selector(|| "refresh-settings".to_owned())
+                        .icon(IconName::Redo)
+                        .label(tr("Reload configuration"))
+                        .outline()
+                        .small()
+                        .on_click(move |_, window, cx| {
+                            let _ = reload.update(cx, |this, cx| {
+                                this.set_connection_panel(false, window, cx);
+                                this.start_bootstrap(window, cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("open-ops-settings")
+                        .debug_selector(|| "open-ops-settings".to_owned())
+                        .icon(IconName::Settings)
+                        .label(tr("Operations Settings"))
+                        .outline()
+                        .small()
+                        .on_click(move |_, window, cx| {
+                            let _ = dashboard.update(cx, |this, cx| {
+                                this.set_connection_panel(false, window, cx);
+                                this.navigate(AppRoute::OpsSettings, window, cx);
+                            });
+                        }),
+                ),
+        )
+        .into_any_element()
 }

@@ -224,3 +224,80 @@ fn navigation_drawer_replaces_a_detail_and_closes_after_a_selection(cx: &mut gpu
     shell.act(|view, window, cx| view.select_from_drawer(AppRoute::Topology, window, cx));
     shell.assert_at(&AppRoute::Topology, false);
 }
+
+#[gpui::test]
+fn crossing_the_sidebar_breakpoint_keeps_the_page_and_its_detail(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open(cx);
+    for (list, detail) in details() {
+        shell.go(&list);
+        shell.go(&detail);
+        for width in [1023., 1024., 1023., 1024.] {
+            shell.cx.simulate_resize(size(px(width), px(640.)));
+            shell.cx.run_until_parked();
+            shell.assert_at(&detail, true);
+        }
+        shell.escape();
+        shell.assert_at(&list, false);
+    }
+}
+
+#[gpui::test]
+fn widening_the_window_replaces_the_drawer_and_returns_focus(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open(cx);
+    shell.cx.simulate_resize(size(px(1023.), px(640.)));
+    shell.go(&AppRoute::Topics);
+    shell.act(|view, window, cx| view.open_navigation_drawer(window, cx));
+    shell.assert_at(&AppRoute::Topics, true);
+    shell.cx.simulate_resize(size(px(1024.), px(640.)));
+    shell.cx.run_until_parked();
+    shell.assert_at(&AppRoute::Topics, false);
+    let dashboard = shell.dashboard.clone();
+    shell
+        .cx
+        .update(|window, app| assert!(dashboard.read(app).navigation_trigger_focus.is_focused(window)));
+
+    // A detail that opens afterwards belongs to its page. The breakpoint does not close it.
+    let (list, detail) = details()[1].clone();
+    shell.go(&detail);
+    shell.cx.simulate_resize(size(px(1023.), px(640.)));
+    shell.cx.simulate_resize(size(px(1024.), px(640.)));
+    shell.cx.run_until_parked();
+    shell.assert_at(&detail, true);
+    shell.escape();
+    shell.assert_at(&list, false);
+}
+
+#[gpui::test]
+fn sidebar_entries_open_with_the_keyboard_while_the_sidebar_is_folded(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open(cx);
+    let area = size(px(1440.), px(900.));
+    shell.cx.simulate_resize(area);
+    let root = shell.root.clone();
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+        }
+    };
+    draw(&mut shell.cx);
+    let trigger = shell.cx.debug_bounds("navigation-trigger").unwrap().center();
+    assert_eq!(shell.cx.debug_bounds("sidebar").unwrap().size.width, px(212.));
+    shell.cx.simulate_click(trigger, gpui::Modifiers::default());
+    draw(&mut shell.cx);
+    assert_eq!(shell.cx.debug_bounds("sidebar").unwrap().size.width, px(66.));
+
+    let entry = shell.cx.debug_bounds("navigation-item-Topics").unwrap().center();
+    shell.cx.simulate_click(entry, gpui::Modifiers::default());
+    shell.assert_at(&AppRoute::Topics, false);
+
+    // Entries come before the top bar, so one step back from its first control is the last entry.
+    let dashboard = shell.dashboard.clone();
+    shell.cx.update(|window, app| {
+        dashboard.read(app).navigation_trigger_focus.focus(window);
+        window.focus_prev();
+    });
+    draw(&mut shell.cx);
+    shell.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    shell.assert_at(&AppRoute::OpsSettings, false);
+}

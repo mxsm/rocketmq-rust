@@ -969,7 +969,7 @@ impl OpsView {
 }
 
 impl Render for OpsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.loaded {
             return div().size_full().child(states::loading_state(cx));
         }
@@ -977,7 +977,7 @@ impl Render for OpsView {
             div()
                 .size_full()
                 .overflow_y_scrollbar()
-                .px_6()
+                .px(crate::components::app_shell::page_gutter(window))
                 .pb_6()
                 .flex()
                 .flex_col()
