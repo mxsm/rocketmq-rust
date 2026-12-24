@@ -17,6 +17,8 @@ mod failure_switches;
 mod java_file_format;
 mod native_engine;
 mod overdue_timers;
+#[cfg(feature = "rocksdb_store")]
+mod rocksdb_store;
 mod slot_drain_batches;
 mod support;
 mod timer_engine_conformance;

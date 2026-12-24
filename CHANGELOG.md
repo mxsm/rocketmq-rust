@@ -186,6 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(store):** Forward native timer recall registration and withdrawal, Extended Timeline recall, and the controller term of a role change from the RocksDB store to its local file store, instead of answering with the trait defaults ([#15785](https://github.com/mxsm/rocketmq-rust/issues/15785)).
 - **fix(broker):** Use the same POP Lite timestamp for ordered delivery and the response so a new receipt can extend visibility ([#15575](https://github.com/mxsm/rocketmq-rust/issues/15575)).
 - **fix(client):** Keep the original first POP timestamp when a message is delivered again with a new receipt ([#15510](https://github.com/mxsm/rocketmq-rust/issues/15510)).
 - **fix(client):** Preserve leading and embedded percent signs in consumer group names and retain retry and DLQ topic prefixes in consume traces ([#15454](https://github.com/mxsm/rocketmq-rust/issues/15454)).
