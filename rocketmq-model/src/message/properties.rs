@@ -470,12 +470,17 @@ impl Properties {
 
     /// Counts the visible names.
     pub fn len(&self) -> usize {
-        self.iter().count()
+        if self.base_may_repeat {
+            self.iter().count()
+        } else {
+            self.index.as_slice().len()
+        }
     }
 
     /// Whether no name is visible.
     pub fn is_empty(&self) -> bool {
-        self.iter().next().is_none()
+        // Even when names repeat, the last occurrence of each indexed name is visible.
+        self.index.as_slice().is_empty()
     }
 
     /// Yields each visible name once, in wire order of its final occurrence.
