@@ -177,7 +177,7 @@ impl ControllerCli {
     /// - YAML (.yaml, .yml)
     /// - And other formats supported by the `config` crate
     ///
-    /// If no config file is specified, returns the default configuration.
+    /// If no file is specified, returns the supplied configuration unchanged.
     ///
     /// # Arguments
     ///
@@ -189,9 +189,10 @@ impl ControllerCli {
     ///
     /// # Errors
     ///
-    /// Returns error if:
-    /// - Config file cannot be read
-    /// - Config file format is invalid
+    /// Returns an error if the file cannot be read, parsed or deserialized.
+    /// The loader also rejects the removed `storageBackend` key and retired
+    /// telemetry keys such as `metricsExporterType`. Use `storageEngineType`
+    /// to select the storage engine.
     pub fn load_config(&self, config: ControllerConfig) -> ControllerResult<ControllerConfig> {
         // Load from config file if specified
         if let Some(ref config_path) = self.config_file {
