@@ -187,28 +187,7 @@ impl RocketmqDashboard {
                     .gap(px(10.))
                     .when(folded, |brand| brand.px_0().justify_center())
                     .child(img(APP_MARK).size(px(if folded { 34. } else { 38. })).flex_shrink_0())
-                    .when(!folded, |brand| {
-                        brand.child(
-                            div()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(18.))
-                                        .line_height(px(22.))
-                                        .font_semibold()
-                                        .text_color(palette.heading)
-                                        .child("RocketMQ"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .line_height(px(14.))
-                                        .font_medium()
-                                        .text_color(palette.auxiliary_text)
-                                        .child("DASHBOARD"),
-                                ),
-                        )
-                    }),
+                    .when(!folded, |brand| brand.child(render_wordmark(cx))),
             )
             .child(
                 div()
@@ -576,6 +555,28 @@ impl RocketmqDashboard {
                 ),
         )
     }
+}
+
+pub(super) fn render_wordmark(cx: &App) -> gpui::Div {
+    let palette = cx.palette();
+    div()
+        .min_w_0()
+        .child(
+            div()
+                .text_size(px(18.))
+                .line_height(px(22.))
+                .font_semibold()
+                .text_color(palette.heading)
+                .child("RocketMQ"),
+        )
+        .child(
+            div()
+                .text_size(px(10.))
+                .line_height(px(14.))
+                .font_medium()
+                .text_color(palette.auxiliary_text)
+                .child("DASHBOARD"),
+        )
 }
 
 fn render_connection_panel(

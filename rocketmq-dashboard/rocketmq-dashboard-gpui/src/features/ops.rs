@@ -453,6 +453,18 @@ impl OpsView {
         self.run_mutation(ConfigMutation::SetAuthEnabled(enabled), false, window, cx);
     }
 
+    fn request_disabled_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        crate::features::login::confirm_disabled_sign_in().open(
+            move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.set_auth_enabled(false, window, cx));
+                true
+            },
+            window,
+            cx,
+        );
+    }
+
     fn set_credential_source(&mut self, source: CredentialSourceKind, window: &mut Window, cx: &mut Context<Self>) {
         self.run_mutation(ConfigMutation::SetCredentialSource(source), false, window, cx);
     }
@@ -943,6 +955,7 @@ impl OpsView {
                     })
                     .child(
                         Button::new("toggle-local-auth")
+                            .debug_selector(|| "toggle-local-auth".into())
                             .label(if enable_auth {
                                 tr("Enable sign-in")
                             } else {
@@ -950,7 +963,11 @@ impl OpsView {
                             })
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_auth_enabled(enable_auth, window, cx);
+                                if enable_auth {
+                                    this.set_auth_enabled(true, window, cx);
+                                } else {
+                                    this.request_disabled_sign_in(window, cx);
+                                }
                             })),
                     )
                     .child(

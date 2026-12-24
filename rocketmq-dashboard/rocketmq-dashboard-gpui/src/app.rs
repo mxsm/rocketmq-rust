@@ -275,7 +275,6 @@ impl RocketmqDashboard {
     pub fn with_services(window: &mut Window, services: AppServices, cx: &mut Context<Self>) -> Self {
         let legacy_pages = LegacyPageCache::new(window, &services, 0, cx);
         let login = LoginForm::new(window, cx);
-        let password_input = login.password_input();
         let mut subscriptions = vec![
             cx.subscribe_in(
                 &legacy_pages.ops,
@@ -294,12 +293,8 @@ impl RocketmqDashboard {
             cx.subscribe_in(&legacy_pages.ops, window, |this, _, event: &OpsIntent, window, cx| {
                 this.handle_ops_intent(*event, window, cx)
             }),
-            cx.subscribe_in(&password_input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_login(window, cx);
-                }
-            }),
         ];
+        subscriptions.extend(Self::login_subscriptions(&login, window, cx));
         subscriptions.extend(Self::dashboard_broker_subscriptions(&legacy_pages, window, cx));
         subscriptions.extend(Self::topic_subscriptions(&legacy_pages, window, cx));
         subscriptions.extend(Self::consumer_subscriptions(&legacy_pages, window, cx));
@@ -474,6 +469,9 @@ impl RocketmqDashboard {
                 };
                 self.history.replace(route.clone());
                 self.startup_state = StartupState::Ready(ReadyScreen::from_route(&route));
+                if route == AppRoute::Login {
+                    self.login.focus_missing(window, cx);
+                }
                 self.subscribe_configuration(window, cx);
                 self.legacy_pages
                     .ops
@@ -640,8 +638,19 @@ impl RocketmqDashboard {
         );
     }
 
+    /// Enter in the user name continues with an empty password, or signs in when both are filled.
+    fn login_subscriptions(login: &LoginForm, window: &mut Window, cx: &mut Context<Self>) -> [Subscription; 2] {
+        login.inputs().map(|input| {
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && !this.login.focus_next_field(window, cx) {
+                    this.submit_login(window, cx);
+                }
+            })
+        })
+    }
+
     fn submit_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.login.begin_submit(cx) {
+        if !self.login.accept_complete(window, cx) || !self.login.begin_submit(cx) {
             return;
         }
         let epoch = match self.login_epoch.advance() {
@@ -974,6 +983,7 @@ impl RocketmqDashboard {
         self.rebuild_pages(window, cx);
         self.history.reset(AppRoute::Login);
         self.startup_state = StartupState::Ready(ReadyScreen::Login);
+        self.login.focus_missing(window, cx);
         self.login_security_recovery = false;
         self.last_intent = None;
         self.last_service_error = None;
@@ -982,7 +992,6 @@ impl RocketmqDashboard {
 
     fn rebuild_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pages = LegacyPageCache::new(window, &self.services, self.configuration_revision, cx);
-        let password_input = self.login.password_input();
         let mut subscriptions = vec![
             cx.subscribe_in(&pages.ops, window, |this, _, event: &ConfigUpdated, window, cx| {
                 this.handle_config_updated(*event, window, cx);
@@ -993,12 +1002,8 @@ impl RocketmqDashboard {
             cx.subscribe_in(&pages.ops, window, |this, _, event: &OpsIntent, window, cx| {
                 this.handle_ops_intent(*event, window, cx)
             }),
-            cx.subscribe_in(&password_input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_login(window, cx);
-                }
-            }),
         ];
+        subscriptions.extend(Self::login_subscriptions(&self.login, window, cx));
         subscriptions.extend(Self::dashboard_broker_subscriptions(&pages, window, cx));
         subscriptions.extend(Self::topic_subscriptions(&pages, window, cx));
         subscriptions.extend(Self::consumer_subscriptions(&pages, window, cx));
@@ -1006,6 +1011,9 @@ impl RocketmqDashboard {
         subscriptions.push(Self::session_focus_subscription(window, cx));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| this.sync_shell_size(window, cx)));
         self.subscriptions = subscriptions;
+        // Startup fills these pages only once. New pages would otherwise stay in the loading state.
+        pages.ops.update(cx, |view, cx| view.sync_from_services(window, cx));
+        pages.proxy.update(cx, |view, cx| view.sync_from_services(cx));
         self.legacy_pages = pages;
     }
 
@@ -1028,6 +1036,7 @@ impl RocketmqDashboard {
             .update(cx, |view, cx| view.show_security_recovery(false, cx));
         self.history.reset(AppRoute::Login);
         self.startup_state = StartupState::Ready(ReadyScreen::Login);
+        self.login.focus_missing(window, cx);
         cx.notify();
     }
 
@@ -1039,12 +1048,28 @@ impl RocketmqDashboard {
         cx.notify();
     }
 
-    fn close_login_security(&mut self, cx: &mut Context<Self>) {
+    fn close_login_security(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.login.focus_missing(window, cx);
         self.login_security_recovery = false;
         self.legacy_pages
             .ops
             .update(cx, |view, cx| view.show_security_recovery(false, cx));
         cx.notify();
+    }
+
+    fn request_disable_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.login.is_submitting() {
+            return;
+        }
+        let view = cx.entity().downgrade();
+        crate::features::login::confirm_disabled_sign_in().open(
+            move |_, window, cx| {
+                let _ = view.update(cx, |dashboard, cx| dashboard.disable_auth_from_login(window, cx));
+                true
+            },
+            window,
+            cx,
+        );
     }
 
     fn disable_auth_from_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1160,10 +1185,10 @@ impl RocketmqDashboard {
 impl Render for RocketmqDashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.startup_state {
-            StartupState::Booting => self.render_startup_loading(cx),
-            StartupState::Failed(_) => self.render_startup_failure(cx),
+            StartupState::Booting => self.render_startup_loading(window, cx),
+            StartupState::Failed(_) => self.render_startup_failure(window, cx),
             StartupState::Ready(ReadyScreen::Login) if self.login_security_recovery => self.render_login_security(cx),
-            StartupState::Ready(ReadyScreen::Login) => self.render_login(cx),
+            StartupState::Ready(ReadyScreen::Login) => self.render_login(window, cx),
             StartupState::Ready(ReadyScreen::MainShell) => self.render_app_shell(window, cx),
         };
         let sheet_layer = Root::render_sheet_layer(window, cx);
@@ -1248,6 +1273,9 @@ const fn accepts_login_attempt(
 #[cfg(test)]
 #[path = "app/detail_routes_tests.rs"]
 mod detail_routes_tests;
+#[cfg(test)]
+#[path = "app/entry_tests.rs"]
+mod entry_tests;
 #[cfg(test)]
 #[path = "app/tests.rs"]
 pub(crate) mod tests;
