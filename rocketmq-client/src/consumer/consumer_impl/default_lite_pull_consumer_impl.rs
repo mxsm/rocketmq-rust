@@ -2190,10 +2190,9 @@ impl DefaultLitePullConsumerImpl {
                 let timestamp = consumer_config
                     .consume_timestamp
                     .as_deref()
-                    .and_then(|value| time_utils::parse_date(value, time_utils::YYYYMMDDHHMMSS))
+                    .and_then(|value| time_utils::parse_date_to_millis(value, time_utils::YYYYMMDDHHMMSS))
                     .ok_or_else(|| crate::mq_client_err!("consumeTimestamp is invalid"))?
-                    .and_utc()
-                    .timestamp_millis() as u64;
+                    as u64;
                 self.search_offset(mq, timestamp).await
             }
             ConsumeFromWhere::ConsumeFromLastOffset
@@ -4612,6 +4611,82 @@ mod tests {
         assert_eq!(offset, 42);
         assert_eq!(impl_.assigned_message_queue.get_seek_offset(&mq).await, -1);
         assert_eq!(impl_.assigned_message_queue.get_consume_offset(&mq).await, 42);
+    }
+
+    #[tokio::test]
+    async fn next_pull_offset_reads_consume_timestamp_as_local_time_like_java() {
+        use rocketmq_protocol::code::request_code::RequestCode;
+        use rocketmq_protocol::protocol::encoded_frame::EncodedFrame;
+        use rocketmq_protocol::protocol::header::search_offset_response_header::SearchOffsetResponseHeader;
+        use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+        use tokio::io::AsyncReadExt;
+        use tokio::io::AsyncWriteExt;
+
+        const CONSUME_TIMESTAMP: &str = "20260101120000";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind broker");
+        let broker_addr = CheetahString::from_string(listener.local_addr().expect("broker address").to_string());
+        let broker = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept client");
+            loop {
+                let mut frame = vec![0_u8; 4];
+                socket.read_exact(&mut frame).await.expect("read frame length");
+                let length = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+                frame.resize(4 + length, 0);
+                socket.read_exact(&mut frame[4..]).await.expect("read frame");
+                let request =
+                    RemotingCommand::decode_with_max_frame_bytes(&mut bytes::BytesMut::from(&frame[..]), 1 << 20)
+                        .expect("decode frame")
+                        .expect("complete frame");
+                if request.code() != RequestCode::SearchOffsetByTimestamp.to_i32() {
+                    continue;
+                }
+                let timestamp = request
+                    .ext_fields()
+                    .and_then(|fields| fields.get("timestamp"))
+                    .expect("timestamp field")
+                    .to_string();
+                let response =
+                    RemotingCommand::create_success_response_command_with_header(SearchOffsetResponseHeader {
+                        offset: 7,
+                    })
+                    .set_opaque(request.opaque());
+                let response = EncodedFrame::from_command(response).expect("encode response");
+                socket
+                    .write_all(response.into_bytes().as_ref())
+                    .await
+                    .expect("write response");
+                return timestamp;
+            }
+        });
+
+        let impl_ = DefaultLitePullConsumerImpl::new(
+            crate::runtime::test_client_runtime("lite-pull-impl-test"),
+            Arc::new(ClientConfig::default()),
+            Arc::new(LitePullConsumerConfig {
+                consumer_group: CheetahString::from_static_str("lite_pull_consume_timestamp_group"),
+                consume_from_where: ConsumeFromWhere::ConsumeFromTimestamp,
+                consume_timestamp: Some(CheetahString::from_static_str(CONSUME_TIMESTAMP)),
+                ..Default::default()
+            }),
+        );
+        let client_instance = test_instance("lite-pull-consume-timestamp-test");
+        client_instance.insert_broker_addrs_for_test(
+            CheetahString::from_static_str("broker-a"),
+            HashMap::from([(mix_all::MASTER_ID, broker_addr)]),
+        );
+        *impl_.client_instance.write().expect("client instance lock") = Some(client_instance);
+        impl_.set_service_state(ServiceState::Running);
+        let mq = MessageQueue::from_parts("topic-consume-timestamp", "broker-a", 0);
+        impl_.assigned_message_queue.put(mq.clone()).await;
+
+        let offset = impl_.next_pull_offset(&mq).await.expect("search offset by timestamp");
+        let sent = broker.await.expect("broker task");
+
+        let expected = time_utils::parse_date_to_millis(CONSUME_TIMESTAMP, time_utils::YYYYMMDDHHMMSS)
+            .expect("valid local timestamp");
+        assert_eq!(offset, 7);
+        assert_eq!(sent, expected.to_string());
     }
 
     #[tokio::test]
