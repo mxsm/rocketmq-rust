@@ -1016,7 +1016,7 @@ impl ConsumeRequest {
                     );
                     break;
                 }
-                let msgs_owned: Vec<StoredMessage> = msgs.iter().map(|m| m.as_ref().clone()).collect();
+                let msgs_for_blocking = msgs.clone();
                 let listener = consume_message_orderly_service_inner.message_listener.clone();
                 let mq_for_spawn = self.message_queue.clone();
                 let consumer_group_for_span = self.consumer_group.clone();
@@ -1025,19 +1025,19 @@ impl ConsumeRequest {
                     &consume_message_orderly_service_inner.service_context,
                     "client.orderly.consume",
                     move || {
+                        let msg_refs: Vec<_> = msgs_for_blocking.iter().map(Arc::as_ref).collect();
                         let process_span = crate::consumer::consumer_impl::observability::consumer_process_span(
                             &telemetry_handle,
-                            msgs_owned.iter(),
-                            msgs_owned.len(),
+                            msg_refs.iter().copied(),
+                            msg_refs.len(),
                             consumer_group_for_span.as_str(),
                             &mq_for_spawn,
                             "orderly",
                         );
                         let mut ctx = ConsumeOrderlyContext::new(mq_for_spawn);
-                        let vec: Vec<&StoredMessage> = msgs_owned.iter().collect();
                         let result = {
                             let _entered = process_span.enter();
-                            listener.consume_message(&vec, &mut ctx)
+                            listener.consume_message(&msg_refs, &mut ctx)
                         };
                         (result, ctx, process_span)
                     },
