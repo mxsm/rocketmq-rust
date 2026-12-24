@@ -105,6 +105,7 @@ enum Fault {
     TimeoutBefore,
     TimeoutAfter,
     Partial,
+    Extended,
     Stall,
 }
 #[derive(Clone, Default)]
@@ -160,6 +161,11 @@ impl TieredStoreProvider for Provider {
                 }
                 Fault::Partial => {
                     self.inner.write(op, path, pos, data.slice(..1)).await?;
+                    return Err(timeout());
+                }
+                Fault::Extended => {
+                    let other = Bytes::from(vec![0; data.len() + 1]);
+                    self.inner.write(op, path, pos, other).await?;
                     return Err(timeout());
                 }
                 Fault::Stall => self.resume.notified().await,
@@ -457,36 +463,115 @@ async fn backoff_reconciles_both_tails_without_resending_acknowledged_data() {
 }
 
 #[tokio::test]
-async fn partial_object_and_noncontiguous_units_block_until_intervention() {
-    for inconsistent in [true, false] {
-        let mut f = Fixture::new(1);
-        if inconsistent {
-            f.source.invalid.store(true, SeqCst);
-        } else {
-            f.provider.fault = Fault::Partial;
-            f.provider.at = 1;
-        }
+async fn noncontiguous_units_block_until_intervention() {
+    let f = Fixture::new(1);
+    f.source.invalid.store(true, SeqCst);
+    let store = f.open().await;
+    tokio::time::pause();
+    let marks = pull(&store).watermarks();
+    notify(&store, 1);
+    until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Blocked { .. }))).await;
+    f.source.invalid.store(false, SeqCst);
+    notify(&store, 2);
+    let before = f.source.ranges.load(SeqCst);
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(f.source.ranges.load(SeqCst), before);
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    assert_eq!(marks.summary().blocked, 1);
+    assert_eq!(f.writes(), 0);
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_write_is_replaced_after_backoff() {
+    // The first write covers the log, the second one the queue units.
+    for at in [1, 2] {
+        let mut f = Fixture::new(2);
+        f.config.retry_backoff_initial = Duration::from_millis(1);
+        f.provider.fault = Fault::Partial;
+        f.provider.at = at;
         let store = f.open().await;
-        tokio::time::pause();
-        let marks = pull(&store).watermarks();
-        notify(&store, 1);
-        if !inconsistent {
-            until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Backoff { .. }))).await;
-            advance(Duration::from_millis(101)).await;
-        }
-        until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Blocked { .. }))).await;
-        f.source.invalid.store(false, SeqCst);
-        notify(&store, 2);
-        let before = f.source.ranges.load(SeqCst);
-        advance(Duration::from_secs(1)).await;
-        assert_eq!(f.source.ranges.load(SeqCst), before);
-        tokio::task::yield_now().await;
-        tokio::time::resume();
-        assert_eq!(marks.summary().blocked, 1);
-        assert_eq!(f.writes(), usize::from(!inconsistent));
-        assert_eq!(pull(&store).buffered_bytes(), 0);
+        notify(&store, 4);
+        dispatched(&store, 4).await;
+        assert_eq!(pull(&store).watermarks().summary().healthy, 1);
+        assert_eq!(f.writes(), 5);
+        ordered(&store, 0, 4).await;
         store.shutdown().await.unwrap();
     }
+}
+
+/// Recovery keeps uncommitted bytes behind the durable end and expects the next
+/// append to replace them. A failed append must neither trust nor reject them.
+#[tokio::test]
+async fn failed_append_over_a_recovered_tail_retries_with_the_new_bytes() {
+    // Two records of four bytes follow the first group. Cover a shorter,
+    // an equally long and a longer remainder.
+    for tail in [3, 8, 40] {
+        for fault in [Fault::Fail, Fault::Partial, Fault::TimeoutAfter] {
+            let mut f = Fixture::new(2);
+            f.config.retry_backoff_initial = Duration::from_millis(1);
+            let store = f.open().await;
+            notify(&store, 2);
+            dispatched(&store, 2).await;
+            store.shutdown().await.unwrap();
+            drop(store);
+            let log = "Orders/0/commitlog/00000000000000000000".to_owned();
+            let op = StoreOperation::AppendDerived;
+            assert_eq!(f.provider.inner.segment_size(op, log.clone()).await.unwrap(), 8);
+            f.provider
+                .inner
+                .write(op, log, 8, Bytes::from(vec![0xEE; tail]))
+                .await
+                .unwrap();
+
+            f.provider.at = f.writes() + 1;
+            f.provider.fault = fault;
+            let reopened = f.open().await;
+            notify(&reopened, 6);
+            dispatched(&reopened, 4).await;
+            assert_eq!(pull(&reopened).watermarks().summary().healthy, 1);
+            ordered(&reopened, 0, 6).await;
+            reopened.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_first_append_does_not_trust_an_abandoned_object() {
+    let mut f = Fixture::new(2);
+    f.config.retry_backoff_initial = Duration::from_millis(1);
+    // The object has the length of the first group but not its content.
+    let log = "Orders/0/commitlog/00000000000000000000".to_owned();
+    let old = Bytes::from(vec![0xEE; 8]);
+    f.provider
+        .inner
+        .write(StoreOperation::AppendDerived, log, 0, old)
+        .await
+        .unwrap();
+    f.provider.at = 1;
+    f.provider.fault = Fault::Fail;
+    let store = f.open().await;
+    notify(&store, 2);
+    dispatched(&store, 2).await;
+    ordered(&store, 0, 2).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn object_extended_by_another_writer_blocks_the_queue() {
+    let mut f = Fixture::new(1);
+    f.config.retry_backoff_initial = Duration::from_millis(1);
+    f.provider.fault = Fault::Extended;
+    f.provider.at = 1;
+    let store = f.open().await;
+    notify(&store, 1);
+    let marks = pull(&store).watermarks();
+    until(|| matches!(marks.state(TOPIC, 0), Some(QueueState::Blocked { .. }))).await;
+    assert_eq!(f.writes(), 1);
+    assert_eq!(pull(&store).buffered_bytes(), 0);
+    store.shutdown().await.unwrap();
 }
 
 #[tokio::test]

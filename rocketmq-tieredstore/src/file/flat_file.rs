@@ -94,6 +94,7 @@ struct RecoveryReference {
 #[derive(Clone)]
 struct RecoverySegment {
     metadata: FileSegmentMetadata,
+    object_size: u64,
     actual: u64,
     committed: u64,
     first: Option<RecoveryReference>,
@@ -539,19 +540,25 @@ where
                 .cloned()
                 .ok_or_else(|| error::state_corrupted(operation))?;
             let end = segment.append_position();
-            let before = end
-                .checked_sub(len as u64)
-                .ok_or_else(|| error::state_corrupted(operation))?;
+            if segment
+                .commit_position()
+                .checked_add(len as u64)
+                .is_none_or(|n| n < end)
+            {
+                return Err(error::state_corrupted(operation));
+            }
             let acknowledged = if retry {
+                let opened = segment.opened_size();
                 let actual = self.provider.segment_size(operation, segment.path().to_owned()).await?;
-                if actual == end {
-                    true
-                } else if actual == before && segment.commit_position() == before {
-                    false
-                } else {
-                    // A partial or externally extended object is not safe to replay.
+                if actual < segment.commit_position() || actual > end.max(opened) {
+                    // Committed bytes are gone, or another writer extended the object.
                     return Err(error::state_corrupted(operation));
                 }
+                // The end proves the write only if the object was shorter
+                // before. Otherwise replace an interrupted write or a tail
+                // left by recovery: the group retains its bytes, and nothing
+                // reads beyond the commit position.
+                actual == end && opened < end
             } else {
                 false
             };
@@ -565,15 +572,18 @@ where
             if acknowledged || batch.latest > metadata.end_timestamp {
                 metadata.size = end;
                 metadata.end_timestamp = metadata.end_timestamp.max(batch.latest);
-                let restored = Arc::new(TieredFileSegment::new_with_metrics(
-                    metadata.path.clone(),
-                    metadata.segment_type,
-                    metadata.base_offset,
-                    segment.max_size(),
-                    metadata.clone(),
-                    self.provider.clone(),
-                    self.metrics.clone(),
-                ));
+                let restored = Arc::new(
+                    TieredFileSegment::new_with_metrics(
+                        metadata.path.clone(),
+                        metadata.segment_type,
+                        metadata.base_offset,
+                        segment.max_size(),
+                        metadata.clone(),
+                        self.provider.clone(),
+                        self.metrics.clone(),
+                    )
+                    .with_opened_size(segment.opened_size()),
+                );
                 let mut tails = segments.lock();
                 let tail = tails.last_mut().ok_or_else(|| error::state_corrupted(operation))?;
                 if !Arc::ptr_eq(tail, &segment) {
@@ -631,6 +641,7 @@ where
                 .provider
                 .segment_size(StoreOperation::Load, metadata.path.clone())
                 .await?;
+            let object_size = actual;
             // A sealed prefix can deliberately be shorter than its object.
             let actual = if metadata.status == FileSegmentStatus::Sealed {
                 actual.min(metadata.size)
@@ -644,6 +655,7 @@ where
             };
             segments.push(RecoverySegment {
                 metadata,
+                object_size,
                 actual,
                 committed: 0,
                 first: None,
@@ -732,15 +744,18 @@ where
                 continue;
             }
             let max_size = self.max_segment_size(StoreOperation::Load, metadata.segment_type)?;
-            target.push(Arc::new(TieredFileSegment::new_with_metrics(
-                metadata.path.clone(),
-                metadata.segment_type,
-                metadata.base_offset,
-                max_size,
-                metadata,
-                self.provider.clone(),
-                self.metrics.clone(),
-            )));
+            target.push(Arc::new(
+                TieredFileSegment::new_with_metrics(
+                    metadata.path.clone(),
+                    metadata.segment_type,
+                    metadata.base_offset,
+                    max_size,
+                    metadata,
+                    self.provider.clone(),
+                    self.metrics.clone(),
+                )
+                .with_opened_size(segment.object_size),
+            ));
         }
         *self.commit_log_segments.lock() = cl;
         *self.consume_queue_segments.lock() = cq;
@@ -1160,6 +1175,11 @@ where
         }
 
         let (path, checkpoint) = self.fresh_path(segment_type, absolute_offset)?;
+        // An interrupted first group can leave an object at the same path.
+        let opened = self
+            .provider
+            .segment_size(StoreOperation::AppendDerived, path.clone())
+            .await?;
         let segment = Arc::new(
             self.provider
                 .create_segment(
@@ -1170,6 +1190,7 @@ where
                     max_size,
                 )
                 .await?
+                .with_opened_size(opened)
                 .with_metrics(self.metrics.clone()),
         );
         self.metadata_store.upsert_file_segment(segment.metadata()).await?;

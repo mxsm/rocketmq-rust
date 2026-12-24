@@ -73,6 +73,9 @@ pub struct TieredFileSegment<P> {
     max_size: u64,
     append_position: AtomicU64,
     commit_position: AtomicU64,
+    // Bytes in the provider object when it was opened. Recovery keeps an
+    // uncommitted tail, so this can lie beyond the commit position.
+    opened_size: u64,
     metadata: Mutex<FileSegmentMetadata>,
     pending: Mutex<Vec<Bytes>>,
     provider: P,
@@ -116,6 +119,7 @@ impl<P> TieredFileSegment<P> {
             max_size,
             append_position: AtomicU64::new(size),
             commit_position: AtomicU64::new(size),
+            opened_size: size,
             metadata: Mutex::new(metadata),
             pending: Mutex::new(Vec::new()),
             provider,
@@ -126,6 +130,16 @@ impl<P> TieredFileSegment<P> {
     pub fn with_metrics(mut self, metrics: Arc<TieredStoreMetrics>) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    /// Record how many bytes the provider object already holds.
+    pub(crate) fn with_opened_size(mut self, size: u64) -> Self {
+        self.opened_size = size;
+        self
+    }
+
+    pub(crate) fn opened_size(&self) -> u64 {
+        self.opened_size
     }
 
     fn current_status(&self) -> FileSegmentStatus {

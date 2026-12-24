@@ -233,7 +233,7 @@ async fn timeout_isolates_the_queue_and_replays_from_local_storage_after_restart
 }
 
 #[tokio::test]
-async fn partial_provider_object_blocks_without_exposing_a_truncated_record() -> Result<(), StoreError> {
+async fn partial_provider_object_is_completed_without_exposing_a_truncated_record() -> Result<(), StoreError> {
     let root = tempfile::tempdir().unwrap();
     let context = RuntimeContext::from_current("pull-partial");
     let control = FailureControl::default();
@@ -242,17 +242,19 @@ async fn partial_provider_object_blocks_without_exposing_a_truncated_record() ->
     let pull = store.pull_dispatcher().unwrap();
     let marks = pull.watermarks();
     marks.notify("RetryTopic", 0, 1);
-    until(|| matches!(marks.state("RetryTopic", 0), Some(QueueState::Blocked { .. }))).await;
+    until(|| matches!(marks.state("RetryTopic", 0), Some(QueueState::Backoff { .. }))).await;
     assert_eq!(control.partial_writes.load(Ordering::Acquire), 0);
-    marks.notify("RetryTopic", 0, 1);
-    assert_eq!(pull.buffered_bytes(), 0);
-    assert_eq!(store.metrics().messages_dispatch_total(), 0);
     assert!(store
         .fetcher()
         .get_message("RetryTopic".into(), 0, 0, 2)
         .await?
         .messages
         .is_empty());
+    until(|| store.metrics().messages_dispatch_total() == 1).await;
+    assert_eq!(pull.buffered_bytes(), 0);
+    let records = store.fetcher().get_message("RetryTopic".into(), 0, 0, 2).await?;
+    assert_eq!(records.messages.len(), 1);
+    assert_eq!(records.messages[0].bytes, Bytes::from_static(b"retry"));
     store.shutdown().await
 }
 
