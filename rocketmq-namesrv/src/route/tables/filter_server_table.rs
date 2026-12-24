@@ -128,10 +128,10 @@ impl FilterServerTable {
         self.inner.iter().map(|entry| entry.key().clone()).collect()
     }
 
-    /// Get all filter server mappings
+    /// Returns a vector of `(Arc<BrokerAddrInfo>, Vec<CheetahString>)` pairs.
     ///
-    /// # Returns
-    /// Vector of (BrokerAddrInfo, FilterServerList) tuples
+    /// Each `Arc` shares the broker address stored in the table. Each server
+    /// list is a separate vector. Editing that vector leaves the table unchanged.
     pub fn get_all(&self) -> Vec<(Arc<BrokerAddrInfo>, Vec<CheetahString>)> {
         self.inner
             .iter()
