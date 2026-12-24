@@ -30,7 +30,7 @@ use crate::{
         app_shell::uses_fixed_sidebar,
         page_header,
         sidebar::{SidebarGroup, SidebarItem, is_active, navigation_groups},
-        status_badge,
+        status_badge, theme_toggle,
         topbar::{ConnectionSummary, TOPBAR_HEIGHT},
     },
     i18n::{LiveTooltip as _, tr, tr_format},
@@ -311,6 +311,7 @@ impl RocketmqDashboard {
                 )
             })
             .when(show_menu, |bar| bar.child(self.language_picker.render()))
+            .child(theme_toggle::render(cx))
             .child(self.render_fullscreen_button(window, cx))
     }
 

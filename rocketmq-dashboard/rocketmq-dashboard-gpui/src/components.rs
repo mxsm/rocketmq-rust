@@ -34,6 +34,7 @@ pub mod states;
 #[path = "components/status_badge.rs"]
 pub mod status_badge;
 pub(crate) mod table_columns;
+pub(crate) mod theme_toggle;
 #[path = "components/toast.rs"]
 pub mod toast;
 #[path = "components/topbar.rs"]

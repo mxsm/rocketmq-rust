@@ -63,8 +63,11 @@ _version: 2
 "Signed out": {zh-CN: "已退出登录"}
 "Some earlier desktop operations have no confirmed outcome. Verify their server state before submitting another change.": {zh-CN: "部分先前的桌面操作结果尚未确认。请先核对服务端状态，再提交更改。"}
 "Starting RocketMQ Dashboard": {zh-CN: "正在启动 RocketMQ 控制台"}
+"Switch to dark theme": {zh-CN: "切换到深色"}
+"Switch to light theme": {zh-CN: "切换到浅色"}
 "TLS/VIP changes have not been saved. Discard them and close the dashboard?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并关闭控制台吗？"}
 "TLS/VIP changes have not been saved. Discard them before leaving Operations Settings?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并离开运维设置吗？"}
+"The appearance choice could not be saved. It stays active until the dashboard closes.": {zh-CN: "外观选择未能保存，关闭控制台前仍然有效。"}
 "The operation result is preserved, but its local audit write failed. Retrying the audit will only save that result.": {zh-CN: "操作结果已保留，但本地审计记录写入失败。重试只会保存这次结果。"}
 "This clears the current session and all local sensitive dashboard state.": {zh-CN: "这将清除当前会话和控制台在本地保存的所有敏感状态。"}
 "Topology": {zh-CN: "拓扑"}
