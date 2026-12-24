@@ -30,6 +30,7 @@ _version: 2
 "Message Trace": {zh-CN: "消息轨迹"}
 "Message type": {zh-CN: "消息类型"}
 "Next": {zh-CN: "下一页"}
+"No": {zh-CN: "否"}
 "None": {zh-CN: "无"}
 "Not configured": {zh-CN: "未配置"}
 "Open": {zh-CN: "打开"}
@@ -51,7 +52,6 @@ _version: 2
 "Sign in": {zh-CN: "登录"}
 "Sign out": {zh-CN: "退出登录"}
 "Slow consumer Broker ID": {zh-CN: "慢消费 Broker ID"}
-"Sort": {zh-CN: "排序"}
 "Stale collection": {zh-CN: "采集数据已过期"}
 "Storage setup": {zh-CN: "存储设置"}
 "Succeeded": {zh-CN: "成功"}
@@ -65,6 +65,7 @@ _version: 2
 "Unknown time": {zh-CN: "时间未知"}
 "Waiting for collection ownership": {zh-CN: "正在等待采集权"}
 "Warming up": {zh-CN: "暂无样本"}
+"Yes": {zh-CN: "是"}
 "not configured": {zh-CN: "未配置"}
 "Page %{page} · up to %{size} records": {zh-CN: "第 %{page} 页 · 每页最多 %{size} 条记录"}
 "Page %{page} · more pages may follow": {zh-CN: "第 %{page} 页 · 后面可能还有数据"}

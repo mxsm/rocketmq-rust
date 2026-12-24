@@ -518,3 +518,29 @@ fn the_list_stays_usable_next_to_its_detail(cx: &mut gpui::TestAppContext) {
     shell.go(&AppRoute::Topology);
     shell.assert_detail(&AppRoute::Topology, false);
 }
+
+#[gpui::test]
+fn querying_messages_from_a_topic_only_fills_in_its_name(cx: &mut gpui::TestAppContext) {
+    for width in [960., 1440.] {
+        let mut shell = Shell::open_at(width, cx);
+        shell.go(&AppRoute::TopicDetail {
+            topic: RouteKey::parse("orders").unwrap(),
+            tab: TopicTab::Overview,
+        });
+        shell.act(|view, _, cx| {
+            let detail = view.legacy_pages.topics.read(cx).detail_for_test().unwrap();
+            detail.update(cx, |_, cx| {
+                cx.emit(crate::features::topic_detail::TopicDetailIntent::QueryMessages(
+                    rocketmq_dashboard_common::TopicIdentity::parse("orders").unwrap(),
+                ));
+            });
+        });
+        shell.assert_at(&AppRoute::Messages, false);
+        let dashboard = shell.dashboard.clone();
+        shell.cx.read(|app| {
+            let messages = dashboard.read(app).legacy_pages.messages.read(app);
+            assert_eq!(messages.topic_input().read(app).value().as_str(), "orders");
+            assert!(messages.search_is_idle());
+        });
+    }
+}

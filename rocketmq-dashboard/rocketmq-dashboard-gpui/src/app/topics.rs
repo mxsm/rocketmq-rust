@@ -51,6 +51,14 @@ impl RocketmqDashboard {
                 self.history.navigate(route);
             }
             TopicsIntent::Navigate(route) => self.navigate(route, window, cx),
+            TopicsIntent::QueryMessages(topic) => {
+                self.navigate(AppRoute::Messages, window, cx);
+                if matches!(self.history.current(), AppRoute::Messages) {
+                    self.legacy_pages
+                        .messages
+                        .update(cx, |view, cx| view.choose_topic(topic.as_str(), window, cx));
+                }
+            }
             TopicsIntent::ReplaceRoute(route) => self.history.replace(route),
             TopicsIntent::SheetClosed => {
                 if matches!(self.history.current(), AppRoute::TopicDetail { .. }) {

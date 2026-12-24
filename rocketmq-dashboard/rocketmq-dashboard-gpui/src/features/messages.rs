@@ -316,6 +316,12 @@ impl MessagesView {
         self.sync_table(cx);
         cx.notify();
     }
+    /// Fills in the Topic of the next search. The other fields keep their values.
+    pub fn choose_topic(&mut self, topic: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.topic
+            .update(cx, |input, cx| input.set_value(topic.to_owned(), window, cx));
+        self.draft_changed(window, cx);
+    }
     pub fn ensure_topics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.topic_candidates.state, Loadable::Idle) {
             self.load_topics(window, cx);

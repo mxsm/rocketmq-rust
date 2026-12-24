@@ -1109,3 +1109,162 @@ fn delete_target_race_is_rejected_without_reload_or_replay(cx: &mut gpui::TestAp
     assert_eq!(calls.delete.len(), 1);
     assert_eq!(calls.inventory.len(), 1, "rejected preflight must not trigger a reload");
 }
+
+#[gpui::test]
+fn filters_wait_for_search_and_headers_sort_the_list(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let named = |name: &str, category, read| TopicInventoryItem {
+        identity: TopicIdentity::parse(name).unwrap(),
+        category,
+        ..item(read, 8)
+    };
+    let fake = Arc::new(FakeTopicBackend::default());
+    fake.queue_inventory(Ok(TopicInventory {
+        items: vec![
+            named("orders", TopicCategory::Application, 4),
+            named("payments", TopicCategory::Application, 16),
+            named("%RETRY%group-a", TopicCategory::Retry, 1),
+        ],
+        ..inventory(8, 8)
+    }));
+    let services = AppServices::default().with_topic_backend(fake.clone());
+    let capture = Rc::new(RefCell::new(None));
+    let captured = capture.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let topics = cx.new(|cx| TopicsView::new(window, services, 7, cx));
+        topics.update(cx, |topics, cx| topics.ensure_loaded(window, cx));
+        captured.replace(Some(topics.clone()));
+        let harness = cx.new(|_| TopicsHarness { topics });
+        Root::new(harness, window, cx)
+    });
+    let topics = capture.borrow_mut().take().unwrap();
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    draw(&root, cx);
+    let names = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| {
+            let page = topics.read(app).store.visible_page();
+            page.items
+                .iter()
+                .map(|item| item.identity.as_str().to_owned())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(names(cx).len(), 3);
+    assert!(cx.debug_bounds("topic-category-counts").is_some());
+    assert!(cx.debug_bounds("topic-filters-unapplied").is_none());
+
+    let (keyword, category, message_type) = cx.read(|app| topics.read(app).filters_for_test());
+    category.update_in(cx, |_, _, cx| {
+        cx.emit(gpui_component::select::SelectEvent::Confirm(Some(Some(
+            TopicCategory::Application,
+        ))));
+    });
+    message_type.update_in(cx, |_, _, cx| {
+        cx.emit(gpui_component::select::SelectEvent::Confirm(Some(Some(
+            TopicMessageType::Normal,
+        ))));
+    });
+    draw(&root, cx);
+    assert_eq!(names(cx).len(), 3, "a chosen filter waits for Search");
+    assert!(cx.debug_bounds("topic-filters-unapplied").is_some());
+    click_debug(cx, "topic-search");
+    assert_eq!(names(cx), ["orders", "payments"]);
+
+    draw(&root, cx);
+    click_debug(cx, "sort-read-queues");
+    assert_eq!(names(cx), ["payments", "orders"], "the largest count comes first");
+    draw(&root, cx);
+    click_debug(cx, "sort-read-queues");
+    assert_eq!(names(cx), ["orders", "payments"]);
+
+    keyword.update_in(cx, |input, window, cx| input.focus(window, cx));
+    cx.simulate_input("pay");
+    cx.run_until_parked();
+    assert_eq!(names(cx).len(), 2);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(names(cx), ["payments"], "Enter applies the filters");
+
+    draw(&root, cx);
+    click_debug(cx, "topic-reset");
+    assert_eq!(names(cx).len(), 3);
+    cx.read(|app| {
+        assert!(keyword.read(app).value().is_empty());
+        assert_eq!(topics.read(app).store.sort, Default::default());
+    });
+    assert_eq!(fake.calls().inventory.len(), 1, "filters and sorting read nothing");
+}
+
+#[gpui::test]
+fn a_failed_tab_leaves_the_other_tabs_usable(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let fake = Arc::new(FakeTopicBackend::default());
+    fake.queue_stats(Err(UiError::new(
+        "Stats are temporarily unavailable.",
+        UiErrorCode::Connection,
+        true,
+    )));
+    let route = |broker: &str| rocketmq_dashboard_common::TopicRouteBrokerView {
+        cluster_name: "cluster-a".into(),
+        broker_name: broker.into(),
+        address_count: 2,
+        zone_name: None,
+        acting_master: false,
+    };
+    let queue = |broker: &str| rocketmq_dashboard_common::TopicRouteQueueView {
+        broker_name: broker.into(),
+        read_queue_count: 8,
+        write_queue_count: 8,
+        permission: TopicPermission::parse(6).ok(),
+    };
+    fake.queue_route(Ok(TopicRouteView {
+        topic: topic(),
+        brokers: vec![route("broker-b"), route("broker-a")],
+        queues: vec![queue("broker-a"), queue("broker-c")],
+    }));
+    fake.queue_consumers(Ok(consumers()));
+    let services = AppServices::default().with_topic_backend(fake.clone());
+    let capture = Rc::new(RefCell::new(None));
+    let captured = capture.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let detail = cx.new(|cx| TopicDetail::new(services, 7, item(8, 8), TopicTab::Stats, cx));
+        captured.replace(Some(detail.clone()));
+        Root::new(detail, window, cx)
+    });
+    let detail = capture.borrow_mut().take().unwrap();
+    draw(&root, cx);
+    assert!(cx.debug_bounds("retry-topic-stats").is_some());
+
+    cx.update(|_, app| detail.update(app, |detail, cx| detail.set_tab(TopicTab::Route, cx)));
+    draw(&root, cx);
+    // Brokers from the addresses and from the queues are both listed.
+    assert!(cx.debug_bounds("topic-route-brokers-row-2").is_some());
+    assert!(cx.debug_bounds("topic-route-brokers-row-3").is_none());
+
+    cx.update(|_, app| detail.update(app, |detail, cx| detail.set_tab(TopicTab::Consumers, cx)));
+    draw(&root, cx);
+    assert!(cx.debug_bounds("topic-consumer-0").is_some());
+
+    fake.queue_stats(Ok(TopicStatsView {
+        topic: topic(),
+        total_message_count: 45,
+        offsets: (0..45)
+            .map(|queue_id| rocketmq_dashboard_common::TopicQueueOffsetView {
+                broker_name: "broker-a".into(),
+                queue_id,
+                min_offset: 0,
+                max_offset: 1,
+                last_update_timestamp: 0,
+            })
+            .collect(),
+        completeness: TopicCompleteness::Complete,
+        failures: Vec::new(),
+    }));
+    cx.update(|_, app| detail.update(app, |detail, cx| detail.set_tab(TopicTab::Stats, cx)));
+    draw(&root, cx);
+    click_debug(cx, "retry-topic-stats");
+    draw(&root, cx);
+    // Only one page of the queues is drawn.
+    assert!(cx.debug_bounds("topic-stats-queues-row-19").is_some());
+    assert!(cx.debug_bounds("topic-stats-queues-row-20").is_none());
+}

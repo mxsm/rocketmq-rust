@@ -24,7 +24,6 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
-    components::key_value,
     features::topics_store::{SelectedTopic, TopicDetailStore},
     route::{AppRoute, ConsumerTab, RouteKey, TopicTab},
     services::{AppServices, topics::TopicCacheInvalidation},
@@ -40,6 +39,7 @@ pub enum TopicDetailIntent {
     },
     ReplaceRoute(AppRoute),
     NavigateConsumer(AppRoute),
+    QueryMessages(TopicIdentity),
     EditTarget {
         target: TopicConfigTargetView,
         targets: Vec<TopicConfigTargetView>,
@@ -69,6 +69,9 @@ pub struct TopicDetail {
     services: AppServices,
     revision: u64,
     pub store: TopicDetailStore,
+    session_owner: Option<crate::services::SessionState>,
+    access_task: Option<Task<()>>,
+    stats_page: usize,
     overview_task: Option<Task<()>>,
     stats_task: Option<Task<()>>,
     route_task: Option<Task<()>>,
@@ -104,6 +107,9 @@ impl TopicDetail {
 
     fn new_with_store(services: AppServices, revision: u64, store: TopicDetailStore, cx: &mut Context<Self>) -> Self {
         let mut detail = Self {
+            session_owner: services.current_session(),
+            access_task: None,
+            stats_page: 1,
             services,
             revision,
             store,

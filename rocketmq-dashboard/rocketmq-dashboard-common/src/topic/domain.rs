@@ -14,6 +14,7 @@
 
 //! Protocol-independent Topic models used by native Dashboard features.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -441,18 +442,23 @@ pub fn filter_sort_page_topics(
         .cloned()
         .collect::<Vec<_>>();
     items.sort_by(|left, right| {
-        let ordering = match sort.key {
-            TopicSortKey::Name => left.identity.as_str().cmp(right.identity.as_str()),
-            TopicSortKey::Category => left.category.cmp(&right.category),
-            TopicSortKey::MessageType => left.message_type.cmp(&right.message_type),
-            TopicSortKey::ReadQueues => left.read_queue_count.cmp(&right.read_queue_count),
-            TopicSortKey::WriteQueues => left.write_queue_count.cmp(&right.write_queue_count),
-        }
-        .then_with(|| left.identity.as_str().cmp(right.identity.as_str()));
-        match sort.direction {
+        let directed = |ordering: Ordering| match sort.direction {
             SortDirection::Ascending => ordering,
             SortDirection::Descending => ordering.reverse(),
+        };
+        // An unknown count is neither the smallest nor the largest one, so it comes last.
+        let counts = |left: Option<u32>, right: Option<u32>| match (left, right) {
+            (Some(left), Some(right)) => directed(left.cmp(&right)),
+            (left, right) => right.is_some().cmp(&left.is_some()),
+        };
+        match sort.key {
+            TopicSortKey::Name => directed(left.identity.as_str().cmp(right.identity.as_str())),
+            TopicSortKey::Category => directed(left.category.cmp(&right.category)),
+            TopicSortKey::MessageType => directed(left.message_type.cmp(&right.message_type)),
+            TopicSortKey::ReadQueues => counts(left.read_queue_count, right.read_queue_count),
+            TopicSortKey::WriteQueues => counts(left.write_queue_count, right.write_queue_count),
         }
+        .then_with(|| left.identity.as_str().cmp(right.identity.as_str()))
     });
     let total = items.len();
     let page_count = total.div_ceil(TOPIC_PAGE_SIZE).max(1);
@@ -810,6 +816,31 @@ mod tests {
         assert_eq!(page.page_count, 2);
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.items[0].identity.as_str(), "orders-10");
+    }
+
+    #[test]
+    fn unknown_queue_counts_come_last_in_both_directions() {
+        let topic = |name: &str, count| TopicInventoryItem {
+            read_queue_count: count,
+            ..item(name, TopicCategory::Application, TopicMessageType::Normal)
+        };
+        let items = [topic("a", None), topic("b", Some(4)), topic("c", Some(16))];
+        for (direction, expected) in [
+            (SortDirection::Ascending, ["b", "c", "a"]),
+            (SortDirection::Descending, ["c", "b", "a"]),
+        ] {
+            let page = filter_sort_page_topics(
+                &items,
+                &TopicFilterDraft::default(),
+                TopicSort {
+                    key: TopicSortKey::ReadQueues,
+                    direction,
+                },
+                1,
+            );
+            let names = page.items.iter().map(|item| item.identity.as_str()).collect::<Vec<_>>();
+            assert_eq!(names, expected);
+        }
     }
 
     #[test]

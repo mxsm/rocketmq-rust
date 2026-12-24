@@ -14,29 +14,33 @@
 
 //! Real Topic inventory Table, applied filters, and bounded typed Sheet.
 
-use crate::i18n::{tr, tr_format};
+use crate::i18n::tr;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _,
+    Disableable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
+    select::{Select, SelectEvent},
     table::{Column, TableDelegate, TableEvent, TableState},
 };
 use rocketmq_dashboard_common::{
-    TopicCategory, TopicCompleteness, TopicFailureCode, TopicFailureStage, TopicInventoryItem, TopicMessageType,
-    TopicPermission, TopicSortKey,
+    SortDirection, TopicCategory, TopicCompleteness, TopicFailureCode, TopicFailureStage, TopicIdentity,
+    TopicInventoryItem, TopicMessageType, TopicPermission, TopicSortKey, TopicTargetFailure,
 };
 
 use crate::{
     components::{
+        choice::{Choice, Picker, choice, picker},
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
+        figures::grouped,
         list_panel::{self, Paging},
         states,
-        table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
+        status_badge::{self, BadgeTone},
+        table_columns::{self, OPEN, ResourceTable, SortOrder, TableColumns, number, text},
     },
     features::{
         topic_detail::{TopicDetail, TopicDetailIntent},
@@ -46,12 +50,15 @@ use crate::{
     route::{AppRoute, TopicTab},
     services::AppServices,
     state::Loadable,
+    theme::{ActivePalette as _, NumericText as _},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopicsIntent {
     Navigate(AppRoute),
     ReplaceRoute(AppRoute),
+    /// Opens the message search with this Topic. Nothing is searched yet.
+    QueryMessages(TopicIdentity),
     SheetClosed,
 }
 
@@ -67,24 +74,24 @@ impl TopicTableDelegate {
         Self {
             columns: TableColumns::new(
                 [
-                    text("topic", "Topic", 300.),
-                    text("category", "Category", 110.),
-                    text("message-type", "Message type", 130.),
-                    text("clusters", "Clusters", 140.),
-                    text("brokers", "Brokers", 140.),
-                    number("read-queues", "Read queues", 125.),
-                    number("write-queues", "Write queues", 125.),
-                    text("permission", "Permission", 110.),
-                    text("ordered", "Ordered", 90.),
-                    text("actions", "Actions", 90.),
+                    text("topic", "Topic", 254.).sortable(),
+                    text("category", "Category", 112.).sortable(),
+                    text("message-type", "Message type", 140.).sortable(),
+                    text("clusters", "Clusters", 120.),
+                    text("brokers", "Brokers", 106.),
+                    number("read-queues", "Read", 84.).sortable(),
+                    number("write-queues", "Write", 84.).sortable(),
+                    text("permission", "Permission", 108.),
+                    text("ordered", "Ordered", 82.),
+                    text("actions", "Actions", 78.),
                 ],
                 cx,
             )
             .with_compact([
-                text("topic", "Topic", 190.),
-                text("message-type", "Message type", 124.),
-                number("read-queues", "Read", 72.),
-                number("write-queues", "Write", 72.),
+                text("topic", "Topic", 190.).sortable(),
+                text("message-type", "Message type", 142.).sortable(),
+                number("read-queues", "Read", 88.).sortable(),
+                number("write-queues", "Write", 88.).sortable(),
                 OPEN,
             ]),
             rows: Vec::new(),
@@ -136,7 +143,7 @@ impl TableDelegate for TopicTableDelegate {
         row: usize,
         column: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let item = &self.rows[row];
         let value = match self.columns.key(column) {
@@ -153,7 +160,11 @@ impl TableDelegate for TopicTableDelegate {
                 );
             }
             "category" => category_label(item.category).into(),
-            "message-type" => message_type_label(item.message_type).into(),
+            "message-type" => {
+                return self
+                    .columns
+                    .cell_with(column, div().flex().child(message_type_badge(item.message_type, cx)));
+            }
             "clusters" => compact_names(&item.clusters),
             "brokers" => compact_names(&item.brokers),
             "read-queues" => optional_number(item.read_queue_count),
@@ -195,13 +206,15 @@ pub struct TopicsView {
     pub(super) revision: u64,
     pub store: TopicsStore,
     keyword: Entity<InputState>,
+    category: Entity<Picker<Option<TopicCategory>>>,
+    message_type: Entity<Picker<Option<TopicMessageType>>>,
     table: Entity<TableState<TopicTableDelegate>>,
     session_owner: Option<crate::services::SessionState>,
     access_task: Option<Task<()>>,
     _columns: [Subscription; 2],
     pub(super) detail: Option<Entity<TopicDetail>>,
     detail_subscription: Option<Subscription>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
     inventory_task: Option<Task<()>>,
     pub(super) mutation_task: Option<Task<()>>,
     pub(super) dialog_form: Option<Entity<TopicDialogForm>>,
@@ -232,13 +245,33 @@ impl DetailPage for TopicsView {
 
 impl TopicsView {
     #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn filters_for_test(
+        &self,
+    ) -> (
+        Entity<InputState>,
+        Entity<Picker<Option<TopicCategory>>>,
+        Entity<Picker<Option<TopicMessageType>>>,
+    ) {
+        (self.keyword.clone(), self.category.clone(), self.message_type.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detail_for_test(&self) -> Option<Entity<TopicDetail>> {
+        self.detail.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_inline_detail(&self) -> bool {
         self.detail_host.is_inline()
     }
 
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let keyword = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Topic name", window, cx))
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::placeholder("Search Topic name", window, cx))
+                // Enter searches. It must not reach the text as a line break.
+                .validate(|text, _| !text.contains(['\r', '\n']))
         });
         let table = cx.new(|cx| {
             TableState::new(TopicTableDelegate::new(cx), window, cx)
@@ -247,12 +280,67 @@ impl TopicsView {
                 .col_selectable(false)
                 .row_selectable(true)
         });
+        let category = picker(
+            [
+                TopicCategory::Application,
+                TopicCategory::Retry,
+                TopicCategory::Dlq,
+                TopicCategory::System,
+                TopicCategory::Unknown,
+            ]
+            .into_iter()
+            .fold(vec![choice("All categories", None)], |mut choices, category| {
+                choices.push(choice(category_key(category), Some(category)));
+                choices
+            }),
+            &None,
+            window,
+            cx,
+        );
+        let message_type = picker(
+            [
+                TopicMessageType::Normal,
+                TopicMessageType::Delay,
+                TopicMessageType::Fifo,
+                TopicMessageType::Transaction,
+                TopicMessageType::Unspecified,
+                TopicMessageType::Unknown,
+            ]
+            .into_iter()
+            .fold(vec![choice("All message types", None)], |mut choices, message_type| {
+                choices.push(choice(message_type_key(message_type), Some(message_type)));
+                choices
+            }),
+            &None,
+            window,
+            cx,
+        );
         let subscriptions = [
-            cx.subscribe_in(&keyword, window, |view, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
+            cx.subscribe_in(
+                &category,
+                window,
+                |view, _, event: &SelectEvent<Vec<Choice<Option<TopicCategory>>>>, _, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    view.store.draft_filter.category = value.flatten();
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &message_type,
+                window,
+                |view, _, event: &SelectEvent<Vec<Choice<Option<TopicMessageType>>>>, _, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    view.store.draft_filter.message_type = value.flatten();
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(&keyword, window, |view, input, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
                     view.store.draft_filter.keyword = input.read(cx).value().to_string();
                     cx.notify();
                 }
+                InputEvent::PressEnter { .. } => view.search(cx),
+                InputEvent::Focus | InputEvent::Blur => {}
             }),
             cx.subscribe_in(&table, window, |view, _, event: &TableEvent, window, cx| {
                 if let TableEvent::DoubleClickedRow(row) = event {
@@ -269,6 +357,8 @@ impl TopicsView {
             revision,
             store: TopicsStore::default(),
             keyword,
+            category,
+            message_type,
             table,
             detail: None,
             detail_subscription: None,
@@ -280,8 +370,24 @@ impl TopicsView {
             detail_host: DetailHost::default(),
         };
         let owner = cx.entity().downgrade();
-        view.table
-            .update(cx, |table, _| table.delegate_mut().owner = Some(owner));
+        view.table.update(cx, |table, _| {
+            let delegate = table.delegate_mut();
+            delegate.owner = Some(owner.clone());
+            delegate.columns.on_sort(move |key, _, cx| {
+                let key = match key {
+                    "category" => TopicSortKey::Category,
+                    "message-type" => TopicSortKey::MessageType,
+                    "read-queues" => TopicSortKey::ReadQueues,
+                    "write-queues" => TopicSortKey::WriteQueues,
+                    _ => TopicSortKey::Name,
+                };
+                let _ = owner.update(cx, |view, cx| {
+                    view.store.sort_by(key);
+                    view.sync_table(cx);
+                    cx.notify();
+                });
+            });
+        });
         view
     }
 
@@ -322,12 +428,8 @@ impl TopicsView {
         }
         self.store.inventory.clear();
         self.store.close_detail();
-        self.store.draft_filter = Default::default();
-        self.store.applied_filter = Default::default();
-        self.store.page = 1;
-        self.keyword.update(cx, |input, cx| input.set_value("", window, cx));
+        self.reset(window, cx);
         self.table.update(cx, |table, cx| table.clear_selection(cx));
-        self.sync_table(cx);
     }
 
     pub fn ensure_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,6 +559,7 @@ impl TopicsView {
                     }
                 }
                 TopicDetailIntent::ReplaceRoute(route) => cx.emit(TopicsIntent::ReplaceRoute(route.clone())),
+                TopicDetailIntent::QueryMessages(topic) => cx.emit(TopicsIntent::QueryMessages(topic.clone())),
                 TopicDetailIntent::NavigateConsumer(route) => cx.emit(TopicsIntent::Navigate(route.clone())),
                 TopicDetailIntent::EditTarget { target, targets } => {
                     let topic = detail_topic.clone();
@@ -515,10 +618,9 @@ impl TopicsView {
             },
         ));
         self.detail = Some(detail.clone());
-        let title = item.identity.as_str().to_owned();
         detail_host::open(
             self,
-            DetailView::new(move || title.clone().into(), px(760.), move |_, _| detail.clone()),
+            DetailView::new(|| tr("Topic details").into(), px(760.), move |_, _| detail.clone()).filling(),
             window,
             cx,
         );
@@ -537,7 +639,19 @@ impl TopicsView {
     pub(super) fn sync_table(&mut self, cx: &mut Context<Self>) {
         let page = self.store.visible_page();
         let loading = matches!(self.store.inventory.state, Loadable::InitialLoading);
+        let sorted = match self.store.sort.key {
+            TopicSortKey::Name => "topic",
+            TopicSortKey::Category => "category",
+            TopicSortKey::MessageType => "message-type",
+            TopicSortKey::ReadQueues => "read-queues",
+            TopicSortKey::WriteQueues => "write-queues",
+        };
+        let order = match self.store.sort.direction {
+            SortDirection::Ascending => SortOrder::Ascending,
+            SortDirection::Descending => SortOrder::Descending,
+        };
         table_columns::update_rows(&self.table, cx, |table| {
+            table.columns.set_sort(sorted, order);
             table.rows = page.items;
             table.loading = loading;
         });
@@ -551,42 +665,11 @@ impl TopicsView {
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.store.reset_filters();
-        self.keyword
-            .update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        self.sync_table(cx);
-        cx.notify();
-    }
-
-    fn cycle_category(&mut self, cx: &mut Context<Self>) {
-        self.store.draft_filter.category = match self.store.draft_filter.category {
-            None => Some(TopicCategory::Application),
-            Some(TopicCategory::Application) => Some(TopicCategory::Retry),
-            Some(TopicCategory::Retry) => Some(TopicCategory::Dlq),
-            Some(TopicCategory::Dlq) => Some(TopicCategory::System),
-            Some(TopicCategory::System) | Some(TopicCategory::Unknown) => None,
-        };
-        cx.notify();
-    }
-
-    fn cycle_message_type(&mut self, cx: &mut Context<Self>) {
-        self.store.draft_filter.message_type = match self.store.draft_filter.message_type {
-            None => Some(TopicMessageType::Normal),
-            Some(TopicMessageType::Normal) => Some(TopicMessageType::Delay),
-            Some(TopicMessageType::Delay) => Some(TopicMessageType::Fifo),
-            Some(TopicMessageType::Fifo) => Some(TopicMessageType::Transaction),
-            Some(_) => None,
-        };
-        cx.notify();
-    }
-
-    fn cycle_sort(&mut self, cx: &mut Context<Self>) {
-        self.store.sort.key = match self.store.sort.key {
-            TopicSortKey::Name => TopicSortKey::Category,
-            TopicSortKey::Category => TopicSortKey::MessageType,
-            TopicSortKey::MessageType => TopicSortKey::ReadQueues,
-            TopicSortKey::ReadQueues => TopicSortKey::WriteQueues,
-            TopicSortKey::WriteQueues => TopicSortKey::Name,
-        };
+        self.keyword.update(cx, |input, cx| input.set_value("", window, cx));
+        self.category
+            .update(cx, |picker, cx| picker.set_selected_value(&None, window, cx));
+        self.message_type
+            .update(cx, |picker, cx| picker.set_selected_value(&None, window, cx));
         self.sync_table(cx);
         cx.notify();
     }
@@ -619,32 +702,9 @@ impl Render for TopicsView {
             .inventory
             .state
             .value()
-            .map(|inventory| {
-                inventory
-                    .failures
-                    .iter()
-                    .map(|failure| {
-                        tr_format!(
-                            "%{target} · stage=%{stage} · code=%{code} · retryable=%{retryable}",
-                            target = failure.target,
-                            stage = topic_failure_stage_label(failure.stage),
-                            code = topic_failure_code_label(failure.code),
-                            retryable = failure.retryable,
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map(|inventory| inventory.failures.iter().map(failure_text).collect::<Vec<_>>())
             .unwrap_or_default();
-        let category = self
-            .store
-            .draft_filter
-            .category
-            .map_or(tr("All categories"), category_label);
-        let message_type = self
-            .store
-            .draft_filter
-            .message_type
-            .map_or(tr("All message types"), message_type_label);
+        let unapplied = self.store.has_unapplied_filters();
         let create_enabled = self.store.inventory.state.value().is_some_and(|inventory| {
             matches!(inventory.completeness, TopicCompleteness::Complete) && !inventory.targets.is_empty()
         });
@@ -667,36 +727,31 @@ impl Render for TopicsView {
         let toolbar = list_panel::toolbar(
             div()
                 .child(list_panel::search_field(&self.keyword, cx))
-                .child(
-                    Button::new("topic-filter-category")
-                        .label(category)
-                        .outline()
-                        .on_click(cx.listener(|view, _, _, cx| view.cycle_category(cx))),
-                )
-                .child(
-                    Button::new("topic-filter-message-type")
-                        .label(message_type)
-                        .outline()
-                        .on_click(cx.listener(|view, _, _, cx| view.cycle_message_type(cx))),
-                )
-                .child(
-                    Button::new("topic-sort")
-                        .label(tr("Sort"))
-                        .outline()
-                        .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
-                )
+                .child(div().w(px(140.)).child(Select::new(&self.category)))
+                .child(div().w(px(180.)).child(Select::new(&self.message_type)))
                 .child(
                     Button::new("topic-search")
                         .label(tr("Search"))
-                        .outline()
+                        .debug_selector(|| "topic-search".to_owned())
+                        .map(|button| if unapplied { button.primary() } else { button.outline() })
                         .on_click(cx.listener(|view, _, _, cx| view.search(cx))),
                 )
                 .child(
                     Button::new("topic-reset")
                         .label(tr("Reset"))
                         .ghost()
+                        .debug_selector(|| "topic-reset".to_owned())
                         .on_click(cx.listener(|view, _, window, cx| view.reset(window, cx))),
-                ),
+                )
+                .when(unapplied, |filters| {
+                    filters.child(
+                        div()
+                            .debug_selector(|| "topic-filters-unapplied".to_owned())
+                            .text_xs()
+                            .text_color(cx.palette().warning.base)
+                            .child(tr("Press Search to apply the filters.")),
+                    )
+                }),
             div()
                 .child(
                     Button::new("topic-refresh")
@@ -780,31 +835,29 @@ impl Render for TopicsView {
     }
 }
 
-fn render_counts(store: &TopicsStore, cx: &mut Context<TopicsView>) -> gpui::Div {
+/// Counts of the whole inventory, whatever the filters are.
+fn render_counts(store: &TopicsStore, cx: &App) -> gpui::Div {
+    let palette = cx.palette();
     let counts = store.category_counts();
-    div().flex().flex_wrap().gap_3().children(
-        [
-            (TopicCategory::Application, tr("Application")),
-            (TopicCategory::Retry, tr("Retry")),
-            (TopicCategory::Dlq, tr("DLQ")),
-            (TopicCategory::System, tr("System")),
-        ]
-        .into_iter()
-        .map(|(category, label)| {
-            let value = match counts.get(&category).copied().unwrap_or(TopicCountEvidence::Unknown) {
-                TopicCountEvidence::Exact(value) => value.to_string(),
-                TopicCountEvidence::LowerBound(value) => format!("≥ {value}"),
+    div()
+        .debug_selector(|| "topic-category-counts".to_owned())
+        .flex()
+        .flex_wrap()
+        .gap_x_5()
+        .gap_y_1()
+        .text_sm()
+        .children(counts.into_iter().map(|(category, evidence)| {
+            let value = match evidence {
+                TopicCountEvidence::Exact(value) => grouped(value as u64),
+                TopicCountEvidence::LowerBound(value) => format!("≥ {}", grouped(value as u64)),
                 TopicCountEvidence::Unknown => tr("Unknown").into(),
             };
             div()
-                .p_3()
-                .min_w(px(140.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .rounded_md()
-                .child(tr_format!("%{label}: %{value}", label = label, value = value,))
-        }),
-    )
+                .flex()
+                .gap_2()
+                .child(div().text_color(palette.secondary_text).child(category_label(category)))
+                .child(div().numeric().font_semibold().text_color(palette.heading).child(value))
+        }))
 }
 
 fn compact_names(values: &[String]) -> String {
@@ -820,61 +873,97 @@ fn optional_number(value: Option<u32>) -> String {
 }
 
 pub(super) fn permission_label(permission: Option<TopicPermission>) -> String {
-    permission.map_or_else(
-        || tr("Unknown").into(),
-        |permission| {
-            format!(
-                "{}{}{}",
-                if permission.can_read() { "R" } else { "-" },
-                if permission.can_write() { "W" } else { "-" },
-                if permission.inherits() { "I" } else { "-" }
-            )
-        },
-    )
+    let Some(permission) = permission else {
+        return tr("Unknown").into();
+    };
+    let access = match (permission.can_read(), permission.can_write()) {
+        (true, true) => tr("Read, write"),
+        (true, false) => tr("Read only"),
+        (false, true) => tr("Write only"),
+        (false, false) => tr("No access"),
+    };
+    if permission.inherits() {
+        format!("{access} · {}", tr("inherited"))
+    } else {
+        access.into()
+    }
+}
+
+const fn category_key(category: TopicCategory) -> &'static str {
+    match category {
+        TopicCategory::Application => "Application",
+        TopicCategory::Retry => "Retry",
+        TopicCategory::Dlq => "DLQ",
+        TopicCategory::System => "System",
+        TopicCategory::Unknown => "Unknown",
+    }
 }
 
 pub(super) fn category_label(category: TopicCategory) -> &'static str {
-    match category {
-        TopicCategory::Application => tr("Application"),
-        TopicCategory::Retry => tr("Retry"),
-        TopicCategory::Dlq => tr("DLQ"),
-        TopicCategory::System => tr("System"),
-        TopicCategory::Unknown => tr("Unknown"),
+    tr(category_key(category))
+}
+
+const fn message_type_key(message_type: TopicMessageType) -> &'static str {
+    match message_type {
+        TopicMessageType::Normal => "Normal",
+        TopicMessageType::Delay => "Delay",
+        TopicMessageType::Fifo => "FIFO",
+        TopicMessageType::Transaction => "Transaction",
+        TopicMessageType::Retry => "Retry",
+        TopicMessageType::Dlq => "DLQ",
+        TopicMessageType::System => "System",
+        TopicMessageType::Unspecified => "Unspecified",
+        TopicMessageType::Unknown => "Unknown",
     }
 }
 
 pub(super) fn message_type_label(message_type: TopicMessageType) -> &'static str {
-    match message_type {
-        TopicMessageType::Normal => tr("Normal"),
-        TopicMessageType::Delay => tr("Delay"),
-        TopicMessageType::Fifo => tr("FIFO"),
-        TopicMessageType::Transaction => tr("Transaction"),
-        TopicMessageType::Retry => tr("Retry"),
-        TopicMessageType::Dlq => tr("DLQ"),
-        TopicMessageType::System => tr("System"),
-        TopicMessageType::Unspecified => tr("Unspecified"),
-        TopicMessageType::Unknown => tr("Unknown"),
-    }
+    tr(message_type_key(message_type))
+}
+
+pub(super) fn message_type_badge(message_type: TopicMessageType, cx: &App) -> gpui::Div {
+    let tone = match message_type {
+        TopicMessageType::Fifo => BadgeTone::Accent,
+        TopicMessageType::Transaction => BadgeTone::Info,
+        TopicMessageType::Delay => BadgeTone::Warning,
+        TopicMessageType::Normal
+        | TopicMessageType::Retry
+        | TopicMessageType::Dlq
+        | TopicMessageType::System
+        | TopicMessageType::Unspecified
+        | TopicMessageType::Unknown => BadgeTone::Neutral,
+    };
+    status_badge::render(message_type_label(message_type), tone, cx)
+}
+
+/// Names the target of a failed read, what was read and why it failed.
+pub(super) fn failure_text(failure: &TopicTargetFailure) -> String {
+    format!(
+        "{} · {} · {}",
+        failure.target,
+        topic_failure_stage_label(failure.stage),
+        topic_failure_code_label(failure.code)
+    )
 }
 
 pub(super) fn topic_failure_stage_label(stage: TopicFailureStage) -> &'static str {
     match stage {
-        TopicFailureStage::CatalogConfig => "catalog_config",
-        TopicFailureStage::CatalogRoute => "catalog_route",
-        TopicFailureStage::Stats => "stats",
-        TopicFailureStage::Configuration => "configuration",
-        TopicFailureStage::Consumer => "consumer",
-        TopicFailureStage::Mutation => "mutation",
-        TopicFailureStage::Reload => "reload",
+        TopicFailureStage::CatalogConfig => tr("Topic list"),
+        TopicFailureStage::CatalogRoute => tr("Topic routes"),
+        TopicFailureStage::Stats => tr("Queue statistics"),
+        TopicFailureStage::Configuration => tr("Configuration"),
+        TopicFailureStage::Consumer => tr("Consumers"),
+        TopicFailureStage::Mutation => tr("Change"),
+        TopicFailureStage::Reload => tr("Reload"),
     }
 }
 
 pub(super) fn topic_failure_code_label(code: TopicFailureCode) -> &'static str {
     match code {
-        TopicFailureCode::NotFound => "not_found",
-        TopicFailureCode::InvalidData => "invalid_data",
-        TopicFailureCode::Unavailable => "unavailable",
-        TopicFailureCode::Conflict => "conflict",
+        TopicFailureCode::NotFound => tr("Not found"),
+        TopicFailureCode::InvalidData => tr("Invalid data"),
+        TopicFailureCode::Unavailable => tr("Unavailable"),
+        TopicFailureCode::Conflict => tr("Version conflict"),
         TopicFailureCode::Unconfirmed => tr("outcome unknown; refresh before retrying"),
     }
 }
