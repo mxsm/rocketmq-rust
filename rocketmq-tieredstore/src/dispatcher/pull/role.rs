@@ -156,10 +156,12 @@ pub(super) async fn supervise<P: TieredStoreProvider>(ctx: Arc<Context<P>>, grou
                 tokio::task::yield_now().await;
             }
         }
-        if !matches!(
-            tokio::time::timeout_at(deadline, ctx.files.metadata_store.flush()).await,
-            Ok(Ok(()))
-        ) {
+        let checkpoint = async {
+            // The term is over, so an index upload stops at its next chunk.
+            ctx.files.index.publisher_idle().await;
+            ctx.files.metadata_store.flush().await
+        };
+        if !matches!(tokio::time::timeout_at(deadline, checkpoint).await, Ok(Ok(()))) {
             ctx.role.deferred.store(true, Ordering::Release);
             tracing::warn!("tiered checkpoint deferred at the end of the master term");
         }

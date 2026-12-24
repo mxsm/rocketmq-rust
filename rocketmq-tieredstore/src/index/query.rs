@@ -31,7 +31,7 @@ pub(super) struct Lookup<'a> {
 }
 
 enum Segment<'a> {
-    Active(tokio::fs::File),
+    Local(tokio::fs::File),
     Sealed(&'a str),
 }
 
@@ -42,9 +42,21 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
         let objects = self.metadata.index_objects();
         if active.builder.is_some() {
             let file = tokio::fs::File::open(&self.path).await.map_err(io)?;
-            self.find(Segment::Active(file), query, &mut hits).await?;
+            self.find(Segment::Local(file), query, &mut hits).await?;
+        }
+        // An open file outlives its publication. Its object is in the catalog
+        // before the file leaves this list, so no record can be missed.
+        let mut sealed = Vec::with_capacity(active.sealed.len());
+        for file in active.sealed.iter().rev().filter(|file| !file.listed_in(&objects)) {
+            sealed.push(tokio::fs::File::open(&file.path).await.map_err(io)?);
         }
         drop(active);
+        for file in sealed {
+            if hits.len() >= query.limit {
+                break;
+            }
+            self.find(Segment::Local(file), query, &mut hits).await?;
+        }
         for object in objects.iter().rev() {
             if hits.len() >= query.limit {
                 break;
@@ -104,7 +116,7 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
 
     async fn read(&self, segment: &mut Segment<'_>, offset: u64, size: usize) -> Result<Bytes, StoreError> {
         match segment {
-            Segment::Active(file) => {
+            Segment::Local(file) => {
                 file.seek(SeekFrom::Start(offset)).await.map_err(io)?;
                 let mut buf = vec![0; size];
                 file.read_exact(&mut buf).await.map_err(io)?;
