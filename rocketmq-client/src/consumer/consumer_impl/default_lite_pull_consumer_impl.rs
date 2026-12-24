@@ -788,7 +788,7 @@ impl DefaultLitePullConsumerImpl {
             .map_err(|_| ClientError::timeout("classic pull request", prepared.timeout_millis))??
             .ok_or_else(|| crate::mq_client_err!("Synchronous classic pull returned no result"))?;
         wrapper.process_pull_result(&prepared.message_queue, &mut pull_result, &prepared.subscription_data)?;
-        let namespace = self.client_config.load().namespace.clone();
+        let namespace = self.client_config.load().resolved_namespace();
         reset_classic_pull_message_topics(&mut pull_result.pull_result.msg_found_list, namespace.as_deref());
         Ok(pull_result.pull_result)
     }
@@ -809,7 +809,7 @@ impl DefaultLitePullConsumerImpl {
             pull_api_wrapper: wrapper.clone(),
             message_queue: prepared.message_queue.clone(),
             subscription_data: prepared.subscription_data.clone(),
-            namespace: self.client_config.load().namespace.clone(),
+            namespace: self.client_config.load().resolved_namespace(),
         };
         wrapper
             .pull_kernel_impl(
@@ -2295,17 +2295,17 @@ impl DefaultLitePullConsumerImpl {
                 .update_consume_offset(&request.message_queue, offset)
                 .await;
 
-            // Reset topic to remove namespace if configured
-            self.reset_topic(&mut messages);
+            let client_config = self.client_config.load();
+            let namespace = client_config.resolved_namespace().unwrap_or_default();
+            Self::reset_topic(&mut messages, namespace.as_str());
 
             // Execute consume message hooks if registered
             let consume_message_hooks = self.consume_message_hooks_snapshot();
             if !consume_message_hooks.is_empty() {
                 let consumer_group = self.consumer_config.load().consumer_group.clone();
-                let client_config = self.client_config.load_full();
                 let mut context = ConsumeMessageContext::new(consumer_group, &messages)
                     .with_mq(request.message_queue.clone())
-                    .with_namespace(client_config.namespace.clone().unwrap_or_default());
+                    .with_namespace(namespace);
 
                 // Execute hook before with panic protection
                 for hook in &consume_message_hooks {
@@ -2519,21 +2519,13 @@ impl DefaultLitePullConsumerImpl {
     }
 
     /// Removes namespace from message topics if namespace is configured.
-    fn reset_topic(&self, messages: &mut [Arc<StoredMessage>]) {
-        if messages.is_empty() {
+    fn reset_topic(messages: &mut [Arc<StoredMessage>], namespace: &str) {
+        if namespace.is_empty() {
             return;
         }
-
-        let client_config = self.client_config.load();
-        if let Some(namespace) = &client_config.namespace {
-            if !namespace.is_empty() {
-                for msg in messages.iter_mut() {
-                    let topic = msg.topic.as_str();
-                    let topic_without_namespace =
-                        NamespaceUtil::without_namespace_with_namespace(topic, namespace.as_str());
-                    Arc::make_mut(msg).topic = CheetahString::from_string(topic_without_namespace);
-                }
-            }
+        for msg in messages {
+            let topic = NamespaceUtil::without_namespace_with_namespace(msg.topic(), namespace);
+            Arc::make_mut(msg).topic = CheetahString::from_string(topic);
         }
     }
 
@@ -3686,7 +3678,7 @@ mod tests {
         )
     }
 
-    type ConsumeHookEvent = (CheetahString, bool, CheetahString, Option<AccessChannel>);
+    type ConsumeHookEvent = (CheetahString, bool, CheetahString, Option<AccessChannel>, CheetahString);
 
     struct CapturingConsumeHook {
         events: StdMutex<Vec<ConsumeHookEvent>>,
@@ -3715,6 +3707,7 @@ mod tests {
                 context.success,
                 context.status.clone(),
                 context.access_channel,
+                context.namespace.clone(),
             ));
         }
 
@@ -3724,6 +3717,7 @@ mod tests {
                 context.success,
                 context.status.clone(),
                 context.access_channel,
+                context.namespace.clone(),
             ));
         }
     }
@@ -4905,11 +4899,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn poll_sets_access_channel_only_for_after_hook_like_java() {
-        let client_config = ClientConfig {
+    async fn poll_resolves_endpoint_namespace_and_sets_access_channel_only_for_after_hook() {
+        let mut client_config = ClientConfig {
             access_channel: AccessChannel::Cloud,
             ..Default::default()
         };
+        client_config.set_namesrv_addr("MQ_INST_abc_def.example.com:9876".into());
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
             Arc::new(client_config),
@@ -4923,18 +4918,21 @@ mod tests {
         let hook = Arc::new(CapturingConsumeHook::new());
         impl_.register_consume_message_hook(hook.clone());
 
-        let mq = MessageQueue::from_parts("topic-hook-access-channel", "broker-a", 0);
+        let mq = MessageQueue::from_parts("MQ_INST_abc_def%Orders", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
         let process_queue = impl_
             .assigned_message_queue
             .get_process_queue(&mq)
             .await
             .expect("assigned queue should have a process queue");
-        let message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(9));
+        let message = Arc::new(StoredMessage {
+            topic: mq.topic().clone(),
+            ..crate::consumer::consumer_impl::process_queue::fixture_message(9)
+        });
         let queued_messages = vec![message.clone()];
         process_queue.put_message(&queued_messages).await;
         impl_
-            .enqueue_consume_request(LitePullConsumeRequest::new(vec![message], mq, process_queue))
+            .enqueue_consume_request(LitePullConsumeRequest::new(vec![message], mq.clone(), process_queue))
             .expect("consume request queue should accept cached message");
 
         let messages = impl_
@@ -4943,6 +4941,8 @@ mod tests {
             .expect("poll should run consume hooks for cached messages");
 
         assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].topic(), "Orders");
+        assert_eq!(impl_.assigned_message_queue.get_consume_offset(&mq).await, 10);
         assert_eq!(
             hook.events(),
             vec![
@@ -4950,13 +4950,15 @@ mod tests {
                     CheetahString::from_static_str("before"),
                     false,
                     CheetahString::new(),
-                    None
+                    None,
+                    "MQ_INST_abc_def".into()
                 ),
                 (
                     CheetahString::from_static_str("after"),
                     true,
                     CheetahString::from_static_str("CONSUME_SUCCESS"),
-                    Some(AccessChannel::Cloud)
+                    Some(AccessChannel::Cloud),
+                    "MQ_INST_abc_def".into()
                 ),
             ]
         );
