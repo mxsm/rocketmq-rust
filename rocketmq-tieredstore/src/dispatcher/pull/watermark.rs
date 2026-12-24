@@ -31,6 +31,8 @@ pub(super) struct Watermark {
     pub topic: String,
     pub queue_id: i32,
     shard: usize,
+    /// Position in the shard. Registrations are never removed.
+    slot: usize,
     pub high: AtomicI64,
     // Only a history change or the queue worker holds this, never across I/O.
     pub review: Mutex<i64>,
@@ -46,7 +48,16 @@ pub(super) struct Watermark {
 #[derive(Default)]
 pub(super) struct Shard {
     pub registered: Mutex<Vec<Arc<Watermark>>>,
+    // Slots that turned dirty since the worker last took this list. The dirty
+    // bit admits each queue once.
+    ready: Mutex<Vec<usize>>,
     pub wake: Notify,
+}
+
+impl Shard {
+    pub fn take_ready(&self) -> Vec<usize> {
+        std::mem::take(&mut *self.ready.lock())
+    }
 }
 
 #[derive(Default)]
@@ -136,8 +147,10 @@ impl QueueWatermarks {
                 let physical_start = state.physical_start;
                 let entry = state.queues.entry(queue_id).or_insert_with(|| {
                     let shard = self.shard(topic, queue_id);
+                    let mut registered = self.shards[shard].registered.lock();
                     let signal = Arc::new(Watermark {
                         shard,
+                        slot: registered.len(),
                         topic: topic.to_owned(),
                         queue_id,
                         high: AtomicI64::new(0),
@@ -149,7 +162,7 @@ impl QueueWatermarks {
                         state: RwLock::default(),
                     });
                     self.new_queues.lock().push(signal.clone());
-                    self.shards[shard].registered.lock().push(signal.clone());
+                    registered.push(signal.clone());
                     signal
                 });
                 entry.clone()
@@ -180,7 +193,9 @@ impl QueueWatermarks {
 
     pub(super) fn wake(&self, signal: &Watermark) {
         if !signal.dirty.swap(true, Ordering::AcqRel) {
-            self.shards[signal.shard].wake.notify_one();
+            let shard = &self.shards[signal.shard];
+            shard.ready.lock().push(signal.slot);
+            shard.wake.notify_one();
         }
     }
 
