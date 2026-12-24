@@ -22,6 +22,7 @@ pub(crate) mod detail_host;
 pub mod dialog;
 #[path = "components/key_value.rs"]
 pub mod key_value;
+pub(crate) mod list_panel;
 #[path = "components/metric_card.rs"]
 pub mod metric_card;
 #[path = "components/page_header.rs"]

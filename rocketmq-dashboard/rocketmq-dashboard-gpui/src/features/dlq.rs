@@ -16,7 +16,7 @@
 
 use crate::components::{
     detail_host::{self, DetailClose, DetailHost, DetailPage},
-    table_columns::TableColumns,
+    table_columns::{self, ResourceTable, TableColumns, number, text},
 };
 use crate::i18n::{placeholder, tr};
 #[path = "dlq_actions.rs"]
@@ -46,7 +46,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     select::{SearchableVec, Select, SelectEvent, SelectState},
-    table::{Column, Table, TableDelegate, TableState},
+    table::{Column, TableDelegate, TableState},
 };
 use rocketmq_dashboard_common::{
     ConnectionScope, ConsumerInventory, ConsumerObservationState, DlqQuery, DlqRow, MessageIdentity, MessagePageExtent,
@@ -61,6 +61,18 @@ struct DlqTable {
     loading: bool,
     owner: WeakEntity<DlqView>,
 }
+impl ResourceTable for DlqTable {
+    type Key = MessageIdentity;
+
+    fn columns_mut(&mut self) -> &mut TableColumns {
+        &mut self.columns
+    }
+
+    fn row_key(&self, row: usize) -> Option<Self::Key> {
+        self.rows.get(row).map(|row| row.metadata.identity.clone())
+    }
+}
+
 impl TableDelegate for DlqTable {
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len()
@@ -70,6 +82,10 @@ impl TableDelegate for DlqTable {
     }
     fn column(&self, index: usize, _: &App) -> &Column {
         self.columns.column(index)
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        self.columns.header(index)
     }
 
     fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
@@ -123,7 +139,25 @@ impl TableDelegate for DlqTable {
                 .into_any_element();
         }
         let value = match key {
-            "id" => item.metadata.identity.message_id.clone(),
+            "id" => {
+                let owner = self.owner.clone();
+                return table_columns::identifier(
+                    ("dlq-copy-row", row),
+                    item.metadata.identity.message_id.clone(),
+                    move |value, window, cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            view.access_task = Some(crate::components::protected_action::copy(
+                                view.services.clone(),
+                                view.session_owner.clone(),
+                                view.revision,
+                                value,
+                                window,
+                                cx,
+                            ));
+                        });
+                    },
+                );
+            }
             "topic" => item.target.as_ref().map_or_else(
                 |error| tr(error.summary()).to_owned(),
                 |target| target.original().topic.clone(),
@@ -132,28 +166,20 @@ impl TableDelegate for DlqTable {
                 .metadata
                 .tags
                 .as_ref()
-                .map_or_else(|| "-".into(), |value| value.display()),
+                .map_or_else(|| tr("None").into(), |value| value.display()),
             "keys" => item
                 .metadata
                 .keys
                 .as_ref()
-                .map_or_else(|| "-".into(), |value| value.display()),
+                .map_or_else(|| tr("None").into(), |value| value.display()),
             "retries" => item.metadata.reconsume_times.to_string(),
             "stored" => format_time(item.metadata.store_timestamp),
             _ => String::new(),
         };
-        div()
-            .text_sm()
-            .px_2()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(value)
-            .into_any_element()
+        self.columns.cell(column, value)
     }
-    fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div()
-            .p_4()
-            .child(tr("No dead-letter messages returned for the applied page."))
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        table_columns::empty(tr("No dead-letter messages returned for the applied page."), cx)
     }
 }
 
@@ -169,6 +195,8 @@ pub(crate) struct DlqView {
     message_id: Entity<InputState>,
     page_size: Entity<InputState>,
     table: Entity<TableState<DlqTable>>,
+    session_owner: Option<crate::services::SessionState>,
+    access_task: Option<Task<()>>,
     detail: Option<Entity<MessageDetail>>,
     detail_host: DetailHost,
     confirmation: Option<Entity<DlqConfirmation>>,
@@ -223,14 +251,14 @@ impl DlqView {
                 DlqTable {
                     columns: TableColumns::new(
                         [
-                            ("select", "Select", 50.),
-                            ("actions", "Actions", 65.),
-                            ("id", "DLQ Message ID", 210.),
-                            ("topic", "Original Topic", 180.),
-                            ("tags", "Tags", 100.),
-                            ("keys", "Keys", 120.),
-                            ("retries", "Retries", 65.),
-                            ("stored", "Stored UTC", 165.),
+                            text("select", "Select", 75.),
+                            text("actions", "Actions", 80.),
+                            text("id", "DLQ Message ID", 260.),
+                            text("topic", "Original Topic", 180.),
+                            text("tags", "Tags", 100.),
+                            text("keys", "Keys", 120.),
+                            number("retries", "Retries", 80.),
+                            text("stored", "Stored UTC", 165.),
                         ],
                         cx,
                     ),
@@ -254,7 +282,7 @@ impl DlqView {
                 })
             })
             .collect::<Vec<_>>();
-        subscriptions.extend(TableColumns::observe(&table, |delegate| &mut delegate.columns, cx));
+        subscriptions.extend(TableColumns::observe(&table, cx));
         subscriptions.push(cx.subscribe_in(&group_picker, window, |view, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(group)) = event {
                 view.group
@@ -263,6 +291,8 @@ impl DlqView {
             }
         }));
         Self {
+            session_owner: services.current_session(),
+            access_task: None,
             services,
             revision,
             store: DlqStore::default(),
@@ -478,13 +508,12 @@ impl DlqView {
             .filter(|row| self.store.selectable(&row.metadata.identity))
             .map(|row| row.metadata.identity.clone())
             .collect();
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = rows;
-            table.delegate_mut().selected = self.store.selected.clone();
-            table.delegate_mut().selectable = selectable;
-            table.delegate_mut().loading = self.batch_task.is_some()
+        table_columns::update_rows(&self.table, cx, |table| {
+            table.rows = rows;
+            table.selected = self.store.selected.clone();
+            table.selectable = selectable;
+            table.loading = self.batch_task.is_some()
                 || matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_));
-            cx.notify();
         });
     }
     fn open_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

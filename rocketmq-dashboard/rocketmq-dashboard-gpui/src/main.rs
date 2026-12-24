@@ -242,7 +242,7 @@ fn run() -> Result<(), AppError> {
         // This must be called before using any GPUI Component features.
         gpui_component::init(cx);
         i18n::initialize(language, preference, cx);
-        features::brokers::init(cx);
+        components::table_columns::init(cx);
         theme::initialize(theme_mode, theme_preference, cx);
 
         if let Err(error) = cx.open_window(

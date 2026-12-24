@@ -7,7 +7,6 @@ _version: 2
 "%{cluster} / %{broker} / %{address} · version %{version}": {zh-CN: "%{cluster} / %{broker} / %{address} · 版本 %{version}"}
 "%{cluster} / %{broker} version %{version}: authoritative → kept draft: read %{read} → %{edited_read}, write %{write} → %{edited_write}, permission %{permission} → %{edited_permission}, ordered %{ordered} → %{edited_ordered}, message type %{message_type} → %{edited_type}. Unchanged fields retain each Broker's current values.": {zh-CN: "%{cluster} / %{broker} 版本 %{version}，权威值 → 保留的草稿：读队列 %{read} → %{edited_read}，写队列 %{write} → %{edited_write}，权限 %{permission} → %{edited_permission}，顺序性 %{ordered} → %{edited_ordered}，消息类型 %{message_type} → %{edited_type}。未修改的字段保留各 Broker 的当前值。"}
 "%{cluster} / %{broker} · expected version %{version}": {zh-CN: "%{cluster} / %{broker} · 预期版本 %{version}"}
-"%{count} Consumer groups": {zh-CN: "%{count} 个消费者组"}
 "%{count} address(es) · acting master %{master}": {zh-CN: "%{count} 个地址 · 代理主节点 %{master}"}
 "%{count} exact Broker target(s) available from catalog generation %{generation}. This is preflight + best effort; the protocol has no create-if-absent CAS.": {zh-CN: "清单版本 %{generation} 中有 %{count} 个可用的目标 Broker。协议不支持仅在目标不存在时创建的 CAS，此操作先做前置检查，再尽力执行。"}
 "%{error} Command state is unknown; change the draft before a new command.": {zh-CN: "%{error} 命令状态未知，请修改草稿后再执行新命令。"}
@@ -180,7 +179,6 @@ _version: 2
 "Optional key": {zh-CN: "可选消息键"}
 "Optional tag": {zh-CN: "可选标签"}
 "Ordering": {zh-CN: "顺序性"}
-"Page %{page} of %{total} · %{count} Topics": {zh-CN: "第 %{page} 页，共 %{total} 页 · %{count} 个主题"}
 "Partial (%{value})": {zh-CN: "部分（%{value}）"}
 "Partial Consumer inventory — failed targets are not inferred as zero or offline.": {zh-CN: "消费者清单不完整，不能将失败目标视为离线或将其计数视为零。"}
 "Partial Producer discovery — unavailable targets are not inferred as empty.": {zh-CN: "生产者发现结果不完整，不能将不可用的目标视为空。"}

@@ -16,14 +16,14 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::Button,
     dialog::DialogButtonProps,
     input::{Enter, Input, InputState},
-    table::{Column, Table, TableDelegate, TableState},
+    table::{Column, TableDelegate, TableState},
 };
 
 use super::{
@@ -32,7 +32,11 @@ use super::{
     storage_setup::engine_label,
 };
 use crate::{
-    i18n::{editable_dialog_title, placeholder, table_header, tr, tr_context, tr_format},
+    components::{
+        list_panel::{self, Paging},
+        table_columns::{self, ResourceTable, TableColumns, text},
+    },
+    i18n::{editable_dialog_title, placeholder, tr, tr_context, tr_format},
     services::{
         AppServices, SessionState,
         sessions::{RevokeAllRequest, SessionRow, validate_username},
@@ -41,11 +45,25 @@ use crate::{
 };
 
 struct SessionTable {
-    columns: Vec<Column>,
+    columns: TableColumns,
     rows: Vec<SessionRow>,
     observed_at: u64,
     loading: bool,
     owner: WeakEntity<SessionsView>,
+}
+
+impl ResourceTable for SessionTable {
+    type Key = (String, u64);
+
+    fn columns_mut(&mut self) -> &mut TableColumns {
+        &mut self.columns
+    }
+
+    fn row_key(&self, row: usize) -> Option<Self::Key> {
+        self.rows
+            .get(row)
+            .map(|row| (row.username.clone(), row.created_at_epoch_ms))
+    }
 }
 
 impl TableDelegate for SessionTable {
@@ -56,13 +74,18 @@ impl TableDelegate for SessionTable {
         self.rows.len()
     }
     fn column(&self, index: usize, _: &App) -> &Column {
-        &self.columns[index]
+        self.columns.column(index)
+    }
+
+    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.columns.move_column(from, to);
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        self.columns.header(index)
     }
     fn loading(&self, _: &App) -> bool {
         self.loading
-    }
-    fn render_th(&mut self, column: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        table_header(self.column(column, cx))
     }
 
     fn render_td(
@@ -73,12 +96,12 @@ impl TableDelegate for SessionTable {
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let session = &self.rows[row];
-        let value = match column {
-            0 => session.username.clone(),
-            1 => timestamp(session.created_at_epoch_ms),
-            2 => timestamp(session.expires_at_epoch_ms),
-            3 => timestamp(session.last_seen_at_epoch_ms),
-            4 => if session.revoked_at_epoch_ms.is_some() {
+        let value = match self.columns.key(column) {
+            "username" => session.username.clone(),
+            "created" => timestamp(session.created_at_epoch_ms),
+            "expires" => timestamp(session.expires_at_epoch_ms),
+            "accessed" => timestamp(session.last_seen_at_epoch_ms),
+            "state" => if session.revoked_at_epoch_ms.is_some() {
                 tr("Revoked")
             } else if session.expires_at_epoch_ms <= self.observed_at {
                 tr("Expired")
@@ -91,25 +114,25 @@ impl TableDelegate for SessionTable {
             _ => {
                 let owner = self.owner.clone();
                 let username = session.username.clone();
-                return div().px_2().child(
-                    Button::new(("session-revoke", row))
-                        .debug_selector(move || format!("session-revoke-{row}"))
-                        .small()
-                        .outline()
-                        .label(tr("Revoke all for user"))
-                        .disabled(self.loading)
-                        .on_click(move |_, window, cx| {
-                            let _ = owner.update(cx, |view, cx| view.open_revoke_all(username.clone(), window, cx));
-                        }),
-                );
+                return div()
+                    .child(
+                        Button::new(("session-revoke", row))
+                            .debug_selector(move || format!("session-revoke-{row}"))
+                            .small()
+                            .outline()
+                            .label(tr("Revoke all for user"))
+                            .disabled(self.loading)
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |view, cx| view.open_revoke_all(username.clone(), window, cx));
+                            }),
+                    )
+                    .into_any_element();
             }
         };
-        div().px_2().text_sm().child(value)
+        self.columns.cell(column, value)
     }
-    fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div()
-            .p_4()
-            .child(tr("No persistent sessions match the applied username filter."))
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        table_columns::empty(tr("No persistent sessions match the applied username filter."), cx)
     }
 }
 
@@ -168,6 +191,7 @@ pub(crate) struct SessionsView {
     store: SessionsStore,
     username: Entity<InputState>,
     table: Entity<TableState<SessionTable>>,
+    _columns: [Subscription; 2],
     form: Option<Entity<RevokeDialog>>,
     active: bool,
     owner: Option<SessionState>,
@@ -189,14 +213,17 @@ impl SessionsView {
         let table = cx.new(|cx| {
             TableState::new(
                 SessionTable {
-                    columns: vec![
-                        Column::new("username", "Username").width(px(160.)).fixed_left(),
-                        Column::new("created", "Created UTC").width(px(210.)),
-                        Column::new("expires", "Expires UTC").width(px(210.)),
-                        Column::new("accessed", "Last access UTC").width(px(210.)),
-                        Column::new("state", "State when read").width(px(160.)),
-                        Column::new("actions", "Actions").width(px(180.)),
-                    ],
+                    columns: TableColumns::new(
+                        [
+                            text("username", "Username", 160.).fixed(),
+                            text("created", "Created UTC", 210.),
+                            text("expires", "Expires UTC", 210.),
+                            text("accessed", "Last access UTC", 210.),
+                            text("state", "State when read", 160.),
+                            text("actions", "Actions", 180.),
+                        ],
+                        cx,
+                    ),
                     rows: Vec::new(),
                     observed_at: 0,
                     loading: false,
@@ -205,10 +232,10 @@ impl SessionsView {
                 window,
                 cx,
             )
-            .col_movable(false)
             .col_resizable(true)
         });
         Self {
+            _columns: TableColumns::observe(&table, cx),
             services,
             store: SessionsStore::default(),
             username,
@@ -312,11 +339,10 @@ impl SessionsView {
     }
 
     fn sync_table(&self, cx: &mut Context<Self>) {
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = self.store.page.as_ref().map_or_else(Vec::new, |page| page.rows.clone());
-            table.delegate_mut().observed_at = self.store.page.as_ref().map_or(0, |page| page.observed_at_epoch_ms);
-            table.delegate_mut().loading = self.store.loading || self.mutation_task.is_some();
-            cx.notify();
+        table_columns::update_rows(&self.table, cx, |table| {
+            table.rows = self.store.page.as_ref().map_or_else(Vec::new, |page| page.rows.clone());
+            table.observed_at = self.store.page.as_ref().map_or(0, |page| page.observed_at_epoch_ms);
+            table.loading = self.store.loading || self.mutation_task.is_some();
         });
     }
 
@@ -457,6 +483,26 @@ impl Render for SessionsView {
                 time = timestamp(page.observed_at_epoch_ms)
             )
         });
+        let owner = cx.weak_entity();
+        let pager = Paging::Cursor {
+            page: self.store.page_index + 1,
+            size: 25,
+            previous: self.store.previous().is_some(),
+            next: self.store.next().is_some(),
+        }
+        .render(
+            ["sessions-previous", "sessions-next"],
+            self.store.loading,
+            move |next, window, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    let request = if next { view.store.next() } else { view.store.previous() };
+                    if let Some(request) = request {
+                        view.query(request, window, cx);
+                    }
+                });
+            },
+            cx,
+        );
         div().size_full().min_w_0().flex().flex_col().gap_3().p_4().debug_selector(|| "sessions-page".into())
             .child(tr("Persistent sessions use the local environment-configured operator. Each login expires after eight hours; access does not extend expiry."))
             .child(tr("Session records survive restart. Sign in again on each launch; credentials and session capabilities are never saved in desktop configuration."))
@@ -468,11 +514,7 @@ impl Render for SessionsView {
                     .child(Input::new(&self.username)))
                 .child(Button::new("sessions-apply").debug_selector(|| "sessions-apply".into()).label(tr("Apply username filter")).disabled(self.store.loading).on_click(cx.listener(|view, _, window, cx| view.apply(window, cx)))))
             .when_some(self.store.error.as_ref(), |view, error| view.child(div().text_color(cx.theme().danger).child(error.localized_summary())))
-            .child(div().flex_1().min_h_0().child(Table::new(&self.table).bordered(true).small()))
-            .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(Button::new("sessions-previous").debug_selector(|| "sessions-previous".into()).label(tr("Previous page")).outline().disabled(self.store.loading || self.store.previous().is_none()).on_click(cx.listener(|view, _, window, cx| { if let Some(request) = view.store.previous() { view.query(request, window, cx); } })))
-                .child(tr_format!("Page %{page} · up to 25 records", page = self.store.page_index + 1))
-                .child(Button::new("sessions-next").debug_selector(|| "sessions-next".into()).label(tr("Next page")).outline().disabled(self.store.loading || self.store.next().is_none()).on_click(cx.listener(|view, _, window, cx| { if let Some(request) = view.store.next() { view.query(request, window, cx); } }))))
+            .child(list_panel::panel(None, table_columns::frame(&self.table, |_, _, _| {}), Some(pager), cx))
     }
 }
 

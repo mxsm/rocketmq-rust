@@ -14,7 +14,10 @@
 
 //! Candidate discovery and real Trace observations in a native read-only workspace.
 
-use crate::components::table_columns::TableColumns;
+use crate::components::{
+    list_panel::{self},
+    table_columns::{self, ResourceTable, TableColumns, text},
+};
 use crate::i18n::{placeholder, tr, tr_format};
 use crate::{
     components::{topic_picker, trace_timeline},
@@ -37,7 +40,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     select::SelectEvent,
-    table::{Column, Table, TableDelegate, TableState},
+    table::{Column, TableDelegate, TableState},
 };
 use rocketmq_dashboard_common::{
     ConnectionScope, DEFAULT_TRACE_TOPIC, MessageMetadataRow, MessagePageExtent, MessageSearchQuery, TopicIdentity,
@@ -56,6 +59,18 @@ struct CandidateTable {
     rows: Vec<MessageMetadataRow>,
     owner: WeakEntity<MessageTraceView>,
 }
+impl ResourceTable for CandidateTable {
+    type Key = rocketmq_dashboard_common::MessageIdentity;
+
+    fn columns_mut(&mut self) -> &mut TableColumns {
+        &mut self.columns
+    }
+
+    fn row_key(&self, row: usize) -> Option<Self::Key> {
+        self.rows.get(row).map(|row| row.identity.clone())
+    }
+}
+
 impl TableDelegate for CandidateTable {
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len()
@@ -65,6 +80,10 @@ impl TableDelegate for CandidateTable {
     }
     fn column(&self, index: usize, _: &App) -> &Column {
         self.columns.column(index)
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        self.columns.header(index)
     }
 
     fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
@@ -81,28 +100,33 @@ impl TableDelegate for CandidateTable {
         let key = self.columns.column(column).key.as_ref();
         if key == "select" {
             let owner = self.owner.clone();
-            return div().child(
-                Button::new(("trace-select-row", row))
-                    .label(tr("Load Trace"))
-                    .outline()
-                    .small()
-                    .debug_selector(move || format!("trace-select-row-{row}"))
-                    .on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |view, cx| view.select(row, window, cx));
-                    }),
-            );
+            return div()
+                .child(
+                    Button::new(("trace-select-row", row))
+                        .label(tr("Load Trace"))
+                        .outline()
+                        .small()
+                        .debug_selector(move || format!("trace-select-row-{row}"))
+                        .on_click(move |_, window, cx| {
+                            let _ = owner.update(cx, |view, cx| view.select(row, window, cx));
+                        }),
+                )
+                .into_any_element();
         }
         let value = match key {
             "id" => item.identity.message_id.clone(),
             "topic" => item.identity.topic.clone(),
             "stored" => format_time(item.store_timestamp),
-            "keys" => item.keys.as_ref().map_or_else(|| "-".into(), |key| key.display()),
+            "keys" => item
+                .keys
+                .as_ref()
+                .map_or_else(|| tr("None").into(), |key| key.display()),
             _ => String::new(),
         };
-        div().px_2().text_sm().overflow_hidden().text_ellipsis().child(value)
+        self.columns.cell(column, value)
     }
-    fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div().p_3().child(tr("No candidate messages returned."))
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        table_columns::empty(tr("No candidate messages returned."), cx)
     }
 }
 
@@ -142,11 +166,11 @@ impl MessageTraceView {
                 CandidateTable {
                     columns: TableColumns::new(
                         [
-                            ("select", "Action", 110.),
-                            ("id", "Physical Message ID", 300.),
-                            ("topic", "Topic", 160.),
-                            ("stored", "Stored (UTC)", 170.),
-                            ("keys", "Keys", 180.),
+                            text("select", "Action", 110.),
+                            text("id", "Physical Message ID", 300.),
+                            text("topic", "Topic", 160.),
+                            text("stored", "Stored (UTC)", 170.),
+                            text("keys", "Keys", 180.),
                         ],
                         cx,
                     ),
@@ -167,7 +191,7 @@ impl MessageTraceView {
                 })
             })
             .collect::<Vec<_>>();
-        subscriptions.extend(TableColumns::observe(&table, |delegate| &mut delegate.columns, cx));
+        subscriptions.extend(TableColumns::observe(&table, cx));
         subscriptions.push(cx.subscribe(&trace_topic, |view, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 view.trace_task = None;
@@ -361,10 +385,7 @@ impl MessageTraceView {
             .rows
             .value()
             .map_or_else(Vec::new, |page| page.rows.clone());
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = rows;
-            cx.notify();
-        });
+        table_columns::update_rows(&self.table, cx, |table| table.rows = rows);
     }
 }
 
@@ -455,7 +476,19 @@ impl Render for MessageTraceView {
                 .w_full()
                 .h(px(230.))
                 .flex_shrink_0()
-                .child(Table::new(&self.table)),
+                .flex()
+                .flex_col()
+                .child(list_panel::panel(
+                    None,
+                    table_columns::frame(&self.table, {
+                        let owner = cx.weak_entity();
+                        move |row, window, cx| {
+                            let _ = owner.update(cx, |view, cx| view.select(row, window, cx));
+                        }
+                    }),
+                    None,
+                    cx,
+                )),
         )
         .child(
             div()

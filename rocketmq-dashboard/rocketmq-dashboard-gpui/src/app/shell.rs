@@ -565,7 +565,15 @@ impl RocketmqDashboard {
                         .pb_3()
                         .child(page_header::render(route.title(), description, cx)),
                 )
-                .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().child(body)),
+                .child(
+                    div()
+                        .w_full()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(body),
+                ),
         )
     }
 }

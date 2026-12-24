@@ -1,0 +1,200 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//! List panels: a toolbar, a scrolling body and a pager. The three kinds of paging differ in what
+//! the data source knows about further pages.
+
+use crate::{
+    i18n::{tr, tr_format},
+    theme::ActivePalette as _,
+};
+use gpui::{App, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+use gpui_component::{
+    Disableable as _, Icon, IconName, Sizable as _,
+    button::Button,
+    input::{Input, InputState},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Paging {
+    /// All matching rows are known.
+    Counted { page: usize, pages: usize, matches: usize },
+    /// The storage returns the cursor of the next page. The number of matches is unknown.
+    Cursor {
+        page: usize,
+        size: usize,
+        previous: bool,
+        next: bool,
+    },
+    /// A scan of Broker queues. A full page may be followed by an empty one.
+    Scan { page: u32, rows: usize, next: bool },
+}
+
+impl Paging {
+    fn label(self) -> String {
+        match self {
+            Self::Counted { page, pages, matches } => tr_format!(
+                "Page %{page} of %{total} · %{count} in total",
+                page = page,
+                total = pages,
+                count = matches,
+            ),
+            Self::Cursor { page, size, .. } => {
+                tr_format!("Page %{page} · up to %{size} records", page = page, size = size)
+            }
+            Self::Scan { page, next: true, .. } => tr_format!("Page %{page} · more pages may follow", page = page),
+            Self::Scan { page, rows: 0, .. } if page > 1 => {
+                tr_format!("Page %{page} · this page is empty", page = page)
+            }
+            Self::Scan { page, .. } => tr_format!("Page %{page}", page = page),
+        }
+    }
+
+    fn previous(self) -> bool {
+        match self {
+            Self::Counted { page, .. } => page > 1,
+            Self::Scan { page, .. } => page > 1,
+            Self::Cursor { previous, .. } => previous,
+        }
+    }
+
+    fn next(self) -> bool {
+        match self {
+            Self::Counted { page, pages, .. } => page < pages,
+            Self::Cursor { next, .. } | Self::Scan { next, .. } => next,
+        }
+    }
+
+    /// `ids` name the Previous and Next buttons. `on_page` receives `true` for the next page.
+    pub fn render(
+        self,
+        ids: [&'static str; 2],
+        busy: bool,
+        on_page: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+        cx: &App,
+    ) -> Div {
+        let button = |forward: bool| {
+            let on_page = on_page.clone();
+            let (id, icon, label, enabled) = if forward {
+                (ids[1], IconName::ChevronRight, tr("Next"), self.next())
+            } else {
+                (ids[0], IconName::ChevronLeft, tr("Previous"), self.previous())
+            };
+            Button::new(id)
+                .debug_selector(move || id.to_owned())
+                .icon(icon)
+                .tooltip(label)
+                .small()
+                .outline()
+                .disabled(busy || !enabled)
+                .on_click(move |_, window, cx| on_page(forward, window, cx))
+        };
+        div()
+            .flex_shrink_0()
+            .w_full()
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.palette().rule)
+            .text_sm()
+            .text_color(cx.palette().secondary_text)
+            .child(self.label())
+            .child(div().flex().gap_2().child(button(false)).child(button(true)))
+    }
+}
+
+/// Filters on the left and page actions on the right. Both wrap in a narrow window.
+pub(crate) fn toolbar(filters: Div, actions: Div) -> Div {
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(filters.flex_1().min_w_0().flex().flex_wrap().items_center().gap_2())
+        .child(actions.flex().flex_wrap().items_center().gap_2())
+}
+
+pub(crate) fn search_field(input: &Entity<InputState>, cx: &App) -> Div {
+    div().flex_1().min_w(px(220.)).max_w(px(360.)).child(
+        Input::new(input).prefix(
+            Icon::new(IconName::Search)
+                .small()
+                .text_color(cx.palette().secondary_text),
+        ),
+    )
+}
+
+/// The bordered surface that fills the remaining page height with scrolling rows.
+pub(crate) fn panel(toolbar: Option<Div>, body: impl IntoElement, pager: Option<Div>, cx: &App) -> Div {
+    let body = div().flex_1().min_h_0().min_w_0().child(body);
+    surface(toolbar, body, pager, cx).flex_1().min_h_0()
+}
+
+/// The same surface at the height of its rows, for a list on a page that scrolls as a whole.
+pub(crate) fn surface(toolbar: Option<Div>, body: Div, pager: Option<Div>, cx: &App) -> Div {
+    div()
+        .flex_shrink_0()
+        .min_w_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.palette().rule)
+        .bg(cx.palette().panel)
+        .children(toolbar.map(|toolbar| toolbar.p_3().border_b_1().border_color(cx.palette().rule)))
+        .child(body)
+        .children(pager)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_of_paging_states_only_what_its_source_knows() {
+        let counted = |page| Paging::Counted {
+            page,
+            pages: 2,
+            matches: 11,
+        };
+        assert_eq!(counted(1).label(), "Page 1 of 2 · 11 in total");
+        assert_eq!((counted(1).previous(), counted(1).next()), (false, true));
+        assert_eq!((counted(2).previous(), counted(2).next()), (true, false));
+
+        let cursor = Paging::Cursor {
+            page: 3,
+            size: 25,
+            previous: true,
+            next: false,
+        };
+        assert_eq!(cursor.label(), "Page 3 · up to 25 records");
+        assert_eq!((cursor.previous(), cursor.next()), (true, false));
+
+        let scan = |page, rows, next| Paging::Scan { page, rows, next };
+        assert_eq!(scan(2, 20, true).label(), "Page 2 · more pages may follow");
+        assert_eq!(scan(3, 0, false).label(), "Page 3 · this page is empty");
+        assert_eq!((scan(3, 0, false).previous(), scan(3, 0, false).next()), (true, false));
+        assert_eq!(scan(1, 0, false).label(), "Page 1");
+        assert_eq!((scan(1, 5, false).previous(), scan(1, 5, false).next()), (false, false));
+    }
+}

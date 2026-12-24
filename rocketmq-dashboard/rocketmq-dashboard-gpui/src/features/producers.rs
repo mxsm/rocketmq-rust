@@ -32,6 +32,7 @@ use rocketmq_dashboard_common::{ConsumerClientObservation, ConsumerObservation, 
 use crate::{
     components::{
         detail_host::{self, DetailClose, DetailHost, DetailPage},
+        list_panel::{self, Paging},
         states,
     },
     features::producers_store::ProducersStore,
@@ -495,6 +496,45 @@ impl Render for ProducersView {
                     ),
             );
         }
+        let toolbar = list_panel::toolbar(
+            div().child(list_panel::search_field(&self.keyword, cx)).child(
+                Button::new("producer-search")
+                    .label(tr("Apply search"))
+                    .outline()
+                    .on_click(cx.listener(|view, _, _, cx| view.apply_filter(cx))),
+            ),
+            div().child(
+                Button::new("producer-refresh")
+                    .label(tr("Refresh"))
+                    .outline()
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.refresh(cx);
+                        view.refresh_topics(window, cx);
+                    })),
+            ),
+        );
+        let owner = cx.weak_entity();
+        let pager = Paging::Counted {
+            page: page.page,
+            pages: page.page_count,
+            matches: page.total,
+        }
+        .render(
+            ["producer-prev-page", "producer-next-page"],
+            false,
+            move |next, _, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    let page = view.store.page;
+                    view.store.set_page(if next {
+                        page.saturating_add(1)
+                    } else {
+                        page.saturating_sub(1)
+                    });
+                    cx.notify();
+                });
+            },
+            cx,
+        );
         div()
             .id("producers-page")
             .size_full()
@@ -515,55 +555,7 @@ impl Render for ProducersView {
                     cx,
                 ))
             })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(Input::new(&self.keyword).w(px(260.)))
-                    .child(
-                        Button::new("producer-search")
-                            .label(tr("Apply search"))
-                            .on_click(cx.listener(|view, _, _, cx| view.apply_filter(cx))),
-                    )
-                    .child(
-                        Button::new("producer-refresh")
-                            .label(tr("Refresh"))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.refresh(cx);
-                                view.refresh_topics(window, cx);
-                            })),
-                    ),
-            )
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("producer-prev-page")
-                            .label(tr("Previous"))
-                            .disabled(page.page <= 1)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.store.set_page(view.store.page.saturating_sub(1));
-                                cx.notify();
-                            })),
-                    )
-                    .child(tr_format!(
-                        "Page %{page} of %{total}",
-                        page = page.page,
-                        total = page.page_count,
-                    ))
-                    .child(
-                        Button::new("producer-next-page")
-                            .label(tr("Next"))
-                            .disabled(page.page >= page.page_count)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.store.set_page(view.store.page.saturating_add(1));
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(list_panel::surface(Some(toolbar), list.p_2(), Some(pager), cx))
             .child(div().h(px(1.)).bg(cx.theme().border))
             .when_some(
                 match &self.store.inventory.state {

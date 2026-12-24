@@ -301,3 +301,30 @@ fn sidebar_entries_open_with_the_keyboard_while_the_sidebar_is_folded(cx: &mut g
     });
     shell.assert_at(&AppRoute::OpsSettings, false);
 }
+
+#[gpui::test]
+fn list_panels_fill_the_page_when_their_columns_are_narrower_than_the_window(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open(cx);
+    for (route, selector) in [
+        (AppRoute::Brokers, "brokers-panel"),
+        (AppRoute::Topics, "topics-panel"),
+        (AppRoute::Consumers, "consumer-inventory-table"),
+        (AppRoute::Messages, "messages-panel"),
+    ] {
+        shell.go(&route);
+        for width in [1024., 1440., 1800., 2560.] {
+            let viewport = size(px(width), px(900.));
+            shell.cx.simulate_resize(viewport);
+            let root = shell.root.clone();
+            for _ in 0..2 {
+                shell.cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
+            }
+            let page = shell.cx.debug_bounds("page-content").unwrap();
+            let panel = shell.cx.debug_bounds(selector).unwrap();
+            assert!(
+                panel.size.width >= page.size.width - px(64.) && panel.right() <= page.right(),
+                "{selector} at {width}: {panel:?} in {page:?}"
+            );
+        }
+    }
+}

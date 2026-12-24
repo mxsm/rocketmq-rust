@@ -273,7 +273,8 @@ impl Palette {
             tab_bar_segmented: self.neutral,
             tab_foreground: self.secondary_text,
             table: self.panel,
-            table_active: self.selected_row,
+            // The table paints this color over the text of the selected row.
+            table_active: self.accent.opacity(0.1),
             table_active_border: self.focus_ring,
             table_even: self.panel,
             table_head: self.faint,
@@ -578,6 +579,15 @@ mod tests {
                 assert_contrast(&format!("{theme} {name} on neutral"), color, palette.neutral, 4.5);
             }
             assert_contrast(&format!("{theme} button hover"), palette.heading, palette.line, 4.5);
+            let highlight = palette
+                .component_colors(&gpui_component::ThemeColor::default())
+                .table_active;
+            assert_contrast(
+                &format!("{theme} text below the selected row highlight"),
+                palette.text.blend(highlight),
+                palette.panel.blend(highlight),
+                4.5,
+            );
         }
     }
 

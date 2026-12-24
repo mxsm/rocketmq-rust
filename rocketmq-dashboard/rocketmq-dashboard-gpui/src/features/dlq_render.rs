@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::components::list_panel::{self, Paging};
 use crate::i18n::{tr, tr_format};
 impl Render for DlqView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -39,6 +40,26 @@ impl Render for DlqView {
                 page = query.page,
             ))
         });
+        let owner = cx.weak_entity();
+        let pager = Paging::Scan {
+            page,
+            rows: self.store.rows.value().map_or(0, |page| page.rows.len()),
+            next,
+        }
+        .render(
+            ["dlq-previous", "dlq-next"],
+            loading || exact_id,
+            move |next, window, cx| {
+                let _ = owner.update(cx, |view, cx| view.page(next, window, cx));
+            },
+            cx,
+        );
+        let results = table_columns::frame(&self.table, {
+            let owner = cx.weak_entity();
+            move |row, window, cx| {
+                let _ = owner.update(cx, |view, cx| view.open_row(row, window, cx));
+            }
+        });
         div().id("dlq-workspace").debug_selector(|| "dlq-workspace".into()).size_full().overflow_y_scrollbar()
             .child(div().w_full().p_4().flex().flex_col().gap_3()
             .child(div().w_full().flex_shrink_0().flex().flex_col().gap_3()
@@ -60,9 +81,6 @@ impl Render for DlqView {
                 .child(div().flex().flex_wrap().gap_2().items_center()
                     .child(Button::new("dlq-search").label(tr("Search")).outline().disabled(!direct).debug_selector(|| "dlq-search".into()).on_click(cx.listener(|view, _, window, cx| view.search(window, cx))))
                     .child(Button::new("dlq-refresh").label(tr("Refresh applied")).outline().disabled(loading || self.store.applied.is_none()).debug_selector(|| "dlq-refresh".into()).on_click(cx.listener(|view, _, window, cx| view.refresh(window, cx))))
-                    .child(Button::new("dlq-previous").label(tr("Previous")).outline().disabled(loading || exact_id || page <= 1).debug_selector(|| "dlq-previous".into()).on_click(cx.listener(|view, _, window, cx| view.page(false, window, cx))))
-                    .child(div().child(tr_format!("Page %{page}", page = page)))
-                    .child(Button::new("dlq-next").label(tr("Next")).outline().disabled(loading || exact_id || !next).debug_selector(|| "dlq-next".into()).on_click(cx.listener(|view, _, window, cx| view.page(true, window, cx))))
                     .child(Button::new("dlq-recover").label(tr("Review selected…")).outline().disabled(!direct || !ready || self.batch_task.is_some() || self.store.selected.is_empty()).debug_selector(|| "dlq-recover".into()).on_click(cx.listener(|view, _, window, cx| view.review_recovery(false, window, cx))))
                     .child(Button::new("dlq-retry-failed").label(tr("Review failed entries…")).outline().disabled(!direct || !ready || self.batch_task.is_some() || self.store.results.as_ref().is_none_or(|result| result.retryable_targets().is_empty())).debug_selector(|| "dlq-retry-failed".into()).on_click(cx.listener(|view, _, window, cx| view.review_recovery(true, window, cx))))
                     .child(Button::new("dlq-export").label(tr("Export applied page CSV…")).outline().disabled(!direct || !ready || self.export_task.is_some()).debug_selector(|| "dlq-export".into()).on_click(cx.listener(|view, _, window, cx| view.export_page(window, cx)))))
@@ -72,7 +90,7 @@ impl Render for DlqView {
                 .children(self.status.as_ref().map(|status| div().text_sm().child(status.to_string())))
                 .children(match &self.store.rows { Loadable::Failed { error, .. } => Some(div().text_sm().text_color(cx.theme().danger).child(error.localized_summary())), _ => None })
             )
-            .child(div().debug_selector(|| "dlq-results-table".into()).w_full().h(px(320.)).flex_shrink_0().child(Table::new(&self.table)))
+            .child(div().debug_selector(|| "dlq-results-table".into()).w_full().h(px(360.)).flex_shrink_0().flex().flex_col().child(list_panel::panel(None, results, Some(pager), cx)))
             .children(self.store.results.as_ref().map(|result| div().flex_shrink_0().flex().flex_col().gap_2()
                 .child(tr("Batch outcomes — unknowns require verification; only failed entries can be reviewed for retry."))
                 .children(result.entries.iter().enumerate().map(|(index, entry)| {
