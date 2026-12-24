@@ -226,7 +226,7 @@ fn run() -> Result<(), AppError> {
         runtime.component("monitor"),
     );
 
-    let app = Application::new().with_assets(assets::component_assets());
+    let app = Application::new().with_assets(assets::DashboardAssets);
     let preference = preferences::Preferences::new(config_store.path(), runtime.component("language-preference"));
     let language = preference.load();
     let exit_preference = preference.clone();

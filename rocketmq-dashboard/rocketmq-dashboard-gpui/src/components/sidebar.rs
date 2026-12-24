@@ -14,9 +14,9 @@
 
 //! Typed navigation data for the official component Sidebar.
 
-use gpui_component::IconName;
+use gpui_component::{Icon, IconName};
 
-use crate::route::AppRoute;
+use crate::{assets::DashboardIcon, route::AppRoute};
 
 /// A typed navigation item, avoiding label or path comparisons in UI event handling.
 #[derive(Clone)]
@@ -25,8 +25,8 @@ pub struct SidebarItem {
     pub route: AppRoute,
     /// Accessible visual label.
     pub label: &'static str,
-    /// Official bundled icon.
-    pub icon: IconName,
+    /// Bundled component icon or project icon.
+    pub icon: Icon,
 }
 
 /// A visual group in the navigation sidebar.
@@ -47,17 +47,17 @@ pub fn navigation_groups() -> Vec<SidebarGroup> {
                 SidebarItem {
                     route: AppRoute::Dashboard,
                     label: "Dashboard",
-                    icon: IconName::LayoutDashboard,
+                    icon: IconName::LayoutDashboard.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Brokers,
                     label: "Brokers",
-                    icon: IconName::Building2,
+                    icon: DashboardIcon::Server.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Topology,
                     label: "Topology",
-                    icon: IconName::Map,
+                    icon: DashboardIcon::Network.into(),
                 },
             ],
         },
@@ -67,22 +67,22 @@ pub fn navigation_groups() -> Vec<SidebarGroup> {
                 SidebarItem {
                     route: AppRoute::Topics,
                     label: "Topics",
-                    icon: IconName::Inbox,
+                    icon: DashboardIcon::Layers.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Consumers,
                     label: "Consumers",
-                    icon: IconName::CircleUser,
+                    icon: DashboardIcon::Users.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Producers,
                     label: "Producers",
-                    icon: IconName::User,
+                    icon: DashboardIcon::RadioTower.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Messages,
                     label: "Messages",
-                    icon: IconName::Search,
+                    icon: IconName::Search.into(),
                 },
             ],
         },
@@ -92,42 +92,42 @@ pub fn navigation_groups() -> Vec<SidebarGroup> {
                 SidebarItem {
                     route: AppRoute::DlqMessages,
                     label: "DLQ Messages",
-                    icon: IconName::TriangleAlert,
+                    icon: DashboardIcon::MailWarning.into(),
                 },
                 SidebarItem {
                     route: AppRoute::MessageTrace,
                     label: "Message Trace",
-                    icon: IconName::Map,
+                    icon: DashboardIcon::Route.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Acl,
                     label: "Access Control",
-                    icon: IconName::User,
+                    icon: DashboardIcon::ShieldCheck.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Monitors,
                     label: "Monitor rules",
-                    icon: IconName::Bell,
+                    icon: DashboardIcon::BellRing.into(),
                 },
                 SidebarItem {
                     route: AppRoute::OpsSettings,
                     label: "Operations Settings",
-                    icon: IconName::Settings,
+                    icon: IconName::Settings.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Audit,
                     label: "Audit",
-                    icon: IconName::File,
+                    icon: DashboardIcon::ScrollText.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Sessions,
                     label: "Sessions",
-                    icon: IconName::CircleUser,
+                    icon: DashboardIcon::History.into(),
                 },
                 SidebarItem {
                     route: AppRoute::Proxy,
                     label: "Proxy",
-                    icon: IconName::PanelRight,
+                    icon: DashboardIcon::Cable.into(),
                 },
             ],
         },

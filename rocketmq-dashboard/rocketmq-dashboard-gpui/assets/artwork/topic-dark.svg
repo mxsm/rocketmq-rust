@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="104" viewBox="0 0 128 104">
+<defs>
+<linearGradient id="iso1a" x1="0" y1="0" x2="100%" y2="70%">
+<stop stop-color="#d1eaff" stop-opacity="0.96"/>
+<stop offset="1" stop-color="#78bfff" stop-opacity="0.88"/></linearGradient>
+<linearGradient id="iso1b" x1="0" y1="0" x2="75%" y2="100%">
+<stop stop-color="#78bfff" stop-opacity="0.95"/>
+<stop offset="1" stop-color="#377eea" stop-opacity="0.97"/></linearGradient>
+<linearGradient id="iso1c" x1="0" y1="0" x2="90%" y2="10%">
+<stop stop-color="#78bfff" stop-opacity="0.97"/>
+<stop offset="1" stop-color="#388bf6" stop-opacity="0.93"/></linearGradient>
+<linearGradient id="iso1d" x1="0" y1="0" x2="100%" y2="70%">
+<stop stop-color="#d1eaff" stop-opacity="1"/>
+<stop offset="1" stop-color="#d1eaff" stop-opacity="0.94"/></linearGradient>
+<linearGradient id="iso1e" x1="0" y1="0" x2="100%" y2="70%">
+<stop stop-color="#d1eaff" stop-opacity="0.94"/>
+<stop offset="1" stop-color="#388bf6" stop-opacity="0.92"/></linearGradient>
+<radialGradient id="iso1h">
+<stop stop-color="#388bf6" stop-opacity="0.13"/>
+<stop offset="1" stop-color="#388bf6" stop-opacity="0"/></radialGradient></defs>
+<ellipse cx="64" cy="57" rx="66" ry="50" fill="url(#iso1h)"/>
+<circle cx="49.66" cy="35.45" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="42.5" cy="39.39" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="35.33" cy="43.34" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="28.16" cy="47.28" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="20.99" cy="51.22" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="13.82" cy="55.17" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="6.66" cy="59.11" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="64" cy="35.45" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="56.83" cy="39.39" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="49.66" cy="43.34" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="42.5" cy="47.28" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="35.33" cy="51.22" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="28.16" cy="55.17" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="20.99" cy="59.11" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="13.82" cy="63.06" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="6.66" cy="67" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="78.34" cy="35.45" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="71.17" cy="39.39" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="64" cy="43.34" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="20.99" cy="67" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="13.82" cy="70.94" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="6.66" cy="74.89" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="85.5" cy="39.39" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="78.34" cy="43.34" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="20.99" cy="74.89" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="13.82" cy="78.83" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="92.67" cy="43.34" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="85.5" cy="47.28" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="28.16" cy="78.83" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="20.99" cy="82.78" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="99.84" cy="47.28" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="92.67" cy="51.22" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="35.33" cy="82.78" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="28.16" cy="86.72" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="107.01" cy="51.22" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="99.84" cy="55.17" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="42.5" cy="86.72" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="35.33" cy="90.66" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="114.18" cy="55.17" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="107.01" cy="59.11" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="49.66" cy="90.66" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="42.5" cy="94.61" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="121.34" cy="59.11" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="114.18" cy="63.06" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="107.01" cy="67" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="64" cy="90.66" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="56.83" cy="94.61" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="49.66" cy="98.55" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="121.34" cy="67" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="114.18" cy="70.94" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="107.01" cy="74.89" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="99.84" cy="78.83" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="92.67" cy="82.78" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="85.5" cy="86.72" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="78.34" cy="90.66" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="71.17" cy="94.61" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="64" cy="98.55" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="121.34" cy="74.89" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="114.18" cy="78.83" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="107.01" cy="82.78" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="99.84" cy="86.72" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="92.67" cy="90.66" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="85.5" cy="94.61" r="0.75" fill="#388bf6" opacity="0.26"/>
+<circle cx="78.34" cy="98.55" r="0.75" fill="#388bf6" opacity="0.26"/>
+<polygon points="64,44.32 105.22,67 64,89.68 22.78,67" fill="#388bf6" stroke="#388bf6" stroke-width="0.8" opacity="0.08" stroke-linejoin="round"/>
+<polyline points="64,44.32 105.22,67 64,89.68 22.78,67 64,44.32" fill="none" stroke="#388bf6" stroke-width="0.8" stroke-linejoin="round" stroke-linecap="round" opacity="0.36"/>
+<polyline points="30.85,71.44 13.82,80.8" fill="none" stroke="#388bf6" stroke-width="0.8" stroke-linejoin="round" stroke-linecap="round" opacity="0.5"/>
+<circle cx="13.82" cy="80.8" r="1.6" fill="#388bf6" opacity="0.62"/>
+<polyline points="94.46,72.92 108.8,80.8" fill="none" stroke="#388bf6" stroke-width="0.8" stroke-linejoin="round" stroke-linecap="round" opacity="0.5"/>
+<circle cx="108.8" cy="80.8" r="1.6" fill="#388bf6" opacity="0.62"/>
+<polyline points="47.87,52.21 32.64,43.83" fill="none" stroke="#388bf6" stroke-width="0.8" stroke-linejoin="round" stroke-linecap="round" opacity="0.5"/>
+<circle cx="32.64" cy="43.83" r="1.6" fill="#388bf6" opacity="0.62"/>
+<polyline points="46.98,80.31 37.12,85.73" fill="none" stroke="#388bf6" stroke-width="0.8" stroke-linejoin="round" stroke-linecap="round" opacity="0.5"/>
+<circle cx="37.12" cy="85.73" r="1.6" fill="#388bf6" opacity="0.62"/>
+<polygon points="33.54,63 64,79.76 64,75.36 33.54,58.6" fill="url(#iso1c)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="94.46,63 64,79.76 64,75.36 94.46,58.6" fill="url(#iso1b)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="64,41.84 94.46,58.6 64,75.36 33.54,58.6" fill="url(#iso1e)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.6" stroke-linejoin="round"/>
+<polyline points="33.54,58.6 64,75.36 94.46,58.6" fill="none" stroke="#fff" stroke-width="0.75" stroke-linejoin="round" stroke-linecap="round" opacity="0.84"/>
+<polygon points="64,45.68 87.3,58.5 64,71.32 40.7,58.5" fill="none" stroke="#fff" stroke-width="0.85" opacity="0.92" stroke-linejoin="round"/>
+<polygon points="33.54,49 64,65.76 64,61.36 33.54,44.6" fill="url(#iso1c)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="94.46,49 64,65.76 64,61.36 94.46,44.6" fill="url(#iso1b)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="64,27.84 94.46,44.6 64,61.36 33.54,44.6" fill="url(#iso1a)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.6" stroke-linejoin="round"/>
+<polyline points="33.54,44.6 64,61.36 94.46,44.6" fill="none" stroke="#fff" stroke-width="0.75" stroke-linejoin="round" stroke-linecap="round" opacity="0.84"/>
+<polygon points="64,31.68 87.3,44.5 64,57.32 40.7,44.5" fill="none" stroke="#fff" stroke-width="0.85" opacity="0.92" stroke-linejoin="round"/>
+<polygon points="33.54,35 64,51.76 64,47.36 33.54,30.6" fill="url(#iso1c)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="94.46,35 64,51.76 64,47.36 94.46,30.6" fill="url(#iso1b)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="64,13.84 94.46,30.6 64,47.36 33.54,30.6" fill="url(#iso1d)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.6" stroke-linejoin="round"/>
+<polyline points="33.54,30.6 64,47.36 94.46,30.6" fill="none" stroke="#fff" stroke-width="0.75" stroke-linejoin="round" stroke-linecap="round" opacity="0.84"/>
+<polygon points="64,17.68 87.3,30.5 64,43.32 40.7,30.5" fill="none" stroke="#fff" stroke-width="0.85" opacity="0.92" stroke-linejoin="round"/>
+<polyline points="51.46,28.33 63.1,21.92 78.34,30.3 66.69,36.71 51.46,28.33" fill="none" stroke="#377eea" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" opacity="0.95"/>
+<polyline points="51.46,28.33 67.58,28.33 66.69,36.71" fill="none" stroke="#377eea" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" opacity="0.98"/>
+<polygon points="28.7,45.77 31.74,47.45 31.74,43.95 28.7,42.27" fill="url(#iso1a)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="34.79,45.77 31.74,47.45 31.74,43.95 34.79,42.27" fill="url(#iso1b)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="31.74,40.6 34.79,42.27 31.74,43.95 28.7,42.27" fill="url(#iso1a)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.6" stroke-linejoin="round"/>
+<polyline points="28.7,42.27 31.74,43.95 34.79,42.27" fill="none" stroke="#fff" stroke-width="0.75" stroke-linejoin="round" stroke-linecap="round" opacity="0.84"/>
+<polygon points="93.21,44.77 96.26,46.45 96.26,42.95 93.21,41.27" fill="url(#iso1a)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="99.3,44.77 96.26,46.45 96.26,42.95 99.3,41.27" fill="url(#iso1b)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="96.26,39.6 99.3,41.27 96.26,42.95 93.21,41.27" fill="url(#iso1a)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.6" stroke-linejoin="round"/>
+<polyline points="93.21,41.27 96.26,42.95 99.3,41.27" fill="none" stroke="#fff" stroke-width="0.75" stroke-linejoin="round" stroke-linecap="round" opacity="0.84"/>
+<polygon points="82.46,74.49 85.5,76.17 85.5,72.67 82.46,70.99" fill="url(#iso1a)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="88.55,74.49 85.5,76.17 85.5,72.67 88.55,70.99" fill="url(#iso1b)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.55" stroke-linejoin="round"/>
+<polygon points="85.5,69.32 88.55,70.99 85.5,72.67 82.46,70.99" fill="url(#iso1a)" stroke="#fff" stroke-opacity="0.66" stroke-width="0.6" stroke-linejoin="round"/>
+<polyline points="82.46,70.99 85.5,72.67 88.55,70.99" fill="none" stroke="#fff" stroke-width="0.75" stroke-linejoin="round" stroke-linecap="round" opacity="0.84"/></svg>

@@ -32,6 +32,7 @@ use gpui_component::{
 use rocketmq_dashboard_common::{BrokerIdentity, DashboardAction, HistoryMetricKind, Observed, dashboard_actions};
 
 use crate::{
+    assets::MetricArt,
     components::{metric_card, trend},
     features::dashboard_store::{DashboardLayout, DashboardStore, ResourceSlot},
     route::AppRoute,
@@ -395,46 +396,34 @@ impl DashboardView {
                     .flex()
                     .flex_wrap()
                     .gap_3()
-                    .child(
-                        metric_card::render(
-                            tr("Brokers"),
-                            observed_u64(overview.broker_count),
-                            theme.foreground,
-                            theme.muted_foreground,
-                            theme.border,
-                        )
-                        .min_w(metric_min_width),
-                    )
-                    .child(
-                        metric_card::render(
-                            tr("Topics"),
-                            observed_u64(overview.topic_count),
-                            theme.foreground,
-                            theme.muted_foreground,
-                            theme.border,
-                        )
-                        .min_w(metric_min_width),
-                    )
-                    .child(
-                        metric_card::render(
-                            tr("Consumers"),
-                            observed_u64(overview.consumer_group_count),
-                            theme.foreground,
-                            theme.muted_foreground,
-                            theme.border,
-                        )
-                        .min_w(metric_min_width),
-                    )
-                    .child(
-                        metric_card::render(
-                            tr("Backlog"),
-                            observed_i64(overview.consumer_backlog),
-                            theme.foreground,
-                            theme.muted_foreground,
-                            theme.border,
-                        )
-                        .min_w(metric_min_width),
-                    ),
+                    .child(metric_card::render(
+                        MetricArt::Broker,
+                        tr("Brokers"),
+                        observed_u64(overview.broker_count),
+                        metric_min_width,
+                        cx,
+                    ))
+                    .child(metric_card::render(
+                        MetricArt::Topic,
+                        tr("Topics"),
+                        observed_u64(overview.topic_count),
+                        metric_min_width,
+                        cx,
+                    ))
+                    .child(metric_card::render(
+                        MetricArt::Consumer,
+                        tr("Consumers"),
+                        observed_u64(overview.consumer_group_count),
+                        metric_min_width,
+                        cx,
+                    ))
+                    .child(metric_card::render(
+                        MetricArt::Backlog,
+                        tr("Backlog"),
+                        observed_i64(overview.consumer_backlog),
+                        metric_min_width,
+                        cx,
+                    )),
             )
             .when(load.has_warning(), |this| {
                 this.child(div().text_sm().text_color(theme.warning).child(tr_format!(

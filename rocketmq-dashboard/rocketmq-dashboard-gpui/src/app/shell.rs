@@ -16,7 +16,7 @@
 
 use gpui::{
     Context, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px,
+    Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, StyledExt as _, WindowExt as _,
@@ -26,6 +26,7 @@ use gpui_component::{
 
 use super::RocketmqDashboard;
 use crate::{
+    assets::APP_MARK,
     components::{
         app_shell::uses_fixed_sidebar,
         page_header,
@@ -90,11 +91,32 @@ impl RocketmqDashboard {
             .collapsible(false)
             .header(
                 div()
-                    .px_4()
-                    .py_4()
-                    .font_semibold()
-                    .text_color(cx.theme().sidebar_foreground)
-                    .child(tr("RocketMQ Dashboard")),
+                    .px_2()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(img(APP_MARK).size(px(36.)).flex_shrink_0())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .line_height(px(22.))
+                                    .font_semibold()
+                                    .text_color(cx.palette().heading)
+                                    .child("RocketMQ"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .font_medium()
+                                    .text_color(cx.palette().auxiliary_text)
+                                    .child("DASHBOARD"),
+                            ),
+                    ),
             )
             .children(groups)
             .footer(
