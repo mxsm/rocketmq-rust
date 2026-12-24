@@ -21,7 +21,7 @@ use gpui::{
     KeyBinding, ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::Button,
     input::{Input, InputEvent, InputState},
     table::{Column, Table, TableDelegate, TableEvent, TableState},
@@ -35,6 +35,7 @@ pub fn init(cx: &mut App) {
 use rocketmq_dashboard_common::{BrokerInventoryItem, BrokerInventorySort, BrokerRole, EndpointAvailability, Observed};
 
 use crate::{
+    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
     features::{
         broker_inspector::{BrokerInspector, BrokerInspectorIntent},
         brokers_store::{BrokerOpenIntent, BrokersStore},
@@ -174,11 +175,30 @@ pub struct BrokersView {
     _subscriptions: [Subscription; 2],
     inspector_subscription: Option<Subscription>,
     pending_route: Option<(String, BrokerTab)>,
-    suppress_sheet_closed: bool,
+    detail_host: DetailHost,
     inventory_task: Option<Task<()>>,
 }
 
 impl EventEmitter<BrokersIntent> for BrokersView {}
+
+impl DetailPage for BrokersView {
+    fn detail_host(&mut self) -> &mut DetailHost {
+        &mut self.detail_host
+    }
+
+    fn release_detail(&mut self, close: DetailClose, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.close_sheet();
+        self.inspector = None;
+        self.inspector_subscription = None;
+        if self.store.take_focus_restore() {
+            self.table.focus_handle(cx).focus(window);
+        }
+        if close == DetailClose::Dismissed {
+            cx.emit(BrokersIntent::SheetClosed);
+        }
+        cx.notify();
+    }
+}
 
 impl BrokersView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
@@ -218,7 +238,7 @@ impl BrokersView {
             _subscriptions: subscriptions,
             inspector_subscription: None,
             pending_route: None,
-            suppress_sheet_closed: false,
+            detail_host: DetailHost::default(),
             inventory_task: None,
         };
         let owner = cx.entity().downgrade();
@@ -257,6 +277,7 @@ impl BrokersView {
                 self.pending_inspectors.push((inspector, completion));
             }
         }
+        self.detail_host.close_sheet(window, cx);
         self.store.inventory.clear();
         self.store.selected = None;
         self.store.filter = Default::default();
@@ -323,10 +344,7 @@ impl BrokersView {
 
     pub fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_route = None;
-        if window.has_active_sheet(cx) {
-            self.suppress_sheet_closed = true;
-            window.close_sheet(cx);
-        }
+        detail_host::close(self, DetailClose::Superseded, window, cx);
     }
 
     fn open_pending_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,6 +398,7 @@ impl BrokersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        detail_host::close(self, DetailClose::Superseded, window, cx);
         let Ok(intent) = self.store.select(item.identity, tab) else {
             return;
         };
@@ -388,10 +407,6 @@ impl BrokersView {
 
     fn open_sheet(&mut self, intent: BrokerOpenIntent, emit_route: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.table.focus_handle(cx).focus(window);
-        if window.has_active_sheet(cx) {
-            self.suppress_sheet_closed = true;
-            window.close_sheet(cx);
-        }
         let inspector = cx.new(|cx| {
             BrokerInspector::new(
                 window,
@@ -419,30 +434,13 @@ impl BrokersView {
             },
         ));
         self.inspector = Some(inspector.clone());
-        let view = cx.entity().downgrade();
         let title = format!("{} · {}", intent.identity.broker_name, intent.identity.address);
-        window.open_sheet(cx, move |sheet, _, _| {
-            let view = view.clone();
-            sheet
-                .title(title.clone())
-                .size(px(720.))
-                .on_close(move |_, window, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        view.store.close_sheet();
-                        view.inspector = None;
-                        view.inspector_subscription = None;
-                        if view.store.take_focus_restore() {
-                            view.table.focus_handle(cx).focus(window);
-                        }
-                        let emit_close = !view.suppress_sheet_closed;
-                        view.suppress_sheet_closed = false;
-                        if emit_close {
-                            cx.emit(BrokersIntent::SheetClosed);
-                        }
-                    });
-                })
-                .child(inspector.clone())
-        });
+        detail_host::open(
+            self,
+            move |sheet, _, _| sheet.title(title.clone()).size(px(720.)).child(inspector.clone()),
+            window,
+            cx,
+        );
         if emit_route {
             cx.emit(BrokersIntent::Navigate(intent.route));
         }

@@ -31,8 +31,8 @@ mod topics;
 mod topology;
 
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
@@ -47,6 +47,7 @@ use rocketmq_dashboard_common::EnvironmentId;
 use crate::{
     components::{
         app_shell::uses_fixed_sidebar,
+        detail_host::{self, DetailClose, DetailPage},
         dialog, page_header,
         sidebar::{SidebarGroup, SidebarItem, is_active, navigation_groups},
         states, status_badge, toast,
@@ -518,11 +519,7 @@ impl RocketmqDashboard {
 
     fn navigate_now(&mut self, route: AppRoute, window: &mut Window, cx: &mut Context<Self>) {
         self.history.navigate(route);
-        self.sync_message_route(window, cx);
-        self.sync_broker_route(window, cx);
-        self.sync_topic_route(window, cx);
-        self.sync_consumer_route(window, cx);
-        self.sync_monitor_route(window, cx);
+        self.sync_routes(window, cx);
         cx.notify();
     }
 
@@ -534,11 +531,7 @@ impl RocketmqDashboard {
             return;
         }
         if self.history.back().is_some() {
-            self.sync_message_route(window, cx);
-            self.sync_broker_route(window, cx);
-            self.sync_topic_route(window, cx);
-            self.sync_consumer_route(window, cx);
-            self.sync_monitor_route(window, cx);
+            self.sync_routes(window, cx);
             cx.notify();
         }
     }
@@ -551,11 +544,7 @@ impl RocketmqDashboard {
             return;
         }
         if self.history.forward().is_some() {
-            self.sync_message_route(window, cx);
-            self.sync_broker_route(window, cx);
-            self.sync_topic_route(window, cx);
-            self.sync_consumer_route(window, cx);
-            self.sync_monitor_route(window, cx);
+            self.sync_routes(window, cx);
             cx.notify();
         }
     }
@@ -627,20 +616,12 @@ impl RocketmqDashboard {
                         PendingDiscardAction::Navigate(target) => dashboard.navigate_now(target, window, cx),
                         PendingDiscardAction::Back => {
                             let _ = dashboard.history.back();
-                            dashboard.sync_message_route(window, cx);
-                            dashboard.sync_broker_route(window, cx);
-                            dashboard.sync_topic_route(window, cx);
-                            dashboard.sync_consumer_route(window, cx);
-                            dashboard.sync_monitor_route(window, cx);
+                            dashboard.sync_routes(window, cx);
                             cx.notify();
                         }
                         PendingDiscardAction::Forward => {
                             let _ = dashboard.history.forward();
-                            dashboard.sync_message_route(window, cx);
-                            dashboard.sync_broker_route(window, cx);
-                            dashboard.sync_topic_route(window, cx);
-                            dashboard.sync_consumer_route(window, cx);
-                            dashboard.sync_monitor_route(window, cx);
+                            dashboard.sync_routes(window, cx);
                             cx.notify();
                         }
                         PendingDiscardAction::CloseWindow => window.remove_window(),
@@ -789,6 +770,52 @@ impl RocketmqDashboard {
             self.sync_monitor_route(window, cx);
         }
         cx.notify();
+    }
+
+    /// Projects the current route onto every page.
+    ///
+    /// All superseded details close before the current route opens one, because the Root shows a
+    /// single Sheet and a late close would hide the new detail.
+    fn sync_routes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_message_route(window, cx);
+        self.close_superseded_details(window, cx);
+        self.sync_broker_route(window, cx);
+        self.sync_topic_route(window, cx);
+        self.sync_consumer_route(window, cx);
+        self.sync_monitor_route(window, cx);
+    }
+
+    fn close_superseded_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let route = self.history.current();
+        let pages = &self.legacy_pages;
+        if !matches!(route, AppRoute::BrokerDetail { .. }) {
+            pages.brokers.update(cx, |view, cx| view.close_detail(window, cx));
+        }
+        if !matches!(route, AppRoute::TopicDetail { .. }) {
+            pages.topics.update(cx, |view, cx| view.close_detail(window, cx));
+        }
+        if !matches!(route, AppRoute::ConsumerDetail { .. }) {
+            pages.consumers.update(cx, |view, cx| view.close_detail(window, cx));
+        }
+        if !matches!(route, AppRoute::Producers) {
+            pages.producers.update(cx, |view, cx| view.close_client(window, cx));
+        }
+    }
+
+    /// Dismisses whichever page detail is visible, so the caller can use the Root Sheet.
+    fn dismiss_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        fn dismiss<P: DetailPage>(page: &Entity<P>, window: &mut Window, cx: &mut App) {
+            page.update(cx, |page, cx| {
+                detail_host::close(page, DetailClose::Dismissed, window, cx)
+            });
+        }
+        let pages = &self.legacy_pages;
+        dismiss(&pages.brokers, window, cx);
+        dismiss(&pages.topics, window, cx);
+        dismiss(&pages.consumers, window, cx);
+        dismiss(&pages.producers, window, cx);
+        dismiss(&pages.messages, window, cx);
+        dismiss(&pages.dlq, window, cx);
     }
 
     fn sync_message_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1093,6 +1120,7 @@ impl RocketmqDashboard {
     }
 
     fn open_navigation_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_details(window, cx);
         // Buttons intentionally avoid taking mouse focus. Set the stable trigger focus first so
         // Root can restore it after the Sheet closes.
         self.navigation_trigger_focus.focus(window);
@@ -1104,6 +1132,12 @@ impl RocketmqDashboard {
                 .size(px(320.))
                 .child(drawer_sidebar(current.clone(), view.clone()))
         });
+    }
+
+    fn select_from_drawer(&mut self, route: AppRoute, window: &mut Window, cx: &mut Context<Self>) {
+        // The drawer has no owning page, so navigation does not close it.
+        window.close_sheet(cx);
+        self.navigate(route, window, cx);
     }
 
     fn render_startup_loading(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1733,7 +1767,7 @@ fn drawer_sidebar_group(
                 .active(active)
                 .on_click(move |_, window, cx| {
                     let _ = item_view.update(cx, |dashboard, cx| {
-                        dashboard.navigate(route.clone(), window, cx);
+                        dashboard.select_from_drawer(route.clone(), window, cx);
                     });
                 }),
         )
@@ -1741,6 +1775,9 @@ fn drawer_sidebar_group(
     GpuiSidebarGroup::new(tr(group.label)).child(menu)
 }
 
+#[cfg(test)]
+#[path = "app/detail_routes_tests.rs"]
+mod detail_routes_tests;
 #[cfg(test)]
 #[path = "app/tests.rs"]
 pub(crate) mod tests;

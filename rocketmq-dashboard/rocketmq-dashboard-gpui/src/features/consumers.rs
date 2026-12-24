@@ -25,7 +25,7 @@ use gpui::{
     div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     table::{Column, Table, TableDelegate, TableEvent, TableState},
@@ -37,6 +37,7 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
+    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
     features::{
         consumer_detail::{CONSUMER_SHEET_WIDTH, ConsumerDetail, ConsumerDetailIntent},
         consumers_store::ConsumersStore,
@@ -213,10 +214,31 @@ pub struct ConsumersView {
     mutation_outcome: Option<ConsumerMutationReport>,
     mutation_replay_blocked: bool,
     pending_route: Option<(String, ConsumerTab)>,
-    suppress_sheet_closed: bool,
+    detail_host: DetailHost,
 }
 
 impl EventEmitter<ConsumersIntent> for ConsumersView {}
+
+impl DetailPage for ConsumersView {
+    fn detail_host(&mut self) -> &mut DetailHost {
+        &mut self.detail_host
+    }
+
+    fn release_detail(&mut self, close: DetailClose, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(detail) = self.detail.take() {
+            detail.update(cx, |detail, cx| detail.discard_queries(cx));
+        }
+        self.detail_subscription = None;
+        self.store.close_detail();
+        if self.store.take_focus_restore() {
+            self.table.focus_handle(cx).focus(window);
+        }
+        if close == DetailClose::Dismissed {
+            cx.emit(ConsumersIntent::SheetClosed);
+        }
+        cx.notify();
+    }
+}
 
 impl ConsumersView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
@@ -277,7 +299,7 @@ impl ConsumersView {
             mutation_outcome: None,
             mutation_replay_blocked: false,
             pending_route: None,
-            suppress_sheet_closed: false,
+            detail_host: DetailHost::default(),
         };
         let owner = cx.entity().downgrade();
         view.table
@@ -341,6 +363,7 @@ impl ConsumersView {
                 self.pending_details.push((detail, completion));
             }
         }
+        self.detail_host.close_sheet(window, cx);
         self.store.clear_for_revision();
         self.store.draft_filter = Default::default();
         self.store.applied_filter = Default::default();
@@ -412,19 +435,7 @@ impl ConsumersView {
 
     pub fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_route = None;
-        let Some(detail) = self.detail.take() else {
-            return;
-        };
-        detail.update(cx, |detail, cx| detail.discard_queries(cx));
-        self.detail_subscription = None;
-        self.store.close_detail();
-        if window.has_active_sheet(cx) {
-            window.close_sheet(cx);
-        }
-        if self.store.take_focus_restore() {
-            self.table.focus_handle(cx).focus(window);
-        }
-        cx.notify();
+        detail_host::close(self, DetailClose::Superseded, window, cx);
     }
 
     fn open_pending_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,16 +493,9 @@ impl ConsumersView {
         else {
             return;
         };
-        if let Some(previous) = self.detail.take() {
-            previous.update(cx, |detail, cx| detail.discard_queries(cx));
-        }
-        self.detail_subscription = None;
+        detail_host::close(self, DetailClose::Superseded, window, cx);
         self.store.open_route(group.clone(), tab);
         self.table.focus_handle(cx).focus(window);
-        if window.has_active_sheet(cx) {
-            self.suppress_sheet_closed = true;
-            window.close_sheet(cx);
-        }
         let detail = cx.new(|cx| {
             ConsumerDetail::new(
                 self.services.clone(),
@@ -518,42 +522,28 @@ impl ConsumersView {
                 ConsumerDetailIntent::Deleted(inventory) => {
                     view.store.inventory.replace(inventory.clone());
                     view.sync_table(cx);
-                    window.close_sheet(cx);
+                    detail_host::close(view, DetailClose::Dismissed, window, cx);
                 }
             },
         ));
         self.detail = Some(detail.clone());
-        let owner = cx.entity().downgrade();
         let title = group.as_str().to_owned();
-        window.open_sheet(cx, move |sheet, window, _| {
-            let owner = owner.clone();
-            sheet
-                .title(div().flex_1().min_w_0().truncate().child(title.clone()))
-                .size(window.viewport_size().width.min(CONSUMER_SHEET_WIDTH))
-                .w_full()
-                .min_w_0()
-                .h_full()
-                .min_h_0()
-                .p_0()
-                .on_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |view, cx| {
-                        view.store.close_detail();
-                        if let Some(detail) = view.detail.take() {
-                            detail.update(cx, |detail, cx| detail.discard_queries(cx));
-                        }
-                        view.detail_subscription = None;
-                        if view.store.take_focus_restore() {
-                            view.table.focus_handle(cx).focus(window);
-                        }
-                        let emit = !view.suppress_sheet_closed;
-                        view.suppress_sheet_closed = false;
-                        if emit {
-                            cx.emit(ConsumersIntent::SheetClosed);
-                        }
-                    });
-                })
-                .child(detail.clone())
-        });
+        detail_host::open(
+            self,
+            move |sheet, window, _| {
+                sheet
+                    .title(div().flex_1().min_w_0().truncate().child(title.clone()))
+                    .size(window.viewport_size().width.min(CONSUMER_SHEET_WIDTH))
+                    .w_full()
+                    .min_w_0()
+                    .h_full()
+                    .min_h_0()
+                    .p_0()
+                    .child(detail.clone())
+            },
+            window,
+            cx,
+        );
         if emit_route && let Ok(group) = RouteKey::parse(group.as_str()) {
             cx.emit(ConsumersIntent::Navigate(AppRoute::ConsumerDetail { group, tab }));
         }
@@ -625,9 +615,7 @@ impl ConsumersView {
         if let Some(detail) = self.detail.take() {
             detail.update(cx, |detail, cx| detail.clear_for_environment(self.revision, window, cx));
         }
-        if window.has_active_sheet(cx) {
-            window.close_sheet(cx);
-        }
+        self.detail_host.close_sheet(window, cx);
         self.store.clear_for_revision();
         self.pending_route = reopen;
         self.create_dialog = None;

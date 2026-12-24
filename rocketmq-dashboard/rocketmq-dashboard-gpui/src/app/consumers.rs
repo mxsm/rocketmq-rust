@@ -35,11 +35,6 @@ impl RocketmqDashboard {
     }
 
     pub(super) fn sync_consumer_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.history.current(), AppRoute::Producers) {
-            self.legacy_pages
-                .producers
-                .update(cx, |view, cx| view.close_owned_sheet(window, cx));
-        }
         match self.history.current().clone() {
             AppRoute::ConsumerDetail { group, tab } => {
                 self.legacy_pages
@@ -50,23 +45,16 @@ impl RocketmqDashboard {
                     .update(cx, |view, cx| view.ensure_loaded(window, cx));
             }
             AppRoute::Consumers => {
-                self.legacy_pages.consumers.update(cx, |view, cx| {
-                    view.close_detail(window, cx);
-                    view.ensure_loaded(window, cx);
-                });
-            }
-            AppRoute::Producers => {
                 self.legacy_pages
                     .consumers
-                    .update(cx, |view, cx| view.close_detail(window, cx));
+                    .update(cx, |view, cx| view.ensure_loaded(window, cx));
+            }
+            AppRoute::Producers => {
                 self.legacy_pages
                     .producers
                     .update(cx, |view, cx| view.ensure_loaded(window, cx));
             }
-            _ => self
-                .legacy_pages
-                .consumers
-                .update(cx, |view, cx| view.close_detail(window, cx)),
+            _ => {}
         }
     }
 

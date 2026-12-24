@@ -17,18 +17,24 @@
 use crate::i18n::{tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::Button,
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    sheet::Sheet,
 };
 use rocketmq_dashboard_common::{ConsumerClientObservation, ConsumerObservation, ConsumerObservationState};
 
-use crate::{features::producers_store::ProducersStore, services::AppServices, state::Loadable};
+use crate::{
+    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
+    features::producers_store::ProducersStore,
+    services::AppServices,
+    state::Loadable,
+};
 
 #[derive(Clone)]
 struct ProducerTopicOption(String);
@@ -57,7 +63,19 @@ pub struct ProducersView {
     topics_task: Option<Task<()>>,
     connections_task: Option<Task<()>>,
     validation_error: Option<&'static str>,
-    client_sheet_open: bool,
+    detail_host: DetailHost,
+}
+
+impl DetailPage for ProducersView {
+    fn detail_host(&mut self) -> &mut DetailHost {
+        &mut self.detail_host
+    }
+
+    fn release_detail(&mut self, _: DetailClose, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.close_client();
+        self.topic.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
 }
 
 impl ProducersView {
@@ -114,7 +132,7 @@ impl ProducersView {
             topics_task: None,
             connections_task: None,
             validation_error: None,
-            client_sheet_open: false,
+            detail_host: DetailHost::default(),
         }
     }
 
@@ -149,7 +167,7 @@ impl ProducersView {
         self.store.draft_query = Default::default();
         self.store.page = 1;
         self.validation_error = None;
-        self.client_sheet_open = false;
+        self.detail_host.close_sheet(window, cx);
         for input in [&self.keyword, &self.topic, &self.group] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -267,7 +285,7 @@ impl ProducersView {
         self.connections_task = None;
         self.store.connections.clear();
         self.store.applied_query = None;
-        self.close_owned_sheet(window, cx);
+        self.close_client(window, cx);
         self.use_group(group, window, cx);
     }
 
@@ -283,10 +301,7 @@ impl ProducersView {
         let Some(request) = self.store.begin_connections(self.revision) else {
             return;
         };
-        if self.client_sheet_open {
-            window.close_sheet(cx);
-            self.client_sheet_open = false;
-        }
+        self.detail_host.close_sheet(window, cx);
         self.topic.update(cx, |input, cx| input.focus(window, cx));
         let services = self.services.clone();
         self.connections_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -299,113 +314,89 @@ impl ProducersView {
     }
 
     fn open_client(&mut self, client: ConsumerClientObservation, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_sheet(cx) {
-            if self.client_sheet_open {
-                window.close_sheet(cx);
-            } else {
-                return;
-            }
-        }
+        detail_host::close(self, DetailClose::Superseded, window, cx);
         self.store.select_client(client.identity.clone());
-        self.client_sheet_open = true;
-        let owner = cx.entity().downgrade();
-        let apply_owner = owner.clone();
-        let copy_owner = owner.clone();
+        let apply_owner = cx.entity().downgrade();
+        let copy_owner = apply_owner.clone();
         let copy_session = self.session_owner.clone();
         let copy_revision = self.revision;
         let topic = self.topic.clone();
         let group = self.group.clone();
         let title = client.identity.as_str().to_owned();
-        window.open_sheet(cx, move |sheet, _, _| {
-            let owner = owner.clone();
+        let build = move |sheet: Sheet, _: &mut Window, _: &mut App| {
             let apply_owner = apply_owner.clone();
-            sheet
-                .title(title.clone())
-                .size(px(520.))
-                .on_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |view, cx| {
-                        view.client_sheet_open = false;
-                        view.store.close_client();
-                        view.topic.update(cx, |input, cx| input.focus(window, cx));
-                        cx.notify();
-                    });
-                })
-                .child(
-                    div()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(tr_format!("Client: %{client}", client = client.identity.as_str(),))
-                        .child(tr_format!("Address: %{address}", address = client.address,))
-                        .child(tr_format!("Language: %{language}", language = client.language,))
-                        .child(tr_format!(
-                            "Version: %{description} (%{version})",
-                            description = client.version_description,
-                            version = client.version,
-                        ))
-                        .children(
-                            [
-                                (
-                                    "producer-copy-client",
-                                    tr("Copy client ID"),
-                                    client.identity.as_str().to_owned(),
-                                ),
-                                ("producer-copy-address", tr("Copy address"), client.address.clone()),
-                                ("producer-copy-language", tr("Copy language"), client.language.clone()),
-                                (
-                                    "producer-copy-version",
-                                    tr("Copy version"),
-                                    format!("{} ({})", client.version_description, client.version),
-                                ),
-                            ]
-                            .into_iter()
-                            .map(|(id, label, value)| {
-                                let copy_owner = copy_owner.clone();
-                                let copy_session = copy_session.clone();
-                                Button::new(id)
-                                    .debug_selector(move || id.to_owned())
-                                    .label(label)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = copy_owner.update(cx, |view, cx| {
-                                            view.access_task = Some(crate::components::protected_action::copy(
-                                                view.services.clone(),
-                                                copy_session.clone(),
-                                                copy_revision,
-                                                value.clone(),
-                                                window,
-                                                cx,
-                                            ));
-                                        });
-                                    })
-                            }),
-                        )
-                        .child(div().h(px(1.)))
-                        .child(tr("Apply a different Topic + Group identity"))
-                        .child(Input::new(&topic))
-                        .child(Input::new(&group))
-                        .child(
-                            Button::new("producer-sheet-apply-query")
-                                .label(tr("Apply and close client"))
-                                .debug_selector(|| "producer-sheet-apply-query".to_owned())
+            sheet.title(title.clone()).size(px(520.)).child(
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(tr_format!("Client: %{client}", client = client.identity.as_str(),))
+                    .child(tr_format!("Address: %{address}", address = client.address,))
+                    .child(tr_format!("Language: %{language}", language = client.language,))
+                    .child(tr_format!(
+                        "Version: %{description} (%{version})",
+                        description = client.version_description,
+                        version = client.version,
+                    ))
+                    .children(
+                        [
+                            (
+                                "producer-copy-client",
+                                tr("Copy client ID"),
+                                client.identity.as_str().to_owned(),
+                            ),
+                            ("producer-copy-address", tr("Copy address"), client.address.clone()),
+                            ("producer-copy-language", tr("Copy language"), client.language.clone()),
+                            (
+                                "producer-copy-version",
+                                tr("Copy version"),
+                                format!("{} ({})", client.version_description, client.version),
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(id, label, value)| {
+                            let copy_owner = copy_owner.clone();
+                            let copy_session = copy_session.clone();
+                            Button::new(id)
+                                .debug_selector(move || id.to_owned())
+                                .label(label)
                                 .on_click(move |_, window, cx| {
-                                    let _ = apply_owner.update(cx, |view, cx| view.apply_query(window, cx));
-                                }),
-                        )
-                        .child(div().whitespace_normal().child(tr(
-                            "Read-only observation. No status, TPS, latency, or last-updated value is inferred.",
-                        ))),
-                )
-        });
+                                    let _ = copy_owner.update(cx, |view, cx| {
+                                        view.access_task = Some(crate::components::protected_action::copy(
+                                            view.services.clone(),
+                                            copy_session.clone(),
+                                            copy_revision,
+                                            value.clone(),
+                                            window,
+                                            cx,
+                                        ));
+                                    });
+                                })
+                        }),
+                    )
+                    .child(div().h(px(1.)))
+                    .child(tr("Apply a different Topic + Group identity"))
+                    .child(Input::new(&topic))
+                    .child(Input::new(&group))
+                    .child(
+                        Button::new("producer-sheet-apply-query")
+                            .label(tr("Apply and close client"))
+                            .debug_selector(|| "producer-sheet-apply-query".to_owned())
+                            .on_click(move |_, window, cx| {
+                                let _ = apply_owner.update(cx, |view, cx| view.apply_query(window, cx));
+                            }),
+                    )
+                    .child(div().whitespace_normal().child(tr(
+                        "Read-only observation. No status, TPS, latency, or last-updated value is inferred.",
+                    ))),
+            )
+        };
+        detail_host::open(self, build, window, cx);
     }
 
-    pub fn close_owned_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.client_sheet_open {
-            window.close_sheet(cx);
-            self.client_sheet_open = false;
-            self.store.close_client();
-            self.topic.update(cx, |input, cx| input.focus(window, cx));
-        }
+    pub fn close_client(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        detail_host::close(self, DetailClose::Superseded, window, cx);
     }
 
     fn render_connections(&self, cx: &mut Context<Self>) -> gpui::Div {

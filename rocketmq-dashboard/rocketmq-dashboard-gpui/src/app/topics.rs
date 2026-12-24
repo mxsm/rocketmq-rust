@@ -38,14 +38,9 @@ impl RocketmqDashboard {
                 .topics
                 .update(cx, |topics, cx| topics.open_route(topic.as_str(), tab, window, cx));
         } else if matches!(self.history.current(), AppRoute::Topics) {
-            self.legacy_pages.topics.update(cx, |topics, cx| {
-                topics.close_detail(window, cx);
-                topics.ensure_loaded(window, cx);
-            });
-        } else {
             self.legacy_pages
                 .topics
-                .update(cx, |topics, cx| topics.close_detail(window, cx));
+                .update(cx, |topics, cx| topics.ensure_loaded(window, cx));
         }
     }
 

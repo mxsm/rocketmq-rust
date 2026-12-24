@@ -47,10 +47,6 @@ impl RocketmqDashboard {
             self.legacy_pages
                 .brokers
                 .update(cx, |brokers, cx| brokers.open_route(broker.as_str(), tab, window, cx));
-        } else {
-            self.legacy_pages
-                .brokers
-                .update(cx, |brokers, cx| brokers.close_detail(window, cx));
         }
     }
 
