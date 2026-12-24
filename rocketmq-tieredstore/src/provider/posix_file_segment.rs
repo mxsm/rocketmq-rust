@@ -72,9 +72,11 @@ impl PathAccess {
 /// Read-only cumulative POSIX provider I/O counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PosixProviderIoSnapshot {
-    /// Provider read calls attempted by this provider and its clones.
+    /// Counts `read` calls that passed path resolution, including later failures.
+    /// This count is shared by the provider and its clones.
     pub read_operations: u64,
-    /// Provider write calls attempted by this provider and its clones.
+    /// Counts `write` calls that passed path resolution, including later failures.
+    /// This count is shared by the provider and its clones and excludes `atomic_write`.
     pub write_operations: u64,
     /// Bytes returned by successful provider reads.
     pub bytes_read: u64,
