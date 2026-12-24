@@ -37,8 +37,8 @@ mod oneway;
 /// ```
 /// use rocketmq_transport::api::ResponseAction;
 ///
-/// fn inspect(outcome: ResponseAction) {
-///     match outcome {
+/// fn inspect(action: ResponseAction) {
+///     match action {
 ///         ResponseAction::Reply(response) => {
 ///             let _ = response.response_code();
 ///         }
@@ -55,8 +55,8 @@ mod oneway;
 /// ```compile_fail
 /// use rocketmq_transport::api::ResponseAction;
 ///
-/// fn outcomes_are_affine(outcome: &ResponseAction) {
-///     let _: ResponseAction = outcome.clone();
+/// fn response_action_cannot_be_cloned(action: &ResponseAction) {
+///     let _: ResponseAction = action.clone();
 /// }
 /// ```
 ///
