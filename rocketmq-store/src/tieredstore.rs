@@ -161,16 +161,14 @@ impl PullWalPin {
         (offset < end as u64).then(|| offset / segment_size * segment_size)
     }
 
-    async fn sample<P: TieredStoreProvider>(
-        &self,
-        pull: &PullDispatcher<P>,
-        recovered: i64,
-    ) -> Result<u64, StoreError> {
+    /// Read the last durable cursors. `metadataFlushInterval` alone decides
+    /// how often the tiered metadata reaches the disk.
+    fn sample<P: TieredStoreProvider>(&self, pull: &PullDispatcher<P>, recovered: i64) -> Result<u64, StoreError> {
         // Sample before inspecting the CQ. Notifications can precede local
         // visibility, and new queues can arrive while a checkpoint is in flight.
         let mut safe = self.completed.load(Ordering::Acquire).max(recovered).max(0);
         let mut cursors = std::collections::HashMap::new();
-        for queue in pull.checkpointed_queues().await? {
+        for queue in pull.durable_queues() {
             cursors.insert((CheetahString::from(queue.topic), queue.queue_id), queue.max_offset);
         }
         let keys: Vec<_> = self
@@ -235,7 +233,7 @@ impl PullWalPin {
                     if !pull.is_master() {
                         continue;
                     }
-                    let next = match pin.sample(&pull, recovered).await {
+                    let next = match pin.sample(&pull, recovered) {
                         Ok(offset) => offset,
                         Err(error) => {
                             warn!(%error, "tiered WAL position unavailable, retaining all local segments");
@@ -404,6 +402,12 @@ impl TieredStoreDecorator {
             return None;
         }
         self.pin.as_ref().and_then(|pin| pin.minimum_pinned_wal_segment())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sample_pin(&self) -> u64 {
+        let pin = self.pin.as_ref().unwrap();
+        pin.sample(self.store.pull_dispatcher().unwrap(), 0).unwrap()
     }
 
     /// Only the forced disk watermark may release tiered retention. Other

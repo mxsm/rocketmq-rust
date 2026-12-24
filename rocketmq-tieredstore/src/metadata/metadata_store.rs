@@ -14,6 +14,7 @@
 
 use crate::file::FileSegmentType;
 use crate::provider::TieredStoreProvider;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -124,6 +125,38 @@ struct PersistedQueue {
     // Sparse, half-open queue offset ranges. Old snapshots have no gaps.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
     gaps: Vec<[i64; 2]>,
+    /// End of this history in the last snapshot that reached the disk.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    durable_end: Option<i64>,
+    /// Revision that started this history. A snapshot taken before a rewind
+    /// or a deletion must not vouch for the rows that replaced it.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    since: u64,
+}
+
+impl PersistedQueue {
+    fn new(queue: TopicQueueMetadata, since: u64) -> Self {
+        Self {
+            queue,
+            consume_queue_end: None,
+            commit_log_end: None,
+            gaps: Vec::new(),
+            durable_end: None,
+            since,
+        }
+    }
+
+    fn end(&self) -> i64 {
+        self.queue.max_offset.max(self.gaps.last().map_or(0, |gap| gap[1]))
+    }
+
+    fn replace(&mut self, queue: TopicQueueMetadata, revision: u64) {
+        self.queue = queue;
+        if self.durable_end.is_some_and(|durable| self.end() < durable) {
+            self.durable_end = None;
+            self.since = revision;
+        }
+    }
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
@@ -327,10 +360,13 @@ impl JsonMetadataStore {
             }
 
             // A failed sync/replace leaves every generation pending.
-            state
-                .write()
-                .pending_sync
-                .retain(|_, revision| *revision > snapshot.revision);
+            let mut current = state.write();
+            current.pending_sync.retain(|_, revision| *revision > snapshot.revision);
+            for (key, saved) in &snapshot.queues {
+                if let Some(row) = current.queues.get_mut(key).filter(|row| row.since == saved.since) {
+                    row.durable_end = Some(saved.end());
+                }
+            }
             flushed.store(snapshot.revision, Ordering::Release);
             Ok(())
         };
@@ -355,6 +391,9 @@ impl JsonMetadataStore {
             _ => {}
         }
         state.version = state.version.max(METADATA_VERSION);
+        for row in state.queues.values_mut() {
+            row.durable_end = Some(row.end());
+        }
         Ok(state)
     }
 
@@ -558,17 +597,26 @@ impl JsonMetadataStore {
             max_offset: start,
             update_timestamp: rocketmq_runtime::common::time_utils::current_millis() as i64,
         };
-        state.queues.insert(
-            key,
-            PersistedQueue {
-                queue,
-                consume_queue_end: None,
-                commit_log_end: None,
-                gaps: Vec::new(),
-            },
-        );
         state.revision += 1;
+        let row = PersistedQueue::new(queue, state.revision);
+        state.queues.insert(key, row);
         start
+    }
+
+    /// Queue ends in the last snapshot on disk, including recorded gaps.
+    /// This performs no I/O. A queue without a durable end is left out.
+    pub(crate) fn durable_queues(&self) -> Vec<TopicQueueMetadata> {
+        self.state
+            .read()
+            .queues
+            .values()
+            .filter_map(|row| {
+                Some(TopicQueueMetadata {
+                    max_offset: row.durable_end?,
+                    ..row.queue.clone()
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn queue_gap_summary(&self, topic: &str, queue_id: i32) -> (u64, i64) {
@@ -603,21 +651,19 @@ impl JsonMetadataStore {
     ) -> Result<(), StoreError> {
         let key = Self::queue_key(&queue.topic, queue.queue_id);
         let mut state = self.state.write();
-        let gaps = state
-            .queues
-            .get_mut(&key)
-            .map(|row| std::mem::take(&mut row.gaps))
-            .unwrap_or_default();
-        state.queues.insert(
-            key,
-            PersistedQueue {
-                consume_queue_end: Some(queue.max_offset),
-                commit_log_end: Some(commit_log_end),
-                queue,
-                gaps,
-            },
-        );
         state.revision += 1;
+        let revision = state.revision;
+        let end = queue.max_offset;
+        let row = match state.queues.entry(key) {
+            Entry::Occupied(row) => {
+                let row = row.into_mut();
+                row.replace(queue, revision);
+                row
+            }
+            Entry::Vacant(slot) => slot.insert(PersistedQueue::new(queue, revision)),
+        };
+        row.consume_queue_end = Some(end);
+        row.commit_log_end = Some(commit_log_end);
         Ok(())
     }
 
@@ -635,16 +681,12 @@ impl JsonMetadataStore {
         if let Some(last) = gaps.last_mut() {
             last[1] = last[1].min(queue.max_offset);
         }
-        state.queues.insert(
-            key,
-            PersistedQueue {
-                consume_queue_end: Some(queue.max_offset),
-                commit_log_end: Some(log_end),
-                queue,
-                gaps,
-            },
-        );
         state.revision += 1;
+        let mut row = PersistedQueue::new(queue, state.revision);
+        row.consume_queue_end = Some(row.queue.max_offset);
+        row.commit_log_end = Some(log_end);
+        row.gaps = gaps;
+        state.queues.insert(key, row);
     }
 
     pub(crate) async fn purge_deleted_segments(&self) -> Result<(), StoreError> {
@@ -779,18 +821,12 @@ impl TieredMetadataStore for JsonMetadataStore {
         {
             let mut state = self.state.write();
             state.revision += 1;
-            if let Some(record) = state.queues.get_mut(&key) {
-                record.queue = metadata;
-            } else {
-                state.queues.insert(
-                    key,
-                    PersistedQueue {
-                        queue: metadata,
-                        consume_queue_end: None,
-                        commit_log_end: None,
-                        gaps: Vec::new(),
-                    },
-                );
+            let revision = state.revision;
+            match state.queues.entry(key) {
+                Entry::Occupied(mut row) => row.get_mut().replace(metadata, revision),
+                Entry::Vacant(slot) => {
+                    slot.insert(PersistedQueue::new(metadata, revision));
+                }
             }
         }
         Ok(())
@@ -955,6 +991,71 @@ mod tests {
         let reloaded = JsonMetadataStore::new(config);
         reloaded.load().await?;
         assert_eq!(reloaded.get_topic("Concurrent").await?, Some(topic));
+        Ok(())
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn durable_queue_ends_follow_completed_checkpoints_of_the_same_history() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().into(),
+            ..Default::default()
+        });
+        let mut store = JsonMetadataStore::new(config.clone());
+        let gate = Arc::new(super::CommitGate::default());
+        store.commit_gate = Some(gate.clone());
+        let queue = |max_offset| TopicQueueMetadata {
+            topic: "Orders".into(),
+            queue_id: 0,
+            min_offset: 0,
+            max_offset,
+            update_timestamp: 1,
+        };
+        let ends = |store: &JsonMetadataStore| store.durable_queues().iter().map(|q| q.max_offset).collect::<Vec<_>>();
+
+        store.persist_queue_ends(queue(10), 100).await?;
+        assert!(ends(&store).is_empty());
+        assert_eq!(store.successful_persist_count(), 0);
+        gate.release.notify_one();
+        store.flush().await?;
+        assert_eq!(ends(&store), [10]);
+
+        // Later progress stays invisible, and neither a rewind nor a new
+        // topic with the same name inherits the end of an older snapshot.
+        store.persist_queue_ends(queue(20), 200).await?;
+        store.record_queue_gap("Orders", 0, 20, 25)?;
+        assert_eq!(ends(&store), [10]);
+        for recreate in [false, true] {
+            gate.entered.notified().await;
+            let change = async {
+                gate.entered.notified().await;
+                if recreate {
+                    store.state.write().queues.clear();
+                } else {
+                    store.rewind_queue(queue(5), 50, Vec::new());
+                }
+                store.persist_queue_ends(queue(30), 300).await?;
+                gate.release.notify_one();
+                Ok::<_, StoreError>(())
+            };
+            let (saved, changed) = tokio::join!(store.flush(), change);
+            saved?;
+            changed?;
+            assert!(ends(&store).is_empty(), "recreate={recreate}");
+            gate.release.notify_one();
+            store.flush().await?;
+            assert_eq!(ends(&store), [30]);
+            store.persist_queue_ends(queue(40), 400).await?;
+        }
+
+        let reloaded = JsonMetadataStore::new(config);
+        reloaded.load().await?;
+        assert_eq!(ends(&reloaded), [30]);
+        // Recovery can find less data than the snapshot promised.
+        reloaded.persist_queue_ends(queue(12), 120).await?;
+        reloaded.persist_queue_ends(queue(30), 300).await?;
+        assert!(ends(&reloaded).is_empty());
         Ok(())
     }
 

@@ -147,9 +147,19 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
         &self.context.signals
     }
 
-    /// Return a lower bound on durable queue ends, including recorded gaps.
-    /// Snapshot before flushing so concurrent appends cannot advance the WAL
-    /// pin beyond the generation that reached storage.
+    /// Return the queue ends that are already on disk, including recorded gaps,
+    /// without a checkpoint. New queues are registered for the next periodic
+    /// checkpoint and stay absent until it completes.
+    pub fn durable_queues(&self) -> Vec<crate::TopicQueueMetadata> {
+        if self.is_master() {
+            self.context.register_pending();
+        }
+        self.context.files.metadata_store.durable_queues()
+    }
+
+    /// Force a checkpoint and return a lower bound on its queue ends,
+    /// including recorded gaps. Snapshot before flushing so concurrent
+    /// appends cannot exceed the generation that reached storage.
     pub async fn checkpointed_queues(&self) -> Result<Vec<crate::TopicQueueMetadata>, StoreError> {
         use crate::TieredMetadataStore;
 

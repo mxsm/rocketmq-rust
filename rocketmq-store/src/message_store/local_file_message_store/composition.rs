@@ -1986,6 +1986,33 @@ mod tiered_reader_tests {
     }
 
     #[tokio::test]
+    async fn tiered_wal_pin_reads_durable_cursors_without_forcing_a_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = tiered_config(&root, Some(1 << 20));
+        config.metadata_flush_interval = Duration::from_secs(3600);
+        let mut store = load_with(&root, Some(config)).await;
+        store.start().await.unwrap();
+        let tiered = store.tiered_store.as_ref().unwrap().clone();
+        let path = tiered
+            .inner()
+            .tiered_state_root()
+            .join("config/tieredStoreMetadata.json");
+        let before = std::fs::read(&path).unwrap_or_default();
+        send(&mut store, "A", 4).await;
+        local(&store, "A", 4).await;
+        uploaded(&store, "A", 4).await;
+        // Uploaded, but a crash would forget the cursor: keep the local log.
+        assert_eq!(tiered.sample_pin(), 0);
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), before);
+
+        let pull = tiered.inner().pull_dispatcher().unwrap();
+        pull.checkpointed_queues().await.unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), before);
+        assert!(tiered.sample_pin() > 0);
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn tiered_metadata_write_failure_keeps_local_data_pinned_and_consumers_running() {
         let root = tempfile::tempdir().unwrap();
         let mut store = open(&root).await;
