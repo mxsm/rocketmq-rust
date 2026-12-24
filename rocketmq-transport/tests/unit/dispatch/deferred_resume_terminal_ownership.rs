@@ -542,7 +542,7 @@ async fn submit_observer_is_exactly_once_for_session_and_receiver_close_and_sync
         )
         .await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let observed_outcome = Arc::new(AtomicU8::new(0));
+        let session_closed_observed = Arc::new(AtomicU8::new(0));
         let signal = Arc::new(Notify::new());
         assert_eq!(
             claim
@@ -551,16 +551,16 @@ async fn submit_observer_is_exactly_once_for_session_and_receiver_close_and_sync
                     |(), _reason| async { remoting_response() },
                     {
                         let calls = Arc::clone(&calls);
-                        let observed_outcome = Arc::clone(&observed_outcome);
+                        let session_closed_observed = Arc::clone(&session_closed_observed);
                         let signal = Arc::clone(&signal);
                         move |result| {
                             calls.fetch_add(1, Ordering::AcqRel);
-                            let outcome = match result {
+                            let session_closed_flag = match result {
                                 Ok(DeferredResumeResult::SessionClosed) => 1,
                                 Ok(other) => panic!("unexpected source-free resume outcome: {other:?}"),
                                 Err(_) => panic!("known close must not become an operational error"),
                             };
-                            observed_outcome.store(outcome, Ordering::Release);
+                            session_closed_observed.store(session_closed_flag, Ordering::Release);
                             signal.notify_one();
                         }
                     },
@@ -577,7 +577,7 @@ async fn submit_observer_is_exactly_once_for_session_and_receiver_close_and_sync
         release.notify_one();
         signal.notified().await;
         assert_eq!(calls.load(Ordering::Acquire), 1);
-        assert_eq!(observed_outcome.load(Ordering::Acquire), 1);
+        assert_eq!(session_closed_observed.load(Ordering::Acquire), 1);
         assert!(attempts.load(Ordering::Acquire) <= 1);
         assert_eq!(admission.snapshot().waiting_count(), 0);
         if cancel_session {
