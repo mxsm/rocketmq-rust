@@ -1983,4 +1983,11 @@ pub const RUST_METRICS: &[MetricDescriptor] = &[
         labels: METRIC_LABELS_65,
         source: MetricSource::Runtime,
     },
+    MetricDescriptor {
+        name: metrics::TIERED_STORE_EVENTS_TOTAL,
+        kind: MetricKind::Counter,
+        unit: "{event}",
+        labels: METRIC_LABELS_38,
+        source: MetricSource::TieredStore,
+    },
 ];

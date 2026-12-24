@@ -230,6 +230,8 @@ use crate::timer::timer_message_store::TimerStoreContext;
 use crate::timer::timer_message_store::TIMER_TOPIC;
 use crate::transfer::segment::SegmentLease;
 use crate::utils::store_util::TOTAL_PHYSICAL_MEMORY_SIZE;
+#[cfg(feature = "tieredstore")]
+use rocketmq_observability::metrics::tiered_store::TieredStoreEvent;
 #[cfg(feature = "extended_timeline")]
 use rocketmq_store_api::TimerEngineEpoch;
 #[cfg(feature = "tieredstore")]
@@ -1624,9 +1626,23 @@ impl MessageStoreEngine for LocalFileMessageStore {
         #[cfg(feature = "tieredstore")]
         if let Some(tiered_store) = self.tiered_store.as_ref() {
             result.insert("tieredStoreConfigured".to_string(), "true".to_string());
-            let (ready, blocked) = tiered_store.dispatch_status();
+            let (ready, queues) = tiered_store.dispatch_status();
             result.insert("tieredDispatchReady".to_string(), ready.to_string());
-            result.insert("tieredBlockedQueues".to_string(), blocked.to_string());
+            result.insert("tieredBlockedQueues".to_string(), queues.blocked.to_string());
+            result.insert("tieredBackoffQueues".to_string(), queues.backoff.to_string());
+            result.insert("tieredDegradedQueues".to_string(), queues.degraded.to_string());
+            let metrics = tiered_store.metrics();
+            for (key, event) in [
+                ("tieredCommitFailures", TieredStoreEvent::CommitFailure),
+                ("tieredQueueGaps", TieredStoreEvent::QueueGap),
+                ("tieredReadGapSkips", TieredStoreEvent::ReadGapSkip),
+                ("tieredLineageRepairs", TieredStoreEvent::LineageRepair),
+                ("tieredUploadCrcFailures", TieredStoreEvent::UploadCrcFailure),
+                ("tieredReadCrcFailures", TieredStoreEvent::ReadCrcFailure),
+                ("tieredCleanupFailures", TieredStoreEvent::CleanupFailure),
+            ] {
+                result.insert(key.to_string(), metrics.event_total(event).to_string());
+            }
             let cleanup = tiered_store.cleanup_metrics();
             result.insert(
                 "tieredCleanupConsecutiveFailures".to_string(),

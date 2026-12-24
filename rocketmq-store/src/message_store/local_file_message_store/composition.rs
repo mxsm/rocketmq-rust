@@ -2386,6 +2386,19 @@ mod tiered_reader_tests {
         let info = store.get_runtime_info();
         assert_eq!(info["tieredDispatchReady"], "false");
         assert_eq!(info["tieredBlockedQueues"], "1");
+        for key in [
+            "tieredBackoffQueues",
+            "tieredDegradedQueues",
+            "tieredCommitFailures",
+            "tieredQueueGaps",
+            "tieredReadGapSkips",
+            "tieredLineageRepairs",
+            "tieredUploadCrcFailures",
+            "tieredReadCrcFailures",
+            "tieredCleanupFailures",
+        ] {
+            assert_eq!(info.get(key).map(String::as_str), Some("0"), "{key}");
+        }
         assert_eq!(tiered.minimum_pinned_wal_segment(), Some(0));
         assert_eq!(tiered.cleanup_pin(true), None);
         store.shutdown().await;

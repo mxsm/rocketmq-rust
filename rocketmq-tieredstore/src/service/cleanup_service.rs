@@ -405,6 +405,9 @@ mod tests {
         store.cleanup_expired(100).await?;
         assert_eq!(provider.attempts.load(Ordering::SeqCst), 4);
         assert_eq!(store.cleanup_metrics().consecutive_failures, 0);
+        // The total survives the recovery, the consecutive count does not.
+        let event = rocketmq_observability::metrics::tiered_store::TieredStoreEvent::CleanupFailure;
+        assert_eq!(store.metrics.event_total(event), 3);
         assert_eq!(store.cleanup_metrics().last_error, Some("storage.unavailable"));
         assert!(metadata.list_all_file_segments().await?.is_empty());
         Ok(())

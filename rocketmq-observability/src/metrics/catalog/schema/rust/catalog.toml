@@ -1053,3 +1053,11 @@ kind = "Counter"
 unit = "{drain}"
 labels = ["COMPONENT", "OUTCOME"]
 source = "Runtime"
+
+[[metric]]
+index = 225
+symbol = "TIERED_STORE_EVENTS_TOTAL"
+kind = "Counter"
+unit = "{event}"
+labels = ["EVENT"]
+source = "TieredStore"

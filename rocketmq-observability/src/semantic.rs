@@ -128,6 +128,7 @@ pub mod metrics {
     pub const TIERED_STORE_READ_AHEAD_CACHE_BYTES: &str = "rocketmq_tiered_store_read_ahead_cache_bytes";
     pub const TIERED_STORE_READ_AHEAD_CACHE_ACCESS_TOTAL: &str = "rocketmq_tiered_store_read_ahead_cache_access_total";
     pub const TIERED_STORE_READ_AHEAD_CACHE_HIT_TOTAL: &str = "rocketmq_tiered_store_read_ahead_cache_hit_total";
+    pub const TIERED_STORE_EVENTS_TOTAL: &str = "rocketmq_tiered_store_events_total";
     pub const CLIENT_SEND_TOTAL: &str = "rocketmq_client_send_total";
     pub const CLIENT_SEND_LATENCY: &str = "rocketmq_client_send_latency";
     pub const CLIENT_CONSUME_TOTAL: &str = "rocketmq_client_consume_total";

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::dispatcher::{local_source::LocalQueueSource, pull::QueueWatermarks};
 use crate::file::{FileSegment, TieredFileSegment};
 use dashmap::DashMap;
-use rocketmq_observability::metrics::tiered_store::{TieredDispatchBehind, TieredStoreMetrics};
+use rocketmq_observability::metrics::tiered_store::{TieredDispatchBehind, TieredStoreEvent, TieredStoreMetrics};
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
@@ -82,7 +82,7 @@ where
     config: Arc<TieredStoreConfig>,
     pub(crate) metadata_store: Arc<JsonMetadataStore>,
     provider: P,
-    metrics: Arc<TieredStoreMetrics>,
+    pub(crate) metrics: Arc<TieredStoreMetrics>,
     pub(crate) read_ahead_cache: Arc<ReadAheadCache>,
     files: DashMap<FlatFileKey, Resident<P>>,
     dispatch: std::sync::OnceLock<Dispatch>,
@@ -568,6 +568,7 @@ where
 
         let mut metrics = self.cleanup_metrics.lock();
         if let Some(error) = failure {
+            self.metrics.record_event(TieredStoreEvent::CleanupFailure);
             metrics.consecutive_failures = metrics.consecutive_failures.saturating_add(1);
             metrics.last_error = Some(error.descriptor().code().as_str());
             tracing::warn!(

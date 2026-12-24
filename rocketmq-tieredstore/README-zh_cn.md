@@ -198,8 +198,28 @@ Metadata 持久化在：
 ## 与 `rocketmq-store` 集成
 
 Store 适配器提供本地数据源，并保护最早一条未上传消息所在的 CommitLog 段。
-首次获得可靠位点前，所有本地段均受保护。Broker 通过 `tieredBlockedQueues` 报告阻塞队列数。
+首次获得可靠位点前，所有本地段均受保护。
 没有绑定本地数据源的独立实例仍可恢复数据并提供读取服务。
+
+### 运行时信息
+
+Broker 运行时信息显示队列的当前状态，以及本次启动以来的故障次数。启用 `otel-metrics` 后，指标 `rocketmq_tiered_store_events_total` 按 `event` 标签统计同样的故障。
+
+| 运行时信息键 | `event` | 含义 |
+| --- | --- | --- |
+| `tieredDispatchReady` | | 有队列阻塞时为 `false`。 |
+| `tieredBlockedQueues` | | 需要人工处理的队列数。 |
+| `tieredBackoffQueues` | | 等待下次重试的队列数。 |
+| `tieredDegradedQueues` | | 分层数据中有空洞的队列数。 |
+| `tieredCommitFailures` | `commit_failure` | 上传失败并等待重试的次数。 |
+| `tieredQueueGaps` | `queue_gap` | 本地消息在上传前丢失的区间数。 |
+| `tieredReadGapSkips` | `read_gap_skip` | 读取时跳过两侧都没有的消息的次数。 |
+| `tieredLineageRepairs` | `lineage_repair` | 数据分叉后重新上传的队列数。 |
+| `tieredUploadCrcFailures` | `upload_crc_failure` | 本地消息损坏并使队列阻塞的次数。 |
+| `tieredReadCrcFailures` | `read_crc_failure` | 从分层存储读到损坏消息的次数。 |
+| `tieredCleanupFailures` | `cleanup_failure` | 出错的清理轮次数。 |
+| `tieredCleanupConsecutiveFailures` | | 上次成功以来连续失败的轮次数。 |
+| `tieredCleanupLastError` | | 最近一次失败的错误码。 |
 
 ## 可靠性与恢复
 

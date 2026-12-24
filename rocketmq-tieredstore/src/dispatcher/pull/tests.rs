@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use rocketmq_observability::metrics::tiered_store::TieredStoreEvent;
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_store_api::{StoreError, StoreOperation};
 use tempfile::TempDir;
@@ -713,6 +714,7 @@ async fn retention_and_missing_records_create_persistent_gaps_without_erasing_ol
     ordered(&store, 0, 2).await;
     ordered(&store, 6, 8).await;
     ordered(&store, 10, 12).await;
+    assert_eq!(store.metrics().event_total(TieredStoreEvent::QueueGap), 2);
     store.shutdown().await.unwrap();
     assert_eq!(
         f.snapshot()["queues"]["Orders@0"]["gaps"],
@@ -1198,6 +1200,7 @@ async fn crc_corrupt_local_body_blocks_the_whole_group_before_upload() {
     );
     assert_eq!(pull(&store).buffered_bytes(), 0);
     assert_eq!(store.metrics().commit_failures(), 1);
+    assert_eq!(store.metrics().event_total(TieredStoreEvent::UploadCrcFailure), 1);
     store.shutdown().await.unwrap();
 }
 
@@ -1236,6 +1239,7 @@ async fn crc_corrupt_provider_body_falls_back_before_cache_or_query_delivery() {
         TieredReadErrorDisposition::FallbackToLocal
     );
     assert_eq!(store.fetcher().crc_failures(), 3);
+    assert_eq!(store.metrics().event_total(TieredStoreEvent::ReadCrcFailure), 3);
     store.shutdown().await.unwrap();
 }
 
@@ -1716,6 +1720,7 @@ async fn lineage_role_change_rechecks_cached_history_and_preserves_displaced_obj
     let stale = store.fetcher().get_message(TOPIC.into(), 0, 1, 1).await.unwrap();
     assert!(stale.messages.is_empty());
     until(|| dispatcher.lineage_repairs() == 1).await;
+    assert_eq!(store.metrics().event_total(TieredStoreEvent::LineageRepair), 1);
     assert!(file
         .read_commit_log(old.commit_log_offset as u64, old.size as usize)
         .await

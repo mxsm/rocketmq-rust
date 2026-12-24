@@ -16,6 +16,7 @@
 //! retained entries on a fork and never infer lineage from logical offsets.
 use std::sync::atomic::Ordering;
 
+use rocketmq_observability::metrics::tiered_store::TieredStoreEvent;
 use rocketmq_protocol::message::frame::FrameView;
 use rocketmq_store_api::{StoreError, StoreOperation};
 
@@ -46,7 +47,7 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
 
     /// Queues repaired on this dispatcher since it was created.
     pub fn lineage_repairs(&self) -> u64 {
-        self.context.repairs.load(Ordering::Relaxed)
+        self.context.metrics.event_total(TieredStoreEvent::LineageRepair)
     }
 }
 
@@ -130,7 +131,7 @@ pub(super) async fn reconcile<P: TieredStoreProvider>(
     }
     if next < end || file.has_staged_writes() {
         file.invalidate_tail(next, log_end).await?;
-        ctx.repairs.fetch_add(1, Ordering::Relaxed);
+        ctx.metrics.record_event(TieredStoreEvent::LineageRepair);
         tracing::warn!(
             topic,
             queue_id = id,

@@ -429,7 +429,7 @@ impl LocalFileMessageStore {
             };
             let routed = crate::tieredstore::route_tiered_read(offset, result, tiered);
             if routed.skipped_gap {
-                tiered_store.read_gap_skips.fetch_add(1, Ordering::Relaxed);
+                tiered_store.metrics().record_event(TieredStoreEvent::ReadGapSkip);
             }
             result = routed.result;
             status = result.status().unwrap_or(status);
@@ -1088,8 +1088,8 @@ mod tiered_routing_tests {
                 .tiered_store
                 .as_ref()
                 .unwrap()
-                .read_gap_skips
-                .load(Ordering::Relaxed),
+                .metrics()
+                .event_total(TieredStoreEvent::ReadGapSkip),
             3
         );
         store.shutdown().await;

@@ -15,6 +15,7 @@
 pub use crate::semantic::metrics::TIERED_STORE_API_LATENCY;
 pub use crate::semantic::metrics::TIERED_STORE_DISPATCH_BEHIND;
 pub use crate::semantic::metrics::TIERED_STORE_DISPATCH_LATENCY;
+pub use crate::semantic::metrics::TIERED_STORE_EVENTS_TOTAL;
 pub use crate::semantic::metrics::TIERED_STORE_GET_MESSAGE_FALLBACK_TOTAL;
 pub use crate::semantic::metrics::TIERED_STORE_MESSAGES_DISPATCH_TOTAL;
 pub use crate::semantic::metrics::TIERED_STORE_MESSAGES_OUT_TOTAL;
@@ -28,6 +29,52 @@ pub use crate::semantic::metrics::TIERED_STORE_READ_AHEAD_CACHE_HIT_TOTAL;
 
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+
+/// Faults and recoveries that an operator should notice. Each one is rare on a
+/// healthy broker, so the counter needs neither topic nor queue labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum TieredStoreEvent {
+    /// A group could not be uploaded or checkpointed and will be retried.
+    CommitFailure,
+    /// Local messages expired or became unreadable before their upload.
+    QueueGap,
+    /// A consumer was moved past messages that neither store holds.
+    ReadGapSkip,
+    /// Tiered data diverged from the local CommitLog and is uploaded again.
+    LineageRepair,
+    /// A corrupted local message blocked its queue before the upload.
+    UploadCrcFailure,
+    /// A message read from the tiered store was corrupted.
+    ReadCrcFailure,
+    /// A cleanup pass ended with at least one error.
+    CleanupFailure,
+}
+
+impl TieredStoreEvent {
+    pub const ALL: [Self; 7] = [
+        Self::CommitFailure,
+        Self::QueueGap,
+        Self::ReadGapSkip,
+        Self::LineageRepair,
+        Self::UploadCrcFailure,
+        Self::ReadCrcFailure,
+        Self::CleanupFailure,
+    ];
+
+    /// Stable label value of the event counter.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CommitFailure => "commit_failure",
+            Self::QueueGap => "queue_gap",
+            Self::ReadGapSkip => "read_gap_skip",
+            Self::LineageRepair => "lineage_repair",
+            Self::UploadCrcFailure => "upload_crc_failure",
+            Self::ReadCrcFailure => "read_crc_failure",
+            Self::CleanupFailure => "cleanup_failure",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct TieredStoreObservableValues {
@@ -175,6 +222,15 @@ impl TieredStoreMetricsRecorder {
         let _ = (topic, group);
     }
 
+    pub fn record_event(&self, event: TieredStoreEvent) {
+        #[cfg(feature = "otel-metrics")]
+        if let Some(metrics) = self.active_metrics() {
+            metrics.record_event(event);
+        }
+        #[cfg(not(feature = "otel-metrics"))]
+        let _ = event;
+    }
+
     pub fn record_provider_read(&self, path: &str, bytes: u64, success: bool, latency_ms: u64) {
         #[cfg(feature = "otel-metrics")]
         if let Some(metrics) = self.active_metrics() {
@@ -242,7 +298,7 @@ pub struct TieredStoreMetrics {
     dispatch_requests: AtomicU64,
     in_flight: AtomicU64,
     lag_source: std::sync::OnceLock<LagSource>,
-    commit_failures: AtomicU64,
+    events: [AtomicU64; TieredStoreEvent::ALL.len()],
     fetch_requests: AtomicU64,
     messages_dispatch_total: AtomicU64,
     messages_out_total: AtomicU64,
@@ -268,7 +324,7 @@ impl TieredStoreMetrics {
             dispatch_requests: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
             lag_source: std::sync::OnceLock::new(),
-            commit_failures: AtomicU64::new(0),
+            events: Default::default(),
             fetch_requests: AtomicU64::new(0),
             messages_dispatch_total: AtomicU64::new(0),
             messages_out_total: AtomicU64::new(0),
@@ -302,7 +358,12 @@ impl TieredStoreMetrics {
     }
 
     pub fn record_commit_failure(&self) {
-        self.commit_failures.fetch_add(1, Ordering::Relaxed);
+        self.record_event(TieredStoreEvent::CommitFailure);
+    }
+
+    pub fn record_event(&self, event: TieredStoreEvent) {
+        self.events[event as usize].fetch_add(1, Ordering::Relaxed);
+        self.recorder.record_event(event);
     }
 
     pub fn record_fetch_request(&self) {
@@ -364,7 +425,12 @@ impl TieredStoreMetrics {
     }
 
     pub fn commit_failures(&self) -> u64 {
-        self.commit_failures.load(Ordering::Relaxed)
+        self.event_total(TieredStoreEvent::CommitFailure)
+    }
+
+    /// Occurrences since this store was opened.
+    pub fn event_total(&self, event: TieredStoreEvent) -> u64 {
+        self.events[event as usize].load(Ordering::Relaxed)
     }
 
     pub fn fetch_requests(&self) -> u64 {
@@ -453,6 +519,9 @@ impl TieredStoreOtelMetrics {
 
     #[inline]
     pub fn record_read_ahead_cache_hit(&self, _count: u64) {}
+
+    #[inline]
+    pub fn record_event(&self, _event: TieredStoreEvent) {}
 }
 
 #[cfg(feature = "otel-metrics")]
@@ -468,6 +537,7 @@ pub struct TieredStoreOtelMetrics {
     dispatch_latency: opentelemetry::metrics::Histogram<u64>,
     read_ahead_cache_access_total: opentelemetry::metrics::Counter<u64>,
     read_ahead_cache_hit_total: opentelemetry::metrics::Counter<u64>,
+    events_total: opentelemetry::metrics::Counter<u64>,
     label_policy: crate::MetricLabelPolicy,
 }
 
@@ -542,6 +612,12 @@ impl TieredStoreOtelMetrics {
             .with_unit("{hit}")
             .build();
 
+        let events_total = meter
+            .u64_counter(TIERED_STORE_EVENTS_TOTAL)
+            .with_description("Total number of tiered store faults and recoveries")
+            .with_unit("{event}")
+            .build();
+
         Self {
             messages_dispatch_total,
             messages_out_total,
@@ -553,6 +629,7 @@ impl TieredStoreOtelMetrics {
             dispatch_latency,
             read_ahead_cache_access_total,
             read_ahead_cache_hit_total,
+            events_total,
             label_policy,
         }
     }
@@ -664,6 +741,12 @@ impl TieredStoreOtelMetrics {
     #[inline]
     pub fn record_read_ahead_cache_hit(&self, count: u64, attributes: &crate::MetricAttributes) {
         self.read_ahead_cache_hit_total.add(count, attributes.as_key_values());
+    }
+
+    #[inline]
+    pub fn record_event(&self, event: TieredStoreEvent) {
+        let label = opentelemetry::KeyValue::new(crate::semantic::labels::EVENT, event.as_str());
+        self.events_total.add(1, &[label]);
     }
 }
 
@@ -804,6 +887,7 @@ mod tests {
         metrics.record_dispatch_latency(9, &dispatch_attributes(&metrics.label_policy, "TopicA", 0, "commitlog"));
         metrics.record_read_ahead_cache_access(1, &cache_attributes(true));
         metrics.record_read_ahead_cache_hit(1, &cache_attributes(true));
+        metrics.record_event(TieredStoreEvent::QueueGap);
     }
 
     #[test]
@@ -819,6 +903,7 @@ mod tests {
         recorder.record_dispatch_latency("TopicA", 0, "commitlog", 1);
         recorder.record_read_ahead_cache_access(true, 1);
         recorder.record_read_ahead_cache_hit(true, 1);
+        recorder.record_event(TieredStoreEvent::QueueGap);
 
         assert!(!recorder.is_enabled());
     }
@@ -888,6 +973,23 @@ mod runtime_tests {
         assert_eq!(values[1].file_type, "consume_queue");
         end.store(12, Ordering::Relaxed);
         assert_eq!(metrics.observable_values().dispatch_behind[0].count, 0);
+    }
+
+    #[test]
+    fn tiered_store_events_keep_separate_totals_and_distinct_labels() {
+        let metrics = TieredStoreMetrics::default();
+        for (index, event) in TieredStoreEvent::ALL.into_iter().enumerate() {
+            assert_eq!(event as usize, index);
+            for _ in 0..=index {
+                metrics.record_event(event);
+            }
+        }
+        metrics.record_commit_failure();
+        let totals = TieredStoreEvent::ALL.map(|event| metrics.event_total(event));
+        assert_eq!(totals, [2, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(metrics.commit_failures(), 2);
+        let labels: std::collections::HashSet<_> = TieredStoreEvent::ALL.map(TieredStoreEvent::as_str).into();
+        assert_eq!(labels.len(), TieredStoreEvent::ALL.len());
     }
 
     #[test]
