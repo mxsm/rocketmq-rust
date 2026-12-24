@@ -388,6 +388,7 @@ impl fmt::Debug for ConsumerInventory {
 pub struct ConsumerFilterDraft {
     pub keyword: String,
     pub connection: Option<ConsumerConnectionFilter>,
+    pub category: Option<ConsumerCategory>,
     pub consume_type: Option<String>,
 }
 
@@ -410,6 +411,7 @@ impl ConsumerFilterDraft {
                 .as_str()
                 .to_ascii_lowercase()
                 .contains(&self.keyword.to_ascii_lowercase());
+        let category_matches = self.category.is_none_or(|category| category == item.category);
         let connection_matches = self.connection.is_none_or(|filter| match filter {
             ConsumerConnectionFilter::Connected => matches!(
                 item.connection_state,
@@ -419,16 +421,15 @@ impl ConsumerFilterDraft {
                 item.connection_state,
                 ConsumerObservation::Complete(ConsumerConnectionState::Disconnected)
             ),
-            ConsumerConnectionFilter::Unknown => {
-                matches!(item.connection_state, ConsumerObservation::Unknown { .. })
-            }
+            // A partial observation is not a verified state either.
+            ConsumerConnectionFilter::Unknown => !matches!(item.connection_state, ConsumerObservation::Complete(_)),
         });
         let consume_type_matches = self.consume_type.as_deref().is_none_or(|expected| {
             item.consume_type
                 .value()
                 .is_some_and(|value| value.eq_ignore_ascii_case(expected))
         });
-        keyword_matches && connection_matches && consume_type_matches
+        keyword_matches && category_matches && connection_matches && consume_type_matches
     }
 }
 
@@ -438,6 +439,7 @@ impl fmt::Debug for ConsumerFilterDraft {
             .debug_struct("ConsumerFilterDraft")
             .field("has_keyword", &!self.keyword.is_empty())
             .field("connection", &self.connection)
+            .field("category", &self.category)
             .field("has_consume_type", &self.consume_type.is_some())
             .finish()
     }
@@ -464,6 +466,15 @@ pub enum ConsumerSortDirection {
     #[default]
     Ascending,
     Descending,
+}
+
+impl ConsumerSortDirection {
+    fn apply(self, ordering: Ordering) -> Ordering {
+        match self {
+            Self::Ascending => ordering,
+            Self::Descending => ordering.reverse(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -494,17 +505,13 @@ pub fn filter_sort_page_consumers(
         .cloned()
         .collect::<Vec<_>>();
     items.sort_by(|left, right| {
-        let ordering = match sort.key {
-            ConsumerSortKey::Group => left.identity.cmp(&right.identity),
-            ConsumerSortKey::Clients => observation_cmp(&left.client_count, &right.client_count),
-            ConsumerSortKey::Lag => observation_cmp(&left.lag, &right.lag),
-            ConsumerSortKey::ConsumeType => observation_cmp(&left.consume_type, &right.consume_type),
+        match sort.key {
+            ConsumerSortKey::Group => sort.direction.apply(left.identity.cmp(&right.identity)),
+            ConsumerSortKey::Clients => observation_cmp(&left.client_count, &right.client_count, sort.direction),
+            ConsumerSortKey::Lag => observation_cmp(&left.lag, &right.lag, sort.direction),
+            ConsumerSortKey::ConsumeType => observation_cmp(&left.consume_type, &right.consume_type, sort.direction),
         }
-        .then_with(|| left.identity.cmp(&right.identity));
-        match sort.direction {
-            ConsumerSortDirection::Ascending => ordering,
-            ConsumerSortDirection::Descending => ordering.reverse(),
-        }
+        .then_with(|| left.identity.cmp(&right.identity))
     });
     let total = items.len();
     let page_count = total.div_ceil(CONSUMER_PAGE_SIZE).max(1);
@@ -518,9 +525,14 @@ pub fn filter_sort_page_consumers(
     }
 }
 
-fn observation_cmp<T: Ord>(left: &ConsumerObservation<T>, right: &ConsumerObservation<T>) -> Ordering {
+/// Values without an observation come last in both directions.
+fn observation_cmp<T: Ord>(
+    left: &ConsumerObservation<T>,
+    right: &ConsumerObservation<T>,
+    direction: ConsumerSortDirection,
+) -> Ordering {
     match (left.value(), right.value()) {
-        (Some(left), Some(right)) => left.cmp(right),
+        (Some(left), Some(right)) => direction.apply(left.cmp(right)),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => left.state().cmp(&right.state()),
@@ -1214,6 +1226,7 @@ mod tests {
             &ConsumerFilterDraft {
                 keyword: "orders".into(),
                 connection: Some(ConsumerConnectionFilter::Connected),
+                category: Some(ConsumerCategory::Application),
                 consume_type: Some("push".into()),
             },
             ConsumerSort {
@@ -1235,6 +1248,71 @@ mod tests {
             1,
         );
         assert_eq!(all.items[0].lag.value(), Some(&-7));
+    }
+
+    #[test]
+    fn descending_lag_keeps_unknown_values_last_and_equal_groups_in_name_order() {
+        let unknown = || ConsumerObservation::Unknown {
+            reason: ConsumerUnknownReason::Unavailable,
+        };
+        let lags = [
+            unknown(),
+            ConsumerObservation::Complete(0),
+            ConsumerObservation::Complete(5),
+            ConsumerObservation::Complete(0),
+            ConsumerObservation::Complete(-1),
+        ];
+        let mut items: Vec<_> = lags
+            .into_iter()
+            .enumerate()
+            .map(|(index, lag)| group(index, ConsumerObservation::Complete(1), lag))
+            .collect();
+        items[4].category = ConsumerCategory::System;
+        let sort = |direction| ConsumerSort {
+            key: ConsumerSortKey::Lag,
+            direction,
+        };
+        let names = |filter: &ConsumerFilterDraft, direction| {
+            filter_sort_page_consumers(&items, filter, sort(direction), 1)
+                .items
+                .iter()
+                .map(|item| item.identity.as_str()["orders-".len()..].to_owned())
+                .collect::<Vec<_>>()
+        };
+        let all = ConsumerFilterDraft::default();
+        assert_eq!(
+            names(&all, ConsumerSortDirection::Descending),
+            ["02", "01", "03", "04", "00"]
+        );
+        assert_eq!(
+            names(&all, ConsumerSortDirection::Ascending),
+            ["04", "01", "03", "02", "00"]
+        );
+        let system = ConsumerFilterDraft {
+            category: Some(ConsumerCategory::System),
+            ..Default::default()
+        };
+        assert_eq!(names(&system, ConsumerSortDirection::Descending), ["04"]);
+    }
+
+    #[test]
+    fn a_partial_connection_is_found_with_the_unknown_ones() {
+        let mut item = group(1, ConsumerObservation::Complete(1), ConsumerObservation::Complete(0));
+        item.connection_state = ConsumerObservation::Partial {
+            value: ConsumerConnectionState::Connected,
+            successful_target_count: 1,
+            failures: Vec::new(),
+        };
+        let matches = |connection| {
+            ConsumerFilterDraft {
+                connection: Some(connection),
+                ..Default::default()
+            }
+            .matches(&item)
+        };
+        assert!(matches(ConsumerConnectionFilter::Unknown));
+        assert!(!matches(ConsumerConnectionFilter::Connected));
+        assert!(!matches(ConsumerConnectionFilter::Disconnected));
     }
 
     #[test]

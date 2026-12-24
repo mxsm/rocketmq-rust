@@ -354,6 +354,29 @@ fn consumer_create_stays_disabled_without_trusted_nonempty_target_discovery(cx: 
     assert!(backend.calls().create.is_empty());
 }
 
+/// Scrolls the detail with the wheel until the control is visible.
+fn scroll_detail_to(
+    root: &Entity<Root>,
+    cx: &mut gpui::VisualTestContext,
+    width: f32,
+    selector: &'static str,
+) -> gpui::Bounds<gpui::Pixels> {
+    for _ in 0..80 {
+        let scroll = cx.debug_bounds("consumer-detail-scroll").unwrap();
+        let control = cx.debug_bounds(selector).unwrap();
+        if control.top() >= scroll.top() && control.bottom() <= scroll.bottom() {
+            return control;
+        }
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: scroll.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ..Default::default()
+        });
+        draw(root, cx, width, 620.);
+    }
+    panic!("{selector} must be reachable through the actual sheet scroll");
+}
+
 #[gpui::test]
 fn consumer_long_identity_copy_and_diagnostics_stay_inside_narrow_sheet(cx: &mut gpui::TestAppContext) {
     let backend = Arc::new(FakeConsumerBackend::default());
@@ -401,19 +424,14 @@ fn consumer_long_identity_copy_and_diagnostics_stay_inside_narrow_sheet(cx: &mut
         viewport.size.height <= px(620.),
         "detail viewport must fit the actual window: {viewport:?}"
     );
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position: viewport.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-300.))),
-        ..Default::default()
-    });
-    draw(&root, cx, 930., 620.);
-    let client_copy = cx.debug_bounds("consumer-copy-client-0").unwrap();
-    let sheet = cx.debug_bounds("consumer-detail").unwrap();
-    assert!(client_copy.origin.x + client_copy.size.width <= sheet.origin.x + sheet.size.width);
+    // The group name and the tabs stay in place. Only the content below them scrolls.
+    let scroll = cx.debug_bounds("consumer-detail-scroll").unwrap();
     assert!(
-        client_copy.origin.y >= px(0.) && client_copy.origin.y + client_copy.size.height <= px(620.),
-        "copy button must be reachable through the actual sheet scroll: {client_copy:?}, viewport={viewport:?}, sheet={sheet:?}"
+        scroll.bottom() <= viewport.bottom() && scroll.size.height > px(120.),
+        "{scroll:?}"
     );
+    let client_copy = scroll_detail_to(&root, cx, 930., "consumer-copy-client-0");
+    assert!(client_copy.right() <= viewport.right());
     click_debug(cx, "consumer-copy-client-0");
     assert_eq!(
         cx.update(|_, app| app.read_from_clipboard().and_then(|value| value.text())),
@@ -424,6 +442,7 @@ fn consumer_long_identity_copy_and_diagnostics_stay_inside_narrow_sheet(cx: &mut
         Some("bounded long diagnostic line ".repeat(80)),
         false,
     )));
+    scroll_detail_to(&root, cx, 930., "consumer-running-info-0");
     click_debug(cx, "consumer-running-info-0");
     draw(&root, cx, 930., 620.);
     for width in [930., 580.] {
@@ -470,19 +489,7 @@ fn consumer_long_identity_copy_and_diagnostics_stay_inside_narrow_sheet(cx: &mut
             "long diagnostic lines need a horizontal scroll range"
         );
     }
-    let viewport = cx.debug_bounds("consumer-detail").unwrap();
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position: viewport.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
-        ..Default::default()
-    });
-    draw(&root, cx, 580., 620.);
-    let diagnostic = cx.debug_bounds("consumer-diagnostic-scroll").unwrap();
-    assert!(
-        diagnostic.origin.y >= viewport.origin.y
-            && diagnostic.origin.y + diagnostic.size.height <= viewport.origin.y + viewport.size.height,
-        "the full diagnostic viewport must be reachable by scrolling: {diagnostic:?}"
-    );
+    let diagnostic = scroll_detail_to(&root, cx, 580., "consumer-diagnostic-scroll");
     let before = cx.debug_bounds("consumer-diagnostic-text").unwrap();
     cx.simulate_event(gpui::ScrollWheelEvent {
         position: diagnostic.center(),

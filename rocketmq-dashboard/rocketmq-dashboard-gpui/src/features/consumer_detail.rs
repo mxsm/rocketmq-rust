@@ -20,7 +20,12 @@ mod mutations;
 #[path = "consumer_detail_render.rs"]
 mod render;
 
-use crate::features::consumers::{connection_label, observed_value, query_scope_description, render_consumer_outcome};
+#[path = "consumer_detail_progress.rs"]
+mod progress;
+
+use crate::features::consumers::{
+    category_label, connection_label, observed_count, observed_value, query_scope_description, render_consumer_outcome,
+};
 use crate::i18n::{Language, Message, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -28,9 +33,10 @@ use gpui::{
     Window, div,
 };
 use gpui_component::{
-    Sizable as _,
+    IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     scroll::ScrollableElement as _,
+    tab::TabBar,
 };
 use rocketmq_dashboard_common::{
     CONSUMER_DIAGNOSTIC_MAX_BYTES, ConsumerCapabilities, ConsumerConfigPatchCommand, ConsumerDiagnosticKind,
@@ -39,17 +45,20 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
-    components::states,
+    components::{
+        figures::{self, figure},
+        key_value, states,
+    },
     features::{consumers_store::ConsumerDetailStore, topic_dialogs::TopicDialogForm},
     route::{AppRoute, ConsumerTab, RouteKey},
     services::AppServices,
     state::Loadable,
+    theme::ActivePalette as _,
 };
-
-// The pinned Sheet has a 26px small close button and 8px padding above and below it.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsumerDetailIntent {
+    Navigate(AppRoute),
     ReplaceRoute(AppRoute),
     QueryScopeChanged(rocketmq_dashboard_common::ConsumerQueryScope),
     InventoryReloaded(ConsumerInventory),
@@ -75,6 +84,9 @@ pub struct ConsumerDetail {
     offset_dialog: Option<Entity<TopicDialogForm>>,
     mutation_dialog: Option<Entity<crate::features::consumer_dialogs::ConsumerDialogForm>>,
     query_scope: rocketmq_dashboard_common::ConsumerQueryScope,
+    /// The client count of the list. The Progress tab does not request the clients itself.
+    listed_clients: Option<ConsumerObservation<usize>>,
+    progress_view: progress::ProgressView,
 }
 
 impl EventEmitter<ConsumerDetailIntent> for ConsumerDetail {}
@@ -110,9 +122,18 @@ impl ConsumerDetail {
             offset_dialog: None,
             mutation_dialog: None,
             query_scope,
+            listed_clients: None,
+            progress_view: Default::default(),
         };
         detail.refresh_active(cx);
         detail
+    }
+
+    pub(super) fn set_listed_clients(&mut self, clients: ConsumerObservation<usize>, cx: &mut Context<Self>) {
+        if self.listed_clients.as_ref() != Some(&clients) {
+            self.listed_clients = Some(clients);
+            cx.notify();
+        }
     }
 
     #[cfg(test)]
@@ -330,11 +351,13 @@ impl ConsumerDetail {
                 ConsumerTab::OffsetActions => failed_retryable(&self.store.offset_actions.state),
                 ConsumerTab::Configuration => failed_retryable(&self.store.configuration.state),
             };
-            return div().flex().flex_col().gap_3().child(summary).when(retryable, |this| {
+            return states::notice(states::NoticeTone::Danger, summary, cx).when(retryable, |this| {
                 this.child(
                     Button::new("retry-consumer-tab")
                         .debug_selector(|| "retry-consumer-tab".into())
                         .label(tr("Retry"))
+                        .small()
+                        .outline()
                         .on_click(cx.listener(|detail, _, _, cx| detail.retry_active(cx))),
                 )
             });
@@ -342,9 +365,9 @@ impl ConsumerDetail {
         let body = match self.store.active_tab {
             ConsumerTab::Overview => self.render_overview(window, cx),
             ConsumerTab::Clients => self.render_clients(cx),
-            ConsumerTab::Progress => self.render_progress(false, cx),
+            ConsumerTab::Progress => self.render_progress(cx),
             ConsumerTab::Configuration => self.render_configuration(window, cx),
-            ConsumerTab::OffsetActions => self.render_progress(true, cx),
+            ConsumerTab::OffsetActions => self.render_offset_actions(cx),
         };
         let refresh_failure = match self.store.active_tab {
             ConsumerTab::Overview => retained_failure(&self.store.overview.state),
@@ -378,43 +401,92 @@ impl ConsumerDetail {
     }
 
     fn render_overview(&self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        match self.store.overview.state.value() {
-            Some(group) => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(tr_format!(
-                    "Connection: %{connection}",
-                    connection = connection_label(&group.connection_state, Language::current()),
-                ))
-                .child(tr_format!(
-                    "Clients: %{count}",
-                    count = observed_value(&group.client_count),
-                ))
-                .child(tr_format!("Lag: %{lag}", lag = observed_value(&group.lag),))
-                .child(tr_format!(
-                    "Consume type: %{kind}",
-                    kind = observed_value(&group.consume_type),
-                ))
-                .child(tr_format!(
-                    "Message model: %{model}",
-                    model = observed_value(&group.message_model),
-                ))
-                .when(
-                    self.capabilities.delete == rocketmq_dashboard_common::CapabilityAvailability::Available
-                        && !self.targets.is_empty(),
-                    |this| {
-                        this.child(
+        let Some(group) = self.store.overview.state.value() else {
+            return loading_or_empty(&self.store.overview.state);
+        };
+        let palette = cx.palette();
+        let fact = |label: &'static str, value: String| {
+            key_value::render(tr(label), value, palette.secondary_text, palette.text, palette.rule)
+        };
+        let brokers = group
+            .targets
+            .iter()
+            .map(|target| format!("{} / {}", target.cluster_name(), target.broker_name()))
+            .collect::<Vec<_>>();
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(figures::strip(
+                [
+                    figure(tr("Lag"), observed_count(&group.lag)),
+                    figure(tr("Clients"), observed_value(&group.client_count)),
+                ],
+                cx,
+            ))
+            .child(
+                div()
+                    .child(fact(
+                        "Connection",
+                        connection_label(&group.connection_state, Language::current()).to_owned(),
+                    ))
+                    .child(fact("Category", category_label(group.category).to_owned()))
+                    .child(fact("Consume type", observed_value(&group.consume_type)))
+                    .child(fact("Message model", observed_value(&group.message_model)))
+                    .child(fact(
+                        "Brokers",
+                        if brokers.is_empty() {
+                            tr("None reported").to_owned()
+                        } else {
+                            brokers.join(", ")
+                        },
+                    )),
+            )
+            .when(
+                self.capabilities.delete == rocketmq_dashboard_common::CapabilityAvailability::Available
+                    && !self.targets.is_empty(),
+                |this| {
+                    this.child(
+                        div().flex().child(
                             Button::new("consumer-delete")
                                 .label(tr("Delete Consumer group"))
                                 .danger()
+                                .outline()
                                 .debug_selector(|| "consumer-delete".to_owned())
                                 .on_click(cx.listener(|detail, _, window, cx| detail.request_delete(window, cx))),
-                        )
-                    },
-                ),
-            None => loading_or_empty(&self.store.overview.state),
-        }
+                        ),
+                    )
+                },
+            )
+    }
+
+    /// Copies through the session check, so a signed-out window cannot copy retained data.
+    fn copy_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: &'static str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let session = self.session_owner.clone();
+        let revision = self.revision;
+        Button::new(id)
+            .icon(IconName::Copy)
+            .tooltip(tr(label))
+            .xsmall()
+            .ghost()
+            .on_click(cx.listener(move |detail, _, window, cx| {
+                detail.access_task = Some(crate::components::protected_action::copy(
+                    detail.services.clone(),
+                    session.clone(),
+                    revision,
+                    value.clone(),
+                    window,
+                    cx,
+                ));
+            }))
     }
 
     fn exact_cluster_for_broker(&self, broker_name: &str) -> Option<String> {
@@ -432,16 +504,109 @@ impl ConsumerDetail {
 
 impl Render for ConsumerDetail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [
-            (ConsumerTab::Overview, tr("Overview")),
-            (ConsumerTab::Clients, tr("Clients")),
-            (ConsumerTab::Progress, tr("Progress")),
-            (ConsumerTab::Configuration, tr("Configuration")),
-            (ConsumerTab::OffsetActions, tr("Offset Actions")),
+        const TABS: [(ConsumerTab, &str); 5] = [
+            (ConsumerTab::Overview, "Overview"),
+            (ConsumerTab::Clients, "Clients"),
+            (ConsumerTab::Progress, "Progress"),
+            (ConsumerTab::Configuration, "Configuration"),
+            (ConsumerTab::OffsetActions, "Offset Actions"),
         ];
-        let copy_group = self.store.group.as_str().to_owned();
-        let copy_session = self.session_owner.clone();
-        let copy_revision = self.revision;
+        let selected = TABS.iter().position(|(tab, _)| *tab == self.store.active_tab);
+        let palette = cx.palette();
+        let header = div()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .px_4()
+            .pt_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_lg()
+                            .font_semibold()
+                            .text_color(palette.heading)
+                            .debug_selector(|| "consumer-detail-group".to_owned())
+                            .child(self.store.group.as_str().to_owned()),
+                    )
+                    .child(
+                        self.copy_button(
+                            "consumer-copy-group",
+                            "Copy group",
+                            self.store.group.as_str().to_owned(),
+                            cx,
+                        )
+                        .mt_1()
+                        .flex_none()
+                        .debug_selector(|| "consumer-copy-group".to_owned()),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(palette.auxiliary_text)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(gpui::px(200.))
+                            .whitespace_normal()
+                            .child(tr_format!(
+                                "Consumer reads: %{scope}",
+                                scope = query_scope_description(
+                                    self.query_scope,
+                                    &self.services.connection_state().config.connection_snapshot()
+                                ),
+                            )),
+                    )
+                    .child(
+                        Button::new("consumer-detail-query-scope")
+                            .debug_selector(|| "consumer-detail-query-scope".to_owned())
+                            .label(tr("Switch query scope"))
+                            .xsmall()
+                            .outline()
+                            .on_click(cx.listener(|detail, _, _, cx| {
+                                detail.diagnostic_task = None;
+                                detail.store.clear_diagnostic();
+                                let scope = match detail.query_scope {
+                                    rocketmq_dashboard_common::ConsumerQueryScope::Configured => {
+                                        rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect
+                                    }
+                                    rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect => {
+                                        rocketmq_dashboard_common::ConsumerQueryScope::Configured
+                                    }
+                                };
+                                cx.emit(ConsumerDetailIntent::QueryScopeChanged(scope));
+                            })),
+                    ),
+            )
+            .child(
+                TabBar::new("consumer-detail-tabs")
+                    .underline()
+                    .selected_index(selected.unwrap_or_default())
+                    .children(TABS.map(|(_, label)| tr(label)))
+                    .on_click(cx.listener(|detail, index: &usize, _, cx| {
+                        if let Some((tab, _)) = TABS.get(*index) {
+                            detail.set_tab(*tab, cx);
+                        }
+                    })),
+            );
         let content = div()
             .w_full()
             .min_w_0()
@@ -450,72 +615,6 @@ impl Render for ConsumerDetail {
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .debug_selector(|| "consumer-detail-group".to_owned())
-                    .child(tr_format!(
-                        "Consumer group: %{group}",
-                        group = self.store.group.as_str(),
-                    )),
-            )
-            .child(
-                Button::new("consumer-copy-group")
-                    .debug_selector(|| "consumer-copy-group".to_owned())
-                    .label(tr("Copy group"))
-                    .small()
-                    .outline()
-                    .on_click(cx.listener(move |detail, _, window, cx| {
-                        detail.access_task = Some(crate::components::protected_action::copy(
-                            detail.services.clone(),
-                            copy_session.clone(),
-                            copy_revision,
-                            copy_group.clone(),
-                            window,
-                            cx,
-                        ));
-                    })),
-            )
-            .child(div().w_full().min_w_0().whitespace_normal().child(tr_format!(
-                "Consumer reads: %{scope}",
-                scope = query_scope_description(
-                    self.query_scope,
-                    &self.services.connection_state().config.connection_snapshot()
-                ),
-            )))
-            .child(
-                Button::new("consumer-detail-query-scope")
-                    .debug_selector(|| "consumer-detail-query-scope".to_owned())
-                    .label(tr("Switch query scope"))
-                    .on_click(cx.listener(|detail, _, _, cx| {
-                        detail.diagnostic_task = None;
-                        detail.store.clear_diagnostic();
-                        let scope = match detail.query_scope {
-                            rocketmq_dashboard_common::ConsumerQueryScope::Configured => {
-                                rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect
-                            }
-                            rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect => {
-                                rocketmq_dashboard_common::ConsumerQueryScope::Configured
-                            }
-                        };
-                        cx.emit(ConsumerDetailIntent::QueryScopeChanged(scope));
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(tabs.into_iter().enumerate().map(|(index, (tab, label))| {
-                        Button::new(("consumer-tab", index))
-                            .label(label)
-                            .small()
-                            .when(tab == self.store.active_tab, |button| button.primary())
-                            .on_click(cx.listener(move |detail, _, _, cx| detail.set_tab(tab, cx)))
-                    })),
-            )
             .when_some(self.mutation_status.as_ref(), |this, status| {
                 this.child(states::notice(
                     states::NoticeTone::for_command(self.mutation_replay_blocked),
@@ -544,17 +643,32 @@ impl Render for ConsumerDetail {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
             .child(
                 div()
-                    .id("consumer-detail-scroll")
                     .debug_selector(|| "consumer-detail-scroll".to_owned())
-                    .size_full()
-                    .min_w_0()
+                    .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(content),
+                    .w_full()
+                    .child(
+                        div()
+                            .id("consumer-detail-scroll")
+                            .size_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(content),
+                    ),
             )
     }
+}
+
+/// States what an incomplete observation leaves out. A complete one needs no words.
+fn observation_notice<T>(observation: &ConsumerObservation<T>, cx: &gpui::App) -> Option<gpui::Div> {
+    (!observation.is_complete())
+        .then(|| states::notice(states::NoticeTone::Warning, observation_state_label(observation), cx))
 }
 
 fn observation_state_label<T>(observation: &ConsumerObservation<T>) -> &'static str {

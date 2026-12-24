@@ -17,7 +17,7 @@
 use rocketmq_dashboard_common::{
     ConsumerClients, ConsumerConfiguration, ConsumerDiagnosticKind, ConsumerDiagnosticPayload, ConsumerFilterDraft,
     ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory, ConsumerObservation, ConsumerObservationState,
-    ConsumerPage, ConsumerProgress, ConsumerSort, filter_sort_page_consumers,
+    ConsumerPage, ConsumerProgress, ConsumerSort, ConsumerSortDirection, ConsumerSortKey, filter_sort_page_consumers,
 };
 
 use crate::{
@@ -203,8 +203,7 @@ impl Drop for ConsumerDetailStore {
 
 pub struct ConsumersStore {
     pub inventory: ResourceSlot<ConsumerInventory>,
-    pub draft_filter: ConsumerFilterDraft,
-    pub applied_filter: ConsumerFilterDraft,
+    pub filter: ConsumerFilterDraft,
     pub sort: ConsumerSort,
     pub page: usize,
     pub detail: Option<ConsumerDetailStore>,
@@ -216,9 +215,12 @@ impl Default for ConsumersStore {
     fn default() -> Self {
         Self {
             inventory: ResourceSlot::default(),
-            draft_filter: ConsumerFilterDraft::default(),
-            applied_filter: ConsumerFilterDraft::default(),
-            sort: ConsumerSort::default(),
+            filter: ConsumerFilterDraft::default(),
+            // Groups that fall behind come first.
+            sort: ConsumerSort {
+                key: ConsumerSortKey::Lag,
+                direction: ConsumerSortDirection::Descending,
+            },
             page: 1,
             detail: None,
             pending_route: None,
@@ -256,17 +258,34 @@ impl ConsumersStore {
     }
 
     pub fn page(&self) -> ConsumerPage {
-        let items = match &self.inventory.state {
-            Loadable::Ready(inventory) => inventory.groups.as_slice(),
-            _ => &[],
-        };
-        filter_sort_page_consumers(items, &self.applied_filter, self.sort, self.page)
+        // A refresh or a failed one keeps the rows that were observed before.
+        let items = self
+            .inventory
+            .state
+            .value()
+            .map_or(&[][..], |inventory| inventory.groups.as_slice());
+        filter_sort_page_consumers(items, &self.filter, self.sort, self.page)
     }
 
-    pub fn apply_filter(&mut self) {
-        self.applied_filter = self.draft_filter.clone().normalized();
+    /// Changes the filter and returns to the first page.
+    pub fn update_filter(&mut self, change: impl FnOnce(&mut ConsumerFilterDraft)) {
+        change(&mut self.filter);
         self.page = 1;
-        self.clamp_page();
+    }
+
+    /// Sorts by `key`, or reverses the order when the list is already sorted by it.
+    pub fn sort_by(&mut self, key: ConsumerSortKey) {
+        let reverse = |direction| match direction {
+            ConsumerSortDirection::Ascending => ConsumerSortDirection::Descending,
+            ConsumerSortDirection::Descending => ConsumerSortDirection::Ascending,
+        };
+        self.sort.direction = match key {
+            _ if self.sort.key == key => reverse(self.sort.direction),
+            ConsumerSortKey::Clients | ConsumerSortKey::Lag => ConsumerSortDirection::Descending,
+            ConsumerSortKey::Group | ConsumerSortKey::ConsumeType => ConsumerSortDirection::Ascending,
+        };
+        self.sort.key = key;
+        self.page = 1;
     }
 
     pub fn set_page(&mut self, page: usize) {
@@ -299,10 +318,10 @@ impl ConsumersStore {
     }
 
     fn inventory_group(&self, group: &ConsumerIdentity) -> Option<&ConsumerGroupObservation> {
-        match &self.inventory.state {
-            Loadable::Ready(inventory) => inventory.groups.iter().find(|item| &item.identity == group),
-            _ => None,
-        }
+        self.inventory
+            .state
+            .value()
+            .and_then(|inventory| inventory.groups.iter().find(|item| &item.identity == group))
     }
 
     fn reconcile_pending_route(&mut self) {
@@ -323,8 +342,7 @@ impl ConsumersStore {
 mod tests {
     use super::*;
     use rocketmq_dashboard_common::{
-        ConnectionScope, ConsumerCapabilities, ConsumerCategory, ConsumerConnectionState, ConsumerSortDirection,
-        ConsumerSortKey, ConsumerUnknownReason,
+        ConnectionScope, ConsumerCapabilities, ConsumerCategory, ConsumerConnectionState, ConsumerUnknownReason,
     };
 
     fn group(index: usize) -> ConsumerGroupObservation {
@@ -361,6 +379,28 @@ mod tests {
         store.set_page(99);
         assert_eq!(store.page, 3);
         assert_eq!(store.page().items[0].identity.as_str(), "group-02");
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_rows_and_a_header_reverses_its_own_order() {
+        let mut store = ConsumersStore::default();
+        store.inventory.replace(inventory(12));
+        assert_eq!(store.page().items[0].identity.as_str(), "group-11");
+        store.set_page(2);
+        store.sort_by(ConsumerSortKey::Lag);
+        assert_eq!((store.page, store.page().items[0].identity.as_str()), (1, "group-00"));
+        store.sort_by(ConsumerSortKey::Clients);
+        assert_eq!(store.page().items[0].identity.as_str(), "group-11");
+
+        let request = store.begin_inventory(1).expect("request");
+        assert_eq!(store.page().total, 12, "a refresh must not empty the list");
+        let error = UiError::new("Refresh failed.", crate::state::UiErrorCode::Connection, true);
+        assert!(store.finish_inventory(request, 1, Err(error)));
+        assert_eq!(store.page().total, 12, "a failed refresh must not empty the list");
+
+        store.set_page(2);
+        store.update_filter(|filter| filter.keyword = " GROUP-1".into());
+        assert_eq!((store.page().page, store.page().total), (1, 2));
     }
 
     #[test]

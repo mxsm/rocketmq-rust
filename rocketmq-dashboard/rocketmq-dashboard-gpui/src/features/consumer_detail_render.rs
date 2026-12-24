@@ -13,234 +13,238 @@
 // limitations under the License.
 
 //! Typed Consumer clients, queue progress and per-Broker configuration presentation.
-use super::{ConsumerDetail, loading_or_empty, observation_state_label};
+use super::{ConsumerDetail, loading_or_empty, observation_notice, observation_state_label};
+use crate::components::{figures, states};
 use crate::i18n::{Language, tr, tr_format};
+use crate::{state::Loadable, theme::ActivePalette as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, button::Button, scroll::ScrollableElement as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    scroll::ScrollableElement as _,
 };
 use rocketmq_dashboard_common::ConsumerDiagnosticKind;
 impl ConsumerDetail {
     pub(super) fn render_clients(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut body = div().w_full().min_w_0().flex().flex_col().gap_3();
-        if let Some(observation) = self.store.clients.state.value() {
-            body = body.child(observation_state_label(observation));
-            if let Some(clients) = observation.value() {
-                for (index, client) in clients.clients.iter().enumerate() {
-                    let running_client = client.identity.clone();
-                    let jstack_client = client.identity.clone();
-                    let copy_client = client.identity.as_str().to_owned();
-                    let copy_address = client.address.clone();
-                    let client_session = self.session_owner.clone();
-                    let address_session = client_session.clone();
-                    let revision = self.revision;
-                    body = body.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                detail_text(tr_format!("Client ID: %{client}", client = client.identity.as_str(),))
-                                    .debug_selector(move || format!("consumer-client-identity-{index}")),
-                            )
-                            .child(detail_text(
-                                tr_format!("Address: %{address}", address = client.address,),
-                            ))
-                            .child(detail_text(format!(
-                                "{} · {} (v{})",
-                                client.language, client.version_description, client.version
-                            )))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .child(
-                                        Button::new(("copy-consumer-client", index))
-                                            .label(tr("Copy client ID"))
-                                            .small()
-                                            .outline()
-                                            .debug_selector(move || format!("consumer-copy-client-{index}"))
-                                            .on_click(cx.listener(move |detail, _, window, cx| {
-                                                detail.access_task = Some(crate::components::protected_action::copy(
-                                                    detail.services.clone(),
-                                                    client_session.clone(),
-                                                    revision,
-                                                    copy_client.clone(),
-                                                    window,
-                                                    cx,
-                                                ));
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("copy-consumer-address", index))
-                                            .label(tr("Copy address"))
-                                            .small()
-                                            .outline()
-                                            .on_click(cx.listener(move |detail, _, window, cx| {
-                                                detail.access_task = Some(crate::components::protected_action::copy(
-                                                    detail.services.clone(),
-                                                    address_session.clone(),
-                                                    revision,
-                                                    copy_address.clone(),
-                                                    window,
-                                                    cx,
-                                                ));
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .child(
-                                        Button::new(("running-info", index))
-                                            .debug_selector(move || format!("consumer-running-info-{index}"))
-                                            .label(tr("Running Info · Direct"))
-                                            .disabled(
-                                                self.capabilities.diagnostics
-                                                    != rocketmq_dashboard_common::CapabilityAvailability::Available,
-                                            )
-                                            .small()
-                                            .outline()
-                                            .on_click(cx.listener(move |detail, _, _, cx| {
-                                                detail.load_diagnostic(
-                                                    running_client.clone(),
-                                                    ConsumerDiagnosticKind::RunningInfo,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("jstack", index))
-                                            .debug_selector(move || format!("consumer-jstack-{index}"))
-                                            .label(tr("JStack · Direct"))
-                                            .disabled(
-                                                self.capabilities.diagnostics
-                                                    != rocketmq_dashboard_common::CapabilityAvailability::Available,
-                                            )
-                                            .small()
-                                            .outline()
-                                            .on_click(cx.listener(move |detail, _, _, cx| {
-                                                detail.load_diagnostic(
-                                                    jstack_client.clone(),
-                                                    ConsumerDiagnosticKind::Jstack,
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            ),
-                    );
-                }
-                body = body.child(tr("Subscriptions"));
-                for subscription in &clients.subscriptions {
-                    body = body.child(detail_text(format!(
-                        "{} · {} · {}",
-                        subscription.topic, subscription.expression_type, subscription.expression
-                    )));
-                }
-            }
-        } else {
-            body = body.child(tr("Loading clients…"));
-        }
-        if let Some(payload) = self.store.diagnostic.state.value() {
-            body = body
-                .child(div().w_full().min_w_0().child(tr("Running Info subscriptions")).children(
-                    payload.subscriptions().iter().map(|subscription| {
-                        detail_text(format!(
-                            "{} · {} · {}",
-                            subscription.topic, subscription.expression_type, subscription.expression
-                        ))
-                    }),
-                ))
-                .child(div().w_full().min_w_0().child(tr("Process queues (bounded)")).children(
-                    payload.process_queues().iter().map(|queue| {
-                        detail_text(tr_format!(
-                            "%{topic} / %{broker} / q%{queue} · cached=%{cached} (%{size} MiB) · commit=%{commit} · dropped=%{dropped} · last consume=%{last} ms",
-                            topic = queue.topic,
-                            broker = queue.broker_name,
-                            queue = queue.queue_id,
-                            cached = queue.cached_message_count,
-                            size = queue.cached_message_size_in_mib,
-                            commit = queue.commit_offset,
-                            dropped = queue.dropped,
-                            last = queue.last_consume_timestamp,
-                        ))
-                    }),
-                ));
-            body = body.child(
+        let Some(observation) = self.store.clients.state.value() else {
+            return loading_or_empty(&self.store.clients.state);
+        };
+        let palette = cx.palette();
+        let body = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(observation_notice(observation, cx));
+        let Some(clients) = observation.value() else {
+            return body.children(self.render_diagnostic(cx));
+        };
+        body.child(figures::section(
+            tr("Online clients"),
+            Some(
                 div()
-                    .id("consumer-diagnostic")
-                    .debug_selector(|| "consumer-diagnostic".to_owned())
-                    .w_full()
-                    .min_w_0()
-                    .mt_3()
-                    .p_3()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(if payload.truncated() {
-                        tr("Diagnostic output (truncated)")
-                    } else {
-                        tr("Diagnostic output")
-                    })
-                    .child(
-                        div()
-                            .id("consumer-diagnostic-scroll")
-                            .debug_selector(|| "consumer-diagnostic-scroll".to_owned())
-                            .w_full()
-                            .min_w_0()
-                            .h_64()
-                            .overflow_hidden()
-                            .child(
-                                div().size_full().overflow_scrollbar().child(
-                                    div()
-                                        .id("consumer-diagnostic-text")
-                                        .debug_selector(|| "consumer-diagnostic-text".to_owned())
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .flex_col()
-                                        .items_start()
-                                        .whitespace_nowrap()
-                                        .text_sm()
-                                        .children(
-                                            payload
-                                                .properties()
-                                                .iter()
-                                                .map(|(key, value)| div().child(format!("{key}: {value}"))),
-                                        )
-                                        .when_some(payload.text(), |this, text| {
-                                            this.child(div().child(text.to_owned()))
-                                        }),
-                                ),
-                            ),
-                    ),
-            );
-        }
-        body
+                    .text_sm()
+                    .text_color(palette.auxiliary_text)
+                    .child(clients.clients.len().to_string()),
+            ),
+            cx,
+        ))
+        .children(
+            clients
+                .clients
+                .iter()
+                .enumerate()
+                .map(|(index, client)| self.render_client(index, client, cx)),
+        )
+        .when(clients.clients.is_empty(), |body| {
+            body.child(
+                div()
+                    .text_sm()
+                    .text_color(palette.secondary_text)
+                    .child(tr("No client was observed for this group.")),
+            )
+        })
+        .children(self.render_diagnostic(cx))
+        .child(figures::section(tr("Subscriptions"), None::<gpui::Div>, cx))
+        .child(render_subscriptions(&clients.subscriptions, cx))
     }
 
-    pub(super) fn render_progress(&self, actions: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let observation = if actions {
-            self.store.offset_actions.state.value()
-        } else {
-            self.store.progress.state.value()
+    fn render_client(
+        &self,
+        index: usize,
+        client: &rocketmq_dashboard_common::ConsumerClientObservation,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let palette = cx.palette();
+        let diagnose = |kind: ConsumerDiagnosticKind, cx: &mut Context<Self>| {
+            let (id, selector, label) = match kind {
+                ConsumerDiagnosticKind::RunningInfo => {
+                    ("running-info", "consumer-running-info", "Running Info · Direct")
+                }
+                ConsumerDiagnosticKind::Jstack => ("jstack", "consumer-jstack", "JStack · Direct"),
+            };
+            let client = client.identity.clone();
+            Button::new((id, index))
+                .debug_selector(move || format!("{selector}-{index}"))
+                .label(tr(label))
+                .disabled(self.capabilities.diagnostics != rocketmq_dashboard_common::CapabilityAvailability::Available)
+                .small()
+                .outline()
+                .on_click(cx.listener(move |detail, _, _, cx| detail.load_diagnostic(client.clone(), kind, cx)))
         };
-        match observation {
+        div()
+            .w_full()
+            .min_w_0()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(palette.rule)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(palette.heading)
+                            .debug_selector(move || format!("consumer-client-identity-{index}"))
+                            .child(client.identity.as_str().to_owned()),
+                    )
+                    .child(
+                        self.copy_button(
+                            ("copy-consumer-client", index),
+                            "Copy client ID",
+                            client.identity.as_str().to_owned(),
+                            cx,
+                        )
+                        .flex_none()
+                        .debug_selector(move || format!("consumer-copy-client-{index}")),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(palette.secondary_text)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(client.address.clone()),
+                    )
+                    .child(
+                        self.copy_button(
+                            ("copy-consumer-address", index),
+                            "Copy address",
+                            client.address.clone(),
+                            cx,
+                        )
+                        .flex_none(),
+                    ),
+            )
+            .child(div().text_sm().text_color(palette.auxiliary_text).child(format!(
+                "{} · {} (v{})",
+                client.language, client.version_description, client.version
+            )))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(diagnose(ConsumerDiagnosticKind::RunningInfo, cx))
+                    .child(diagnose(ConsumerDiagnosticKind::Jstack, cx)),
+            )
+    }
+
+    /// The result of the last diagnostic with the client it belongs to. It comes directly from
+    /// that client, whatever scope the list uses.
+    fn render_diagnostic(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let client = self.store.diagnostic_client.clone()?;
+        let kind = self.store.diagnostic_kind?;
+        let palette = cx.palette();
+        let title = match kind {
+            ConsumerDiagnosticKind::RunningInfo => tr("Running Info · Direct"),
+            ConsumerDiagnosticKind::Jstack => tr("JStack · Direct"),
+        };
+        let clear = Button::new("consumer-diagnostic-clear")
+            .debug_selector(|| "consumer-diagnostic-clear".to_owned())
+            .label(tr("Clear"))
+            .small()
+            .ghost()
+            .on_click(cx.listener(|detail, _, _, cx| {
+                detail.diagnostic_task = None;
+                detail.store.clear_diagnostic();
+                cx.notify();
+            }));
+        let body = div()
+            .debug_selector(|| "consumer-diagnostic".to_owned())
+            .w_full()
+            .min_w_0()
+            .p_3()
+            .rounded_lg()
+            .bg(palette.faint)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(figures::section(title, Some(clear), cx))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(palette.auxiliary_text)
+                    .child(client.as_str().to_owned()),
+            );
+        Some(match &self.store.diagnostic.state {
+            Loadable::Failed { previous: None, error } => {
+                let retryable = error.is_retryable();
+                body.child(
+                    states::notice(states::NoticeTone::Danger, error.localized_summary().to_owned(), cx).when(
+                        retryable,
+                        |notice| {
+                            notice.child(
+                                Button::new("retry-consumer-diagnostic")
+                                    .debug_selector(|| "retry-consumer-diagnostic".to_owned())
+                                    .label(tr("Retry"))
+                                    .small()
+                                    .outline()
+                                    .on_click(cx.listener(move |detail, _, _, cx| {
+                                        detail.load_diagnostic(client.clone(), kind, cx)
+                                    })),
+                            )
+                        },
+                    ),
+                )
+            }
+            state => match state.value() {
+                Some(payload) => body.child(render_payload(payload, cx)),
+                None => body.child(loading_or_empty(state)),
+            },
+        })
+    }
+
+    pub(super) fn render_offset_actions(&self, cx: &mut Context<Self>) -> gpui::Div {
+        match self.store.offset_actions.state.value() {
             Some(observation) => {
                 let mut body = div()
                     .w_full()
@@ -265,9 +269,8 @@ impl ConsumerDetail {
                             delta = row.delta,
                             timestamp = row.last_timestamp,
                         ));
-                        if actions
-                            && self.capabilities.offset_actions
-                                == rocketmq_dashboard_common::CapabilityAvailability::Available
+                        if self.capabilities.offset_actions
+                            == rocketmq_dashboard_common::CapabilityAvailability::Available
                             && let Some(cluster_name) = self.exact_cluster_for_broker(&row.broker_name)
                         {
                             let reset_topic = row.topic.clone();
@@ -316,14 +319,11 @@ impl ConsumerDetail {
                         body = body.child(item);
                     }
                 }
-                if actions {
-                    body = body.child(
-                        tr("Each action reuses the D4 exact Topic/group/one-cluster coordinator; detailed broker/queue outcomes remain partial and are never broadly replayed."),
-                    );
-                }
-                body
+                body.child(
+                    tr("Each action reuses the D4 exact Topic/group/one-cluster coordinator; detailed broker/queue outcomes remain partial and are never broadly replayed."),
+                )
             }
-            None => div().child(tr("Loading progress…")),
+            None => loading_or_empty(&self.store.offset_actions.state),
         }
     }
 
@@ -430,4 +430,111 @@ impl ConsumerDetail {
 
 fn detail_text(value: impl Into<String>) -> gpui::Div {
     div().w_full().min_w_0().whitespace_normal().child(value.into())
+}
+
+fn render_subscriptions(
+    subscriptions: &[rocketmq_dashboard_common::ConsumerSubscription],
+    cx: &gpui::App,
+) -> gpui::Div {
+    let palette = cx.palette();
+    if subscriptions.is_empty() {
+        return div()
+            .text_sm()
+            .text_color(palette.secondary_text)
+            .child(tr("None reported"));
+    }
+    div()
+        .w_full()
+        .min_w_0()
+        .children(subscriptions.iter().map(|subscription| {
+            div()
+                .w_full()
+                .min_w_0()
+                .py_2()
+                .border_b_1()
+                .border_color(palette.rule)
+                .text_sm()
+                .child(detail_text(subscription.topic.clone()))
+                .child(
+                    detail_text(format!(
+                        "{} · {}",
+                        subscription.expression_type, subscription.expression
+                    ))
+                    .text_xs()
+                    .text_color(palette.auxiliary_text),
+                )
+        }))
+}
+
+fn render_payload(payload: &rocketmq_dashboard_common::ConsumerDiagnosticPayload, cx: &gpui::App) -> gpui::Div {
+    let palette = cx.palette();
+    let heading = |title: &'static str| {
+        div()
+            .text_sm()
+            .font_medium()
+            .text_color(palette.heading)
+            .child(tr(title))
+    };
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .when(!payload.subscriptions().is_empty(), |body| {
+            body.child(heading("Running Info subscriptions"))
+                .child(render_subscriptions(payload.subscriptions(), cx))
+        })
+        .when(!payload.process_queues().is_empty(), |body| {
+            body.child(heading("Process queues (bounded)"))
+                .children(payload.process_queues().iter().map(|queue| {
+                    detail_text(tr_format!(
+                        "%{topic} / %{broker} / q%{queue} · cached=%{cached} (%{size} MiB) · commit=%{commit} · dropped=%{dropped} · last consume=%{last} ms",
+                        topic = queue.topic,
+                        broker = queue.broker_name,
+                        queue = queue.queue_id,
+                        cached = queue.cached_message_count,
+                        size = queue.cached_message_size_in_mib,
+                        commit = queue.commit_offset,
+                        dropped = queue.dropped,
+                        last = queue.last_consume_timestamp,
+                    ))
+                    .text_sm()
+                }))
+        })
+        .child(heading(if payload.truncated() {
+            "Diagnostic output (truncated)"
+        } else {
+            "Diagnostic output"
+        }))
+        .child(
+            div()
+                .id("consumer-diagnostic-scroll")
+                .debug_selector(|| "consumer-diagnostic-scroll".to_owned())
+                .w_full()
+                .min_w_0()
+                .h_64()
+                .overflow_hidden()
+                .child(
+                    div().size_full().overflow_scrollbar().child(
+                        div()
+                            .id("consumer-diagnostic-text")
+                            .debug_selector(|| "consumer-diagnostic-text".to_owned())
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .whitespace_nowrap()
+                            .text_sm()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .children(
+                                payload
+                                    .properties()
+                                    .iter()
+                                    .map(|(key, value)| div().child(format!("{key}: {value}"))),
+                            )
+                            .when_some(payload.text(), |this, text| this.child(div().child(text.to_owned()))),
+                    ),
+                ),
+        )
 }

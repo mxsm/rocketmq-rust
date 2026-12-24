@@ -16,10 +16,12 @@
 
 #[path = "components/app_shell.rs"]
 pub mod app_shell;
+pub(crate) mod choice;
 #[path = "components/detail_host.rs"]
 pub(crate) mod detail_host;
 #[path = "components/dialog.rs"]
 pub mod dialog;
+pub(crate) mod figures;
 #[path = "components/key_value.rs"]
 pub mod key_value;
 pub(crate) mod list_panel;

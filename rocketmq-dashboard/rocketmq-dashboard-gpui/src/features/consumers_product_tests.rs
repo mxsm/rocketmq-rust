@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[path = "consumer_progress_tests.rs"]
+mod progress_ui;
+
 #[path = "consumer_parity_tests.rs"]
 mod parity;
 
