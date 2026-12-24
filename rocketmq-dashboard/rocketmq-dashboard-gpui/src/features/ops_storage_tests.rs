@@ -131,7 +131,7 @@ fn compact_ops_embedded_authority_keeps_values_readable_and_history_below_it(cx:
     let native_snapshot = status.native_storage.clone();
     cx.update(|cx| {
         gpui_component::init(cx);
-        crate::theme::apply(gpui_component::ThemeMode::Dark, None, cx);
+        crate::theme::apply(gpui_component::ThemeMode::Dark, cx);
     });
     let capture = Rc::new(RefCell::new(None));
     let captured = capture.clone();

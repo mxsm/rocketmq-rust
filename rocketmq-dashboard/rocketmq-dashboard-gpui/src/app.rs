@@ -1193,6 +1193,7 @@ impl Render for RocketmqDashboard {
                                     .when(!matches!(self.startup_state, StartupState::Booting), |bar| {
                                         bar.child(self.language_picker.render())
                                     })
+                                    .child(crate::components::theme_toggle::render(cx))
                                     .child(self.render_fullscreen_button(window, cx)),
                             )
                         },
@@ -1228,3 +1229,6 @@ mod detail_routes_tests;
 #[cfg(test)]
 #[path = "app/tests.rs"]
 pub(crate) mod tests;
+#[cfg(test)]
+#[path = "app/theme_tests.rs"]
+mod theme_tests;

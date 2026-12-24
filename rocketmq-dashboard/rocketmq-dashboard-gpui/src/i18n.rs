@@ -14,9 +14,6 @@
 
 //! Presentation strings share the active locale with the native component library.
 
-mod preferences;
-pub(crate) use preferences::Preferences;
-
 use std::fmt;
 
 use gpui::{
@@ -32,6 +29,8 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
+use crate::preferences::{Preference, Preferences};
+
 rust_i18n::i18n!("locales");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,8 +42,8 @@ pub(crate) enum Language {
 
 impl Global for Language {}
 
-impl Language {
-    const ALL: [Self; 2] = [Self::English, Self::SimplifiedChinese];
+impl Preference for Language {
+    const EXTENSION: &'static str = "locale";
 
     fn from_tag(tag: &str) -> Self {
         match tag {
@@ -59,6 +58,10 @@ impl Language {
             Self::SimplifiedChinese => "zh-CN",
         }
     }
+}
+
+impl Language {
+    const ALL: [Self; 2] = [Self::English, Self::SimplifiedChinese];
 
     fn name(self) -> &'static str {
         match self {
@@ -80,7 +83,7 @@ impl Language {
     }
 }
 
-pub(crate) fn initialize(language: Language, preferences: Preferences, cx: &mut App) {
+pub(crate) fn initialize(language: Language, preferences: Preferences<Language>, cx: &mut App) {
     bind_dialog_language_keys(cx);
     cx.set_global(preferences);
     gpui_component::set_locale(language.tag());
@@ -93,8 +96,9 @@ fn select(language: Language, window: &mut Window, cx: &mut App) {
     }
     gpui_component::set_locale(language.tag());
     cx.set_global(language);
-    if let Some(preferences) = cx.try_global::<Preferences>() {
-        preferences.save(language);
+    if let Some(preferences) = cx.try_global::<Preferences<Language>>() {
+        // A failed write is logged. The choice stays active for this run.
+        drop(preferences.save(language));
     }
     window.set_window_title(tr("RocketMQ Dashboard"));
     cx.refresh_windows();

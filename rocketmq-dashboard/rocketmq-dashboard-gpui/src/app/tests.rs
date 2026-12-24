@@ -1533,7 +1533,7 @@ fn production_message_and_dlq_routes_have_no_sample_or_implicit_query_through_na
 #[gpui::test]
 fn ops_and_proxy_product_pages_render_at_the_960_drawer_breakpoint(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
-    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, None, cx));
+    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, cx));
     let app_services = services(
         StartupSnapshot {
             configuration_revision: 1,
@@ -1595,8 +1595,12 @@ fn fullscreen_button_supports_keyboard_startup_and_shell_without_changing_overla
     });
     cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
     // Commit the startup frame before traversing its tab stops in the in-memory window.
+    // The theme button precedes the fullscreen button.
     cx.simulate_keystrokes("tab");
-    cx.update(|window, _| window.focus_next());
+    cx.update(|window, _| {
+        window.focus_next();
+        window.focus_next();
+    });
     cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
     cx.simulate_keystrokes("enter");
     cx.simulate_event(KeyUpEvent {
@@ -1641,7 +1645,7 @@ fn fullscreen_button_supports_keyboard_startup_and_shell_without_changing_overla
 #[gpui::test]
 fn root_owned_sheet_notification_and_dialog_layers_render_and_handle_input(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
-    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, None, cx));
+    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, cx));
     let dashboard_handle = Rc::new(RefCell::new(None));
     let dashboard_capture = dashboard_handle.clone();
     let (root, cx) = cx.add_window_view(move |window, cx| {
@@ -1679,7 +1683,7 @@ fn root_owned_sheet_notification_and_dialog_layers_render_and_handle_input(cx: &
 #[gpui::test]
 fn navigation_trigger_restores_focus_after_drawer_close_and_reopens_with_keyboard(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
-    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, None, cx));
+    cx.update(|cx| crate::theme::apply(gpui_component::ThemeMode::Dark, cx));
     let dashboard_handle = Rc::new(RefCell::new(None));
     let dashboard_capture = dashboard_handle.clone();
     let (root, cx) = cx.add_window_view(move |window, cx| {
@@ -2386,7 +2390,7 @@ fn message_compact_workspace_and_logout_clear_a_retained_inspector_payload(cx: &
 }
 
 /// Opens a rooted dashboard for the shell baseline and settles its startup work.
-fn baseline_dashboard(
+pub(super) fn baseline_dashboard(
     snapshot: Result<StartupSnapshot, UiError>,
     fake: &Arc<FakeDashboardBrokerOperations>,
     cx: &mut gpui::TestAppContext,

@@ -19,8 +19,13 @@
 
 use std::sync::LazyLock;
 
-use gpui::{App, Hsla, Window, rgb, rgba};
+use gpui::{App, Global, Hsla, Task, Window, rgb, rgba};
 use gpui_component::{ActiveTheme as _, Theme, ThemeColor, ThemeMode};
+
+use crate::{
+    components::toast::ToastHost,
+    preferences::{Preference, Preferences},
+};
 
 /// Geometry shared by both themes, in logical pixels.
 pub(crate) mod metrics {
@@ -309,13 +314,82 @@ impl ActivePalette for App {
 /// Applies the Dashboard theme after `gpui_component::init` has registered its global state.
 ///
 /// The component defaults of `mode` load first, so the result does not depend on the theme that
-/// was active before. Pass the window to redraw it.
-pub(crate) fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
-    Theme::change(mode, window, cx);
+/// was active before.
+pub(crate) fn apply(mode: ThemeMode, cx: &mut App) {
+    Theme::change(mode, None, cx);
     let theme = Theme::global_mut(cx);
     theme.colors = Palette::of(mode).component_colors(&theme.colors);
     theme.radius = metrics::CONTROL_RADIUS;
     theme.radius_lg = metrics::PANEL_RADIUS;
+}
+
+impl Preference for ThemeMode {
+    const EXTENSION: &'static str = "theme";
+
+    fn from_tag(tag: &str) -> Self {
+        match tag {
+            "light" => Self::Light,
+            _ => Self::Dark,
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// Reports the outcome of the latest write. A newer choice replaces it, so a series of quick
+/// switches reports one failure at most.
+struct PendingSave {
+    _report: Option<Task<()>>,
+}
+
+impl Global for PendingSave {}
+
+/// Applies the saved theme before the first window opens.
+pub(crate) fn initialize(mode: ThemeMode, preferences: Preferences<ThemeMode>, cx: &mut App) {
+    cx.set_global(preferences);
+    apply(mode, cx);
+}
+
+/// Switches between light and dark, redraws every window in place and saves the choice.
+///
+/// A failed write shows a notification and keeps the new theme for this run.
+pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
+    let mode = if cx.theme().mode.is_dark() {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    apply(mode, cx);
+    cx.refresh_windows();
+    let Some(preferences) = cx.try_global::<Preferences<ThemeMode>>() else {
+        return;
+    };
+    let outcome = preferences.save(mode);
+    let report = window.spawn(cx, async move |cx| {
+        if outcome.await.unwrap_or(false) {
+            return;
+        }
+        // The window may close before the write ends. There is nobody left to notify then.
+        let _ = cx.update(|window, cx| {
+            ToastHost::error(
+                "The appearance choice could not be saved. It stays active until the dashboard closes.",
+                window,
+                cx,
+            );
+        });
+    });
+    cx.set_global(PendingSave { _report: Some(report) });
+}
+
+/// Takes the task that reports the latest write, so a test can wait for it.
+#[cfg(test)]
+pub(crate) fn take_pending_save(cx: &mut App) -> Option<Task<()>> {
+    cx.global_mut::<PendingSave>()._report.take()
 }
 
 #[cfg(test)]
@@ -474,7 +548,7 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             let snapshot = |mode, cx: &mut gpui::App| {
-                apply(mode, None, cx);
+                apply(mode, cx);
                 assert_eq!(cx.theme().mode, mode);
                 assert_eq!(cx.palette(), Palette::of(mode));
                 assert_eq!(cx.theme().background, cx.palette().panel);

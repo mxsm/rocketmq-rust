@@ -25,6 +25,7 @@ mod components;
 mod features;
 mod i18n;
 mod infrastructure;
+mod preferences;
 mod route;
 mod services;
 mod state;
@@ -226,9 +227,12 @@ fn run() -> Result<(), AppError> {
     );
 
     let app = Application::new().with_assets(assets::component_assets());
-    let preference = i18n::Preferences::new(config_store.path(), runtime.component("language-preference"));
+    let preference = preferences::Preferences::new(config_store.path(), runtime.component("language-preference"));
     let language = preference.load();
     let exit_preference = preference.clone();
+    let theme_preference = preferences::Preferences::new(config_store.path(), runtime.component("theme-preference"));
+    let theme_mode = theme_preference.load();
+    let exit_theme_preference = theme_preference.clone();
     let initial_width = initial_window_width();
     let initial_height = initial_window_height();
     let window_error = Arc::new(parking_lot::Mutex::new(None));
@@ -239,7 +243,7 @@ fn run() -> Result<(), AppError> {
         gpui_component::init(cx);
         i18n::initialize(language, preference, cx);
         features::brokers::init(cx);
-        theme::apply(gpui_component::ThemeMode::Dark, None, cx);
+        theme::initialize(theme_mode, theme_preference, cx);
 
         if let Err(error) = cx.open_window(
             WindowOptions {
@@ -278,6 +282,7 @@ fn run() -> Result<(), AppError> {
         }
     });
     exit_preference.flush();
+    exit_theme_preference.flush();
     let runtime_shutdown = runtime.shutdown(Some(provider), Some(config_store));
     match &runtime_shutdown {
         Ok(report) => info!(
