@@ -190,6 +190,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Keep the original first POP timestamp when a message is delivered again with a new receipt ([#15510](https://github.com/mxsm/rocketmq-rust/issues/15510)).
 - **fix(client):** Preserve leading and embedded percent signs in consumer group names and retain retry and DLQ topic prefixes in consume traces ([#15454](https://github.com/mxsm/rocketmq-rust/issues/15454)).
 - **fix(client):** Use the client message ID when a consumer rebuilds a retry message with a missing or blank origin ID ([#15440](https://github.com/mxsm/rocketmq-rust/issues/15440)).
+- **fix(store):** Record the last timer source the enqueue stage read, so the timer enqueue latency metric and the POP revive timer lag check report the real delay in milliseconds instead of always 0 ([#15573](https://github.com/mxsm/rocketmq-rust/issues/15573)).
 - **fix(client):** Remove the producer namespace from the topic in synchronous and asynchronous send results, including when producers share a client ([#15704](https://github.com/mxsm/rocketmq-rust/issues/15704)).
 - **fix(client):** Keep endpoint-derived namespace prefixes on topics when clients clone or reset their configuration ([#15427](https://github.com/mxsm/rocketmq-rust/issues/15427)).
 - **fix(model):** `KeyBuilder::parse_group` returns a topic without the retry prefix unchanged instead of panicking on short input or dropping its first seven bytes.
