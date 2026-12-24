@@ -27,6 +27,7 @@ pub mod key_value;
 pub(crate) mod list_panel;
 #[path = "components/metric_card.rs"]
 pub mod metric_card;
+pub(crate) mod outcome;
 #[path = "components/page_header.rs"]
 pub mod page_header;
 pub(crate) mod protected_action;

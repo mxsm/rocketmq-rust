@@ -94,6 +94,7 @@ impl TopicsView {
             let on_close = on_close.clone();
             let form_for_cancel = form.clone();
             let form_for_close = form.clone();
+            let form_for_focus = form.clone();
             dialog
                 .title(editable_dialog_title(title))
                 .confirm()
@@ -105,6 +106,7 @@ impl TopicsView {
                 .child(form.clone())
                 .on_ok(move |_, window, cx| {
                     let _ = on_ok.update(cx, |view, cx| view.submit_topic_dialog(window, cx));
+                    form_for_focus.read(cx).keep_focus(window);
                     false
                 })
                 .on_cancel(move |_, _, cx| form_for_cancel.read(cx).can_cancel())
@@ -202,7 +204,7 @@ impl TopicsView {
             }
             TopicCommandCompletion::Send(Ok(())) => {
                 form.update(cx, |form, cx| {
-                    form.state.submission = TopicSubmissionState::Succeeded;
+                    form.state.submission = TopicSubmissionState::Succeeded(None);
                     form.clear_sensitive(window, cx);
                     form.set_status("Message acknowledged. The body was cleared; close this dialog.", cx);
                 });
@@ -300,6 +302,7 @@ impl TopicsView {
                     self.close_detail(window, cx);
                 }
                 let complete = outcome.is_complete_success();
+                let report = outcome.clone();
                 let wrapped = TopicMutationResult::Applied {
                     outcome,
                     inventory,
@@ -308,7 +311,7 @@ impl TopicsView {
                 };
                 form.update(cx, |form, cx| {
                     form.state.submission = if complete {
-                        TopicSubmissionState::Succeeded
+                        TopicSubmissionState::Succeeded(Some(report))
                     } else {
                         TopicSubmissionState::PartiallySucceeded(wrapped)
                     };

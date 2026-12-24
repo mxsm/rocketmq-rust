@@ -13,18 +13,23 @@
 // limitations under the License.
 
 //! Typed Consumer clients, queue progress and per-Broker configuration presentation.
-use super::{ConsumerDetail, loading_or_empty, observation_notice, observation_state_label};
+use super::{ConsumerDetail, loading_or_empty, observation_notice};
 use crate::components::{figures, states};
-use crate::i18n::{Language, tr, tr_format};
+use crate::features::consumers::{failure_code_label, failure_stage_label};
+use crate::i18n::{tr, tr_format};
 use crate::{state::Loadable, theme::ActivePalette as _};
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
+use gpui::{Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div, px};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     scroll::ScrollableElement as _,
 };
-use rocketmq_dashboard_common::ConsumerDiagnosticKind;
+use rocketmq_dashboard_common::{
+    CapabilityAvailability, ConsumerConfigSnapshot, ConsumerDiagnosticKind, ConsumerObservationState,
+    ConsumerProgressRow, ConsumerRetryPolicy,
+};
+
 impl ConsumerDetail {
     pub(super) fn render_clients(&self, cx: &mut Context<Self>) -> gpui::Div {
         let Some(observation) = self.store.clients.state.value() else {
@@ -243,88 +248,100 @@ impl ConsumerDetail {
         })
     }
 
+    /// One row for each Topic and cluster, because a reset or a skip changes exactly one of them.
     pub(super) fn render_offset_actions(&self, cx: &mut Context<Self>) -> gpui::Div {
-        match self.store.offset_actions.state.value() {
-            Some(observation) => {
-                let mut body = div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(observation_state_label(observation));
-                if let Some(progress) = observation.value() {
-                    body = body.child(tr_format!(
-                        "Signed total lag: %{delta}. Negative lag means the consumer offset is ahead of the observed Broker offset.",
-                        delta = progress.total_delta,
-                    ));
-                    for (index, row) in progress.rows.iter().enumerate() {
-                        let mut item = div().w_full().min_w_0().flex().flex_col().gap_1().child(tr_format!(
-                            "%{topic} / %{broker} / queue %{queue} · broker=%{broker_offset} consumer=%{consumer_offset} delta=%{delta} · last queue timestamp=%{timestamp} ms",
-                            topic = row.topic,
-                            broker = row.broker_name,
-                            queue = row.queue_id,
-                            broker_offset = row.broker_offset,
-                            consumer_offset = row.consumer_offset,
-                            delta = row.delta,
-                            timestamp = row.last_timestamp,
-                        ));
-                        if self.capabilities.offset_actions
-                            == rocketmq_dashboard_common::CapabilityAvailability::Available
-                            && let Some(cluster_name) = self.exact_cluster_for_broker(&row.broker_name)
-                        {
-                            let reset_topic = row.topic.clone();
-                            let reset_cluster = cluster_name.clone();
-                            let skip_topic = row.topic.clone();
-                            item = item.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new(("consumer-reset-offset", index))
-                                            .debug_selector(move || format!("consumer-reset-offset-{index}"))
-                                            .label(tr("Reset offset"))
-                                            .small()
-                                            .outline()
-                                            .on_click(cx.listener(move |detail, _, window, cx| {
-                                                detail.request_offset_action(
-                                                    reset_topic.clone(),
-                                                    reset_cluster.clone(),
-                                                    false,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("consumer-skip-offset", index))
-                                            .debug_selector(move || format!("consumer-skip-offset-{index}"))
-                                            .label(tr("Skip accumulated"))
-                                            .small()
-                                            .outline()
-                                            .on_click(cx.listener(move |detail, _, window, cx| {
-                                                detail.request_offset_action(
-                                                    skip_topic.clone(),
-                                                    cluster_name.clone(),
-                                                    true,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            );
-                        }
-                        body = body.child(item);
-                    }
-                }
-                body.child(
-                    tr("Each action reuses the D4 exact Topic/group/one-cluster coordinator; detailed broker/queue outcomes remain partial and are never broadly replayed."),
-                )
-            }
-            None => loading_or_empty(&self.store.offset_actions.state),
+        let Some(observation) = self.store.offset_actions.state.value() else {
+            return loading_or_empty(&self.store.offset_actions.state);
+        };
+        let palette = cx.palette();
+        let available = self.capabilities.offset_actions == CapabilityAvailability::Available;
+        let body = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(observation_notice(observation, cx))
+            .when(!available, |body| {
+                body.child(states::notice(states::NoticeTone::Info, tr(READ_ONLY_SCOPE), cx))
+            })
+            .child(
+                detail_text(tr(
+                    "An action changes the offsets of one Topic in one cluster. The result is shown for each queue, and a partial result is never repeated automatically.",
+                ))
+                .text_sm()
+                .text_color(palette.secondary_text),
+            );
+        let Some(progress) = observation.value() else {
+            return body;
+        };
+        let targets = offset_targets(&progress.rows, |broker| self.exact_cluster_for_broker(broker));
+        if targets.is_empty() {
+            return body.child(
+                div()
+                    .text_sm()
+                    .text_color(palette.auxiliary_text)
+                    .child(tr("This group has no consumer offsets.")),
+            );
         }
+        body.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .children(targets.into_iter().enumerate().map(|(index, target)| {
+                    let facts = tr_format!(
+                        "%{cluster} · queues: %{queues} · lag: %{lag}",
+                        cluster = target.cluster.clone().unwrap_or_else(|| tr_format!(
+                            "Unknown cluster of %{brokers}",
+                            brokers = target.brokers.join(", ")
+                        )),
+                        queues = target.queues,
+                        lag = figures::grouped(target.lag),
+                    );
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .py_3()
+                        .border_b_1()
+                        .border_color(palette.rule)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.))
+                                .text_sm()
+                                .child(
+                                    detail_text(target.topic.clone())
+                                        .font_medium()
+                                        .text_color(palette.heading),
+                                )
+                                .child(detail_text(facts).text_xs().text_color(palette.auxiliary_text)),
+                        )
+                        .when_some(target.cluster.filter(|_| available), |row, cluster| {
+                            let action = |skip: bool, cx: &mut Context<Self>| {
+                                let (id, label) = if skip {
+                                    ("consumer-skip-offset", "Skip accumulated")
+                                } else {
+                                    ("consumer-reset-offset", "Reset offset")
+                                };
+                                let (topic, cluster) = (target.topic.clone(), cluster.clone());
+                                Button::new((id, index))
+                                    .debug_selector(move || format!("{id}-{index}"))
+                                    .label(tr(label))
+                                    .small()
+                                    .outline()
+                                    .disabled(self.mutation_task.is_some())
+                                    .on_click(cx.listener(move |detail, _, window, cx| {
+                                        detail.request_offset_action(topic.clone(), cluster.clone(), skip, window, cx);
+                                    }))
+                            };
+                            row.child(action(false, cx)).child(action(true, cx))
+                        })
+                })),
+        )
     }
 
     pub(super) fn render_configuration(&self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -332,99 +349,242 @@ impl ConsumerDetail {
             return loading_or_empty(&self.store.configuration.state);
         };
         let differences = configuration.differing_fields();
-        let mut body = div()
+        let editable = self.capabilities.edit == CapabilityAvailability::Available;
+        let complete = configuration.observation == ConsumerObservationState::Complete;
+        div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(tr_format!(
-                "Broker Direct configuration · %{observation} · %{count} observed target(s)",
-                observation = match configuration.observation {
-                    rocketmq_dashboard_common::ConsumerObservationState::Complete => tr("Complete"),
-                    rocketmq_dashboard_common::ConsumerObservationState::Partial =>
-                        Language::current().partial_observation(),
-                    rocketmq_dashboard_common::ConsumerObservationState::Unknown => tr("Unknown"),
-                },
-                count = configuration.snapshots.len(),
-            ))
-            .child(if differences.is_empty() {
-                tr("No differences among observed targets. Missing or failed targets are not assumed equal.").to_owned()
-            } else {
-                tr_format!("Cross-Broker differences: %{fields}", fields = differences.join(", "),)
-            });
-        for failure in &configuration.failures {
-            body = body.child(div().child(format!("{} · {:?} · {:?}", failure.target, failure.stage, failure.code)));
-        }
-        for (index, snapshot) in configuration.snapshots.iter().enumerate() {
-            let editable = self.capabilities.edit == rocketmq_dashboard_common::CapabilityAvailability::Available;
-            let selected = snapshot.clone();
-            let values = snapshot.entries;
-            let read_only = &snapshot.read_only;
-            let policy = match &read_only.retry_policy {
-                rocketmq_dashboard_common::ConsumerRetryPolicy::DefaultCustomized => {
-                    tr("Default customized retry policy").to_owned()
-                }
-                rocketmq_dashboard_common::ConsumerRetryPolicy::DefaultFallback => {
-                    tr("Exponential selected without settings; Broker default fallback").to_owned()
-                }
-                rocketmq_dashboard_common::ConsumerRetryPolicy::Customized { delays_ms } => {
-                    tr_format!(
-                        "Customized retry delays (ms): %{delays_ms}",
-                        delays_ms = format!("{:?}", delays_ms),
+            .gap_4()
+            .when(!complete, |body| {
+                body.child(
+                    states::notice(
+                        states::NoticeTone::Warning,
+                        tr("The configuration of some Brokers could not be read. They can differ from the ones below."),
+                        cx,
                     )
-                }
-                rocketmq_dashboard_common::ConsumerRetryPolicy::Exponential {
-                    initial_ms,
-                    maximum_ms,
-                    multiplier,
-                } => tr_format!(
-                    "Exponential retry: initial=%{initial_ms} ms, maximum=%{maximum_ms} ms, multiplier=%{multiplier}",
-                    initial_ms = initial_ms,
-                    maximum_ms = maximum_ms,
-                    multiplier = multiplier,
-                ),
-            };
-            body = body.child(div().w_full().min_w_0().p_3().rounded_md().border_1().border_color(cx.theme().border).flex().flex_col().gap_2()
-                .child(tr_format!(
-                    "%{cluster} / %{broker} / %{address} · version %{version}",
-                    cluster = snapshot.identity.target.cluster_name(),
-                    broker = snapshot.identity.target.broker_name(),
-                    address = snapshot.identity.target.broker_address(),
-                    version = snapshot.generation,
+                    .children(configuration.failures.iter().map(|failure| {
+                        detail_text(format!(
+                            "{} · {} · {}",
+                            failure.target,
+                            failure_stage_label(failure.stage),
+                            failure_code_label(failure.code)
+                        ))
+                        .text_xs()
+                    })),
+                )
+            })
+            .when(!differences.is_empty(), |body| {
+                body.child(states::notice(
+                    states::NoticeTone::Warning,
+                    tr_format!(
+                        "The Brokers have different values for: %{fields}",
+                        fields = differences
+                            .iter()
+                            .map(|field| field_label(field))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ),
+                    cx,
                 ))
-                .child(tr_format!(
-                    "Consumption: enabled=%{enabled} · from minimum=%{minimum} · broadcast=%{broadcast} · orderly=%{orderly}",
-                    enabled = values.consume_enable,
-                    minimum = values.consume_from_min_enable,
-                    broadcast = values.consume_broadcast_enable,
-                    orderly = values.consume_message_orderly,
-                ))
-                .child(tr_format!(
-                    "Retry/routing: max=%{maximum} · queues=%{queues} · timeout=%{timeout} min · Broker ID=%{broker} · slow Broker ID=%{slow_broker}",
-                    maximum = values.retry_max_times,
-                    queues = values.retry_queue_nums,
-                    timeout = values.consume_timeout_minutes,
-                    broker = values.broker_id,
-                    slow_broker = values.which_broker_when_consume_slowly,
-                ))
-                .child(tr_format!(
-                    "Read only: notify IDs changed=%{notify} · system flag=%{flag}",
-                    notify = values.notify_consumer_ids_changed_enable,
-                    flag = values.group_sys_flag,
-                ))
-                .child(policy).child(tr_format!(
-                    "Subscribed Topics: %{topics}",
-                    topics = if read_only.subscribed_topics.is_empty() {tr("None reported").to_owned()} else {read_only.subscribed_topics.join(", ")},
-                ))
-                .children(read_only.attributes.iter().map(|(key,value)| div().child(format!("{key}: {value}"))))
-                .when(read_only.truncated,|card| card.child(tr("Read-only details truncated to the display budget.")))
-                .when(editable,|card| card.child(Button::new(("consumer-edit-config",index)).debug_selector(move || format!("consumer-edit-config-{index}"))
-                    .label(tr("Edit this Broker")).small().outline().disabled(self.mutation_task.is_some())
-                    .on_click(cx.listener(move |detail,_,window,cx| detail.open_config_dialog(selected.clone(),window,cx)))))
-                .when(!editable,|card| card.child(tr("Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate."))));
+            })
+            .when(!editable, |body| {
+                body.child(states::notice(states::NoticeTone::Info, tr(READ_ONLY_SCOPE), cx))
+            })
+            .children(
+                configuration
+                    .snapshots
+                    .iter()
+                    .enumerate()
+                    .map(|(index, snapshot)| self.render_snapshot(index, snapshot, &differences, editable, cx)),
+            )
+    }
+
+    fn render_snapshot(
+        &self,
+        index: usize,
+        snapshot: &ConsumerConfigSnapshot,
+        differences: &[&'static str],
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let palette = cx.palette();
+        let target = &snapshot.identity.target;
+        let values = snapshot.entries;
+        let read_only = &snapshot.read_only;
+        let on_off = |value: bool| tr(if value { "On" } else { "Off" }).to_owned();
+        let field = |name: &'static str, value: String| {
+            let row = figures::fact(field_label(name), value, cx);
+            if differences.contains(&name) {
+                row.bg(palette.warning.surface)
+            } else {
+                row
+            }
+        };
+        let topics = if read_only.subscribed_topics.is_empty() {
+            tr("None reported").to_owned()
+        } else {
+            read_only.subscribed_topics.join(", ")
+        };
+        let selected = snapshot.clone();
+        div()
+            .w_full()
+            .min_w_0()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(palette.rule)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(figures::section(
+                format!("{} / {}", target.cluster_name(), target.broker_name()),
+                editable.then(|| {
+                    Button::new(("consumer-edit-config", index))
+                        .debug_selector(move || format!("consumer-edit-config-{index}"))
+                        .label(tr("Edit this Broker"))
+                        .small()
+                        .outline()
+                        .disabled(self.mutation_task.is_some())
+                        .on_click(cx.listener(move |detail, _, window, cx| {
+                            detail.open_config_dialog(selected.clone(), window, cx)
+                        }))
+                }),
+                cx,
+            ))
+            .child(div().text_xs().text_color(palette.auxiliary_text).child(tr_format!(
+                "%{address} · version %{version}",
+                address = target.broker_address(),
+                version = snapshot.generation,
+            )))
+            .child(field("consume_enable", on_off(values.consume_enable)))
+            .child(field("consume_from_min_enable", on_off(values.consume_from_min_enable)))
+            .child(field(
+                "consume_broadcast_enable",
+                on_off(values.consume_broadcast_enable),
+            ))
+            .child(field("consume_message_orderly", on_off(values.consume_message_orderly)))
+            .child(field("retry_max_times", values.retry_max_times.to_string()))
+            .child(field("retry_queue_nums", values.retry_queue_nums.to_string()))
+            .child(field(
+                "consume_timeout_minutes",
+                values.consume_timeout_minutes.to_string(),
+            ))
+            .child(field("broker_id", values.broker_id.to_string()))
+            .child(field(
+                "which_broker_when_consume_slowly",
+                values.which_broker_when_consume_slowly.to_string(),
+            ))
+            .child(
+                div()
+                    .mt_2()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(palette.heading)
+                    .child(tr("Read only")),
+            )
+            .child(field(
+                "notify_consumer_ids_changed_enable",
+                on_off(values.notify_consumer_ids_changed_enable),
+            ))
+            .child(field("group_sys_flag", values.group_sys_flag.to_string()))
+            .child(field("retry_policy", retry_policy(&read_only.retry_policy)))
+            .child(field("subscribed_topics", topics))
+            .children(
+                read_only
+                    .attributes
+                    .iter()
+                    .map(|(key, value)| figures::fact(key.clone(), value.clone(), cx)),
+            )
+            .when(read_only.truncated, |card| {
+                card.child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.auxiliary_text)
+                        .child(tr("Read-only details truncated to the display budget.")),
+                )
+            })
+    }
+}
+
+const READ_ONLY_SCOPE: &str =
+    "Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate.";
+
+/// The queues that one offset action changes together.
+#[derive(Debug, PartialEq, Eq)]
+struct OffsetTarget {
+    topic: String,
+    /// `None` when the Brokers of these queues do not belong to exactly one known cluster.
+    cluster: Option<String>,
+    brokers: Vec<String>,
+    queues: usize,
+    lag: i64,
+}
+
+/// Groups queues by Topic and cluster. The order does not depend on the lag, so a refresh does not
+/// move a row under the pointer.
+fn offset_targets(rows: &[ConsumerProgressRow], cluster_of: impl Fn(&str) -> Option<String>) -> Vec<OffsetTarget> {
+    let mut targets = std::collections::BTreeMap::<(String, Option<String>), OffsetTarget>::new();
+    for row in rows {
+        let cluster = cluster_of(&row.broker_name);
+        let target = targets
+            .entry((row.topic.clone(), cluster.clone()))
+            .or_insert_with(|| OffsetTarget {
+                topic: row.topic.clone(),
+                cluster,
+                brokers: Vec::new(),
+                queues: 0,
+                lag: 0,
+            });
+        target.queues += 1;
+        target.lag = target.lag.saturating_add(row.delta);
+        if !target.brokers.contains(&row.broker_name) {
+            target.brokers.push(row.broker_name.clone());
         }
-        body
+    }
+    targets.into_values().collect()
+}
+
+fn field_label(field: &str) -> &'static str {
+    match field {
+        "consume_enable" => tr("Consume enabled"),
+        "consume_from_min_enable" => tr("Consume from minimum"),
+        "consume_broadcast_enable" => tr("Broadcast consume"),
+        "consume_message_orderly" => tr("Orderly consume"),
+        "retry_max_times" => tr("Maximum retries"),
+        "retry_queue_nums" => tr("Retry queues"),
+        "consume_timeout_minutes" => tr("Consume timeout (minutes)"),
+        "broker_id" => tr("Broker ID"),
+        "which_broker_when_consume_slowly" => tr("Slow consumer Broker ID"),
+        "notify_consumer_ids_changed_enable" => tr("Notify about changed client IDs"),
+        "group_sys_flag" => tr("System flag"),
+        "retry_policy" => tr("Retry policy"),
+        "subscribed_topics" => tr("Subscribed Topics"),
+        _ => tr("Attributes"),
+    }
+}
+
+fn retry_policy(policy: &ConsumerRetryPolicy) -> String {
+    match policy {
+        ConsumerRetryPolicy::DefaultCustomized => tr("Default customized retry policy").to_owned(),
+        ConsumerRetryPolicy::DefaultFallback => {
+            tr("Exponential selected without settings; Broker default fallback").to_owned()
+        }
+        ConsumerRetryPolicy::Customized { delays_ms } => tr_format!(
+            "Customized retry delays (ms): %{delays_ms}",
+            delays_ms = format!("{delays_ms:?}"),
+        ),
+        ConsumerRetryPolicy::Exponential {
+            initial_ms,
+            maximum_ms,
+            multiplier,
+        } => tr_format!(
+            "Exponential retry: initial=%{initial_ms} ms, maximum=%{maximum_ms} ms, multiplier=%{multiplier}",
+            initial_ms = initial_ms,
+            maximum_ms = maximum_ms,
+            multiplier = multiplier,
+        ),
     }
 }
 
@@ -537,4 +697,57 @@ fn render_payload(payload: &rocketmq_dashboard_common::ConsumerDiagnosticPayload
                     ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use rocketmq_dashboard_common::ConsumerProgressRow;
+
+    use super::offset_targets;
+
+    #[test]
+    fn offset_actions_are_grouped_by_topic_and_known_cluster() {
+        let row = |topic: &str, broker: &str, delta| ConsumerProgressRow {
+            topic: topic.into(),
+            broker_name: broker.into(),
+            queue_id: 0,
+            broker_offset: 0,
+            consumer_offset: 0,
+            delta,
+            last_timestamp: 0,
+        };
+        let rows = [
+            row("orders", "a", 5),
+            row("orders", "b", 7),
+            row("audit", "a", -2),
+            row("orders", "c", 1),
+            row("orders", "lost", 4),
+        ];
+        let targets = offset_targets(&rows, |broker| match broker {
+            "a" | "b" => Some("east".into()),
+            "c" => Some("west".into()),
+            _ => None,
+        });
+        let summary = targets
+            .iter()
+            .map(|target| {
+                (
+                    target.topic.as_str(),
+                    target.cluster.as_deref(),
+                    target.brokers.join(","),
+                    target.queues,
+                    target.lag,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            [
+                ("audit", Some("east"), "a".to_owned(), 1, -2),
+                ("orders", None, "lost".to_owned(), 1, 4),
+                ("orders", Some("east"), "a,b".to_owned(), 2, 12),
+                ("orders", Some("west"), "c".to_owned(), 1, 1),
+            ]
+        );
+    }
 }

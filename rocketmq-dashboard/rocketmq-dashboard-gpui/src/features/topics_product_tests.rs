@@ -630,7 +630,6 @@ fn remaining_six_dialogs_render_and_reach_the_coordinator_with_exact_commands(cx
                     topic: topic(),
                     consumer_group: "group-a".into(),
                     clusters: vec!["cluster-a".into(), "cluster-b".into()],
-                    force: false,
                 },
                 window,
                 cx,
@@ -663,6 +662,7 @@ fn remaining_six_dialogs_render_and_reach_the_coordinator_with_exact_commands(cx
     assert!(calls.reset[0].force);
     assert_eq!(calls.skip[0].cluster_name, "cluster-a");
     assert_eq!(calls.skip[0].timestamp, None);
+    assert!(calls.skip[0].force);
     assert_eq!(calls.consumers.len(), 2);
     cx.update(|_, app| {
         let form = topics.read(app).dialog_form_for_test().expect("Skip form");

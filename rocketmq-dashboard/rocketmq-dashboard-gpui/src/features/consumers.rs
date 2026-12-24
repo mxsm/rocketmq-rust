@@ -25,16 +25,16 @@ use gpui::{
     div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    Disableable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     select::{Select, SelectEvent},
     table::{Column, TableDelegate, TableEvent, TableState},
 };
 use rocketmq_dashboard_common::{
-    CapabilityAvailability, ConsumerCategory, ConsumerConnectionFilter, ConsumerConnectionState,
-    ConsumerGroupObservation, ConsumerIdentity, ConsumerMutationReport, ConsumerObservation, ConsumerObservationState,
-    ConsumerSortDirection, ConsumerSortKey,
+    CapabilityAvailability, ConsumerCategory, ConsumerConnectionFilter, ConsumerConnectionState, ConsumerFailureCode,
+    ConsumerFailureStage, ConsumerGroupObservation, ConsumerIdentity, ConsumerMutationReport, ConsumerObservation,
+    ConsumerObservationState, ConsumerSortDirection, ConsumerSortKey,
 };
 
 use crate::{
@@ -43,6 +43,7 @@ use crate::{
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         figures::grouped,
         list_panel::{self, Paging},
+        outcome::{self, StepResult},
         states,
         status_badge::{self, BadgeTone},
         table_columns::{self, OPEN, ResourceTable, SortOrder, TableColumns, number, text},
@@ -54,7 +55,7 @@ use crate::{
     route::{AppRoute, ConsumerTab, RouteKey},
     services::AppServices,
     state::Loadable,
-    theme::{ActivePalette as _, NumericText as _},
+    theme::{ActivePalette as _, NumericText as _, metrics},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -616,6 +617,7 @@ impl ConsumersView {
                     view.sync_table(cx);
                     cx.notify();
                 }
+                ConsumerDetailIntent::OffsetsChanged => view.refresh(cx),
                 ConsumerDetailIntent::Deleted(inventory) => {
                     view.store.inventory.replace(inventory.clone());
                     view.sync_table(cx);
@@ -909,57 +911,108 @@ impl Render for ConsumersView {
     }
 }
 
+/// Shows the result of each Broker. The cleanup of internal Topics is a separate list, because a
+/// deleted group can still leave them behind.
 pub(super) fn render_consumer_outcome(
     outcome: &ConsumerMutationReport,
     container: gpui::Div,
     target_id: fn(usize, bool) -> String,
     cx: &gpui::App,
 ) -> impl IntoElement {
-    let cleanup = outcome.counts().cleanup_steps;
+    let palette = cx.palette();
+    let rows = |cleanup: bool| {
+        outcome
+            .targets
+            .iter()
+            .enumerate()
+            .filter(move |(_, target)| (target.stage == ConsumerFailureStage::Cleanup) == cleanup)
+            .map(|(index, target)| {
+                let applied = target.applied;
+                let result = if applied {
+                    StepResult::Applied
+                } else if target.is_unconfirmed() {
+                    StepResult::Unconfirmed
+                } else {
+                    StepResult::NotApplied
+                };
+                let reason = (!applied).then(|| {
+                    let stage = failure_stage_label(target.stage);
+                    match target.failure {
+                        Some(code) => format!("{stage} · {}", failure_code_label(code)),
+                        None => stage.to_owned(),
+                    }
+                });
+                outcome::step(target.target.clone(), result, reason, cx)
+                    .debug_selector(move || target_id(index, applied))
+            })
+            .collect::<Vec<_>>()
+    };
+    let cleanup = rows(true);
     container
-        .rounded_md()
-        .bg(cx.theme().muted)
+        .w_full()
+        .min_w_0()
+        .rounded(metrics::CONTROL_RADIUS)
+        .bg(palette.faint)
         .flex()
         .flex_col()
-        .gap_1()
-        .child(tr_format!(
-            "%{status}: %{applied}/%{total} Broker targets applied",
-            status = if outcome.is_complete_success() {
-                tr_context("consumer.mutation.complete", "Complete")
-            } else if !outcome.has_applied_effects() && outcome.has_unconfirmed_effects() {
-                tr("Unconfirmed")
-            } else if !outcome.has_applied_effects() {
-                tr("Rejected")
-            } else {
-                tr("Partial")
-            },
-            applied = outcome.applied_count(),
-            total = outcome.target_count(),
-        ))
-        .when(cleanup.total() > 0, |this| {
-            this.child(tr_format!(
-                "Cleanup steps: %{applied} applied, %{pending} not applied, %{unconfirmed} unconfirmed",
-                applied = cleanup.applied,
-                pending = cleanup.not_applied,
-                unconfirmed = cleanup.unconfirmed,
-            ))
-        })
-        .children(outcome.targets.iter().enumerate().map(|(index, target)| {
-            let applied = target.applied;
+        .child(
             div()
-                .debug_selector(move || target_id(index, applied))
                 .text_sm()
+                .font_semibold()
+                .text_color(palette.heading)
                 .child(tr_format!(
-                    "%{target} · stage=%{stage} · code=%{code} · retryable=%{retryable} · applied=%{applied}",
-                    target = target.target,
-                    stage = format!("{:?}", target.stage),
-                    code = target
-                        .failure
-                        .map_or_else(|| tr("None").to_owned(), |failure| format!("{failure:?}")),
-                    retryable = target.retryable,
-                    applied = target.applied,
-                ))
-        }))
+                    "%{status}: %{applied}/%{total} Broker targets applied",
+                    status = if outcome.is_complete_success() {
+                        tr_context("consumer.mutation.complete", "Complete")
+                    } else if !outcome.has_applied_effects() && outcome.has_unconfirmed_effects() {
+                        tr("Unconfirmed")
+                    } else if !outcome.has_applied_effects() {
+                        tr("Rejected")
+                    } else {
+                        tr("Partial")
+                    },
+                    applied = outcome.applied_count(),
+                    total = outcome.target_count(),
+                )),
+        )
+        .children(rows(false))
+        .when(!cleanup.is_empty(), |list| {
+            list.child(
+                div()
+                    .mt_2()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(palette.heading)
+                    .child(tr("Cleanup of internal Topics")),
+            )
+            .children(cleanup)
+        })
+}
+
+pub(super) fn failure_stage_label(stage: ConsumerFailureStage) -> &'static str {
+    match stage {
+        ConsumerFailureStage::Inventory => tr("Group list"),
+        ConsumerFailureStage::Clients => tr("Clients"),
+        ConsumerFailureStage::Progress => tr("Progress"),
+        ConsumerFailureStage::Configuration => tr("Configuration"),
+        ConsumerFailureStage::ConnectionObservation => tr("Connection check"),
+        ConsumerFailureStage::PreflightAborted => tr("Not started, because a check failed"),
+        ConsumerFailureStage::Mutation => tr("Change"),
+        ConsumerFailureStage::Cleanup => tr("Cleanup"),
+        ConsumerFailureStage::Reload => tr("Reload"),
+    }
+}
+
+pub(super) fn failure_code_label(code: ConsumerFailureCode) -> &'static str {
+    match code {
+        ConsumerFailureCode::NotFound => tr("not found"),
+        ConsumerFailureCode::Unavailable => tr("not available"),
+        ConsumerFailureCode::Unsupported => tr("not supported by the Broker"),
+        ConsumerFailureCode::Conflict => tr("refused because of a conflict"),
+        ConsumerFailureCode::InvalidData => tr("invalid answer"),
+        ConsumerFailureCode::Authorization => tr("permission denied"),
+        ConsumerFailureCode::NotApplied => tr("not run"),
+    }
 }
 
 pub(super) fn query_scope_description(

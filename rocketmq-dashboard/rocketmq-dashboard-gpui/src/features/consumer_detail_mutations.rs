@@ -15,19 +15,26 @@
 //! Exact-target Consumer mutation and D4 offset-action coordination.
 
 use crate::i18n::{Message, editable_dialog_title, tr};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::{AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, px};
+use gpui::{
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, Window, px,
+};
 use gpui_component::{
-    WindowExt as _,
+    Disableable as _, WindowExt as _,
+    button::{Button, ButtonVariant},
     dialog::{Dialog, DialogButtonProps},
 };
 use rocketmq_dashboard_common::{ConsumerConfigPersistence, ConsumerDeleteCommand, ConsumerObservation, TopicIdentity};
 
 use super::{ConsumerDetail, ConsumerDetailIntent};
 use crate::{
-    features::consumer_dialogs::{ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand},
-    features::topic_dialogs::{PreparedTopicCommand, TopicDialogForm, TopicDialogKind, TopicSubmissionState},
+    components::states::NoticeTone,
+    features::consumer_dialogs::{
+        ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand, ReloadConflictedDraft, consumer_dialog,
+    },
+    features::topic_dialogs::{
+        PreparedTopicCommand, TopicDialogForm, TopicDialogKind, TopicSubmissionState, current_epoch_millis,
+    },
     services::{
         consumers::{
             ConsumerCacheInvalidation, ConsumerConfigMutationResult, ConsumerMutationResult, ConsumerRequestScope,
@@ -55,6 +62,12 @@ impl ConsumerDetail {
             ConsumerDialogKind::Delete {
                 group: self.store.group.clone(),
                 targets: self.targets.clone(),
+                connection: self
+                    .store
+                    .overview
+                    .state
+                    .value()
+                    .map(|group| group.connection_state.clone()),
             },
             window,
             cx,
@@ -79,47 +92,85 @@ impl ConsumerDetail {
             gpui_component::input::InputState::new(window, cx).default_value(self.store.group.as_str().to_owned())
         });
         let form = cx.new(|cx| ConsumerDialogForm::new(kind, group, window, cx));
-        let title = form.read(cx).title();
+        cx.subscribe_in(&form, window, |detail, form, _: &ReloadConflictedDraft, window, cx| {
+            detail.reload_conflicted_draft(form.clone(), window, cx);
+        })
+        .detach();
         self.mutation_dialog = Some(form.clone());
         let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog: Dialog, window, _| {
+        window.open_dialog(cx, move |dialog: Dialog, window, cx| {
             let submit = owner.clone();
             let close = owner.clone();
-            let cancel_form = form.clone();
-            dialog
-                .title(editable_dialog_title(title))
-                .margin_top(px(16.))
-                .max_h(window.viewport_size().height - px(32.))
-                .confirm()
-                .child(form.clone())
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr("Apply reviewed command"))
-                        .cancel_text(tr("Close")),
-                )
-                .footer(|ok, cancel, window, cx| {
-                    vec![
-                        gpui::div()
-                            .debug_selector(|| "consumer-dialog-close".to_owned())
-                            .child(cancel(window, cx)),
-                        gpui::div()
-                            .debug_selector(|| "consumer-dialog-confirm".to_owned())
-                            .child(ok(window, cx)),
-                    ]
-                })
-                .on_ok(move |_, _, cx| {
+            consumer_dialog(
+                dialog,
+                &form,
+                move |_, _, cx| {
                     let _ = submit.update(cx, |detail, cx| detail.submit_consumer_dialog(cx));
-                    false
-                })
-                .on_cancel(move |_, _, cx| cancel_form.read(cx).can_cancel())
-                .on_close(move |_, _, cx| {
+                },
+                move |_, _, cx| {
                     let _ = close.update(cx, |detail, cx| {
                         detail.mutation_dialog = None;
                         detail.edit_draft = None;
                         cx.notify();
                     });
-                })
+                },
+                window,
+                cx,
+            )
         });
+        cx.notify();
+    }
+
+    /// Loads the version that made the Broker refuse the draft. Nothing is written: the draft moves to
+    /// that version and has to be reviewed and applied again.
+    fn reload_conflicted_draft(
+        &mut self,
+        form: Entity<ConsumerDialogForm>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mutation_task.is_some() || self.mutation_dialog.as_ref() != Some(&form) {
+            return;
+        }
+        let identity = match &form.read(cx).kind {
+            ConsumerDialogKind::Edit(snapshot) => snapshot.identity.clone(),
+            ConsumerDialogKind::Create { .. } | ConsumerDialogKind::Delete { .. } => return,
+        };
+        form.update(cx, |form, cx| form.begin_reload(cx));
+        let services = self.services.clone();
+        let scope = self.next_consumer_scope();
+        let group = self.store.group.clone();
+        self.mutation_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = services.consumer_configuration(scope, group).await;
+            let _ = this.update_in(cx, |detail, window, cx| {
+                detail.mutation_task = None;
+                cx.notify();
+                if scope.revision != detail.revision {
+                    return;
+                }
+                let configuration = match result {
+                    Ok(configuration) => configuration,
+                    Err(error) => {
+                        form.update(cx, |form, cx| form.reload_failed(Message::text(error.summary()), cx));
+                        return;
+                    }
+                };
+                let current = configuration
+                    .snapshots
+                    .iter()
+                    .find(|snapshot| snapshot.identity == identity)
+                    .cloned();
+                form.update(cx, |form, cx| match current {
+                    Some(snapshot) => {
+                        form.rebase(snapshot, window, cx);
+                        detail.mutation_replay_blocked = false;
+                        detail.mutation_status = None;
+                    }
+                    None => form.reload_failed("This Broker did not return the configuration of the group.", cx),
+                });
+                detail.store.configuration.replace(configuration);
+            });
+        }));
         cx.notify();
     }
 
@@ -130,6 +181,10 @@ impl ConsumerDetail {
         let Some(form) = self.mutation_dialog.clone() else {
             return;
         };
+        // Enter still reaches a form whose command was sent. Its result must stay on screen.
+        if form.read(cx).is_submitted() {
+            return;
+        }
         match form.update(cx, |form, cx| form.begin(cx)) {
             Ok(PreparedConsumerCommand::Edit(command)) => {
                 self.edit_draft = Some(*command);
@@ -181,7 +236,7 @@ impl ConsumerDetail {
                         detail.apply_invalidations(&invalidations);
                         if outcome.is_complete_success() {
                             detail.mutation_status = Some(Message::formatted(
-                                "Deleted on %{applied} Broker target(s); authoritative inventory reloaded.",
+                                "Deleted on %{applied} Brokers.",
                                 [
                                     ("applied", outcome.applied_count().to_string()),
                                 ],
@@ -192,7 +247,7 @@ impl ConsumerDetail {
                         } else {
                             detail.mutation_replay_blocked = true;
                             detail.mutation_status = Some(Message::formatted(
-                                "Delete was only Partial (%{applied}/%{total} Broker targets applied; cleanup step outcomes are retained below). Authoritative inventory reloaded; this Sheet remains open and the command cannot be replayed.",
+                                "Deleted on only %{applied} of %{total} Brokers, or the cleanup is incomplete. Every step is listed. The deletion is not sent again.",
                                 [
                                     ("applied", outcome.applied_count().to_string()),
                                     ("total", outcome.target_count().to_string()),
@@ -210,7 +265,7 @@ impl ConsumerDetail {
                         detail.mutation_outcome = Some(outcome.clone());
                         detail.apply_invalidations(&invalidations);
                         detail.mutation_status = Some(Message::with_messages(
-                            "Delete applied on %{applied} Broker target(s), but authoritative reload failed: %{error} Do not replay blindly; refresh first.",
+                            "Deleted on %{applied} Brokers, but the new state could not be loaded: %{error} Refresh before you try again.",
                             [
                                 ("applied", Message::raw(outcome.applied_count().to_string())),
                                 ("error", Message::text(error.summary())),
@@ -228,7 +283,10 @@ impl ConsumerDetail {
                     }
                 }
                 if let (Some(form), Some(status)) = (&detail.mutation_dialog, &detail.mutation_status) {
-                    form.update(cx, |form, cx| form.finish(status.clone(), cx));
+                    let tone = NoticeTone::for_command(detail.mutation_replay_blocked);
+                    form.update(cx, |form, cx| {
+                        form.finish(tone, status.clone(), detail.mutation_outcome.clone(), cx)
+                    });
                 }
                 cx.notify();
             });
@@ -245,6 +303,7 @@ impl ConsumerDetail {
         let services = self.services.clone();
         let scope = self.next_consumer_scope();
         self.mutation_status = Some("Applying exact-target version CAS…".into());
+        self.mutation_outcome = None;
         self.mutation_task = Some(cx.spawn(async move |this, cx| {
             let result = services.patch_consumer_config(scope, command).await;
             let _ = this.update(cx, |detail, cx| {
@@ -253,6 +312,7 @@ impl ConsumerDetail {
                 if scope.revision != detail.revision {
                     return;
                 }
+                let conflicted = matches!(result, Ok(ConsumerConfigMutationResult::GenerationConflict { .. }));
                 match result {
                     Ok(ConsumerConfigMutationResult::PersistenceIncomplete {
                         applied,
@@ -298,7 +358,7 @@ impl ConsumerDetail {
                         detail.store.configuration.replace(configuration);
                         detail.edit_draft = None;
                         detail.mutation_status = Some(Message::formatted(
-                            "Configuration CAS applied (%{previous_generation} → %{generation}) and authoritatively reloaded.",
+                            "Configuration saved. Version %{previous_generation} → %{generation}.",
                             [
                                 ("previous_generation", previous_generation.to_string()),
                                 ("generation", generation.to_string()),
@@ -312,7 +372,7 @@ impl ConsumerDetail {
                     }) => {
                         detail.mutation_replay_blocked = true;
                         detail.mutation_status = Some(Message::formatted(
-                            "Generation conflict: expected %{expected_generation}, actual %{actual_generation}. Draft retained; reload before retry.",
+                            "Nothing was changed. The Broker is at version %{actual_generation}, and this edit started from version %{expected_generation}. Draft retained.",
                             [
                                 ("expected_generation", expected_generation.to_string()),
                                 ("actual_generation", actual_generation.to_string()),
@@ -328,7 +388,7 @@ impl ConsumerDetail {
                         detail.mutation_replay_blocked = true;
                         detail.apply_invalidations(&invalidations);
                         detail.mutation_status = Some(Message::with_messages(
-                            "Configuration CAS applied (%{previous_generation} → %{generation}), but reload failed: %{error} Draft retained for inspection; this command cannot be resubmitted.",
+                            "Configuration saved (version %{previous_generation} → %{generation}), but it could not be loaded again: %{error} The form does not send it again.",
                             [
                                 ("previous_generation", Message::raw(previous_generation.to_string())),
                                 ("generation", Message::raw(generation.to_string())),
@@ -347,7 +407,13 @@ impl ConsumerDetail {
                     }
                 }
                 if let (Some(form), Some(status)) = (&detail.mutation_dialog, &detail.mutation_status) {
-                    form.update(cx, |form, cx| form.finish(status.clone(), cx));
+                    let tone = NoticeTone::for_command(detail.mutation_replay_blocked);
+                    form.update(cx, |form, cx| {
+                        form.finish(tone, status.clone(), None, cx);
+                        if conflicted {
+                            form.mark_conflicted(cx);
+                        }
+                    });
                 }
                 cx.notify();
             });
@@ -362,9 +428,11 @@ impl ConsumerDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mutation_task.is_some() || self.offset_dialog.is_some() || self.mutation_replay_blocked {
+        if self.mutation_task.is_some() || self.offset_dialog.is_some() || self.mutation_dialog.is_some() {
             return;
         }
+        // A new form is a new reviewed command. An earlier refused command does not block it.
+        self.mutation_replay_blocked = false;
         let Ok(topic) = TopicIdentity::parse(topic) else {
             self.mutation_status = Some("The exact Topic identity is invalid.".into());
             cx.notify();
@@ -375,7 +443,6 @@ impl ConsumerDetail {
                 topic,
                 consumer_group: self.store.group.as_str().to_owned(),
                 clusters: vec![cluster_name],
-                force: false,
             }
         } else {
             TopicDialogKind::ResetOffset {
@@ -398,27 +465,45 @@ impl ConsumerDetail {
             let on_close = on_close.clone();
             let cancel_form = form.clone();
             let close_form = form.clone();
+            let footer_form = form.clone();
+            let focus_form = form.clone();
             dialog
                 .title(editable_dialog_title(title))
+                .w(px(520.))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(tr(confirm_label))
+                        .ok_variant(if skip {
+                            ButtonVariant::Danger
+                        } else {
+                            ButtonVariant::Primary
+                        })
                         .cancel_text(tr("Close")),
                 )
                 .child(form.clone())
-                .footer(|ok, cancel, window, cx| {
+                .footer(move |ok, cancel, window, cx| {
+                    // The disabled button keeps its place. A second click must not reach the Close button.
+                    let ok = if matches!(footer_form.read(cx).state.submission, TopicSubmissionState::Idle) {
+                        ok(window, cx)
+                    } else {
+                        Button::new("consumer-offset-dialog-submitted")
+                            .label(tr(confirm_label))
+                            .disabled(true)
+                            .into_any_element()
+                    };
                     vec![
                         gpui::div()
                             .debug_selector(|| "consumer-offset-dialog-close".to_owned())
                             .child(cancel(window, cx)),
                         gpui::div()
                             .debug_selector(|| "consumer-offset-dialog-confirm".to_owned())
-                            .child(ok(window, cx)),
+                            .child(ok),
                     ]
                 })
                 .on_ok(move |_, window, cx| {
                     let _ = on_ok.update(cx, |detail, cx| detail.submit_offset_dialog(window, cx));
+                    focus_form.read(cx).keep_focus(window);
                     false
                 })
                 .on_cancel(move |_, _, cx| cancel_form.read(cx).can_cancel())
@@ -495,6 +580,9 @@ impl ConsumerDetail {
                     return;
                 }
                 detail.finish_offset_action(&result, reload);
+                if !matches!(result, Ok(TopicMutationResult::Rejected(_))) {
+                    cx.emit(ConsumerDetailIntent::OffsetsChanged);
+                }
                 let blocked = !matches!(
                     &result,
                     Ok(TopicMutationResult::Applied { outcome, .. }) if outcome.is_complete_success()
@@ -513,7 +601,9 @@ impl ConsumerDetail {
                         Ok(result @ TopicMutationResult::Applied { .. }) if partial_applied => {
                             TopicSubmissionState::PartiallySucceeded(result)
                         }
-                        Ok(TopicMutationResult::Applied { .. }) => TopicSubmissionState::Succeeded,
+                        Ok(TopicMutationResult::Applied { outcome, .. }) => {
+                            TopicSubmissionState::Succeeded(Some(outcome))
+                        }
                         Ok(result @ TopicMutationResult::AppliedReloadFailed { .. }) => {
                             TopicSubmissionState::AppliedReloadFailed(result)
                         }
@@ -573,7 +663,7 @@ impl ConsumerDetail {
                 Ok(_) => {
                     self.mutation_replay_blocked = true;
                     self.mutation_status = Some(
-                        "Offset action applied, but Consumer progress reload was Partial or Unknown. The previous authoritative progress remains visible; close this dialog before any new command."
+                        "The offsets were changed, but the new progress is incomplete. The previous progress remains visible. Close this dialog before a new action."
                             .into(),
                     );
                 }
@@ -601,13 +691,4 @@ impl ConsumerDetail {
             self.store.invalidate_overview_and_progress();
         }
     }
-}
-
-fn current_epoch_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .unwrap_or(946_684_800_000)
-        .clamp(946_684_800_000, 4_102_444_800_000)
 }

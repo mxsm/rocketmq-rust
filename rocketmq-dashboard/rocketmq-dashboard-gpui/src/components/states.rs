@@ -202,10 +202,10 @@ impl NoticeTone {
 }
 
 /// Renders an inline notice. Add details and buttons as children.
+/// Fills the width of a column. A full-width style does not do this inside a scrolled column.
 pub(crate) fn notice(tone: NoticeTone, summary: impl Into<SharedString>, cx: &App) -> Div {
     let colors = tone.colors(cx.palette());
     div()
-        .w_full()
         .min_w_0()
         .flex_shrink_0()
         .px_4()

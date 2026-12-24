@@ -25,14 +25,17 @@ use edit::TopicEditInputs;
 
 use std::fmt;
 
-use gpui::{AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, ParentElement as _, Styled as _, Window,
+    div,
+};
 use gpui_component::{input::InputState, radio::Radio};
 use rocketmq_dashboard_common::{
     TopicConfigFieldsPatch, TopicIdentity, TopicMessageType, TopicMutationReport, TopicPermission, TopicTargetIdentity,
 };
 
 use crate::{
-    components::states::NoticeTone,
+    components::{figures::fact, states::NoticeTone},
     services::topics::{
         TopicCreateCommand, TopicDeleteBrokerCommand, TopicDeleteCommand, TopicFieldsPatchCommand,
         TopicFieldsPatchResult, TopicMutationResult, TopicOffsetCommand, TopicSendCommand,
@@ -144,7 +147,6 @@ pub enum TopicDialogKind {
         topic: TopicIdentity,
         consumer_group: String,
         clusters: Vec<String>,
-        force: bool,
     },
 }
 
@@ -176,7 +178,8 @@ pub struct TopicSubmitToken {
 pub enum TopicSubmissionState {
     Idle,
     Submitting(TopicSubmitToken),
-    Succeeded,
+    /// The report is missing for a sent message.
+    Succeeded(Option<TopicMutationReport>),
     PartiallySucceeded(TopicMutationResult),
     AppliedReloadFailed(TopicMutationResult),
     Rejected(TopicMutationResult),
@@ -305,9 +308,18 @@ pub struct TopicDialogForm {
     pub state: TopicDialogState,
     inputs: TopicDialogInputs,
     status: Option<TopicFormStatus>,
+    /// Takes the focus when a submission disables the focused control, so that Esc still closes the dialog.
+    focus: FocusHandle,
 }
 
 impl TopicDialogForm {
+    /// Moves the focus to the form after a submission disabled the control that had it.
+    pub(super) fn keep_focus(&self, window: &mut Window) {
+        if !matches!(self.state.submission, TopicSubmissionState::Idle) {
+            window.focus(&self.focus);
+        }
+    }
+
     pub fn new(kind: TopicDialogKind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inputs = match &kind {
             TopicDialogKind::Create(draft) => TopicDialogInputs::Create {
@@ -338,7 +350,7 @@ impl TopicDialogForm {
             TopicDialogKind::ResetOffset {
                 clusters, timestamp, ..
             } => TopicDialogInputs::Reset {
-                timestamp: number_input(*timestamp, "Timestamp (epoch ms)", window, cx),
+                timestamp: number_input(utc_time(*timestamp), "YYYY-MM-DD HH:MM:SS", window, cx),
                 selected_cluster: single_cluster(clusters),
             },
             TopicDialogKind::DeleteTopic { .. } => TopicDialogInputs::DeleteTopic {
@@ -359,6 +371,7 @@ impl TopicDialogForm {
             state: TopicDialogState::new(kind),
             inputs,
             status: None,
+            focus: cx.focus_handle(),
         }
     }
 
@@ -481,7 +494,6 @@ impl TopicDialogForm {
                     topic,
                     consumer_group,
                     clusters,
-                    force,
                 },
                 TopicDialogInputs::OffsetConfirmation { selected_cluster },
             ) => Ok(PreparedTopicCommand::Skip(TopicOffsetCommand {
@@ -489,7 +501,9 @@ impl TopicDialogForm {
                 consumer_group: consumer_group.clone(),
                 cluster_name: exact_cluster(clusters, selected_cluster.as_deref())?,
                 timestamp: None,
-                force: *force,
+                // A skip only moves offsets forward. Brokers that leave the reset to the admin client
+                // ignore a forward move without this flag and still report success.
+                force: true,
             })),
             _ => Err(validation("dialog input state does not match the operation")),
         }
@@ -630,14 +644,37 @@ impl TopicDialogForm {
         }
     }
 
-    fn render_cluster_choices(&self, selected_cluster: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
-        let clusters = match &self.state.kind {
-            TopicDialogKind::ResetOffset { clusters, .. } | TopicDialogKind::SkipAccumulated { clusters, .. } => {
-                clusters
+    /// The Topic, the group and the cluster of an offset action. A single cluster is fixed and more
+    /// than one has to be chosen.
+    fn render_offset_target(&self, selected_cluster: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
+        let (topic, group, clusters) = match &self.state.kind {
+            TopicDialogKind::ResetOffset {
+                topic,
+                consumer_group,
+                clusters,
+                ..
             }
+            | TopicDialogKind::SkipAccumulated {
+                topic,
+                consumer_group,
+                clusters,
+                ..
+            } => (topic, consumer_group, clusters),
             _ => return div(),
         };
-        div().child(
+        let locked = !matches!(self.state.submission, TopicSubmissionState::Idle);
+        let facts = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(fact(tr("Topic"), topic.as_str().to_owned(), cx))
+            .child(fact(tr("Consumer group"), group.clone(), cx));
+        if let [cluster] = clusters.as_slice() {
+            return facts.child(fact(tr("Cluster"), cluster.clone(), cx));
+        }
+        facts.child(
             div()
                 .id("topic-offset-clusters")
                 .flex()
@@ -651,6 +688,7 @@ impl TopicDialogForm {
                     Radio::new(("topic-offset-cluster", index))
                         .label(cluster.clone())
                         .checked(selected)
+                        .disabled(locked)
                         .on_click(move |checked, _, cx| {
                             if *checked {
                                 let _ = owner.update(cx, |form, cx| {
@@ -669,10 +707,34 @@ impl TopicDialogForm {
         )
     }
 
+    /// The queues that an offset action reported. Other operations describe their result as text.
+    fn offset_outcome(&self) -> Option<&TopicMutationReport> {
+        if !matches!(
+            self.state.kind,
+            TopicDialogKind::ResetOffset { .. } | TopicDialogKind::SkipAccumulated { .. }
+        ) {
+            return None;
+        }
+        match &self.state.submission {
+            TopicSubmissionState::Succeeded(outcome) => outcome.as_ref(),
+            TopicSubmissionState::PartiallySucceeded(result)
+            | TopicSubmissionState::AppliedReloadFailed(result)
+            | TopicSubmissionState::Rejected(result) => match result {
+                TopicMutationResult::Rejected(outcome)
+                | TopicMutationResult::Applied { outcome, .. }
+                | TopicMutationResult::AppliedReloadFailed { outcome, .. } => Some(outcome),
+            },
+            TopicSubmissionState::Idle
+            | TopicSubmissionState::Submitting(_)
+            | TopicSubmissionState::FieldsCompleted { .. }
+            | TopicSubmissionState::Failed(_) => None,
+        }
+    }
+
     /// Failures and rejections changed nothing. Partial and unverified results did.
     fn submission_tone(&self) -> NoticeTone {
         match &self.state.submission {
-            TopicSubmissionState::Idle | TopicSubmissionState::Submitting(_) | TopicSubmissionState::Succeeded => {
+            TopicSubmissionState::Idle | TopicSubmissionState::Submitting(_) | TopicSubmissionState::Succeeded(_) => {
                 NoticeTone::Info
             }
             TopicSubmissionState::PartiallySucceeded(_)
@@ -688,7 +750,21 @@ impl TopicDialogForm {
             TopicSubmissionState::Submitting(_) => {
                 Some(tr("Submitting once; duplicate submission is disabled.").into())
             }
-            TopicSubmissionState::Succeeded => Some(tr("Operation completed.").into()),
+            TopicSubmissionState::Rejected(_)
+            | TopicSubmissionState::PartiallySucceeded(_)
+            | TopicSubmissionState::Succeeded(_)
+                if self.offset_outcome().is_some() =>
+            {
+                self.offset_outcome().map(offset_summary)
+            }
+            TopicSubmissionState::Succeeded(_) => Some(tr("Operation completed.").into()),
+            TopicSubmissionState::AppliedReloadFailed(TopicMutationResult::AppliedReloadFailed {
+                outcome,
+                error,
+                ..
+            }) if self.offset_outcome().is_some() => {
+                Some(format!("{} {}", offset_summary(outcome), error.localized_summary()))
+            }
             TopicSubmissionState::PartiallySucceeded(TopicMutationResult::Applied { outcome, .. }) => {
                 Some(render::format_outcome(tr("Partial outcome"), outcome))
             }
@@ -751,28 +827,12 @@ fn topic_dialog_description(kind: &TopicDialogKind) -> String {
             "Send one ephemeral message to %{topic}. The body is cleared when this dialog closes.",
             topic = draft.topic.as_str(),
         ),
-        TopicDialogKind::ResetOffset {
-            topic,
-            consumer_group,
-            clusters,
-            ..
-        } => tr_format!(
-            "Reset exact Topic %{topic} / consumer group %{group} in one selected cluster from [%{clusters}] to the supplied timestamp.",
-            topic = topic.as_str(),
-            group = consumer_group,
-            clusters = clusters.join(", "),
-        ),
-        TopicDialogKind::SkipAccumulated {
-            topic,
-            consumer_group,
-            clusters,
-            ..
-        } => tr_format!(
-            "Skip accumulated messages for exact Topic %{topic} / consumer group %{group} in one selected cluster from [%{clusters}]; this advances offsets to latest.",
-            topic = topic.as_str(),
-            group = consumer_group,
-            clusters = clusters.join(", "),
-        ),
+        TopicDialogKind::ResetOffset { .. } => {
+            tr("The group continues from the first message at or after this time. Messages can be consumed again, or passed over when the time is later than the current progress. Older Brokers only move offsets back.").into()
+        }
+        TopicDialogKind::SkipAccumulated { .. } => {
+            tr("The group continues with new messages. Every message that waits in this Topic and cluster is passed over.").into()
+        }
     }
 }
 
@@ -809,21 +869,63 @@ fn queue_count(input: &Entity<InputState>, cx: &gpui::App) -> Result<u32, UiErro
     Ok(count)
 }
 
+fn offset_summary(outcome: &TopicMutationReport) -> String {
+    if outcome.is_complete_success() {
+        return tr_format!("Offsets changed on all %{total} queues.", total = outcome.targets.len(),);
+    }
+    tr_format!(
+        "Offsets changed on %{applied} of %{total} queues. This form does not send the action again.",
+        applied = outcome.applied_count(),
+        total = outcome.targets.len(),
+    )
+}
+
+/// The current time, or the start of the accepted range when the clock is outside of it.
+pub(super) fn current_epoch_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .filter(|now| OFFSET_TIME_RANGE.contains(now))
+        .unwrap_or(*OFFSET_TIME_RANGE.start())
+}
+
+const OFFSET_TIME_RANGE: std::ops::RangeInclusive<u64> = 946_684_800_000..=4_102_444_800_000;
+
+/// Reads a UTC time or a number of milliseconds since the epoch, between 2000 and 2100.
 fn timestamp_value(input: &Entity<InputState>, cx: &gpui::App) -> Result<u64, UiError> {
-    let timestamp = value(input, cx).parse::<u64>().map_err(|source| {
-        UiError::caused_by(
-            "The requested Topic operation is invalid.",
+    let text = value(input, cx);
+    let text = text.trim();
+    let timestamp = match text.parse::<u64>() {
+        Ok(timestamp) => timestamp,
+        Err(_) => u64::try_from(super::messages::parse_time(text)?).map_err(|source| {
+            UiError::caused_by(
+                "The requested Topic operation is invalid.",
+                UiErrorCode::Validation,
+                false,
+                source,
+            )
+        })?,
+    };
+    if !OFFSET_TIME_RANGE.contains(&timestamp) {
+        return Err(UiError::new(
+            "Enter a time between the years 2000 and 2100.",
             UiErrorCode::Validation,
             false,
-            source,
-        )
-    })?;
-    if !(946_684_800_000..=4_102_444_800_000).contains(&timestamp) {
-        return Err(validation(
-            "timestamp must be an epoch-millisecond value between 2000 and 2100",
         ));
     }
     Ok(timestamp)
+}
+
+/// Writes a time the way [`timestamp_value`] reads it, without fractions of a second.
+fn utc_time(timestamp: u64) -> String {
+    i64::try_from(timestamp)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map_or_else(
+            || timestamp.to_string(),
+            |time| time.format("%Y-%m-%d %H:%M:%S").to_string(),
+        )
 }
 
 fn single_cluster(clusters: &[String]) -> Option<String> {
@@ -1095,6 +1197,56 @@ mod tests {
         assert!(draft.body_is_empty());
     }
 
+    #[gpui::test]
+    fn offset_forms_read_a_utc_time_and_always_force_a_skip(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let topic = TopicIdentity::parse("orders").expect("topic");
+        let (reset, cx) = cx.add_window_view(|window, cx| {
+            let kind = TopicDialogKind::ResetOffset {
+                topic: topic.clone(),
+                consumer_group: "group-a".into(),
+                clusters: vec!["cluster-a".into()],
+                timestamp: 1_700_000_000_999,
+                force: false,
+            };
+            TopicDialogForm::new(kind, window, cx)
+        });
+        let input = cx.read(|app| match &reset.read(app).inputs {
+            TopicDialogInputs::Reset { timestamp, .. } => timestamp.clone(),
+            _ => panic!("reset form"),
+        });
+        assert_eq!(cx.read(|app| value(&input, app)), "2023-11-14 22:13:20");
+        for (text, expected) in [
+            ("2023-11-14 22:13:20", Some(1_700_000_000_000)),
+            (" 1700000000123 ", Some(1_700_000_000_123)),
+            ("1970-01-01 00:00:00", None),
+            ("1700000000", None),
+            ("yesterday", None),
+        ] {
+            cx.update(|window, app| input.update(app, |input, cx| input.set_value(text, window, cx)));
+            let command = cx.read(|app| reset.read(app).prepare(app));
+            match (command, expected) {
+                (Ok(PreparedTopicCommand::Reset(command)), Some(expected)) => {
+                    assert_eq!((command.timestamp, command.force), (Some(expected), false), "{text}");
+                }
+                (Err(_), None) => {}
+                _ => panic!("{text}"),
+            }
+        }
+        let skip = cx.update(|window, app| {
+            let kind = TopicDialogKind::SkipAccumulated {
+                topic,
+                consumer_group: "group-a".into(),
+                clusters: vec!["cluster-a".into()],
+            };
+            app.new(|cx| TopicDialogForm::new(kind, window, cx))
+        });
+        match cx.read(|app| skip.read(app).prepare(app)) {
+            Ok(PreparedTopicCommand::Skip(command)) => assert_eq!((command.timestamp, command.force), (None, true)),
+            _ => panic!("skip command"),
+        }
+    }
+
     #[test]
     fn reset_and_skip_are_distinct_exact_confirmed_intents() {
         let topic = TopicIdentity::parse("orders").expect("topic");
@@ -1109,7 +1261,6 @@ mod tests {
             topic,
             consumer_group: "group-a".into(),
             clusters: vec!["cluster-a".into()],
-            force: true,
         };
         assert!(matches!(reset, TopicDialogKind::ResetOffset { timestamp: 123, .. }));
         assert!(matches!(skip, TopicDialogKind::SkipAccumulated { .. }));
@@ -1173,7 +1324,6 @@ mod tests {
                     topic: TopicIdentity::parse("orders").expect("topic"),
                     consumer_group: "group-a".into(),
                     clusters: vec!["cluster-a".into()],
-                    force: false,
                 },
             ),
         ] {
