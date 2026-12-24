@@ -2384,3 +2384,139 @@ fn message_compact_workspace_and_logout_clear_a_retained_inspector_payload(cx: &
         assert!(messages.read(app).search_is_idle());
     });
 }
+
+/// Opens a rooted dashboard for the shell baseline and settles its startup work.
+fn baseline_dashboard(
+    snapshot: Result<StartupSnapshot, UiError>,
+    fake: &Arc<FakeDashboardBrokerOperations>,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<super::RocketmqDashboard>,
+    gpui::Entity<Root>,
+    gpui::VisualTestContext,
+) {
+    cx.update(gpui_component::init);
+    let startup = match snapshot {
+        Ok(snapshot) => FakeStartupService::ready(snapshot),
+        Err(error) => FakeStartupService::failed(error),
+    };
+    let app_services = AppServices::injected_for_test(
+        Arc::new(startup),
+        Arc::new(UnavailableTestConfig),
+        Arc::new(FakeAuthService::authenticated()),
+    )
+    .with_dashboard_broker_operations(fake.clone());
+    let capture = Rc::new(RefCell::new(None));
+    let captured = capture.clone();
+    let window = cx.add_window(move |window, cx| {
+        let dashboard = cx.new(|cx| super::RocketmqDashboard::with_services(window, app_services, cx));
+        captured.replace(Some(dashboard.clone()));
+        Root::new(dashboard, window, cx)
+    });
+    let root = window.root(cx).expect("root view");
+    let cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let dashboard = capture.borrow_mut().take().expect("dashboard entity");
+    (dashboard, root, cx)
+}
+
+#[gpui::test]
+fn visiting_every_page_repeatedly_adds_no_subscription_entity_or_overview_request(cx: &mut gpui::TestAppContext) {
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    let ready = StartupSnapshot {
+        configuration_revision: 1,
+        login_required: false,
+        has_valid_session: false,
+    };
+    let (dashboard, root, mut cx) = baseline_dashboard(Ok(ready), &fake, cx);
+    let routes = crate::components::sidebar::navigation_groups()
+        .into_iter()
+        .flat_map(|group| group.items)
+        .map(|item| item.route)
+        .collect::<Vec<_>>();
+    let mut visit_all = || {
+        for route in &routes {
+            cx.update(|window, app| {
+                dashboard.update(app, |dashboard, cx| dashboard.navigate(route.clone(), window, cx));
+            });
+            cx.run_until_parked();
+            cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
+            cx.run_until_parked();
+            assert_eq!(cx.read(|app| dashboard.read(app).history.current().clone()), *route);
+        }
+        assert!(cx.debug_bounds("page-content").is_some());
+        let calls = fake.calls();
+        let requests = [
+            calls.overview_revisions.len(),
+            calls.topic_current_revisions.len(),
+            calls.broker_current_revisions.len(),
+            calls.inventory_revisions.len(),
+            calls.runtime.len() + calls.config.len() + calls.patches.len(),
+        ];
+        let owned = cx.read(|app| {
+            let dashboard = dashboard.read(app);
+            (dashboard.subscriptions.len(), dashboard.legacy_pages.entity_ids())
+        });
+        (requests, owned)
+    };
+
+    let (mut requests, owned) = visit_all();
+    assert_eq!(requests[4], 0, "opening a list must not read or write Broker details");
+    for _ in 0..3 {
+        // ACL reloads its target list each time the page is shown. Nothing else may repeat.
+        requests[3] += 1;
+        assert_eq!(visit_all(), (requests, owned));
+    }
+}
+
+#[gpui::test]
+fn sign_in_startup_failure_and_session_reset_never_draw_a_protected_page(cx: &mut gpui::TestAppContext) {
+    let login = StartupSnapshot {
+        configuration_revision: 1,
+        login_required: true,
+        has_valid_session: false,
+    };
+    let failure = UiError::new("Storage is unavailable.", UiErrorCode::Configuration, true);
+    for (snapshot, signed_in_first) in [
+        (Ok(login.clone()), false),
+        (Err(failure), false),
+        (
+            Ok(StartupSnapshot {
+                has_valid_session: true,
+                ..login
+            }),
+            true,
+        ),
+    ] {
+        let fake = Arc::new(FakeDashboardBrokerOperations::default());
+        let (dashboard, root, mut cx) = baseline_dashboard(snapshot, &fake, cx);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
+        };
+        if signed_in_first {
+            draw(&mut cx);
+            assert!(cx.debug_bounds("page-content").is_some());
+            cx.update(|window, app| dashboard.update(app, |dashboard, cx| dashboard.sign_out(window, cx)));
+        }
+        for route in crate::route::tests::detail_routes().into_iter().chain([
+            AppRoute::Dashboard,
+            AppRoute::Messages,
+            AppRoute::Acl,
+        ]) {
+            cx.update(|window, app| {
+                dashboard.update(app, |dashboard, cx| dashboard.navigate(route.clone(), window, cx));
+            });
+            draw(&mut cx);
+            // Only the main shell draws a page. The test window keeps the bounds of earlier
+            // frames, so they prove nothing once a page has been visible.
+            assert!(
+                cx.read(|app| !matches!(
+                    dashboard.read(app).startup_state,
+                    super::StartupState::Ready(super::ReadyScreen::MainShell)
+                )),
+                "{route} must stay hidden"
+            );
+            assert!(signed_in_first || cx.debug_bounds("page-content").is_none());
+        }
+    }
+}
