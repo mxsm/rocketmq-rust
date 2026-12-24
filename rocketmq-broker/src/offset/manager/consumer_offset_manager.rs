@@ -682,6 +682,21 @@ where
         -1
     }
 
+    /// Returns the offset the group last pulled from the queue, or its consumer offset when no pull
+    /// has been recorded.
+    pub fn query_pull_offset(&self, group: &CheetahString, topic: &CheetahString, queue_id: i32) -> i64 {
+        let mut scratch = [0; OFFSET_KEY_BUFFER_LEN];
+        let key = topic_group_lookup_key(topic, group, &mut scratch);
+        let pull_offset = self
+            .consumer_offset_wrapper
+            .pull_offset_table
+            .read()
+            .get(key.as_ref())
+            .and_then(|offset_table| offset_table.get(&queue_id))
+            .copied();
+        pull_offset.unwrap_or_else(|| self.query_offset(group, topic, queue_id))
+    }
+
     pub fn query_offsets(&self, group: &CheetahString, topic: &CheetahString) -> Option<HashMap<i32, i64>> {
         let mut scratch = [0; OFFSET_KEY_BUFFER_LEN];
         let key = topic_group_lookup_key(topic, group, &mut scratch);
@@ -746,6 +761,21 @@ where
     pub fn which_topic_by_consumer(&self, group: &CheetahString) -> HashSet<CheetahString> {
         let read_guard = self.consumer_offset_wrapper.offset_table.read();
         let mut topics = HashSet::new();
+        for key in read_guard.keys() {
+            if let Some((topic, key_group)) = split_topic_group_key(key) {
+                if key_group == group.as_str() {
+                    topics.insert(CheetahString::from_slice(topic));
+                }
+            }
+        }
+        topics
+    }
+
+    /// The topics for which the group has a committed or a pull offset. A group that has pulled
+    /// but not committed anything yet only has the latter.
+    pub(crate) fn which_topic_by_consumer_including_pulled(&self, group: &CheetahString) -> HashSet<CheetahString> {
+        let mut topics = self.which_topic_by_consumer(group);
+        let read_guard = self.consumer_offset_wrapper.pull_offset_table.read();
         for key in read_guard.keys() {
             if let Some((topic, key_group)) = split_topic_group_key(key) {
                 if key_group == group.as_str() {
