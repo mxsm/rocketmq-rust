@@ -331,7 +331,7 @@ fn assert_topbar_layout(cx: &mut gpui::VisualTestContext, full_status: bool) {
     let title = cx.debug_bounds("topbar-title").expect("route title should be drawn");
     let content = cx.debug_bounds("page-content").expect("page content should be drawn");
 
-    assert_eq!(topbar.size.height, super::TOPBAR_HEIGHT);
+    assert_eq!(topbar.size.height, crate::components::topbar::TOPBAR_HEIGHT);
     assert!(title.origin.y >= topbar.origin.y);
     assert!(title.origin.y + title.size.height <= topbar.origin.y + topbar.size.height);
     assert!(title.origin.x + title.size.width <= topbar.origin.x + topbar.size.width);
