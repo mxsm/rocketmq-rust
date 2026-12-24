@@ -17,9 +17,9 @@
 //! Views read component colors through [`gpui_component::ActiveTheme`] and Dashboard-only roles
 //! through [`ActivePalette`]. No view embeds a color literal.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
-use gpui::{App, Global, Hsla, Task, Window, rgb, rgba};
+use gpui::{App, FontFallbacks, FontFeatures, Global, Hsla, Styled, Task, Window, rgb, rgba};
 use gpui_component::{ActiveTheme as _, Theme, ThemeColor, ThemeMode};
 
 use crate::{
@@ -37,6 +37,8 @@ pub(crate) mod metrics {
     pub(crate) const PANEL_RADIUS: Pixels = px(12.);
     /// Font size of the page title.
     pub(crate) const PAGE_TITLE: Pixels = px(25.);
+    /// Font size of an overview key figure.
+    pub(crate) const KEY_FIGURE: Pixels = px(34.);
 }
 
 /// One interactive color with the foreground that stays readable on all of its states.
@@ -299,6 +301,36 @@ impl Palette {
         }
     }
 }
+
+/// Chinese typefaces that ship with each platform. The interface font has no CJK glyphs, and the
+/// default choice of a system can be a Japanese or Korean variant.
+#[cfg(target_os = "windows")]
+const CJK_FONTS: &[&str] = &["Microsoft YaHei UI"];
+#[cfg(target_os = "macos")]
+const CJK_FONTS: &[&str] = &["PingFang SC"];
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const CJK_FONTS: &[&str] = &["Noto Sans CJK SC"];
+
+static CJK_FALLBACKS: LazyLock<FontFallbacks> =
+    LazyLock::new(|| FontFallbacks::from_fonts(CJK_FONTS.iter().map(|&name| name.to_owned()).collect()));
+static TABULAR_FIGURES: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])));
+
+/// Typography shared by figures and mixed Chinese and Latin text.
+pub(crate) trait NumericText: Styled + Sized {
+    /// Gives every digit the same width, so changing values do not move.
+    fn numeric(mut self) -> Self {
+        self.text_style().get_or_insert_default().font_features = Some(TABULAR_FIGURES.clone());
+        self
+    }
+
+    /// Sets the Chinese typeface for this element and everything inside it.
+    fn cjk_fallbacks(mut self) -> Self {
+        self.text_style().get_or_insert_default().font_fallbacks = Some(CJK_FALLBACKS.clone());
+        self
+    }
+}
+
+impl<T: Styled> NumericText for T {}
 
 /// Reads the palette of the active theme.
 pub(crate) trait ActivePalette {

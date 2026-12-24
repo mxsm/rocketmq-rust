@@ -71,6 +71,7 @@ use crate::{
         StartupSnapshot,
     },
     state::{RequestEpoch, UiError, UiErrorCode},
+    theme::NumericText as _,
 };
 
 /// The visible startup state. Ready retains the safe destination selected by local startup data.
@@ -1160,6 +1161,7 @@ impl Render for RocketmqDashboard {
         div()
             .relative()
             .size_full()
+            .cjk_fallbacks()
             .child(
                 div()
                     .id("dirty-confirmation-trigger")

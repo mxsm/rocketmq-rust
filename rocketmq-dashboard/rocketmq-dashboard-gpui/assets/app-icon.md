@@ -6,6 +6,8 @@ The icon combines the project's orange rocket, three message lanes, and a promin
 
 `app-icon.ico` contains 16, 24, 32, 48, 64, 128, and 256 pixel RGBA variants resized from the unmodified PNG. The Windows build embeds the ICO as resource ID 1, which GPUI uses for the native window and taskbar icon.
 
+`app-icon-128.png` is the 128 pixel image from the ICO. The window shows it in the sidebar.
+
 Created with the built-in image generation tool. The project branding image `resources/RocketMQ-Rust-logo.png` was used as Rust identity reference for the final revision.
 
 ## Initial generation prompt
