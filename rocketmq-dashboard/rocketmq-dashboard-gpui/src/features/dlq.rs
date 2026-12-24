@@ -15,8 +15,8 @@
 //! Group-scoped DLQ pages with body-free selection and a shared bounded inspector.
 
 use crate::components::{
-    detail_host::{self, DetailClose, DetailHost, DetailPage},
-    table_columns::{self, ResourceTable, TableColumns, number, text},
+    detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
+    table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
 };
 use crate::i18n::{placeholder, tr};
 #[path = "dlq_actions.rs"]
@@ -39,7 +39,7 @@ use gpui::{
     Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, WindowExt as _,
     button::Button,
     checkbox::Checkbox,
     dialog::{Dialog, DialogButtonProps},
@@ -126,10 +126,7 @@ impl TableDelegate for DlqTable {
             let owner = self.owner.clone();
             return div()
                 .child(
-                    Button::new(("dlq-open", row))
-                        .label(tr("Open"))
-                        .outline()
-                        .small()
+                    table_columns::open_button(&self.columns, ("dlq-open", row))
                         .disabled(self.loading)
                         .debug_selector(move || format!("dlq-open-{row}"))
                         .on_click(move |_, window, cx| {
@@ -251,17 +248,23 @@ impl DlqView {
                 DlqTable {
                     columns: TableColumns::new(
                         [
-                            text("select", "Select", 75.),
+                            text("select", "Select", 66.),
                             text("actions", "Actions", 80.),
                             text("id", "DLQ Message ID", 260.),
                             text("topic", "Original Topic", 180.),
                             text("tags", "Tags", 100.),
                             text("keys", "Keys", 120.),
                             number("retries", "Retries", 80.),
-                            text("stored", "Stored UTC", 165.),
+                            text("stored", "Stored UTC", 180.),
                         ],
                         cx,
-                    ),
+                    )
+                    .with_compact([
+                        text("select", "Select", 66.),
+                        text("id", "DLQ Message ID", 180.),
+                        text("stored", "Stored UTC", 180.),
+                        OPEN,
+                    ]),
                     rows: Vec::new(),
                     selected: BTreeSet::new(),
                     selectable: BTreeSet::new(),
@@ -521,6 +524,7 @@ impl DlqView {
             return;
         };
         self.close_sensitive(window, cx);
+        table_columns::select(&self.table, &row.metadata.identity, cx);
         let reason = row.target.as_ref().map_or_else(
             |error| error.summary(),
             |_| "Use Review selected on the DLQ page to recover the verified original Topic, Group and Message ID.",
@@ -529,12 +533,11 @@ impl DlqView {
         self.detail = Some(detail.clone());
         detail_host::open(
             self,
-            move |sheet, _, _| {
-                sheet
-                    .title(tr("Dead-letter message details"))
-                    .size(px(680.))
-                    .child(detail.clone())
-            },
+            DetailView::new(
+                || tr("Dead-letter message details").into(),
+                px(680.),
+                move |_, _| detail.clone(),
+            ),
             window,
             cx,
         );

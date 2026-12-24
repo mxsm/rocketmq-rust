@@ -16,7 +16,14 @@ use super::*;
 use crate::components::list_panel::{self, Paging};
 use crate::i18n::{tr, tr_format};
 impl Render for DlqView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
+        // This page scrolls as a whole, so the results need a height that also fits a detail.
+        let results_height = if self.detail_host.is_inline() {
+            (window.viewport_size().height * 0.7).max(px(360.))
+        } else {
+            px(360.)
+        };
         let loading = matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_));
         let page = self.store.applied.as_ref().map_or(1, |query| query.page);
         let exact_id = self
@@ -90,7 +97,7 @@ impl Render for DlqView {
                 .children(self.status.as_ref().map(|status| div().text_sm().child(status.to_string())))
                 .children(match &self.store.rows { Loadable::Failed { error, .. } => Some(div().text_sm().text_color(cx.theme().danger).child(error.localized_summary())), _ => None })
             )
-            .child(div().debug_selector(|| "dlq-results-table".into()).w_full().h(px(360.)).flex_shrink_0().flex().flex_col().child(list_panel::panel(None, results, Some(pager), cx)))
+            .child(div().debug_selector(|| "dlq-results-table".into()).w_full().h(results_height).flex_shrink_0().flex().flex_col().child(detail_host::split(&self.detail_host, list_panel::panel(None, results, Some(pager), cx), window, cx)))
             .children(self.store.results.as_ref().map(|result| div().flex_shrink_0().flex().flex_col().gap_2()
                 .child(tr("Batch outcomes — unknowns require verification; only failed entries can be reviewed for retry."))
                 .children(result.entries.iter().enumerate().map(|(index, entry)| {

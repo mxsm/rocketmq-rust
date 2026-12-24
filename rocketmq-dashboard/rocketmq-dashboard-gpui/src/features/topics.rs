@@ -21,7 +21,7 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     table::{Column, TableDelegate, TableEvent, TableState},
@@ -33,10 +33,10 @@ use rocketmq_dashboard_common::{
 
 use crate::{
     components::{
-        detail_host::{self, DetailClose, DetailHost, DetailPage},
+        detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         list_panel::{self, Paging},
         states,
-        table_columns::{self, ResourceTable, TableColumns, number, text},
+        table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
     },
     features::{
         topic_detail::{TopicDetail, TopicDetailIntent},
@@ -79,7 +79,14 @@ impl TopicTableDelegate {
                     text("actions", "Actions", 90.),
                 ],
                 cx,
-            ),
+            )
+            .with_compact([
+                text("topic", "Topic", 190.),
+                text("message-type", "Message type", 124.),
+                number("read-queues", "Read", 72.),
+                number("write-queues", "Write", 72.),
+                OPEN,
+            ]),
             rows: Vec::new(),
             loading: true,
             owner: None,
@@ -159,11 +166,8 @@ impl TableDelegate for TopicTableDelegate {
             _ => {
                 return div()
                     .child(
-                        Button::new(("open-topic-row", row))
+                        table_columns::open_button(&self.columns, ("open-topic-row", row))
                             .debug_selector(move || format!("open-topic-row-{row}"))
-                            .label(tr("Open"))
-                            .small()
-                            .outline()
                             .on_click({
                                 let owner = self.owner.clone();
                                 move |_, window, cx| {
@@ -227,6 +231,11 @@ impl DetailPage for TopicsView {
 }
 
 impl TopicsView {
+    #[cfg(test)]
+    pub(crate) fn has_inline_detail(&self) -> bool {
+        self.detail_host.is_inline()
+    }
+
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let keyword = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Topic name", window, cx))
@@ -307,7 +316,7 @@ impl TopicsView {
         self.pending_route = None;
         self.detail_subscription = None;
         self.detail = None;
-        self.detail_host.close_sheet(window, cx);
+        self.detail_host.clear(window, cx);
         if let Some(form) = self.dialog_form.take() {
             form.update(cx, |form, cx| form.clear_sensitive(window, cx));
         }
@@ -426,6 +435,7 @@ impl TopicsView {
         let Some(selected) = self.store.detail.as_ref().map(|detail| detail.selected.clone()) else {
             return;
         };
+        table_columns::select(&self.table, &item.identity, cx);
         self.table.focus_handle(cx).focus(window);
         let detail =
             cx.new(|cx| TopicDetail::new_with_selection(self.services.clone(), self.revision, selected, tab, cx));
@@ -509,7 +519,7 @@ impl TopicsView {
         let title = item.identity.as_str().to_owned();
         detail_host::open(
             self,
-            move |sheet, _, _| sheet.title(title.clone()).size(px(760.)).child(detail.clone()),
+            DetailView::new(move || title.clone().into(), px(760.), move |_, _| detail.clone()),
             window,
             cx,
         );
@@ -585,6 +595,7 @@ impl TopicsView {
 
 impl Render for TopicsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
         let page = self.store.visible_page();
         let refreshing = matches!(self.store.inventory.state, Loadable::Refreshing(_));
         let initial_error = match &self.store.inventory.state {
@@ -761,7 +772,12 @@ impl Render for TopicsView {
                     }),
                 )
             })
-            .child(list_panel::panel(Some(toolbar), body, Some(pager), cx).debug_selector(|| "topics-panel".to_owned()))
+            .child(detail_host::split(
+                &self.detail_host,
+                list_panel::panel(Some(toolbar), body, Some(pager), cx).debug_selector(|| "topics-panel".to_owned()),
+                window,
+                cx,
+            ))
     }
 }
 

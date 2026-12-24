@@ -817,6 +817,21 @@ impl RocketmqDashboard {
         }
     }
 
+    /// Moves an open detail between its page and the Root Sheet when the window size requires it.
+    fn relocate_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        fn relocate<P: DetailPage>(page: &Entity<P>, window: &mut Window, cx: &mut App) {
+            page.update(cx, |page, cx| detail_host::relocate(page, window, cx));
+        }
+        self.panels.relocation_delayed = window.has_active_dialog(cx);
+        let pages = &self.legacy_pages;
+        relocate(&pages.brokers, window, cx);
+        relocate(&pages.topics, window, cx);
+        relocate(&pages.consumers, window, cx);
+        relocate(&pages.producers, window, cx);
+        relocate(&pages.messages, window, cx);
+        relocate(&pages.dlq, window, cx);
+    }
+
     /// Dismisses whichever page detail is visible, so the caller can use the Root Sheet.
     fn dismiss_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         fn dismiss<P: DetailPage>(page: &Entity<P>, window: &mut Window, cx: &mut App) {
@@ -1184,6 +1199,10 @@ impl RocketmqDashboard {
 
 impl Render for RocketmqDashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The Root renders again when the dialog that delayed the move closes.
+        if self.panels.relocation_delayed && !window.has_active_dialog(cx) {
+            cx.defer_in(window, |this, window, cx| this.relocate_details(window, cx));
+        }
         let content = match self.startup_state {
             StartupState::Booting => self.render_startup_loading(window, cx),
             StartupState::Failed(_) => self.render_startup_failure(window, cx),

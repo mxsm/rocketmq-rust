@@ -238,6 +238,8 @@ fn persisted_auth_policy_clears_a_retained_sheet_before_provider_completion_and_
         Root::new(dashboard, window, cx)
     });
     let dashboard = capture.borrow_mut().take().unwrap();
+    // Details use the Root Sheet in this window.
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
     cx.run_until_parked();
     let consumers = cx.read(|app| dashboard.read(app).legacy_pages.consumers.clone());
     cx.update(|window, app| {

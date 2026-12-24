@@ -21,7 +21,7 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
-    Disableable as _, Sizable as _,
+    Disableable as _,
     button::Button,
     input::{InputEvent, InputState},
     table::{Column, TableDelegate, TableEvent, TableState},
@@ -31,10 +31,10 @@ use rocketmq_dashboard_common::{BrokerInventoryItem, BrokerInventorySort, Broker
 
 use crate::{
     components::{
-        detail_host::{self, DetailClose, DetailHost, DetailPage},
+        detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         list_panel::{self, Paging},
         states,
-        table_columns::{self, ResourceTable, TableColumns, number, text},
+        table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
     },
     features::{
         broker_inspector::{BrokerInspector, BrokerInspectorIntent},
@@ -77,7 +77,13 @@ impl BrokerTableDelegate {
                     text("actions", "Actions", 90.),
                 ],
                 cx,
-            ),
+            )
+            .with_compact([
+                text("broker", "Broker", 140.),
+                text("role", "Role", 90.),
+                text("availability", "Availability", 120.),
+                OPEN,
+            ]),
             rows: Vec::new(),
             loading: true,
             owner: None,
@@ -162,11 +168,8 @@ impl TableDelegate for BrokerTableDelegate {
             _ => {
                 return div()
                     .child(
-                        Button::new(("open-broker-row", row_ix))
+                        table_columns::open_button(&self.columns, ("open-broker-row", row_ix))
                             .debug_selector(move || format!("open-broker-row-{row_ix}"))
-                            .label(tr("Open"))
-                            .small()
-                            .outline()
                             .on_click({
                                 let owner = self.owner.clone();
                                 move |_, window, cx| {
@@ -230,6 +233,21 @@ impl DetailPage for BrokersView {
 }
 
 impl BrokersView {
+    #[cfg(test)]
+    pub(crate) fn inspector_for_test(&self) -> Option<Entity<BrokerInspector>> {
+        self.inspector.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn table_for_test(&self) -> Entity<TableState<impl ResourceTable + use<>>> {
+        self.table.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_inline_detail(&self) -> bool {
+        self.detail_host.is_inline()
+    }
+
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let keyword = cx.new(|cx| {
             InputState::new(window, cx).placeholder(placeholder("Search cluster, Broker, or address", window, cx))
@@ -309,7 +327,7 @@ impl BrokersView {
                 self.pending_inspectors.push((inspector, completion));
             }
         }
-        self.detail_host.close_sheet(window, cx);
+        self.detail_host.clear(window, cx);
         self.store.inventory.clear();
         self.store.selected = None;
         self.store.filter = Default::default();
@@ -442,6 +460,7 @@ impl BrokersView {
     }
 
     fn open_sheet(&mut self, intent: BrokerOpenIntent, emit_route: bool, window: &mut Window, cx: &mut Context<Self>) {
+        table_columns::select(&self.table, &intent.identity, cx);
         self.table.focus_handle(cx).focus(window);
         let inspector = cx.new(|cx| {
             BrokerInspector::new(
@@ -473,7 +492,7 @@ impl BrokersView {
         let title = format!("{} · {}", intent.identity.broker_name, intent.identity.address);
         detail_host::open(
             self,
-            move |sheet, _, _| sheet.title(title.clone()).size(px(720.)).child(inspector.clone()),
+            DetailView::new(move || title.clone().into(), px(720.), move |_, _| inspector.clone()),
             window,
             cx,
         );
@@ -527,6 +546,7 @@ impl BrokersView {
 
 impl Render for BrokersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
         let cluster = self
             .store
             .filter
@@ -638,10 +658,13 @@ impl Render for BrokersView {
                     }),
                 )
             })
-            .child(
+            .child(detail_host::split(
+                &self.detail_host,
                 list_panel::panel(Some(toolbar), inventory_body, Some(pager), cx)
                     .debug_selector(|| "brokers-panel".to_owned()),
-            )
+                window,
+                cx,
+            ))
     }
 }
 

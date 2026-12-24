@@ -204,6 +204,7 @@ _version: 2
 "Read only": {zh-CN: "只读"}
 "Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate.": {zh-CN: "当前连接范围仅供读取。如需执行变更，请在连接设置中选择 NameServer 直连。"}
 "Read only: notify IDs changed=%{notify} · system flag=%{flag}": {zh-CN: "只读：通知消费者 ID 变化=%{notify} · 系统标志=%{flag}"}
+"Read": {zh-CN: "读队列"}
 "Read queues": {zh-CN: "读队列"}
 "Read queues (1–128)": {zh-CN: "读队列数（1–128）"}
 "Read-only details truncated to the display budget.": {zh-CN: "只读详情超出显示上限，已截断。"}
@@ -270,6 +271,7 @@ _version: 2
 "Write + Inherit": {zh-CN: "写入并继承"}
 "Write + inherit": {zh-CN: "写入并继承"}
 "Write only": {zh-CN: "只写"}
+"Write": {zh-CN: "写队列"}
 "Write queues": {zh-CN: "写队列"}
 "Write queues (1–128)": {zh-CN: "写队列数（1–128）"}
 "applied": {zh-CN: "已应用"}

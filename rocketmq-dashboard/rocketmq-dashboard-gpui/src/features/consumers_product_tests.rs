@@ -727,6 +727,8 @@ fn producer_apply_uses_both_draft_fields_as_one_identity(cx: &mut gpui::TestAppC
         Root::new(harness, window, cx)
     });
     let producers = capture.borrow_mut().take().expect("Producers entity");
+    // Details use the Root Sheet in this window.
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(960.)));
     cx.run_until_parked();
     let (topic, group_input) = cx.read(|app| producers.read(app).query_inputs_for_test());
     cx.update(|window, app| {

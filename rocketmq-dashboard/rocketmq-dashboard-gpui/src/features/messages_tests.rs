@@ -57,6 +57,7 @@ fn open_services(
 ) -> (Entity<Root>, Entity<MessagesView>, &mut gpui::VisualTestContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
+        crate::components::detail_host::init(cx);
         crate::components::table_columns::init(cx);
     });
     let capture = Rc::new(RefCell::new(None));

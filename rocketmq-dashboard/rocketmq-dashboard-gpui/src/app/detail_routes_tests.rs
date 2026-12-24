@@ -14,7 +14,7 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use gpui::{AppContext as _, Entity, VisualTestContext, point, px, size};
+use gpui::{AppContext as _, Entity, Focusable as _, VisualTestContext, point, px, size};
 use gpui_component::{Root, WindowExt as _};
 
 use super::{
@@ -22,6 +22,7 @@ use super::{
     tests::{broker_item, services, topic_item},
 };
 use crate::{
+    components::table_columns::ResourceTable as _,
     route::{AppRoute, BrokerTab, ConsumerTab, RouteKey, TopicTab},
     services::{
         FakeAuthService, StartupSnapshot, dashboard_broker::test_support::FakeDashboardBrokerOperations,
@@ -34,16 +35,26 @@ const BROKER: &str = "127.0.0.1:10911";
 struct Shell {
     dashboard: Entity<RocketmqDashboard>,
     root: Entity<Root>,
+    brokers: Arc<FakeDashboardBrokerOperations>,
     cx: VisualTestContext,
 }
 
 impl Shell {
     /// Opens the main shell with one Broker, Topic and consumer group already listed.
     fn open(cx: &mut gpui::TestAppContext) -> Self {
+        Self::open_at(960., cx)
+    }
+
+    fn open_at(width: f32, cx: &mut gpui::TestAppContext) -> Self {
         cx.update(gpui_component::init);
+        cx.update(crate::components::detail_host::init);
         let brokers = Arc::new(FakeDashboardBrokerOperations::default());
         for _ in 0..8 {
             brokers.queue_inventory(Ok(vec![broker_item(BROKER)]));
+            brokers.queue_runtime(Ok(vec![rocketmq_dashboard_common::RuntimeEntry::new(
+                "brokerVersion".into(),
+                "5.5.0".into(),
+            )]));
         }
         let services = services(
             StartupSnapshot {
@@ -53,7 +64,7 @@ impl Shell {
             },
             FakeAuthService::authenticated(),
         )
-        .with_dashboard_broker_operations(brokers);
+        .with_dashboard_broker_operations(brokers.clone());
         let capture = Rc::new(RefCell::new(None));
         let captured = capture.clone();
         let window = cx.add_window(move |window, cx| {
@@ -78,7 +89,13 @@ impl Shell {
             });
             consumers.update(app, |view, _| view.store.inventory.replace(group_inventory()));
         });
-        Self { dashboard, root, cx }
+        cx.simulate_resize(size(px(width), px(900.)));
+        Self {
+            dashboard,
+            root,
+            brokers,
+            cx,
+        }
     }
 
     fn act(
@@ -97,10 +114,37 @@ impl Shell {
 
     fn draw(&mut self) {
         let root = self.root.clone();
+        let area = self.cx.update(|window, _| window.viewport_size());
         for _ in 0..2 {
-            self.cx
-                .draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
+            self.cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
         }
+    }
+
+    fn resize(&mut self, width: f32) {
+        self.cx.simulate_resize(size(px(width), px(900.)));
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    /// Returns whether a detail is open next to the list on any of the three routed pages.
+    fn inline(&mut self) -> bool {
+        let dashboard = self.dashboard.clone();
+        self.cx.read(|app| {
+            let pages = &dashboard.read(app).legacy_pages;
+            [
+                pages.brokers.read(app).has_inline_detail(),
+                pages.topics.read(app).has_inline_detail(),
+                pages.consumers.read(app).has_inline_detail(),
+            ]
+            .contains(&true)
+        })
+    }
+
+    #[track_caller]
+    fn assert_detail(&mut self, route: &AppRoute, open: bool) {
+        let split = self.cx.update(|window, _| window.viewport_size().width >= px(1240.));
+        self.assert_at(route, open && !split);
+        assert_eq!(self.inline(), open && split, "{route}");
     }
 
     fn escape(&mut self) {
@@ -149,45 +193,49 @@ fn details() -> [(AppRoute, AppRoute); 3] {
 
 #[gpui::test]
 fn dismissing_a_detail_returns_every_list_route_after_earlier_programmatic_closes(cx: &mut gpui::TestAppContext) {
-    let mut shell = Shell::open(cx);
-    for (list, detail) in details() {
-        shell.go(&list);
-        shell.go(&detail);
-        shell.assert_at(&detail, true);
-        for _ in 0..2 {
-            shell.act(|view, window, cx| view.back(window, cx));
-            shell.assert_at(&list, false);
-            shell.act(|view, window, cx| view.forward(window, cx));
-            shell.assert_at(&detail, true);
-        }
-        shell.escape();
-        shell.assert_at(&list, false);
+    for width in [960., 1240., 1600.] {
+        let mut shell = Shell::open_at(width, cx);
+        for (list, detail) in details() {
+            shell.go(&list);
+            shell.go(&detail);
+            shell.assert_detail(&detail, true);
+            for _ in 0..2 {
+                shell.act(|view, window, cx| view.back(window, cx));
+                shell.assert_detail(&list, false);
+                shell.act(|view, window, cx| view.forward(window, cx));
+                shell.assert_detail(&detail, true);
+            }
+            shell.escape();
+            shell.assert_detail(&list, false);
 
-        shell.go(&detail);
-        shell.assert_at(&detail, true);
-        shell.escape();
-        shell.assert_at(&list, false);
+            shell.go(&detail);
+            shell.assert_detail(&detail, true);
+            shell.escape();
+            shell.assert_detail(&list, false);
+        }
     }
 }
 
 #[gpui::test]
 fn moving_between_details_of_different_pages_keeps_the_routed_detail_visible(cx: &mut gpui::TestAppContext) {
-    let mut shell = Shell::open(cx);
-    let details = details().map(|(_, detail)| detail);
-    for detail in &details {
-        shell.go(detail);
-        shell.assert_at(detail, true);
+    for width in [960., 1240., 1600.] {
+        let mut shell = Shell::open_at(width, cx);
+        let details = details().map(|(_, detail)| detail);
+        for detail in &details {
+            shell.go(detail);
+            shell.assert_detail(detail, true);
+        }
+        for detail in details.iter().rev().skip(1) {
+            shell.act(|view, window, cx| view.back(window, cx));
+            shell.assert_detail(detail, true);
+        }
+        for detail in &details[1..] {
+            shell.act(|view, window, cx| view.forward(window, cx));
+            shell.assert_detail(detail, true);
+        }
+        shell.escape();
+        shell.assert_detail(&AppRoute::Consumers, false);
     }
-    for detail in details.iter().rev().skip(1) {
-        shell.act(|view, window, cx| view.back(window, cx));
-        shell.assert_at(detail, true);
-    }
-    for detail in &details[1..] {
-        shell.act(|view, window, cx| view.forward(window, cx));
-        shell.assert_at(detail, true);
-    }
-    shell.escape();
-    shell.assert_at(&AppRoute::Consumers, false);
 }
 
 #[gpui::test]
@@ -327,4 +375,142 @@ fn list_panels_fill_the_page_when_their_columns_are_narrower_than_the_window(cx:
             );
         }
     }
+}
+
+#[gpui::test]
+fn resizing_moves_one_detail_and_keeps_its_input_focus_requests_and_list_columns(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open_at(1600., cx);
+    let (list, detail) = details()[0].clone();
+    shell.go(&list);
+    shell.draw();
+    let brokers = shell
+        .cx
+        .read(|app| shell.dashboard.read(app).legacy_pages.brokers.clone());
+    let table = shell.cx.read(|app| brokers.read(app).table_for_test());
+    let columns = |shell: &mut Shell| {
+        shell.cx.update(|_, app| {
+            table.update(app, |table, _| {
+                let columns = table.delegate_mut().columns_mut();
+                (0..columns.len())
+                    .map(|index| (columns.key(index).to_owned(), columns.column(index).width))
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    shell.cx.update(|_, app| {
+        table.update(app, |table, cx| {
+            table.delegate_mut().columns_mut().move_column(3, 0);
+            table.refresh(cx);
+            let mut widths: Vec<_> = (0..10)
+                .map(|index| table.delegate_mut().columns_mut().column(index).width)
+                .collect();
+            widths[1] = px(333.);
+            cx.emit(gpui_component::table::TableEvent::ColumnWidthsChanged(widths));
+        });
+    });
+    let full = columns(&mut shell);
+    assert_eq!((full[0].0.as_str(), full[1].1), ("address", px(333.)));
+
+    shell.go(&detail);
+    shell.draw();
+    let inspector = shell.cx.read(|app| brokers.read(app).inspector_for_test().unwrap());
+    let filter = shell.cx.read(|app| inspector.read(app).runtime_filter_for_test());
+    shell
+        .cx
+        .update(|window, app| filter.update(app, |input, cx| input.focus(window, cx)));
+    shell.draw();
+    let requests = shell.brokers.calls().runtime.len();
+    let widths = [
+        1510., 1509., 1240., 1239., 1024., 1023., 1024., 1239., 1240., 1023., 1240., 1509., 1510.,
+    ];
+    for (index, width) in widths.into_iter().enumerate() {
+        shell.resize(width);
+        shell.assert_detail(&detail, true);
+        shell.cx.simulate_input("x");
+        shell.draw();
+        assert_eq!(
+            shell.cx.read(|app| filter.read(app).value().len()),
+            index + 1,
+            "the input must keep the focus at {width}"
+        );
+        let current = shell.cx.read(|app| brokers.read(app).inspector_for_test().unwrap());
+        assert_eq!(current, inspector);
+        assert_eq!(shell.brokers.calls().runtime.len(), requests);
+        if width >= 1240. {
+            let compact = columns(&mut shell);
+            let keys: Vec<_> = compact.iter().map(|(key, _)| key.as_str()).collect();
+            assert_eq!(keys, ["broker", "role", "availability", "actions"]);
+            // The compact columns fill the list without horizontal scrolling.
+            let panel = shell.cx.debug_bounds("brokers-panel").unwrap().size.width;
+            let total: f32 = compact.iter().map(|(_, width)| f32::from(*width)).sum();
+            assert!((f32::from(panel) - total).abs() <= 4., "{width}: {panel} and {total}");
+            assert!(shell.cx.debug_bounds("detail-inline").unwrap().size.width >= px(482.));
+        } else {
+            assert_eq!(columns(&mut shell), full);
+        }
+    }
+    // A folded sidebar leaves more room, which the compact columns use.
+    for _ in 0..2 {
+        let before = columns(&mut shell)[0].1;
+        shell.act(|view, window, cx| view.toggle_navigation(window, cx));
+        shell.draw();
+        let compact = columns(&mut shell);
+        assert_ne!(compact[0].1, before);
+        let panel = shell.cx.debug_bounds("brokers-panel").unwrap().size.width;
+        let total: f32 = compact.iter().map(|(_, width)| f32::from(*width)).sum();
+        assert!((f32::from(panel) - total).abs() <= 4., "{panel} and {total}");
+    }
+    shell.act(|view, window, cx| view.back(window, cx));
+    shell.assert_detail(&list, false);
+    shell.act(|view, window, cx| view.forward(window, cx));
+    shell.assert_detail(&detail, true);
+    shell.escape();
+    shell.assert_detail(&list, false);
+    shell.draw();
+    assert_eq!(columns(&mut shell), full);
+    shell
+        .cx
+        .update(|window, app| assert!(table.focus_handle(app).is_focused(window)));
+}
+
+#[gpui::test]
+fn a_detail_moves_after_the_dialog_over_it_closes(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open_at(1240., cx);
+    let (list, detail) = details()[1].clone();
+    shell.go(&detail);
+    shell.draw();
+    shell
+        .cx
+        .update(|window, app| window.open_dialog(app, |dialog, _, _| dialog.title("Question")));
+    shell.resize(1239.);
+    assert!(shell.inline(), "the open dialog must keep its place and focus");
+    shell.cx.simulate_keystrokes("escape");
+    shell.draw();
+    shell.draw();
+    shell.assert_detail(&detail, true);
+    shell.escape();
+    shell.assert_detail(&list, false);
+}
+
+#[gpui::test]
+fn the_list_stays_usable_next_to_its_detail(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open_at(1600., cx);
+    let (list, detail) = details()[0].clone();
+    shell.go(&list);
+    shell.go(&detail);
+    shell.draw();
+    for selector in ["close-detail", "open-broker-row-0"] {
+        assert!(shell.cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    let close = shell.cx.debug_bounds("close-detail").unwrap().center();
+    shell.cx.simulate_click(close, gpui::Modifiers::default());
+    shell.assert_detail(&list, false);
+    shell.draw();
+    let open = shell.cx.debug_bounds("open-broker-row-0").unwrap().center();
+    shell.cx.simulate_click(open, gpui::Modifiers::default());
+    shell.cx.run_until_parked();
+    assert!(shell.inline());
+    // Another page never keeps the detail of this one.
+    shell.go(&AppRoute::Topology);
+    shell.assert_detail(&AppRoute::Topology, false);
 }

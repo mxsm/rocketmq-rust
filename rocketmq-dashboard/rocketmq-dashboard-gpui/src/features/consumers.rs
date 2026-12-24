@@ -25,7 +25,7 @@ use gpui::{
     div,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _,
     button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     table::{Column, TableDelegate, TableEvent, TableState},
@@ -38,13 +38,13 @@ use rocketmq_dashboard_common::{
 
 use crate::{
     components::{
-        detail_host::{self, DetailClose, DetailHost, DetailPage},
+        detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         list_panel::{self, Paging},
         states,
-        table_columns::{self, ResourceTable, TableColumns, number, text},
+        table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
     },
     features::{
-        consumer_detail::{CONSUMER_SHEET_WIDTH, ConsumerDetail, ConsumerDetailIntent},
+        consumer_detail::{ConsumerDetail, ConsumerDetailIntent},
         consumers_store::ConsumersStore,
     },
     route::{AppRoute, ConsumerTab, RouteKey},
@@ -81,7 +81,14 @@ impl ConsumerTableDelegate {
                     text("actions", "Actions", 90.),
                 ],
                 cx,
-            ),
+            )
+            .with_compact([
+                text("group", "Consumer group", 160.),
+                text("connection", "Connection", 120.),
+                number("clients", "Clients", 90.).wide(),
+                number("lag", "Lag", 100.),
+                OPEN,
+            ]),
             rows: Vec::new(),
             loading: true,
             owner: None,
@@ -156,11 +163,8 @@ impl TableDelegate for ConsumerTableDelegate {
             _ => {
                 return div()
                     .child(
-                        Button::new(("open-consumer-row", row))
+                        table_columns::open_button(&self.columns, ("open-consumer-row", row))
                             .debug_selector(move || format!("open-consumer-row-{row}"))
-                            .label(tr("Open"))
-                            .small()
-                            .outline()
                             .on_click({
                                 let owner = self.owner.clone();
                                 move |_, window, cx| {
@@ -234,6 +238,11 @@ impl DetailPage for ConsumersView {
 }
 
 impl ConsumersView {
+    #[cfg(test)]
+    pub(crate) fn has_inline_detail(&self) -> bool {
+        self.detail_host.is_inline()
+    }
+
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let keyword = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Consumer group", window, cx))
@@ -357,7 +366,7 @@ impl ConsumersView {
                 self.pending_details.push((detail, completion));
             }
         }
-        self.detail_host.close_sheet(window, cx);
+        self.detail_host.clear(window, cx);
         self.store.clear_for_revision();
         self.store.draft_filter = Default::default();
         self.store.applied_filter = Default::default();
@@ -489,6 +498,7 @@ impl ConsumersView {
         };
         detail_host::close(self, DetailClose::Superseded, window, cx);
         self.store.open_route(group.clone(), tab);
+        table_columns::select(&self.table, &group, cx);
         self.table.focus_handle(cx).focus(window);
         let detail = cx.new(|cx| {
             ConsumerDetail::new(
@@ -524,17 +534,7 @@ impl ConsumersView {
         let title = group.as_str().to_owned();
         detail_host::open(
             self,
-            move |sheet, window, _| {
-                sheet
-                    .title(div().flex_1().min_w_0().truncate().child(title.clone()))
-                    .size(window.viewport_size().width.min(CONSUMER_SHEET_WIDTH))
-                    .w_full()
-                    .min_w_0()
-                    .h_full()
-                    .min_h_0()
-                    .p_0()
-                    .child(detail.clone())
-            },
+            DetailView::new(move || title.clone().into(), gpui::px(800.), move |_, _| detail.clone()).filling(),
             window,
             cx,
         );
@@ -616,7 +616,7 @@ impl ConsumersView {
         if let Some(detail) = self.detail.take() {
             detail.update(cx, |detail, cx| detail.clear_for_environment(self.revision, window, cx));
         }
-        self.detail_host.close_sheet(window, cx);
+        self.detail_host.clear(window, cx);
         self.store.clear_for_revision();
         self.pending_route = reopen;
         self.create_dialog = None;
@@ -648,6 +648,7 @@ impl ConsumersView {
 
 impl Render for ConsumersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
         let page = self.store.page();
         let partial = self
             .store
@@ -793,7 +794,7 @@ impl Render for ConsumersView {
                     ),
                 )
             })
-            .child(list_panel::panel(
+            .child(detail_host::split(&self.detail_host, list_panel::panel(
                 Some(toolbar),
                 table_columns::frame(&self.table, {
                     let owner = cx.weak_entity();
@@ -803,7 +804,7 @@ impl Render for ConsumersView {
                 }),
                 Some(pager),
                 cx,
-            ).debug_selector(|| "consumer-inventory-table".to_owned()))
+            ).debug_selector(|| "consumer-inventory-table".to_owned()), window, cx))
     }
 }
 

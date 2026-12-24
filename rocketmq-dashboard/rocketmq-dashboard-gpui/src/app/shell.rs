@@ -29,7 +29,7 @@ use super::RocketmqDashboard;
 use crate::{
     assets::{APP_MARK, DashboardIcon},
     components::{
-        app_shell::{FOLDED_SIDEBAR, MAX_CONTENT, ShellLayout, uses_fixed_sidebar},
+        app_shell::{FOLDED_SIDEBAR, ShellLayout, SidebarFolded, uses_fixed_sidebar},
         page_header,
         sidebar::navigation,
         theme_toggle,
@@ -48,6 +48,8 @@ pub(super) struct ShellPanels {
     /// The active Root Sheet is the navigation drawer.
     pub(super) drawer: bool,
     pub(super) connection: bool,
+    /// A dialog was open while the window size changed, so an open detail has not moved yet.
+    pub(super) relocation_delayed: bool,
 }
 
 /// Drawer content. The dashboard builds its Sheet layer while it renders, so this element reads the
@@ -122,11 +124,13 @@ impl RocketmqDashboard {
         if uses_fixed_sidebar(window.viewport_size().width) {
             self.close_navigation_drawer(window, cx);
         }
+        self.relocate_details(window, cx);
     }
 
-    fn toggle_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if uses_fixed_sidebar(window.viewport_size().width) {
             self.panels.folded = !self.panels.folded;
+            cx.set_global(SidebarFolded(self.panels.folded));
             cx.notify();
         } else {
             self.open_navigation_drawer(window, cx);
@@ -531,7 +535,7 @@ impl RocketmqDashboard {
                 .min_w_0()
                 .h_full()
                 .overflow_hidden()
-                .max_w(MAX_CONTENT + layout.gutter * 2.)
+                .max_w(layout.max_page())
                 .flex()
                 .flex_col()
                 .child(

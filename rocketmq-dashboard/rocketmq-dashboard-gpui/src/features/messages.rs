@@ -16,12 +16,12 @@
 
 use crate::components::{
     list_panel::{self, Paging},
-    table_columns::{self, ResourceTable, TableColumns, text},
+    table_columns::{self, OPEN, ResourceTable, TableColumns, text},
 };
 use crate::i18n::{Message, editable_dialog_title, placeholder, tr};
 use crate::{
     components::{
-        detail_host::{self, DetailHost, DetailPage},
+        detail_host::{self, DetailHost, DetailPage, DetailView},
         topic_picker,
     },
     features::dashboard_store::ResourceSlot,
@@ -38,7 +38,7 @@ use gpui::{
     Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, WindowExt as _,
     button::Button,
     dialog::{Dialog, DialogButtonProps},
     input::{Input, InputEvent, InputState},
@@ -129,10 +129,7 @@ impl TableDelegate for MessageTable {
         let owner = self.owner.clone();
         div()
             .child(
-                Button::new(("message-open-row", row))
-                    .label(tr("Open"))
-                    .outline()
-                    .small()
+                table_columns::open_button(&self.columns, ("message-open-row", row))
                     .disabled(self.loading)
                     .debug_selector(move || format!("message-open-row-{row}"))
                     .on_click(move |_, window, cx| {
@@ -229,13 +226,18 @@ impl MessagesView {
                             text("actions", "Actions", 80.),
                             text("id", "Message ID", 260.),
                             text("topic", "Topic", 130.),
-                            text("stored", "Stored (UTC)", 160.),
+                            text("stored", "Stored (UTC)", 180.),
                             text("queue", "Queue / Offset", 135.),
                             text("tags", "Tags", 90.),
                             text("keys", "Keys", 110.),
                         ],
                         cx,
-                    ),
+                    )
+                    .with_compact([
+                        text("id", "Message ID", 200.),
+                        text("stored", "Stored (UTC)", 180.),
+                        OPEN,
+                    ]),
                     rows: Vec::new(),
                     loading: false,
                     owner,
@@ -366,7 +368,7 @@ impl MessagesView {
         cx.notify();
     }
     fn close_sensitive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.detail_host.close_sheet(window, cx);
+        self.detail_host.clear(window, cx);
         self.clear_detail(window, cx);
     }
     fn clear_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,6 +492,7 @@ impl MessagesView {
         if self.store.select(&row.identity).is_none() {
             return;
         }
+        table_columns::select(&self.table, &row.identity, cx);
         let detail = cx.new(|_| MessageDetail::new(self.services.clone(), self.revision, row));
         self.detail_subscription = Some(
             cx.subscribe_in(&detail, window, |view, _, event, window, cx| match event {
@@ -499,7 +502,7 @@ impl MessagesView {
         self.detail = Some(detail.clone());
         detail_host::open(
             self,
-            move |sheet, _, _| sheet.title(tr("Message details")).size(px(680.)).child(detail.clone()),
+            DetailView::new(|| tr("Message details").into(), px(680.), move |_, _| detail.clone()),
             window,
             cx,
         );
@@ -624,7 +627,8 @@ impl MessagesView {
 }
 
 impl Render for MessagesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
         let direct = self.services.connection_state().config.scope == ConnectionScope::NameServer;
         let page = self.store.applied.as_ref().map_or(1, MessageSearchQuery::page);
         let is_range = matches!(self.store.applied, Some(MessageSearchQuery::TopicRange { .. }));
@@ -766,7 +770,7 @@ impl Render for MessagesView {
             .children(self.status.as_ref().map(|status| div().text_sm().child(status.to_string())))
             .children(error)
             .children(limit.map(|text| div().text_sm().child(text)))
-            .child(list_panel::panel(
+            .child(detail_host::split(&self.detail_host, list_panel::panel(
                 None,
                 table_columns::frame(&self.table, {
                     let owner = cx.weak_entity();
@@ -776,7 +780,7 @@ impl Render for MessagesView {
                 }),
                 Some(pager),
                 cx,
-            ).debug_selector(|| "messages-panel".to_owned()))
+            ).debug_selector(|| "messages-panel".to_owned()), window, cx))
     }
 }
 
