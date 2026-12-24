@@ -1054,7 +1054,12 @@ impl PullMessageService {
         );
     }
 
-    /// Executes pop request immediately
+    /// Attempts to enqueue a POP request without an initial delay.
+    ///
+    /// If the queue rejects the request, the service tries to schedule a retry
+    /// with a 10 ms delay; the delayed scheduler may also reject that retry.
+    /// A stopped service or a missing sender skips submission. The call does
+    /// not wait for the consumer to process the request.
     pub async fn execute_pop_pull_request_immediately(&self, pop_request: PopRequest) {
         if self.is_stopped() {
             warn!("PullMessageService has shutdown");
