@@ -18,25 +18,34 @@ mod builder;
 mod query;
 mod sealed;
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
 use rocketmq_store_api::{StoreError, StoreOperation};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use self::builder::Builder;
 use self::query::Lookup;
 pub(crate) use self::sealed::IndexObject;
+use self::sealed::SealedFile;
 use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueSource};
 use crate::file::flat_file_store::collect_index_keys;
 use crate::file::index_file_segment::codec::normalize_entries;
 use crate::{error, JsonMetadataStore, TieredFlatFile, TieredIndexEntry, TieredStoreConfig, TieredStoreProvider};
 
+const SEALED_PREFIX: &str = "SEALED-";
+/// Full local files that may wait for their upload. Beyond this, queues with
+/// message keys wait too, so that a failing provider cannot fill the disk.
+const MAX_SEALED_FILES: usize = 4;
+
 #[derive(Default)]
 struct Active {
     builder: Option<Builder>,
-    pending: Option<IndexObject>,
+    // Immutable files in publication order. Queries read them until the
+    // catalog lists their objects.
+    sealed: VecDeque<Arc<SealedFile>>,
 }
 
 pub(crate) struct LocalIndex<P> {
@@ -46,6 +55,9 @@ pub(crate) struct LocalIndex<P> {
     metrics: Arc<TieredStoreMetrics>,
     path: PathBuf,
     active: Mutex<Active>,
+    // Serializes uploads. Never held while entries are appended or queried.
+    publisher: Mutex<()>,
+    pub(crate) rotated: Notify,
     pub(crate) source: OnceLock<Arc<dyn LocalQueueSource>>,
 }
 
@@ -55,6 +67,13 @@ fn corrupt() -> StoreError {
 
 fn io(e: std::io::Error) -> StoreError {
     error::io_failed(StoreOperation::AppendDerived, e)
+}
+
+async fn remove(path: &Path) -> Result<(), StoreError> {
+    match tokio::fs::remove_file(path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
+        _ => Ok(()),
+    }
 }
 
 impl<P: TieredStoreProvider> LocalIndex<P> {
@@ -76,6 +95,8 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
             metrics,
             path,
             active: Mutex::default(),
+            publisher: Mutex::default(),
+            rotated: Notify::new(),
             source: OnceLock::new(),
         }
     }
@@ -88,22 +109,30 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
 
     pub async fn count(&self) -> usize {
         let active = self.active.lock().await;
-        self.metadata.index_objects().len() + usize::from(active.builder.is_some() && active.pending.is_none())
+        let objects = self.metadata.index_objects();
+        // A failed checkpoint can leave a file that the catalog already lists.
+        let local = active.sealed.iter().filter(|file| !file.listed_in(&objects)).count();
+        objects.len() + local + usize::from(active.builder.is_some())
     }
 
-    /// The cursor belongs to the in-flight group. A publication error may occur
-    /// after several complete files and before the remaining entries have been staged.
+    /// The cursor belongs to the in-flight group. The provider is never used
+    /// here. Full files are handed to the background publisher, and only too
+    /// many waiting files reject the entries that are left.
     pub async fn append(&self, entries: &[TieredIndexEntry], cursor: &mut usize) -> Result<(), StoreError> {
+        self.stage(entries, cursor, MAX_SEALED_FILES).await
+    }
+
+    /// Recovery and fixtures run before the publisher and must stage every entry.
+    pub(crate) async fn append_all(&self, entries: &[TieredIndexEntry]) -> Result<(), StoreError> {
+        self.stage(entries, &mut 0, usize::MAX).await
+    }
+
+    async fn stage(&self, entries: &[TieredIndexEntry], cursor: &mut usize, limit: usize) -> Result<(), StoreError> {
         let mut active = self.active.lock().await;
         loop {
             let next = entries.get(*cursor);
-            if active.pending.is_some()
-                || active
-                    .builder
-                    .as_ref()
-                    .is_some_and(|b| b.due(self.config.index_seal_interval))
-            {
-                self.seal(&mut active).await?;
+            if !self.rotate_due(&mut active, limit)? && next.is_some() {
+                return Err(error::unavailable(StoreOperation::AppendDerived));
             }
             let Some(next) = next else { return Ok(()) };
             let builder = active
@@ -144,29 +173,72 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
     }
 
     pub async fn restore(&self) -> Result<(), StoreError> {
-        let builder = match Builder::restore(&self.path) {
-            Ok(builder) => builder,
-            Err(e)
-                if e.descriptor() == &rocketmq_error::STORAGE_STATE_CORRUPTED
-                    && self.source.get().is_some()
-                    && self.config.message_index_enable =>
-            {
-                tracing::warn!("rebuilding damaged local tiered index");
-                tokio::fs::remove_file(&self.path).await.map_err(io)?;
-                None
+        let _publisher = self.publisher.lock().await;
+        let mut active = Active::default();
+        let mut rebuild = false;
+        let mut files = self.sealed_paths().await?;
+        files.push((0, self.path.clone()));
+        for (sequence, path) in files {
+            if rebuild {
+                remove(&path).await?;
+                continue;
             }
-            Err(e) => return Err(e),
-        };
-        // A crash after the catalog flush can leave its exact local copy.
-        // File bounds alone are not unique when two groups share a millisecond.
-        if let Some(file) = &builder {
-            if self.already_published(file).await? {
-                tokio::fs::remove_file(&self.path).await.map_err(io)?;
-                return Ok(());
+            let builder = match Builder::restore(&path) {
+                Ok(Some(builder)) => builder,
+                Ok(None) => continue,
+                Err(e)
+                    if e.descriptor() == &rocketmq_error::STORAGE_STATE_CORRUPTED
+                        && self.source.get().is_some()
+                        && self.config.message_index_enable =>
+                {
+                    // Queue recovery only fills in a missing tail. Drop the
+                    // later files too, or it would stop at their records.
+                    tracing::warn!("rebuilding damaged local tiered index");
+                    rebuild = true;
+                    remove(&path).await?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            // A crash after the catalog flush can leave its exact local copy.
+            // File bounds alone are not unique when two groups share a
+            // millisecond. Only the oldest file can have been published.
+            if active.sealed.is_empty() && self.already_published(&path, &builder).await? {
+                remove(&path).await?;
+            } else if path == self.path {
+                active.builder = Some(builder);
+            } else {
+                active
+                    .sealed
+                    .push_back(Arc::new(SealedFile::new(sequence, path, &builder)));
             }
         }
-        self.active.lock().await.builder = builder;
+        *self.active.lock().await = active;
         Ok(())
+    }
+
+    async fn sealed_paths(&self) -> Result<Vec<(u64, PathBuf)>, StoreError> {
+        let mut files = Vec::new();
+        let Some(directory) = self.path.parent() else {
+            return Ok(files);
+        };
+        let mut entries = match tokio::fs::read_dir(directory).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+            Err(e) => return Err(io(e)),
+        };
+        while let Some(entry) = entries.next_entry().await.map_err(io)? {
+            let name = entry.file_name();
+            let sequence = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(SEALED_PREFIX))
+                .and_then(|sequence| sequence.parse().ok());
+            if let Some(sequence) = sequence {
+                files.push((sequence, entry.path()));
+            }
+        }
+        files.sort_unstable();
+        Ok(files)
     }
 
     /// Catch up a missing or torn active tail, including the boundary millisecond:
@@ -243,11 +315,11 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
             }
             offset += 1;
             if batch.len() >= 1024 {
-                self.append(&batch, &mut 0).await?;
+                self.append_all(&batch).await?;
                 batch.clear();
             }
         }
-        self.append(&batch, &mut 0).await
+        self.append_all(&batch).await
     }
 
     /// Deleted topics may reuse both a queue offset and a physical position.

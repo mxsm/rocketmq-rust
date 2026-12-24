@@ -613,7 +613,8 @@ where
     /// and cross-crate compatibility fixtures. No legacy writes are exposed.
     #[doc(hidden)]
     pub async fn append_index_fixture(&self, entries: &[TieredIndexEntry]) -> Result<(), StoreError> {
-        self.index.append(entries, &mut 0).await
+        self.index.append_all(entries).await?;
+        self.index.seal_due(|| true).await
     }
 
     pub(crate) async fn append_index_group(
@@ -1204,7 +1205,7 @@ mod tests {
                 build_index_entries(&request, stamp as u64).remove(0)
             })
             .collect();
-        store.index.append(&entries, &mut 0).await?;
+        store.append_index_fixture(&entries).await?;
         let objects = metadata.index_objects();
         assert_eq!(objects.len(), 2);
         store.cleanup_expired(7_200_020).await?;
@@ -1331,7 +1332,7 @@ mod tests {
             (legacy.begin_timestamp, legacy.end_timestamp, legacy.entry_count),
             (1000, 2000, 2)
         );
-        store.index.append(&values[2..], &mut 0).await?;
+        store.append_index_fixture(&values[2..]).await?;
         assert_eq!(store.query_index_entries("TopicA", "key", 8, 0, 6000).await?, values);
         store.cleanup_expired(2100).await?;
         assert!(metadata.legacy_index().is_some());
@@ -1372,7 +1373,7 @@ mod tests {
                 .collect();
             store.index_file.append_group(entries.clone(), true).await?;
             store.load().await?;
-            store.index.append(&entries, &mut 0).await?;
+            store.append_index_fixture(&entries).await?;
             let before = provider.io_snapshot();
             store.cleanup_expired(1001).await?;
             let after = provider.io_snapshot();

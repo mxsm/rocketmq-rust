@@ -47,6 +47,7 @@ struct Source {
     limit: Option<AtomicI64>,
     invalid: AtomicBool,
     missing: AtomicBool,
+    decodes: AtomicBool,
 }
 impl LocalQueueSource for Source {
     fn queue_range(&self, _: &str, _: i32) -> Option<LocalQueueRange> {
@@ -87,6 +88,12 @@ impl LocalQueueSource for Source {
                 .unwrap_or_else(|| Bytes::from(vec![offset as u8; 4])),
         }))
     }
+    fn decode_index_message(&self, unit: &LocalCqUnit, _: Bytes) -> Result<Option<LocalMessage>, StoreError> {
+        if !self.decodes.load(SeqCst) {
+            return Ok(None);
+        }
+        self.read_message(unit)
+    }
     fn upload_limit(&self) -> i64 {
         self.limit.as_ref().map_or(i64::MAX, |limit| limit.load(SeqCst))
     }
@@ -119,6 +126,7 @@ struct Provider {
     fault: Fault,
     at: usize,
     resume: Arc<Notify>,
+    reject_index: Arc<AtomicBool>,
 }
 impl TieredStoreProvider for Provider {
     async fn create_segment(
@@ -149,6 +157,9 @@ impl TieredStoreProvider for Provider {
         self.inner.read(op, path, pos, len).await
     }
     async fn write(&self, op: StoreOperation, path: String, pos: u64, data: Bytes) -> Result<usize, StoreError> {
+        if self.reject_index.load(SeqCst) && !path.contains(TOPIC) {
+            return Err(crate::error::unavailable(op));
+        }
         let n = self.writes.fetch_add(1, SeqCst) + 1;
         if self.at == n {
             let timeout = || crate::error::contract_error(&rocketmq_error::STORAGE_OPERATION_TIMED_OUT, op);
@@ -724,14 +735,13 @@ async fn gt2_index_acknowledgement_retries_do_not_lose_keys_or_duplicate_records
         f.provider.at = at;
         f.provider.fault = Fault::TimeoutAfter;
         let store = f.open().await;
-        tokio::time::pause();
         notify(&store, 4);
-        until(|| pull(&store).watermarks().summary().backoff == 1).await;
-        advance(Duration::from_millis(110)).await;
         dispatched(&store, 4).await;
-        tokio::time::resume();
-        assert_eq!(pull(&store).context.files.index_segment_count().await.unwrap(), at - 2);
-        assert_eq!(f.writes(), at + 1);
+        // The publisher retries on its own and never holds up the queue.
+        until(|| f.writes() == at + 1).await;
+        let files = &pull(&store).context.files;
+        until(|| files.metadata_store.index_objects().len() == at - 2).await;
+        assert_eq!(pull(&store).watermarks().summary().healthy, 1);
         ordered(&store, 0, 4).await;
         let hits = store
             .fetcher()
@@ -740,7 +750,73 @@ async fn gt2_index_acknowledgement_retries_do_not_lose_keys_or_duplicate_records
             .unwrap();
         assert_eq!(hits.values, [Bytes::from_static(&[1; 4])]);
         store.shutdown().await.unwrap();
+        assert_eq!(
+            (f.writes(), files.index_segment_count().await.unwrap()),
+            (at + 1, at - 2)
+        );
     }
+}
+
+#[tokio::test]
+async fn a_stalled_index_upload_does_not_hold_up_other_queues_or_queries() {
+    let mut f = Fixture::new(4);
+    f.config.message_index_enable = true;
+    // Each group has four messages with two keys and fills one file.
+    f.config.index_file_max_index_num = 8;
+    f.config.index_file_max_hash_slot_num = 32;
+    f.provider.at = 3;
+    f.provider.fault = Fault::Stall;
+    let store = f.open().await;
+    notify(&store, 4);
+    until(|| f.writes() == 3).await;
+    // The first index object is still on its way to the provider.
+    notify(&store, 8);
+    pull(&store).watermarks().notify(TOPIC, 1, 4);
+    dispatched(&store, 12).await;
+    let fetcher = store.fetcher();
+    let query = || fetcher.query_message(TOPIC.into(), "key-5".into(), 10, 0, 10000);
+    assert_eq!(query().await.unwrap().values, [Bytes::from_static(&[5; 4])]);
+    let files = &pull(&store).context.files;
+    assert!(files.metadata_store.index_objects().is_empty());
+
+    f.provider.resume.notify_one();
+    until(|| files.metadata_store.index_objects().len() == 3).await;
+    assert_eq!(query().await.unwrap().values, [Bytes::from_static(&[5; 4])]);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_waiting_index_file_is_rebuilt_with_the_files_after_it() {
+    let mut f = Fixture::new(4);
+    f.config.message_index_enable = true;
+    f.config.index_file_max_index_num = 8;
+    f.config.index_file_max_hash_slot_num = 32;
+    f.config.group_commit_timeout = Duration::from_millis(1);
+    f.provider.reject_index.store(true, SeqCst);
+    let store = f.open().await;
+    notify(&store, 14);
+    // Three full files and an active one.
+    dispatched(&store, 14).await;
+    let root = f.dir.path().join("config/tiered-index");
+    store.shutdown().await.unwrap();
+    let second = root.join(format!("SEALED-{:020}", 2));
+    let content = std::fs::read(&second).unwrap();
+    std::fs::write(&second, &content[..content.len() - 1]).unwrap();
+    assert!(root.join(format!("SEALED-{:020}", 3)).exists() && root.join("UNSEALED").exists());
+
+    f.provider.reject_index.store(false, SeqCst);
+    f.source.decodes.store(true, SeqCst);
+    let reopened = f.open().await;
+    let files = &pull(&reopened).context.files;
+    until(|| files.metadata_store.index_objects().len() == 3).await;
+    for offset in 0..14u8 {
+        for key in [format!("key-{offset}"), format!("uniq-{offset}")] {
+            let hits = files.query_index_entries(TOPIC, &key, 8, 0, i64::MAX).await.unwrap();
+            assert_eq!(hits.len(), 1, "{key}");
+            assert_eq!(hits[0].queue_offset, i64::from(offset));
+        }
+    }
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -751,8 +827,9 @@ async fn gt2_indexed_group_does_not_issue_per_record_writes() {
     let store = f.open().await;
     notify(&store, 64);
     dispatched(&store, 64).await;
-    let writes = f.writes();
+    until(|| f.writes() == 3).await;
     store.shutdown().await.unwrap();
+    let writes = f.writes();
     let reopened = f.open().await;
     for i in [0, 17, 63] {
         for key in [format!("key-{i}"), format!("uniq-{i}")] {

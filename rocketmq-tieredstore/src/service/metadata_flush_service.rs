@@ -69,18 +69,19 @@ impl MetadataFlushService {
                 let seals = async {
                     let mut seal_timer = tokio::time::interval(files.index.tick_interval());
                     seal_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                    let may_write = || files.may_write() && !shutdown.is_cancelled();
                     loop {
                         tokio::select! {
                             biased;
                             _=shutdown.cancelled()=>break,
-                            _=seal_timer.tick()=> {
-                                if !files.may_write() {
-                                    continue;
-                                }
-                                if let Err(error) = files.index.seal_due().await {
-                                    tracing::warn!(code=?error.descriptor().code(),"tiered index publication failed");
-                                }
-                            }
+                            _=seal_timer.tick()=> {}
+                            _=files.index.rotated.notified()=> {}
+                        }
+                        if !may_write() {
+                            continue;
+                        }
+                        if let Err(error) = files.index.seal_due(may_write).await {
+                            tracing::warn!(code=?error.descriptor().code(),"tiered index publication failed");
                         }
                     }
                 };
