@@ -411,9 +411,8 @@ pub trait MessagePoll: Send + Sync {
     ///
     /// Each `Arc<StoredMessage>` can be moved out of the batch and kept after
     /// polling. Cloning the handle shares the message with another owner.
-    /// `DefaultLitePullConsumer` avoids the per-message clone performed by
-    /// [`Self::poll`]. Preparing the batch can still allocate, for example when
-    /// removing a namespace.
+    /// Use [`Self::poll`] to receive owned messages instead.
+    /// Preparing the batch can still allocate, for example when removing a namespace.
     ///
     /// # Examples
     ///
@@ -447,21 +446,19 @@ pub trait MessagePoll: Send + Sync {
     /// This function does not block the calling thread.
     async fn poll_with_timeout_zero_copy(&self, timeout: u64) -> Vec<std::sync::Arc<StoredMessage>>;
 
-    /// Fetches the next batch of messages, returning owned copies.
+    /// Fetches the next batch of messages, returning owned messages.
     ///
-    /// Each returned message is cloned from the internal message store. The caller
-    /// owns the returned messages and may store them beyond the poll scope.
+    /// The caller may keep the returned messages beyond the poll scope.
     ///
     /// This method uses the default poll timeout configured for the consumer.
     ///
     /// # Performance
     ///
-    /// `DefaultLitePullConsumer` clones each `StoredMessage` into an owned result.
-    /// A present `Bytes` body shares its backing storage with the original.
-    /// The result vector and other cloned fields can still allocate.
+    /// `DefaultLitePullConsumer` moves a `StoredMessage` out of its handle when
+    /// it is the sole owner. If another owner holds the message, the consumer
+    /// clones it. A cloned `Bytes` body shares its backing storage.
     ///
-    /// [`Self::poll_zero_copy`] returns shared message handles and skips the
-    /// per-message `StoredMessage` clone.
+    /// [`Self::poll_zero_copy`] returns the shared handles directly.
     ///
     /// # Examples
     ///
@@ -474,10 +471,10 @@ pub trait MessagePoll: Send + Sync {
     /// This function does not block the calling thread.
     async fn poll(&self) -> Vec<StoredMessage>;
 
-    /// Fetches the next batch of messages with a specified timeout, returning owned copies.
+    /// Fetches the next batch of messages with a specified timeout, returning owned messages.
     ///
     /// Behaves identically to [`poll()`](Self::poll), but waits up to `timeout` milliseconds for
-    /// messages to become available. All messages are deep-cloned.
+    /// messages to become available.
     ///
     /// # Arguments
     ///

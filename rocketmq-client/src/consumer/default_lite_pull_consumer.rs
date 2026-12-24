@@ -367,12 +367,12 @@ impl DefaultLitePullConsumer {
         <Self as MessagePoll>::poll_with_timeout_zero_copy(self, timeout).await
     }
 
-    /// Polls messages and returns owned copies.
+    /// Polls messages and returns owned messages.
     pub async fn poll(&self) -> Vec<StoredMessage> {
         <Self as MessagePoll>::poll(self).await
     }
 
-    /// Polls messages with a custom timeout and returns owned copies.
+    /// Polls messages with a custom timeout and returns owned messages.
     pub async fn poll_with_timeout(&self, timeout: u64) -> Vec<StoredMessage> {
         <Self as MessagePoll>::poll_with_timeout(self, timeout).await
     }
@@ -1517,21 +1517,19 @@ impl MessagePoll for DefaultLitePullConsumer {
         }
     }
 
-    /// Delegates to zero-copy implementation and creates owned message copies.
     async fn poll(&self) -> Vec<StoredMessage> {
         self.poll_zero_copy()
             .await
             .into_iter()
-            .map(|arc_mut| (*arc_mut).clone())
+            .map(Arc::unwrap_or_clone)
             .collect()
     }
 
-    /// Delegates to zero-copy implementation with timeout and creates owned message copies.
     async fn poll_with_timeout(&self, timeout: u64) -> Vec<StoredMessage> {
         self.poll_with_timeout_zero_copy(timeout)
             .await
             .into_iter()
-            .map(|arc_mut| (*arc_mut).clone())
+            .map(Arc::unwrap_or_clone)
             .collect()
     }
 
