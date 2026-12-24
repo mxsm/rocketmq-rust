@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::atomic::Ordering;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -23,13 +24,18 @@ use tokio_util::sync::CancellationToken;
 
 use super::group_commit::GroupCommit;
 use super::lineage;
-use super::watermark::Watermark;
+use super::watermark::{Shard, Watermark};
 use super::{Context, QueueState};
 use crate::dispatcher::local_source::LocalMessage;
 use crate::file::{TieredFlatFile, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
 
 const RECHECK: Duration = Duration::from_millis(10);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static DRIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Only allocated when upload delay is enabled. Retain a count for the
 /// half-open CQ range [from, to), never the delayed messages themselves.
@@ -235,7 +241,9 @@ impl<P: TieredStoreProvider> Queue<P> {
             return Ok(None);
         }
         let Some(range) = ctx.source.queue_range(topic, id) else {
-            return Ok(retry());
+            // A notification can precede the local queue. A recovered queue
+            // that only exists in the tiered store waits for its first signal.
+            return Ok(retry().filter(|_| self.signal.high.load(Ordering::Acquire) > 0));
         };
         if range.min_offset < 0 || range.min_offset > range.max_offset {
             return Err(invalid());
@@ -561,36 +569,88 @@ impl<P: TieredStoreProvider> Queue<P> {
     }
 }
 
+/// The queues of one shard, ordered by the time of their next visit.
+struct Schedule<P: TieredStoreProvider> {
+    queues: Vec<Queue<P>>,
+    timers: BTreeSet<(Instant, usize)>,
+}
+
+impl<P: TieredStoreProvider> Schedule<P> {
+    fn register(&mut self, shard: &Shard, used: &Arc<AtomicUsize>) {
+        let known = self.queues.len();
+        let registered = shard.registered.lock();
+        self.queues
+            .extend(registered[known..].iter().cloned().map(|signal| Queue {
+                signal,
+                generation: Weak::new(),
+                batch: GroupCommit::new(used.clone()),
+                lag: None,
+                initial: None,
+                gaps: 0,
+                due: None,
+                next_read: None,
+                unconfirmed: None,
+            }));
+    }
+
+    /// Add the elapsed timers and visit every queue once, in a stable order.
+    fn take_due(&mut self, now: Instant, turn: &mut Vec<usize>) {
+        while let Some(timer) = self.timers.first().copied().filter(|(due, _)| *due <= now) {
+            self.timers.remove(&timer);
+            turn.push(timer.1);
+        }
+        turn.sort_unstable();
+        turn.dedup();
+    }
+
+    async fn drive(&mut self, ctx: &Context<P>, slot: usize, draining: bool) {
+        let Some(queue) = self.queues.get_mut(slot) else {
+            return;
+        };
+        #[cfg(test)]
+        DRIVES.set(DRIVES.get() + 1);
+        if let Some(due) = queue.due {
+            self.timers.remove(&(due, slot));
+        }
+        queue.drive(ctx, draining).await;
+        if let Some(due) = queue.due {
+            self.timers.insert((due, slot));
+        }
+    }
+}
+
+/// Visit only queues with a new signal or an elapsed timer. Idle queues cost
+/// nothing, however many the shard holds.
 pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usize, stop: CancellationToken) {
     let shard = &ctx.signals.shards[index];
-    let mut queues = Vec::new();
+    let mut schedule = Schedule {
+        queues: Vec::new(),
+        timers: BTreeSet::new(),
+    };
+    // Signals can predate this worker, and a previous term may have consumed them.
+    let mut first = true;
     loop {
-        let seen = queues.len();
-        queues.extend(shard.registered.lock()[seen..].iter().cloned().map(|signal| Queue {
-            signal,
-            generation: Weak::new(),
-            batch: GroupCommit::new(ctx.used.clone()),
-            lag: None,
-            initial: None,
-            gaps: 0,
-            due: None,
-            next_read: None,
-            unconfirmed: None,
-        }));
+        // A slot is registered before it can become ready.
+        let mut turn = shard.take_ready();
+        schedule.register(shard, &ctx.used);
         let draining = stop.is_cancelled();
-        let mut next = None;
-        for queue in &mut queues {
-            if draining && queue.batch.len() == 0 && queue.signal.resume.load(Ordering::Acquire) <= 0 {
-                continue;
-            }
-            queue.drive(&ctx, stop.is_cancelled()).await;
-            if let Some(due) = queue.due {
-                next = Some(next.map_or(due, |t: Instant| t.min(due)));
-            }
+        if draining || std::mem::take(&mut first) {
+            turn = (0..schedule.queues.len()).collect();
         }
-        if draining && queues.iter().all(|q| q.batch.len() == 0) {
+        schedule.take_due(Instant::now(), &mut turn);
+        for slot in turn {
+            if draining {
+                let queue = &schedule.queues[slot];
+                if queue.batch.len() == 0 && queue.signal.resume.load(Ordering::Acquire) <= 0 {
+                    continue;
+                }
+            }
+            schedule.drive(&ctx, slot, stop.is_cancelled()).await;
+        }
+        if draining && schedule.queues.iter().all(|q| q.batch.len() == 0) {
             return;
         }
+        let next = schedule.timers.first().map(|(due, _)| *due);
         if draining {
             tokio::time::sleep(RECHECK).await;
         } else if next.is_some_and(|time| time <= Instant::now()) {

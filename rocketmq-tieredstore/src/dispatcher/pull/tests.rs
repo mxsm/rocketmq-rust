@@ -46,11 +46,12 @@ struct Source {
     stamps: Vec<i64>,
     limit: Option<AtomicI64>,
     invalid: AtomicBool,
+    missing: AtomicBool,
 }
 impl LocalQueueSource for Source {
     fn queue_range(&self, _: &str, _: i32) -> Option<LocalQueueRange> {
         self.ranges.fetch_add(1, SeqCst);
-        Some(LocalQueueRange {
+        (!self.missing.load(SeqCst)).then(|| LocalQueueRange {
             min_offset: self.min.load(SeqCst),
             max_offset: self.max.load(SeqCst),
         })
@@ -411,6 +412,56 @@ async fn distinct_shards_make_progress_independently_with_a_shared_byte_budget()
         assert_eq!(marks.summary().healthy, 2);
         store.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_signal_visits_its_queue_and_leaves_idle_queues_alone() {
+    use super::scheduler::DRIVES;
+
+    const IDLE: i32 = 1_000;
+    let mut f = Fixture::new(1);
+    f.config.dispatch_worker_count = 1;
+    let store = f.open().await;
+    let marks = pull(&store).watermarks();
+    for id in 0..IDLE {
+        marks.notify(TOPIC, id, 1);
+    }
+    dispatched(&store, IDLE as u64).await;
+    until(|| marks.summary().healthy == IDLE as usize).await;
+
+    DRIVES.set(0);
+    for high in 2..=11 {
+        marks.notify(TOPIC, 7, high);
+        dispatched(&store, IDLE as u64 + high as u64 - 1).await;
+    }
+    // A queue can take a few turns per record, but never one per idle queue.
+    let visits = DRIVES.get();
+    assert!((10..200).contains(&visits), "{visits} visits for 10 records");
+    // A single idle queue still wakes up on its own signal.
+    marks.notify(TOPIC, IDLE - 1, 2);
+    dispatched(&store, IDLE as u64 + 11).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_queue_without_local_data_waits_for_its_first_signal() {
+    let f = Fixture::new(1);
+    f.source.missing.store(true, SeqCst);
+    let store = f.open().await;
+    tokio::time::pause();
+    // Startup announces every recovered queue, here without a local range.
+    notify(&store, 0);
+    until(|| f.source.ranges.load(SeqCst) == 1).await;
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(f.source.ranges.load(SeqCst), 1);
+    // A real signal can still arrive before the local queue is visible.
+    notify(&store, 1);
+    until(|| f.source.ranges.load(SeqCst) >= 2).await;
+    f.source.missing.store(false, SeqCst);
+    tokio::time::resume();
+    dispatched(&store, 1).await;
+    store.shutdown().await.unwrap();
 }
 
 #[tokio::test]
