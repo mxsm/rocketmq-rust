@@ -23,7 +23,7 @@ use crate::provider::ProviderKind;
 use crate::provider::RateLimitedProvider;
 use crate::provider::TieredStoreProvider;
 
-/// Optional provider operation declared at the startup composition boundary.
+/// An operation declared by a Tiered Store provider factory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u32)]
@@ -40,12 +40,15 @@ pub enum TieredProviderCapability {
     DurableSync = 1 << 4,
 }
 
-/// Set of optional operations implemented by a Tiered Store provider.
+/// Capabilities declared by a provider factory. Startup requires `AtomicWrite`,
+/// `AtomicRename`, `PrefixListing` and `PrefixDelete` even when message indexing
+/// is disabled. `DurableSync` is optional.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TieredProviderCapabilities(u32);
 
 impl TieredProviderCapabilities {
-    /// No optional operations beyond the required segment read/write API.
+    /// An empty set for building a capability declaration. On its own, this set
+    /// does not satisfy factory startup validation.
     pub const EMPTY: Self = Self(0);
 
     /// Returns a declaration that additionally includes `capability`.
