@@ -291,7 +291,7 @@ impl ProviderFailure {
         }
     }
 
-    pub(super) fn invalid_request(summary: &'static str) -> Self {
+    pub(crate) fn invalid_request(summary: &'static str) -> Self {
         Self {
             kind: ProviderFailureKind::Rejected(ProviderRejection::InvalidRequest(summary)),
         }

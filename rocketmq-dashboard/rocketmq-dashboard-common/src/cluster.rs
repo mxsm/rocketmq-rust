@@ -14,7 +14,7 @@
 
 //! Protocol-independent Broker inventory, runtime, and configuration models.
 
-use std::{collections::BTreeMap, fmt};
+use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
 use serde::{ser::SerializeStruct as _, Deserialize, Serialize};
 
@@ -171,7 +171,7 @@ pub struct BrokerInventoryFilter {
     pub role: Option<BrokerRole>,
 }
 
-/// Supported local Broker inventory sort orders.
+/// Columns that can order the local Broker inventory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BrokerInventorySort {
     /// Cluster, name, ID, then address.
@@ -183,13 +183,26 @@ pub enum BrokerInventorySort {
     Role,
     /// Availability followed by identity.
     Availability,
+    /// Produce TPS followed by identity.
+    ProduceTps,
+    /// Consume TPS followed by identity.
+    ConsumeTps,
+}
+
+/// The order of the local Broker inventory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrokerInventoryOrder {
+    /// Column that decides the order. Brokers with equal values are ordered by identity.
+    pub key: BrokerInventorySort,
+    /// Reverses the values of the column. Brokers with an unknown rate always come last.
+    pub descending: bool,
 }
 
 /// Filters, sorts, and returns one bounded page of Broker inventory.
 pub fn broker_inventory_page(
     items: &[BrokerInventoryItem],
     filter: &BrokerInventoryFilter,
-    sort: BrokerInventorySort,
+    order: BrokerInventoryOrder,
     page: usize,
     page_size: usize,
 ) -> Vec<BrokerInventoryItem> {
@@ -210,21 +223,30 @@ pub fn broker_inventory_page(
         .cloned()
         .collect::<Vec<_>>();
     filtered.sort_by(|left, right| {
-        let identity = || left.identity.cmp(&right.identity);
-        match sort {
-            BrokerInventorySort::Identity => identity(),
-            BrokerInventorySort::BrokerName => left
-                .identity
-                .broker_name
-                .cmp(&right.identity.broker_name)
-                .then(left.identity.cmp(&right.identity)),
-            BrokerInventorySort::Role => role_rank(left.role)
-                .cmp(&role_rank(right.role))
-                .then(left.identity.cmp(&right.identity)),
-            BrokerInventorySort::Availability => availability_rank(left.availability)
-                .cmp(&availability_rank(right.availability))
-                .then(left.identity.cmp(&right.identity)),
+        let directed = |ordering: Ordering| {
+            if order.descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        };
+        let rates = |left: &Observed<f64>, right: &Observed<f64>| match (left, right) {
+            (Observed::Observed(left), Observed::Observed(right)) => directed(left.total_cmp(right)),
+            (Observed::Observed(_), Observed::Unknown) => Ordering::Less,
+            (Observed::Unknown, Observed::Observed(_)) => Ordering::Greater,
+            (Observed::Unknown, Observed::Unknown) => Ordering::Equal,
+        };
+        match order.key {
+            BrokerInventorySort::Identity => directed(left.identity.cmp(&right.identity)),
+            BrokerInventorySort::BrokerName => directed(left.identity.broker_name.cmp(&right.identity.broker_name)),
+            BrokerInventorySort::Role => directed(role_rank(left.role).cmp(&role_rank(right.role))),
+            BrokerInventorySort::Availability => {
+                directed(availability_rank(left.availability).cmp(&availability_rank(right.availability)))
+            }
+            BrokerInventorySort::ProduceTps => rates(&left.produce_tps, &right.produce_tps),
+            BrokerInventorySort::ConsumeTps => rates(&left.consume_tps, &right.consume_tps),
         }
+        .then_with(|| left.identity.cmp(&right.identity))
     });
     let page_size = page_size.max(1);
     filtered
@@ -660,13 +682,42 @@ mod tests {
                 cluster: Some("cluster-a".into()),
                 role: None,
             },
-            BrokerInventorySort::BrokerName,
+            BrokerInventoryOrder {
+                key: BrokerInventorySort::BrokerName,
+                descending: false,
+            },
             0,
             2,
         );
         assert_eq!(page.len(), 2);
         assert_eq!(page[0].identity, identity("broker-a", 0));
         assert_eq!(page[1].identity, identity("broker-a", 1));
+    }
+
+    #[test]
+    fn brokers_without_an_observed_rate_come_last_in_both_directions() {
+        let mut items = vec![
+            item("broker-unknown", 0, BrokerRole::Master),
+            item("broker-slow", 0, BrokerRole::Master),
+            item("broker-fast", 0, BrokerRole::Master),
+        ];
+        items[1].produce_tps = Observed::Observed(1.5);
+        items[2].produce_tps = Observed::Observed(90.0);
+        for (descending, expected) in [
+            (false, ["broker-slow", "broker-fast", "broker-unknown"]),
+            (true, ["broker-fast", "broker-slow", "broker-unknown"]),
+        ] {
+            let order = BrokerInventoryOrder {
+                key: BrokerInventorySort::ProduceTps,
+                descending,
+            };
+            let page = broker_inventory_page(&items, &BrokerInventoryFilter::default(), order, 0, 10);
+            let names = page
+                .iter()
+                .map(|item| item.identity.broker_name.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(names, expected);
+        }
     }
 
     #[test]

@@ -14,27 +14,33 @@
 
 //! Real Broker inventory Table and typed Sheet navigation.
 
-use crate::i18n::{placeholder, tr};
+use crate::i18n::{Message, placeholder, tr};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
     Disableable as _,
     button::Button,
     input::{InputEvent, InputState},
+    select::{Select, SelectEvent},
     table::{Column, TableDelegate, TableEvent, TableState},
 };
 
-use rocketmq_dashboard_common::{BrokerInventoryItem, BrokerInventorySort, BrokerRole, EndpointAvailability, Observed};
+use rocketmq_dashboard_common::{
+    BrokerInventoryFilter, BrokerInventoryItem, BrokerInventorySort, BrokerRole, EndpointAvailability, Observed,
+};
 
 use crate::{
     components::{
+        choice::{Choice, Picker, choice, picker},
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
+        figures::rate,
         list_panel::{self, Paging},
         states,
-        table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
+        status_badge::{self, BadgeTone},
+        table_columns::{self, OPEN, ResourceTable, SortOrder, TableColumns, number, text},
     },
     features::{
         broker_inspector::{BrokerInspector, BrokerInspectorIntent},
@@ -65,23 +71,25 @@ impl BrokerTableDelegate {
         Self {
             columns: TableColumns::new(
                 [
-                    text("cluster", "Cluster", 150.),
-                    text("broker", "Broker", 170.),
-                    number("id", "ID", 60.),
-                    text("address", "Address", 200.),
-                    text("role", "Role", 90.),
-                    text("version", "Version", 100.),
-                    text("availability", "Availability", 120.),
-                    number("produce-tps", "Produce TPS", 120.),
-                    number("consume-tps", "Consume TPS", 120.),
-                    text("actions", "Actions", 90.),
+                    text("cluster", "Cluster", 116.).sortable(),
+                    text("broker", "Broker", 122.).sortable(),
+                    number("id", "ID", 42.),
+                    text("address", "Address", 178.),
+                    text("role", "Role", 80.).sortable(),
+                    text("version", "Version", 148.),
+                    text("availability", "Availability", 120.).sortable(),
+                    number("produce-tps", "Produce TPS", 134.).sortable(),
+                    number("consume-tps", "Consume TPS", 146.).sortable(),
+                    text("actions", "Actions", 74.),
                 ],
                 cx,
             )
             .with_compact([
-                text("broker", "Broker", 140.),
-                text("role", "Role", 90.),
-                text("availability", "Availability", 120.),
+                text("broker", "Broker", 110.).sortable(),
+                number("id", "ID", 50.),
+                text("role", "Role", 90.).sortable(),
+                text("availability", "Availability", 125.).sortable(),
+                number("produce-tps", "Produce TPS", 130.).wide().sortable(),
                 OPEN,
             ]),
             rows: Vec::new(),
@@ -133,7 +141,7 @@ impl TableDelegate for BrokerTableDelegate {
         row_ix: usize,
         col_ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let item = &self.rows[row_ix];
         let value: String = match self.columns.key(col_ix) {
@@ -152,19 +160,13 @@ impl TableDelegate for BrokerTableDelegate {
                     },
                 );
             }
-            "role" => match item.role {
-                BrokerRole::Master => tr("Master").into(),
-                BrokerRole::Slave => tr("Slave").into(),
-                BrokerRole::Unknown => tr("Unknown").into(),
-            },
+            "role" => role_label(item.role).into(),
             "version" => observed_string(&item.version),
-            "availability" => match item.availability {
-                EndpointAvailability::Available => tr("Available").into(),
-                EndpointAvailability::Unavailable => tr("Unavailable").into(),
-                EndpointAvailability::Unknown => tr("Unknown").into(),
-            },
-            "produce-tps" => observed_number(&item.produce_tps),
-            "consume-tps" => observed_number(&item.consume_tps),
+            "availability" => {
+                return self.columns.cell_with(col_ix, availability(item.availability, cx));
+            }
+            "produce-tps" => observed_rate(&item.produce_tps),
+            "consume-tps" => observed_rate(&item.consume_tps),
             _ => {
                 return div()
                     .child(
@@ -197,6 +199,9 @@ pub struct BrokersView {
     revision: u64,
     store: BrokersStore,
     keyword: Entity<InputState>,
+    cluster: Entity<Picker<Option<String>>>,
+    cluster_options: Vec<String>,
+    role: Entity<Picker<Option<BrokerRole>>>,
     table: Entity<TableState<BrokerTableDelegate>>,
     session_owner: Option<crate::services::SessionState>,
     access_task: Option<Task<()>>,
@@ -204,7 +209,7 @@ pub struct BrokersView {
     inspector: Option<Entity<BrokerInspector>>,
     // A hidden inspector keeps an already accepted write alive until its result arrives.
     pending_inspectors: Vec<(Entity<BrokerInspector>, Subscription)>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
     inspector_subscription: Option<Subscription>,
     pending_route: Option<(String, BrokerTab)>,
     detail_host: DetailHost,
@@ -244,6 +249,11 @@ impl BrokersView {
     }
 
     #[cfg(test)]
+    pub(crate) fn cluster_filter_for_test(&self) -> Entity<Picker<Option<String>>> {
+        self.cluster.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_inline_detail(&self) -> bool {
         self.detail_host.is_inline()
     }
@@ -259,12 +269,41 @@ impl BrokersView {
                 .col_selectable(false)
                 .row_selectable(true)
         });
+        let cluster = picker(cluster_choices(&[]), &None, window, cx);
+        let role = picker(
+            vec![
+                choice("All roles", None),
+                choice("Master", Some(BrokerRole::Master)),
+                choice("Slave", Some(BrokerRole::Slave)),
+                choice("Unknown", Some(BrokerRole::Unknown)),
+            ],
+            &None,
+            window,
+            cx,
+        );
         let subscriptions = [
+            cx.subscribe_in(
+                &cluster,
+                window,
+                |view, _, event: &SelectEvent<Vec<Choice<Option<String>>>>, _, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    let cluster = value.clone().flatten();
+                    view.update_filter(|filter| filter.cluster = cluster, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &role,
+                window,
+                |view, _, event: &SelectEvent<Vec<Choice<Option<BrokerRole>>>>, _, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    let role = value.flatten();
+                    view.update_filter(|filter| filter.role = role, cx);
+                },
+            ),
             cx.subscribe_in(&keyword, window, |view, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    view.store.filter.keyword = input.read(cx).value().to_string();
-                    view.store.page = 0;
-                    view.sync_table(cx);
+                    let keyword = input.read(cx).value().to_string();
+                    view.update_filter(|filter| filter.keyword = keyword, cx);
                 }
             }),
             cx.subscribe_in(&table, window, |view, _, event: &TableEvent, window, cx| {
@@ -282,6 +321,9 @@ impl BrokersView {
             revision,
             store: BrokersStore::default(),
             keyword,
+            cluster,
+            cluster_options: Vec::new(),
+            role,
             table,
             inspector: None,
             pending_inspectors: Vec::new(),
@@ -292,8 +334,25 @@ impl BrokersView {
             inventory_task: None,
         };
         let owner = cx.entity().downgrade();
-        view.table
-            .update(cx, |table, _| table.delegate_mut().owner = Some(owner));
+        view.table.update(cx, |table, _| {
+            let delegate = table.delegate_mut();
+            delegate.owner = Some(owner.clone());
+            delegate.columns.on_sort(move |key, _, cx| {
+                let key = match key {
+                    "broker" => BrokerInventorySort::BrokerName,
+                    "role" => BrokerInventorySort::Role,
+                    "availability" => BrokerInventorySort::Availability,
+                    "produce-tps" => BrokerInventorySort::ProduceTps,
+                    "consume-tps" => BrokerInventorySort::ConsumeTps,
+                    _ => BrokerInventorySort::Identity,
+                };
+                let _ = owner.update(cx, |view, cx| {
+                    view.store.sort_by(key);
+                    view.sync_table(cx);
+                    cx.notify();
+                });
+            });
+        });
         view.refresh_in(window, cx);
         view
     }
@@ -330,8 +389,11 @@ impl BrokersView {
         self.detail_host.clear(window, cx);
         self.store.inventory.clear();
         self.store.selected = None;
-        self.store.filter = Default::default();
-        self.store.page = 0;
+        self.store.update_filter(|filter| *filter = Default::default());
+        self.cluster
+            .update(cx, |picker, cx| picker.set_selected_value(&None, window, cx));
+        self.role
+            .update(cx, |picker, cx| picker.set_selected_value(&None, window, cx));
         self.keyword.update(cx, |input, cx| input.set_value("", window, cx));
         self.table.update(cx, |table, cx| table.clear_selection(cx));
         self.sync_table(cx);
@@ -409,7 +471,21 @@ impl BrokersView {
     fn sync_table(&mut self, cx: &mut Context<Self>) {
         let rows = self.store.visible_page();
         let loading = matches!(self.store.inventory.state, Loadable::InitialLoading);
+        let sorted = match self.store.order.key {
+            BrokerInventorySort::Identity => "cluster",
+            BrokerInventorySort::BrokerName => "broker",
+            BrokerInventorySort::Role => "role",
+            BrokerInventorySort::Availability => "availability",
+            BrokerInventorySort::ProduceTps => "produce-tps",
+            BrokerInventorySort::ConsumeTps => "consume-tps",
+        };
+        let order = if self.store.order.descending {
+            SortOrder::Descending
+        } else {
+            SortOrder::Ascending
+        };
         table_columns::update_rows(&self.table, cx, |table| {
+            table.columns.set_sort(sorted, order);
             table.rows = rows;
             table.loading = loading;
         });
@@ -489,10 +565,9 @@ impl BrokersView {
             },
         ));
         self.inspector = Some(inspector.clone());
-        let title = format!("{} · {}", intent.identity.broker_name, intent.identity.address);
         detail_host::open(
             self,
-            DetailView::new(move || title.clone().into(), px(720.), move |_, _| inspector.clone()),
+            DetailView::new(|| tr("Broker details").into(), px(720.), move |_, _| inspector.clone()).filling(),
             window,
             cx,
         );
@@ -501,64 +576,31 @@ impl BrokersView {
         }
     }
 
-    fn cycle_cluster(&mut self, cx: &mut Context<Self>) {
-        let clusters = self
-            .store
-            .inventory
-            .state
-            .value()
-            .into_iter()
-            .flat_map(|items| items.iter().map(|item| item.identity.cluster.clone()))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        self.store.filter.cluster = match &self.store.filter.cluster {
-            None => clusters.first().cloned(),
-            Some(current) => clusters
-                .iter()
-                .position(|cluster| cluster == current)
-                .and_then(|index| clusters.get(index + 1).cloned()),
-        };
-        self.store.page = 0;
+    fn update_filter(&mut self, change: impl FnOnce(&mut BrokerInventoryFilter), cx: &mut Context<Self>) {
+        self.store.update_filter(change);
         self.sync_table(cx);
+        cx.notify();
     }
 
-    fn cycle_role(&mut self, cx: &mut Context<Self>) {
-        self.store.filter.role = match self.store.filter.role {
-            None => Some(BrokerRole::Master),
-            Some(BrokerRole::Master) => Some(BrokerRole::Slave),
-            Some(BrokerRole::Slave) | Some(BrokerRole::Unknown) => None,
-        };
-        self.store.page = 0;
-        self.sync_table(cx);
-    }
-
-    fn cycle_sort(&mut self, cx: &mut Context<Self>) {
-        self.store.sort = match self.store.sort {
-            BrokerInventorySort::Identity => BrokerInventorySort::BrokerName,
-            BrokerInventorySort::BrokerName => BrokerInventorySort::Role,
-            BrokerInventorySort::Role => BrokerInventorySort::Availability,
-            BrokerInventorySort::Availability => BrokerInventorySort::Identity,
-        };
-        self.sync_table(cx);
+    /// Offers the clusters of the current inventory and keeps the selected one.
+    fn sync_clusters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let clusters = self.store.clusters();
+        if clusters == self.cluster_options {
+            return;
+        }
+        let selected = self.store.filter.cluster.clone();
+        self.cluster.update(cx, |picker, cx| {
+            picker.set_items(cluster_choices(&clusters), window, cx);
+            picker.set_selected_value(&selected, window, cx);
+        });
+        self.cluster_options = clusters;
     }
 }
 
 impl Render for BrokersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
-        let cluster = self
-            .store
-            .filter
-            .cluster
-            .clone()
-            .unwrap_or_else(|| tr("All clusters").into());
-        let role = match self.store.filter.role {
-            None => tr("All roles"),
-            Some(BrokerRole::Master) => tr("Master"),
-            Some(BrokerRole::Slave) => tr("Slave"),
-            Some(BrokerRole::Unknown) => tr("Unknown"),
-        };
+        self.sync_clusters(window, cx);
         let refreshing = matches!(self.store.inventory.state, Loadable::Refreshing(_));
         let initial_failure = match &self.store.inventory.state {
             Loadable::Failed { previous: None, error } => Some(error.localized_summary().to_owned()),
@@ -590,24 +632,8 @@ impl Render for BrokersView {
         let toolbar = list_panel::toolbar(
             div()
                 .child(list_panel::search_field(&self.keyword, cx))
-                .child(
-                    Button::new("filter-broker-cluster")
-                        .label(cluster)
-                        .outline()
-                        .on_click(cx.listener(|view, _, _, cx| view.cycle_cluster(cx))),
-                )
-                .child(
-                    Button::new("filter-broker-role")
-                        .label(role)
-                        .outline()
-                        .on_click(cx.listener(|view, _, _, cx| view.cycle_role(cx))),
-                )
-                .child(
-                    Button::new("sort-brokers")
-                        .label(tr("Sort"))
-                        .outline()
-                        .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
-                ),
+                .child(div().w(px(160.)).child(Select::new(&self.cluster)))
+                .child(div().w(px(130.)).child(Select::new(&self.role))),
             div().child(
                 Button::new("refresh-brokers")
                     .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
@@ -668,16 +694,43 @@ impl Render for BrokersView {
     }
 }
 
-fn observed_string(value: &Observed<String>) -> String {
+fn cluster_choices(clusters: &[String]) -> Vec<Choice<Option<String>>> {
+    std::iter::once(choice("All clusters", None))
+        .chain(
+            clusters
+                .iter()
+                .map(|cluster| choice(Message::raw(cluster), Some(cluster.clone()))),
+        )
+        .collect()
+}
+
+pub(super) fn role_label(role: BrokerRole) -> &'static str {
+    match role {
+        BrokerRole::Master => tr("Master"),
+        BrokerRole::Slave => tr("Slave"),
+        BrokerRole::Unknown => tr("Unknown"),
+    }
+}
+
+pub(super) fn availability(availability: EndpointAvailability, cx: &App) -> Div {
+    let (label, tone) = match availability {
+        EndpointAvailability::Available => (tr("Available"), BadgeTone::Success),
+        EndpointAvailability::Unavailable => (tr("Unavailable"), BadgeTone::Danger),
+        EndpointAvailability::Unknown => (tr("Unknown"), BadgeTone::Neutral),
+    };
+    status_badge::dot(label, tone, cx)
+}
+
+pub(super) fn observed_string(value: &Observed<String>) -> String {
     match value {
         Observed::Observed(value) => value.clone(),
         Observed::Unknown => tr("Unknown").into(),
     }
 }
 
-fn observed_number(value: &Observed<f64>) -> String {
+pub(super) fn observed_rate(value: &Observed<f64>) -> String {
     match value {
-        Observed::Observed(value) => format!("{value:.2}"),
+        Observed::Observed(value) => rate(*value),
         Observed::Unknown => tr("Unknown").into(),
     }
 }

@@ -14,104 +14,39 @@
 
 //! Broker Sheet inspector with independently loaded Overview, Runtime, and Config tabs.
 
-use crate::i18n::{Message, editable_dialog_title, placeholder, tr};
-use std::collections::BTreeMap;
+#[path = "broker_config_editor.rs"]
+mod editor;
+#[path = "broker_inspector_render.rs"]
+mod render;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement as _, ListAlignment,
+    ListState, ParentElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    Disableable as _, WindowExt as _,
+    button::Button,
     dialog::{Dialog, DialogButtonProps},
-    input::{Input, InputEvent, InputState},
-    scroll::ScrollableElement as _,
-    tab::TabBar,
+    input::{InputEvent, InputState},
 };
-use rocketmq_dashboard_common::{BrokerIdentity, RuntimeEntry, filter_runtime_entries, is_sensitive_key};
+use rocketmq_dashboard_common::BrokerIdentity;
 
 use crate::{
-    components::{dialog, key_value, toast},
+    components::{dialog, toast},
     features::inspector_store::{ConfigSubmissionState, InspectorStore},
+    i18n::{Message, editable_dialog_title, placeholder, tr},
     route::{AppRoute, BrokerTab, RouteKey},
     services::{AppServices, brokers::BrokerCacheInvalidation},
     state::Loadable,
+    theme::ActivePalette as _,
 };
+
+use editor::ConfigEditor;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrokerInspectorIntent {
     ConfigApplied(Vec<BrokerCacheInvalidation>),
     NavigateTab(crate::route::AppRoute),
-}
-
-struct ConfigEditor {
-    inputs: BTreeMap<String, Entity<InputState>>,
-    pending_draft: Option<BTreeMap<String, String>>,
-}
-
-impl ConfigEditor {
-    fn new(draft: BTreeMap<String, String>) -> Self {
-        Self {
-            inputs: BTreeMap::new(),
-            pending_draft: Some(draft),
-        }
-    }
-
-    fn reconcile(&mut self, draft: BTreeMap<String, String>, cx: &mut Context<Self>) {
-        self.inputs.retain(|key, _| draft.contains_key(key));
-        self.pending_draft = Some(draft);
-        cx.notify();
-    }
-
-    fn values(&self, cx: &gpui::App) -> BTreeMap<String, String> {
-        let mut values = self.pending_draft.clone().unwrap_or_default();
-        values.extend(
-            self.inputs
-                .iter()
-                .map(|(key, input)| (key.clone(), input.read(cx).value().to_string())),
-        );
-        values
-    }
-
-    fn apply_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.pending_draft.take() else {
-            return;
-        };
-        self.inputs.retain(|key, _| draft.contains_key(key));
-        for (key, value) in draft {
-            if let Some(input) = self.inputs.get(&key) {
-                input.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
-            } else {
-                self.inputs.insert(
-                    key,
-                    cx.new(|cx| InputState::new(window, cx).multi_line(true).default_value(value)),
-                );
-            }
-        }
-    }
-}
-
-impl Render for ConfigEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.apply_pending(window, cx);
-        div()
-            .id("broker-config-editor")
-            .mt_3()
-            .max_h(px(480.))
-            .overflow_y_scrollbar()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .children(self.inputs.iter().map(|(key, input)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_sm().font_medium().child(key.clone()))
-                    .child(Input::new(input).h(px(76.)))
-            }))
-    }
 }
 
 pub struct BrokerInspector {
@@ -122,8 +57,12 @@ pub struct BrokerInspector {
     active_tab: BrokerTab,
     store: InspectorStore,
     runtime_filter: Entity<InputState>,
+    config_filter: Entity<InputState>,
+    /// Position in the key list of the active tab. Only the visible rows are drawn.
+    entries: ListState,
+    listed_keys: Vec<String>,
     config_editor: Option<Entity<ConfigEditor>>,
-    _runtime_subscription: Subscription,
+    _filters: [Subscription; 2],
     config_dialog_open: bool,
     overview_task: Option<Task<()>>,
     runtime_task: Option<Task<()>>,
@@ -144,13 +83,22 @@ impl BrokerInspector {
     ) -> Self {
         let runtime_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Filter runtime keys", window, cx)));
-        let runtime_subscription =
-            cx.subscribe_in(&runtime_filter, window, |this, input, event: &InputEvent, _, cx| {
+        let config_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Filter configuration keys", window, cx)));
+        let filters = [
+            cx.subscribe(&runtime_filter, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.store.runtime_filter = input.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
+            }),
+            cx.subscribe(&config_filter, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.store.config_filter = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            }),
+        ];
         let session_owner = services.current_session();
         let mut inspector = Self {
             services,
@@ -160,8 +108,11 @@ impl BrokerInspector {
             active_tab: tab,
             store: InspectorStore::new(identity, revision),
             runtime_filter,
+            config_filter,
+            entries: ListState::new(0, ListAlignment::Top, px(200.)),
+            listed_keys: Vec::new(),
             config_editor: None,
-            _runtime_subscription: runtime_subscription,
+            _filters: filters,
             config_dialog_open: false,
             overview_task: None,
             runtime_task: None,
@@ -261,6 +212,18 @@ impl BrokerInspector {
         }
     }
 
+    fn set_tab(&mut self, tab: BrokerTab, cx: &mut Context<Self>) {
+        self.active_tab = tab;
+        self.refresh_active(cx);
+        if let Ok(broker) = RouteKey::parse(self.store.identity.address.clone()) {
+            cx.emit(BrokerInspectorIntent::NavigateTab(AppRoute::BrokerDetail {
+                broker,
+                tab,
+            }));
+        }
+        cx.notify();
+    }
+
     fn refresh_active(&mut self, cx: &mut Context<Self>) {
         match self.active_tab {
             BrokerTab::Overview if matches!(self.store.overview.state, Loadable::Idle) => self.refresh_overview(cx),
@@ -328,12 +291,17 @@ impl BrokerInspector {
         let identity = self.store.identity.clone();
         self.config_task = Some(cx.spawn(async move |this, cx| {
             let result = services.broker_config(revision, identity).await;
+            let failure = result.as_ref().err().map(|error| Message::text(error.summary()));
             let _ = this.update(cx, |inspector, cx| {
                 if inspector.store.finish_config(request, inspector.revision, result)
                     && let Some(editor) = &inspector.config_editor
                 {
                     let draft = inspector.store.draft().clone();
-                    editor.update(cx, |editor, cx| editor.reconcile(draft, cx));
+                    let loaded = inspector.store.editable_values();
+                    editor.update(cx, |editor, cx| match failure {
+                        Some(failure) => editor.report(failure, cx),
+                        None => editor.reconcile(draft, loaded, cx),
+                    });
                 }
                 cx.notify();
             });
@@ -362,71 +330,79 @@ impl BrokerInspector {
             }
         };
         let confirmation = submission.confirmation;
-        let description = Message::formatted(
-            "Broker: %{broker}\nAddress: %{address}\nChanges: %{count}\nKeys: %{keys}",
-            [
-                ("count", confirmation.change_count().to_string()),
-                ("broker", confirmation.broker_name),
-                ("address", confirmation.address),
-                ("keys", confirmation.changed_keys.join(", ")),
-            ],
+        let impact = Message::formatted(
+            "The new values apply to this Broker at once. The Broker refuses them if its configuration is no longer at version %{generation}.",
+            [("generation", confirmation.generation.to_string())],
         );
+        let changes = confirmation.changes;
         let inspector = cx.entity().downgrade();
-        dialog::open_confirm(
-            "Apply Broker configuration?",
-            description,
-            "Apply",
-            move |_, window, cx| {
-                let _ = inspector.update(cx, |inspector, cx| inspector.submit_config(window, cx));
-                true
-            },
-            window,
-            cx,
-        );
+        dialog::Confirm::new("Apply Broker configuration?", impact, "Apply")
+            .target(format!("{} · {}", confirmation.broker_name, confirmation.address))
+            .details(move |cx| editor::render_changes(&changes, cx))
+            .open(
+                move |_, window, cx| {
+                    let _ = inspector.update(cx, |inspector, cx| inspector.submit_config(window, cx));
+                    true
+                },
+                window,
+                cx,
+            );
     }
 
     fn open_config_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.config_dialog_open || !self.store.write_ready() {
             return;
         }
-        let editor = cx.new(|_| ConfigEditor::new(self.store.draft().clone()));
-        editor.update(cx, |editor, cx| editor.apply_pending(window, cx));
+        let (draft, loaded) = (self.store.draft().clone(), self.store.editable_values());
+        let editor = cx.new(|cx| ConfigEditor::new(draft, loaded, window, cx));
         self.config_editor = Some(editor.clone());
         let inspector = cx.entity().downgrade();
         let on_ok = inspector.clone();
         let on_cancel = inspector.clone();
         let on_close = inspector.clone();
         self.config_dialog_open = true;
-        window.open_dialog(cx, move |dialog: Dialog, _, cx| {
-            let theme = cx.theme();
+        let target = format!("{} · {}", self.store.identity.broker_name, self.store.identity.address);
+        window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+            let palette = cx.palette();
             let on_ok = on_ok.clone();
             let on_cancel = on_cancel.clone();
             let on_close = on_close.clone();
+            let footer_editor = editor.clone();
             dialog
                 .title(editable_dialog_title("Edit Broker configuration"))
-                .w(px(700.))
-                .max_w(px(760.))
+                .w(px(760.))
+                .margin_top(px(24.))
+                .max_h(window.viewport_size().height - px(48.))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(tr("Review changes"))
                         .cancel_text(tr("Cancel")),
                 )
-                .footer(|ok, cancel, window, cx| {
+                .footer(move |ok, cancel, window, cx| {
+                    let review = if footer_editor.read(cx).change_count(cx) == 0 {
+                        Button::new("broker-config-nothing-to-review")
+                            .label(tr("Review changes"))
+                            .disabled(true)
+                            .into_any_element()
+                    } else {
+                        ok(window, cx)
+                    };
                     vec![
                         div()
                             .debug_selector(|| "broker-config-editor-cancel".to_owned())
                             .child(cancel(window, cx)),
                         div()
                             .debug_selector(|| "broker-config-editor-review".to_owned())
-                            .child(ok(window, cx)),
+                            .child(review),
                     ]
                 })
                 .child(
                     div()
+                        .mb_3()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(tr("Changes are applied directly to this Broker using generation compare-and-set. Sensitive keys remain read-only and are never included.")),
+                        .text_color(palette.secondary_text)
+                        .child(target.clone()),
                 )
                 .child(editor.clone())
                 .on_ok(move |_, window, cx| {
@@ -435,7 +411,10 @@ impl BrokerInspector {
                 })
                 .on_cancel(move |_, _, cx| {
                     let _ = on_cancel.update(cx, |inspector, cx| {
-                        inspector.store.cancel_draft();
+                        // A sent update still has to report its result.
+                        if !matches!(inspector.store.submission, ConfigSubmissionState::Submitting) {
+                            inspector.store.cancel_draft();
+                        }
                         inspector.config_editor = None;
                         cx.notify();
                     });
@@ -450,6 +429,13 @@ impl BrokerInspector {
                 })
         });
         cx.notify();
+    }
+
+    /// Closing from code does not run the close handler of the dialog.
+    fn close_config_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config_dialog_open = false;
+        self.config_editor = None;
+        window.close_all_dialogs(cx);
     }
 
     fn submit_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -480,16 +466,20 @@ impl BrokerInspector {
                 if !inspector.store.finish_submit(inspector.revision, result) {
                     return;
                 }
-                if matches!(inspector.store.submission, ConfigSubmissionState::Succeeded { .. })
-                    && let Some(invalidations) = applied_invalidations.clone()
-                {
-                    window.close_all_dialogs(cx);
-                    toast::ToastHost::success("Broker configuration updated", window, cx);
-                    cx.emit(BrokerInspectorIntent::ConfigApplied(invalidations));
-                } else if !matches!(inspector.store.submission, ConfigSubmissionState::Succeeded { .. }) {
-                    if let Some(invalidations) = applied_invalidations {
-                        cx.emit(BrokerInspectorIntent::ConfigApplied(invalidations));
+                if let Some(invalidations) = applied_invalidations {
+                    inspector.close_config_editor(window, cx);
+                    if matches!(inspector.store.submission, ConfigSubmissionState::Succeeded { .. }) {
+                        toast::ToastHost::success("Broker configuration updated", window, cx);
+                    } else {
+                        // The Broker has the values. Only the read is left to repeat, from the tab itself.
+                        toast::ToastHost::error(
+                            "The update is saved, but the configuration could not be loaded again.",
+                            window,
+                            cx,
+                        );
                     }
+                    cx.emit(BrokerInspectorIntent::ConfigApplied(invalidations));
+                } else {
                     inspector.open_submission_recovery(window, cx);
                 }
                 cx.notify();
@@ -499,10 +489,19 @@ impl BrokerInspector {
 
     fn open_submission_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let inspector = cx.entity().downgrade();
-        match self.store.submission {
-            ConfigSubmissionState::GenerationConflict { .. } => dialog::open_confirm(
+        match &self.store.submission {
+            ConfigSubmissionState::GenerationConflict {
+                expected_generation,
+                actual_generation,
+            } => dialog::open_confirm(
                 "Broker configuration changed",
-                "The draft is retained. Reload the latest generation and review the same draft again?",
+                Message::formatted(
+                    "Nothing was changed. The Broker is at version %{actual_generation}, and this edit started from version %{expected_generation}. Load the current version and keep your changes?",
+                    [
+                        ("actual_generation", actual_generation.to_string()),
+                        ("expected_generation", expected_generation.to_string()),
+                    ],
+                ),
                 "Reload",
                 move |_, _window, cx| {
                     let _ = inspector.update(cx, |inspector, cx| inspector.refresh_config(true, cx));
@@ -511,9 +510,20 @@ impl BrokerInspector {
                 window,
                 cx,
             ),
-            ConfigSubmissionState::Failed(_) => dialog::open_confirm(
+            // Sending the same values again cannot help. They have to be edited first.
+            ConfigSubmissionState::Failed(error) if !error.is_retryable() => {
+                let failure = error.summary();
+                match &self.config_editor {
+                    Some(editor) => editor.update(cx, |editor, cx| editor.report(failure.into(), cx)),
+                    None => toast::ToastHost::error(failure, window, cx),
+                }
+            }
+            ConfigSubmissionState::Failed(error) => dialog::open_confirm(
                 "Broker configuration update failed",
-                "The draft is retained. Retry the same reviewed changes?",
+                Message::with_messages(
+                    "%{error} Your changes are kept. Send the same update again?",
+                    [("error", Message::text(error.summary()))],
+                ),
                 "Retry",
                 move |_, window, cx| {
                     let _ = inspector.update(cx, |inspector, cx| inspector.submit_config(window, cx));
@@ -522,249 +532,12 @@ impl BrokerInspector {
                 window,
                 cx,
             ),
-            ConfigSubmissionState::AppliedReloadFailed { .. } => dialog::open_confirm(
-                "Broker configuration reload failed",
-                "The update was accepted, but authoritative configuration could not be reloaded. The draft is retained; reload before making another change.",
-                "Reload",
-                move |_, _window, cx| {
-                    let _ = inspector.update(cx, |inspector, cx| inspector.refresh_config(true, cx));
-                    true
-                },
-                window,
-                cx,
-            ),
             ConfigSubmissionState::Idle
             | ConfigSubmissionState::Submitting
+            | ConfigSubmissionState::AppliedReloadFailed { .. }
             | ConfigSubmissionState::Succeeded { .. } => {}
         }
     }
-
-    fn render_overview(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let Some(item) = self.store.overview.state.value() else {
-            return loadable_message(&self.store.overview.state, theme.muted_foreground);
-        };
-        div()
-            .flex()
-            .flex_col()
-            .child(key_value::render(
-                tr("Cluster"),
-                item.identity.cluster.clone(),
-                theme.foreground,
-                theme.muted_foreground,
-                theme.border,
-            ))
-            .child(key_value::render(
-                tr("Broker ID"),
-                item.identity.broker_id.to_string(),
-                theme.foreground,
-                theme.muted_foreground,
-                theme.border,
-            ))
-            .child(key_value::render(
-                tr("Address"),
-                item.identity.address.clone(),
-                theme.foreground,
-                theme.muted_foreground,
-                theme.border,
-            ))
-    }
-
-    fn render_runtime(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let Some(entries) = self.store.runtime.state.value() else {
-            return div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(loadable_message(&self.store.runtime.state, theme.muted_foreground))
-                .child(
-                    Button::new("refresh-broker-runtime-empty")
-                        .label(tr("Retry"))
-                        .outline()
-                        .on_click(cx.listener(|inspector, _, _, cx| inspector.refresh_runtime(cx))),
-                );
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.runtime_filter)))
-                    .child(
-                        Button::new("refresh-broker-runtime")
-                            .label(tr("Refresh"))
-                            .outline()
-                            .disabled(matches!(self.store.runtime.state, Loadable::Refreshing(_)))
-                            .on_click(cx.listener(|inspector, _, _, cx| inspector.refresh_runtime(cx))),
-                    ),
-            )
-            .children(
-                filter_runtime_entries(entries, &self.store.runtime_filter)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, entry)| self.render_runtime_entry(index, entry, cx)),
-            )
-    }
-
-    fn render_runtime_entry(&self, index: usize, entry: &RuntimeEntry, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let copy_value = entry.copy_value().map(str::to_owned);
-        let session_owner = self.session_owner.clone();
-        let revision = self.revision;
-        div()
-            .flex()
-            .items_start()
-            .gap_2()
-            .child(div().flex_1().child(key_value::render(
-                entry.key.clone(),
-                entry.display_value().to_owned(),
-                theme.foreground,
-                theme.muted_foreground,
-                theme.border,
-            )))
-            .when_some(copy_value, |this, value| {
-                this.child(
-                    Button::new(("copy-runtime", index))
-                        .label(tr("Copy"))
-                        .ghost()
-                        .on_click(cx.listener(move |inspector, _, window, cx| {
-                            inspector.access_task = Some(crate::components::protected_action::copy(
-                                inspector.services.clone(),
-                                session_owner.clone(),
-                                revision,
-                                value.clone(),
-                                window,
-                                cx,
-                            ));
-                        })),
-                )
-            })
-    }
-
-    fn render_config(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let Some(snapshot) = self.store.config.state.value() else {
-            return div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(loadable_message(&self.store.config.state, theme.muted_foreground))
-                .child(
-                    Button::new("refresh-broker-config-empty")
-                        .label(tr("Retry"))
-                        .outline()
-                        .disabled(self.store.stale)
-                        .on_click(cx.listener(|inspector, _, _, cx| {
-                            inspector.refresh_config(false, cx);
-                        })),
-                );
-        };
-        let busy = matches!(self.store.submission, ConfigSubmissionState::Submitting);
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .children(snapshot.entries().iter().map(|(key, value)| {
-                div().child(key_value::render(
-                    key.clone(),
-                    if is_sensitive_key(key) {
-                        tr("<redacted>").into()
-                    } else {
-                        value.clone()
-                    },
-                    theme.foreground,
-                    theme.muted_foreground,
-                    theme.border,
-                ))
-            }))
-            .child(
-                div()
-                    .pt_3()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("refresh-broker-config")
-                            .label(tr("Refresh"))
-                            .outline()
-                            .disabled(
-                                busy || self.store.stale || matches!(self.store.config.state, Loadable::Refreshing(_)),
-                            )
-                            .on_click(cx.listener(|inspector, _, _, cx| {
-                                inspector.refresh_config(false, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("edit-broker-config")
-                            .label(if busy { tr("Applying…") } else { tr("Edit") })
-                            .primary()
-                            .disabled(busy || self.store.stale || !self.store.write_ready() || self.config_dialog_open)
-                            .on_click(cx.listener(|inspector, _, window, cx| {
-                                inspector.open_config_editor(window, cx);
-                            })),
-                    ),
-            )
-    }
-}
-
-impl Render for BrokerInspector {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected_index = match self.active_tab {
-            BrokerTab::Overview => 0,
-            BrokerTab::Runtime => 1,
-            BrokerTab::Configuration => 2,
-        };
-        let body = match self.active_tab {
-            BrokerTab::Overview => self.render_overview(cx),
-            BrokerTab::Runtime => self.render_runtime(cx),
-            BrokerTab::Configuration => self.render_config(cx),
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_sm().when(self.store.stale, |this| {
-                this.child(tr("Stale — this Broker is no longer in current inventory"))
-            }))
-            .child(
-                TabBar::new("broker-inspector-tabs")
-                    .selected_index(selected_index)
-                    .children([tr("Overview"), tr("Runtime"), tr("Config")])
-                    .on_click(cx.listener(|inspector, index, _window, cx| {
-                        let tab = match *index {
-                            0 => BrokerTab::Overview,
-                            1 => BrokerTab::Runtime,
-                            _ => BrokerTab::Configuration,
-                        };
-                        inspector.active_tab = tab;
-                        inspector.refresh_active(cx);
-                        if let Ok(broker) = RouteKey::parse(inspector.store.identity.address.clone()) {
-                            cx.emit(BrokerInspectorIntent::NavigateTab(AppRoute::BrokerDetail {
-                                broker,
-                                tab,
-                            }));
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
-    }
-}
-
-fn loadable_message<T>(state: &Loadable<T>, color: gpui::Hsla) -> gpui::Div {
-    let message = match state {
-        Loadable::Idle | Loadable::InitialLoading => tr("Loading…"),
-        Loadable::Refreshing(_) => tr("Refreshing…"),
-        Loadable::Empty => tr("No entries returned."),
-        Loadable::Failed { error, .. } => error.localized_summary(),
-        Loadable::Ready(_) => "",
-    };
-    div().p_4().text_sm().text_color(color).child(message.to_owned())
 }
 
 #[cfg(test)]

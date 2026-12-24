@@ -17,7 +17,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    ClickEvent, InteractiveElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Icon, IconName, StyledExt as _, WindowExt as _,
@@ -37,7 +38,10 @@ pub(crate) struct Confirm {
     confirm_label: &'static str,
     target: Option<String>,
     destructive: bool,
+    details: Option<Details>,
 }
+
+type Details = Rc<dyn Fn(&App) -> AnyElement>;
 
 impl Confirm {
     pub(crate) fn new(title: &'static str, impact: impl Into<Message>, confirm_label: &'static str) -> Self {
@@ -47,7 +51,14 @@ impl Confirm {
             confirm_label,
             target: None,
             destructive: false,
+            details: None,
         }
+    }
+
+    /// Shows what changes below the question, such as the old and new values.
+    pub(crate) fn details<E: IntoElement>(mut self, details: impl Fn(&App) -> E + 'static) -> Self {
+        self.details = Some(Rc::new(move |cx| details(cx).into_any_element()));
+        self
     }
 
     /// Shows the exact object that the action changes.
@@ -123,7 +134,8 @@ impl Confirm {
                                             .child(target),
                                     )
                                 })
-                                .child(self.impact.to_string()),
+                                .child(self.impact.to_string())
+                                .children(self.details.as_ref().map(|details| details(cx))),
                         ),
                 )
                 .confirm()

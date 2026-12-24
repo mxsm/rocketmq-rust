@@ -255,7 +255,82 @@ fn initial_inventory_failure_remains_error_instead_of_becoming_empty(cx: &mut gp
         ));
         assert!(!matches!(view.store.inventory.state, Loadable::Empty));
         assert!(view.store.visible_page().is_empty());
-        assert_eq!(view._subscriptions.len(), 2);
+        assert_eq!(view._subscriptions.len(), 4);
     });
     assert_eq!(fake.calls().inventory_revisions, [4]);
+}
+
+#[gpui::test]
+fn brokers_with_one_name_keep_apart_in_filters_order_and_details(cx: &mut gpui::TestAppContext) {
+    use crate::route::BrokerTab;
+    use gpui::{AppContext as _, point, px, size};
+    use gpui_component::select::SelectEvent;
+    use rocketmq_dashboard_common::{BrokerIdentity, BrokerInventoryItem, BrokerRole, EndpointAvailability, Observed};
+
+    cx.update(gpui_component::init);
+    cx.update(crate::components::detail_host::init);
+    let broker = |cluster: &str, id: u64, rate: Observed<f64>| BrokerInventoryItem {
+        identity: BrokerIdentity {
+            cluster: cluster.into(),
+            broker_name: "broker-a".into(),
+            broker_id: id,
+            address: format!("{cluster}-{id}:10911"),
+        },
+        role: if id == 0 { BrokerRole::Master } else { BrokerRole::Slave },
+        version: Observed::Unknown,
+        availability: EndpointAvailability::Available,
+        produce_tps: rate,
+        consume_tps: Observed::Unknown,
+    };
+    let items = vec![
+        broker("east", 0, Observed::Unknown),
+        broker("east", 1, Observed::Observed(2.)),
+        broker("west", 0, Observed::Observed(9.)),
+    ];
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    fake.queue_inventory(Ok(items.clone()));
+    fake.queue_inventory(Ok(items));
+    let services = AppServices::default().with_dashboard_broker_operations(fake);
+    let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let capture = captured.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| BrokersView::new(window, services, 1, cx));
+        capture.replace(Some(view.clone()));
+        gpui_component::Root::new(view, window, cx)
+    });
+    let view = captured.borrow_mut().take().unwrap();
+    let area = size(px(1440.), px(900.));
+    cx.simulate_resize(area);
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+    }
+    let addresses = |cx: &gpui::VisualTestContext| {
+        cx.read(|app| {
+            let page = view.read(app).store.visible_page();
+            page.into_iter().map(|item| item.identity.address).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(addresses(cx), ["east-0:10911", "east-1:10911", "west-0:10911"]);
+
+    // The busiest Broker comes first, and one without an observed rate comes last.
+    let header = cx.debug_bounds("sort-produce-tps").expect("sortable header");
+    cx.simulate_click(header.center(), gpui::Modifiers::default());
+    assert_eq!(addresses(cx), ["west-0:10911", "east-1:10911", "east-0:10911"]);
+
+    let cluster = cx.read(|app| view.read(app).cluster_filter_for_test());
+    cx.update(|_, app| cluster.update(app, |_, cx| cx.emit(SelectEvent::Confirm(Some(Some("east".into()))))));
+    cx.run_until_parked();
+    assert_eq!(addresses(cx), ["east-1:10911", "east-0:10911"]);
+
+    cx.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.open_route("east-1:10911", BrokerTab::Overview, window, cx)
+        })
+    });
+    let selected = cx.read(|app| view.read(app).store.selected.clone().expect("opened Broker"));
+    assert_eq!(
+        (selected.identity.broker_name.as_str(), selected.identity.broker_id),
+        ("broker-a", 1)
+    );
 }

@@ -17,8 +17,8 @@
 use std::collections::BTreeMap;
 
 use rocketmq_dashboard_common::{
-    BrokerConfigPatch, BrokerConfigSnapshot, BrokerIdentity, BrokerInventoryItem, RuntimeEntry, broker_config_diff,
-    broker_config_patch, is_sensitive_key,
+    BrokerConfigChange, BrokerConfigPatch, BrokerConfigSnapshot, BrokerIdentity, BrokerInventoryItem, RuntimeEntry,
+    broker_config_diff, broker_config_patch, is_sensitive_key,
 };
 
 use crate::{
@@ -31,13 +31,8 @@ use crate::{
 pub struct ConfigConfirmation {
     pub broker_name: String,
     pub address: String,
-    pub changed_keys: Vec<String>,
-}
-
-impl ConfigConfirmation {
-    pub fn change_count(&self) -> usize {
-        self.changed_keys.len()
-    }
+    pub generation: u64,
+    pub changes: Vec<BrokerConfigChange>,
 }
 
 pub struct ConfigSubmission {
@@ -100,6 +95,7 @@ pub struct InspectorStore {
     pub runtime: ResourceSlot<Vec<RuntimeEntry>>,
     pub config: ResourceSlot<BrokerConfigSnapshot>,
     pub runtime_filter: String,
+    pub config_filter: String,
     draft: BTreeMap<String, String>,
     validated_revision: Option<u64>,
     config_revision: Option<u64>,
@@ -118,6 +114,7 @@ impl InspectorStore {
             runtime: ResourceSlot::default(),
             config: ResourceSlot::default(),
             runtime_filter: String::new(),
+            config_filter: String::new(),
             draft: BTreeMap::new(),
             validated_revision: Some(revision),
             config_revision: None,
@@ -196,28 +193,43 @@ impl InspectorStore {
             }
         });
         let loaded = result.as_ref().ok().cloned();
+        let edits = if self.preserve_draft_on_config_load {
+            self.edited_values()
+        } else {
+            BTreeMap::new()
+        };
         if !self.config.finish(request, revision, result.map(Some)) {
             return false;
         }
         if let Some(snapshot) = loaded {
-            let loaded_draft = editable_entries(&snapshot);
-            self.draft = if self.preserve_draft_on_config_load && !self.draft.is_empty() {
-                loaded_draft
-                    .into_iter()
-                    .map(|(key, value)| {
-                        let value = self.draft.get(&key).cloned().unwrap_or(value);
-                        (key, value)
-                    })
-                    .collect()
-            } else {
-                loaded_draft
-            };
+            self.draft = editable_entries(&snapshot);
+            for (key, value) in edits {
+                if let Some(current) = self.draft.get_mut(&key) {
+                    *current = value;
+                }
+            }
             self.config_revision = Some(revision);
             self.submission = ConfigSubmissionState::Idle;
             self.pending_patch = None;
             self.submission_revision = None;
         }
         true
+    }
+
+    /// The draft values that differ from the configuration they started from. A reload must not turn
+    /// the other keys into edits, or they would undo what someone else changed.
+    fn edited_values(&self) -> BTreeMap<String, String> {
+        let loaded = self.config.state.value().map(BrokerConfigSnapshot::entries);
+        self.draft
+            .iter()
+            .filter(|(key, value)| loaded.and_then(|entries| entries.get(*key)) != Some(*value))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    /// The loaded values that can be edited.
+    pub fn editable_values(&self) -> BTreeMap<String, String> {
+        self.config.state.value().map(editable_entries).unwrap_or_default()
     }
 
     pub fn draft(&self) -> &BTreeMap<String, String> {
@@ -280,7 +292,8 @@ impl InspectorStore {
         let confirmation = ConfigConfirmation {
             broker_name: snapshot.identity.broker_name.clone(),
             address: snapshot.identity.address.clone(),
-            changed_keys: diff.into_iter().map(|change| change.key).collect(),
+            generation: snapshot.generation,
+            changes: diff,
         };
         Ok(Some(ConfigSubmission { patch, confirmation }))
     }
@@ -303,30 +316,21 @@ impl InspectorStore {
                 self.pending_patch = None;
                 self.submission = ConfigSubmissionState::Succeeded { generation };
             }
-            Ok(BrokerConfigMutationResult::Applied { .. }) => {
-                self.pending_patch = None;
-                self.config_revision = None;
-                let error = UiError::new(
-                    "The reloaded Broker configuration did not match the selected target.",
-                    UiErrorCode::Connection,
-                    true,
+            Ok(BrokerConfigMutationResult::Applied { snapshot, .. }) => {
+                self.applied_without_reload(
+                    snapshot.generation,
+                    UiError::new(
+                        "The reloaded Broker configuration did not match the selected target.",
+                        UiErrorCode::Connection,
+                        true,
+                    ),
                 );
-                self.config.clear_with_error(error.clone());
-                self.submission = ConfigSubmissionState::Failed(error);
             }
             Ok(BrokerConfigMutationResult::AppliedReloadFailed {
                 reported_generation,
                 error,
                 ..
-            }) => {
-                self.pending_patch = None;
-                self.config_revision = None;
-                self.config.clear_with_error(error.clone());
-                self.submission = ConfigSubmissionState::AppliedReloadFailed {
-                    reported_generation,
-                    error,
-                };
-            }
+            }) => self.applied_without_reload(reported_generation, error),
             Ok(BrokerConfigMutationResult::GenerationConflict {
                 expected_generation,
                 actual_generation,
@@ -343,6 +347,18 @@ impl InspectorStore {
             }
         }
         true
+    }
+
+    /// The Broker has the new values, so nothing of the draft may be sent again.
+    fn applied_without_reload(&mut self, reported_generation: u64, error: UiError) {
+        self.pending_patch = None;
+        self.config_revision = None;
+        self.draft.clear();
+        self.config.clear_with_error(error.clone());
+        self.submission = ConfigSubmissionState::AppliedReloadFailed {
+            reported_generation,
+            error,
+        };
     }
 
     pub fn cancel_draft(&mut self) {
@@ -440,6 +456,7 @@ mod tests {
             BTreeMap::from([
                 ("flushDiskType".into(), "ASYNC_FLUSH".into()),
                 ("removedSetting".into(), "old".into()),
+                ("untouchedSetting".into(), "before".into()),
                 ("accessKey".into(), "must-never-copy".into()),
             ]),
         )
@@ -471,7 +488,13 @@ mod tests {
             .set_draft_value("flushDiskType", "SYNC_FLUSH".into())
             .expect("editable");
         let submission = store.begin_submit(2).expect("submit").expect("changed patch");
-        assert_eq!(submission.confirmation.changed_keys, ["flushDiskType"]);
+        assert_eq!(submission.confirmation.generation, 7);
+        let changes = &submission.confirmation.changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            [&changes[0].key, &changes[0].previous_value, &changes[0].next_value],
+            ["flushDiskType", "ASYNC_FLUSH", "SYNC_FLUSH"]
+        );
         assert!(!format!("{submission:?}").contains("SYNC_FLUSH"));
         assert!(store.begin_submit(2).expect("duplicate ignored").is_none());
         assert!(store.finish_submit(
@@ -487,6 +510,7 @@ mod tests {
         let mut reloaded = config(8);
         let mut reloaded_entries = reloaded.entries().clone();
         reloaded_entries.remove("removedSetting");
+        reloaded_entries.insert("untouchedSetting".into(), "changed by someone else".into());
         reloaded_entries.insert("brokerRole".into(), "ASYNC_MASTER".into());
         reloaded = BrokerConfigSnapshot::new(identity(), 8, reloaded_entries);
         assert!(store.finish_config(reload, 2, Ok(reloaded)));
@@ -495,6 +519,11 @@ mod tests {
         assert_eq!(store.draft()["brokerRole"], "ASYNC_MASTER");
         let retry = store.begin_submit(2).expect("retry").expect("retry patch");
         assert_eq!(retry.patch.expected_generation, 8);
+        assert_eq!(
+            retry.patch.entries().keys().collect::<Vec<_>>(),
+            ["flushDiskType"],
+            "a key that was not edited keeps the value of the Broker"
+        );
         assert!(store.finish_submit(2, Err(UiError::new("failed", UiErrorCode::Connection, true))));
         assert_eq!(store.draft()["flushDiskType"], "SYNC_FLUSH");
         assert!(matches!(store.submission, ConfigSubmissionState::Failed(_)));

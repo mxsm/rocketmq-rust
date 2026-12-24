@@ -39,6 +39,16 @@ pub(crate) fn grouped(value: impl Into<i128>) -> String {
     text
 }
 
+/// Writes a rate with two decimals and grouped digits.
+pub(crate) fn rate(value: f64) -> String {
+    let text = format!("{value:.2}");
+    match text.split_once('.').map(|(whole, rest)| (whole.parse::<i128>(), rest)) {
+        // The sign of "-0.25" is lost in its whole part.
+        Some((Ok(whole), rest)) if whole != 0 || value >= 0. => format!("{}.{rest}", grouped(whole)),
+        _ => text,
+    }
+}
+
 pub(crate) struct Figure {
     label: SharedString,
     value: SharedString,
@@ -156,7 +166,19 @@ pub(crate) fn section(title: impl Into<SharedString>, trailing: Option<impl Into
 
 #[cfg(test)]
 mod tests {
-    use super::grouped;
+    use super::{grouped, rate};
+
+    #[test]
+    fn a_rate_keeps_two_decimals_and_its_sign() {
+        for (value, text) in [
+            (0., "0.00"),
+            (143.866, "143.87"),
+            (12_486.5, "12,486.50"),
+            (-0.25, "-0.25"),
+        ] {
+            assert_eq!(rate(value), text);
+        }
+    }
 
     #[test]
     fn digits_are_grouped_for_every_length_and_sign() {
