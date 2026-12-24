@@ -340,15 +340,15 @@ pub struct TopicConfigDetail {
     pub inconsistent_fields: Vec<String>,
 }
 
-/// One exact broker configuration with the version required by queue-count
-/// compare-and-set editing.
+/// One exact broker configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetailedTopicConfigTarget {
     pub topic_name: String,
     pub broker_name: String,
     pub broker_addr: String,
     pub cluster_name: String,
-    pub version: u64,
+    /// Version that a compare-and-set update needs. Apache RocketMQ Brokers do not report one.
+    pub version: Option<u64>,
     pub read_queue_nums: u32,
     pub write_queue_nums: u32,
     pub perm: u32,

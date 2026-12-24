@@ -507,13 +507,17 @@ impl TopicDetail {
             .child(div().text_xs().text_color(palette.auxiliary_text).child(tr_format!(
                 "%{address} · version %{version}",
                 address = target.target.broker_address(),
-                version = target.version,
+                version = figures::version(target.version),
             )))
             .children(facts)
             .when(!editable, |card| {
                 card.child(states::notice(
                     NoticeTone::Info,
-                    tr("Editing is not available: the permission or message type of this Topic is not supported here."),
+                    if target.version.is_none() {
+                        tr(figures::NO_VERSION)
+                    } else {
+                        tr("Editing is not available: the permission or message type of this Topic is not supported here.")
+                    },
                     cx,
                 ))
             })

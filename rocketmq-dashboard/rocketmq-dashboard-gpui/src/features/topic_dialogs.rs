@@ -1071,7 +1071,7 @@ mod tests {
         cx.update(gpui_component::init);
         let initial = TopicConfigTargetView {
             target: TopicTargetIdentity::parse("cluster-a", "broker-a", "127.0.0.1:10911").unwrap(),
-            version: 7,
+            version: Some(7),
             read_queue_count: 8,
             write_queue_count: 8,
             permission: TopicPermission::parse(6).ok(),
@@ -1079,7 +1079,7 @@ mod tests {
             message_type: TopicMessageType::Normal,
         };
         let latest = TopicConfigTargetView {
-            version: 9,
+            version: Some(9),
             read_queue_count: 12,
             write_queue_count: 13,
             permission: TopicPermission::parse(7).ok(),
@@ -1089,11 +1089,11 @@ mod tests {
         };
         let second = TopicConfigTargetView {
             target: TopicTargetIdentity::parse("cluster-a", "broker-b", "127.0.0.2:10911").unwrap(),
-            version: 8,
+            version: Some(8),
             ..initial.clone()
         };
         let second_latest = TopicConfigTargetView {
-            version: 11,
+            version: Some(11),
             read_queue_count: 20,
             write_queue_count: 21,
             permission: TopicPermission::parse(4).ok(),
@@ -1159,8 +1159,8 @@ mod tests {
                 let PreparedTopicCommand::Edit(command) = form.prepare(cx).unwrap() else {
                     panic!("edit command")
                 };
-                assert_eq!(command.targets[0].version, 9);
-                assert_eq!(command.targets[1].version, 11);
+                assert_eq!(command.targets[0].version, Some(9));
+                assert_eq!(command.targets[1].version, Some(11));
                 assert_eq!(
                     command.patch, submitted_patch,
                     "the first Broker already has every desired value, but the second still needs the original patch"

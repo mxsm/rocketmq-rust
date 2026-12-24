@@ -56,12 +56,18 @@ impl GpuiAdminProvider {
                 order: request.patch.ordered,
                 message_type: request.patch.message_type.map(admin_message_type).transpose()?,
             };
-            let targets = request.targets.iter().map(|target| TopicConfigFieldsTarget {
-                cluster_name: target.target.cluster_name().to_owned(),
-                broker_name: target.target.broker_name().to_owned(),
-                broker_address: target.target.broker_address().to_owned(),
-                expected_version: target.version,
-            });
+            let targets = request
+                .targets
+                .iter()
+                .map(|target| {
+                    Ok(TopicConfigFieldsTarget {
+                        cluster_name: target.target.cluster_name().to_owned(),
+                        broker_name: target.target.broker_name().to_owned(),
+                        broker_address: target.target.broker_address().to_owned(),
+                        expected_version: target.version.ok_or_else(invalid_request)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ProviderFailure>>()?;
             let command = TopicConfigFieldsPatchRequest::try_new(request.topic.as_str(), targets, patch)
                 .map_err(|_| invalid_request())?;
             let mut guard = this.mutation_session.lock().await;
@@ -84,7 +90,7 @@ impl GpuiAdminProvider {
                             &result.target.broker_address,
                         )
                         .map_err(|_| invalid_request())?,
-                        version,
+                        version: Some(version),
                         read_queue_count: config.read_queue_nums,
                         write_queue_count: config.write_queue_nums,
                         permission: i32::try_from(config.perm)

@@ -554,7 +554,7 @@ fn consumer_edit_form_decreases_default_sixteen_and_submits_a_multi_field_versio
     let calls = backend.calls();
     assert_eq!(calls.patch.len(), 1);
     let command = &calls.patch[0].1;
-    assert_eq!(command.snapshot.generation, 7);
+    assert_eq!(command.snapshot.generation, Some(7));
     assert_eq!(
         command.patch,
         ConsumerConfigPatch {
@@ -866,4 +866,23 @@ fn producer_manual_fallback_validates_the_pair_and_drops_a_late_previous_query(c
             .is_empty()
     }));
     assert_eq!(backend.calls().producer_connections.len(), 2);
+}
+
+#[gpui::test]
+fn a_configuration_without_a_version_is_shown_but_not_editable(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeConsumerBackend::default());
+    backend.queue_inventory(Ok(inventory(vec![group_observation()])));
+    let (root, cx, view) = mount(cx, AppServices::default().with_consumer_backend(backend.clone()));
+    cx.run_until_parked();
+    let mut config = configuration(7, 16);
+    config.snapshots[0].generation = None;
+    backend.queue_configuration(Ok(config));
+    cx.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.open_route(group().as_str(), ConsumerTab::Configuration, window, cx)
+        })
+    });
+    draw(&root, cx, 1440., 1100.);
+    assert!(cx.debug_bounds("consumer-config-no-version-0").is_some());
+    assert!(cx.debug_bounds("consumer-edit-config-0").is_none());
 }

@@ -125,7 +125,7 @@ fn config(read: u32, write: u32, version: u64) -> TopicConfigView {
         topic: topic(),
         targets: vec![TopicConfigTargetView {
             target: target("cluster-a", "broker-a", 10911),
-            version,
+            version: Some(version),
             read_queue_count: read,
             write_queue_count: write,
             permission: TopicPermission::parse(6).ok(),
@@ -372,7 +372,7 @@ fn visible_detail_buttons_open_and_submit_the_six_exact_mutation_intents(cx: &mu
             TopicDialogKind::Edit(draft)
                 if draft.topic == topic()
                     && draft.primary_target == target("cluster-a", "broker-a", 10911)
-                    && draft.targets[0].version == 4
+                    && draft.targets[0].version == Some(4)
         ));
         edit_form.update(app, |form, cx| form.set_edit_queue_counts(10, 11, window, cx));
     });
@@ -471,7 +471,7 @@ fn visible_detail_buttons_open_and_submit_the_six_exact_mutation_intents(cx: &mu
     assert_eq!(calls.send.len(), 1);
     assert_eq!(calls.send[0].body_length, "ephemeral body".len());
     assert_eq!(calls.fields.len(), 1);
-    assert_eq!(calls.fields[0].targets[0].version, 4);
+    assert_eq!(calls.fields[0].targets[0].version, Some(4));
     assert_eq!(calls.delete_broker.len(), 1);
     assert_eq!(calls.delete_broker[0].2, target("cluster-a", "broker-a", 10911));
     assert_eq!(calls.reset.len(), 1);
@@ -1014,7 +1014,7 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
         assert!(matches!(
             form.read(app).state.submission,
             super::topic_dialogs::TopicSubmissionState::FieldsCompleted { ref result, submitted_patch }
-                if result.edit.conflicts[0].version == 9
+                if result.edit.conflicts[0].version == Some(9)
                     && submitted_patch.read_queue_count == Some(12)
                     && submitted_patch.write_queue_count == Some(13)
                     && result.edit.conflicts[0].read_queue_count == 20
@@ -1036,8 +1036,8 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
     cx.run_until_parked();
     let calls = fake.calls();
     assert_eq!(calls.fields.len(), 2);
-    assert_eq!(calls.fields[0].targets[0].version, 7);
-    assert_eq!(calls.fields[1].targets[0].version, 9);
+    assert_eq!(calls.fields[0].targets[0].version, Some(7));
+    assert_eq!(calls.fields[1].targets[0].version, Some(9));
     assert_eq!(
         (
             calls.fields[1].patch.read_queue_count,
@@ -1267,4 +1267,45 @@ fn a_failed_tab_leaves_the_other_tabs_usable(cx: &mut gpui::TestAppContext) {
     // Only one page of the queues is drawn.
     assert!(cx.debug_bounds("topic-stats-queues-row-19").is_some());
     assert!(cx.debug_bounds("topic-stats-queues-row-20").is_none());
+}
+
+#[gpui::test]
+fn a_configuration_without_a_version_is_shown_but_not_editable(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut configuration = config(8, 8, 7);
+    let versioned = configuration.targets[0].clone();
+    configuration.targets.insert(
+        0,
+        TopicConfigTargetView {
+            target: target("cluster-b", "broker-b", 20911),
+            version: None,
+            ..versioned.clone()
+        },
+    );
+    let fake = Arc::new(FakeTopicBackend::default());
+    fake.queue_config(Ok(configuration.clone()));
+    let services = AppServices::default().with_topic_backend(fake);
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (seen, capture) = (edits.clone(), Rc::new(RefCell::new(None)));
+    let captured = capture.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let detail = cx.new(|cx| TopicDetail::new(services, 7, item(8, 8), TopicTab::Configuration, cx));
+        let subscription = cx.subscribe(&detail, move |_, _, event, _| {
+            if let TopicDetailIntent::EditTarget { target, .. } = event {
+                seen.borrow_mut().push(target.target.broker_name().to_owned());
+            }
+        });
+        captured.replace(Some(subscription));
+        Root::new(detail, window, cx)
+    });
+    draw(&root, cx);
+    click_debug(cx, "topic-config-edit-0");
+    assert!(edits.borrow().is_empty());
+    click_debug(cx, "topic-config-edit-1");
+    assert_eq!(edits.borrow().as_slice(), ["broker-a"]);
+
+    // The Broker without a version is not a target of the editor either.
+    let draft = TopicEditDraft::new(topic(), &versioned, configuration.targets.clone()).unwrap();
+    assert_eq!(draft.targets.len(), 1);
+    assert!(TopicEditDraft::new(topic(), &configuration.targets[0], configuration.targets.clone()).is_none());
 }

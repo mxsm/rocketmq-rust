@@ -89,7 +89,10 @@ impl TopicDialogForm {
             let owner = cx.entity().downgrade();
             let version = match &self.state.kind {
                 TopicDialogKind::Edit(draft) => draft.targets.get(index).map_or(String::new(), |target| {
-                    tr_format!(" · version %{version}", version = target.version,)
+                    tr_format!(
+                        " · version %{version}",
+                        version = crate::components::figures::version(target.version),
+                    )
                 }),
                 _ => String::new(),
             };

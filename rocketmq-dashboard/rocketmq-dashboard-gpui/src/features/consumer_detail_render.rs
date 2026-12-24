@@ -428,6 +428,7 @@ impl ConsumerDetail {
             read_only.subscribed_topics.join(", ")
         };
         let selected = snapshot.clone();
+        let versioned = snapshot.generation.is_some();
         div()
             .w_full()
             .min_w_0()
@@ -440,7 +441,7 @@ impl ConsumerDetail {
             .gap_2()
             .child(figures::section(
                 format!("{} / {}", target.cluster_name(), target.broker_name()),
-                editable.then(|| {
+                (editable && versioned).then(|| {
                     Button::new(("consumer-edit-config", index))
                         .debug_selector(move || format!("consumer-edit-config-{index}"))
                         .label(tr("Edit this Broker"))
@@ -456,7 +457,7 @@ impl ConsumerDetail {
             .child(div().text_xs().text_color(palette.auxiliary_text).child(tr_format!(
                 "%{address} · version %{version}",
                 address = target.broker_address(),
-                version = snapshot.generation,
+                version = figures::version(snapshot.generation),
             )))
             .child(field("consume_enable", on_off(values.consume_enable)))
             .child(field("consume_from_min_enable", on_off(values.consume_from_min_enable)))
@@ -497,6 +498,12 @@ impl ConsumerDetail {
                     .iter()
                     .map(|(key, value)| figures::fact(key.clone(), value.clone(), cx)),
             )
+            .when(editable && !versioned, |card| {
+                card.child(
+                    states::notice(states::NoticeTone::Info, tr(figures::NO_VERSION), cx)
+                        .debug_selector(move || format!("consumer-config-no-version-{index}")),
+                )
+            })
             .when(read_only.truncated, |card| {
                 card.child(
                     div()

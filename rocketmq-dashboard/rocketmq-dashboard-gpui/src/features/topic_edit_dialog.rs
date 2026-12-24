@@ -39,7 +39,8 @@ impl TopicEditDraft {
             topic,
             baseline: primary.editable_values()?,
             primary_target: primary.target.clone(),
-            targets,
+            // A Broker without a version cannot take part in a checked update.
+            targets: targets.into_iter().filter(|target| target.version.is_some()).collect(),
             kept_fields: TopicConfigFieldsPatch::default(),
         })
     }
@@ -146,7 +147,7 @@ pub(super) fn conflict_comparison(targets: &[TopicConfigTargetView], patch: Topi
             "%{cluster} / %{broker} version %{version}: authoritative → kept draft: read %{read} → %{edited_read}, write %{write} → %{edited_write}, permission %{permission} → %{edited_permission}, ordered %{ordered} → %{edited_ordered}, message type %{message_type} → %{edited_type}. Unchanged fields retain each Broker's current values.",
             cluster = target.target.cluster_name(),
             broker = target.target.broker_name(),
-            version = target.version,
+            version = crate::components::figures::version(target.version),
             read = current.read_queue_count,
             edited_read = draft.read_queue_count,
             write = current.write_queue_count,

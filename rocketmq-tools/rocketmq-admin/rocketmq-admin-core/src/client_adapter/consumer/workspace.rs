@@ -15,13 +15,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cheetah_string::CheetahString;
-use rocketmq_client_rust::{ClientResult, ConsumerAdmin as _, MQAdminReadExt as _, SubscriptionGroupConfigVersioned};
+use rocketmq_client_rust::{ClientResult, ConsumerAdmin as _, DefaultMQAdminExt, MQAdminReadExt as _};
 use rocketmq_model::version::RocketMqVersion;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::wire_constants::MASTER_ID;
 use rocketmq_protocol::protocol::body::{
     broker_body::cluster_info::ClusterInfo, consumer_connection::ConsumerConnection,
 };
+use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
 
 use super::{
     classify_consumer_group, collect_master_broker_targets, map_consumer_connection, map_consumer_progress,
@@ -251,41 +252,37 @@ impl ConsumerWorkspaceAdmin for AdminSession {
             let mut failures = discovery.failures;
             if let Some(meta) = discovery.groups.get(&group) {
                 for target in targets_for_meta(&cluster_info, meta) {
-                    match self
-                        .inner
-                        .subscription_group_config_with_version(
-                            CheetahString::from(target.broker_address.as_str()),
-                            CheetahString::from(group.as_str()),
-                        )
-                        .await
+                    match group_config(
+                        &self.inner,
+                        CheetahString::from(target.broker_address.as_str()),
+                        CheetahString::from(group.as_str()),
+                    )
+                    .await
                     {
-                        Ok(versioned) => {
-                            let config = versioned.config;
-                            match checked_config_state(versioned.version, &config) {
-                                Some(state) => targets.push(ConsumerConfigTarget {
+                        Ok((version, config)) => match checked_config_state(version, &config) {
+                            Some(state) => targets.push(ConsumerConfigTarget {
+                                target,
+                                observation: WorkspaceObservation::Complete { value: state },
+                                entries: safe_config_entries(&state),
+                                details: config_details(&config),
+                            }),
+                            None => {
+                                failures.push(WorkspaceTargetFailure {
+                                    target: target.broker_name.clone(),
+                                    stage: WorkspaceFailureStage::Configuration,
+                                    code: WorkspaceFailureCode::InvalidData,
+                                    retryable: false,
+                                });
+                                targets.push(ConsumerConfigTarget {
                                     target,
-                                    observation: WorkspaceObservation::Complete { value: state },
-                                    entries: safe_config_entries(&state),
-                                    details: config_details(&config),
-                                }),
-                                None => {
-                                    failures.push(WorkspaceTargetFailure {
-                                        target: target.broker_name.clone(),
-                                        stage: WorkspaceFailureStage::Configuration,
-                                        code: WorkspaceFailureCode::InvalidData,
-                                        retryable: false,
-                                    });
-                                    targets.push(ConsumerConfigTarget {
-                                        target,
-                                        observation: WorkspaceObservation::Unknown {
-                                            reason: WorkspaceUnknownReason::InvalidResponse,
-                                        },
-                                        entries: Vec::new(),
-                                        details: Default::default(),
-                                    });
-                                }
+                                    observation: WorkspaceObservation::Unknown {
+                                        reason: WorkspaceUnknownReason::InvalidResponse,
+                                    },
+                                    entries: Vec::new(),
+                                    details: Default::default(),
+                                });
                             }
-                        }
+                        },
                         Err(error) => {
                             failures.push(safe_failure(
                                 target.broker_name.clone(),
@@ -334,13 +331,12 @@ impl ConsumerWorkspaceAdmin for AdminSession {
             let mut targets = Vec::with_capacity(request.targets.len());
             let mut failures = Vec::new();
             for target in &request.targets {
-                let read = self
-                    .inner
-                    .subscription_group_config_with_version(
-                        CheetahString::from(required("brokerAddress", &target.broker_address)?),
-                        CheetahString::from(group.as_str()),
-                    )
-                    .await;
+                let read = group_config(
+                    &self.inner,
+                    CheetahString::from(required("brokerAddress", &target.broker_address)?),
+                    CheetahString::from(group.as_str()),
+                )
+                .await;
                 let (presence, failure) = config_presence_from_read(target, read);
                 failures.extend(failure);
                 targets.push(ConsumerConfigPresenceTarget {
@@ -524,9 +520,28 @@ impl ConsumerWorkspaceAdmin for AdminSession {
     }
 }
 
+/// Reads a group configuration and its version. The version is absent if the Broker does not report one.
+async fn group_config(
+    admin: &DefaultMQAdminExt,
+    broker_addr: CheetahString,
+    group: CheetahString,
+) -> ClientResult<(Option<u64>, SubscriptionGroupConfig)> {
+    match admin
+        .subscription_group_config_with_version(broker_addr.clone(), group.clone())
+        .await
+    {
+        Ok(snapshot) => Ok((Some(snapshot.version), snapshot.config)),
+        Err(error) if error.is(&rocketmq_error::PROTOCOL_RESPONSE_FAILED) => admin
+            .examine_subscription_group_config(broker_addr, group)
+            .await
+            .map(|config| (None, config)),
+        Err(error) => Err(error),
+    }
+}
+
 fn config_presence_from_read(
     target: &ConsumerWorkspaceTarget,
-    read: ClientResult<SubscriptionGroupConfigVersioned>,
+    read: ClientResult<(Option<u64>, SubscriptionGroupConfig)>,
 ) -> (ConsumerConfigPresence, Option<WorkspaceTargetFailure>) {
     match read {
         Ok(_) => (ConsumerConfigPresence::Present, None),
@@ -867,7 +882,7 @@ fn config_entry(key: &str, value: impl ToString) -> DashboardConsumerConfigAttri
 }
 
 fn checked_config_state(
-    version: u64,
+    version: Option<u64>,
     config: &rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig,
 ) -> Option<crate::core::consumer_configuration::ConsumerConfigValue> {
     if config.retry_max_times() < -1 || config.retry_queue_nums() < 0 || config.consume_timeout_minute() <= 0 {
@@ -982,10 +997,7 @@ mod tests {
         };
         let present = config_presence_from_read(
             &target,
-            Ok(SubscriptionGroupConfigVersioned {
-                version: 7,
-                config: SubscriptionGroupConfig::new("new-consumer".into()),
-            }),
+            Ok((Some(7), SubscriptionGroupConfig::new("new-consumer".into()))),
         );
         assert_eq!(present, (ConsumerConfigPresence::Present, None));
 
@@ -1194,9 +1206,9 @@ mod tests {
             rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig::default();
         config.set_retry_max_times(-2);
 
-        assert!(checked_config_state(7, &config).is_none());
+        assert!(checked_config_state(Some(7), &config).is_none());
         config.set_retry_max_times(-1);
-        assert_eq!(checked_config_state(7, &config).unwrap().retry_max_times, -1);
+        assert_eq!(checked_config_state(Some(7), &config).unwrap().retry_max_times, -1);
     }
 
     #[test]

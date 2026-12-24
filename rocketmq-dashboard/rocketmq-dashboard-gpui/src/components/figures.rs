@@ -20,7 +20,10 @@ use gpui::{
 };
 use gpui_component::StyledExt as _;
 
-use crate::theme::{ActivePalette as _, NumericText as _, metrics};
+use crate::{
+    i18n::tr,
+    theme::{ActivePalette as _, NumericText as _, metrics},
+};
 
 /// Writes a number with a separator between groups of three digits.
 pub(crate) fn grouped(value: impl Into<i128>) -> String {
@@ -37,6 +40,14 @@ pub(crate) fn grouped(value: impl Into<i128>) -> String {
         text.push(digit);
     }
     text
+}
+
+/// Explains why a configuration without a version is read only.
+pub(crate) const NO_VERSION: &str = "This Broker does not report a configuration version. Editing is not available, because it could undo a change of someone else.";
+
+/// Configuration version of a Broker. Apache RocketMQ Brokers do not report one.
+pub(crate) fn version(value: Option<u64>) -> String {
+    value.map_or_else(|| tr("not reported").to_owned(), |value| value.to_string())
 }
 
 /// Writes a rate with two decimals and grouped digits.

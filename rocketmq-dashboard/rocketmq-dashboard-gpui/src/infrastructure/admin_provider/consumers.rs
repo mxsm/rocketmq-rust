@@ -310,7 +310,7 @@ impl GpuiAdminProvider {
                 rocketmq_admin_core::core::consumer_configuration::PatchConsumerWorkspaceConfigRequest::try_new(
                     command.snapshot.identity.target.broker_address(),
                     command.snapshot.identity.group.as_str(),
-                    command.snapshot.generation,
+                    command.snapshot.generation.ok_or_else(invalid_request)?,
                     rocketmq_admin_core::core::consumer_configuration::ConsumerWorkspaceConfigPatch {
                         retry_max_times: command.patch.retry_max_times,
                         retry_queue_nums: command.patch.retry_queue_nums,
@@ -1178,7 +1178,7 @@ mod tests {
             ConsumerConfigDetails, ConsumerConfigValue, ConsumerRetryPolicy,
         };
         let value = ConsumerConfigValue {
-            version: 7,
+            version: Some(7),
             retry_max_times: 16,
             retry_queue_nums: 1,
             consume_timeout_minutes: 15,

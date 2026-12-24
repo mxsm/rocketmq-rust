@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumerConfigValue {
-    pub version: u64,
+    /// Version that a compare-and-set update needs. Apache RocketMQ Brokers do not report one.
+    pub version: Option<u64>,
     pub retry_max_times: i32,
     pub retry_queue_nums: u32,
     pub consume_timeout_minutes: u32,

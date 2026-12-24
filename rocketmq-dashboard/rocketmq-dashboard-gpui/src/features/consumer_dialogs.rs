@@ -260,7 +260,7 @@ impl ConsumerDialogForm {
             NoticeTone::Info,
             Message::formatted(
                 "Version %{version} is loaded and your changes are kept. Review them before you apply them.",
-                [("version", snapshot.generation.to_string())],
+                [("version", crate::components::figures::version(snapshot.generation))],
             ),
         ));
         *base = snapshot;
@@ -625,7 +625,11 @@ impl Render for ConsumerDialogForm {
                         ),
                         cx,
                     ))
-                    .child(fact(tr("Version"), snapshot.generation.to_string(), cx));
+                    .child(fact(
+                        tr("Version"),
+                        crate::components::figures::version(snapshot.generation),
+                        cx,
+                    ));
                 body.child(facts).child(self.render_entries(cx)).child(hint(
                     "Notifications, system flag, retry policy, subscriptions and attributes retain the Broker's existing values during edits.",
                 ))

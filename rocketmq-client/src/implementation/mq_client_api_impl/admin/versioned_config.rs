@@ -691,6 +691,26 @@ mod tests {
         assert_eq!(snapshot.config, config);
     }
 
+    /// Apache RocketMQ Brokers send no extension fields. Callers that can do without a version rely on
+    /// this error to read the configuration again without one.
+    #[cfg(feature = "admin-read")]
+    #[test]
+    fn a_configuration_without_extension_fields_is_a_failed_response() {
+        let topic = TopicConfigAndQueueMapping::new(TopicConfig::with_queues("orders", 4, 6), None);
+        let response = RemotingCommand::create_success_response_command()
+            .set_body(serde_json::to_vec(&topic).expect("Topic response body"));
+        let error = topic_config_versioned_from_response(&response).expect_err("no version");
+        assert!(error.is(&rocketmq_error::PROTOCOL_RESPONSE_FAILED));
+
+        let group = rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig::new(
+            "orders-consumer".into(),
+        );
+        let response = RemotingCommand::create_success_response_command()
+            .set_body(group.encode().expect("Subscription Group response body"));
+        let error = subscription_group_config_versioned_from_response(&response).expect_err("no version");
+        assert!(error.is(&rocketmq_error::PROTOCOL_RESPONSE_FAILED));
+    }
+
     #[cfg(feature = "admin-read")]
     #[test]
     fn topic_config_response_preserves_body_decode_source() {

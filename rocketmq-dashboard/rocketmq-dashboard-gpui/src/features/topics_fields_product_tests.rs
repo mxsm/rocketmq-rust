@@ -78,7 +78,7 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
     let primary = config(8, 8, 7).targets.remove(0);
     let second = TopicConfigTargetView {
         target: target("cluster-a", "broker-b", 20911),
-        version: 9,
+        version: Some(9),
         read_queue_count: 10,
         write_queue_count: 16,
         permission: TopicPermission::parse(2).ok(),
@@ -87,11 +87,11 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
     };
     let third = TopicConfigTargetView {
         target: target("cluster-b", "broker-c", 30911),
-        version: 3,
+        version: Some(3),
         ..primary.clone()
     };
     let latest = TopicConfigTargetView {
-        version: 11,
+        version: Some(11),
         read_queue_count: 20,
         write_queue_count: 21,
         permission: TopicPermission::parse(4).ok(),
@@ -172,7 +172,7 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
     );
     assert_eq!(
         first.targets.iter().map(|target| target.version).collect::<Vec<_>>(),
-        [7, 9]
+        [Some(7), Some(9)]
     );
     assert_eq!(
         first.patch,
@@ -202,7 +202,7 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
     assert_eq!(calls.fields.len(), 2);
     assert_eq!(calls.fields[1].targets.len(), 1);
     assert_eq!(calls.fields[1].targets[0].target.broker_name(), "broker-b");
-    assert_eq!(calls.fields[1].targets[0].version, 11);
+    assert_eq!(calls.fields[1].targets[0].version, Some(11));
     let values = latest.editable_values().unwrap().with_patch(calls.fields[1].patch);
     assert_eq!(values.read_queue_count, 12);
     assert_eq!(values.write_queue_count, 21);
