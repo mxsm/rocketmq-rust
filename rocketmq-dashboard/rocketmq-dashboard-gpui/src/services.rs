@@ -1726,6 +1726,11 @@ impl FakeStartupService {
     pub fn ready(snapshot: StartupSnapshot) -> Self {
         Self { result: Ok(snapshot) }
     }
+
+    /// Creates a failing fake.
+    pub fn failed(error: UiError) -> Self {
+        Self { result: Err(error) }
+    }
 }
 
 #[cfg(test)]

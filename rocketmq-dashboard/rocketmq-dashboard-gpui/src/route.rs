@@ -428,8 +428,79 @@ fn parse_consumer_tab(value: &str) -> Result<ConsumerTab, RouteRejection> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{AppRoute, BrokerTab, ConsumerTab, NavigationHistory, RouteKey, TopicTab};
+pub(crate) mod tests {
+    use super::{AppRoute, BrokerTab, ConsumerTab, NavigationHistory, PageCapability, RouteKey, TopicTab};
+
+    pub(crate) const ROUTE_VARIANTS: usize = 19;
+
+    /// Numbers every route variant. A new variant fails to compile here until the baseline covers it.
+    pub(crate) const fn variant_index(route: &AppRoute) -> usize {
+        match route {
+            AppRoute::Login => 0,
+            AppRoute::Dashboard => 1,
+            AppRoute::Topology => 2,
+            AppRoute::Brokers => 3,
+            AppRoute::BrokerDetail { .. } => 4,
+            AppRoute::Topics => 5,
+            AppRoute::TopicDetail { .. } => 6,
+            AppRoute::Consumers => 7,
+            AppRoute::ConsumerDetail { .. } => 8,
+            AppRoute::Producers => 9,
+            AppRoute::Messages => 10,
+            AppRoute::DlqMessages => 11,
+            AppRoute::MessageTrace => 12,
+            AppRoute::Acl => 13,
+            AppRoute::Monitors => 14,
+            AppRoute::Audit => 15,
+            AppRoute::Sessions => 16,
+            AppRoute::OpsSettings => 17,
+            AppRoute::Proxy => 18,
+        }
+    }
+
+    /// Every detail route with each of its tabs.
+    pub(crate) fn detail_routes() -> Vec<AppRoute> {
+        let key = || RouteKey::parse("resource-a").expect("valid key");
+        [BrokerTab::Overview, BrokerTab::Runtime, BrokerTab::Configuration]
+            .map(|tab| AppRoute::BrokerDetail { broker: key(), tab })
+            .into_iter()
+            .chain(
+                [
+                    TopicTab::Overview,
+                    TopicTab::Stats,
+                    TopicTab::Route,
+                    TopicTab::Configuration,
+                    TopicTab::Consumers,
+                ]
+                .map(|tab| AppRoute::TopicDetail { topic: key(), tab }),
+            )
+            .chain(
+                [
+                    ConsumerTab::Overview,
+                    ConsumerTab::Clients,
+                    ConsumerTab::Progress,
+                    ConsumerTab::Configuration,
+                    ConsumerTab::OffsetActions,
+                ]
+                .map(|tab| AppRoute::ConsumerDetail { group: key(), tab }),
+            )
+            .collect()
+    }
+
+    #[test]
+    fn every_detail_tab_round_trips_and_shares_its_list_page() {
+        let routes = detail_routes();
+        assert_eq!(routes.len(), 13);
+        for route in routes {
+            let list = match &route {
+                AppRoute::BrokerDetail { .. } => PageCapability::Brokers,
+                AppRoute::TopicDetail { .. } => PageCapability::Topics,
+                _ => PageCapability::Consumers,
+            };
+            assert_eq!(route.page_capability(), list);
+            assert_eq!(AppRoute::parse(&route.format_path()), Ok(route));
+        }
+    }
 
     #[test]
     fn canonical_routes_round_trip_without_losing_detail_tabs() {

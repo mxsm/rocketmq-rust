@@ -162,7 +162,10 @@ pub const fn is_active(item: &SidebarItem, current: &AppRoute) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{is_active, navigation_groups};
-    use crate::route::{AppRoute, BrokerTab, RouteKey};
+    use crate::route::{
+        AppRoute, BrokerTab, RouteKey,
+        tests::{ROUTE_VARIANTS, detail_routes, variant_index},
+    };
 
     #[test]
     fn broker_detail_selects_the_typed_broker_navigation_item() {
@@ -177,5 +180,29 @@ mod tests {
         };
 
         assert!(is_active(&broker, &current));
+    }
+
+    #[test]
+    fn navigation_covers_every_route_except_sign_in_exactly_once() {
+        let items = navigation_groups()
+            .into_iter()
+            .flat_map(|group| group.items)
+            .collect::<Vec<_>>();
+        assert_eq!(items.len(), 15);
+
+        let mut covered = [false; ROUTE_VARIANTS];
+        for route in items.iter().map(|item| item.route.clone()).chain(detail_routes()) {
+            let owners = items.iter().filter(|item| is_active(item, &route)).count();
+            assert_eq!(owners, 1, "{route} must highlight one navigation item");
+            covered[variant_index(&route)] = true;
+        }
+
+        assert!(items.iter().all(|item| !is_active(item, &AppRoute::Login)));
+        let uncovered = covered
+            .iter()
+            .enumerate()
+            .filter_map(|(index, covered)| (!covered).then_some(index))
+            .collect::<Vec<_>>();
+        assert_eq!(uncovered, [variant_index(&AppRoute::Login)]);
     }
 }
