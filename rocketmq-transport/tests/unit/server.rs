@@ -857,11 +857,14 @@ async fn close_transition_rejects_retained_push_and_request_capabilities() {
         .expect("retained push must not fail operationally"),
         ServerPushResult::SessionClosed
     ));
-    let request_outcome = request
+    let request_result_during_close = request
         .request(consumer_status_request(), Duration::from_secs(1))
         .await
         .expect("retained request must not fail operationally");
-    assert!(matches!(request_outcome, ServerRequestResult::SessionClosed));
+    assert!(matches!(
+        request_result_during_close,
+        ServerRequestResult::SessionClosed
+    ));
     assert_eq!(request.pending_usage().count, 0);
     assert!(
         tokio::time::timeout(Duration::from_millis(50), client.receive_command())
@@ -871,11 +874,11 @@ async fn close_transition_rejects_retained_push_and_request_capabilities() {
     );
 
     release_tx.send(()).expect("release blocked disconnect listener");
-    let close_outcome = close_task
+    let session_close_status = close_task
         .await
         .expect("close task join")
         .expect("ordered close after listener release");
-    assert_eq!(close_outcome, SessionCloseStatus::Closed);
+    assert_eq!(session_close_status, SessionCloseStatus::Closed);
     assert!(client.receive_command().await.is_none());
     running.begin_shutdown();
     running.finish().await;
