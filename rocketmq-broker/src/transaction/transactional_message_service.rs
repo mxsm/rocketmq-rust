@@ -45,7 +45,7 @@ pub(crate) trait TransactionalMessageService: Sync + 'static {
     /// has been written to the store.
     async fn delete_prepare_message(&self, message_ext: &StoredMessage) -> bool;
 
-    /// Commits a transactional message.
+    /// Looks up the prepared message at `request_header.commit_log_offset` for commit.
     ///
     /// # Arguments
     ///
@@ -53,10 +53,12 @@ pub(crate) trait TransactionalMessageService: Sync + 'static {
     ///
     /// # Returns
     ///
-    /// An `OperationResult` indicating the result of the commit operation.
+    /// An `OperationResult` for the lookup. In the default service, `Success` means the
+    /// prepared message was found. The processor still has to validate it, send the final
+    /// message and request removal of the prepared message.
     async fn commit_message(&self, request_header: &EndTransactionRequestHeader) -> OperationResult;
 
-    /// Rolls back a transactional message.
+    /// Looks up the prepared message at `request_header.commit_log_offset` for rollback.
     ///
     /// # Arguments
     ///
@@ -64,7 +66,9 @@ pub(crate) trait TransactionalMessageService: Sync + 'static {
     ///
     /// # Returns
     ///
-    /// An `OperationResult` indicating the result of the rollback operation.
+    /// An `OperationResult` for the lookup. In the default service, `Success` means the
+    /// prepared message was found. The processor still has to validate it and request
+    /// removal of the prepared message.
     async fn rollback_message(&self, request_header: &EndTransactionRequestHeader) -> OperationResult;
 
     /// Checks the state of transactional messages.
