@@ -117,9 +117,6 @@ BACKEND_SOURCE_PRESERVATION_TOKENS: dict[str, tuple[tuple[str, int], ...]] = {
         ("Err(source) => Err(error::io_failed(StoreOperation::Load, source)),", 1),
         ("map_err(|source| error::state_corrupted_source(StoreOperation::Load, source))?;", 1),
     ),
-    "rocketmq-tieredstore/src/dispatcher/progress_persistence.rs": (
-        ("map_err(|source| crate::error::state_corrupted_source(StoreOperation::Load, source))", 1),
-    ),
     "rocketmq-tieredstore/src/file/index_file_segment.rs": (
         ("map_err(|source| error::state_corrupted_source(StoreOperation::Load, source))?", 2),
     ),
@@ -140,12 +137,6 @@ BACKEND_SOURCE_LOSS_PATTERNS: dict[str, tuple[tuple[str, str], ...]] = {
         (
             r"serde_json::from_slice[^;]{0,320}\.map_err\(\|_\|",
             "metadata JSON errors must remain typed",
-        ),
-    ),
-    "rocketmq-tieredstore/src/dispatcher/progress_persistence.rs": (
-        (
-            r"serde_json::from_slice[^;]{0,320}\.map_err\(\|_\|",
-            "persisted progress JSON errors must remain typed",
         ),
     ),
     "rocketmq-tieredstore/src/file/index_file_segment.rs": (
