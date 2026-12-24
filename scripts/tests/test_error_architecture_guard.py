@@ -37,13 +37,20 @@ class ErrorArchitectureGuardTests(unittest.TestCase):
     def setUp(self):
         self.guard = load_guard()
 
+    def test_backend_source_rules_match_current_files(self):
+        self.assertLessEqual(
+            self.guard.BACKEND_SOURCE_LOSS_PATTERNS.keys(),
+            self.guard.BACKEND_SOURCE_PRESERVATION_TOKENS.keys(),
+        )
+        self.assertEqual([], self.guard.check_backend_source_preservation())
+
     def test_rejects_backend_json_source_discard(self):
         findings = self.guard.backend_source_loss_messages(
-            "rocketmq-tieredstore/src/dispatcher/progress_persistence.rs",
-            "serde_json::from_slice(bytes).map_err(|_| corrupted())",
+            "rocketmq-tieredstore/src/metadata/metadata_store.rs",
+            "serde_json::from_slice::<MetadataState>(data).map_err(|_| corrupted())",
         )
 
-        self.assertEqual(["persisted progress JSON errors must remain typed"], findings)
+        self.assertEqual(["metadata JSON errors must remain typed"], findings)
 
     def test_rejects_backend_absence_collapse(self):
         findings = self.guard.backend_source_loss_messages(
