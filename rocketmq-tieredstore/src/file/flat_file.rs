@@ -1048,6 +1048,23 @@ where
             .await
     }
 
+    /// Read one message that was found through an index. Cleanup can expire
+    /// it at any time after the lookup, which is not an error.
+    pub(crate) async fn read_retained_message(&self, offset: u64, length: usize) -> Result<Option<Bytes>, StoreError> {
+        let read = self.read_commit_log(offset, length).await;
+        let retained = self
+            .commit_log_segments
+            .lock()
+            .iter()
+            .any(|segment| segment.contains_committed_range(offset, length));
+        match read {
+            _ if !retained => Ok(None),
+            Ok(Some(bytes)) if bytes.is_empty() => Ok(None),
+            Err(err) if error::is_missing_object(&err) => Ok(None),
+            read => read,
+        }
+    }
+
     pub async fn queue_offset_by_time(&self, timestamp_millis: i64) -> Result<i64, StoreError> {
         self.queue_offset_by_time_with_boundary(timestamp_millis, BoundaryType::Lower)
             .await
@@ -1460,13 +1477,7 @@ where
             let bytes = match read {
                 Ok(bytes) if bytes.is_empty() => return Ok(None),
                 Ok(bytes) => bytes,
-                Err(err)
-                    if std::error::Error::source(&err)
-                        .and_then(|source| source.downcast_ref::<std::io::Error>())
-                        .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    return Ok(None)
-                }
+                Err(err) if error::is_missing_object(&err) => return Ok(None),
                 Err(err) => return Err(err),
             };
             if bytes.len() as u64 != limit - cursor {

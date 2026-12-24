@@ -46,6 +46,14 @@ pub(crate) fn io_failed(operation: StoreOperation, source: std::io::Error) -> St
     source_error(&rocketmq_error::STORAGE_IO_FAILED, operation, source)
 }
 
+/// The provider object does not exist. Cleanup deletes objects before it
+/// updates the queue, so a concurrent read can meet this.
+pub(crate) fn is_missing_object(error: &StoreError) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub(crate) fn state_corrupted(operation: StoreOperation) -> StoreError {
     contract_error(&rocketmq_error::STORAGE_STATE_CORRUPTED, operation)
 }

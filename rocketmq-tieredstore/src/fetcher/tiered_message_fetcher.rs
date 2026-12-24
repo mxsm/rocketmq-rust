@@ -564,7 +564,7 @@ where
                         continue;
                     };
                     if let Some(message) = flat_file
-                        .read_commit_log(entry.commit_log_offset, entry.message_size)
+                        .read_retained_message(entry.commit_log_offset, entry.message_size)
                         .await?
                     {
                         self.verify_frame(&message)?;
@@ -1342,6 +1342,63 @@ mod tests {
             .await?;
 
         assert_eq!(result.values, vec![Bytes::from_static(b"second")]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_message_skips_only_hits_that_cleanup_has_deleted() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = Arc::new(TieredStoreConfig {
+            store_path_root_dir: root.path().to_path_buf(),
+            index_file_max_hash_slot_num: 8,
+            index_file_max_index_num: 16,
+            ..TieredStoreConfig::default()
+        });
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let provider = crate::PosixProvider::new(root.path().to_path_buf());
+        let files = Arc::new(TieredFlatFileStore::new(config.clone(), metadata, provider));
+        for (queue_id, body) in [(0, "first"), (1, "second"), (2, "third")] {
+            let file = files.get_or_create("TopicA".to_owned(), queue_id)?;
+            let offset = file.append_commit_log(Bytes::from_static(body.as_bytes()), 100).await?;
+            let unit = ConsumeQueueUnit {
+                commit_log_offset: offset as i64,
+                size: body.len() as i32,
+                tags_code: 1,
+            };
+            file.append_consume_queue(0, unit, 100).await?;
+            file.commit().await?;
+            let request = IndexFixture {
+                topic: "TopicA".to_owned(),
+                queue_id,
+                queue_offset: 0,
+                message_size: body.len() as i32,
+                store_timestamp: 100,
+                keys: Some("key".to_owned()),
+                uniq_key: None,
+                offset_id: None,
+            };
+            files.append_index(&request, offset).await?;
+        }
+        let log = |queue_id: i32| {
+            root.path()
+                .join(format!("TopicA/{queue_id}/commitlog"))
+                .join(format!("{:020}", 0))
+        };
+        assert!(log(1).is_file());
+        // Cleanup removes the object first and updates the queue afterwards.
+        std::fs::remove_file(log(1)).unwrap();
+        let fetcher = DefaultTieredMessageFetcher::new(config, files);
+        let query = || fetcher.query_message("TopicA".to_owned(), "key".to_owned(), 10, 0, 200);
+        assert_eq!(query().await?.values, ["first", "third"].map(Bytes::from));
+
+        // Any other failure must reach the caller.
+        std::fs::remove_file(log(2)).unwrap();
+        std::fs::create_dir(log(2)).unwrap();
+        fetcher
+            .flat_file_store
+            .read_ahead_cache
+            .invalidate_path(&format!("TopicA/2/commitlog/{:020}", 0));
+        assert!(query().await.is_err());
         Ok(())
     }
 
