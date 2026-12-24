@@ -80,7 +80,8 @@ fn topology_header_retains_readable_width_and_separates_controls_after_window_re
         let description = cx.debug_bounds("page-description").unwrap();
         let refresh = cx.debug_bounds("topology-refresh").unwrap();
         assert!(
-            description.size.width >= content.size.width - px(60.),
+            // The widest gutter is 32 pixels at each side.
+            description.size.width >= content.size.width - px(64.),
             "subtitle collapsed at {width}: {description:?}; content {content:?}"
         );
         assert!(
@@ -91,7 +92,10 @@ fn topology_header_retains_readable_width_and_separates_controls_after_window_re
             refresh.top() >= description.bottom(),
             "page actions must follow the complete heading"
         );
-        assert!(refresh.right() <= px(width));
+        assert!(
+            refresh.right() <= content.right(),
+            "page content must not extend past its limited width at {width}"
+        );
         for selector in [
             "topology-cluster",
             "topology-all-clusters",

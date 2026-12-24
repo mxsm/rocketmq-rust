@@ -252,7 +252,10 @@ pub struct RocketmqDashboard {
     session: SessionState,
     login: LoginForm,
     login_security_recovery: bool,
+    panels: shell::ShellPanels,
     navigation_trigger_focus: FocusHandle,
+    connection_trigger_focus: FocusHandle,
+    connection_panel_focus: FocusHandle,
     dirty_confirmation_focus: FocusHandle,
     pending_discard: Option<PendingDiscardAction>,
     legacy_pages: LegacyPageCache,
@@ -302,6 +305,7 @@ impl RocketmqDashboard {
         subscriptions.extend(Self::consumer_subscriptions(&legacy_pages, window, cx));
         subscriptions.push(Self::topology_subscription(&legacy_pages, window, cx));
         subscriptions.push(Self::session_focus_subscription(window, cx));
+        subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| this.sync_shell_size(window, cx)));
         let mut dashboard = Self {
             language_picker: LanguagePicker::new(window, cx),
             services,
@@ -326,7 +330,10 @@ impl RocketmqDashboard {
             session: SessionState::signed_out(),
             login,
             login_security_recovery: false,
+            panels: shell::ShellPanels::default(),
             navigation_trigger_focus: cx.focus_handle().tab_stop(true),
+            connection_trigger_focus: cx.focus_handle().tab_stop(true),
+            connection_panel_focus: cx.focus_handle(),
             dirty_confirmation_focus: cx.focus_handle().tab_stop(false),
             pending_discard: None,
             legacy_pages,
@@ -950,6 +957,7 @@ impl RocketmqDashboard {
     }
 
     fn finish_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panels.connection = false;
         let _ = self.login_epoch.advance();
         let revision = self
             .configuration_revision
@@ -996,6 +1004,7 @@ impl RocketmqDashboard {
         subscriptions.extend(Self::consumer_subscriptions(&pages, window, cx));
         subscriptions.push(Self::topology_subscription(&pages, window, cx));
         subscriptions.push(Self::session_focus_subscription(window, cx));
+        subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| this.sync_shell_size(window, cx)));
         self.subscriptions = subscriptions;
         self.legacy_pages = pages;
     }

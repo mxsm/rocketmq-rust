@@ -556,7 +556,7 @@ impl Render for DashboardView {
         let layout = DashboardLayout::for_width(f32::from(window.viewport_size().width));
         div()
             .size_full()
-            .px_6()
+            .px(crate::components::app_shell::page_gutter(window))
             .pb_6()
             .flex()
             .flex_col()

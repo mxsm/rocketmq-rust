@@ -493,7 +493,7 @@ impl BrokersView {
 }
 
 impl Render for BrokersView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cluster = self
             .store
             .filter
@@ -539,7 +539,7 @@ impl Render for BrokersView {
                 view.open_selected(BrokerTab::Overview, window, cx);
             }))
             .size_full()
-            .px_6()
+            .px(crate::components::app_shell::page_gutter(window))
             .pb_6()
             .flex()
             .flex_col()

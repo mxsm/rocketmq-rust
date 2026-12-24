@@ -326,33 +326,102 @@ fn environment_profile_controls_create_switch_and_clear_previous_resource_state(
     runtime.shutdown_runtime_blocking().unwrap();
 }
 
-fn assert_topbar_layout(cx: &mut gpui::VisualTestContext, full_status: bool) {
+fn assert_topbar_layout(cx: &mut gpui::VisualTestContext, width: f32, height: f32) {
+    let layout = crate::components::app_shell::ShellLayout::new(size(px(width), px(height)));
     let topbar = cx.debug_bounds("topbar").expect("Topbar should be drawn");
-    let title = cx.debug_bounds("topbar-title").expect("route title should be drawn");
     let content = cx.debug_bounds("page-content").expect("page content should be drawn");
 
-    assert_eq!(topbar.size.height, crate::components::topbar::TOPBAR_HEIGHT);
-    assert!(title.origin.y >= topbar.origin.y);
-    assert!(title.origin.y + title.size.height <= topbar.origin.y + topbar.size.height);
-    assert!(title.origin.x + title.size.width <= topbar.origin.x + topbar.size.width);
-    assert!(content.origin.y >= topbar.origin.y + topbar.size.height);
-
-    if full_status {
-        for selector in [
-            "topbar-nameserver",
-            "topbar-scope",
-            "topbar-tls",
-            "topbar-revision",
-            "topbar-admin",
-            "topbar-session",
-            "topbar-health",
-        ] {
-            assert!(cx.debug_bounds(selector).is_some(), "missing full status: {selector}");
-        }
-        assert!(cx.debug_bounds("topbar-compact-status").is_none());
-    } else {
-        assert!(cx.debug_bounds("topbar-compact-status").is_some());
+    assert_eq!(topbar.size.height, layout.topbar);
+    assert!(content.top() >= topbar.bottom());
+    for selector in [
+        "navigation-trigger",
+        "go-back",
+        "go-forward",
+        "topbar-environment",
+        "topbar-connection-status",
+        "toggle-theme",
+        "toggle-fullscreen",
+    ] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing Topbar control: {selector}"));
+        assert!(
+            bounds.left() >= topbar.left()
+                && bounds.right() <= topbar.right()
+                && bounds.top() >= topbar.top()
+                && bounds.bottom() <= topbar.bottom(),
+            "{selector} must stay inside the Topbar: {bounds:?} in {topbar:?}"
+        );
     }
+}
+
+/// Opens the connection panel with the keyboard and reads every field inside the window.
+fn assert_connection_panel_with_keyboard(width: f32, height: f32, cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let app_services = services(
+        StartupSnapshot {
+            configuration_revision: 7,
+            login_required: false,
+            has_valid_session: false,
+        },
+        FakeAuthService::authenticated(),
+    );
+    let capture = Rc::new(RefCell::new(None));
+    let captured = capture.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let dashboard = cx.new(|cx| super::RocketmqDashboard::with_services(window, app_services, cx));
+        captured.replace(Some(dashboard.clone()));
+        Root::new(dashboard, window, cx)
+    });
+    cx.run_until_parked();
+    let dashboard = capture.borrow_mut().take().unwrap();
+    let area = size(px(width), px(height));
+    cx.simulate_resize(area);
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..2 {
+            cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+        }
+    };
+    draw(cx);
+    assert_topbar_layout(cx, width, height);
+    // Disabled authentication has no operator and nothing to sign out from.
+    assert!(cx.debug_bounds("topbar-account").is_none());
+    assert!(cx.debug_bounds("sign-out").is_none());
+    assert!(cx.debug_bounds("connection-panel").is_none());
+
+    cx.update(|window, app| dashboard.read(app).connection_trigger_focus.focus(window));
+    draw(cx);
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    draw(cx);
+    for selector in [
+        "connection-nameserver",
+        "connection-scope",
+        "connection-tls",
+        "connection-revision",
+        "connection-admin",
+        "connection-session",
+        "connection-health",
+        "refresh-settings",
+        "open-ops-settings",
+    ] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing connection field: {selector}"));
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(width) && bounds.bottom() <= px(height),
+            "{selector} must be readable at {width}: {bounds:?}"
+        );
+    }
+
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, app| {
+        let dashboard = dashboard.read(app);
+        assert!(!dashboard.panels.connection);
+        assert!(dashboard.connection_trigger_focus.is_focused(window));
+    });
 }
 
 #[gpui::test]
@@ -395,46 +464,12 @@ fn consumer_page_description_stays_inside_narrow_content(cx: &mut gpui::TestAppC
 
 #[gpui::test]
 fn topbar_layout_is_fixed_and_complete_at_1440(cx: &mut gpui::TestAppContext) {
-    cx.update(gpui_component::init);
-    let app_services = services(
-        StartupSnapshot {
-            configuration_revision: 7,
-            login_required: false,
-            has_valid_session: false,
-        },
-        FakeAuthService::authenticated(),
-    );
-    let (root, cx) = cx.add_window_view(move |window, cx| {
-        let dashboard = cx.new(|cx| super::RocketmqDashboard::with_services(window, app_services, cx));
-        Root::new(dashboard, window, cx)
-    });
-    cx.run_until_parked();
-    cx.simulate_resize(size(px(1440.), px(900.)));
-    cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
-
-    assert_topbar_layout(cx, true);
+    assert_connection_panel_with_keyboard(1440., 900., cx);
 }
 
 #[gpui::test]
 fn topbar_layout_is_fixed_and_compact_at_960(cx: &mut gpui::TestAppContext) {
-    cx.update(gpui_component::init);
-    let app_services = services(
-        StartupSnapshot {
-            configuration_revision: 7,
-            login_required: false,
-            has_valid_session: false,
-        },
-        FakeAuthService::authenticated(),
-    );
-    let (root, cx) = cx.add_window_view(move |window, cx| {
-        let dashboard = cx.new(|cx| super::RocketmqDashboard::with_services(window, app_services, cx));
-        Root::new(dashboard, window, cx)
-    });
-    cx.run_until_parked();
-    cx.simulate_resize(size(px(960.), px(900.)));
-    cx.draw(point(px(0.), px(0.)), size(px(960.), px(900.)), |_, _| root.clone());
-
-    assert_topbar_layout(cx, false);
+    assert_connection_panel_with_keyboard(960., 640., cx);
 }
 
 #[test]
@@ -705,7 +740,7 @@ fn real_product_app_path_uses_store_fake_provider_enter_login_security_sign_out_
 
     cx.simulate_resize(size(px(1024.), px(720.)));
     cx.draw(point(px(0.), px(0.)), size(px(1024.), px(720.)), |_, _| root.clone());
-    assert_topbar_layout(cx, false);
+    assert_topbar_layout(cx, 1024., 720.);
     let topbar = cx.debug_bounds("topbar").unwrap();
     let fullscreen = cx.debug_bounds("toggle-fullscreen").unwrap();
     assert!(fullscreen.size.width > px(0.));

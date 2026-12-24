@@ -228,6 +228,11 @@ impl SessionState {
         self.username.is_some()
     }
 
+    /// Display name of the signed-in operator.
+    pub(crate) fn username(&self) -> Option<&str> {
+        self.username.as_deref()
+    }
+
     /// Clears the complete marker.
     pub fn clear(&mut self) {
         self.username = None;

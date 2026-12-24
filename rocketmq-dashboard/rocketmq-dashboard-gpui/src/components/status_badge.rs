@@ -14,7 +14,7 @@
 
 //! Compact status label.
 
-use gpui::{App, Div, ParentElement as _, Styled as _, div, px};
+use gpui::{App, Div, Hsla, ParentElement as _, Styled as _, div, px};
 use gpui_component::StyledExt as _;
 
 use crate::theme::ActivePalette as _;
@@ -27,17 +27,26 @@ pub(crate) enum BadgeTone {
     /// The active choice.
     Accent,
     Success,
+    Warning,
     Danger,
 }
 
+impl BadgeTone {
+    /// Background and text color.
+    pub(crate) fn colors(self, cx: &App) -> (Hsla, Hsla) {
+        let palette = cx.palette();
+        match self {
+            Self::Neutral => (palette.neutral, palette.secondary_text),
+            Self::Accent => (palette.primary.surface, palette.accent),
+            Self::Success => (palette.success.surface, palette.success.base),
+            Self::Warning => (palette.warning.surface, palette.warning.base),
+            Self::Danger => (palette.danger.surface, palette.danger.base),
+        }
+    }
+}
+
 pub(crate) fn render(label: &str, tone: BadgeTone, cx: &App) -> Div {
-    let palette = cx.palette();
-    let (background, foreground) = match tone {
-        BadgeTone::Neutral => (palette.neutral, palette.secondary_text),
-        BadgeTone::Accent => (palette.primary.surface, palette.accent),
-        BadgeTone::Success => (palette.success.surface, palette.success.base),
-        BadgeTone::Danger => (palette.danger.surface, palette.danger.base),
-    };
+    let (background, foreground) = tone.colors(cx);
     div()
         .px_2()
         .py(px(2.))

@@ -540,7 +540,7 @@ impl TopicsView {
 }
 
 impl Render for TopicsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.store.visible_page();
         let refreshing = matches!(self.store.inventory.state, Loadable::Refreshing(_));
         let initial_error = match &self.store.inventory.state {
@@ -611,7 +611,7 @@ impl Render for TopicsView {
         div()
             .id("topics-page")
             .size_full()
-            .px_6()
+            .px(crate::components::app_shell::page_gutter(window))
             .pb_6()
             .flex()
             .flex_col()

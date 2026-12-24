@@ -266,7 +266,7 @@ impl ProxyView {
 }
 
 impl Render for ProxyView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         if !self.loaded {
             return div().size_full().child(states::loading_state(cx));
@@ -367,7 +367,7 @@ impl Render for ProxyView {
             div()
                 .size_full()
                 .overflow_y_scrollbar()
-                .px_6()
+                .px(crate::components::app_shell::page_gutter(window))
                 .pb_6()
                 .flex()
                 .flex_col()

@@ -326,7 +326,7 @@ fn unreachable_connection_projects_connecting_then_failed_with_real_health_seman
             &services.connection_state(),
             &SessionState::signed_out(),
         );
-        assert_eq!(connecting.admin_session_label(), "Admin: Connecting");
+        assert_eq!(connecting.admin_session_label(), "Connecting");
         assert_eq!(connecting.health, "Health unknown");
 
         release.send(()).expect("release provider");
@@ -337,7 +337,7 @@ fn unreachable_connection_projects_connecting_then_failed_with_real_health_seman
             &SessionState::signed_out(),
         );
         assert_eq!(failed.revision, 1);
-        assert_eq!(failed.admin_session_label(), "Admin: Failed");
+        assert_eq!(failed.admin_session_label(), "Failed");
         assert_eq!(failed.health, "Unavailable");
     });
     runtime.shutdown_runtime_blocking().expect("shutdown");

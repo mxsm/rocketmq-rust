@@ -14,16 +14,13 @@
 
 //! Safe real connection labels shown by the shell Topbar.
 
-use gpui::{Pixels, px};
 use std::fmt;
 
 use rocketmq_dashboard_common::{AdminSessionStatus, ConnectionScope, EndpointAvailability};
 
-use crate::i18n::{tr, tr_format};
+use crate::components::status_badge::BadgeTone;
+use crate::i18n::tr;
 use crate::services::{GlobalConnectionState, SessionState};
-
-/// The fixed height shared by every Topbar layout branch.
-pub const TOPBAR_HEIGHT: Pixels = px(56.);
 
 /// Complete non-sensitive Topbar projection.
 #[derive(Clone, PartialEq, Eq)]
@@ -33,6 +30,8 @@ pub struct ConnectionSummary {
     nameserver_configured: bool,
     scope_configured: bool,
     signed_in: bool,
+    /// Name of the selected environment, or the selected NameServer without an environment.
+    pub environment: String,
     /// Selected NameServer or explicit absence.
     pub nameserver: String,
     /// Active NameServer/Proxy query scope.
@@ -40,11 +39,20 @@ pub struct ConnectionSummary {
     /// TLS state.
     pub tls: &'static str,
     /// Local dashboard session state.
-    pub session: String,
+    pub session: &'static str,
     /// Real Admin provider lifecycle state for the same revision.
     pub admin_session: AdminSessionStatus,
     /// Current availability result.
     pub health: &'static str,
+}
+
+/// One row of the connection panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionField {
+    /// Stable selector of the row.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub value: String,
 }
 
 impl fmt::Debug for ConnectionSummary {
@@ -70,20 +78,26 @@ impl ConnectionSummary {
             .current_nameserver
             .clone()
             .unwrap_or_else(|| tr("Not configured").into());
+        let environment = state
+            .environments
+            .as_ref()
+            .and_then(|catalog| catalog.profiles.iter().find(|profile| profile.id == catalog.active_id))
+            .map_or_else(|| nameserver.clone(), |profile| profile.name.clone());
         let scope = match state.config.scope {
-            ConnectionScope::NameServer => tr("Scope: NameServer").into(),
-            ConnectionScope::Proxy => state.config.current_proxy.as_ref().map_or_else(
-                || tr("Scope: Proxy not configured").into(),
-                |proxy| tr_format!("Proxy: %{proxy}", proxy = proxy),
-            ),
+            ConnectionScope::NameServer => "NameServer".into(),
+            ConnectionScope::Proxy => state
+                .config
+                .current_proxy
+                .as_ref()
+                .map_or_else(|| tr("Proxy not configured").into(), |proxy| format!("Proxy {proxy}")),
         };
         let signed_in = state.config.auth.enabled && session.is_authenticated();
         let session = if !state.config.auth.enabled {
-            tr("Auth off").into()
+            "Auth off"
         } else if signed_in {
-            tr("Signed in").into()
+            "Signed in"
         } else {
-            tr("Signed out").into()
+            "Signed out"
         };
         let health = match state.health.as_ref().map(|health| health.availability) {
             None if state.session.status == AdminSessionStatus::Failed => "Unavailable",
@@ -96,38 +110,66 @@ impl ConnectionSummary {
             nameserver_configured: state.config.current_nameserver.is_some(),
             scope_configured: state.config.scope == ConnectionScope::NameServer || state.config.current_proxy.is_some(),
             signed_in,
+            environment,
             nameserver,
             scope,
-            tls: tr(if state.config.transport.use_tls {
-                "TLS on"
-            } else {
-                "TLS off"
-            }),
+            tls: if state.config.transport.use_tls { "On" } else { "Off" },
             session,
             admin_session: state.session.status.clone(),
             health,
         }
     }
 
-    /// Concise lifecycle label used by the Topbar without formatting the full state.
-    pub fn admin_session_label(&self) -> &'static str {
-        tr(match self.admin_session {
-            AdminSessionStatus::NotConfigured => "Admin: Not configured",
-            AdminSessionStatus::Connecting => "Admin: Connecting",
-            AdminSessionStatus::Connected => "Admin: Ready",
-            AdminSessionStatus::Failed => "Admin: Failed",
-            AdminSessionStatus::Closed => "Admin: Closed",
-        })
+    /// Lifecycle of the Admin connection without formatting the full state.
+    pub const fn admin_session_label(&self) -> &'static str {
+        match self.admin_session {
+            AdminSessionStatus::NotConfigured => "Not configured",
+            AdminSessionStatus::Connecting => "Connecting",
+            AdminSessionStatus::Connected => "Ready",
+            AdminSessionStatus::Failed => "Failed",
+            AdminSessionStatus::Closed => "Closed",
+        }
     }
 
-    /// Concise status projection for narrow windows; all three values remain real state.
-    pub fn compact_label(&self) -> String {
-        tr_format!(
-            "Rev %{revision} · %{admin} · %{health}",
-            revision = self.revision,
-            admin = self.admin_session_label(),
-            health = tr(self.health)
-        )
+    /// State shown permanently in the Topbar. A failure is never reachable only through the panel.
+    pub fn status(&self) -> (BadgeTone, &'static str) {
+        if !self.nameserver_configured {
+            return (BadgeTone::Warning, "Not configured");
+        }
+        match self.admin_session {
+            AdminSessionStatus::Connecting => (BadgeTone::Neutral, "Connecting"),
+            AdminSessionStatus::Closed => (BadgeTone::Neutral, "Closed"),
+            _ => (
+                match self.health {
+                    "Available" => BadgeTone::Success,
+                    "Unavailable" => BadgeTone::Danger,
+                    _ => BadgeTone::Neutral,
+                },
+                self.health,
+            ),
+        }
+    }
+
+    /// Every connection field in display order.
+    pub fn fields(&self) -> [ConnectionField; 7] {
+        let field = |id, label, value: &str| ConnectionField {
+            id,
+            label,
+            value: value.to_owned(),
+        };
+        [
+            field("connection-nameserver", "NameServer", &self.nameserver),
+            field("connection-scope", "Query scope", &self.scope),
+            field("connection-tls", "TLS", tr(self.tls)),
+            field(
+                "connection-revision",
+                "Configuration revision",
+                &self.revision.to_string(),
+            ),
+            field("connection-admin", "Admin connection", tr(self.admin_session_label())),
+            field("connection-session", "Dashboard session", tr(self.session)),
+            field("connection-health", "Availability", tr(self.health)),
+        ]
     }
 }
 
@@ -140,7 +182,9 @@ mod tests {
         let summary = ConnectionSummary::from_state(&GlobalConnectionState::default(), &SessionState::signed_out());
 
         assert_eq!(summary.nameserver, "Not configured");
-        assert_eq!(summary.scope, "Scope: NameServer");
+        assert_eq!(summary.scope, "NameServer");
+        assert_eq!(summary.environment, "Not configured");
+        assert_eq!(summary.status(), (BadgeTone::Warning, "Not configured"));
         assert_eq!(summary.session, "Auth off");
         assert_eq!(summary.admin_session, AdminSessionStatus::NotConfigured);
         assert_eq!(summary.health, "Health unknown");
@@ -156,29 +200,41 @@ mod tests {
         let connecting = ConnectionSummary::from_state(&state, &SessionState::for_username("private-user".into()));
 
         assert_eq!(connecting.revision, 41);
-        assert_eq!(connecting.admin_session_label(), "Admin: Connecting");
+        assert_eq!(connecting.admin_session_label(), "Connecting");
         assert_eq!(connecting.health, "Health unknown");
 
         state.session.status = AdminSessionStatus::Failed;
         let failed = ConnectionSummary::from_state(&state, &SessionState::for_username("private-user".into()));
         let debug = format!("{failed:?}");
-        assert_eq!(failed.admin_session_label(), "Admin: Failed");
+        assert_eq!(failed.admin_session_label(), "Failed");
         assert_eq!(failed.health, "Unavailable");
+        assert_eq!(failed.status(), (BadgeTone::Danger, "Unavailable"));
         for value in ["sensitive-name-server:9876", "private-user"] {
             assert!(!debug.contains(value));
         }
     }
 
     #[test]
-    fn compact_projection_retains_revision_admin_and_health_semantics() {
+    fn panel_fields_retain_revision_admin_and_health_semantics() {
         let mut state = GlobalConnectionState::default();
         state.config.revision = 7;
+        state.config.current_nameserver = Some("127.0.0.1:9876".into());
         state.session.status = AdminSessionStatus::Connecting;
         let summary = ConnectionSummary::from_state(&state, &SessionState::signed_out());
 
-        let compact = summary.compact_label();
-        assert!(compact.contains("Rev 7"));
-        assert!(compact.contains("Admin: Connecting"));
-        assert!(compact.contains("Health unknown"));
+        assert_eq!(summary.status(), (BadgeTone::Neutral, "Connecting"));
+        let values = summary.fields().map(|field| field.value);
+        assert_eq!(
+            values,
+            [
+                "127.0.0.1:9876",
+                "NameServer",
+                "Off",
+                "7",
+                "Connecting",
+                "Auth off",
+                "Health unknown"
+            ]
+        );
     }
 }

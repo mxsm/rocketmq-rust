@@ -448,7 +448,7 @@ impl ProducersView {
 }
 
 impl Render for ProducersView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.store.page();
         let partial = self
             .store
@@ -498,7 +498,7 @@ impl Render for ProducersView {
         div()
             .id("producers-page")
             .size_full()
-            .px_6()
+            .px(crate::components::app_shell::page_gutter(window))
             .pb_6()
             .flex()
             .flex_col()
