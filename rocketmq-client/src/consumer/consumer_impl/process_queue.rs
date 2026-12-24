@@ -357,7 +357,17 @@ impl ProcessQueue {
         let mut store = self.store.write();
 
         self.last_consume_timestamp.store(now, Ordering::Release);
+        self.remove_messages_locked(&mut store, messages)
+    }
 
+    pub(crate) fn discard_rejected_batch(&self, messages: &[Arc<StoredMessage>]) {
+        let mut store = self.store.write();
+        self.remove_messages_locked(&mut store, messages);
+        // LitePull never delivered this batch. Draining earlier requests must not commit past it.
+        store.queue_offset_max = store.messages.offset_span().map_or(0, |(_, max)| max);
+    }
+
+    fn remove_messages_locked(&self, store: &mut ProcessQueueStore, messages: &[Arc<StoredMessage>]) -> i64 {
         if store.messages.is_empty() {
             return -1;
         }
@@ -392,7 +402,7 @@ impl ProcessQueue {
             if store.messages.is_empty() {
                 self.reset_offset_snapshot();
             } else if snapshot_touched {
-                self.refresh_offset_snapshot(&store);
+                self.refresh_offset_snapshot(store);
             }
         }
 

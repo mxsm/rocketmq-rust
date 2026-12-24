@@ -2075,7 +2075,7 @@ impl DefaultLitePullConsumerImpl {
             self.enqueue_consume_request(LitePullConsumeRequest::new(messages, mq.clone(), process_queue.clone()))
         {
             self.consume_request_flow_control_times.fetch_add(1, Ordering::Relaxed);
-            process_queue.remove_message(&cached_messages).await;
+            process_queue.discard_rejected_batch(&cached_messages);
             process_queue.set_consuming(false);
             self.assigned_message_queue
                 .update_pull_offset(mq, retry_offset, process_queue)
@@ -4802,6 +4802,44 @@ mod tests {
         assert_eq!(first[0].queue_offset(), 0);
         assert_eq!(second[0].queue_offset(), 1);
         assert_eq!(impl_.assigned_message_queue.get_consume_offset(&mq).await, 2);
+    }
+
+    #[tokio::test]
+    async fn rejected_lite_pull_batch_does_not_advance_the_consumed_offset() {
+        let consumer = DefaultLitePullConsumerImpl::new(
+            crate::runtime::test_client_runtime("lite-pull-rejected-batch-test"),
+            Arc::new(ClientConfig::default()),
+            Arc::new(LitePullConsumerConfig {
+                pull_threshold_for_all: 1,
+                auto_commit: false,
+                ..Default::default()
+            }),
+        );
+        consumer.set_service_state(ServiceState::Running);
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        consumer.assigned_message_queue.put(mq.clone()).await;
+        let queue = consumer.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        let message = |offset| Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(offset));
+
+        consumer
+            .cache_lite_pull_batch(vec![message(0)], &mq, &queue, 0)
+            .await
+            .unwrap();
+        assert!(consumer.check_flow_control(&mq, &queue).await.unwrap().is_none());
+        let rejected = consumer
+            .cache_lite_pull_batch(vec![message(1), message(2)], &mq, &queue, 1)
+            .await;
+        assert!(rejected.is_err());
+        assert_eq!(consumer.assigned_message_queue.get_pull_offset(&mq).await, 1);
+        assert_eq!(consumer.poll(0).await.unwrap()[0].queue_offset(), 0);
+        assert_eq!(consumer.assigned_message_queue.get_consume_offset(&mq).await, 1);
+
+        consumer
+            .cache_lite_pull_batch(vec![message(1)], &mq, &queue, 1)
+            .await
+            .unwrap();
+        assert_eq!(consumer.poll(0).await.unwrap()[0].queue_offset(), 1);
+        assert_eq!(consumer.assigned_message_queue.get_consume_offset(&mq).await, 2);
     }
 
     #[test]
