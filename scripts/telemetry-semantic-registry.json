@@ -6372,6 +6372,31 @@
       }
     },
     {
+      "id": "rocketmq_tiered_store_events_total",
+      "source_symbol": "TIERED_STORE_EVENTS_TOTAL",
+      "signal_type": "metric",
+      "kind": "counter",
+      "unit": "{event}",
+      "owner": "tiered-store",
+      "catalog": "rust",
+      "family": "recovery-cache",
+      "stability": "stable",
+      "attributes": [
+        "event"
+      ],
+      "cardinality_budget": 10000,
+      "privacy": "operational",
+      "sampling": {
+        "strategy": "aggregate"
+      },
+      "deprecation": {
+        "status": "active",
+        "since": "1.0.0",
+        "replacement": null,
+        "remove_after": null
+      }
+    },
+    {
       "id": "RocketMQ BROKER RECEIVE_SEND",
       "source_symbol": "BROKER_RECEIVE_SEND",
       "signal_type": "span",

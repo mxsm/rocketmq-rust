@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use rocketmq_observability::metrics::tiered_store::TieredStoreEvent;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::time::Instant;
@@ -159,6 +160,30 @@ impl<P: TieredStoreProvider> Queue<P> {
         Ok(())
     }
 
+    /// Continue after messages that local retention removed before their
+    /// upload. Adjacent losses extend one gap and are reported once.
+    async fn record_loss(
+        &mut self,
+        ctx: &Context<P>,
+        file: &TieredFlatFile<P>,
+        start: i64,
+        end: i64,
+    ) -> Result<(), StoreError> {
+        let gaps = file.record_pull_gap(start, end).await?;
+        if gaps > self.gaps {
+            ctx.metrics.record_event(TieredStoreEvent::QueueGap);
+            tracing::warn!(
+                topic = %self.signal.topic,
+                queue_id = self.signal.queue_id,
+                start,
+                end,
+                "local messages were lost before their tiered upload"
+            );
+        }
+        self.gaps = gaps;
+        Ok(())
+    }
+
     async fn step(&mut self, ctx: &Context<P>, draining: bool) -> Result<Option<Instant>, StoreError> {
         let topic = self.signal.topic.as_str();
         let id = self.signal.queue_id;
@@ -288,7 +313,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             if self.batch.len() > 0 {
                 self.flush(ctx, &file).await?;
             } else {
-                self.gaps = file.record_pull_gap(cursor, range.min_offset).await?;
+                self.record_loss(ctx, &file, cursor, range.min_offset).await?;
             }
             return Ok(Some(Instant::now()));
         }
@@ -410,7 +435,7 @@ impl<P: TieredStoreProvider> Queue<P> {
                             .source
                             .queue_range(topic, id)
                             .map_or(next + 1, |r| r.min_offset.max(next + 1));
-                        self.gaps = file.record_pull_gap(next, minimum).await?;
+                        self.record_loss(ctx, &file, next, minimum).await?;
                         return Ok(Some(Instant::now()));
                     }
                     full = true;
@@ -434,6 +459,7 @@ impl<P: TieredStoreProvider> Queue<P> {
                 if let Err(cause) = crate::crc::verify(&message.bytes) {
                     self.batch.release(size);
                     ctx.metrics.record_commit_failure();
+                    ctx.metrics.record_event(TieredStoreEvent::UploadCrcFailure);
                     tracing::warn!(topic, queue_id = id, offset = next, "invalid local CommitLog frame");
                     return Err(crate::error::state_corrupted_source(
                         StoreOperation::AppendDerived,

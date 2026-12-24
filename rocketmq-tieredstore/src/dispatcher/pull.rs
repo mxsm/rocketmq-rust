@@ -23,7 +23,7 @@ mod scheduler;
 mod tests;
 mod watermark;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
@@ -46,7 +46,6 @@ struct Context<P: TieredStoreProvider> {
     files: Arc<TieredFlatFileStore<P>>,
     signals: Arc<QueueWatermarks>,
     used: Arc<AtomicUsize>,
-    repairs: AtomicU64,
     metrics: Arc<TieredStoreMetrics>,
     stop: CancellationToken,
     role: role::Role,
@@ -131,7 +130,6 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
             files,
             signals,
             used: Arc::default(),
-            repairs: AtomicU64::default(),
             metrics,
             role: role::Role::new(&stop),
             stop,

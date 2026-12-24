@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
 use rocketmq_model::boundary_type::BoundaryType;
-use rocketmq_observability::metrics::tiered_store::TieredStoreMetrics;
+use rocketmq_observability::metrics::tiered_store::{TieredStoreEvent, TieredStoreMetrics};
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
@@ -102,7 +101,6 @@ where
     config: Arc<TieredStoreConfig>,
     flat_file_store: Arc<TieredFlatFileStore<P>>,
     metrics: Arc<TieredStoreMetrics>,
-    crc_failures: Arc<AtomicU64>,
 }
 
 impl<P> DefaultTieredMessageFetcher<P>
@@ -122,21 +120,20 @@ where
             config,
             flat_file_store,
             metrics,
-            crc_failures: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Number of invalid frames rejected by this fetcher, including prefetch
-    /// attempts and key queries. Clones share the same counter.
+    /// Number of invalid frames rejected by reads of this store, including
+    /// prefetch attempts and key queries.
     pub fn crc_failures(&self) -> u64 {
-        self.crc_failures.load(Ordering::Relaxed)
+        self.metrics.event_total(TieredStoreEvent::ReadCrcFailure)
     }
 
     #[inline]
     fn verify_frame(&self, bytes: &Bytes) -> Result<(), StoreError> {
         if self.config.crc_check_enable {
             crate::crc::verify(bytes).map_err(|cause| {
-                self.crc_failures.fetch_add(1, Ordering::Relaxed);
+                self.metrics.record_event(TieredStoreEvent::ReadCrcFailure);
                 // The existing read policy falls back only with a local copy.
                 crate::error::source_error(&rocketmq_error::STORAGE_READ_FAILED, StoreOperation::Read, cause)
             })?;

@@ -26,7 +26,7 @@ use rocketmq_observability::metrics::tiered_store::TieredStoreMetricsRecorder;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_store_local::consume_queue::extension::is_cq_ext_address;
 use rocketmq_tieredstore::dispatcher::local_source::LocalQueueSource;
-use rocketmq_tieredstore::dispatcher::pull::PullDispatcher;
+use rocketmq_tieredstore::dispatcher::pull::{PullDispatcher, QueueSummary};
 use rocketmq_tieredstore::fetcher::TieredGetMessageResult;
 use rocketmq_tieredstore::fetcher::TieredGetMessageStatus;
 use rocketmq_tieredstore::fetcher::TieredQueryResult;
@@ -264,7 +264,6 @@ impl PullWalPin {
 pub struct TieredStoreDecorator {
     store: Arc<TieredStore>,
     pin: Option<Arc<PullWalPin>>,
-    pub(crate) read_gap_skips: AtomicU64,
 }
 
 impl TieredStoreDecorator {
@@ -296,7 +295,6 @@ impl TieredStoreDecorator {
             store.map(|store| Self {
                 store: Arc::new(store),
                 pin: None,
-                read_gap_skips: AtomicU64::new(0),
             })
         })
     }
@@ -332,7 +330,6 @@ impl TieredStoreDecorator {
         Self {
             store: Arc::new(store),
             pin,
-            read_gap_skips: AtomicU64::new(0),
         }
     }
 
@@ -448,14 +445,12 @@ impl TieredStoreDecorator {
         self.dispatch_status().0
     }
 
-    pub(crate) fn dispatch_status(&self) -> (bool, usize) {
-        match self.store.pull_dispatcher() {
-            Some(pull) => {
-                let blocked = pull.watermarks().summary().blocked;
-                (blocked == 0, blocked)
-            }
-            None => (false, 0),
-        }
+    /// Dispatch is ready while no queue needs an operator.
+    pub(crate) fn dispatch_status(&self) -> (bool, QueueSummary) {
+        self.store.pull_dispatcher().map_or_else(Default::default, |pull| {
+            let summary = pull.watermarks().summary();
+            (summary.blocked == 0, summary)
+        })
     }
 
     /// Returns whether read routing depends on whether local data is in the page cache.

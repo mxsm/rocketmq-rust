@@ -244,8 +244,30 @@ Metadata is persisted at:
 
 The store adapter supplies the local queue source and protects the earliest
 unuploaded CommitLog segment. Until the first reliable checkpoint it protects
-all local segments. The broker reports blocked queues in `tieredBlockedQueues`.
+all local segments.
 A standalone store without a local source can recover and serve reads.
+
+### Runtime Information
+
+The broker runtime information shows the current state of the queues and counts
+faults since the last start. With `otel-metrics`, the metric
+`rocketmq_tiered_store_events_total` counts the same faults by its `event` label.
+
+| Runtime key | `event` | Meaning |
+| --- | --- | --- |
+| `tieredDispatchReady` | | `false` while a queue is blocked. |
+| `tieredBlockedQueues` | | Queues that wait for an operator. |
+| `tieredBackoffQueues` | | Queues that wait for their next retry. |
+| `tieredDegradedQueues` | | Queues with a gap in the tiered data. |
+| `tieredCommitFailures` | `commit_failure` | Uploads that failed and are retried. |
+| `tieredQueueGaps` | `queue_gap` | Local ranges lost before their upload. |
+| `tieredReadGapSkips` | `read_gap_skip` | Reads moved past messages that neither store holds. |
+| `tieredLineageRepairs` | `lineage_repair` | Queues uploaded again after a fork. |
+| `tieredUploadCrcFailures` | `upload_crc_failure` | Corrupted local messages that blocked a queue. |
+| `tieredReadCrcFailures` | `read_crc_failure` | Corrupted messages read from the tiered store. |
+| `tieredCleanupFailures` | `cleanup_failure` | Cleanup passes with an error. |
+| `tieredCleanupConsecutiveFailures` | | Failed passes since the last success. |
+| `tieredCleanupLastError` | | Error code of the last failed pass. |
 
 ## Reliability and Recovery
 
