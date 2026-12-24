@@ -25,6 +25,7 @@ use super::{RocketmqDashboard, StartupState};
 use crate::{
     components::{page_header, states},
     i18n::tr,
+    theme::ActivePalette as _,
 };
 
 impl RocketmqDashboard {
@@ -35,7 +36,7 @@ impl RocketmqDashboard {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.background)
+            .bg(cx.palette().canvas)
             .child(states::loading_state(theme.foreground, theme.muted_foreground))
     }
 
@@ -56,7 +57,7 @@ impl RocketmqDashboard {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.background)
+            .bg(cx.palette().canvas)
             .flex_col()
             .gap_3()
             .child(states::error_state(
@@ -77,7 +78,7 @@ impl RocketmqDashboard {
 
     pub(super) fn render_login(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme();
-        div().size_full().bg(theme.background).child(
+        div().size_full().bg(cx.palette().canvas).child(
             div().size_full().overflow_y_scrollbar().child(
                 div()
                     .w_full()
@@ -105,8 +106,7 @@ impl RocketmqDashboard {
                             .child(page_header::render(
                                 "Sign in",
                                 "Use the configured local authentication service.",
-                                theme.foreground,
-                                theme.muted_foreground,
+                                cx,
                             ))
                             .child(self.login.render(
                                 theme.danger,
@@ -151,7 +151,7 @@ impl RocketmqDashboard {
         let theme = cx.theme();
         div()
             .size_full()
-            .bg(theme.background)
+            .bg(cx.palette().canvas)
             .flex()
             .flex_col()
             .child(
@@ -172,8 +172,7 @@ impl RocketmqDashboard {
                     .child(page_header::render(
                         "Security recovery",
                         "Review environment-backed authentication without entering the protected shell.",
-                        theme.foreground,
-                        theme.muted_foreground,
+                        cx,
                     )),
             )
             .child(div().flex_1().min_h_0().child(self.legacy_pages.ops.clone()))

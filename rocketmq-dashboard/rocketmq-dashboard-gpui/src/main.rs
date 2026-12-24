@@ -239,7 +239,7 @@ fn run() -> Result<(), AppError> {
         gpui_component::init(cx);
         i18n::initialize(language, preference, cx);
         features::brokers::init(cx);
-        theme::apply_dark_theme(cx);
+        theme::apply(gpui_component::ThemeMode::Dark, None, cx);
 
         if let Err(error) = cx.open_window(
             WindowOptions {
