@@ -32,7 +32,10 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
-    components::detail_host::{self, DetailClose, DetailHost, DetailPage},
+    components::{
+        detail_host::{self, DetailClose, DetailHost, DetailPage},
+        states,
+    },
     features::{
         topic_detail::{TopicDetail, TopicDetailIntent},
         topic_dialogs::{TopicDialogForm, TopicDialogKind, TopicEditDraft, TopicSendDraft},
@@ -592,13 +595,12 @@ impl Render for TopicsView {
             matches!(inventory.completeness, TopicCompleteness::Complete) && !inventory.targets.is_empty()
         });
         let body = if let Some(error) = initial_error {
-            crate::components::states::error_state(
+            states::error_state(
                 tr("Topic inventory unavailable"),
                 &error,
-                cx.theme().foreground,
-                cx.theme().muted_foreground,
                 Some(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                None::<fn(&gpui::ClickEvent, &mut Window, &mut App)>,
+                None::<states::NoAction>,
+                cx,
             )
         } else {
             div()
@@ -616,32 +618,29 @@ impl Render for TopicsView {
             .gap_3()
             .when(partial, |this| {
                 this.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child(tr(
-                            "Partial inventory — counts are lower bounds and missing targets are not assumed empty.",
-                        ))
-                        .children(partial_failures.clone()),
+                    states::notice(
+                        states::NoticeTone::Warning,
+                        tr("Partial inventory — counts are lower bounds and missing targets are not assumed empty."),
+                        cx,
+                    )
+                    .children(
+                        partial_failures
+                            .iter()
+                            .map(|line| div().w_full().pl_7().text_xs().child(line.clone())),
+                    ),
                 )
             })
             .child(render_counts(&self.store, cx))
             .when_some(refresh_error, |this, (summary, retryable)| {
                 this.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child(summary)
-                        .when(retryable, |this| {
-                            this.child(
-                                Button::new("retry-topic-refresh")
-                                    .label(tr("Retry"))
-                                    .outline()
-                                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                            )
-                        }),
+                    states::notice(states::NoticeTone::Warning, summary, cx).when(retryable, |this| {
+                        this.child(
+                            Button::new("retry-topic-refresh")
+                                .label(tr("Retry"))
+                                .outline()
+                                .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                        )
+                    }),
                 )
             })
             .child(

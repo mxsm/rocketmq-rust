@@ -21,7 +21,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _,
+    Disableable as _,
     button::Button,
     checkbox::Checkbox,
     input::{Input, InputState},
@@ -370,7 +370,7 @@ impl Render for ConsumerDialogForm {
                 .child(div().flex().flex_wrap().gap_3().children(flag_controls))
                 .child(tr("Notifications, system flag, retry policy, subscriptions and attributes retain the Broker's existing values during edits.")))
             .when(is_delete,|body| body.child(tr("A fresh authoritative inventory and connection check must prove every existing target disconnected. Internal Topic cleanup occurs only when every target is selected and deleted.")))
-            .when_some(self.status.as_ref(),|body,status| body.child(div().p_2().rounded_md().bg(cx.theme().muted).child(status.to_string())));
+            .when_some(self.status.as_ref(),|body,status| body.child(crate::components::states::notice(crate::components::states::NoticeTone::Info, status.to_string(), cx)));
         // Reserve the dialog title, footer, padding and window margins outside the scroll body.
         div()
             .id("consumer-mutation-form")

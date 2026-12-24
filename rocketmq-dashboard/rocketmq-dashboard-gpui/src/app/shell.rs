@@ -31,7 +31,8 @@ use crate::{
         app_shell::uses_fixed_sidebar,
         page_header,
         sidebar::{SidebarGroup, SidebarItem, is_active, navigation_groups},
-        status_badge, theme_toggle,
+        status_badge::{self, BadgeTone},
+        theme_toggle,
         topbar::{ConnectionSummary, TOPBAR_HEIGHT},
     },
     i18n::{LiveTooltip as _, tr, tr_format},
@@ -243,37 +244,37 @@ impl RocketmqDashboard {
             let revision_label = tr_format!("Rev %{revision}", revision = connection.revision);
             status = status
                 .child(
-                    status_badge::render(&connection.nameserver, theme.muted, theme.muted_foreground)
+                    status_badge::render(&connection.nameserver, BadgeTone::Neutral, cx)
                         .debug_selector(|| "topbar-nameserver".to_owned()),
                 )
                 .child(
-                    status_badge::render(&connection.scope, theme.muted, theme.muted_foreground)
+                    status_badge::render(&connection.scope, BadgeTone::Neutral, cx)
                         .debug_selector(|| "topbar-scope".to_owned()),
                 )
                 .child(
-                    status_badge::render(connection.tls, theme.muted, theme.muted_foreground)
+                    status_badge::render(connection.tls, BadgeTone::Neutral, cx)
                         .debug_selector(|| "topbar-tls".to_owned()),
                 )
                 .child(
-                    status_badge::render(&revision_label, theme.muted, theme.muted_foreground)
+                    status_badge::render(&revision_label, BadgeTone::Neutral, cx)
                         .debug_selector(|| "topbar-revision".to_owned()),
                 )
                 .child(
-                    status_badge::render(connection.admin_session_label(), theme.muted, theme.muted_foreground)
+                    status_badge::render(connection.admin_session_label(), BadgeTone::Neutral, cx)
                         .debug_selector(|| "topbar-admin".to_owned()),
                 )
                 .child(
-                    status_badge::render(&connection.session, theme.muted, theme.muted_foreground)
+                    status_badge::render(&connection.session, BadgeTone::Neutral, cx)
                         .debug_selector(|| "topbar-session".to_owned()),
                 )
                 .child(
-                    status_badge::render(tr(connection.health), theme.muted, theme.muted_foreground)
+                    status_badge::render(tr(connection.health), BadgeTone::Neutral, cx)
                         .debug_selector(|| "topbar-health".to_owned()),
                 );
         } else {
             let dashboard = cx.entity().downgrade();
             status = status.child(
-                status_badge::render(&connection.compact_label(), theme.muted, theme.muted_foreground)
+                status_badge::render(&connection.compact_label(), BadgeTone::Neutral, cx)
                     .min_w_0()
                     .flex_shrink()
                     .truncate()

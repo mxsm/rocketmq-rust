@@ -30,21 +30,19 @@ use crate::{
 
 impl RocketmqDashboard {
     pub(super) fn render_startup_loading(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
             .bg(cx.palette().canvas)
-            .child(states::loading_state(theme.foreground, theme.muted_foreground))
+            .child(states::loading_state(cx))
     }
 
     pub(super) fn render_startup_failure(&self, cx: &mut Context<Self>) -> gpui::Div {
         if let Some(view) = &self.storage_setup_view {
             return div().size_full().child(view.clone());
         }
-        let theme = cx.theme();
         let error = match &self.startup_state {
             StartupState::Failed(error) => error,
             StartupState::Booting | StartupState::Ready(_) => return self.render_startup_loading(cx),
@@ -63,10 +61,9 @@ impl RocketmqDashboard {
             .child(states::error_state(
                 tr("Dashboard startup needs attention"),
                 detail,
-                theme.foreground,
-                theme.muted_foreground,
                 retryable.then(|| cx.listener(|this, _, window, cx| this.retry_startup(window, cx))),
                 Some(cx.listener(|this, _, window, cx| this.open_config_location(window, cx))),
+                cx,
             ))
             .child(
                 Button::new("startup-storage-setup")

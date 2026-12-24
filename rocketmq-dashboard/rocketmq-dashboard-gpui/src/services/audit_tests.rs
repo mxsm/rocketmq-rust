@@ -722,9 +722,19 @@ fn audit_retry_button_enters_the_owned_runtime_from_the_gpui_executor(cx: &mut g
     cx.run_until_parked();
     assert_eq!(crate::app::tests::next_owned_completion(&completion), "gpui-bootstrap");
     cx.run_until_parked();
+    cx.update(|window, app| {
+        crate::components::toast::ToastHost::error("Broker configuration update failed", window, app);
+    });
+    cx.run_until_parked();
     let bounds = cx
         .debug_bounds("retry-audit-write")
         .expect("persistent warning offers audit-only retry");
+    let toast = cx.debug_bounds("toast-message").expect("the toast is visible");
+    // The toast slides down into place from 45 pixels above it.
+    assert!(
+        toast.top() + gpui::px(45.) >= bounds.bottom(),
+        "a toast must not cover the audit warning: {toast:?} over {bounds:?}"
+    );
     cx.simulate_click(bounds.center(), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(

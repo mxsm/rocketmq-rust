@@ -15,7 +15,6 @@
 //! Real five-resource Dashboard page.
 
 use crate::i18n::{tr, tr_format};
-use std::time::SystemTime;
 
 use gpui::{
     AnyWindowHandle, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -33,7 +32,7 @@ use rocketmq_dashboard_common::{BrokerIdentity, DashboardAction, HistoryMetricKi
 
 use crate::{
     assets::MetricArt,
-    components::{metric_card, trend},
+    components::{metric_card, states, trend},
     features::dashboard_store::{DashboardLayout, DashboardStore, ResourceSlot},
     route::AppRoute,
     services::{AppServices, brokers::BrokerCacheInvalidation},
@@ -364,27 +363,20 @@ impl DashboardView {
     }
 
     fn render_overview(&self, layout: DashboardLayout, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
         let metric_min_width = match layout {
             DashboardLayout::Wide { .. } => px(190.),
             DashboardLayout::Compact { .. } => px(300.),
         };
         let Some(load) = self.store.overview.state.value() else {
-            return resource_message(tr("Overview"), &self.store.overview.state, theme.muted_foreground);
+            return states::resource_message(tr("Overview"), &self.store.overview.state, cx);
         };
-        let status = retained_resource_status(
+        let status = states::resource_status(
+            "dashboard-overview",
             tr("Overview"),
-            &self.store.overview,
-            "dashboard-overview-refreshing",
-            "dashboard-overview-error",
-            "dashboard-overview-last-updated",
-            "retry-dashboard-overview",
-            Button::new("retry-dashboard-overview")
-                .label(tr("Retry"))
-                .outline()
-                .on_click(cx.listener(|view, _, _, cx| view.refresh_overview(cx))),
-            theme.muted_foreground,
-            theme.danger,
+            &self.store.overview.state,
+            self.store.overview.last_updated_epoch_ms(),
+            cx.listener(|view, _, _, cx| view.refresh_overview(cx)),
+            cx,
         );
         let overview = &load.overview;
         div()
@@ -426,10 +418,14 @@ impl DashboardView {
                     )),
             )
             .when(load.has_warning(), |this| {
-                this.child(div().text_sm().text_color(theme.warning).child(tr_format!(
-                    "Partial data — %{count} overview observations are unavailable.",
-                    count = load.failed_resources
-                )))
+                this.child(states::notice(
+                    states::NoticeTone::Warning,
+                    tr_format!(
+                        "Partial data — %{count} overview observations are unavailable.",
+                        count = load.failed_resources
+                    ),
+                    cx,
+                ))
             })
             .children(status)
             .child(
@@ -458,33 +454,21 @@ impl DashboardView {
         let theme = cx.theme();
         let topics = self.store.topic_current.state.value();
         let brokers = self.store.broker_current.state.value();
-        let topic_status = retained_resource_status(
+        let topic_status = states::resource_status(
+            "dashboard-topic-current",
             tr("Topic Current"),
-            &self.store.topic_current,
-            "dashboard-topic-current-refreshing",
-            "dashboard-topic-current-error",
-            "dashboard-topic-current-last-updated",
-            "retry-dashboard-topic-current",
-            Button::new("retry-dashboard-topic-current")
-                .label(tr("Retry"))
-                .outline()
-                .on_click(cx.listener(|view, _, _, cx| view.refresh_topic_current(cx))),
-            theme.muted_foreground,
-            theme.danger,
+            &self.store.topic_current.state,
+            self.store.topic_current.last_updated_epoch_ms(),
+            cx.listener(|view, _, _, cx| view.refresh_topic_current(cx)),
+            cx,
         );
-        let broker_status = retained_resource_status(
+        let broker_status = states::resource_status(
+            "dashboard-broker-current",
             tr("Broker Current"),
-            &self.store.broker_current,
-            "dashboard-broker-current-refreshing",
-            "dashboard-broker-current-error",
-            "dashboard-broker-current-last-updated",
-            "retry-dashboard-broker-current",
-            Button::new("retry-dashboard-broker-current")
-                .label(tr("Retry"))
-                .outline()
-                .on_click(cx.listener(|view, _, _, cx| view.refresh_broker_current(cx))),
-            theme.muted_foreground,
-            theme.danger,
+            &self.store.broker_current.state,
+            self.store.broker_current.last_updated_epoch_ms(),
+            cx.listener(|view, _, _, cx| view.refresh_broker_current(cx)),
+            cx,
         );
         div()
             .flex()
@@ -531,10 +515,10 @@ impl DashboardView {
                             .child(tr("No application Topics are registered.")))
                     })
                     .when(topics.is_none(), |this| {
-                        this.child(resource_message(
+                        this.child(states::resource_message(
                             tr("Topic Current"),
                             &self.store.topic_current.state,
-                            theme.muted_foreground,
+                            cx
                         ))
                     }),
             )
@@ -557,10 +541,10 @@ impl DashboardView {
                     }))
                     .children(broker_status)
                     .when(brokers.is_none(), |this| {
-                        this.child(resource_message(
+                        this.child(states::resource_message(
                             tr("Broker Current"),
                             &self.store.broker_current.state,
-                            theme.muted_foreground,
+                            cx
                         ))
                     }),
             )
@@ -596,106 +580,6 @@ impl Render for DashboardView {
                         .child(self.render_history(cx)),
                 ),
             )
-    }
-}
-
-fn resource_message<T>(title: &str, state: &Loadable<T>, color: gpui::Hsla) -> gpui::Div {
-    let message = match state {
-        Loadable::Idle | Loadable::InitialLoading => tr("Loading…").to_owned(),
-        Loadable::Refreshing(_) => tr("Refreshing…").to_owned(),
-        Loadable::Empty => tr("No data returned.").to_owned(),
-        Loadable::Failed { error, .. } => error.localized_summary().to_owned(),
-        Loadable::Ready(_) => String::new(),
-    };
-    div()
-        .p_4()
-        .text_sm()
-        .text_color(color)
-        .child(tr_format!("%{title}: %{message}", title = title, message = message))
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The three product resources use distinct stable test and focus IDs."
-)]
-fn retained_resource_status<T>(
-    title: &str,
-    slot: &ResourceSlot<T>,
-    refreshing_id: &'static str,
-    error_id: &'static str,
-    last_updated_id: &'static str,
-    retry_id: &'static str,
-    retry: Button,
-    muted: gpui::Hsla,
-    danger: gpui::Hsla,
-) -> Option<gpui::Div> {
-    match &slot.state {
-        Loadable::Refreshing(_) => Some(
-            div().child(
-                div()
-                    .debug_selector(|| refreshing_id.to_owned())
-                    .id(refreshing_id)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(tr_format!("%{title}: Refreshing…", title = title))
-                    .children(slot.last_updated_epoch_ms().map(|updated| {
-                        div()
-                            .debug_selector(|| last_updated_id.to_owned())
-                            .id(last_updated_id)
-                            .child(format_last_updated(updated))
-                    })),
-            ),
-        ),
-        Loadable::Failed {
-            previous: Some(_),
-            error,
-        } => Some(
-            div().child(
-                div()
-                    .debug_selector(|| error_id.to_owned())
-                    .id(error_id)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(danger)
-                    .child(tr_format!(
-                        "%{title}: %{error}",
-                        title = title,
-                        error = error.localized_summary()
-                    ))
-                    .children(slot.last_updated_epoch_ms().map(|updated| {
-                        div()
-                            .debug_selector(|| last_updated_id.to_owned())
-                            .id(last_updated_id)
-                            .text_color(muted)
-                            .child(format_last_updated(updated))
-                    }))
-                    .child(div().debug_selector(|| retry_id.to_owned()).child(retry)),
-            ),
-        ),
-        Loadable::Ready(_) => slot
-            .last_updated_epoch_ms()
-            .map(|updated| div().text_xs().text_color(muted).child(format_last_updated(updated))),
-        Loadable::Idle | Loadable::InitialLoading | Loadable::Empty | Loadable::Failed { previous: None, .. } => None,
-    }
-}
-
-fn format_last_updated(epoch_ms: u64) -> String {
-    let elapsed_seconds = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .map(|now| now.saturating_sub(epoch_ms) / 1_000)
-        .unwrap_or_default();
-    match elapsed_seconds {
-        0..=59 => tr("Last updated: just now").into(),
-        60..=3_599 => tr_format!("Last updated: %{minutes}m ago", minutes = elapsed_seconds / 60),
-        _ => tr_format!("Last updated: %{hours}h ago", hours = elapsed_seconds / 3_600),
     }
 }
 

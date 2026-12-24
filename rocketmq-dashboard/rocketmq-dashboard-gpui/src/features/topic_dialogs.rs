@@ -32,6 +32,7 @@ use rocketmq_dashboard_common::{
 };
 
 use crate::{
+    components::states::NoticeTone,
     services::topics::{
         TopicCreateCommand, TopicDeleteBrokerCommand, TopicDeleteCommand, TopicFieldsPatchCommand,
         TopicFieldsPatchResult, TopicMutationResult, TopicOffsetCommand, TopicSendCommand,
@@ -666,6 +667,19 @@ impl TopicDialogForm {
                         })
                 })),
         )
+    }
+
+    /// Failures and rejections changed nothing. Partial and unverified results did.
+    fn submission_tone(&self) -> NoticeTone {
+        match &self.state.submission {
+            TopicSubmissionState::Idle | TopicSubmissionState::Submitting(_) | TopicSubmissionState::Succeeded => {
+                NoticeTone::Info
+            }
+            TopicSubmissionState::PartiallySucceeded(_)
+            | TopicSubmissionState::AppliedReloadFailed(_)
+            | TopicSubmissionState::FieldsCompleted { .. } => NoticeTone::Warning,
+            TopicSubmissionState::Rejected(_) | TopicSubmissionState::Failed(_) => NoticeTone::Danger,
+        }
     }
 
     fn submission_summary(&self) -> Option<String> {
