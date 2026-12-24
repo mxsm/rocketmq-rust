@@ -535,15 +535,12 @@ pub trait MappedFile {
     /// It does not schedule deletion.
     fn rename_to_delete(&self);
 
-    /// Moves the current mapped file's context to its parent directory.
+    /// Requests a move to the parent directory.
     ///
-    /// This operation may involve updating internal paths or states to reflect the change in
-    /// location. It's primarily used when organizing files or handling hierarchical storage
-    /// structures.
+    /// # Errors
     ///
-    /// # Returns
-    /// An `io::Result<()>` indicating the success or failure of the operation. A successful
-    /// operation returns `Ok(())`, while a failure returns an `Err` with more details.
+    /// `DefaultMappedFile` always returns an error of kind `std::io::ErrorKind::Other`
+    /// because its file handle is immutable. The file remains at its original path.
     fn move_to_parent(&self) -> io::Result<()>;
 
     /// Retrieves the timestamp of the last flush operation.
