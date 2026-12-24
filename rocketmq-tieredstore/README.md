@@ -193,9 +193,11 @@ the old contract. The existing `Sync + Clone + 'static` bounds remain in place.
 4. The worker appends the CommitLog group and its ConsumeQueue units, then
    indexes the keys when enabled. A checkpoint syncs both tails before
    publishing their metadata.
-5. A transient error triggers per-queue backoff. An inconsistent object
-   length blocks that queue. A missing local range is recorded as a gap
-   before uploads resume in a new segment.
+5. A transient error triggers per-queue backoff. The retry replaces an
+   interrupted write and any uncommitted tail left by a crash. An object
+   that lost committed bytes, or that another writer extended, blocks that
+   queue. A missing local range is recorded as a gap before uploads resume
+   in a new segment.
 
 ### Broker role changes
 
