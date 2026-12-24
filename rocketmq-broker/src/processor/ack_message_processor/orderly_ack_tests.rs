@@ -29,6 +29,7 @@ async fn orderly_ack_uses_the_order_info_recorded_by_the_pop() {
         state.topic_config_manager_handle(),
         AckMessageOffsetCapability::new(&offsets),
         AckMessageOrderCapability::new(&order_info),
+        state.broker_stats_manager_handle(),
         AckMessageStoreCapability::new(&state.escape_bridge()),
         state.pop_inflight_message_counter().clone(),
         AckMessagePopCapability::new(&fixture.processor),

@@ -370,6 +370,7 @@ impl BrokerRuntime {
                 self.composition.state.topic_config_manager_handle(),
                 AckMessageOffsetCapability::new(&ack_offset_manager),
                 AckMessageOrderCapability::new(&ack_order_info),
+                self.composition.state.broker_stats_manager_handle(),
                 AckMessageStoreCapability::new(&ack_escape_bridge),
                 self.composition.state.pop_inflight_message_counter().clone(),
                 AckMessagePopCapability::new(&pop_message_processor),

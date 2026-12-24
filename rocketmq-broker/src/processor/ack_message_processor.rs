@@ -43,6 +43,7 @@ use rocketmq_store::AckMessage;
 use rocketmq_store::AckMsg;
 use rocketmq_store::BatchAckMsg;
 use rocketmq_store::BrokerReadWriteStore;
+use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::error_response;
@@ -218,10 +219,8 @@ impl<MS: BrokerReadWriteStore> AckMessagePopCapability<MS> {
         }
     }
 
-    fn add_ack(&self, revive_queue_id: i32, ack: &dyn AckMessage) -> bool {
-        self.merge_service
-            .upgrade()
-            .is_some_and(|service| service.add_ack(revive_queue_id, ack))
+    fn accept_ack(&self, revive_queue_id: i32, ack: &dyn AckMessage) -> Option<usize> {
+        self.merge_service.upgrade()?.accept_ack(revive_queue_id, ack)
     }
 
     fn notify_message_arriving(&self, topic: &CheetahString, queue_id: i32, consumer_group: &CheetahString) -> bool {
@@ -250,6 +249,7 @@ pub(crate) struct AckMessageProcessorContext<MS: BrokerReadWriteStore> {
     topic_config_manager: Arc<TopicConfigManager>,
     consumer_offset: AckMessageOffsetCapability<MS>,
     consumer_order: AckMessageOrderCapability,
+    broker_stats_manager: Arc<BrokerStatsManager>,
     message_store: AckMessageStoreCapability<MS>,
     inflight_counter: PopInflightMessageCounter,
     pop: AckMessagePopCapability<MS>,
@@ -266,6 +266,7 @@ impl<MS: BrokerReadWriteStore> AckMessageProcessorContext<MS> {
         topic_config_manager: Arc<TopicConfigManager>,
         consumer_offset: AckMessageOffsetCapability<MS>,
         consumer_order: AckMessageOrderCapability,
+        broker_stats_manager: Arc<BrokerStatsManager>,
         message_store: AckMessageStoreCapability<MS>,
         inflight_counter: PopInflightMessageCounter,
         pop: AckMessagePopCapability<MS>,
@@ -277,6 +278,7 @@ impl<MS: BrokerReadWriteStore> AckMessageProcessorContext<MS> {
             topic_config_manager,
             consumer_offset,
             consumer_order,
+            broker_stats_manager,
             message_store,
             inflight_counter,
             pop,
@@ -477,7 +479,7 @@ where
                 ),
             ));
         };
-        if request_header.offset < min_offset || request_header.offset > max_offset {
+        if request_header.offset < min_offset || request_header.offset >= max_offset {
             let error_msg = format!(
                 "request offset not in queue offset range, request offset: {}, min offset: {}, max offset: {}",
                 request_header.offset, min_offset, max_offset
@@ -558,17 +560,21 @@ where
             let pop_time = ExtraInfoUtil::get_pop_time(extra_info.as_slice())?;
             let invisible_time = ExtraInfoUtil::get_invisible_time(extra_info.as_slice())?;
             if r_qid == POP_ORDER_REVIVE_QUEUE {
-                self.ack_orderly(
-                    topic,
-                    consume_group,
-                    qid,
-                    ack_offset,
-                    pop_time,
-                    invisible_time,
-                    request_source,
-                    response,
-                )
-                .await;
+                let accepted = self
+                    .ack_orderly(
+                        topic.clone(),
+                        consume_group.clone(),
+                        qid,
+                        ack_offset,
+                        pop_time,
+                        invisible_time,
+                        request_source,
+                        response,
+                    )
+                    .await;
+                if accepted {
+                    self.count_acks(&consume_group, &topic, 1);
+                }
                 return Ok(());
             }
             let ack = AckMsg::default();
@@ -612,6 +618,7 @@ where
             }
 
             let mut batch_ack_msg = BatchAckMsg::default();
+            let mut ordered_ack_count = 0;
 
             let bit_set = &batch_ack.bit_set.0;
             for i in bit_set.iter_ones() {
@@ -619,26 +626,31 @@ where
                     break;
                 }
                 let offset = batch_ack.start_offset + i as i64;
-                if offset < min_offset || offset > max_offset {
+                if offset < min_offset || offset >= max_offset {
                     continue;
                 }
                 if r_qid == POP_ORDER_REVIVE_QUEUE {
-                    self.ack_orderly(
-                        topic.clone(),
-                        consumer_group.clone(),
-                        qid,
-                        offset,
-                        pop_time,
-                        invisible_time,
-                        request_source,
-                        response,
-                    )
-                    .await;
+                    let accepted = self
+                        .ack_orderly(
+                            topic.clone(),
+                            consumer_group.clone(),
+                            qid,
+                            offset,
+                            pop_time,
+                            invisible_time,
+                            request_source,
+                            response,
+                        )
+                        .await;
+                    ordered_ack_count += usize::from(accepted);
                 } else {
                     batch_ack_msg.ack_offset_list.push(offset);
                 }
             }
             if r_qid == POP_ORDER_REVIVE_QUEUE || batch_ack_msg.ack_offset_list.is_empty() {
+                if ordered_ack_count > 0 {
+                    self.count_acks(&consumer_group, &topic, ordered_ack_count);
+                }
                 return Ok(());
             }
             let ack_count = batch_ack_msg.ack_offset_list.len();
@@ -657,9 +669,6 @@ where
             )
         };
 
-        //this.brokerController.getBrokerStatsManager().incBrokerAckNums(ackCount);
-        //this.brokerController.getBrokerStatsManager().incGroupAckNums(consumeGroup,topic,
-        // ackCount);
         ack_msg.set_consumer_group(consume_group.clone());
         ack_msg.set_topic(topic.clone());
         ack_msg.set_queue_id(qid);
@@ -667,7 +676,7 @@ where
         ack_msg.set_ack_offset(ack_offset);
         ack_msg.set_pop_time(pop_time);
         ack_msg.set_broker_name(broker_name);
-        if self.context.pop.add_ack(r_qid, ack_msg.as_ref()) {
+        if let Some(accepted) = self.context.pop.accept_ack(r_qid, ack_msg.as_ref()) {
             self.context.inflight_counter.decrement_in_flight_message_num(
                 &topic,
                 &consume_group,
@@ -675,6 +684,9 @@ where
                 qid,
                 ack_count as i64,
             );
+            if accepted > 0 {
+                self.count_acks(&consume_group, &topic, accepted);
+            }
             return Ok(());
         }
         let (body, tag) = if let Some(batch) = ack_msg.as_any().downcast_ref::<BatchAckMsg>() {
@@ -701,13 +713,15 @@ where
                 return Ok(());
             }
         };
-        if !matches!(
+        if matches!(
             put_message_result.put_message_status(),
             PutMessageStatus::PutOk
                 | PutMessageStatus::FlushDiskTimeout
                 | PutMessageStatus::FlushSlaveTimeout
                 | PutMessageStatus::SlaveNotAvailable
         ) {
+            self.count_acks(&consume_group, &topic, ack_count);
+        } else {
             error!("put ack msg error:{:?}", put_message_result.put_message_status());
         }
         self.context.inflight_counter.decrement_in_flight_message_num(
@@ -720,6 +734,13 @@ where
         Ok(())
     }
 
+    fn count_acks(&self, consume_group: &CheetahString, topic: &CheetahString, ack_count: usize) {
+        self.context.broker_stats_manager.inc_broker_ack_nums(ack_count as i32);
+        self.context
+            .broker_stats_manager
+            .inc_group_ack_nums(consume_group.as_str(), topic.as_str(), ack_count as i32);
+    }
+
     async fn ack_orderly(
         &self,
         topic: CheetahString,
@@ -730,15 +751,15 @@ where
         invisible_time: i64,
         request_source: &CheetahString,
         response: &mut RemotingCommand,
-    ) {
+    ) -> bool {
         let lock_key = CheetahString::from_string(QueueLockManager::build_lock_key(&topic, &consume_group, q_id));
         let Some(old_offset) = self.context.consumer_offset.query_offset(&consume_group, &topic, q_id) else {
             response.set_code_ref(ResponseCode::ServiceNotAvailable);
             response.set_remark_mut("consumer offset manager is not available");
-            return;
+            return false;
         };
         if old_offset > ack_offset {
-            return;
+            return false;
         }
         while !self
             .context
@@ -753,11 +774,11 @@ where
             response.set_code_ref(ResponseCode::ServiceNotAvailable);
             response.set_remark_mut("consumer offset manager is not available");
             self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
-            return;
+            return false;
         };
         if old_offset > ack_offset {
             self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
-            return;
+            return false;
         }
         let Some(next_offset) = self.context.consumer_order.commit_and_next(
             &consume_group,
@@ -769,10 +790,10 @@ where
             response.set_code_ref(ResponseCode::ServiceNotAvailable);
             response.set_remark_mut("consumer order manager is not available");
             self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
-            return;
+            return false;
         };
-        match next_offset.cmp(&-1) {
-            Ordering::Less => {}
+        let accepted = match next_offset.cmp(&-1) {
+            Ordering::Less => false,
             Ordering::Equal => {
                 let error_info = format!(
                     "offset is illegal, key:{}, old:{}, commit:{}, next:{}, {}",
@@ -781,7 +802,7 @@ where
                 response.set_code_ref(ResponseCode::MessageIllegal);
                 response.set_remark_mut(error_info);
                 self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
-                return;
+                return false;
             }
             Ordering::Greater => {
                 let Some(has_offset_reset) =
@@ -792,7 +813,7 @@ where
                     response.set_code_ref(ResponseCode::ServiceNotAvailable);
                     response.set_remark_mut("consumer offset manager is not available");
                     self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
-                    return;
+                    return false;
                 };
                 if !has_offset_reset
                     && !self.context.consumer_offset.commit_offset(
@@ -806,7 +827,7 @@ where
                     response.set_code_ref(ResponseCode::ServiceNotAvailable);
                     response.set_remark_mut("consumer offset manager is not available");
                     self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
-                    return;
+                    return false;
                 }
 
                 match self.context.consumer_order.check_block(
@@ -824,15 +845,17 @@ where
                         response.set_code_ref(ResponseCode::ServiceNotAvailable);
                         response.set_remark_mut("consumer order manager is not available");
                         self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
-                        return;
+                        return false;
                     }
                 }
+                true
             }
-        }
+        };
         self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
         self.context
             .inflight_counter
             .decrement_in_flight_message_num(&topic, &consume_group, pop_time, q_id, 1);
+        accepted
     }
 
     pub async fn shutdown(&self) {
@@ -867,6 +890,7 @@ mod tests {
     use rocketmq_security_api::RequestPolicy;
     use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
+    use rocketmq_store::StoreRuntimeConfig;
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
@@ -957,12 +981,18 @@ mod tests {
             true,
             None,
         ));
+        let stats_context = crate::test_service_context("ack-message-stats");
+        let broker_stats_manager = Arc::new(BrokerStatsManager::new(
+            Arc::new(StoreRuntimeConfig::default()),
+            stats_context.task_group().clone(),
+        ));
         let store_host = "127.0.0.1:10911".parse().expect("valid store host");
         let context = AckMessageProcessorContext::new(
             AckMessagePolicy::from_config(broker_config.as_ref(), store_host),
             topic_config_manager,
             AckMessageOffsetCapability { manager: Weak::new() },
             AckMessageOrderCapability { manager: Weak::new() },
+            broker_stats_manager,
             AckMessageStoreCapability {
                 escape_bridge: Weak::new(),
             },
@@ -1018,7 +1048,7 @@ mod tests {
         assert_eq!(offset.query_offset(&group, &topic, 0), None);
         assert_eq!(offset.has_offset_reset(group.as_str(), topic.as_str(), 0), None);
         assert!(!offset.commit_offset(CheetahString::empty(), &group, &topic, 0, 1));
-        assert!(!pop.add_ack(0, &AckMsg::default()));
+        assert_eq!(pop.accept_ack(0, &AckMsg::default()), None);
         assert!(!pop.notify_message_arriving(&topic, 0, &group));
         assert_eq!(order.commit_and_next(&group, &topic, 0, 0, 0), None);
         assert_eq!(order.check_block(&CheetahString::empty(), &group, &topic, 0, 1), None);

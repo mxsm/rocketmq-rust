@@ -277,12 +277,18 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
     }
 
     pub fn add_ack(&self, revive_qid: i32, ack_msg: &dyn AckMessage) -> bool {
+        self.accept_ack(revive_qid, ack_msg).is_some()
+    }
+
+    /// Like `add_ack`, but returns how many of the offsets the buffered checkpoint holds.
+    /// `None` means the acknowledgement was not buffered.
+    pub fn accept_ack(&self, revive_qid: i32, ack_msg: &dyn AckMessage) -> Option<usize> {
         let policy = self.context.policy.snapshot();
         if !policy.enable_pop_buffer_merge {
-            return false;
+            return None;
         }
         if !self.serving.load(Ordering::Acquire) {
-            return false;
+            return None;
         }
         let merge_key = PopCheckPointWrapper::build_merge_key(
             ack_msg.topic(),
@@ -298,11 +304,11 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
                 if policy.enable_pop_log {
                     warn!("[PopBuffer]add ack fail, rqId={}, no ck, {}", revive_qid, ack_msg);
                 }
-                return false;
+                return None;
             }
         };
         if point_wrapper.is_just_offset() {
-            return false;
+            return None;
         }
         let point = point_wrapper.get_ck();
         let now = current_millis();
@@ -319,7 +325,7 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
                     now
                 );
             }
-            return false;
+            return None;
         }
         if now > pop_time && (now - pop_time) > policy.pop_ck_stay_buffer_time_out - 1500 {
             if policy.enable_pop_log {
@@ -331,14 +337,16 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
                     now
                 );
             }
-            return false;
+            return None;
         }
 
+        let mut accepted = 0;
         if let Some(batch_ack_msg) = ack_msg.as_any().downcast_ref::<BatchAckMsg>() {
             for ack_offset in &batch_ack_msg.ack_offset_list {
                 let index_of_ack = point.index_of_ack(*ack_offset);
                 if index_of_ack > -1 {
                     Self::mark_bit_cas(point_wrapper.get_bits(), index_of_ack as usize);
+                    accepted += 1;
                 } else {
                     error!(
                         "[PopBuffer]Invalid index of ack, reviveQid={}, {}, {}",
@@ -350,19 +358,20 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
             let index_of_ack = point.index_of_ack(ack_msg.ack_offset());
             if index_of_ack > -1 {
                 Self::mark_bit_cas(point_wrapper.get_bits(), index_of_ack as usize);
+                accepted = 1;
             } else {
                 error!(
                     "[PopBuffer]Invalid index of ack, reviveQid={}, {}, {}",
                     revive_qid, ack_msg, point
                 );
-                return false;
+                return None;
             }
         }
         if let Err(error) = self.delete_pop_records_for_ack(point, ack_msg) {
             error!("[PopBuffer]delete Pop KV record for ack failed: {}", error);
-            return false;
+            return None;
         }
-        true
+        Some(accepted)
     }
 
     #[inline]

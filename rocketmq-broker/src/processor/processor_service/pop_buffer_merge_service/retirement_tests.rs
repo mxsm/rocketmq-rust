@@ -100,6 +100,16 @@ impl Fixture {
         }
     }
 
+    /// The ACK bitmap of a buffered checkpoint.
+    pub(crate) fn buffered_bits(&self, point: &PopCheckPoint) -> i32 {
+        let wrapper = self
+            .merge
+            .buffer
+            .get(&PopCheckPointWrapper::build_keys(point).1)
+            .unwrap();
+        wrapper.get_bits().load(Ordering::Acquire)
+    }
+
     async fn checkpoint(&self, queue_id: i32) -> Arc<PopCheckPointWrapper> {
         self.checkpoint_with_broker(queue_id, Some("retirement-broker")).await
     }
