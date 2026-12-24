@@ -389,9 +389,6 @@ impl<P: TieredStoreProvider> Queue<P> {
                 return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
             }
             let size = unit.size as usize;
-            if size > config.max_buffered_bytes {
-                return Err(invalid());
-            }
             if self.batch.len() > 0 && size > max_bytes.saturating_sub(self.batch.size()) {
                 full = true;
                 break;
@@ -446,7 +443,10 @@ impl<P: TieredStoreProvider> Queue<P> {
             }
             self.batch.push(message);
             next += 1;
-            if !config.group_commit || self.batch.size() >= max_bytes || self.batch.len() >= max_count {
+            if !config.group_commit
+                || self.batch.size() >= max_bytes.min(config.max_buffered_bytes)
+                || self.batch.len() >= max_count
+            {
                 full = true;
                 break;
             }

@@ -2362,7 +2362,11 @@ mod tiered_reader_tests {
     #[tokio::test]
     async fn tiered_pull_blocked_queue_pins_data_and_does_not_stop_another_queue() {
         let root = tempfile::tempdir().unwrap();
-        let mut store = open_with(&root, Some(1024)).await;
+        let mut config = tiered_config(&root, Some(1 << 20));
+        // A message that no tiered segment can hold.
+        config.commit_log_segment_size = 1024;
+        let mut store = load_with(&root, Some(config)).await;
+        store.start().await.unwrap();
         let tiered = store.tiered_store.as_ref().unwrap().clone();
         assert!(tiered.inner().pull_dispatcher().is_some());
         send(&mut store, "oversize", 1).await;

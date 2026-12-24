@@ -188,7 +188,8 @@ the old contract. The existing `Sync + Clone + 'static` bounds remain in place.
 1. Local reput publishes a queue end. Repeated notifications coalesce.
 2. A worker resumes at the committed tiered queue end. A new queue starts
    at the local offset for two minutes ago, bounded by the available range.
-3. Workers share `maxBufferedBytes` (64 MiB by default). Each queue commits
+3. Workers share `maxBufferedBytes` (64 MiB by default). A single larger
+   message is uploaded alone while nothing else is buffered. Each queue commits
    on the first limit reached, 4,096 messages, 4 MiB or 30 seconds by default.
 4. The worker appends the CommitLog group and its ConsumeQueue units, then
    indexes the keys when enabled. A checkpoint syncs both tails before

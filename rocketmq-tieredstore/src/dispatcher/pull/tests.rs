@@ -426,6 +426,42 @@ async fn distinct_shards_make_progress_independently_with_a_shared_byte_budget()
 }
 
 #[tokio::test]
+async fn a_message_above_the_byte_budget_is_uploaded_alone() {
+    let mut f = Fixture::new(64);
+    f.config.max_buffered_bytes = 16;
+    f.config.group_commit_timeout = Duration::from_secs(3600);
+    f.provider.at = 3;
+    f.provider.fault = Fault::Stall;
+    f.source.max.store(4, SeqCst);
+    Arc::get_mut(&mut f.source).unwrap().frames = [4, 40, 8, 8]
+        .map(|size: usize| Bytes::from(vec![size as u8; size]))
+        .into();
+    let store = f.open().await;
+    let marks = pull(&store).watermarks();
+    let other = (1..100)
+        .find(|&id| marks.shard(TOPIC, id) != marks.shard(TOPIC, 0))
+        .unwrap();
+    notify(&store, 4);
+    // The first group ends before the large message, which waits for it.
+    until(|| f.writes() == 3).await;
+    assert_eq!(pull(&store).buffered_bytes(), 40);
+    // Nobody else can add to a budget that is already exceeded.
+    let reads = f.reads();
+    marks.notify(TOPIC, other, 1);
+    let ranges = f.source.ranges.load(SeqCst);
+    until(|| f.source.ranges.load(SeqCst) > ranges + 1).await;
+    assert_eq!((f.reads(), pull(&store).buffered_bytes()), (reads, 40));
+
+    f.provider.resume.notify_one();
+    until(|| store.metrics().messages_dispatch_total() >= 4).await;
+    let result = store.fetcher().get_message(TOPIC.into(), 0, 0, 64).await.unwrap();
+    let sizes: Vec<_> = result.messages.iter().map(|m| m.bytes.len()).collect();
+    assert_eq!(sizes, [4, 40, 8, 8]);
+    assert_eq!(marks.summary().blocked, 0);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_signal_visits_its_queue_and_leaves_idle_queues_alone() {
     use super::scheduler::DRIVES;
 
