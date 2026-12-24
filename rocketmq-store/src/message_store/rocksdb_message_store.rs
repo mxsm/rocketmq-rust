@@ -35,6 +35,9 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_store_api::GetStatus as ApiGetStatus;
+use rocketmq_store_api::TimerRecallRegistration;
+use rocketmq_store_api::TimerRecallRequest;
+use rocketmq_store_api::TimerRecallStatus;
 use rocketmq_store_api::WalPort;
 use rocketmq_store_api::WriteLeaseToken;
 use rocketmq_store_rocksdb::message_store::RocksDbDerivedStore;
@@ -664,6 +667,21 @@ impl MessageStoreEngine for RocksDBMessageStore {
         self.local_file_store.put_messages(message_ext_batch).await
     }
 
+    fn recall_extended_timer(&self, request: &TimerRecallRequest) -> Result<TimerRecallStatus, StoreError> {
+        self.local_file_store.recall_extended_timer(request)
+    }
+
+    fn register_native_timer_recall(
+        &self,
+        registration: &TimerRecallRegistration,
+    ) -> Result<TimerRecallStatus, StoreError> {
+        self.local_file_store.register_native_timer_recall(registration)
+    }
+
+    fn withdraw_native_timer_recall(&self, registration: &TimerRecallRegistration) {
+        self.local_file_store.withdraw_native_timer_recall(registration);
+    }
+
     fn get_timer_message_store(&self) -> Option<&Arc<TimerMessageStore>> {
         self.local_file_store.get_timer_message_store()
     }
@@ -1024,6 +1042,11 @@ impl MessageStoreEngine for RocksDBMessageStore {
 
     fn sync_broker_role(&self, broker_role: BrokerRole) {
         self.local_file_store.sync_broker_role(broker_role);
+    }
+
+    fn sync_broker_role_with_term(&self, broker_role: BrokerRole, external_term: u64) -> Result<bool, StoreError> {
+        self.local_file_store
+            .sync_broker_role_with_term(broker_role, external_term)
     }
 
     fn install_controller_write_lease(&self, token: WriteLeaseToken, valid_for: Duration) -> bool {
