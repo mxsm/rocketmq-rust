@@ -14,6 +14,7 @@
 
 //! Official Topic dialog controls and redacted outcome rendering.
 
+use crate::components::outcome::{StepResult, step};
 use crate::features::topics::{topic_failure_code_label, topic_failure_stage_label};
 use crate::i18n::{tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
@@ -24,6 +25,8 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, button::Button, checkbox::Checkbox, input::Input, radio::Radio,
 };
+
+use rocketmq_dashboard_common::TopicFailureCode;
 
 use super::*;
 
@@ -282,13 +285,28 @@ impl Render for TopicDialogForm {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().id("topic-reset-timestamp").child(Input::new(timestamp)))
-                .child(self.render_cluster_choices(selected_cluster.as_deref(), cx)),
+                .child(self.render_offset_target(selected_cluster.as_deref(), cx))
+                .child(
+                    div()
+                        .mt_1()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(tr("Reset to (UTC, YYYY-MM-DD HH:MM:SS or milliseconds)")),
+                )
+                .child(
+                    div()
+                        .id("topic-reset-timestamp")
+                        .debug_selector(|| "topic-reset-timestamp".into())
+                        .child(
+                            Input::new(timestamp)
+                                .disabled(!matches!(self.state.submission, TopicSubmissionState::Idle)),
+                        ),
+                ),
             TopicDialogInputs::DeleteTopic { confirmation } => {
                 div().child(div().id("topic-delete-confirmation").child(Input::new(confirmation)))
             }
             TopicDialogInputs::OffsetConfirmation { selected_cluster } => {
-                self.render_cluster_choices(selected_cluster.as_deref(), cx)
+                self.render_offset_target(selected_cluster.as_deref(), cx)
             }
             TopicDialogInputs::Confirmation => div(),
         };
@@ -320,6 +338,7 @@ impl Render for TopicDialogForm {
                 )
         });
         let body = div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_3()
@@ -335,12 +354,28 @@ impl Render for TopicDialogForm {
             .when_some(submission_summary, |this, summary| {
                 this.child(crate::components::states::notice(self.submission_tone(), summary, cx))
             })
+            .children(self.offset_outcome().map(|outcome| {
+                let mut targets = outcome.targets.iter().collect::<Vec<_>>();
+                targets.sort_by_key(|target| queue_order(&target.target));
+                div()
+                    .debug_selector(|| "topic-offset-outcome".into())
+                    .children(targets.into_iter().map(|target| {
+                        let result = match target.failure {
+                            _ if target.applied => StepResult::Applied,
+                            None | Some(TopicFailureCode::Unconfirmed) => StepResult::Unconfirmed,
+                            Some(_) => StepResult::NotApplied,
+                        };
+                        let reason = target.failure.map(|code| topic_failure_code_label(code).to_owned());
+                        step(target.target.clone(), result, reason, cx)
+                    }))
+            }))
             .when_some(conflict_actions, |this, actions| this.child(actions))
             .when_some(self.status.as_ref(), |this, status| {
                 this.child(div().text_sm().child(status.display()))
             });
         div()
             .id("topic-dialog-form")
+            .track_focus(&self.focus)
             .w_full()
             // The native dialog starts one tenth of the viewport down. Leave room for its title and confirmation buttons.
             .max_h((window.viewport_size().height * 0.9 - gpui::px(200.)).max(gpui::px(120.)))
@@ -371,4 +406,10 @@ pub(super) fn format_outcome(prefix: &str, outcome: &TopicMutationReport) -> Str
         failed = outcome.failed_count(),
         targets = targets,
     )
+}
+
+/// Puts "queue 10" after "queue 9".
+fn queue_order(target: &str) -> (&str, u32) {
+    let name = target.trim_end_matches(|character: char| character.is_ascii_digit());
+    (name, target[name.len()..].parse().unwrap_or_default())
 }

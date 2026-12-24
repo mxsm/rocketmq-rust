@@ -14,16 +14,14 @@
 
 //! Reviewed Consumer creation with selected Broker targets and app-owned mutation results.
 use super::ConsumersView;
-use crate::i18n::{Message, editable_dialog_title, tr};
 use crate::{
-    features::consumer_dialogs::{ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand},
+    components::states::NoticeTone,
+    features::consumer_dialogs::{ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand, consumer_dialog},
+    i18n::Message,
     services::consumers::{ConsumerMutationResult, ConsumerRequestScope},
 };
-use gpui::{AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div, px};
-use gpui_component::{
-    WindowExt as _,
-    dialog::{Dialog, DialogButtonProps},
-};
+use gpui::{AppContext as _, Context, Window};
+use gpui_component::{WindowExt as _, dialog::Dialog};
 use rocketmq_dashboard_common::{CapabilityAvailability, ConsumerObservationState};
 impl ConsumersView {
     pub(super) fn open_create_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -39,43 +37,25 @@ impl ConsumersView {
         let form = cx.new(|cx| ConsumerDialogForm::new(kind, self.create_group.clone(), window, cx));
         self.create_dialog = Some(form.clone());
         let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog: Dialog, window, _| {
-            let submit_owner = owner.clone();
-            let close_owner = owner.clone();
-            let cancel_form = form.clone();
-            dialog
-                .title(editable_dialog_title("Create Consumer group"))
-                .margin_top(px(16.))
-                .max_h(window.viewport_size().height - px(32.))
-                .confirm()
-                .child(form.clone())
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr("Create selected targets"))
-                        .cancel_text(tr("Close")),
-                )
-                .footer(|ok, cancel, window, cx| {
-                    vec![
-                        div()
-                            .debug_selector(|| "consumer-dialog-close".to_owned())
-                            .child(cancel(window, cx)),
-                        div()
-                            .debug_selector(|| "consumer-dialog-confirm".to_owned())
-                            .child(ok(window, cx)),
-                    ]
-                })
-                .on_ok(move |_, window, cx| {
-                    let _ = submit_owner.update(cx, |view, cx| view.submit_create(window, cx));
-                    false
-                })
-                .on_cancel(move |_, _, cx| cancel_form.read(cx).can_cancel())
-                .on_close(move |_, _, cx| {
-                    let _ = close_owner.update(cx, |view, cx| {
+        window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+            let submit = owner.clone();
+            let close = owner.clone();
+            consumer_dialog(
+                dialog,
+                &form,
+                move |_, window, cx| {
+                    let _ = submit.update(cx, |view, cx| view.submit_create(window, cx));
+                },
+                move |_, _, cx| {
+                    let _ = close.update(cx, |view, cx| {
                         view.create_dialog = None;
                         view.mutation_replay_blocked = false;
                         cx.notify();
                     });
-                })
+                },
+                window,
+                cx,
+            )
         });
         cx.notify();
     }
@@ -89,9 +69,19 @@ impl ConsumersView {
     }
 
     fn submit_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter still reaches a form whose command was sent. Its result must stay on screen.
+        if self
+            .create_dialog
+            .as_ref()
+            .is_some_and(|form| form.read(cx).is_submitted())
+        {
+            return;
+        }
         if !self.create_ready() {
-            self.mutation_status =
-                Some("Create requires a complete authoritative target inventory and Direct capability.".into());
+            self.mutation_status = Some(
+                "A Consumer group can be created only with a direct connection and after every Broker was found."
+                    .into(),
+            );
             cx.notify();
             return;
         }
@@ -146,7 +136,7 @@ impl ConsumersView {
                         view.observe_invalidations(&invalidations);
                         view.store.inventory.replace(inventory);
                         view.mutation_status = Some(Message::formatted(
-                            "Create applied on %{applied}/%{total} Broker target(s); authoritative inventory reloaded. Close this form before any new command.",
+                            "Created on %{applied} of %{total} Brokers.",
                             [
                                 ("applied", outcome.applied_count().to_string()),
                                 ("total", outcome.target_count().to_string()),
@@ -163,7 +153,7 @@ impl ConsumersView {
                         view.mutation_outcome = Some(outcome.clone());
                         view.observe_invalidations(&invalidations);
                         view.mutation_status = Some(Message::with_messages(
-                            "Create applied on %{applied} Broker target(s), but authoritative reload failed: %{error} Draft retained for inspection; refresh and do not replay blindly.",
+                            "Created on %{applied} Brokers, but the new state could not be loaded: %{error} Refresh before you try again.",
                             [
                                 ("applied", Message::raw(outcome.applied_count().to_string())),
                                 ("error", Message::text(error.summary())),
@@ -181,7 +171,10 @@ impl ConsumersView {
                     }
                 }
                 if let (Some(form), Some(status)) = (&view.create_dialog, &view.mutation_status) {
-                    form.update(cx, |form, cx| form.finish(status.clone(), cx));
+                    let tone = NoticeTone::for_command(view.mutation_replay_blocked);
+                    form.update(cx, |form, cx| {
+                        form.finish(tone, status.clone(), view.mutation_outcome.clone(), cx)
+                    });
                 }
                 cx.notify();
             });

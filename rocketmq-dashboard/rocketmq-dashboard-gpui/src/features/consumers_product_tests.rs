@@ -374,7 +374,7 @@ fn create_button_submits_exact_targets_and_authoritatively_reloads(cx: &mut gpui
         consumers
             .read(app)
             .mutation_status_for_test()
-            .is_some_and(|status| status.contains("authoritative inventory reloaded"))
+            .is_some_and(|status| status.contains("Created on"))
     }));
     draw(&root, cx, 960., 720.);
 }
@@ -415,6 +415,40 @@ fn configuration_form_retains_conflicted_draft_and_blocks_same_command_replay(cx
     draw(&root, cx, 1440., 960.);
     click_debug(cx, "consumer-dialog-confirm");
     assert_eq!(fake.calls().patch.len(), 1);
+
+    // A failed reload keeps the draft and the offer to load it again.
+    fake.queue_configuration(Err(crate::state::UiError::new(
+        "Broker is busy.",
+        crate::state::UiErrorCode::Connection,
+        true,
+    )));
+    click_debug(cx, "consumer-reload-draft");
+    assert!(cx.read(|app| form.read(app).prepare(app)).is_ok());
+    // The new version changed another field. Only the edited field stays in the next command.
+    let mut current = configuration(8, 20);
+    current.snapshots[0].entries.retry_queue_nums = 5;
+    current.snapshots[0].entries.consume_enable = false;
+    fake.queue_configuration(Ok(current));
+    draw(&root, cx, 1440., 960.);
+    click_debug(cx, "consumer-reload-draft");
+    assert_eq!(fake.calls().patch.len(), 1, "loading a version writes nothing");
+    fake.queue_patch(Ok(ConsumerConfigPatchReply::GenerationConflict {
+        expected_generation: 8,
+        actual_generation: 9,
+    }));
+    draw(&root, cx, 1440., 960.);
+    click_debug(cx, "consumer-dialog-confirm");
+    let patch = fake.calls().patch;
+    assert_eq!(patch.len(), 2);
+    let command = &patch[1].1;
+    assert_eq!(command.snapshot.generation, 8);
+    assert_eq!(
+        command.patch,
+        rocketmq_dashboard_common::ConsumerConfigPatch {
+            retry_max_times: Some(3),
+            ..Default::default()
+        }
+    );
 }
 
 #[gpui::test]
@@ -535,6 +569,9 @@ fn partial_offset_reload_keeps_previous_authoritative_progress_and_blocks_replay
     topic.queue_reset(Ok(topic_outcome(TopicMutationKind::ResetOffset)));
     topic.queue_consumers(Ok(topic_consumers()));
     consumer.queue_progress(Ok(partial_progress(-99)));
+    let mut current = group_observation();
+    current.lag = ConsumerObservation::Complete(1);
+    consumer.queue_inventory(Ok(inventory(vec![current])));
     click_debug(cx, "consumer-reset-offset-0");
     draw(&root, cx, 1440., 960.);
     click_debug(cx, "consumer-offset-dialog-confirm");
@@ -555,11 +592,17 @@ fn partial_offset_reload_keeps_previous_authoritative_progress_and_blocks_replay
         detail
             .read(app)
             .mutation_status_for_test()
-            .is_some_and(|status| status.contains("previous authoritative progress remains visible"))
+            .is_some_and(|status| status.contains("previous progress remains visible"))
     }));
     draw(&root, cx, 1440., 960.);
+    assert!(cx.debug_bounds("topic-offset-outcome").is_some());
     click_debug(cx, "consumer-offset-dialog-confirm");
     assert_eq!(topic.calls().reset.len(), 1);
+    assert_eq!(
+        consumer.calls().inventory.len(),
+        2,
+        "the list shows the lag after the action"
+    );
 }
 
 #[gpui::test]
@@ -620,13 +663,22 @@ fn partial_delete_reloads_inventory_but_keeps_sheet_and_failed_target_visible(cx
             detail
                 .read(app)
                 .mutation_status_for_test()
-                .is_some_and(|status| status.contains("1/2"))
+                .is_some_and(|status| status.contains("1 of 2"))
         })
     }));
     assert_eq!(fake.calls().inventory.len(), 3);
     draw(&root, cx, 1440., 960.);
     click_debug(cx, "consumer-dialog-confirm");
     assert_eq!(fake.calls().delete.len(), 1);
+
+    // The submission disabled the control with the focus. The keyboard still reaches the dialog.
+    cx.simulate_keystrokes("enter");
+    draw(&root, cx, 1440., 960.);
+    assert_eq!(fake.calls().delete.len(), 1);
+    assert!(cx.update(|window, app| window.has_active_dialog(app)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
 }
 
 #[gpui::test]

@@ -62,6 +62,8 @@ pub enum ConsumerDetailIntent {
     ReplaceRoute(AppRoute),
     QueryScopeChanged(rocketmq_dashboard_common::ConsumerQueryScope),
     InventoryReloaded(ConsumerInventory),
+    /// The lag of this group changed, or can have changed.
+    OffsetsChanged,
     Deleted(ConsumerInventory),
 }
 

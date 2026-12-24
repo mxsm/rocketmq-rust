@@ -107,6 +107,34 @@ pub(crate) fn strip(figures: impl IntoIterator<Item = Figure>, cx: &App) -> Div 
         }))
 }
 
+/// One fact with a short label. Use it where a full key and value table is too wide.
+pub(crate) fn fact(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
+    let palette = cx.palette();
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .gap_3()
+        .text_sm()
+        .child(
+            div()
+                .w(px(180.))
+                .flex_none()
+                .whitespace_normal()
+                .text_color(palette.secondary_text)
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(palette.text)
+                .child(value.into()),
+        )
+}
+
 /// The heading of a section with an optional element at the right side.
 pub(crate) fn section(title: impl Into<SharedString>, trailing: Option<impl IntoElement>, cx: &App) -> Div {
     div()
