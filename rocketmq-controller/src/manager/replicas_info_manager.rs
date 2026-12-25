@@ -945,8 +945,14 @@ impl ReplicasInfoManager {
 
     /// Apply a replicated broker heartbeat.
     ///
-    /// This mirrors Java RaftReplicasInfoManager: timestamps, timeout and election priority
-    /// are always refreshed, while epoch/offset state only moves forward.
+    /// A broker that is not yet in the live table is inserted with the reported values.
+    ///
+    /// For an existing broker, each heartbeat refreshes the address, timestamp,
+    /// timeout, election priority and store readiness. The epoch, maximum offset
+    /// and confirmed offset are replaced together when the epoch increases or the
+    /// same epoch reports a larger maximum offset. Individual offsets can decrease.
+    /// Otherwise all three keep their previous values, even if only the confirmed
+    /// offset is larger.
     pub fn on_broker_heartbeat(
         &self,
         broker_identity: BrokerIdentityInfoSnapshot,
