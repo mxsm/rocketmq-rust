@@ -14,17 +14,14 @@
 //! What the cluster does now: key figures, Broker throughput and the sampled Topics.
 
 use gpui::{Hsla, SharedString, relative};
-use gpui_component::{
-    Sizable as _,
-    button::ButtonVariants as _,
-    tab::{Tab, TabBar},
-};
+use gpui_component::{Sizable as _, button::ButtonVariants as _, tab::TabBar};
 use rocketmq_dashboard_common::{BrokerCurrentMetric, EndpointAvailability, TopicCurrentLoad, TopicCurrentStage};
 
 use super::*;
 use crate::{
     components::{
         figures::{grouped, rate},
+        focus_button::{focus_button, focus_tab},
         grid::{self, GridRow},
     },
     route::{BrokerTab, RouteKey, TopicTab},
@@ -80,7 +77,7 @@ impl DashboardView {
                     .child(tr_format!("Updated %{time} UTC", time = time.format("%H:%M:%S")))
             }))
             .child(
-                Button::new("refresh-dashboard")
+                focus_button("refresh-dashboard")
                     .debug_selector(|| "refresh-dashboard".to_owned())
                     .label(tr("Refresh"))
                     .outline()
@@ -135,7 +132,7 @@ impl DashboardView {
                     DashboardAction::OpenOperations => tr("Open Operations"),
                     DashboardAction::OpenBrokers => tr("Open Brokers"),
                 };
-                Button::new(("dashboard-action", index))
+                focus_button(("dashboard-action", index))
                     .label(label)
                     .small()
                     .outline()
@@ -308,7 +305,7 @@ impl DashboardView {
                                     .unwrap_or_default(),
                             )
                             .children(TABS.map(|(_, label, id)| {
-                                Tab::new().label(tr(label)).debug_selector(move || id.to_owned())
+                                focus_tab().label(tr(label)).debug_selector(move || id.to_owned())
                             }))
                             .on_click(cx.listener(|view, index: &usize, _, cx| {
                                 if let Some((tab, ..)) = TABS.get(*index) {
@@ -321,7 +318,7 @@ impl DashboardView {
                     div()
                         .children(note.map(|note| div().text_sm().text_color(palette.auxiliary_text).child(note)))
                         .child(
-                            Button::new("dashboard-view-all")
+                            focus_button("dashboard-view-all")
                                 .debug_selector(|| "dashboard-view-all".to_owned())
                                 .label(tr("View all"))
                                 .small()
@@ -344,7 +341,7 @@ impl DashboardView {
             .when(total > FIRST_ROWS, |panel| {
                 panel.child(
                     div().px_5().pb_4().child(
-                        Button::new("dashboard-more-rows")
+                        focus_button("dashboard-more-rows")
                             .debug_selector(|| "dashboard-more-rows".to_owned())
                             .label(if self.show_all_rows {
                                 tr("Show fewer").to_owned()
@@ -382,7 +379,7 @@ impl DashboardView {
                         .into(),
                         observed_rate(item.produce_tps).into(),
                         observed_rate(item.consume_tps).into(),
-                        Button::new(("dashboard-open-topic", index))
+                        focus_button(("dashboard-open-topic", index))
                             .debug_selector(move || format!("dashboard-open-topic-{index}"))
                             .label(tr("Open"))
                             .small()
@@ -456,7 +453,7 @@ impl DashboardView {
                         one_line(node_scope(broker)).into_any_element().into(),
                         observed_rate(broker.produce_tps).into(),
                         observed_rate(broker.consume_tps).into(),
-                        Button::new(("dashboard-open-broker", index))
+                        focus_button(("dashboard-open-broker", index))
                             .debug_selector(move || format!("dashboard-open-broker-{index}"))
                             .label(tr("Open"))
                             .small()
@@ -579,7 +576,7 @@ pub(super) fn failure<T>(
         )
         .debug_selector(move || format!("{id}-error"))
         .child(
-            Button::new(SharedString::from(format!("retry-{id}")))
+            focus_button(SharedString::from(format!("retry-{id}")))
                 .debug_selector(move || format!("retry-{id}"))
                 .label(tr("Retry"))
                 .outline()

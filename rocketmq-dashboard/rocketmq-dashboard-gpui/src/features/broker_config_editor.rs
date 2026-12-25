@@ -30,6 +30,7 @@ use rocketmq_dashboard_common::BrokerConfigChange;
 
 use crate::{
     components::{
+        focus_button::FocusBorder as _,
         list_panel,
         states::{self, NoticeTone},
     },
@@ -221,6 +222,7 @@ impl Render for ConfigEditor {
                     .child(list_panel::search_field(&self.filter, cx))
                     .child(
                         Checkbox::new("broker-config-changed-only")
+                            .focus_border()
                             .label(tr("Only changed keys"))
                             .checked(self.changed_only)
                             .on_click(cx.listener(|editor, checked: &bool, _, cx| {

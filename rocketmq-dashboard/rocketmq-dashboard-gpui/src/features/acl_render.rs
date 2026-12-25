@@ -20,10 +20,10 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     scroll::ScrollableElement as _,
     select::Select,
-    tab::{Tab, TabBar},
+    tab::TabBar,
     table::{Column, TableDelegate, TableState},
 };
 
@@ -35,6 +35,7 @@ use crate::{
     components::{
         app_shell::{ShellLayout, page_gutter},
         figures::grouped,
+        focus_button::{MainAction as _, focus_button, focus_tab},
         list_panel::{self, Paging, field},
         states::{self, NoAction, NoticeTone},
         status_badge::{self, BadgeTone},
@@ -123,7 +124,7 @@ impl AclTable {
         let actions = div().flex().gap_2();
         if record.is_read_only() {
             return actions.child(
-                Button::new(("acl-view", row))
+                focus_button(("acl-view", row))
                     .debug_selector(move || format!("acl-{name}-view-{row}"))
                     .small()
                     .outline()
@@ -135,7 +136,7 @@ impl AclTable {
         }
         actions
             .child(
-                Button::new(("acl-edit", row))
+                focus_button(("acl-edit", row))
                     .debug_selector(move || format!("acl-{name}-edit-{row}"))
                     .small()
                     .outline()
@@ -144,7 +145,7 @@ impl AclTable {
                     .on_click(open(false)),
             )
             .child(
-                Button::new(("acl-delete", row))
+                focus_button(("acl-delete", row))
                     .debug_selector(move || format!("acl-{name}-delete-{row}"))
                     .small()
                     .outline()
@@ -414,7 +415,7 @@ impl AclView {
         let palette = cx.palette();
         let inventory = &self.store.inventory.state;
         let loading = matches!(inventory, Loadable::InitialLoading | Loadable::Refreshing(_));
-        let reload = Button::new("acl-inventory")
+        let reload = focus_button("acl-inventory")
             .debug_selector(|| "acl-inventory".into())
             .tooltip(tr("Refresh the Brokers. This also clears the confirmed scope."))
             .loading(loading)
@@ -450,11 +451,11 @@ impl AclView {
                     .debug_selector(|| "acl-scope-confirmed".into())
             }))
             .child(
-                Button::new("acl-confirm")
+                focus_button("acl-confirm")
                     .debug_selector(|| "acl-confirm".into())
                     .label(tr("Confirm scope"))
                     .small()
-                    .primary()
+                    .main_action()
                     .disabled(!ready)
                     .on_click(cx.listener(|view, _, window, cx| view.confirm(window, cx))),
             );
@@ -482,7 +483,7 @@ impl AclView {
             states::notice(NoticeTone::Danger, write.summary.to_string(), cx)
                 .debug_selector(|| "acl-unfinished-write".into())
                 .child(
-                    Button::new("acl-unfinished-dismiss")
+                    focus_button("acl-unfinished-dismiss")
                         .debug_selector(|| "acl-unfinished-dismiss".into())
                         .label(tr("Dismiss"))
                         .small()
@@ -541,9 +542,9 @@ impl AclView {
             .segmented()
             .small()
             .selected_index(usize::from(!users))
-            .child(Tab::new().label(tr("Users")).debug_selector(|| "acl-users".into()))
+            .child(focus_tab().label(tr("Users")).debug_selector(|| "acl-users".into()))
             .child(
-                Tab::new()
+                focus_tab()
                     .label(tr("Policies"))
                     .debug_selector(|| "acl-policies".into()),
             )
@@ -557,7 +558,7 @@ impl AclView {
             &self.policies_search
         };
         let passwords = users.then(|| {
-            Button::new("acl-show-passwords")
+            focus_button("acl-show-passwords")
                 .debug_selector(|| "acl-show-passwords".into())
                 .label(tr(if self.show_passwords {
                     "Hide passwords"
@@ -576,7 +577,7 @@ impl AclView {
             div()
                 .children(passwords)
                 .child(
-                    Button::new("acl-refresh")
+                    focus_button("acl-refresh")
                         .debug_selector(|| "acl-refresh".into())
                         .label(tr("Refresh"))
                         .outline()
@@ -585,9 +586,9 @@ impl AclView {
                         .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                 )
                 .child(
-                    Button::new("acl-create")
+                    focus_button("acl-create")
                         .debug_selector(|| "acl-create".into())
-                        .primary()
+                        .main_action()
                         .icon(IconName::Plus)
                         .label(tr(if users { "Create user…" } else { "Create entry…" }))
                         .disabled(!confirmed || self.mutation_task.is_some())

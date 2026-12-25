@@ -23,6 +23,7 @@ pub(crate) mod detail_host;
 pub mod dialog;
 pub(crate) mod endpoints;
 pub(crate) mod figures;
+pub(crate) mod focus_button;
 pub(crate) mod form_dialog;
 pub(crate) mod grid;
 pub(crate) mod key_press;

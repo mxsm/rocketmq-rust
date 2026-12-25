@@ -32,6 +32,7 @@ use crate::{
     assets::{APP_MARK, DashboardIcon},
     components::{
         app_shell::{FOLDED_SIDEBAR, ShellLayout, SidebarFolded, uses_fixed_sidebar},
+        focus_button::focus_button,
         page_header, quick_search,
         sidebar::navigation,
         states::{self, NoticeTone},
@@ -81,7 +82,7 @@ impl RenderOnce for NavigationDrawer {
                     },
                     cx,
                 ))
-                .child(dashboard.render_language_row(layout, cx))
+                .child(dashboard.render_language_row(cx))
         }))
     }
 }
@@ -215,12 +216,12 @@ impl RocketmqDashboard {
                         .py(px(10.))
                         .border_t_1()
                         .border_color(palette.line)
-                        .child(self.render_language_row(layout, cx)),
+                        .child(self.render_language_row(cx)),
                 )
             })
     }
 
-    fn render_language_row(&self, layout: ShellLayout, cx: &App) -> gpui::Div {
+    fn render_language_row(&self, cx: &App) -> gpui::Div {
         div()
             .flex()
             .items_center()
@@ -229,10 +230,7 @@ impl RocketmqDashboard {
             .text_size(px(13.))
             .text_color(cx.palette().secondary_text)
             .child(div().flex_none().child(tr("Language")))
-            .child(self.language_picker.render(
-                // The narrow sidebar has less room for it.
-                px(if layout.nav_text < px(14.) { 92. } else { 116. }),
-            ))
+            .child(self.language_picker.render(px(92.)))
     }
 
     pub(super) fn render_fullscreen_button(&self, window: &Window, cx: &Context<Self>) -> Button {
@@ -241,7 +239,7 @@ impl RocketmqDashboard {
         } else {
             ("Enter fullscreen", IconName::Maximize)
         };
-        Button::new("toggle-fullscreen")
+        focus_button("toggle-fullscreen")
             .debug_selector(|| "toggle-fullscreen".to_owned())
             .icon(icon)
             .live_tooltip(move |_| tr(label))
@@ -300,7 +298,7 @@ impl RocketmqDashboard {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_navigation(window, cx)))
                     .child(
-                        Button::new("open-navigation")
+                        focus_button("open-navigation")
                             .tab_stop(false)
                             .icon(if drawer { IconName::Menu } else { IconName::PanelLeft })
                             .ghost()
@@ -317,7 +315,7 @@ impl RocketmqDashboard {
             )
             .when(!compact, |bar| bar.child(divider()))
             .child(
-                Button::new("go-back")
+                focus_button("go-back")
                     .debug_selector(|| "go-back".to_owned())
                     .icon(IconName::ArrowLeft)
                     .ghost()
@@ -326,7 +324,7 @@ impl RocketmqDashboard {
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
             )
             .child(
-                Button::new("go-forward")
+                focus_button("go-forward")
                     .debug_selector(|| "go-forward".to_owned())
                     .icon(IconName::ArrowRight)
                     .ghost()
@@ -369,7 +367,7 @@ impl RocketmqDashboard {
                             }),
                     )
                     .child(
-                        Button::new("sign-out")
+                        focus_button("sign-out")
                             .debug_selector(|| "sign-out".to_owned())
                             .icon(DashboardIcon::LogOut)
                             .ghost()
@@ -383,7 +381,7 @@ impl RocketmqDashboard {
     fn render_search_trigger(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = *cx.palette();
         if window.viewport_size().width < px(1240.) {
-            return Button::new("open-quick-search")
+            return focus_button("open-quick-search")
                 .debug_selector(|| "open-quick-search".to_owned())
                 .icon(IconName::Search)
                 .ghost()
@@ -453,7 +451,7 @@ impl RocketmqDashboard {
         let panel_view = view.clone();
         let panel_focus = self.connection_panel_focus.clone();
         let environment = summary.environment.clone();
-        let trigger = Button::new("connection-details")
+        let trigger = focus_button("connection-details")
             .tab_stop(false)
             .ghost()
             .when(!self.panels.connection, |trigger| {
@@ -563,7 +561,7 @@ impl RocketmqDashboard {
             states::notice(tone, text, cx)
                 .debug_selector(|| "scope-notice".to_owned())
                 .child(
-                    Button::new("scope-notice-open")
+                    focus_button("scope-notice-open")
                         .debug_selector(|| "scope-notice-open".to_owned())
                         .label(tr("Proxy settings"))
                         .small()
@@ -770,7 +768,7 @@ fn render_connection_panel(
                 .flex_wrap()
                 .gap_2()
                 .child(
-                    Button::new("refresh-settings")
+                    focus_button("refresh-settings")
                         .debug_selector(|| "refresh-settings".to_owned())
                         .icon(IconName::Redo)
                         .label(tr("Reload configuration"))
@@ -784,7 +782,7 @@ fn render_connection_panel(
                         }),
                 )
                 .child(
-                    Button::new("open-ops-settings")
+                    focus_button("open-ops-settings")
                         .debug_selector(|| "open-ops-settings".to_owned())
                         .icon(IconName::Settings)
                         .label(tr("Operations Settings"))

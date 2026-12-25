@@ -14,6 +14,7 @@
 
 //! Presentation strings share the active locale with the native component library.
 
+use crate::components::focus_button::focus_button;
 use std::fmt;
 
 use gpui::{
@@ -22,7 +23,6 @@ use gpui::{
 };
 use gpui_component::{
     IndexPath, Selectable as _, Sizable as _,
-    button::Button,
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
     tooltip::Tooltip,
@@ -185,7 +185,7 @@ pub(crate) fn editable_dialog_title(english: &'static str) -> impl IntoElement {
                 .child(title),
         )
         .child(div().flex().gap_1().children(Language::ALL.map(|language| {
-            Button::new(language.tag())
+            focus_button(language.tag())
                 .small()
                 .label(language.name())
                 .selected(language == Language::current())

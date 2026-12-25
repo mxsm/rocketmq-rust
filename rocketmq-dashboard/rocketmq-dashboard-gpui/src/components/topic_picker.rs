@@ -25,7 +25,7 @@ use gpui_component::{
 };
 use rocketmq_dashboard_common::TopicInventory;
 
-use crate::{i18n::tr, state::Loadable};
+use crate::{components::focus_button::focus_button, i18n::tr, state::Loadable};
 
 pub(crate) type TopicPickerState = SelectState<SearchableVec<String>>;
 pub(crate) fn state(window: &mut Window, cx: &mut App) -> Entity<TopicPickerState> {
@@ -60,7 +60,7 @@ pub(crate) fn with_refresh(
     enabled: bool,
     refresh: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let refresh = Button::new((name, 2_usize))
+    let refresh = focus_button((name, 2_usize))
         .debug_selector(move || format!("{name}-topics-refresh"))
         .tooltip(tr("Refresh Topics"))
         .disabled(!enabled)

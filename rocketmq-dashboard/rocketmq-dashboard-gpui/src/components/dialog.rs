@@ -27,6 +27,7 @@ use gpui_component::{
 };
 
 use crate::{
+    components::focus_button::focus_frame,
     i18n::{Message, tr},
     theme::ActivePalette as _,
 };
@@ -148,10 +149,10 @@ impl Confirm {
                 ))
                 .footer(|ok, cancel, window, cx| {
                     vec![
-                        div()
+                        focus_frame("confirm-dialog-cancel", window, cx)
                             .debug_selector(|| "confirm-dialog-cancel".to_owned())
                             .child(cancel(window, cx)),
-                        div()
+                        focus_frame("confirm-dialog-ok", window, cx)
                             .debug_selector(|| "confirm-dialog-ok".to_owned())
                             .child(ok(window, cx)),
                     ]

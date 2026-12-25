@@ -18,11 +18,8 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    input::Input,
-    scroll::ScrollableElement as _,
-    tab::{Tab, TabBar},
+    Disableable as _, IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _, input::Input,
+    scroll::ScrollableElement as _, tab::TabBar,
 };
 use rocketmq_dashboard_common::{MessagePayload, MessageTextPreview};
 
@@ -30,6 +27,7 @@ use super::{BodyView, MessageDetail, MessageDetailIntent, MessageTab};
 use crate::{
     components::{
         figures::{self, fact, figure, grouped},
+        focus_button::{focus_button, focus_tab},
         grid::{self, GridRow, flexible, text},
         list_panel,
         states::{self, NoAction, NoticeTone},
@@ -88,7 +86,7 @@ impl MessageDetail {
                             .child(identity.message_id.clone()),
                     )
                     .child(
-                        Button::new("message-copy-id")
+                        focus_button("message-copy-id")
                             .debug_selector(|| "message-copy-id".to_owned())
                             .icon(IconName::Copy)
                             .tooltip(tr("Copy Message ID"))
@@ -117,7 +115,7 @@ impl MessageDetail {
                     .ml(px(-8.))
                     .children(self.links.iter().enumerate().map(|(index, (label, link))| {
                         let link = link.clone();
-                        Button::new(("message-link", index))
+                        focus_button(("message-link", index))
                             .debug_selector(move || format!("message-link-{index}"))
                             .label(tr(label))
                             .icon(IconName::ExternalLink)
@@ -130,7 +128,7 @@ impl MessageDetail {
                 TabBar::new("message-detail-tabs")
                     .underline()
                     .selected_index(TABS.iter().position(|(tab, ..)| *tab == self.tab).unwrap_or_default())
-                    .children(TABS.map(|(_, label, id)| Tab::new().label(tr(label)).debug_selector(move || id.into())))
+                    .children(TABS.map(|(_, label, id)| focus_tab().label(tr(label)).debug_selector(move || id.into())))
                     .on_click(cx.listener(|detail, index: &usize, window, cx| {
                         if let Some((tab, ..)) = TABS.get(*index) {
                             detail.select_tab(*tab, window, cx);
@@ -178,7 +176,7 @@ impl MessageDetail {
 
     fn render_consume(&self, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette();
-        let action = Button::new("message-consume")
+        let action = focus_button("message-consume")
             .label(tr("Consume directly…"))
             .small()
             .outline()
@@ -275,7 +273,7 @@ impl MessageDetail {
             }
         );
         let format = body.is_json().then(|| {
-            Button::new("message-body-format")
+            focus_button("message-body-format")
                 .label(if body.is_formatted() {
                     tr("Show plain text")
                 } else {
@@ -309,7 +307,7 @@ impl MessageDetail {
                     )
                     .children(format)
                     .child(
-                        Button::new("message-body-copy")
+                        focus_button("message-body-copy")
                             .debug_selector(|| "message-body-copy".to_owned())
                             .icon(IconName::Copy)
                             .tooltip(tr("Copy the text on screen"))
@@ -362,7 +360,7 @@ impl MessageDetail {
                             .map(|topic| list_panel::field("Trace Topic", Input::new(topic), cx)),
                     )
                     .child(
-                        Button::new("message-trace-reload")
+                        focus_button("message-trace-reload")
                             .label(tr("Reload Trace"))
                             .outline()
                             .debug_selector(|| "message-trace-reload".into())

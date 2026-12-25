@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     components::figures::grouped,
+    components::focus_button::focus_button,
     infrastructure::admin_provider::RankedGroup,
     route::{ConsumerTab, RouteKey},
     theme::{ActivePalette as _, NumericText as _, metrics},
@@ -104,7 +105,7 @@ impl DashboardView {
                         .text_color(palette.heading)
                         .child(tr("Largest backlogs")),
                     div().child(
-                        Button::new("dashboard-ranking-all")
+                        focus_button("dashboard-ranking-all")
                             .debug_selector(|| "dashboard-ranking-all".to_owned())
                             .label(tr("View all"))
                             .small()

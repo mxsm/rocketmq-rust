@@ -22,7 +22,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     input::{InputEvent, InputState},
     select::{Select, SelectEvent},
     table::{Column, TableDelegate, TableEvent, TableState},
@@ -37,6 +37,7 @@ use crate::{
         choice::{Choice, Picker, choice, picker},
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         figures::grouped,
+        focus_button::{MainAction as _, focus_button},
         list_panel::{self, Paging},
         states,
         status_badge::{self, BadgeTone},
@@ -750,14 +751,20 @@ impl Render for TopicsView {
                 .child(div().w(px(140.)).child(Select::new(&self.category)))
                 .child(div().w(px(180.)).child(Select::new(&self.message_type)))
                 .child(
-                    Button::new("topic-search")
+                    focus_button("topic-search")
                         .label(tr("Search"))
                         .debug_selector(|| "topic-search".to_owned())
-                        .map(|button| if unapplied { button.primary() } else { button.outline() })
+                        .map(|button| {
+                            if unapplied {
+                                button.main_action()
+                            } else {
+                                button.outline()
+                            }
+                        })
                         .on_click(cx.listener(|view, _, _, cx| view.search(cx))),
                 )
                 .child(
-                    Button::new("topic-reset")
+                    focus_button("topic-reset")
                         .label(tr("Reset"))
                         .ghost()
                         .debug_selector(|| "topic-reset".to_owned())
@@ -774,16 +781,16 @@ impl Render for TopicsView {
                 }),
             div()
                 .child(
-                    Button::new("topic-refresh")
+                    focus_button("topic-refresh")
                         .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
                         .outline()
                         .disabled(refreshing)
                         .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                 )
                 .child(
-                    Button::new("topic-create")
+                    focus_button("topic-create")
                         .label(tr("Create Topic"))
-                        .primary()
+                        .main_action()
                         .disabled(!create_enabled)
                         .debug_selector(|| "topic-create".to_owned())
                         .on_click(cx.listener(|view, _, window, cx| view.open_create_dialog(window, cx))),
@@ -838,7 +845,7 @@ impl Render for TopicsView {
                 this.child(
                     states::notice(states::NoticeTone::Warning, summary, cx).when(retryable, |this| {
                         this.child(
-                            Button::new("retry-topic-refresh")
+                            focus_button("retry-topic-refresh")
                                 .label(tr("Retry"))
                                 .outline()
                                 .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),

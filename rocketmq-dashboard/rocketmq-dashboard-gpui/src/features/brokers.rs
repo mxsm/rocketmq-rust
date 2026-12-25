@@ -22,7 +22,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _,
-    button::Button,
     input::{InputEvent, InputState},
     select::{Select, SelectEvent},
     table::{Column, TableDelegate, TableEvent, TableState},
@@ -37,6 +36,7 @@ use crate::{
         choice::{Choice, Picker, choice, picker},
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         figures::rate,
+        focus_button::focus_button,
         list_panel::{self, Paging},
         states,
         status_badge::{self, BadgeTone},
@@ -646,7 +646,7 @@ impl Render for BrokersView {
                 .child(div().w(px(160.)).child(Select::new(&self.cluster)))
                 .child(div().w(px(130.)).child(Select::new(&self.role))),
             div().child(
-                Button::new("refresh-brokers")
+                focus_button("refresh-brokers")
                     .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
                     .outline()
                     .disabled(refreshing)
@@ -687,7 +687,7 @@ impl Render for BrokersView {
                 this.child(
                     states::notice(states::NoticeTone::Warning, summary, cx).when(retryable, |this| {
                         this.child(
-                            Button::new("retry-broker-refresh")
+                            focus_button("retry-broker-refresh")
                                 .label(tr("Retry"))
                                 .outline()
                                 .on_click(cx.listener(|view, _, window, cx| view.refresh_in(window, cx))),

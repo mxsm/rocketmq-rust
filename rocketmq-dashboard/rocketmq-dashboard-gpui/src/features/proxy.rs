@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
@@ -32,6 +32,7 @@ use crate::{
         dialog,
         endpoints::{self, EndpointRow, ReplacementForm},
         figures::fact,
+        focus_button::{MainAction as _, focus_button},
         form_dialog::single_line,
         list_panel::card,
         states::{self, NoticeTone},
@@ -364,7 +365,7 @@ impl ProxyView {
             |address| tr_format!("Brokers listed by NameServer %{address}", address = address),
         );
         let back = proxy.then(|| {
-            Button::new("proxy-use-nameserver")
+            focus_button("proxy-use-nameserver")
                 .debug_selector(|| "proxy-use-nameserver".into())
                 .label(tr("Return to the NameServer…"))
                 .small()
@@ -419,7 +420,7 @@ impl ProxyView {
             };
             let switch = {
                 let address = address.clone();
-                Button::new(("switch-proxy", index))
+                focus_button(("switch-proxy", index))
                     .debug_selector(move || format!("switch-proxy-{index}"))
                     .label(tr("Set current…"))
                     .small()
@@ -430,7 +431,7 @@ impl ProxyView {
             let remove = {
                 let blocked = current && self.replacements(address).is_empty();
                 let address = address.clone();
-                Button::new(("remove-proxy", index))
+                focus_button(("remove-proxy", index))
                     .debug_selector(move || format!("remove-proxy-{index}"))
                     .label(tr("Remove…"))
                     .small()
@@ -454,13 +455,13 @@ impl ProxyView {
             &self.endpoint_input,
             self.busy,
             vec![
-                Button::new("add-proxy")
+                focus_button("add-proxy")
                     .debug_selector(|| "add-proxy".into())
                     .label(tr("Add"))
-                    .primary()
+                    .main_action()
                     .disabled(self.busy || empty)
                     .on_click(cx.listener(|this, _, window, cx| this.add_proxy(window, cx))),
-                Button::new("reset-proxy-draft")
+                focus_button("reset-proxy-draft")
                     .debug_selector(|| "reset-proxy-draft".into())
                     .label(tr("Reset"))
                     .ghost()
@@ -483,7 +484,7 @@ impl ProxyView {
         let body = div()
             .child(div().p_4().border_b_1().border_color(cx.palette().rule).child(editor))
             .child(content);
-        let reload = Button::new("reload-proxy")
+        let reload = focus_button("reload-proxy")
             .debug_selector(|| "reload-proxy".into())
             .icon(IconName::Redo)
             .label(tr("Reload configuration"))
@@ -522,7 +523,7 @@ impl Render for ProxyView {
                     .debug_selector(|| "proxy-error".into())
                     .when(error.is_retryable(), |notice| {
                         notice.child(
-                            Button::new("proxy-error-reload")
+                            focus_button("proxy-error-reload")
                                 .debug_selector(|| "proxy-error-reload".into())
                                 .label(tr("Reload configuration"))
                                 .small()

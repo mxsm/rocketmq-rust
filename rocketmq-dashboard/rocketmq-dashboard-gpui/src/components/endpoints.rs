@@ -30,6 +30,7 @@ use gpui_component::{
 use crate::{
     components::{
         figures::fact,
+        focus_button::FocusBorder as _,
         form_dialog::{self, CommandForm, FormResult, form_dialog},
         status_badge::{self, BadgeTone},
     },
@@ -226,6 +227,7 @@ impl Render for ReplacementForm {
         let palette = cx.palette();
         let options = self.options.iter().enumerate().map(|(index, option)| {
             Radio::new(("endpoint-replace-option", index))
+                .focus_border()
                 .debug_selector(move || format!("endpoint-replace-option-{index}"))
                 .label(option.clone())
                 .checked(self.selected == Some(index))

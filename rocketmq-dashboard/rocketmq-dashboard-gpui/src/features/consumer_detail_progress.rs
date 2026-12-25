@@ -21,9 +21,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
-    IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    scroll::ScrollableElement as _,
+    IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _, scroll::ScrollableElement as _,
     tooltip::Tooltip,
 };
 use rocketmq_dashboard_common::{ConsumerProgress, ConsumerProgressRow};
@@ -32,6 +30,7 @@ use super::{ConsumerDetail, ConsumerDetailIntent, observation_notice};
 use crate::{
     components::{
         figures::{self, figure, grouped},
+        focus_button::focus_button,
         list_panel::{Paging, option_row},
     },
     features::{audit_presentation::timestamp, consumers::observed_value},
@@ -204,7 +203,7 @@ impl ConsumerDetail {
                 tab: TopicTab::Overview,
             });
         let open = route.map(|route| {
-            Button::new("consumer-progress-open-topic")
+            focus_button("consumer-progress-open-topic")
                 .debug_selector(|| "consumer-progress-open-topic".to_owned())
                 .label(tr("Open Topic"))
                 .icon(IconName::ExternalLink)
@@ -218,7 +217,7 @@ impl ConsumerDetail {
             .flex_wrap()
             .gap_1()
             .child(
-                Button::new("consumer-progress-query-messages")
+                focus_button("consumer-progress-query-messages")
                     .debug_selector(|| "consumer-progress-query-messages".to_owned())
                     .label(tr("Query messages"))
                     .icon(IconName::ExternalLink)
@@ -289,7 +288,7 @@ impl ConsumerDetail {
             .text_sm()
             .text_color(palette.auxiliary_text)
             .children(broker.map(str::to_owned));
-        let toggle = Button::new("consumer-progress-all-queues")
+        let toggle = focus_button("consumer-progress-all-queues")
             .debug_selector(|| "consumer-progress-all-queues".to_owned())
             .label(if all {
                 tr("Show queues with lag only").to_owned()

@@ -27,13 +27,13 @@ use gpui::{
     Pixels, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    IconName, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    IconName, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, WindowExt as _, button::ButtonVariants as _,
     scroll::ScrollableElement as _,
 };
 
 use super::{app_shell::ShellLayout, table_columns::CompactList};
 use crate::{
+    components::focus_button::focus_button,
     i18n::tr,
     theme::{ActivePalette as _, NumericText as _},
 };
@@ -322,7 +322,7 @@ pub(crate) fn split<P: DetailPage>(host: &DetailHost, list: Div, window: &mut Wi
                         .child((open.view.title)()),
                 )
                 .child(
-                    Button::new("close-detail")
+                    focus_button("close-detail")
                         .debug_selector(|| "close-detail".to_owned())
                         .icon(IconName::Close)
                         .ghost()

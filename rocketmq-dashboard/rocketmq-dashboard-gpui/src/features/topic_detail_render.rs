@@ -19,10 +19,8 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    Disableable as _, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    scroll::ScrollableElement as _,
-    tab::TabBar,
+    Disableable as _, IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _,
+    scroll::ScrollableElement as _, tab::TabBar,
 };
 use rocketmq_dashboard_common::{TopicCategory, TopicConsumerView, TopicQueueOffsetView, TopicRouteView};
 
@@ -30,6 +28,7 @@ use super::*;
 use crate::{
     components::{
         figures::{self, fact, figure, grouped, rate},
+        focus_button::{focus_button, focus_tab},
         grid::{self, GridRow, flexible, number, text},
         list_panel::Paging,
         states::{self, NoticeTone},
@@ -103,7 +102,7 @@ impl TopicDetail {
                             .child(item.identity.as_str().to_owned()),
                     )
                     .child(
-                        Button::new("copy-topic-detail-name")
+                        focus_button("copy-topic-detail-name")
                             .icon(IconName::Copy)
                             .tooltip(tr("Copy Topic name"))
                             .xsmall()
@@ -130,7 +129,7 @@ impl TopicDetail {
                             .child(category_label(item.category)),
                     )
                     .child(
-                        Button::new("refresh-topic-tab")
+                        focus_button("refresh-topic-tab")
                             .debug_selector(|| "refresh-topic-tab".to_owned())
                             .label(tr("Refresh"))
                             .small()
@@ -147,7 +146,7 @@ impl TopicDetail {
                             .position(|(tab, _)| *tab == self.store.active_tab)
                             .unwrap_or_default(),
                     )
-                    .children(TABS.map(|(_, label)| tr(label)))
+                    .children(TABS.map(|(_, label)| focus_tab().label(tr(label))))
                     .on_click(cx.listener(|detail, index: &usize, _, cx| {
                         if let Some((tab, _)) = TABS.get(*index) {
                             detail.select_tab(*tab, cx);
@@ -211,7 +210,7 @@ impl TopicDetail {
         let (query_topic, send_topic, delete_topic) =
             (item.identity.clone(), item.identity.clone(), item.identity.clone());
         let delete_clusters = item.clusters.clone();
-        let query = Button::new("query-topic-messages")
+        let query = focus_button("query-topic-messages")
             .debug_selector(|| "topic-query-messages".to_owned())
             .label(tr("Query messages"))
             .icon(IconName::ExternalLink)
@@ -226,7 +225,7 @@ impl TopicDetail {
             .strip_prefix(DLQ_TOPIC_PREFIX)
             .map(|group| group.to_owned())
             .map(|group| {
-                Button::new("query-topic-dlq")
+                focus_button("query-topic-dlq")
                     .debug_selector(|| "topic-query-dlq".to_owned())
                     .label(tr("Find dead-letter messages"))
                     .icon(IconName::ExternalLink)
@@ -281,7 +280,7 @@ impl TopicDetail {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        Button::new("send-topic-message")
+                        focus_button("send-topic-message")
                             .label(tr("Send message"))
                             .outline()
                             .disabled(!changeable)
@@ -291,7 +290,7 @@ impl TopicDetail {
                             })),
                     )
                     .child(
-                        Button::new("delete-topic")
+                        focus_button("delete-topic")
                             .label(tr("Delete Topic"))
                             .danger()
                             .outline()
@@ -507,7 +506,7 @@ impl TopicDetail {
             .child(figures::section(
                 format!("{} / {}", target.target.cluster_name(), target.target.broker_name()),
                 Some(
-                    Button::new(("edit-topic-config-target", index))
+                    focus_button(("edit-topic-config-target", index))
                         .label(tr("Edit Topic"))
                         .small()
                         .outline()
@@ -541,7 +540,7 @@ impl TopicDetail {
             })
             .child(
                 div().flex().child(
-                    Button::new(("delete-topic-broker", index))
+                    focus_button(("delete-topic-broker", index))
                         .label(tr("Delete from Broker"))
                         .small()
                         .danger()
@@ -595,7 +594,7 @@ impl TopicDetail {
             let topic = self.store.selected.item.identity.clone();
             let consumer_group = consumer.consumer_group.clone();
             let clusters = self.store.selected.item.clusters.clone();
-            Button::new((id, index))
+            focus_button((id, index))
                 .label(tr(label))
                 .small()
                 .outline()
@@ -647,7 +646,7 @@ impl TopicDetail {
                             .child(consumer.consumer_group.clone()),
                     )
                     .child(
-                        Button::new(("open-topic-consumer", index))
+                        focus_button(("open-topic-consumer", index))
                             .label(tr("Open Consumer"))
                             .icon(IconName::ExternalLink)
                             .small()
@@ -739,7 +738,7 @@ fn render_resource<T>(
 ) -> Div {
     let retry = |cx: &mut Context<TopicDetail>| {
         let id = retry_button_id(tab);
-        Button::new(id)
+        focus_button(id)
             .debug_selector(move || id.to_owned())
             .label(tr("Retry"))
             .small()

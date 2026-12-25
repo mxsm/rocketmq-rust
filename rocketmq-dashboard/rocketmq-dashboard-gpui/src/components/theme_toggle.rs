@@ -21,12 +21,13 @@ use gpui_component::{
 };
 
 use crate::{
+    components::focus_button::focus_button,
     i18n::{LiveTooltip as _, tr},
     theme,
 };
 
 pub(crate) fn render(cx: &App) -> Button {
-    Button::new("toggle-theme")
+    focus_button("toggle-theme")
         .debug_selector(|| "toggle-theme".to_owned())
         .icon(if cx.theme().mode.is_dark() {
             IconName::Sun

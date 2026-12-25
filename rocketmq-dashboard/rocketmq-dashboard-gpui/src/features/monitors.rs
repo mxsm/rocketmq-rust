@@ -21,7 +21,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, IconName, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     input::{InputEvent, InputState},
     table::{Column, TableDelegate, TableState},
 };
@@ -35,6 +35,7 @@ use crate::{
     components::{
         app_shell::page_gutter,
         figures::grouped,
+        focus_button::{MainAction as _, focus_button},
         form_dialog::form_dialog,
         list_panel, protected_action,
         states::{self, NoticeTone},
@@ -149,7 +150,7 @@ impl TableDelegate for MonitorTable {
                     .flex()
                     .gap_2()
                     .child(
-                        Button::new(("monitor-edit", row))
+                        focus_button(("monitor-edit", row))
                             .debug_selector(move || format!("monitor-edit-{row}"))
                             .small()
                             .outline()
@@ -158,7 +159,7 @@ impl TableDelegate for MonitorTable {
                             .on_click(open(false)),
                     )
                     .child(
-                        Button::new(("monitor-delete", row))
+                        focus_button(("monitor-delete", row))
                             .debug_selector(move || format!("monitor-delete-{row}"))
                             .small()
                             .outline()
@@ -507,7 +508,7 @@ impl MonitorsView {
                 .children(count),
             div()
                 .child(
-                    Button::new("monitor-refresh")
+                    focus_button("monitor-refresh")
                         .debug_selector(|| "monitor-refresh".into())
                         .label(tr("Refresh"))
                         .outline()
@@ -515,9 +516,9 @@ impl MonitorsView {
                         .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                 )
                 .child(
-                    Button::new("monitor-create")
+                    focus_button("monitor-create")
                         .debug_selector(|| "monitor-create".into())
-                        .primary()
+                        .main_action()
                         .icon(IconName::Plus)
                         .label(tr("Create rule…"))
                         .disabled(!self.verified() || self.mutation_task.is_some())
@@ -530,7 +531,7 @@ impl MonitorsView {
 impl Render for MonitorsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let retry = |name: &'static str, cx: &mut Context<Self>| {
-            Button::new(name)
+            focus_button(name)
                 .debug_selector(move || name.to_owned())
                 .label(tr("Retry"))
                 .small()
@@ -575,7 +576,7 @@ impl Render for MonitorsView {
                 states::notice(NoticeTone::Danger, message.to_string(), cx)
                     .debug_selector(|| "monitor-unseen-result".into())
                     .child(
-                        Button::new("monitor-unseen-dismiss")
+                        focus_button("monitor-unseen-dismiss")
                             .debug_selector(|| "monitor-unseen-dismiss".into())
                             .label(tr("Dismiss"))
                             .small()

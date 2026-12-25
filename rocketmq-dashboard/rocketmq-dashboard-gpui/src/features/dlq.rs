@@ -30,6 +30,7 @@ mod actions;
 mod render;
 
 use crate::{
+    components::focus_button::FocusBorder as _,
     features::{
         dashboard_store::ResourceSlot,
         dlq_dialogs::DlqConfirmation,
@@ -45,7 +46,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, WindowExt as _,
-    button::Button,
     checkbox::Checkbox,
     dialog::Dialog,
     input::{Input, InputEvent, InputState},
@@ -118,6 +118,7 @@ impl TableDelegate for DlqTable {
                 .items_center()
                 .child(
                     Checkbox::new(("dlq-select", row))
+                        .focus_border()
                         .checked(self.selected.contains(&identity))
                         .disabled(self.loading || !self.selectable.contains(&identity))
                         .debug_selector(move || format!("dlq-select-{row}"))

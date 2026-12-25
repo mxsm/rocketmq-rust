@@ -31,6 +31,7 @@ use super::{
 };
 use crate::{
     components::{
+        focus_button::FocusBorder as _,
         form_dialog::{self, CommandForm, labeled, single_line},
         states::{self, NoticeTone},
     },
@@ -226,6 +227,7 @@ impl AclPolicyDialog {
         let actions = ACL_ACTIONS.iter().enumerate().map(|(index, value)| {
             div().w(px(172.)).child(
                 Checkbox::new(("acl-action", index))
+                    .focus_border()
                     .debug_selector(move || format!("acl-action-{index}"))
                     .label(action_label(value).to_owned())
                     .checked(self.actions.iter().any(|action| action == value))

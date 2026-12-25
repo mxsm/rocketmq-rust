@@ -16,6 +16,7 @@
 use std::rc::Rc;
 
 use crate::{
+    components::focus_button::focus_button,
     i18n::{Language, tr},
     theme::NumericText as _,
 };
@@ -310,10 +311,12 @@ impl TableColumns {
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
+            // Room for the focus ring.
+            .py(px(2.))
             .flex()
             .when(state.number, |header| header.justify_end())
             .child(
-                Button::new(SharedString::from(selector.clone()))
+                focus_button(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .xsmall()
                     .ghost()
@@ -420,7 +423,7 @@ pub(crate) fn select<D: ResourceTable>(table: &Entity<TableState<D>>, key: &D::K
 
 /// The button that opens a row. A compact list has room for an icon only.
 pub(crate) fn open_button(columns: &TableColumns, id: impl Into<ElementId>) -> Button {
-    let button = Button::new(id).small();
+    let button = focus_button(id).small();
     if columns.is_compact() {
         button.icon(IconName::ChevronRight).ghost().tooltip(tr("Open"))
     } else {
@@ -551,7 +554,7 @@ pub(crate) fn shortened(
         .text_sm()
         .child(div().flex_1().min_w_0().one_line().child(shown))
         .child(
-            Button::new(id)
+            focus_button(id)
                 .icon(IconName::Copy)
                 .xsmall()
                 .ghost()
