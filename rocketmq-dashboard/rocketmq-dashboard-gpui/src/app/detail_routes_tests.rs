@@ -32,25 +32,33 @@ use crate::{
 
 const BROKER: &str = "127.0.0.1:10911";
 
-struct Shell {
-    dashboard: Entity<RocketmqDashboard>,
-    root: Entity<Root>,
-    brokers: Arc<FakeDashboardBrokerOperations>,
-    cx: VisualTestContext,
+pub(super) struct Shell {
+    pub(super) dashboard: Entity<RocketmqDashboard>,
+    pub(super) root: Entity<Root>,
+    pub(super) brokers: Arc<FakeDashboardBrokerOperations>,
+    pub(super) cx: VisualTestContext,
 }
 
 impl Shell {
     /// Opens the main shell with one Broker, Topic and consumer group already listed.
-    fn open(cx: &mut gpui::TestAppContext) -> Self {
+    pub(super) fn open(cx: &mut gpui::TestAppContext) -> Self {
         Self::open_at(960., cx)
     }
 
-    fn open_at(width: f32, cx: &mut gpui::TestAppContext) -> Self {
+    pub(super) fn open_at(width: f32, cx: &mut gpui::TestAppContext) -> Self {
+        Self::open_with(width, vec![broker_item(BROKER)], cx)
+    }
+
+    pub(super) fn open_with(
+        width: f32,
+        listed: Vec<rocketmq_dashboard_common::BrokerInventoryItem>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         cx.update(gpui_component::init);
         cx.update(crate::components::detail_host::init);
         let brokers = Arc::new(FakeDashboardBrokerOperations::default());
         for _ in 0..8 {
-            brokers.queue_inventory(Ok(vec![broker_item(BROKER)]));
+            brokers.queue_inventory(Ok(listed.clone()));
             brokers.queue_runtime(Ok(vec![rocketmq_dashboard_common::RuntimeEntry::new(
                 "brokerVersion".into(),
                 "5.5.0".into(),
@@ -98,7 +106,7 @@ impl Shell {
         }
     }
 
-    fn act(
+    pub(super) fn act(
         &mut self,
         action: impl FnOnce(&mut RocketmqDashboard, &mut gpui::Window, &mut gpui::Context<RocketmqDashboard>),
     ) {
@@ -108,11 +116,11 @@ impl Shell {
         self.cx.run_until_parked();
     }
 
-    fn go(&mut self, route: &AppRoute) {
+    pub(super) fn go(&mut self, route: &AppRoute) {
         self.act(|view, window, cx| view.navigate(route.clone(), window, cx));
     }
 
-    fn draw(&mut self) {
+    pub(super) fn draw(&mut self) {
         let root = self.root.clone();
         let area = self.cx.update(|window, _| window.viewport_size());
         for _ in 0..2 {
@@ -120,7 +128,7 @@ impl Shell {
         }
     }
 
-    fn resize(&mut self, width: f32) {
+    pub(super) fn resize(&mut self, width: f32) {
         self.cx.simulate_resize(size(px(width), px(900.)));
         self.cx.run_until_parked();
         self.draw();

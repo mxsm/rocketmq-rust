@@ -27,6 +27,8 @@ mod consumers;
 mod dashboard_broker;
 #[path = "app/entry.rs"]
 mod entry;
+#[path = "app/quick_search.rs"]
+pub(crate) mod quick_search;
 #[path = "app/shell.rs"]
 mod shell;
 #[path = "app/topics.rs"]
@@ -258,6 +260,8 @@ pub struct RocketmqDashboard {
     connection_panel_focus: FocusHandle,
     dirty_confirmation_focus: FocusHandle,
     pending_discard: Option<PendingDiscardAction>,
+    #[cfg(test)]
+    quick_search: gpui::WeakEntity<crate::components::quick_search::QuickSearch>,
     legacy_pages: LegacyPageCache,
     sensitive_feature_cache: SensitiveFeatureCache,
     last_intent: Option<ServiceIntent>,
@@ -332,6 +336,8 @@ impl RocketmqDashboard {
             connection_panel_focus: cx.focus_handle(),
             dirty_confirmation_focus: cx.focus_handle().tab_stop(false),
             pending_discard: None,
+            #[cfg(test)]
+            quick_search: gpui::WeakEntity::new_invalid(),
             legacy_pages,
             sensitive_feature_cache: SensitiveFeatureCache::default(),
             last_intent: None,

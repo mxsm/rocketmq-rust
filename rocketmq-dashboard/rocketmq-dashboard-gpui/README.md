@@ -25,6 +25,13 @@ The application starts in native fullscreen. Use the **Exit fullscreen** / **Ent
 button to switch between fullscreen and the normal window. The button is keyboard accessible;
 **Escape** continues to close dialogs and navigation drawers.
 
+Press **Ctrl K** (**Cmd K** on macOS) or use the search button in the top bar to open a page, Broker,
+Topic, consumer group or producer group. The up and down arrows select a result, **Enter** opens it
+and **Escape** returns the focus. The search covers names that the current environment already loaded
+and never sends a request; its last line names the lists that are not completely loaded. When nothing
+matches, it offers to look in the list of each resource page. Changing the environment or signing out
+closes the search and drops its names.
+
 For development smoke checks, set the per-process `ROCKETMQ_DASHBOARD_GPUI_SMOKE_WIDTH`
 and `ROCKETMQ_DASHBOARD_GPUI_SMOKE_HEIGHT` to choose the restored window size, for example
 `960` and `640`. Defaults are 1440 × 900; invalid, non-finite, or below-minimum values

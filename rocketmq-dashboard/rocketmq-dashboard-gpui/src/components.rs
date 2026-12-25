@@ -34,6 +34,7 @@ pub(crate) mod outcome;
 #[path = "components/page_header.rs"]
 pub mod page_header;
 pub(crate) mod protected_action;
+pub(crate) mod quick_search;
 #[path = "components/sidebar.rs"]
 pub mod sidebar;
 #[path = "components/states.rs"]

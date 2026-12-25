@@ -442,6 +442,17 @@ impl BrokersView {
         }));
     }
 
+    /// The Brokers in memory. This starts no request.
+    pub(crate) fn loaded(&self) -> Option<&[BrokerInventoryItem]> {
+        self.store.inventory.state.value().map(Vec::as_slice)
+    }
+
+    /// Fills in the search field of the list.
+    pub(crate) fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyword
+            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+    }
+
     pub fn open_route(&mut self, address: &str, tab: BrokerTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = self.store.find_by_address(address) {
             self.open_identity(item, tab, false, window, cx);

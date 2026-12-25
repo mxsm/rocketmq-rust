@@ -32,7 +32,7 @@ use crate::{
     assets::{APP_MARK, DashboardIcon},
     components::{
         app_shell::{FOLDED_SIDEBAR, ShellLayout, SidebarFolded, uses_fixed_sidebar},
-        page_header,
+        page_header, quick_search,
         sidebar::navigation,
         states::{self, NoticeTone},
         status_badge, theme_toggle,
@@ -333,6 +333,7 @@ impl RocketmqDashboard {
             )
             .child(self.render_connection_trigger(cx))
             .child(div().flex_1())
+            .child(self.render_search_trigger(window, cx))
             .child(theme_toggle::render(cx))
             .child(self.render_fullscreen_button(window, cx))
             .when_some(self.session.username().filter(|_| self.can_sign_out()), |bar, name| {
@@ -373,6 +374,70 @@ impl RocketmqDashboard {
                             .on_click(cx.listener(|this, _, window, cx| this.request_sign_out(window, cx))),
                     )
             })
+    }
+
+    /// A field-like button where the top bar has room for it, else an icon.
+    fn render_search_trigger(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *cx.palette();
+        if window.viewport_size().width < px(1240.) {
+            return Button::new("open-quick-search")
+                .debug_selector(|| "open-quick-search".to_owned())
+                .icon(IconName::Search)
+                .ghost()
+                .live_tooltip(|_| {
+                    format!(
+                        "{} ({})",
+                        tr("Search pages and loaded resources"),
+                        quick_search::shortcut()
+                    )
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.open_quick_search(window, cx)))
+                .into_any_element();
+        }
+        div()
+            .id("open-quick-search")
+            .debug_selector(|| "open-quick-search".to_owned())
+            .tab_index(0)
+            .w(px(268.))
+            .h(px(34.))
+            .flex_shrink_0()
+            .mr_2()
+            .pl_3()
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(metrics::CONTROL_RADIUS)
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.canvas)
+            .text_size(px(13.))
+            .text_color(palette.secondary_text)
+            .cursor_pointer()
+            .hover(|field| field.bg(palette.hover))
+            .focus(|field| field.border_color(palette.focus_ring))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, window, cx| this.open_quick_search(window, cx)))
+            .child(Icon::new(IconName::Search).size(px(15.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(tr("Search pages or resources")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(palette.line)
+                    .bg(palette.panel)
+                    .text_size(px(11.))
+                    .child(quick_search::shortcut()),
+            )
+            .into_any_element()
     }
 
     /// Environment and availability stay visible. The panel holds the complete connection state.

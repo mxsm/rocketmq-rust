@@ -518,6 +518,21 @@ impl ConsumersView {
         }));
     }
 
+    /// The groups in memory. This starts no request.
+    pub(crate) fn loaded(&self) -> Option<&[ConsumerGroupObservation]> {
+        self.store
+            .inventory
+            .state
+            .value()
+            .map(|inventory| inventory.groups.as_slice())
+    }
+
+    /// Fills in the search field of the list.
+    pub(crate) fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyword
+            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+    }
+
     pub fn open_route(&mut self, group: &str, tab: ConsumerTab, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(identity) = ConsumerIdentity::parse(group.to_owned()) else {
             return;
