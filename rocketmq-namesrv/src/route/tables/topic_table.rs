@@ -197,8 +197,9 @@ impl TopicQueueTable {
             .is_some_and(|brokers| brokers.contains_key(broker))
     }
 
-    /// A counter raised when an operation removes any queue data. Inserts and permission
-    /// updates leave it alone.
+    /// Returns the queue removal epoch. A single operation can remove several
+    /// queues and advance the epoch once. `clear()` advances it even on an empty
+    /// table. Inserts and permission updates leave it unchanged.
     ///
     /// While it is unchanged, every queue that was present when it was read is still present.
     /// A removal that runs concurrently with the read may not be counted yet; callers that
