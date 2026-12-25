@@ -315,7 +315,8 @@ pub trait AssignmentControl: Send + Sync {
 
     /// Suspends message fetching for the specified [`MessageQueue`]s.
     ///
-    /// Paused queues are excluded from subsequent [`poll`] results until [`resume`] is called.
+    /// The default LitePull consumer delays further pulls from these queues until [`resume`] is called.
+    /// A subsequent [`poll`] can still return messages already buffered for a paused queue.
     /// This function does not block the calling thread.
     ///
     /// # Arguments
