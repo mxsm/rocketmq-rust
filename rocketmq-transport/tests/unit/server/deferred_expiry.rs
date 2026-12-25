@@ -296,7 +296,7 @@ async fn real_tcp_protocol_timeout_sweeps_and_resumes_exactly_once() {
     assert_eq!(claim.deferred_id(), observed.id);
     assert_eq!(claim.reason(), DeferredWakeReason::Timeout);
     let resumed = Arc::clone(&state);
-    let outcome = claim
+    let protocol_timeout_resume_result = claim
         .resume(
             DeferredResumeRetainedSize::default(),
             move |opaque, reason| async move {
@@ -312,7 +312,7 @@ async fn real_tcp_protocol_timeout_sweeps_and_resumes_exactly_once() {
         )
         .await
         .expect("protocol timeout resumes through the canonical session executor");
-    assert!(matches!(outcome, DeferredResumeResult::Completed(_)));
+    assert!(matches!(protocol_timeout_resume_result, DeferredResumeResult::Completed(_)));
 
     let response = client
         .receive_command()
@@ -446,10 +446,10 @@ async fn real_tcp_parent_service_shutdown_terminalizes_accepted_resume_without_a
     }
 
     running.begin_shutdown();
-    let outcome = (&mut resume)
+    let shutdown_resume_result = (&mut resume)
         .await
         .expect("service stop is a normal cancellation outcome");
-    assert_eq!(outcome, DeferredResumeResult::Cancelled);
+    assert_eq!(shutdown_resume_result, DeferredResumeResult::Cancelled);
     running.finish().await;
     let frame = client.receive_command().await;
     assert!(frame.is_none(), "service stop must not emit a response frame");
