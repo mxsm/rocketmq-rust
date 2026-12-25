@@ -553,7 +553,13 @@ impl LocalFileOffsetStore {
         let (mut wrapper, rotate_to) = match Self::read_offsets_for_persist(store_path).await {
             Ok(Some(offsets)) => (offsets, Some(backup.as_str())),
             Err(error) if error.kind() != std::io::ErrorKind::InvalidData => return Err(error),
-            _ => (Self::read_offsets_for_persist(&backup).await?.unwrap_or_default(), None),
+            _ => {
+                let offsets = Self::read_offsets_for_persist(&backup).await?;
+                if let Some(parent) = Path::new(store_path).parent() {
+                    fs::create_dir_all(parent).await?;
+                }
+                (offsets.unwrap_or_default(), None)
+            }
         };
 
         // Collect offsets to persist
@@ -1068,12 +1074,12 @@ mod tests {
         let group = CheetahString::from(format!("local_offset_store_shutdown_group_{}", std::process::id()));
         let runtime = test_runtime();
         let client_instance = test_client_instance(client_id);
-        let store_dir = std::env::current_dir()
-            .unwrap()
-            .join("target")
-            .join("tmp")
-            .join("local_offset_store_shutdown");
-        let store_path = store_dir.join("offsets.json").to_string_lossy().to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir
+            .path()
+            .join("client-id/group/offsets.json")
+            .to_string_lossy()
+            .into_owned();
         let offset_table = Arc::new(DashMap::<MessageQueue, ControllableOffset>::new());
         let dirty_flag = Arc::new(AtomicBool::new(false));
         let persist_commands = LocalFileOffsetStore::build_persist_command_queue().expect("persist command queue");
@@ -1095,9 +1101,6 @@ mod tests {
         };
         let mq = MessageQueue::from_parts("local-offset-store-shutdown-topic", "broker-a", 0);
 
-        if let Some(parent) = Path::new(&store_path).parent() {
-            tokio::fs::create_dir_all(parent).await.unwrap();
-        }
         store.update_offset(&mq, 88, false).await;
 
         assert!(store.shutdown().await);
@@ -1108,10 +1111,6 @@ mod tests {
         let persisted = OffsetSerialize::decode(&content).expect("shutdown should persist offsets");
         let mq_key = mq.serialize_json().expect("message queue should serialize");
         assert_eq!(persisted.offset_table.get(&mq_key).copied(), Some(88));
-
-        let _ = tokio::fs::remove_file(&store_path).await;
-        let _ = tokio::fs::remove_file(format!("{store_path}.bak")).await;
-        let _ = tokio::fs::remove_file(format!("{store_path}.tmp")).await;
     }
 
     #[tokio::test]
