@@ -158,6 +158,18 @@ impl OffsetStore {
         }
     }
 
+    /// Persist an explicit subset without treating other queues as unassigned.
+    pub(crate) async fn persist_selected(&self, mqs: &HashSet<MessageQueue>) {
+        if let Self::Remote(store) = self {
+            // Remote persist_all also evicts queues missing from a full assignment snapshot.
+            for mq in mqs {
+                store.persist(mq).await;
+            }
+        } else {
+            self.persist_all(mqs).await;
+        }
+    }
+
     /// Asynchronously persists the offset for the specified queue to the underlying
     /// storage backend.
     pub async fn persist(&self, mq: &MessageQueue) {
