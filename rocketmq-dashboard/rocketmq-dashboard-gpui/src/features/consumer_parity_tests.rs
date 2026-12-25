@@ -413,13 +413,19 @@ fn consumer_long_identity_copy_and_diagnostics_stay_inside_narrow_sheet(cx: &mut
             view.open_route(&long_group, ConsumerTab::Clients, window, cx)
         })
     });
-    draw(&root, cx, 930., 620.);
-    click_debug(cx, "consumer-copy-group");
-    assert_eq!(
-        cx.update(|_, app| app.read_from_clipboard().and_then(|value| value.text())),
-        Some(long_group.clone())
-    );
-    let viewport = cx.debug_bounds("consumer-detail").unwrap();
+    // The sheet slides in on wall time. Parking the executor can leave the copy buttons moving.
+    let started = std::time::Instant::now();
+    let viewport = loop {
+        draw(&root, cx, 930., 620.);
+        let sheet = cx.debug_bounds("consumer-detail").unwrap();
+        if sheet.right() <= px(930.) {
+            break sheet;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "consumer detail did not slide into the window: {sheet:?}"
+        );
+    };
     assert!(
         viewport.size.height <= px(620.),
         "detail viewport must fit the actual window: {viewport:?}"
@@ -432,10 +438,16 @@ fn consumer_long_identity_copy_and_diagnostics_stay_inside_narrow_sheet(cx: &mut
     );
     let client_copy = scroll_detail_to(&root, cx, 930., "consumer-copy-client-0");
     assert!(client_copy.right() <= viewport.right());
+    // Copy the client between the two group copies so a missed click cannot reuse the previous value.
     click_debug(cx, "consumer-copy-client-0");
     assert_eq!(
         cx.update(|_, app| app.read_from_clipboard().and_then(|value| value.text())),
         Some(long_client)
+    );
+    click_debug(cx, "consumer-copy-group");
+    assert_eq!(
+        cx.update(|_, app| app.read_from_clipboard().and_then(|value| value.text())),
+        Some(long_group)
     );
     backend.queue_diagnostic(Ok(ConsumerDiagnosticPayload::new(
         vec![("Long property".into(), "x".repeat(500))],
