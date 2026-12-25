@@ -148,7 +148,7 @@ fn dlq_real_confirmation_cancel_double_click_partial_results_and_failed_only_ret
     draw(&root, cx);
     click(cx, "dlq-recover");
     draw(&root, cx);
-    click(cx, "dlq-confirm-cancel");
+    click(cx, "dlq-confirm-close");
     assert!(backend.calls().consumes.is_empty());
     backend.consumes.lock().unwrap().extend([
         attempt(DlqEntryState::Succeeded),
@@ -158,12 +158,12 @@ fn dlq_real_confirmation_cancel_double_click_partial_results_and_failed_only_ret
     draw(&root, cx);
     click(cx, "dlq-recover");
     draw(&root, cx);
-    click(cx, "dlq-confirm-submit");
+    click(cx, "dlq-confirm-confirm");
     assert!(started.try_recv().is_ok());
     draw(&root, cx);
-    click(cx, "dlq-confirm-submit");
+    click(cx, "dlq-confirm-confirm");
     assert_eq!(backend.calls().consumes.len(), 1);
-    click(cx, "dlq-confirm-cancel");
+    click(cx, "dlq-confirm-close");
     release.send(()).unwrap();
     draw(&root, cx);
     assert_eq!(backend.calls().consumes.len(), 2);
@@ -183,10 +183,17 @@ fn dlq_real_confirmation_cancel_double_click_partial_results_and_failed_only_ret
     click(cx, "dlq-retry-failed");
     draw(&root, cx);
     assert_eq!(
-        cx.read(|app| view.read(app).confirmation.as_ref().unwrap().read(app).targets.clone()),
+        cx.read(|app| view
+            .read(app)
+            .confirmation
+            .as_ref()
+            .unwrap()
+            .read(app)
+            .targets()
+            .to_vec()),
         vec![row(2).target.unwrap()]
     );
-    click(cx, "dlq-confirm-submit");
+    click(cx, "dlq-confirm-confirm");
     draw(&root, cx);
     assert_eq!(backend.calls().consumes.len(), 3);
     assert_eq!(backend.calls().consumes[2].1, row(2).target.unwrap());
@@ -428,9 +435,73 @@ fn dlq_native_save_cancel_writes_nothing_and_real_write_failure_retains_applied_
         let view = view.read(app);
         assert_eq!(view.store.applied.as_ref().unwrap().consumer_group, "group-a");
         assert_eq!(view.store.rows.value().unwrap().rows.len(), 2);
-        assert!(view.status.as_ref().unwrap().to_string().contains("Unable to write"));
+        assert!(view.status.as_ref().unwrap().1.to_string().contains("Unable to write"));
     });
     assert_eq!(backend.calls().exports.len(), 1);
     assert_eq!(backend.calls().queries.len(), 1);
     assert!(runtime.shutdown_runtime_blocking().unwrap().is_healthy());
+}
+
+#[gpui::test]
+fn dlq_recovery_of_an_earlier_page_reports_its_result_and_warns_before_a_repeat(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeDlqBackend::default());
+    let (root, view, cx) = open(cx, AppServices::default().with_dlq_backend(backend.clone()));
+    set_filters(&view, cx);
+    backend.queries.lock().unwrap().push_back(Ok(page()));
+    draw(&root, cx);
+    // Enter in a field searches.
+    cx.update(|window, app| {
+        let input = view.read(app).group.clone();
+        input.update(app, |input, cx| input.focus(window, cx));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(backend.calls().queries.len(), 1);
+    draw(&root, cx);
+    click(cx, "dlq-select-all");
+    assert_eq!(cx.read(|app| view.read(app).store.selected.len()), 2);
+    draw(&root, cx);
+    click(cx, "dlq-select-none");
+    draw(&root, cx);
+    click(cx, "dlq-select-0");
+    draw(&root, cx);
+    click(cx, "dlq-recover");
+    backend
+        .consumes
+        .lock()
+        .unwrap()
+        .push_back(attempt(DlqEntryState::Unknown));
+    let (mut started, release, _) = backend.hold_consume();
+    draw(&root, cx);
+    click(cx, "dlq-confirm-confirm");
+    assert!(started.try_recv().is_ok());
+    draw(&root, cx);
+    click(cx, "dlq-confirm-close");
+    // Another page is read while the recovery runs.
+    backend.queries.lock().unwrap().push_back(Ok(page()));
+    draw(&root, cx);
+    click(cx, "dlq-refresh");
+    draw(&root, cx);
+    cx.read(|app| {
+        let view = view.read(app);
+        assert!(view.batch_task.is_some() && view.status.is_some());
+        assert!(!view.can_select(), "a second recovery waits for the first");
+    });
+    release.send(()).unwrap();
+    draw(&root, cx);
+    cx.read(|app| {
+        let view = view.read(app);
+        assert!(view.store.results.is_none() && !view.outcomes_shown);
+        let (tone, message) = view.status.as_ref().unwrap();
+        assert_eq!(*tone, NoticeTone::Warning);
+        assert!(message.to_string().contains(DlqEntryState::Unknown.label()));
+    });
+    assert_eq!(backend.calls().consumes.len(), 1);
+    click(cx, "dlq-select-0");
+    draw(&root, cx);
+    click(cx, "dlq-recover");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("dlq-confirm-unknown").is_some());
+    click(cx, "dlq-confirm-close");
+    assert_eq!(backend.calls().consumes.len(), 1);
 }
