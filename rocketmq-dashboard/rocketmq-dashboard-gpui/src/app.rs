@@ -53,7 +53,9 @@ use rocketmq_dashboard_common::{ConnectionScope, EnvironmentId};
 use crate::{
     components::{
         detail_host::{self, DetailClose, DetailPage},
-        dialog, toast,
+        dialog,
+        key_press::KeyPressGuard as _,
+        toast,
     },
     features::{
         brokers::BrokersView,
@@ -1252,6 +1254,7 @@ impl Render for RocketmqDashboard {
             .relative()
             .size_full()
             .cjk_fallbacks()
+            .guard_key_presses()
             .child(
                 div()
                     .id("dirty-confirmation-trigger")
@@ -1289,7 +1292,7 @@ impl Render for RocketmqDashboard {
                                             .items_center()
                                             .gap_2()
                                             .when(!matches!(self.startup_state, StartupState::Booting), |bar| {
-                                                bar.child(self.language_picker.render())
+                                                bar.child(self.language_picker.render(px(116.)))
                                             })
                                             .child(crate::components::theme_toggle::render(cx))
                                             .child(self.render_fullscreen_button(window, cx)),

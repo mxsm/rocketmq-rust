@@ -17,7 +17,7 @@
 use gpui::{App, Div, Hsla, ParentElement as _, SharedString, Styled as _, div, px};
 use gpui_component::StyledExt as _;
 
-use crate::theme::ActivePalette as _;
+use crate::theme::{ActivePalette as _, NumericText as _};
 
 /// Meaning of a status label. Text always repeats the meaning, so color is never the only sign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,5 +75,5 @@ pub(crate) fn dot(label: impl Into<SharedString>, tone: BadgeTone, cx: &App) -> 
         .gap_2()
         .text_sm()
         .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
-        .child(div().min_w_0().truncate().text_color(color).child(label.into()))
+        .child(div().min_w_0().one_line().text_color(color).child(label.into()))
 }

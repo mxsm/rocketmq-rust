@@ -239,7 +239,7 @@ impl ConsumerDetail {
                 let tooltip = item.topic.to_owned();
                 option_row(("consumer-progress-topic", index), item.topic == selected, cx)
                     .debug_selector(move || selector.clone())
-                    .child(div().flex_1().min_w_0().truncate().child(item.topic.to_owned()))
+                    .child(div().flex_1().min_w_0().one_line().child(item.topic.to_owned()))
                     .child(
                         div()
                             .flex_none()
@@ -439,7 +439,7 @@ fn render_bars(rows: &[&ConsumerProgressRow], with_broker: bool, cx: &gpui::App)
                 .when(with_broker, |bar| {
                     bar.child(
                         div()
-                            .truncate()
+                            .one_line()
                             .text_color(palette.auxiliary_text)
                             .child(row.broker_name.clone()),
                     )
@@ -478,7 +478,7 @@ fn render_offsets(rows: &[&ConsumerProgressRow], pager: Option<Div>, cx: &gpui::
                 .border_color(palette.rule)
                 .child(
                     line()
-                        .child(div().flex_1().min_w_0().truncate().child(row.broker_name.clone()))
+                        .child(div().flex_1().min_w_0().one_line().child(row.broker_name.clone()))
                         .child(cell(44.).child(row.queue_id.to_string()))
                         .child(cell(104.).child(offset(row.broker_offset)))
                         .child(cell(104.).child(offset(row.consumer_offset)))

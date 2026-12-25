@@ -327,6 +327,11 @@ pub(crate) trait NumericText: Styled + Sized {
         self
     }
 
+    /// Keeps the text on one line. A cut text ends with an ellipsis, which `truncate` does not draw in a flex row.
+    fn one_line(self) -> Self {
+        self.overflow_hidden().whitespace_normal().text_ellipsis().line_clamp(1)
+    }
+
     /// Sets the Chinese typeface for this element and everything inside it.
     fn cjk_fallbacks(mut self) -> Self {
         self.text_style().get_or_insert_default().font_fallbacks = Some(CJK_FALLBACKS.clone());

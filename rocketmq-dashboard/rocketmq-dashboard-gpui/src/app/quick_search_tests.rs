@@ -203,3 +203,31 @@ fn an_input_method_keeps_enter_and_the_arrows_while_it_composes(cx: &mut gpui::T
     press(&mut shell, "enter");
     assert_eq!(route(&mut shell), AppRoute::Topics);
 }
+
+#[gpui::test]
+fn the_release_of_enter_does_not_click_the_button_below_the_closed_search(cx: &mut gpui::TestAppContext) {
+    let mut shell = open(960., cx);
+    shell.cx.update(|_, app| crate::components::key_press::init(app));
+    let dashboard = shell.dashboard.clone();
+    let release = |shell: &mut Shell| {
+        shell.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        shell.draw();
+    };
+    // The menu button keeps the focus after the drawer closes.
+    let menu = shell.cx.debug_bounds("navigation-trigger").unwrap().center();
+    shell.cx.simulate_click(menu, gpui::Modifiers::none());
+    shell.draw();
+    press(&mut shell, "escape");
+    press(&mut shell, "secondary-k");
+    write(&mut shell, "topics");
+    press(&mut shell, "enter");
+    assert_eq!(route(&mut shell), AppRoute::Topics);
+    release(&mut shell);
+    assert!(!shell.cx.read(|app| dashboard.read(app).panels.drawer));
+    // The same button still works with its own press.
+    press(&mut shell, "enter");
+    release(&mut shell);
+    assert!(shell.cx.read(|app| dashboard.read(app).panels.drawer));
+}

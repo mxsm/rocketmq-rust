@@ -18,7 +18,7 @@ use std::fmt;
 
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, Global, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
     IndexPath, Selectable as _, Sizable as _,
@@ -145,11 +145,11 @@ impl LanguagePicker {
         }
     }
 
-    pub(crate) fn render(&self) -> impl IntoElement {
+    pub(crate) fn render(&self, width: Pixels) -> impl IntoElement {
         div()
             .id("dashboard-language")
             .debug_selector(|| "dashboard-language".into())
-            .w(px(116.))
+            .w(width)
             .h(px(30.))
             .flex_shrink_0()
             .live_tooltip(|_| tr("Language"))

@@ -99,6 +99,12 @@ fn message_table_language_change_preserves_resized_moved_columns_and_the_open_ac
 
     let action_before = cx.debug_bounds("message-open-row-0").unwrap();
     let table = cx.read(|app| messages.read(app).table.clone());
+    // The wide table shares its rest among the columns.
+    let wide = cx.read(|app| {
+        let delegate = table.read(app).delegate();
+        [0, 1, 2].map(|ix| delegate.column(ix, app).width)
+    });
+    assert!(wide[0] > px(310.) && wide[1] > px(180.) && wide[2] > px(135.));
     cx.update(|_, app| {
         table.update(app, |table, cx| {
             table.set_selected_row(0, cx);
@@ -129,9 +135,9 @@ fn message_table_language_change_preserves_resized_moved_columns_and_the_open_ac
         assert_eq!(
             columns,
             [
-                ("stored", "存储时间（UTC）", px(180.)),
+                ("stored", "存储时间（UTC）", wide[1]),
                 ("id", "消息 ID", px(238.)),
-                ("queue", "队列 / 偏移量", px(135.))
+                ("queue", "队列 / 偏移量", wide[2])
             ]
         );
         assert_eq!(delegate.cell_value(0, 0), Some(format_time(row().store_timestamp)));
@@ -139,7 +145,7 @@ fn message_table_language_change_preserves_resized_moved_columns_and_the_open_ac
         assert_eq!(delegate.cell_value(0, 5), None);
     });
     let action_after = cx.debug_bounds("message-open-row-0").unwrap();
-    assert_eq!(action_after.left() - action_before.left(), px(238. - 310.));
+    assert_eq!(action_after.left() - action_before.left(), px(238.) - wide[0]);
     let theme_before = cx.read(|app| app.palette().canvas);
     cx.update(|_, app| crate::theme::apply(gpui_component::ThemeMode::Dark, app));
     draw(&root, cx);

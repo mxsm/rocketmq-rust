@@ -82,12 +82,12 @@ impl ConsumerTableDelegate {
             columns: TableColumns::new(
                 [
                     text("group", "Consumer group", 300.).sortable(),
-                    text("category", "Category", 112.),
+                    text("category", "Category", 112.).optional(1),
                     text("connection", "Connection", 128.),
                     number("clients", "Clients", 110.).sortable(),
                     number("lag", "Lag", 120.).sortable(),
-                    text("consume-type", "Consume type", 150.).sortable(),
-                    text("message-model", "Message model", 150.),
+                    text("consume-type", "Consume type", 150.).sortable().optional(3),
+                    text("message-model", "Message model", 150.).optional(2),
                     text("actions", "Actions", 90.),
                 ],
                 cx,

@@ -34,7 +34,7 @@ use crate::{
         states::{self, NoticeTone},
     },
     i18n::{Message, placeholder, tr, tr_format},
-    theme::{ActivePalette as _, metrics},
+    theme::{ActivePalette as _, NumericText as _, metrics},
 };
 
 /// Every row has this height, so that only the visible ones are drawn. A Broker has hundreds of keys.
@@ -183,7 +183,7 @@ impl ConfigEditor {
                         field.child(
                             div()
                                 .mt_1()
-                                .truncate()
+                                .one_line()
                                 .text_xs()
                                 .text_color(palette.auxiliary_text)
                                 .child(tr_format!(

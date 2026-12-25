@@ -26,7 +26,7 @@ use gpui_component::{
 use crate::{
     components::figures,
     i18n::{tr, tr_format},
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, NumericText as _},
 };
 
 pub(crate) struct TargetOption {
@@ -106,7 +106,7 @@ pub(crate) fn render<V: 'static>(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .one_line()
                                 .text_sm()
                                 .font_medium()
                                 .text_color(palette.heading)

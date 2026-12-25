@@ -30,7 +30,7 @@ use crate::{
         topology_sphere,
     },
     i18n::{LiveTooltip as _, tr},
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, NumericText as _},
 };
 
 use super::{Presentation, TopologyView, node_tooltip};
@@ -147,7 +147,7 @@ impl TopologyView {
                 .text_xs()
                 .line_height(px(label.bounds.height))
                 .overflow_hidden()
-                .truncate()
+                .one_line()
                 .text_color(if selected { palette.accent } else { palette.text })
                 .when(selected, |label| label.font_semibold())
                 .child(label.text.clone())

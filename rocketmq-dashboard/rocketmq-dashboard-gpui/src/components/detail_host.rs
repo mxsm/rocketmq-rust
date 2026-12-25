@@ -33,7 +33,10 @@ use gpui_component::{
 };
 
 use super::{app_shell::ShellLayout, table_columns::CompactList};
-use crate::{i18n::tr, theme::ActivePalette as _};
+use crate::{
+    i18n::tr,
+    theme::{ActivePalette as _, NumericText as _},
+};
 
 gpui::actions!(detail, [CloseDetail]);
 
@@ -225,7 +228,7 @@ fn show_sheet<P: DetailPage>(open: &OpenDetail, window: &mut Window, cx: &mut Co
             sheet.child(body.size_full())
         };
         sheet
-            .title(div().flex_1().min_w_0().truncate().child((open.view.title)()))
+            .title(div().flex_1().min_w_0().one_line().child((open.view.title)()))
             .size(width)
             .on_close(move |_, window, cx| {
                 // The Sheet closes itself and restores focus after this callback.
@@ -313,7 +316,7 @@ pub(crate) fn split<P: DetailPage>(host: &DetailHost, list: Div, window: &mut Wi
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .one_line()
                         .font_semibold()
                         .text_color(palette.heading)
                         .child((open.view.title)()),

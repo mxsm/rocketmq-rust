@@ -475,6 +475,13 @@ impl DashboardView {
             })
             .collect::<Vec<_>>();
         table_body()
+            .children(failure(
+                "dashboard-brokers",
+                tr("Brokers"),
+                slot,
+                cx.listener(|view, _, _, cx| view.refresh_broker_current(cx)),
+                cx,
+            ))
             .children(waiting_text(&slot.state, tr("No Broker is registered."), cx))
             .when(!rows.is_empty(), |body| {
                 body.child(grid::render(

@@ -25,6 +25,7 @@ pub(crate) mod endpoints;
 pub(crate) mod figures;
 pub(crate) mod form_dialog;
 pub(crate) mod grid;
+pub(crate) mod key_press;
 #[path = "components/key_value.rs"]
 pub mod key_value;
 pub(crate) mod list_panel;

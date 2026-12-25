@@ -40,7 +40,7 @@ use crate::{
     },
     i18n::{LiveTooltip as _, tr},
     route::{AppRoute, PageCapability},
-    theme::{ActivePalette as _, metrics},
+    theme::{ActivePalette as _, NumericText as _, metrics},
 };
 
 /// Open parts of the shell that are not routes.
@@ -81,7 +81,7 @@ impl RenderOnce for NavigationDrawer {
                     },
                     cx,
                 ))
-                .child(dashboard.render_language_row(cx))
+                .child(dashboard.render_language_row(layout, cx))
         }))
     }
 }
@@ -202,7 +202,7 @@ impl RocketmqDashboard {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(if folded { 10. } else { 13. }))
+                    .px(px(if folded || layout.nav_text < px(14.) { 10. } else { 13. }))
                     .pt(px(6.))
                     .pb_4()
                     .child(navigation),
@@ -211,16 +211,16 @@ impl RocketmqDashboard {
                 sidebar.child(
                     div()
                         .flex_shrink_0()
-                        .px(px(18.))
+                        .px(px(if layout.nav_text < px(14.) { 14. } else { 18. }))
                         .py(px(10.))
                         .border_t_1()
                         .border_color(palette.line)
-                        .child(self.render_language_row(cx)),
+                        .child(self.render_language_row(layout, cx)),
                 )
             })
     }
 
-    fn render_language_row(&self, cx: &App) -> gpui::Div {
+    fn render_language_row(&self, layout: ShellLayout, cx: &App) -> gpui::Div {
         div()
             .flex()
             .items_center()
@@ -228,8 +228,11 @@ impl RocketmqDashboard {
             .gap_2()
             .text_size(px(13.))
             .text_color(cx.palette().secondary_text)
-            .child(div().min_w_0().truncate().child(tr("Language")))
-            .child(self.language_picker.render())
+            .child(div().flex_none().child(tr("Language")))
+            .child(self.language_picker.render(
+                // The narrow sidebar has less room for it.
+                px(if layout.nav_text < px(14.) { 92. } else { 116. }),
+            ))
     }
 
     pub(super) fn render_fullscreen_button(&self, window: &Window, cx: &Context<Self>) -> Button {
@@ -362,7 +365,7 @@ impl RocketmqDashboard {
                                     .children(name.chars().next().map(|first| first.to_uppercase().to_string())),
                             )
                             .when(!compact, |account| {
-                                account.child(div().max_w(px(140.)).truncate().child(name.to_owned()))
+                                account.child(div().max_w(px(140.)).one_line().child(name.to_owned()))
                             }),
                     )
                     .child(
@@ -398,7 +401,7 @@ impl RocketmqDashboard {
             .id("open-quick-search")
             .debug_selector(|| "open-quick-search".to_owned())
             .tab_index(0)
-            .w(px(268.))
+            .w(px(276.))
             .h(px(34.))
             .flex_shrink_0()
             .mr_2()
@@ -423,7 +426,7 @@ impl RocketmqDashboard {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .one_line()
                     .child(tr("Search pages or resources")),
             )
             .child(
@@ -472,7 +475,7 @@ impl RocketmqDashboard {
                         div()
                             .debug_selector(|| "topbar-environment".to_owned())
                             .max_w(px(200.))
-                            .truncate()
+                            .one_line()
                             .font_medium()
                             .child(environment),
                     )
@@ -662,7 +665,11 @@ impl RocketmqDashboard {
                         .px(layout.gutter)
                         .pt_5()
                         .pb_3()
-                        .child(page_header::render(route.title(), description, actions, cx)),
+                        .child(
+                            // The wrapped description needs a definite width to get its height.
+                            page_header::render(route.title(), description, actions, cx)
+                                .w(layout.content_width(window, cx)),
+                        ),
                 )
                 .children(self.render_scope_notice(cx).map(|notice| {
                     // The wrapped text needs a definite width to get its height.

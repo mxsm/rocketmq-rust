@@ -41,7 +41,7 @@ use crate::{
         table_columns::{ResourceTable, text},
     },
     i18n::tr_format,
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, NumericText as _},
 };
 
 /// Rows that fit into the records of a page that scrolls.
@@ -252,7 +252,7 @@ impl TableDelegate for AclTable {
                 "password" => {
                     let secret = div()
                         .debug_selector(move || format!("acl-user-secret-{row}"))
-                        .truncate()
+                        .one_line()
                         .child(self.password(user));
                     return self.columns.cell_with(column, secret);
                 }
