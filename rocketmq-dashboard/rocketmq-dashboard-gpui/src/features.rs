@@ -119,6 +119,8 @@ pub(crate) mod dlq;
 pub(crate) mod dlq_dialogs;
 #[path = "features/dlq_store.rs"]
 pub(crate) mod dlq_store;
+#[path = "features/message_body.rs"]
+mod message_body;
 #[path = "features/message_detail.rs"]
 pub(crate) mod message_detail;
 #[path = "features/message_dialogs.rs"]

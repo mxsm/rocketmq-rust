@@ -61,6 +61,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsumersIntent {
     Navigate(AppRoute),
+    /// Opens the message search with this Topic. Nothing is searched yet.
+    QueryMessages(String),
     ReplaceRoute(AppRoute),
     SheetClosed,
 }
@@ -615,6 +617,7 @@ impl ConsumersView {
             |view, _, event: &ConsumerDetailIntent, window, cx| match event {
                 ConsumerDetailIntent::QueryScopeChanged(scope) => view.apply_query_scope(*scope, window, cx),
                 ConsumerDetailIntent::Navigate(route) => cx.emit(ConsumersIntent::Navigate(route.clone())),
+                ConsumerDetailIntent::QueryMessages(topic) => cx.emit(ConsumersIntent::QueryMessages(topic.clone())),
                 ConsumerDetailIntent::ReplaceRoute(route) => cx.emit(ConsumersIntent::ReplaceRoute(route.clone())),
                 ConsumerDetailIntent::InventoryReloaded(inventory) => {
                     view.store.inventory.replace(inventory.clone());

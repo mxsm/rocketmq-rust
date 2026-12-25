@@ -521,6 +521,21 @@ fn the_list_stays_usable_next_to_its_detail(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn querying_messages_from_a_topic_only_fills_in_its_name(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open_at(1440., cx);
+    shell.act(|view, _, cx| {
+        view.legacy_pages.consumers.update(cx, |_, cx| {
+            cx.emit(crate::features::consumers::ConsumersIntent::QueryMessages(
+                "payments".into(),
+            ));
+        });
+    });
+    shell.assert_at(&AppRoute::Messages, false);
+    let dashboard = shell.dashboard.clone();
+    shell.cx.read(|app| {
+        let messages = dashboard.read(app).legacy_pages.messages.read(app);
+        assert_eq!(messages.topic_input().read(app).value().as_str(), "payments");
+        assert!(messages.search_is_idle());
+    });
     for width in [960., 1440.] {
         let mut shell = Shell::open_at(width, cx);
         shell.go(&AppRoute::TopicDetail {

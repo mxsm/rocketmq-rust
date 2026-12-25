@@ -212,6 +212,23 @@ impl ConsumerDetail {
                 .ghost()
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConsumerDetailIntent::Navigate(route.clone()))))
         });
+        let topic = selected.to_owned();
+        let links = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .child(
+                Button::new("consumer-progress-query-messages")
+                    .debug_selector(|| "consumer-progress-query-messages".to_owned())
+                    .label(tr("Query messages"))
+                    .icon(IconName::ExternalLink)
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ConsumerDetailIntent::QueryMessages(topic.clone()));
+                    })),
+            )
+            .children(open);
         let rows = div()
             .flex()
             .flex_col()
@@ -252,7 +269,7 @@ impl ConsumerDetail {
             .flex()
             .flex_col()
             .gap_2()
-            .child(figures::section(tr("Subscribed Topics"), open, cx))
+            .child(figures::section(tr("Subscribed Topics"), Some(links), cx))
             .child(if topics.len() > 4 {
                 div()
                     .h(px(164.))

@@ -59,6 +59,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsumerDetailIntent {
     Navigate(AppRoute),
+    /// Opens the message search with this Topic. Nothing is searched yet.
+    QueryMessages(String),
     ReplaceRoute(AppRoute),
     QueryScopeChanged(rocketmq_dashboard_common::ConsumerQueryScope),
     InventoryReloaded(ConsumerInventory),

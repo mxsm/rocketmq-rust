@@ -145,6 +145,19 @@ pub(crate) fn search_field(input: &Entity<InputState>, cx: &App) -> Div {
     )
 }
 
+/// A labeled control of a query. The controls of a query share the width and wrap.
+pub(crate) fn field(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(200.))
+        .max_w(px(320.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_xs().text_color(cx.palette().secondary_text).child(tr(label)))
+        .child(control)
+}
+
 /// One entry of a short list that selects what the rest of a detail shows. It can be reached with
 /// Tab and pressed with Enter or Space.
 pub(crate) fn option_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {

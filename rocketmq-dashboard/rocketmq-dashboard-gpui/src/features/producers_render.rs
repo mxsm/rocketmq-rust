@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
@@ -48,17 +48,6 @@ const GROUPS_WIDTH: Pixels = px(300.);
 impl ProducersView {
     fn render_query(&self, supported: bool, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette();
-        let field = |label: &'static str, control: AnyElement| {
-            div()
-                .flex_1()
-                .min_w(px(200.))
-                .max_w(px(320.))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().text_color(palette.secondary_text).child(tr(label)))
-                .child(control)
-        };
         let draft = &self.store.draft_query;
         let complete = !draft.topic.trim().is_empty() && !draft.group.trim().is_empty();
         let discovery = match &self.store.topics.state {
@@ -91,17 +80,17 @@ impl ProducersView {
                     .flex_wrap()
                     .items_end()
                     .gap_3()
-                    .child(field(
+                    .child(list_panel::field(
                         "Listed Topics",
                         div()
                             .id("producer-topic-candidates")
                             .debug_selector(|| "producer-topic-candidates".to_owned())
                             .w_full()
-                            .child(topic_picker::render(&self.topic_picker))
-                            .into_any_element(),
+                            .child(topic_picker::render(&self.topic_picker)),
+                        cx,
                     ))
-                    .child(field("Topic", Input::new(&self.topic).into_any_element()))
-                    .child(field("Producer group", Input::new(&self.group).into_any_element()))
+                    .child(list_panel::field("Topic", Input::new(&self.topic), cx))
+                    .child(list_panel::field("Producer group", Input::new(&self.group), cx))
                     .child(
                         Button::new("producer-apply-query")
                             .debug_selector(|| "producer-apply-query".to_owned())
