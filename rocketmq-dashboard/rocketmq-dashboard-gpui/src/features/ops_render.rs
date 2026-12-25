@@ -14,7 +14,7 @@
 
 //! Layout of the operations settings.
 
-use gpui::{AnyElement, Div};
+use gpui::Div;
 use gpui_component::{
     IconName, Sizable as _,
     checkbox::Checkbox,
@@ -22,16 +22,13 @@ use gpui_component::{
 };
 
 use super::*;
-use crate::{
-    components::{
-        app_shell::{ShellLayout, page_gutter},
-        endpoints::{self, EndpointRow},
-        figures::{fact, section},
-        list_panel::surface,
-        states::NoticeTone,
-        status_badge,
-    },
-    theme::ActivePalette as _,
+use crate::components::{
+    app_shell::{ShellLayout, page_gutter},
+    endpoints::{self, EndpointRow},
+    figures::fact,
+    list_panel::card,
+    states::NoticeTone,
+    status_badge,
 };
 
 const SECTIONS: [(OpsSection, &str, &str); 4] = [
@@ -40,26 +37,6 @@ const SECTIONS: [(OpsSection, &str, &str); 4] = [
     (OpsSection::Security, "ops-security", "Security"),
     (OpsSection::Storage, "ops-storage", "Storage"),
 ];
-
-/// A titled surface with one line of explanation.
-fn card(title: &'static str, about: &'static str, trailing: Option<AnyElement>, body: Div, cx: &gpui::App) -> Div {
-    let header = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .px_1()
-        .child(section(tr(title), trailing, cx))
-        .child(
-            div()
-                .w_full()
-                .whitespace_normal()
-                .text_sm()
-                .text_color(cx.palette().secondary_text)
-                .child(tr(about)),
-        );
-    surface(Some(div().child(header)), body.w_full().min_w_0(), None, cx)
-}
 
 fn actions(buttons: impl IntoIterator<Item = Button>) -> Div {
     div().flex().flex_wrap().gap_2().children(buttons)

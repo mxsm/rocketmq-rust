@@ -22,11 +22,11 @@ mod storage;
 use std::collections::BTreeMap;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _,
+    Disableable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
@@ -50,6 +50,7 @@ use crate::{
     },
     services::{AppServices, ConfigMutation, ConfigUpdated},
     state::UiError,
+    theme::ActivePalette as _,
 };
 
 /// OPS section selected by the operator.
@@ -648,38 +649,41 @@ impl OpsView {
     }
 }
 
-pub(super) fn key_values<const N: usize>(
-    values: [(&'static str, String); N],
-    border: gpui::Hsla,
-    muted: gpui::Hsla,
-) -> gpui::Div {
+/// Facts below each other. Rows are named `ops-value-row-<label>` and values `ops-value-text-<label>`.
+pub(super) fn key_values<const N: usize>(values: [(&'static str, String); N], cx: &App) -> gpui::Div {
+    let palette = cx.palette();
     div()
         .w_full()
         .min_w_0()
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(border)
+        .gap_3()
+        .text_sm()
         .children(values.into_iter().map(|(label, value)| {
             div()
                 .debug_selector(move || format!("ops-value-row-{label}"))
                 .w_full()
                 .min_w_0()
                 .flex_shrink_0()
-                .min_h(px(44.))
-                .px_3()
                 .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(border)
-                .child(div().w(px(180.)).flex_shrink_0().text_color(muted).child(tr(label)))
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(180.))
+                        .flex_shrink_0()
+                        .whitespace_normal()
+                        .text_color(palette.secondary_text)
+                        .child(tr(label)),
+                )
                 .child(
                     div()
                         .debug_selector(move || format!("ops-value-text-{label}"))
                         .flex_1()
                         .min_w_0()
+                        .whitespace_normal()
+                        .text_color(palette.text)
                         .child(value),
                 )
         }))

@@ -245,7 +245,7 @@ impl StorageSetupView {
                 "Initialize workspace",
             ),
             WorkspaceSetupAction::ImportLegacy { config_path } => (
-                "Import legacy workspace?",
+                "Import workspace?",
                 Message::formatted(
                     "Import configuration, environments, Monitor, Audit, History and Sessions from %{path} and its sibling history.json / sessions.json into the connected empty workspace. Source files remain unchanged. Close any Dashboard instance using the source directory first.",
                     [("path", config_path.display().to_string())],
