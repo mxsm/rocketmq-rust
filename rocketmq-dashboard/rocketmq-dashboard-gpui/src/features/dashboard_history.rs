@@ -949,7 +949,7 @@ fn now_epoch_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
-fn format_timestamp(epoch_ms: u64, format: &str) -> String {
+pub(super) fn format_timestamp(epoch_ms: u64, format: &str) -> String {
     i64::try_from(epoch_ms)
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)

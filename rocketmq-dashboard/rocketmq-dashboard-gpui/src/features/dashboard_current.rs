@@ -579,7 +579,7 @@ pub(super) fn failure<T>(
 
 /// One line with an ellipsis. A line that cannot wrap keeps the width of its first layout, so the
 /// text system would never shorten it.
-fn one_line(text: impl Into<SharedString>) -> gpui::Div {
+pub(super) fn one_line(text: impl Into<SharedString>) -> gpui::Div {
     div()
         .w_full()
         .min_w_0()

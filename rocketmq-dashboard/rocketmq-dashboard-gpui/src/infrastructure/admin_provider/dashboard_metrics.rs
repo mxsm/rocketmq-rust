@@ -25,11 +25,33 @@ pub(crate) struct SafeTopicRate {
     pub failed_targets: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SafeConsumerSummary {
+/// Groups in the ranking of the overview.
+const RANKED_GROUPS: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SafeConsumerBacklog {
     pub group_count: Option<usize>,
     pub complete_backlog: Option<i64>,
     pub failed_targets: usize,
+    pub ranking: BacklogRanking,
+}
+
+/// The groups with the largest known lag, and what the ranking cannot know.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BacklogRanking {
+    pub groups: Vec<RankedGroup>,
+    /// Groups with a failed read. Their lag can be larger than each lag in the ranking.
+    pub unknown_groups: usize,
+    /// All master Brokers listed their groups.
+    pub discovery_complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankedGroup {
+    pub group: String,
+    /// Always positive.
+    pub backlog: i64,
+    pub system: bool,
 }
 
 impl GpuiAdminProvider {
@@ -60,17 +82,33 @@ impl GpuiAdminProvider {
         .await
     }
 
-    pub async fn consumer_summary(self: &Arc<Self>, revision: u64) -> Result<SafeConsumerSummary, ProviderFailure> {
+    /// Reads the total and the ranking at once.
+    pub async fn consumer_backlog(self: &Arc<Self>, revision: u64) -> Result<SafeConsumerBacklog, ProviderFailure> {
         let this = Arc::clone(self);
-        self.run_owned("gpui-dashboard-consumer-summary", move |cancellation| async move {
+        self.run_owned("gpui-dashboard-consumer-backlog", move |cancellation| async move {
             let guard = this.query_session.read().await;
             let session = query_for_revision(&guard, revision)?;
-            select_admin(cancellation, session.consumer_summary())
+            select_admin(cancellation, session.consumer_backlog())
                 .await
-                .map(|summary| SafeConsumerSummary {
-                    group_count: summary.group_count,
-                    complete_backlog: summary.complete_backlog,
-                    failed_targets: summary.failed_targets,
+                .map(|backlog| SafeConsumerBacklog {
+                    group_count: backlog.summary.group_count,
+                    complete_backlog: backlog.summary.complete_backlog,
+                    failed_targets: backlog.summary.failed_targets,
+                    ranking: BacklogRanking {
+                        groups: backlog
+                            .largest(RANKED_GROUPS)
+                            .into_iter()
+                            .filter_map(|group| {
+                                Some(RankedGroup {
+                                    group: group.group.clone(),
+                                    backlog: group.backlog?,
+                                    system: group.system,
+                                })
+                            })
+                            .collect(),
+                        unknown_groups: backlog.unknown_groups(),
+                        discovery_complete: backlog.discovery_complete,
+                    },
                 })
         })
         .await

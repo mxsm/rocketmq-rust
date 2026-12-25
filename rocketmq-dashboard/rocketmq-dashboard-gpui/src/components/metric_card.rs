@@ -26,6 +26,8 @@ use crate::{
 };
 
 const ART_WIDTH: Pixels = px(112.);
+/// A smaller illustration is only a spot, so it is left out.
+const MIN_ART_WIDTH: Pixels = px(48.);
 const ART_HEIGHT: Pixels = px(96.);
 const FALLBACK_ICON: Pixels = px(32.);
 
@@ -92,25 +94,36 @@ pub(crate) fn render(
                 .debug_selector(move || format!("metric-art-{art:?}"))
                 .flex_1()
                 .min_w_0()
+                .h(ART_HEIGHT)
                 .flex()
+                .flex_wrap()
                 .justify_end()
                 .overflow_hidden()
+                // It fills the first line, so a narrow illustration wraps below it and out of sight.
+                .child(div().h(ART_HEIGHT).w(px(0.)))
                 .child(
-                    img(art.path(cx.theme().mode))
-                        .w(ART_WIDTH)
-                        .max_w_full()
-                        .h(ART_HEIGHT)
-                        .object_fit(ObjectFit::Contain)
-                        .with_fallback(move || {
-                            div()
-                                .debug_selector(move || format!("metric-icon-{art:?}"))
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(Icon::from(art.icon()).size(FALLBACK_ICON))
-                                .into_any_element()
-                        }),
+                    div()
+                        .flex_grow()
+                        .debug_selector(move || format!("metric-picture-{art:?}"))
+                        .flex_basis(MIN_ART_WIDTH)
+                        .min_w_0()
+                        .max_w(ART_WIDTH)
+                        .child(
+                            img(art.path(cx.theme().mode))
+                                .w_full()
+                                .h(ART_HEIGHT)
+                                .object_fit(ObjectFit::Contain)
+                                .with_fallback(move || {
+                                    div()
+                                        .debug_selector(move || format!("metric-icon-{art:?}"))
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(Icon::from(art.icon()).size(FALLBACK_ICON))
+                                        .into_any_element()
+                                }),
+                        ),
                 ),
         )
 }
@@ -168,6 +181,14 @@ mod tests {
         let (card, cx) = open(cx);
         let [text, art] = widths(&card, 400., cx);
         assert!(art >= ART_WIDTH);
+        let area = cx.debug_bounds("metric-art-Backlog").unwrap();
+        let picture = cx.debug_bounds("metric-picture-Backlog").unwrap();
+        assert_eq!((picture.top(), picture.right()), (area.top(), area.right()));
+        // With less space than a readable illustration needs, it is below the clipped area.
+        let [_, small] = widths(&card, f32::from(text + PADDING_LEFT + PADDING_RIGHT) + 40., cx);
+        assert!(small < super::MIN_ART_WIDTH);
+        let area = cx.debug_bounds("metric-art-Backlog").unwrap();
+        assert!(cx.debug_bounds("metric-picture-Backlog").unwrap().top() >= area.bottom());
         let [narrow_text, narrow_art] = widths(&card, 200., cx);
         assert_eq!(narrow_text, text, "the figure keeps its width");
         assert!(narrow_art < ART_WIDTH);

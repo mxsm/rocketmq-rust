@@ -42,6 +42,54 @@ pub struct DashboardConsumerSummary {
     pub failed_targets: usize,
 }
 
+/// The signed lag of one group on all its discovered Brokers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DashboardConsumerGroupBacklog {
+    pub group: String,
+    /// `None` when a Broker did not answer completely or the sum overflows.
+    pub backlog: Option<i64>,
+    /// Broker observations that are missing in `backlog`.
+    pub failed_targets: usize,
+    /// The group is reserved for RocketMQ itself.
+    pub system: bool,
+}
+
+/// The aggregate and the groups that it was added up from. Both come from the same reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DashboardConsumerBacklog {
+    pub summary: DashboardConsumerSummary,
+    /// Every discovered group in the order of its name.
+    pub groups: Vec<DashboardConsumerGroupBacklog>,
+    /// Every master Broker listed its groups. Without it, groups or parts of their lag can be missing.
+    pub discovery_complete: bool,
+}
+
+impl DashboardConsumerBacklog {
+    /// Returns the groups with the largest known positive lag. Equal lags are in the order of names.
+    ///
+    /// Groups without a complete lag are never ranked. [`Self::unknown_groups`] counts them.
+    pub fn largest(&self, limit: usize) -> Vec<&DashboardConsumerGroupBacklog> {
+        let mut ranked = self
+            .groups
+            .iter()
+            .filter(|group| group.backlog.is_some_and(|backlog| backlog > 0))
+            .collect::<Vec<_>>();
+        ranked.sort_by(|left, right| {
+            right
+                .backlog
+                .cmp(&left.backlog)
+                .then_with(|| left.group.cmp(&right.group))
+        });
+        ranked.truncate(limit);
+        ranked
+    }
+
+    /// Counts the groups whose lag is not known.
+    pub fn unknown_groups(&self) -> usize {
+        self.groups.iter().filter(|group| group.backlog.is_none()).count()
+    }
+}
+
 /// Concurrent query capability; it does not acquire or expose a mutation session.
 pub trait DashboardMetricsAdmin: Send + Sync {
     /// Lists registered names with one NameServer inventory call and no per-Topic route calls.
@@ -54,4 +102,7 @@ pub trait DashboardMetricsAdmin: Send + Sync {
 
     /// Returns a backlog only if discovery and every Broker observation are complete.
     fn dashboard_consumer_summary(&self) -> AdminFuture<'_, DashboardConsumerSummary>;
+
+    /// Returns the same summary with the lag of each group. It sends no more requests than the summary.
+    fn dashboard_consumer_backlog(&self) -> AdminFuture<'_, DashboardConsumerBacklog>;
 }

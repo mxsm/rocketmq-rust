@@ -15,12 +15,18 @@
 //! Complete Consumer backlog evidence for Dashboard aggregation.
 
 use super::{promote_to_admin_error, workspace::discover_groups};
-use crate::client_adapter::lifecycle::AdminSession;
+use crate::{
+    client_adapter::lifecycle::AdminSession,
+    core::{
+        consumer::is_protected_consumer_group,
+        dashboard_metrics::{DashboardConsumerBacklog, DashboardConsumerGroupBacklog, DashboardConsumerSummary},
+    },
+};
 use rocketmq_protocol::common::wire_constants::MASTER_ID;
 
-pub(crate) async fn dashboard_consumer_summary(
+pub(crate) async fn dashboard_consumer_backlog(
     session: &AdminSession,
-) -> crate::core::AdminResult<crate::core::dashboard_metrics::DashboardConsumerSummary> {
+) -> crate::core::AdminResult<DashboardConsumerBacklog> {
     session.ensure_open()?;
     let cluster = rocketmq_client_rust::MQAdminReadExt::examine_broker_cluster_info(&session.inner)
         .await
@@ -34,16 +40,11 @@ pub(crate) async fn dashboard_consumer_summary(
         .flat_map(|table| table.values())
         .filter(|broker| !broker.broker_addrs().contains_key(&MASTER_ID))
         .count();
-    let discovery_complete =
-        cluster.broker_addr_table.is_some() && discovery.failures.is_empty() && missing_masters == 0;
-    let mut failed_targets =
+    let failed_discoveries =
         discovery.failures.len() + missing_masters + usize::from(cluster.broker_addr_table.is_none());
-    let mut complete_backlog = discovery_complete.then_some(0_i64);
+    let mut groups = Vec::with_capacity(discovery.groups.len());
     for (group, meta) in &discovery.groups {
-        if meta.broker_addresses.is_empty() {
-            failed_targets += 1;
-            complete_backlog = None;
-        }
+        let mut lag = GroupLag::default();
         for address in &meta.broker_addresses {
             let observation = rocketmq_client_rust::MQAdminReadExt::examine_consume_stats_with_evidence(
                 &session.inner,
@@ -53,28 +54,68 @@ pub(crate) async fn dashboard_consumer_summary(
                 None,
             )
             .await;
-            match observation {
-                Ok(observation) => match observed_target_backlog(&observation) {
-                    Some(value) => {
-                        complete_backlog = complete_backlog.and_then(|total| total.checked_add(value));
-                    }
-                    None => {
-                        failed_targets += observation.failures.len().max(1);
-                        complete_backlog = None;
-                    }
-                },
-                Err(_) => {
-                    failed_targets += 1;
-                    complete_backlog = None;
+            lag.observe(match &observation {
+                Ok(observation) => {
+                    observed_target_backlog(observation).ok_or_else(|| observation.failures.len().max(1))
                 }
+                Err(_) => Err(1),
+            });
+        }
+        groups.push(lag.finish(group));
+    }
+    Ok(add_up(groups, failed_discoveries))
+}
+
+/// Adds up the Brokers of one group.
+#[derive(Default)]
+struct GroupLag {
+    targets: usize,
+    failed_targets: usize,
+    /// `None` after an overflow.
+    total: Option<i64>,
+}
+
+impl GroupLag {
+    /// Takes the lag on one Broker, or the number of its failed observations.
+    fn observe(&mut self, target: Result<i64, usize>) {
+        let first = self.targets == 0;
+        self.targets += 1;
+        match target {
+            Ok(value) if first => self.total = Some(value),
+            Ok(value) => self.total = self.total.and_then(|total| total.checked_add(value)),
+            Err(failures) => {
+                self.failed_targets += failures;
+                self.total = None;
             }
         }
     }
-    Ok(crate::core::dashboard_metrics::DashboardConsumerSummary {
-        group_count: discovery_complete.then_some(discovery.groups.len()),
-        complete_backlog,
-        failed_targets,
-    })
+
+    fn finish(self, group: &str) -> DashboardConsumerGroupBacklog {
+        DashboardConsumerGroupBacklog {
+            group: group.to_owned(),
+            backlog: self.total,
+            // A group without a Broker has no observation at all.
+            failed_targets: self.failed_targets + usize::from(self.targets == 0),
+            system: is_protected_consumer_group(group),
+        }
+    }
+}
+
+fn add_up(groups: Vec<DashboardConsumerGroupBacklog>, failed_discoveries: usize) -> DashboardConsumerBacklog {
+    let discovery_complete = failed_discoveries == 0;
+    let complete_backlog = groups
+        .iter()
+        .try_fold(0_i64, |total, group| total.checked_add(group.backlog?))
+        .filter(|_| discovery_complete);
+    DashboardConsumerBacklog {
+        summary: DashboardConsumerSummary {
+            group_count: discovery_complete.then_some(groups.len()),
+            complete_backlog,
+            failed_targets: failed_discoveries + groups.iter().map(|group| group.failed_targets).sum::<usize>(),
+        },
+        groups,
+        discovery_complete,
+    }
 }
 
 fn observed_target_backlog(observation: &rocketmq_client_rust::ConsumeStatsReadResult) -> Option<i64> {
@@ -96,6 +137,82 @@ fn observed_target_backlog(observation: &rocketmq_client_rust::ConsumeStatsReadR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn group(name: &str, targets: &[Result<i64, usize>]) -> DashboardConsumerGroupBacklog {
+        let mut lag = GroupLag::default();
+        for target in targets {
+            lag.observe(*target);
+        }
+        lag.finish(name)
+    }
+
+    fn largest(backlog: &DashboardConsumerBacklog) -> Vec<(&str, i64)> {
+        backlog
+            .largest(5)
+            .into_iter()
+            .map(|group| (group.group.as_str(), group.backlog.unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn dashboard_ranking_is_stable_and_keeps_negative_lag_in_the_total() {
+        let backlog = add_up(
+            vec![
+                group("a-negative", &[Ok(-4)]),
+                group("b-tie", &[Ok(3), Ok(4)]),
+                group("c-tie", &[Ok(7)]),
+                group("d-zero", &[Ok(0)]),
+                group("e-one", &[Ok(1)]),
+                group("f-two", &[Ok(5), Ok(-3)]),
+                group("g-three", &[Ok(3)]),
+                group("h-large", &[Ok(90)]),
+            ],
+            0,
+        );
+        assert_eq!(backlog.summary.complete_backlog, Some(106));
+        assert_eq!(backlog.summary.group_count, Some(8));
+        assert_eq!(
+            largest(&backlog),
+            [
+                ("h-large", 90),
+                ("b-tie", 7),
+                ("c-tie", 7),
+                ("g-three", 3),
+                ("f-two", 2)
+            ]
+        );
+        assert_eq!(backlog.unknown_groups(), 0);
+    }
+
+    #[test]
+    fn dashboard_ranking_leaves_out_groups_without_a_complete_lag() {
+        let backlog = add_up(
+            vec![
+                group("failed", &[Ok(500), Err(2)]),
+                group("known", &[Ok(5)]),
+                // A failure on the first Broker must not be hidden by the second one.
+                group("late", &[Err(1), Ok(500)]),
+                group("overflow", &[Ok(i64::MAX), Ok(1), Ok(-1)]),
+                group("without-broker", &[]),
+            ],
+            0,
+        );
+        assert_eq!(largest(&backlog), [("known", 5)]);
+        assert_eq!(backlog.unknown_groups(), 4);
+        assert_eq!(backlog.summary.complete_backlog, None);
+        assert_eq!(backlog.summary.group_count, Some(5));
+        assert_eq!(backlog.summary.failed_targets, 4);
+
+        let partial = add_up(vec![group("known", &[Ok(5)])], 1);
+        assert!(!partial.discovery_complete);
+        assert_eq!(partial.summary.group_count, None);
+        assert_eq!(partial.summary.complete_backlog, None);
+        assert_eq!(partial.summary.failed_targets, 1);
+        assert_eq!(largest(&partial), [("known", 5)], "a known lag stays readable");
+        assert!(group("CID_RMQ_SYS_TRANS", &[Ok(1)]).system);
+        assert_eq!(add_up(Vec::new(), 0).summary.complete_backlog, Some(0));
+    }
+
     #[test]
     fn dashboard_backlog_requires_complete_targets_and_preserves_zero_and_negative_lag() {
         use rocketmq_client_rust::ConsumeStatsReadResult;

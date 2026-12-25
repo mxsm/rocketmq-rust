@@ -51,6 +51,8 @@ pub enum DashboardIntent {
 mod current;
 #[path = "dashboard_history.rs"]
 mod history;
+#[path = "dashboard_ranking.rs"]
+mod ranking;
 use history::{BrokerOption, ChartState, MainView, TopicHistoryOption};
 
 pub struct DashboardView {
@@ -299,6 +301,43 @@ impl DashboardView {
     }
 }
 
+const PANEL_GAP: gpui::Pixels = px(16.);
+
+impl DashboardView {
+    /// The main panel with the ranking beside it, or below it in a narrow window.
+    fn render_panels(&self, width: gpui::Pixels, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let main = self.render_main_panel(cx);
+        let ranking = self.render_ranking(cx);
+        let ratio = match f32::from(window.viewport_size().width) {
+            width if width < 840. => {
+                return div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(PANEL_GAP)
+                    .child(main)
+                    .child(ranking);
+            }
+            width if width < 1_024. => 1.8,
+            width if width < 1_360. => 1.85,
+            _ => 1.96,
+        };
+        let ranking_width = (width - PANEL_GAP) / (ratio + 1.);
+        div()
+            .w_full()
+            .flex()
+            .gap(PANEL_GAP)
+            .child(
+                div()
+                    .w(width - PANEL_GAP - ranking_width)
+                    .flex_none()
+                    .flex()
+                    .child(main),
+            )
+            .child(div().w(ranking_width).flex_none().flex().child(ranking))
+    }
+}
+
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = DashboardLayout::for_width(f32::from(window.viewport_size().width));
@@ -315,7 +354,7 @@ impl Render for DashboardView {
                 .flex_col()
                 .gap_4()
                 .child(self.render_overview(layout, cx))
-                .child(self.render_main_panel(cx))
+                .child(self.render_panels(width, window, cx))
                 .child(self.render_resources(cx)),
         )
     }

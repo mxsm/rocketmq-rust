@@ -174,6 +174,7 @@ impl DashboardBrokerOperations for FakeDashboardBrokerOperations {
         Box::pin(std::future::ready(Ok(DashboardOverviewLoad {
             overview: DashboardOverview::default(),
             failed_resources: 0,
+            backlog_ranking: None,
         })))
     }
 
